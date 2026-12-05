@@ -23,7 +23,7 @@ RUN apt-get update \
 
 ENV POETRY_VENV=/app/.venv
 # pip's and poetry's download caches live in build cache mounts, never in the image (1.1 GB of wheels); the import check below leaves matplotlib's font cache in /root/.cache, as before.
-RUN --mount=type=cache,target=/root/.cache/pip --mount=type=cache,target=/root/.cache/pypoetry python3 -m venv "$POETRY_VENV" \
+RUN --mount=type=cache,target=/root/.cache/pip python3 -m venv "$POETRY_VENV" \
  && "$POETRY_VENV/bin/pip" install pip==26.3 setuptools==84.0.0 \
  && "$POETRY_VENV/bin/pip" install poetry==2.1.3
 ENV PATH="${PATH}:${POETRY_VENV}/bin"
