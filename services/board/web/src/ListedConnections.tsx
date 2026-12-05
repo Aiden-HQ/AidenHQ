@@ -171,7 +171,7 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
         <p className="lc-state">
           <StatusDot tone={w.tone}>{w.word}</StatusDot>
           <span className="lc-muted">{c.kind === "http" ? "Web API" : "MCP server"} at <code>{c.url}</code></span>
-          {oauth && <ConnectButton c={connectable(c, signIn)} size="sm" variant={w.tone === "ok" ? undefined : "primary"} word={w.tone === "ok" ? "Reconnect" : connectWord(connectable(c, signIn).signIn)} />}
+          {oauth && <ConnectButton c={connectable(c, signIn)} size="sm" variant={signIn?.state === "ok" ? undefined : "primary"} word={connectWord(connectable(c, signIn).signIn)} />}
         </p>
         {!mine && <Banner>Shipped with {c.module ? `the ${c.module} module` : "a module"}. Its tools and grants change in git; Refresh checks what the server offers now.</Banner>}
         {problem && <Banner tone="danger">{problem}</Banner>}
@@ -181,7 +181,7 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
         {c.kind === "mcp" ? (
           <section className="lc-step">
             <h3>Tools</h3>
-            {tools.length ? <ToolsEditor tools={tools} onChange={edit(setTools)} disabled={!mine} /> : <p className="lc-muted">{c.auth.mode === "oauth" && w.tone !== "ok" ? "Connect first; its tools appear here for you to confirm." : "No tools yet. Refresh asks the server for them."}</p>}
+            {tools.length ? <ToolsEditor tools={tools} onChange={edit(setTools)} disabled={!mine} /> : <p className="lc-muted">{c.auth.mode === "oauth" && signIn?.state !== "ok" ? "Connect first; its tools appear here for you to confirm." : busy === "refresh" ? "Asking the server for its tools…" : "No tools yet. Any it finds stay off until you switch them on and save."}</p>}
           </section>
         ) : (
           <section className="lc-step">
