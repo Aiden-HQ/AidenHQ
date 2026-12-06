@@ -7,6 +7,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { join, posix, relative } from "node:path";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
+import { MarketplacePin } from "../settings/decide.ts";
 import type { Store } from "../store/index.ts";
 import type { PinnedDir } from "./registry.ts";
 
@@ -438,7 +439,7 @@ export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: stri
  * (third-party) until the owner's save turns it on and the host loads it. A name another tier holds is refused, and a
  * failed fetch writes nothing (an installed module keeps running at its pin).
  */
-export async function fetchListed(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; marketplaces: Marketplace[] }, marketplace: string, name: string): Promise<{ url: string; path: string; sha: string } | Refused> {
+export async function fetchListed(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; marketplaces: Marketplace[] }, marketplace: string, name: string): Promise<MarketplacePin | Refused> {
   const m = o.marketplaces.find((x) => x.name === marketplace);
   if (!m) return { refused: `there is no marketplace ${marketplace}` };
   const held = await store.pool.query("select tier from core.modules where workspace_id = $1 and name = $2", [ws, name]);
@@ -446,6 +447,9 @@ export async function fetchListed(store: Store, ws: WorkspaceId, o: { root: stri
   if (tier !== undefined && tier !== "third-party") return { refused: `a ${String(tier)} module is already named ${name}` };
   const listed = await listedAt(o.fetch, m, name);
   if ("refused" in listed) return listed;
+  // Checked before anything is fetched or recorded: a pin the settings can't hold must leave no module row behind.
+  const pin = { marketplace, url: listed.url, path: listed.path, sha: listed.sha };
+  if (!MarketplacePin.safeParse(pin).success) return { refused: `${name}: the marketplace lists it at a repository or folder too long to pin` };
   const fetched = await fetchThirdParty(o.fetch, o.root, name, listed);
   if ("refused" in fetched) return fetched;
   await store.pool.query(
@@ -453,5 +457,5 @@ export async function fetchListed(store: Store, ws: WorkspaceId, o: { root: stri
      on conflict (workspace_id, name) do nothing`,
     [ws, name, `git:${listed.sha}`],
   );
-  return { url: listed.url, path: listed.path, sha: listed.sha };
+  return pin;
 }

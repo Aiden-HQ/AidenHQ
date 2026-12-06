@@ -416,3 +416,14 @@ test("a missing third-party folder comes back from the approved source, never th
   expect(decoy.dir).not.toBe(reg.modules.get("gadget")?.dir);
   expect(readFileSync(join(decoy.dir, "notes.md"), "utf8")).toBe("decoy");
 });
+
+test("a listing too long to pin is refused before anything is fetched or recorded", async () => {
+  const w = await modulesWorld();
+  const repo = fakeRepo();
+  const deep = `${"d".repeat(150)}/${"e".repeat(155)}`;
+  const s = repo.commit({ "marketplace.json": JSON.stringify({ plugins: [{ name: "gadget", source: `./${deep}` }] }), [`${deep}/manifest.yaml`]: manifest("gadget") });
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: repo.dir }, sha: s }]);
+  expect(await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget" })).toMatchObject({ status: 422, body: { code: "fetch_refused", why: expect.stringContaining("too long to pin") } });
+  expect(await w.row("gadget")).toBeUndefined();
+  expect(existsSync(join(w.root, "third-party", "gadget"))).toBe(false);
+});
