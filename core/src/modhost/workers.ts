@@ -9,9 +9,10 @@ import { SILENT, supervise, type Supervised } from "../proc/index.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 
-type InvokeError = "timeout" | "worker_restarted" | "refused" | "cancelled" | "failed";
+// `no_handler`: the module defines nothing for the op, which an optional hook may leave out.
+type InvokeError = "timeout" | "worker_restarted" | "refused" | "cancelled" | "failed" | "no_handler";
 export type InvokeResult = { ok: true; value: unknown } | { error: InvokeError; why: string };
-type InvokeOpts = { ref?: AttemptRef; bound?: Bound; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal };
+type InvokeOpts = { ref?: AttemptRef; bound?: Bound; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal };
 
 // The kernel's record of one invoke in flight: every host call acts with these values, never ones the worker names.
 export type LiveCall = {
@@ -23,6 +24,8 @@ export type LiveCall = {
   deadline: number;
   ref?: AttemptRef;
   bound?: Bound;
+  // Set when the executor runs the module's own write tool.
+  execute?: { effectKey: string };
   renewable: boolean;
   // `hook:args`, `hook:result` and `plan:` run before review: they may not call tools.
   preReview: boolean;
@@ -309,6 +312,7 @@ export function startWorkers(d: WorkersDeps): Workers {
           deadline,
           ...(o.ref ? { ref: o.ref } : {}),
           ...(o.bound ? { bound: o.bound } : {}),
+          ...(o.execute ? { execute: o.execute } : {}),
           renewable: Boolean(o.renew),
           preReview: PRE_REVIEW.has(op) || op.startsWith("plan:"),
           ended: false,
@@ -347,7 +351,7 @@ export function startWorkers(d: WorkersDeps): Workers {
             arm();
           }, r.everyMs);
         }
-        const params = { call: id, deadline, module, op, input, ...(o.ref ? { ref: o.ref } : {}), ...(o.bound ? { bound: o.bound } : {}) };
+        const params = { call: id, deadline, module, op, input, ...(o.ref ? { ref: o.ref } : {}), ...(o.bound ? { bound: o.bound } : {}), ...(o.execute ? { execute: o.execute } : {}) };
         // An invoke that ends unanswered drops its pending request, and its frame if it never left the queue.
         const forget = (rpc: number) =>
           c.cleanup.push(() => {
@@ -356,7 +360,7 @@ export function startWorkers(d: WorkersDeps): Workers {
           });
         void request(w, "invoke", params, forget).then((res) => {
           if ("result" in res) end(id, { ok: true, value: res.result });
-          else end(id, { error: res.error.code === ERR.method || res.error.code === ERR.refused ? "refused" : res.error.code === ERR.cancelled ? "cancelled" : "failed", why: res.error.message });
+          else end(id, { error: errorOf(res.error.code), why: res.error.message });
         });
       });
     },
@@ -378,6 +382,14 @@ export function startWorkers(d: WorkersDeps): Workers {
     },
   };
 }
+
+const errorOf = (code: number): InvokeError => {
+  // ERR.method: the worker found no handler to run. ERR.refused comes from a host call refused inside a handler that
+  // was already running, so the call failed part-way.
+  if (code === ERR.method) return "refused";
+  if (code === ERR.none) return "no_handler";
+  return code === ERR.cancelled ? "cancelled" : "failed";
+};
 
 // Thrown by a host function to refuse (a rule, not a fault): the worker gets `refused` with the reason.
 export class HostRefused extends Error {}

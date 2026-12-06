@@ -1,7 +1,7 @@
 # The one Postgres 18 pin for core: local dev (`bun run db`) and the CI job core-pg both start this file.
 services:
   postgres:
-    image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71 # 2026-11-18
+    image: pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa # 2026-11-12: Postgres 18 with pgvector (task search)
     ports: ["127.0.0.1:54318:5432"]
     environment:
       POSTGRES_PASSWORD: postgres

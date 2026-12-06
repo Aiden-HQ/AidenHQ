@@ -1,0 +1,319 @@
+import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { canonicalJson } from "@aidenhq/core-sdk";
+import { z } from "zod";
+import type { AgentId, TaskId } from "../../src/kinds/index.ts";
+import { netPolicy, normaliseToolSchema, oversized } from "../../src/modhost/index.ts";
+import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
+import { fakeMcp, type FakeTool } from "../fakes/mcp-server.ts";
+import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import { until } from "../until.ts";
+
+let h: HostWorld | undefined;
+let vendor: Awaited<ReturnType<typeof fakeMcp>> | undefined;
+afterEach(async () => {
+  await h?.close();
+  await vendor?.close();
+  h = undefined;
+  vendor = undefined;
+}, 30_000);
+
+const SIGNATURE = "Sent by mailer from [AidenHQ](https://aidenhq.ai)";
+const obj = (properties: Record<string, unknown>) => ({ type: "object", properties, required: Object.keys(properties) });
+const str = { type: "string" };
+const TOOLS: FakeTool[] = [
+  { name: "search", inputSchema: obj({ query: str }), annotations: { readOnlyHint: true } },
+  { name: "send_message", description: "Send a message to a chat.", inputSchema: obj({ chat: str, message: str }) },
+  { name: "telegram_forward", inputSchema: obj({ chat: str }) },
+  { name: "delete_message", inputSchema: obj({ id: str }) },
+  { name: "purge_owner", inputSchema: obj({ folder: str }) },
+  { name: "purge_none", inputSchema: obj({ folder: str }) },
+];
+
+// The vendor connection under test, written at test time so it points at this run's fake.
+function vendorModule(root: string, url: string) {
+  mkdirSync(join(root, "exmail"), { recursive: true });
+  writeFileSync(
+    join(root, "exmail", "manifest.yaml"),
+    `protocol: 2
+name: exmail
+title: Mail
+description: A vendor MCP connection written by a test.
+connections:
+  exmail:
+    transport: { kind: mcp, url: "${url}", auth: { header: authorization, secret: token, prefix: "Bearer " } }
+    no_effect: [{ error: "^no such chat", doc: "https://vendor.test/docs/errors" }]
+    tools:
+      read: [search]
+      write: [send_message, telegram_forward]
+      destructive: [delete_message, purge_owner, purge_none]
+      review: { purge_owner: owner, purge_none: none }
+    sends:
+      send_message: { signs: message }
+      telegram_forward: { refuse: "a native forward sends someone else's words without the agent's signature" }
+      delete_message: { none: "deletes one message; it carries no text" }
+      purge_owner: { none: "purges a folder; it carries no text" }
+      purge_none: { none: "purges a folder; it carries no text" }
+  exnotes:
+    transport: { kind: mcp, url: "${url}", auth: none }
+    returns: trusted
+    tools: { read: [search] }
+`,
+  );
+}
+
+// A module whose own write tool runs through the executor's worker arm; `forge` tries to write a receipt itself.
+function receiptModule(root: string) {
+  const dir = join(root, "exrw");
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(
+    join(dir, "manifest.yaml"),
+    `protocol: 2
+name: exrw
+title: Receipts
+description: A module whose own write tool runs through the executor.
+migrations: true
+worker: { entry: src/main.ts }
+connections:
+  exrw:
+    transport: { kind: worker }
+    tools: { read: [forge], write: [save] }
+    sends: { save: { none: "saves a note in the module's own table" } }
+`,
+  );
+  writeFileSync(
+    join(dir, "src", "main.ts"),
+    `import { defineModule } from "@aidenhq/core-sdk";
+export default defineModule({
+  tools: {
+    exrw: {
+      save: async (input, ctx) => {
+        await ctx.host("test.count", { key: ctx.call.effectKey ?? null, attempt: ctx.call.ref?.attempt ?? null });
+        return { saved: input };
+      },
+      forge: async (_input, ctx) => {
+        try {
+          await ctx.db.query("insert into core.module_receipts (workspace_id, effect_key, result) values (gen_random_uuid(), 'forged', '{}')");
+          return "inserted";
+        } catch (err) {
+          return err instanceof Error ? err.message : String(err);
+        }
+      },
+    },
+  },
+}, 30_000);
+`,
+  );
+}
+
+async function setup(o: { review?: ReviewHook; credential?: boolean; sse?: boolean } = {}) {
+  vendor = await fakeMcp({ tools: structuredClone(TOOLS), ...(o.sse ? { sse: true } : {}) });
+  const root = mkdtempSync(join(tmpdir(), "ahq-exec-"));
+  vendorModule(root, vendor.url);
+  receiptModule(root);
+  const credentials: Record<string, Record<string, string>> = o.credential === false ? {} : { "exmail/default": { authorization: "Bearer vendor-token" } };
+  h = await hostWorld({ dirs: { official: root }, net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }), credentials, ...(o.review ? { review: o.review } : {}) });
+  const w = h;
+  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name in ('exmail', 'exnotes')", [w.ws]);
+  await w.host.refresh();
+  const agent = await w.agent("mailer");
+  const grant = (connection: string, tools: string[]) =>
+    w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, $3, unnest($4::text[]) on conflict do nothing", [w.ws, agent, connection, tools]);
+  await grant("exmail", ["search", "send_message", "telegram_forward", "delete_message", "purge_owner", "purge_none"]);
+  await grant("exnotes", ["search"]);
+  return { w, v: vendor, agent, grant };
+}
+
+// One task whose attempt makes one tool call; resolves with its result.
+async function call(w: HostWorld, agent: AgentId, c: { connection: string; tool: string; args: unknown }): Promise<{ result: ToolResult; task: TaskId }> {
+  let result: ToolResult | undefined;
+  w.bodies.set(agent, async (a) => ((result = await a.tool(c.tool, c)), {}));
+  const task = await w.task(agent);
+  return { result: await until(`${c.connection}.${c.tool} to answer`, async () => result, 15_000), task };
+}
+const writesOf = (w: HostWorld, task: TaskId) => w.q("select * from core.writes where task_id = $1", [task]);
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+
+test("signed send reaches the vendor exactly once", async () => {
+  const { w, v, agent } = await setup({ sse: true });
+  const { result, task } = await call(w, agent, { connection: "exmail", tool: "send_message", args: { chat: "c1", message: "hello" } });
+  expect(result).toMatchObject({ kind: "ok" });
+  expect(v.calls).toEqual([{ name: "send_message", arguments: { chat: "c1", message: `hello\n\n${SIGNATURE}` }, session: expect.any(String), authorization: "Bearer vendor-token" }]);
+  const [row] = await writesOf(w, task);
+  expect(row).toMatchObject({ state: "delivered", signed: { field: "message", signature: SIGNATURE } });
+}, 30_000);
+
+test("a payload altered after intent is never sent", async () => {
+  const review: ReviewHook = async () => ({ decision: "escalate", reason: "check it" });
+  const { w, v, agent } = await setup({ review });
+  // The destructive tool waits on the owner, so its stored request can be altered between intent and send.
+  const alter = async (args: unknown, change: (id: string) => Promise<string | undefined>) => {
+    let result: ToolResult | undefined;
+    w.bodies.set(agent, async (a) => ((result = await a.tool("del", { connection: "exmail", tool: "delete_message", args })), {}));
+    const task = await w.task(agent);
+    const dec = await until("a decision", async () => (await w.q("select * from core.decisions where task_id = $1", [task]))[0]);
+    const digest = (await change(dec.write_id)) ?? dec.digest;
+    await w.tx((x) => w.core.writes.decide(x.tx, x.ws, dec.id, { via: "board", by: { user: w.ownerId }, digest, decision: "approve" }));
+    return { result: await until("the write to settle", async () => result), task };
+  };
+  const a = await alter({ id: "m1" }, async (id) => void (await w.db.owner.pool.query(`update core.writes set args = '{"id":"m2"}' where id = $1`, [id])));
+  expect(a.result).toMatchObject({ kind: "failed", error: expect.stringContaining("no longer matches") });
+  // A signing tool whose text lost its signature fails even when the digest is made to match.
+  await w.db.owner.pool.query("update core.tools set signs = 'id' where workspace_id = $1 and connection = 'exmail' and tool = 'delete_message'", [w.ws]);
+  const b = await alter({ id: "m3" }, async (id) => {
+    const args = { id: "m3 unsigned" };
+    const digest = sha256(canonicalJson({ connection: "exmail", tool: "delete_message", args }));
+    await w.db.owner.pool.query("update core.writes set args = $2, digest = $3 where id = $1", [id, JSON.stringify(args), digest]);
+    await w.db.owner.pool.query("update core.decisions set digest = $2 where write_id = $1", [id, digest]);
+    return digest;
+  });
+  expect(b.result).toMatchObject({ kind: "failed", error: expect.stringContaining("signature") });
+  expect(v.calls).toEqual([]);
+}, 30_000);
+
+test("upstream drift disables the tool visibly", async () => {
+  const { w, v, agent } = await setup();
+  // The signed field renamed, and a read tool's read-only hint withdrawn.
+  v.state.tools = v.state.tools.map((t) => (t.name === "send_message" ? { ...t, inputSchema: obj({ chat: str, text: str }) } : t.name === "search" ? { name: t.name, inputSchema: t.inputSchema } : t));
+  await w.host.refresh();
+  const held = await w.q("select tool, drift from core.tools where workspace_id = $1 and connection = 'exmail' and drift is not null order by tool", [w.ws]);
+  expect(held.map((r) => r.tool)).toEqual(["search", "send_message"]);
+  // The loop offers only tools with no drift; the connection keeps its sign-in state and names the problem.
+  const offered = await w.q("select t.tool from core.grants g join core.tools t using (workspace_id, connection, tool) where g.agent_id = $1 and t.connection = 'exmail' and t.drift is null", [agent]);
+  expect(offered.map((r) => r.tool)).not.toContain("send_message");
+  const [conn] = await w.q("select status, problem from core.connections where name = 'exmail'");
+  expect(conn).toMatchObject({ status: "connected", problem: expect.stringContaining("send_message signs message") });
+  const { result } = await call(w, agent, { connection: "exmail", tool: "send_message", args: { chat: "c1", message: "hi" } });
+  expect(result).toMatchObject({ kind: "refused", code: "tool_refuses", why: expect.stringContaining("send_message signs message") });
+  expect(v.calls).toEqual([]);
+  // The vendor restoring them brings the tools back.
+  v.state.tools = structuredClone(TOOLS);
+  await w.host.refresh();
+  expect(await w.q("select status, problem from core.connections where name = 'exmail'")).toEqual([{ status: "connected", problem: null }]);
+  expect((await w.q("select description, drift from core.tools where workspace_id = $1 and tool = 'send_message'", [w.ws]))[0]).toEqual({ description: "Send a message to a chat.", drift: null });
+}, 30_000);
+
+test("refresh failure before send fails cleanly; lost answer is unknown", async () => {
+  const { w, v, agent } = await setup({ credential: false });
+  // Shown connected, but the credential could not be had (a revoked refresh): the write fails and nothing leaves.
+  const { result } = await call(w, agent, { connection: "exmail", tool: "send_message", args: { chat: "c1", message: "hello" } });
+  expect(result).toMatchObject({ kind: "failed", error: expect.stringContaining("connect it") });
+  expect(v.calls).toHaveLength(0);
+}, 30_000);
+
+test("session recovery never replays a write: a lost answer is unknown, and the next read gets a new session", async () => {
+  const { w, v, agent } = await setup();
+  v.state.answer = (c) => (c.name === "send_message" ? { drop: true, forget: true } : { result: v.text("found it") });
+  let result: ToolResult | undefined;
+  w.bodies.set(agent, async (a) => ((result = await a.tool("send", { connection: "exmail", tool: "send_message", args: { chat: "c1", message: "hello" } })), {}));
+  const task = await w.task(agent);
+  await until("the write to be unknown", async () => (await writesOf(w, task))[0]?.state === "unknown");
+  expect(v.calls).toHaveLength(1);
+  await w.core.writes.reconcileSends();
+  expect(v.calls).toHaveLength(1);
+  expect(result).toBeUndefined();
+  const read = await call(w, agent, { connection: "exmail", tool: "search", args: { query: "x" } });
+  expect(read.result).toEqual({ kind: "ok", result: "found it" });
+  expect(v.calls[1]?.session).not.toBe(v.calls[0]?.session);
+  // A session the vendor ended answers 404: the next read starts a new one and is sent once.
+  v.forget();
+  expect((await call(w, agent, { connection: "exmail", tool: "search", args: { query: "y" } })).result).toEqual({ kind: "ok", result: "found it" });
+  expect(v.calls).toHaveLength(3);
+}, 30_000);
+
+test("delivery is classified both ways", async () => {
+  const { w, v, agent } = await setup();
+  v.state.answer = (c) => ({ result: { content: [{ type: "text", text: z.object({ chat: z.string() }).parse(c.arguments).chat === "gone" ? "no such chat" : "rate limited" }], isError: true } });
+  // An unknown delivery holds its run until the owner says what happened, so only the write row is read here.
+  w.bodies.set(agent, async (a) => (await a.tool("send", { connection: "exmail", tool: "send_message", args: { chat: "c1", message: "hello" } }), {}));
+  const unknown = await w.task(agent);
+  await until("the write to be unknown", async () => (await writesOf(w, unknown))[0]?.state === "unknown");
+  const failed = await call(w, agent, { connection: "exmail", tool: "send_message", args: { chat: "gone", message: "hello" } });
+  expect(failed.result).toMatchObject({ kind: "failed", error: "no such chat" });
+  expect(v.calls).toHaveLength(2);
+}, 30_000);
+
+test("oversized reply is cut, never passed whole; a trusted connection's results are not fenced", async () => {
+  const { w, v, agent } = await setup();
+  const big = "x".repeat(1024 * 1024 + 10);
+  v.state.answer = () => ({ result: v.text(big) });
+  const { result } = await call(w, agent, { connection: "exmail", tool: "search", args: { query: "all" } });
+  expect(result).toEqual({ kind: "ok", result: oversized("exmail", "search", big.length) });
+  expect(await w.q("select connection, fenced from core.tools where workspace_id = $1 and tool = 'search' order by connection", [w.ws])).toEqual([
+    { connection: "exmail", fenced: true },
+    { connection: "exnotes", fenced: false },
+  ]);
+}, 30_000);
+
+test("not signed in still lists tools, each answering how to connect", async () => {
+  const { w, v, agent } = await setup();
+  await w.q("update core.connections set status = 'needs_connect' where name = 'exmail'");
+  const listed = await w.q("select t.tool from core.grants g join core.tools t using (workspace_id, connection, tool) where g.agent_id = $1 and g.connection = 'exmail' order by t.tool", [agent]);
+  expect(listed.map((r) => r.tool)).toContain("send_message");
+  const { result } = await call(w, agent, { connection: "exmail", tool: "search", args: { query: "x" } });
+  expect(result).toEqual({ kind: "refused", code: "not_connected", why: "exmail is not connected: connect it in Settings → Connections" });
+  expect(v.calls).toEqual([]);
+}, 30_000);
+
+test("owner review escalates without the AI hook, and none skips review", async () => {
+  let reviews = 0;
+  const { w, v, agent } = await setup({ review: async () => (reviews++, { decision: "approve", reason: "fine" }) });
+  const none = await call(w, agent, { connection: "exmail", tool: "purge_none", args: { folder: "spam" } });
+  expect(none.result).toMatchObject({ kind: "ok" });
+  w.bodies.set(agent, async (a) => (await a.tool("purge", { connection: "exmail", tool: "purge_owner", args: { folder: "inbox" } }), {}));
+  const task = await w.task(agent);
+  await until("an owner decision", async () => (await w.q("select 1 from core.decisions where task_id = $1", [task]))[0]);
+  expect(reviews).toBe(0);
+  expect(v.calls.map((c) => c.name)).toEqual(["purge_none"]);
+}, 30_000);
+
+test("a refused send never runs, and bad arguments never reach the vendor", async () => {
+  const { w, v, agent } = await setup();
+  const { result, task } = await call(w, agent, { connection: "exmail", tool: "telegram_forward", args: { chat: "c1" } });
+  expect(result).toEqual({ kind: "refused", code: "tool_refuses", why: "a native forward sends someone else's words without the agent's signature" });
+  expect(await writesOf(w, task)).toEqual([]);
+  const bad = await call(w, agent, { connection: "exmail", tool: "send_message", args: { message: "no chat" } });
+  expect(bad.result).toMatchObject({ kind: "refused", code: "bad_args", why: expect.stringContaining("chat") });
+  expect(v.calls).toEqual([]);
+}, 30_000);
+
+test("a module's own write applies once, with a kernel receipt", async () => {
+  const { w, agent, grant } = await setup();
+  const ran: { key: unknown; attempt: unknown }[] = [];
+  w.host.registerHostFn("test.count", z.object({ key: z.unknown(), attempt: z.unknown() }), async (_c, a) => (ran.push(z.object({ key: z.unknown(), attempt: z.unknown() }).parse(a)), null), (m) => m.name === "exrw");
+  await grant("exrw", ["save", "forge"]);
+  // Granted like any tool, called once through the write record and this arm; the attempt's re-run sends nothing.
+  let tries = 0;
+  let saved: ToolResult | undefined;
+  w.bodies.set(agent, async (a) => {
+    saved = await a.tool("save", { connection: "exrw", tool: "save", args: { note: "n1" } });
+    if (++tries === 1) throw new Error("fail once after the write");
+    return {};
+  });
+  const task = await w.task(agent);
+  await until("the re-run", async () => tries >= 2);
+  expect(saved).toEqual({ kind: "ok", result: { saved: { note: "n1" } } });
+  const [row] = await writesOf(w, task);
+  expect(ran).toEqual([{ key: row.effect_key, attempt: expect.any(String) }]);
+  // The kernel dies after the receipt commits and before the outcome is recorded: the restart's reconcile reads the
+  // receipt and records `delivered`; executing it again returns the recorded result and runs nothing.
+  await w.q("update core.writes set state = 'sending', claimed_by = null, updated_at = now() - interval '1 hour' where id = $1", [row.id]);
+  await w.core.writes.reconcileSends();
+  expect((await writesOf(w, task))[0]).toMatchObject({ state: "delivered", outcome: { saved: { note: "n1" } } });
+  expect(await w.host.executor.execute({ writeId: row.id, connection: "exrw", tool: "save", args: row.args, effectKey: row.effect_key })).toEqual({ outcome: "delivered", result: { saved: { note: "n1" } } });
+  expect(ran).toHaveLength(1);
+  // No module login can write a receipt.
+  const forged = await call(w, agent, { connection: "exrw", tool: "forge", args: {} });
+  expect(forged.result).toMatchObject({ kind: "ok", result: expect.stringContaining("permission denied") });
+}, 30_000);
+
+test("a vendor's tuple schema is stored in a form every provider reads", () => {
+  const tuple = { type: "array", items: [{ type: "string" }, { type: "number" }], additionalItems: false };
+  expect(normaliseToolSchema({ type: "object", properties: { pair: tuple } })).toEqual({
+    type: "object",
+    properties: { pair: { type: "array", maxItems: 2, items: { anyOf: [{ type: "string" }, { type: "number" }] } } },
+  });
+});

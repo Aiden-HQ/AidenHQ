@@ -90,7 +90,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     await tx.query(
       `select t.connection, t.tool, t.description, t.input_schema, t.access, t.fenced from core.grants g
        join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
-       where g.workspace_id = $1 and g.agent_id = $2 order by t.connection, t.tool`,
+       where g.workspace_id = $1 and g.agent_id = $2 and t.drift is null order by t.connection, t.tool`,
       [ref.ws, ref.agent],
     )
   ).rows.map((r) => {

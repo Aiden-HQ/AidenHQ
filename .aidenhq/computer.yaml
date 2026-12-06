@@ -1,0 +1,11 @@
+setup: bun install && (cd core && bun install)
+cache_key:
+  - bun.lock
+  - core/bun.lock
+services:
+  - name: postgres
+    start: "rm -rf /tmp/pg54318 && initdb -D /tmp/pg54318 -U postgres --auth=trust >/dev/null && exec postgres -D /tmp/pg54318 -p 54318 -k /tmp -c listen_addresses=127.0.0.1"
+    ready: pg_isready -h 127.0.0.1 -p 54318
+evidence:
+  typecheck: cd core && bun run typecheck
+  test: cd core && bun run test

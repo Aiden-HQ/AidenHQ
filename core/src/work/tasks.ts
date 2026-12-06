@@ -175,7 +175,11 @@ export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor)
   if (e.kind === "assign" || e.kind === "close") await expireQuestions(w, task);
   const { state, effects } = taskStep(loaded, e);
   await w.tx.query(
-    "update core.tasks set status = $3, waiting_on = $4, assignee_agent_id = $5, assignee_user_id = $6, updated_at = now() where workspace_id = $1 and id = $2",
+    // An agent's task has no owner bucket, and a task that is open again no longer reads merged.
+    `update core.tasks set status = $3, waiting_on = $4, assignee_agent_id = $5, assignee_user_id = $6, updated_at = now(),
+       bucket = case when $6::uuid is null then null else bucket end, bucket_rank = case when $6::uuid is null then null else bucket_rank end,
+       bucket_since = case when $6::uuid is null then null else bucket_since end, merged_into = case when $3 in ('done', 'cancelled') then merged_into else null end
+     where workspace_id = $1 and id = $2`,
     [w.ws, task, state.status, state.waiting ? JSON.stringify(state.waiting) : null, "agent" in state.assignee ? state.assignee.agent : null, "user" in state.assignee ? state.assignee.user : null],
   );
   for (const fx of effects) await applyTaskEffect(w, task, fx, actor);
@@ -198,12 +202,20 @@ async function expireQuestions(w: W, parent: TaskId) {
   const { rows } = await lockQuestions(w, parent);
   for (const r of rows) {
     const wait = z.string().parse(r.wait);
-    const payload = JSON.stringify({ expired: true });
-    await w.tx.query("insert into core.wait_results (workspace_id, wait, payload) values ($1, $2, $3) on conflict do nothing", [w.ws, wait, payload]);
     await applyTask(w, TaskId.parse(r.id), { kind: "wait_expired", wait });
-    if (!isWaitName(wait)) throw new Error(`malformed wait name ${wait}`);
-    await w.engine.signal(w.tx, wait, { expired: true });
+    await resumeWait(w, wait, { expired: true });
   }
+}
+
+// The one resume path for a suspended attempt: the row in core.wait_results is the result and the engine event only a
+// wake hint (Absurd prunes events by age), so the first result wins and a later one changes nothing.
+export async function resumeWait(w: Pick<W, "tx" | "ws" | "engine">, wait: string, payload: unknown): Promise<"resumed" | "already"> {
+  if (!isWaitName(wait)) throw new Error(`malformed wait name ${wait}`);
+  const json = JSON.stringify(payload);
+  const put = await w.tx.query("insert into core.wait_results (workspace_id, wait, payload) values ($1, $2, $3) on conflict do nothing", [w.ws, wait, json]);
+  // Signalled either way, as the reply path always was: a duplicate wake is harmless.
+  await w.engine.signal(w.tx, wait, JSON.parse(json));
+  return put.rowCount ? "resumed" : "already";
 }
 
 async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor) {
@@ -211,14 +223,9 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
     case "enqueue":
       await enqueue(w, { agent: fx.agent, task, input: fx.input, ...(fx.comment ? { comment: fx.comment } : {}) });
       return;
-    case "signal": {
-      // The row is the result and the engine event only a wake hint: Absurd prunes events by age, the first result wins.
-      const payload = JSON.stringify(fx.payload);
-      await w.tx.query("insert into core.wait_results (workspace_id, wait, payload) values ($1, $2, $3) on conflict do nothing", [w.ws, fx.wait, payload]);
-      if (!isWaitName(fx.wait)) throw new Error(`malformed wait name ${fx.wait}`);
-      await w.engine.signal(w.tx, fx.wait, JSON.parse(payload));
+    case "signal":
+      await resumeWait(w, fx.wait, fx.payload);
       return;
-    }
     case "supersede":
       await supersede(w, fx.run);
       return;

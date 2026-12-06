@@ -1,0 +1,415 @@
+{
+  "connection": "notion",
+  "unverified": "owner or Polygon IT: a test account",
+  "source": "built from modules/notion/module.yaml tags; replace with a real tools/list capture",
+  "tools": [
+    {
+      "name": "notion-search",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-fetch",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-get-self",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-get-users",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-get-teams",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-get-groups",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-get-tool-access",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-get-comments",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-get-suggested-edit",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-get-version-changes",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-view-version",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-list-page-backlinks",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-list-favorite-pages",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-list-private-pages",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-list-recent-pages",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-list-shared-pages",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-query-data-sources",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-query-multiple-data-sources",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-query-meeting-notes",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-get-async-task",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-download-attachment",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-ai-search",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-connector-search",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-memory-search",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-get-file-download-urls",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-get-enabled-skills",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-download-skill",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-calendar-list-calendars",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-calendar-list-events",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-calendar-list-coworkers-events",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-calendar-list-contacts",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-calendar-list-calendar-resources",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-search-agents",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-search-sessions",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-query-sessions",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-get-session-status",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-list-session-events",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-read-session-event",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-wait-session",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-create-pages",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-update-page",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-duplicate-page",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-move-pages",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-delete-pages",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-restore-pages",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-create-database",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-update-data-source",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-delete-databases",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-create-view",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-update-view",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-delete-comment",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-set-comment-reaction",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-set-discussion-resolved",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-resolve-suggested-edit",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-restore-version",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-create-attachment",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-create-file-upload",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-create-folder",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-update-folder",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-convert-page-to-skill",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-upload-skill",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-update-enabled-skills",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-calendar-create-events",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-calendar-update-events",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-calendar-cancel-events",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-spawn-session",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-send-message-to-session",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "notion-stop-session",
+      "inputSchema": {
+        "type": "object"
+      }
+    }
+  ]
+}

@@ -6,19 +6,92 @@ import { AgentId, AttemptId, Authority, TaskId, WorkspaceId } from "../kinds/ind
 import type { Store } from "../store/index.ts";
 import { end } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
-import { applyPending, createTask, type W, type WorkDeps } from "./tasks.ts";
+import { plan } from "./board.ts";
+import { applyPending, createTask, emit, type W, type WorkDeps } from "./tasks.ts";
 
 const DAY = 86_400_000;
+const STALE_DAYS = 14;
 const Key = z.object({ workspace_id: WorkspaceId, agent_id: AgentId, task_id: TaskId });
 const Orphan = Key.extend({ live_run: AttemptId });
+const StaleKey = z.object({ workspace_id: WorkspaceId, id: TaskId });
 const RunRow = z.object({ fence: z.number(), authority: Authority });
-const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: z.object({ title: z.string(), body: z.string().default("") }), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable() });
+const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional() });
+const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean() });
+const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template });
+
+// One run of a schedule: a task for its agent, carrying the routine's tools (a recipe's `uses`), so the run is held to them.
+// A routine's task points at its schedule, so the Board shows it as recurring and the stale pass leaves it alone.
+async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template> }, input: { key: string; body: unknown }, markers?: string[]) {
+  const id = await createTask(w, {
+    title: s.task_template.title,
+    body: s.task_template.body,
+    assignee: { agent: s.agent_id },
+    by: { kind: "schedule", schedule: s.id },
+    authority: "owner",
+    ...(s.task_template.tools ? { tools: s.task_template.tools } : {}),
+    input,
+    ...(markers ? { markers } : {}),
+  });
+  await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2 and schedule_id is null", [w.ws, id, s.id]);
+  return id;
+}
+
+// A routine's one-off runs (after its connection first connects, after Get started, the teammate's trial) are owed on
+// the schedule row (`owed`) when triggered and filed once the routine is eligible, the same as a slot: not paused, its
+// agent enabled, every connection it needs connected. Each files once ever: its receipt is a task this schedule filed
+// with the marker `run:<why>:<schedule key>` (the routine's durable key, so a recreated row keeps it). Owed runs file under the declarations lock, the one module publishes take,
+// so the two never lock schedule rows in different orders.
+type Why = "after_connect" | "after_setup" | "trial";
+const filedSql = (why: Why) =>
+  `exists (select 1 from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
+     where m.workspace_id = s.workspace_id and m.marker = 'run:${why}:' || s.key and t.created_by->>'kind' = 'schedule')`;
+
+// Taken before any schedule row is read or locked, by owing and filing alike.
+const lockDeclarations = (w: W) => w.tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [w.ws]);
+
+async function owe(w: W, why: Why, where: string, params: unknown[]) {
+  await lockDeclarations(w);
+  await w.tx.query(`update core.schedules s set owed = array_append(owed, '${why}') where workspace_id = $1 and ${where} and not ('${why}' = any(owed)) and not ${filedSql(why)}`, [w.ws, ...params]);
+}
+
+async function fileOwed(w: W): Promise<number> {
+  await lockDeclarations(w);
+  const { rows } = await w.tx.query(
+    `select id, agent_id, key, task_template, owed from core.schedules s where workspace_id = $1 and cardinality(owed) > 0 and not paused
+       and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and a.enabled)
+       and not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected'))
+     order by id for update`,
+    [w.ws],
+  );
+  let filed = 0;
+  for (const s of rows.map((r) => OneOff.extend({ owed: z.array(z.enum(["after_connect", "after_setup", "trial"])) }).parse(r))) {
+    for (const why of s.owed) {
+      const marker = `run:${why}:${s.key}`;
+      await fileRun(w, s, { key: marker, body: { kind: "schedule", run: why } }, [marker]);
+      filed++;
+    }
+    await w.tx.query("update core.schedules set owed = '{}' where workspace_id = $1 and id = $2", [w.ws, s.id]);
+  }
+  return filed;
+}
+
+/** Owes each routine's one run for the owner finishing Get started (phase 5's finish calls it); returns how many filed now. */
+export async function runAfterSetup(w: W): Promise<number> {
+  await owe(w, "after_setup", "after_setup", []);
+  return fileOwed(w);
+}
+/** Owes the trial run of each of the agent's routines that declares one (phase 5's teammate setup calls it). */
+export async function runTrial(w: W, agent: AgentId): Promise<number> {
+  await owe(w, "trial", "trial and agent_id = $2", [agent]);
+  return fileOwed(w);
+}
 
 // `due` adds another module's due pass to this one loop (the source runner's spawns), and `retain` its hourly retention.
 export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: number; owner?: Store; reconcile?: () => Promise<void>; due?: () => Promise<void>; retain?: () => Promise<void> } = {}) {
   const inWs = <T>(ws: WorkspaceId, fn: (w: W) => Promise<T>) => store.tx((tx) => fn({ ...deps, tx, ws }));
   let lastRetention = 0;
   let lastReconcile = 0;
+  let lastStale = 0;
   let reconciling: Promise<void> | undefined;
 
   const due = async () => {
@@ -51,6 +124,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
   };
 
   // Every missed slot fires once: the schedule row is locked, each slot files one task, and the cursor moves with it.
+  // A slot passes without a task while the schedule is paused, its agent is disabled, or any connection the routine
+  // needs is not connected: catch-up covers downtime, never time the routine was turned off.
   const schedules = async () => {
     const now = deps.now();
     const { rows } = await store.pool.query("select workspace_id, id from core.schedules where next_at <= $1", [now]);
@@ -59,16 +134,57 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
         const locked = await w.tx.query("select * from core.schedules where workspace_id = $1 and id = $2 and next_at <= $3 for update skip locked", [w.ws, r.id, now]);
         if (!locked.rowCount) return;
         const s = Schedule.parse(locked.rows[0]);
-        const cron = new Cron(s.cron, { timezone: s.tz });
+        const unmet = await w.tx.query("select 1 from unnest($2::text[]) n where not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = n and c.status = 'connected')", [w.ws, s.needs]);
+        const enabled = await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, s.agent_id]);
+        const files = !s.paused && !unmet.rowCount && Boolean(enabled.rowCount);
+        // Day fields match the way the schedule parser writes them: a day of the month AND a weekday both.
+        const cron = new Cron(s.cron, { timezone: s.tz, domAndDow: true });
         let slot: Date | null = s.last_slot ? cron.nextRun(s.last_slot) : s.next_at;
         let last = s.last_slot;
         while (slot && slot <= now) {
-          const by = { kind: "schedule" as const, schedule: s.id };
-          await createTask(w, { ...s.task_template, assignee: { agent: s.agent_id }, by, authority: "owner", input: { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } } });
+          if (files) await fileRun(w, s, { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } });
           last = slot;
           slot = cron.nextRun(slot);
         }
         await w.tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [w.ws, s.id, last, slot ?? new Date(8.64e15)]);
+      });
+    }
+    // A routine's run is owed the first time its after_connect connection is connected; owed runs file once eligible.
+    const connectedSql = "exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = s.after_connect and c.status = 'connected')";
+    const owing = await store.pool.query(
+      `select distinct workspace_id from core.schedules s where cardinality(owed) > 0 or (${connectedSql} and not ${filedSql("after_connect")})`,
+    );
+    for (const r of owing.rows.map((x) => z.object({ workspace_id: WorkspaceId }).parse(x))) {
+      await inWs(r.workspace_id, async (w) => {
+        await owe(w, "after_connect", connectedSql, []);
+        await fileOwed(w);
+      });
+    }
+  };
+
+  // An owner task left in triage for 14 days with no activity gets one `task.stale` event (the mark on the row is what
+  // makes it one, since the log prunes). A day later, still idle, it moves to the top of Later. Activity drops the mark.
+  const stale = async () => {
+    const now = deps.now();
+    const idle = new Date(now.getTime() - STALE_DAYS * DAY);
+    const triage = "assignee_user_id is not null and status in ('open', 'waiting_owner') and coalesce(bucket, 'triage') = 'triage' and schedule_id is null and merged_into is null";
+    await store.pool.query("update core.tasks set stale_at = null where stale_at is not null and updated_at > stale_at");
+    const marks = await store.pool.query(`select workspace_id, id from core.tasks where ${triage} and stale_at is null and updated_at <= $1 limit 500`, [idle]);
+    for (const r of marks.rows.map((x) => StaleKey.parse(x))) {
+      await inWs(r.workspace_id, async (w) => {
+        const hit = await w.tx.query(`update core.tasks set stale_at = $3 where workspace_id = $1 and id = $2 and ${triage} and stale_at is null and updated_at <= $4 returning updated_at`, [w.ws, r.id, now, idle]);
+        if (hit.rowCount) await emit(w, "task.stale", { task: r.id, body: { idleDays: STALE_DAYS } });
+      });
+    }
+    const moves = await store.pool.query(`select workspace_id, id from core.tasks where ${triage} and stale_at <= $1 and updated_at <= stale_at limit 500`, [new Date(now.getTime() - DAY)]);
+    for (const r of moves.rows.map((x) => StaleKey.parse(x))) {
+      await inWs(r.workspace_id, async (w) => {
+        const t = await w.tx.query(`select assignee_user_id from core.tasks where workspace_id = $1 and id = $2 and ${triage} and stale_at <= $3 and updated_at <= stale_at for no key update`, [w.ws, r.id, new Date(now.getTime() - DAY)]);
+        const owner = t.rows[0]?.assignee_user_id;
+        if (!owner) return;
+        const top = await w.tx.query("select coalesce(min(bucket_rank), 1) - 1 as rank from core.tasks where workspace_id = $1 and assignee_user_id = $2 and bucket = 'backlog'", [w.ws, owner]);
+        const moved = await plan(w, r.id, { bucket: "backlog", rank: z.number().parse(top.rows[0]?.rank) }, { kind: "system" });
+        if ("undo" in moved) await w.tx.query("update core.tasks set stale_at = null where workspace_id = $1 and id = $2", [w.ws, r.id]);
       });
     }
   };
@@ -130,6 +246,10 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     async () => {
       await due();
       await schedules();
+      if (Date.now() - lastStale >= 3_600_000) {
+        lastStale = Date.now();
+        await stale();
+      }
       if (o.due) await o.due();
       // Reconciliation waits on vendors, so it runs beside the pass: a slow vendor never holds up due work or routines.
       if (o.reconcile && !reconciling && Date.now() - lastReconcile >= 60_000) {
@@ -151,6 +271,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
   return {
     pass: loop.run,
     retention,
+    stale,
     async close() {
       await loop.close();
       await reconciling;

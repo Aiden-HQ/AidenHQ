@@ -2,9 +2,11 @@ import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity } from "../identity/index.ts";
+import type { HostPorts } from "../loop/index.ts";
 import type { AttemptRef, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
-import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type Limits, type Receipt, type TrueUp } from "../policy/index.ts";
+import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
+import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { applySchema, connectAccount, disconnectAccount, dueSources, reconcileAll, reconcileScopes, resync, sourceHandler, sourcesRetention, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Vault } from "../sources/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -15,7 +17,7 @@ type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, 
 type CoreDeps = {
   // A scripted body (tests), or `loop`, which builds the body and its siblings once the store exists.
   body?: AttemptBody;
-  loop?(x: { store: Store; billing: Billing }): LoopParts;
+  loop?(x: { store: Store; billing: Billing; host?: HostPorts }): LoopParts;
   secret(name: string): string;
   now?(): Date;
   attests?(connection: string): boolean;
@@ -28,17 +30,21 @@ type CoreDeps = {
   http?: { port: number; hostname?: string };
   // Tool ports for a build without the module host; absent, no tools are wired.
   tools?: ToolPorts;
-  // The vendor side of every write; absent, a write fails as unwired.
+  // The vendor side of every write; absent, the module host's executor, else a write fails as unwired.
   executor?: Executor;
   // The reviewer of destructive writes; absent, each escalates to the owner.
   review?: ReviewHook;
-  // The recheck before `sending` for writes the owner did not approve (phase 5 binds it to autonomy); absent, all proceed.
+  // The recheck before `sending` for writes the owner did not approve; absent, the install's autonomy decides.
   gate?: SendGate;
+  // What settings reads of the loaded modules (declarations, grant ceilings, their own check); absent, the core alone.
+  settings?: SettingsPorts;
+  // Phase 7's updater, to which host settings are pushed; absent, host revisions wait.
+  updater?: UpdaterClient;
   // The reply A6/P4 posts on the task after the engine's last retry (the loop's, for a chat task).
   failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>;
-  // The install-wide spend limits and the per-task cap (phase 5 binds them to settings), and the provider's cost lookup
-  // for interrupted calls.
-  limits(): Limits;
+  // The install-wide spend limits and the per-task cap; absent, the settings rows, read in each reservation's
+  // transaction. The provider's cost lookup for interrupted calls.
+  limits?: LimitsOf;
   trueUp?: TrueUp;
   // Kernel-composed receipts allowed as system writes, such as the summon reaction.
   systemTools?: readonly { connection?: string; tool: string }[];
@@ -77,7 +83,7 @@ export type Billing = {
 export async function startCore(
   cfg: Config,
   deps: CoreDeps,
-): Promise<{ store: Store; engine: Engine; writes: Writes; billing: Billing; modules?: ModuleHost; http?: Http; sources?: SourcesApi; pass(): Promise<void>; close(): Promise<void> }> {
+): Promise<{ store: Store; engine: Engine; writes: Writes; billing: Billing; settings: Settings; view: SettingsView; modules?: ModuleHost; http?: Http; sources?: SourcesApi; pass(): Promise<void>; close(): Promise<void> }> {
   const owner = openStore(cfg, { role: "owner" });
   try {
     await migrate(owner, migrations);
@@ -86,19 +92,16 @@ export async function startCore(
   }
   const store = openStore(cfg);
   const identity = createIdentity(store, deps.secret);
-  const { limits } = deps;
+  const ports = deps.settings ?? NO_MODULES;
+  const settings = createSettings(store, ports, deps.now ?? (() => new Date()));
+  const view = await startSettingsView(store, settings.catalog);
+  const limits: LimitsOf = deps.limits ?? settings.limits;
   const billingDeps = { store, limits, effectKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) };
   const billing: Billing = {
     billedCall: (ref, step, o) => billedCall(ref, step, o, billingDeps),
-    reserveKeyed: (tx, ws, o) => reserveKeyed(tx, ws, o, limits()),
+    reserveKeyed: (tx, ws, o) => reserveKeyed(tx, ws, o, limits),
     settleKeyed,
   };
-  const loop = deps.loop?.({ store, billing });
-  const body = loop?.body ?? deps.body;
-  if (!body) throw new Error("runtime: startCore needs a body or a loop");
-  // A hook the caller supplies wins; otherwise the loop's own one decides.
-  const review = deps.review ?? loop?.review ?? escalate;
-  const failedReply = deps.failedReply ?? loop?.failedReply;
   const host = deps.modules
     ? await startModuleHost(store, {
         ...deps.modules,
@@ -109,7 +112,24 @@ export async function startCore(
         verify: identity.verifyCapToken,
       })
     : undefined;
-  const tools = host?.tools ?? deps.tools;
+  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills } } : {}) });
+  const body = loop?.body ?? deps.body;
+  if (!body) throw new Error("runtime: startCore needs a body or a loop");
+  // A hook the caller supplies wins; otherwise the loop's own one decides.
+  const review = deps.review ?? loop?.review ?? escalate;
+  const failedReply = deps.failedReply ?? loop?.failedReply;
+  // The `core` connection (settings changes) beside the module host's tools and the vendor executor.
+  const hostTools = host?.tools ?? deps.tools;
+  const tools: ToolPorts = {
+    prepare: (ref, c) => (c.connection === CORE_CONNECTION ? settings.tools.prepare(ref, c) : hostTools ? hostTools.prepare(ref, c) : Promise.resolve({ args: c.args })),
+    read: (ref, c) => (c.connection === CORE_CONNECTION ? settings.tools.read(ref, c) : hostTools ? hostTools.read(ref, c) : Promise.resolve({ kind: "refused", code: "not_wired", why: "no module host serves reads in this build" })),
+    ...(hostTools?.render ? { render: (ref, c) => (c.connection === CORE_CONNECTION || !hostTools.render ? Promise.resolve({ rendered: undefined }) : hostTools.render(ref, c)) } : {}),
+  };
+  const vendor = deps.executor ?? host?.executor ?? unwired;
+  const executor: Executor = {
+    execute: (w) => (w.connection === CORE_CONNECTION ? settings.executor.execute(w) : vendor.execute(w)),
+    status: (w) => (w.connection === CORE_CONNECTION ? (settings.executor.status?.(w) ?? Promise.resolve("unknown")) : (vendor.status?.(w) ?? Promise.resolve("unknown"))),
+  };
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
   const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}) };
   const sourceList = new Map<string, LoadedSource>();
@@ -130,14 +150,15 @@ export async function startCore(
         store,
         engine,
         taskWaits: taskWaits(work),
-        executor: deps.executor ?? unwired,
-        review: host ? host.review(review) : review,
-        ...(deps.gate ? { gate: deps.gate } : {}),
-        ...(tools ? { ports: tools } : {}),
+        executor,
+        review: reviewWrapper(host ? host.review(review) : review),
+        gate: deps.gate ?? settings.gate,
+        route: settings.route,
+        ports: tools,
         ...(deps.systemTools ? { systemTools: deps.systemTools } : {}),
-        authorize: (tx, ref, call) => authorize(tx, ref, call, limits()),
-        authorizeAgent: (tx, ws, by, call, authority) => authorizeAgent(tx, ws, by, call, authority, limits()),
-        signature: DEFAULT_SIGNATURE,
+        authorize: async (tx, ref, call) => authorize(tx, ref, call, await limits(tx, ref.ws)),
+        authorizeAgent: async (tx, ws, by, call, authority) => authorizeAgent(tx, ws, by, call, authority, await limits(tx, ws)),
+        signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
         decisionExpiry: deps.decisionExpiry ?? 7 * DAY,
         deliveryExpiry: deps.deliveryExpiry ?? DAY,
         now: base.now,
@@ -184,6 +205,7 @@ export async function startCore(
     ...(sd ? { due: () => dueSources(sd), retain: () => sourcesRetention(sd) } : {}),
   });
   const consumer = startConsumer(store, work);
+  const hostApply = startHostApply(store, ports, deps.updater, { now: base.now });
   const http = deps.http ? startHttp(deps.http) : undefined;
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session });
   return {
@@ -191,6 +213,8 @@ export async function startCore(
     engine: started.engine,
     writes,
     billing,
+    settings,
+    view,
     ...(host ? { modules: host } : {}),
     ...(sd ? { sources: sourcesApi(sd) } : {}),
     ...(http ? { http } : {}),
@@ -200,6 +224,8 @@ export async function startCore(
     },
     async close() {
       await http?.stop();
+      await hostApply.close();
+      await view.close();
       await consumer.close();
       await scheduler.close();
       await sourcesReconciling;

@@ -176,7 +176,7 @@ test("concurrent replay sends once", async () => {
 
 test("a key the adapter never received is closed by its status", async () => {
   const w = await world();
-  expect(await w.client.status({ connection: "t", effectKey: "k1" })).toBe("failed");
+  expect(await w.client.status({ ws: w.g.ws, connection: "t", effectKey: "k1" })).toBe("failed");
   expect(await w.send(SIGNED, w.auth(SIGNED))).toMatchObject({ outcome: "failed" });
   expect(await w.g.vendorCalls()).toBe(0);
 }, 60_000);
@@ -212,7 +212,7 @@ test("adapter killed after dispatch answers unknown", async () => {
   const replay = w.auth(write.args, { writeId: write.id, effectKey: write.effect_key });
   expect(await w.send(write.args, replay)).toMatchObject({ outcome: "unknown" });
   expect(StatusAnswer.parse(await w.call(STATUS_TOOL, { workspace: w.g.ws, effectKey: write.effect_key }))).toEqual({ state: "unknown" });
-  expect(await w.client.status({ connection: "t", effectKey: write.effect_key })).toBe("unknown");
+  expect(await w.client.status({ ws: w.g.ws, connection: "t", effectKey: write.effect_key })).toBe("unknown");
   expect(await w.g.vendorCalls()).toBe(1);
 }, 90_000);
 

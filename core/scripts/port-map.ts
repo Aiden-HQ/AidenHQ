@@ -234,7 +234,9 @@ function mapConnection(name: string, c: Obj, ctx: Ctx, signinFor: Obj | undefine
   for (const k of ["named", "app"] as const) if (strs(tools[k]).length) out[k] = strs(tools[k]);
   const review: Obj = {};
   for (const t of strs(tools.unreviewed)) review[t] = "none";
+  // `owner` is a list of tools every call of which waits for the owner, or a map from a tool to a setting that decides it.
   for (const t of strs(tools.owner)) review[t] = "owner";
+  for (const [t, v] of entries(tools.owner)) review[t] = typeof v === "string" && /^\$\{settings\.[A-Za-z0-9_.-]+\}$/.test(v) ? v : "owner";
   if (Object.keys(review).length) out.review = review;
   conn.tools = out;
   const sends: Obj = {};
@@ -446,6 +448,12 @@ function mapAgents(L: Obj, f: Findings, out: Obj, assets: string[]): void {
     f.closed(["agents", key], a, AGENT_KEYS);
     const copy = pick(a, AGENT_KEEP);
     if (a.reasoning_effort !== undefined) copy.effort = a.reasoning_effort;
+    // A legacy agent's `models` is the allow-list of model ids it may be run with, not the per-provider picks the loader stores
+    // from `models` (core/models AgentModels); copying it would make the loader read a list as picks. Drop it with a note.
+    if (Array.isArray(a.models)) {
+      delete copy.models;
+      f.note(["agents", key, "models"], `a legacy model allow-list (${strs(a.models).length} ids) is not the per-provider picks a protocol 2 agent stores`, "an agent's model is picked per provider in `models` as { openrouter|chatgpt|claude: { model, effort } }, or leave it to role:default");
+    }
     for (const [k, why] of Object.entries(AGENT_DROPPED)) {
       if (a[k] !== undefined) f.note(["agents", key, k], `${k} is dropped: ${why}`, "re-express it as a routine, a grant or a prompt when the agent needs the behaviour");
     }

@@ -201,7 +201,7 @@ export async function register(d: OAuthNet, ep: Endpoints, redirectUri: string):
 }
 
 /** The browser's sign-in address, with a fresh PKCE verifier and state for the caller to keep. */
-export async function authorize(ep: Endpoints, o: { client: string; redirectUri: string; resource?: string; scopes: string[] }): Promise<{ url: string; verifier: string; state: string }> {
+export async function authorize(ep: Endpoints, o: { client: string; redirectUri: string; resource?: string; scopes: string[]; separator?: string; params?: Record<string, string> }): Promise<{ url: string; verifier: string; state: string }> {
   const scopes = o.scopes.filter((s) => s !== "offline_access");
   // A declared offline_access is kept; discovery only adds it where the vendor offers it.
   const asked = o.scopes.includes("offline_access") ? o.scopes : scopes.length && ep.offline ? [...scopes, "offline_access"] : scopes;
@@ -213,20 +213,44 @@ export async function authorize(ep: Endpoints, o: { client: string; redirectUri:
       clientInformation: { client_id: o.client },
       redirectUrl: o.redirectUri,
       state,
-      ...(asked.length ? { scope: asked.join(" ") } : {}),
+      ...(asked.length ? { scope: asked.join(o.separator ?? " ") } : {}),
       ...(o.resource ? { resource: o.resource } : {}),
     });
     // The SDK appends `prompt=consent` for offline_access; one space-separated prompt keeps an endpoint's own value too.
     const url = a.authorizationUrl;
     const prompts = url.searchParams.getAll("prompt");
     if (prompts.length > 1) url.searchParams.set("prompt", [...new Set(prompts.flatMap((p) => p.split(" ")).filter(Boolean))].join(" "));
+    // A vendor's own parameters go on the endpoint, never replacing one the flow itself sets.
+    for (const [k, v] of Object.entries(o.params ?? {})) if (!url.searchParams.has(k)) url.searchParams.set(k, v);
     return { url: url.toString(), verifier: a.codeVerifier, state };
   } catch (err) {
     throw new SignInError(vendorWords(err, 0));
   }
 }
 
-export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: string; verifier: string; redirectUri: string; client: Client; resource?: string }): Promise<Pair> {
+// A token answer in the standard shape; a refusal or an answer without a token throws. `tokenIn` names a vendor that
+// nests its user token (Slack's `authed_user`), which the SDK's schema won't accept, so its answer is read directly.
+function parsePair(raw: Record<string, unknown>, tokenIn?: "authed_user", now = Date.now()): Pair {
+  if (typeof raw.error === "string") throw new SignInError(`the vendor refused: ${String(raw.error_description ?? raw.error).slice(0, 200)}`);
+  const nested = tokenIn ? raw[tokenIn] : undefined;
+  const from: Record<string, unknown> = tokenIn ? (typeof nested === "object" && nested !== null && !Array.isArray(nested) ? Object.fromEntries(Object.entries(nested)) : {}) : raw;
+  const access = str(from.access_token);
+  if (!access) throw new SignInError("the vendor's answer had no access token");
+  const expiresIn = Number(from.expires_in ?? raw.expires_in);
+  const refresh = str(from.refresh_token);
+  const scope = str(from.scope) ?? str(raw.scope);
+  return { access_token: access, ...(refresh ? { refresh_token: refresh } : {}), ...(Number.isFinite(expiresIn) && expiresIn > 0 ? { expires_at: now + expiresIn * 1000 } : {}), ...(scope ? { scope } : {}) };
+}
+
+export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: string; verifier: string; redirectUri: string; client: Client; resource?: string; tokenIn?: "authed_user" }): Promise<Pair> {
+  // A vendor that nests its user token reads its answer directly; every other vendor takes the SDK's strict token answer.
+  if (o.tokenIn) {
+    const form = new URLSearchParams({ grant_type: "authorization_code", code: o.code, client_id: o.client.id, code_verifier: o.verifier, redirect_uri: o.redirectUri, ...(o.resource ? { resource: o.resource } : {}) });
+    if (o.client.secret) form.set("client_secret", o.client.secret);
+    const r = await postForm(d, tokenEndpoint, form);
+    if (!r.ok && typeof r.body.error !== "string") throw new SignInError(`the vendor refused the sign-in (${r.status})`);
+    return parsePair(r.body, o.tokenIn);
+  }
   const tr = tracked(d.net);
   try {
     const t = await exchangeAuthorization(tokenEndpoint, {
@@ -247,10 +271,26 @@ export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: st
 
 // A refresh: the new pair, `refused` when the vendor said no (the owner must connect again), or a throw for a failure
 // that may pass (a 5xx, a rate limit, a timeout).
-export async function refresh(d: OAuthNet, t: StoredToken): Promise<Pair | { refused: string }> {
+export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_user"): Promise<Pair | { refused: string }> {
   if (!t.refresh_token || !t.token_endpoint || !t.client_id) return { refused: "the sign-in has no refresh token" };
   // A refresh token goes only to an https token endpoint (one saved before this check included).
   if (!secureUrl(d.net, t.token_endpoint)) return { refused: "the saved token endpoint isn't https" };
+  // A vendor that nests its user token is read directly; the answer's shape is not one the SDK's schema takes.
+  if (tokenIn) {
+    const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: t.client_id });
+    if (t.client_secret) form.set("client_secret", t.client_secret);
+    if (t.resource) form.set("resource", t.resource);
+    const r = await postForm(d, t.token_endpoint, form);
+    // A 5xx or a rate limit may pass: neither says the grant was revoked.
+    if (r.status >= 500 || r.status === 429) throw new SignInError(`the token endpoint answered ${r.status}`);
+    try {
+      if (!r.ok && typeof r.body.error !== "string") return { refused: `the token endpoint answered ${r.status}` };
+      const p = parsePair(r.body, tokenIn);
+      return { ...p, refresh_token: p.refresh_token ?? t.refresh_token, scope: p.scope ?? t.scope };
+    } catch (err) {
+      return { refused: err instanceof Error ? err.message : String(err) };
+    }
+  }
   const tr = tracked(d.net);
   try {
     const n = await refreshAuthorization(t.token_endpoint, {

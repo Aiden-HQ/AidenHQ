@@ -8,7 +8,7 @@ cite them) for any change under `core/`.
   store); only migrations and test fixtures use the login role (the owner store). Enforced by: `core/test/flows/schema.test.ts`.
 - **[R:core.functional-core]** Every branching lifecycle is a pure reducer in its module's `decide.ts`; the module's shell
   loads state, calls the reducer and applies the result. A `decide*.ts` file and `core/src/kinds/` import only `zod`, the
-  kinds entry, the SDK's contract types (`core/sdk/src/source.ts`, `module.ts`) and their own module's `decide*.ts`. Enforced by: `.dependency-cruiser.mjs` (`pure-core`).
+  kinds entry, the SDK's contract files (`core/sdk/src/source.ts`, `module.ts`, `manifest.ts`) and their own module's `decide*.ts`. Enforced by: `.dependency-cruiser.mjs` (`pure-core`).
 - **[R:core.state-in-sql]** Stored invariants are SQL constraints (checks, unique and partial unique indexes, foreign
   keys), not code checks before a write. A transition is one conditional `UPDATE` whose `WHERE` is its guard; zero rows
   means it lost and returns a `Refusal`.
@@ -71,6 +71,11 @@ cite them) for any change under `core/`.
 - **[R:core.writes-through-executor]** Module code never sends a mutating vendor request with a credential: a
   credentialed host request may use GET or HEAD, a declared read POST or a named GraphQL query document, and every
   mutation is planned and sent by the kernel's write executor. Enforced by: `core/test/flows/host-api.test.ts`.
+- **[R:core.module-powers]** Every module power is a declaration the core loads generically: agents, grants, routines,
+  recipes, skills, prompts, labels and points become rows in the module revision's own transaction, and no module's
+  name appears in kernel code. A local module has exactly an official module's powers apart from `PRODUCT_ONLY`; a
+  third-party module's agents keep writes only on their own module's connections. Enforced by:
+  `core/test/flows/declarations.test.ts`.
 - **[R:core.adapter-signed-sends]** A foreign-runtime adapter (a process holding a vendor session that can write as the
   user) runs a write only with the kernel's Ed25519 `SendAuth` for exactly that call: its connection, tool, effect key
   and arguments' digest, unexpired, and for a signed tool the agent signature its signed field must close with. Every
@@ -78,10 +83,23 @@ cite them) for any change under `core/`.
   the vendor call, so a replay, a duplicate or a restart never calls the vendor twice and a send cut off mid-call stays
   `unknown`. Adapters hold only the public key and their own session; every call carries the adapter's own bearer.
   Enforced by: `core/test/restart/signed-send.test.ts`.
+- **[R:core.one-executor]** Every vendor write, whatever its origin, is sent by the module host's one executor. It
+  re-reads the write row, recomputes its digest, checks a signing tool's field against the signature recorded at
+  intent (`core.writes.signed`), then sends exactly the stored request with the row's own connection and account. Once a
+  request may have left, only a documented no-effect rejection (a 401 or 403, a JSON-RPC parameter error, the
+  connection's `no_effect`) is `failed`; anything else is `unknown`, and a re-created MCP session never replays a write.
+  A module's own write tool is recorded with a kernel receipt (`core.module_receipts`), which proves it after a restart.
+  Enforced by: `core/test/flows/executor.test.ts`, `core/test/flows/executor-http.test.ts`, `core/test/restart/hung-worker.test.ts`.
+- **[R:core.sends-declared]** Every write and destructive tool declares exactly one send: `signs` (the field the kernel
+  signs), `none` or `refuse`, each with its reason. A vendor tool whose signed field, existence or read hint changes
+  upstream is held off (`core.tools.drift`: never offered, refused by `authorize`) with the connection's problem naming
+  it, and is never called unsigned. Enforced by: `core/sdk/test/manifest.test.ts`, `core/test/flows/executor.test.ts`.
 - **[R:core.zdr-one-builder]** One provider-neutral builder, `models` `buildRequest`, makes every model request body,
-  for every caller; a provider's `send` only finishes that body for its vendor. The OpenRouter provider is the only place
-  an OpenRouter body is finished, and it always sets `provider: { zdr: true, ignore: IGNORED_UPSTREAMS }`. Enforced by:
-  `core/test/flows/models.test.ts`, `core/test/flows/providers.test.ts`.
+  for every caller; a provider's `send` only finishes that body for its vendor. The routing every OpenRouter body carries
+  is one value, `models` `ZDR_ROUTING` (`{ zdr: true, ignore: IGNORED_UPSTREAMS }`): the OpenRouter provider writes it
+  last, and the sandbox gateway, which passes a box's harness requests through unbuilt, overwrites any `provider` the box
+  sent with it. Enforced by: `core/test/flows/models.test.ts`, `core/test/flows/providers.test.ts`,
+  `core/test/flows/sandbox-gateway.test.ts`.
 - **[R:core.stable-prefix]** A model request's prefix is byte-stable per agent: the rules and loop (or chat) prompt, the
   `first` module prompts, the handbook, the other module prompts that apply, the skills index and the tools sorted by
   name, each sorted in byte order. Everything that varies (the time, memory, the task, the thread, the inputs) follows as
@@ -108,6 +126,11 @@ cite them) for any change under `core/`.
   are self-tasks with `due`, and destructive tools are not offered there. Each send detaches an unknown delivery, or an
   escalated one, to a self-task. The chat waits only on the owner's own reply to `ask` and on a plan-limit pause.
   Enforced by: `core/test/flows/chat.test.ts`.
+- **[R:core.evals-on-recorded-tasks]** A change to a prompt file, a model pick or the loop's render cites an eval
+  report on recorded tasks (`core/evals`, `bun run eval`), run on the owner's Mac from the private fixture store with the
+  capped eval key and OpenRouter ZDR: it matches or beats today on the pass rules fixed in `core/evals/score.ts`, at 80%
+  coverage or more. Reports hold counts only; no case text enters a repo, a log or CI. See ADR 0020. Enforced by:
+  `core/test/flows/evals.test.ts`.
 - **[R:core.page-transaction]** A source page's `src_*` rows, change log, events, module state and cursor commit in one
   transaction (a page over 200 items in chunks, the cursor with the last) that takes the workspace's `events.heads` lock first, so warehouse `seq` and event positions follow commit
   order; a vendor call never runs inside a transaction, and a page from a superseded pass writes nothing. Enforced by:
@@ -119,3 +142,27 @@ cite them) for any change under `core/`.
 - **[R:core.one-live-consumer]** Each source account has one live consumer, owned by its module, and nothing reads it
   while its `source_accounts.live` flag is false; reconcile never writes that flag. Enforced by:
   `core/test/flows/sources-pass.test.ts`.
+- **[R:core.settings-revisions]** A setting, agent field, grant, schedule or module switch changes only through
+  `settings` (`save`, `undo`, the owner's save, a module writer tool's `settings.save`, and the `core.change_settings`,
+  `core.change_authority` and `core.record_decision` tools for agents). Every save locks each subject's counter in sorted
+  order and checks its base before its first write; undo is a new revision, and undoing a change to an inherited value
+  makes it inherit again. Defaults are never stored, and the loader writes manifest values only through `seedDefault`.
+  An agent's change is rated from the effective change read under those locks, the rating is bound into the write's
+  digest and rechecked at execute. Reads that gate money or authority (spend limits, autonomy) read the row in their own
+  transaction, never the in-memory view. Enforced by: `core/test/flows/settings-revisions.test.ts`,
+  `core/test/flows/settings-authority.test.ts`, `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`.
+- **[R:core.sandbox-one-record]** A sandbox's state lives only in `core.sandboxes`. The launcher keeps none: container
+  names and labels (sandbox id and generation) are its only memory, and its run folders hold runner output only. After
+  any restart a sandbox is found by its id, never by a remembered process. Enforced by: `core/test/flows/sandbox-decide.test.ts`,
+  `.dependency-cruiser.mjs` (`launcher-standalone`, `sandbox-launcher-protocol-only`).
+- **[R:core.box-token]** A box's one credential is its sandbox token, bound to its sandbox id and generation and
+  verified against the `core.sandboxes` row on every call: valid only while the row is at that generation and launching
+  or running, and, for a session, while its work item is live. It never names an attempt, so it survives lease
+  reclaims, retries and contract successors and dies with a relaunch. No vendor credential ever enters a box. Enforced
+  by: `core/test/flows/identity.test.ts`, `core/test/flows/sandbox-gateway.test.ts`.
+- **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own
+  `.aidenhq/computer.yaml`, read at launch from the default-branch head; the core assumes no repo, toolchain or host.
+  Enforced by: `core/test/flows/sandbox-decide.test.ts`.
+- **[R:core.evidence-bound]** A coding session is `done` only when every check its repo declares ran at the final head
+  on a clean tree and passed; missing evidence never passes, and the caller cannot narrow the declared set. Enforced by:
+  `core/test/flows/sandbox-decide.test.ts`.

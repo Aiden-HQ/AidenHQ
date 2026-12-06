@@ -56,7 +56,9 @@ export function hostMatches(pattern: string, host: string, port: string): boolea
 type Conn = NonNullable<LoadedModule["manifest"]["connections"]>[string];
 // The hosts a connection's credential may go to: its transport's own host and the hosts it declares.
 function connectionHosts(c: Conn): string[] {
-  const own = c.transport.kind === "mcp" ? [new URL(c.transport.url).host] : c.transport.kind === "http" ? [new URL(c.transport.base).host] : [];
+  // An address still waiting on its setting names no host yet.
+  const hostOf = (u: string) => (URL.canParse(u) ? [new URL(u).host] : []);
+  const own = c.transport.kind === "mcp" ? hostOf(c.transport.url) : c.transport.kind === "http" ? hostOf(c.transport.base) : [];
   return [...own, ...(c.hosts ?? [])];
 }
 
@@ -77,6 +79,11 @@ type FetchArgs = z.infer<typeof Fetch>;
 // a request carrying one may read (GET, HEAD, a declared read POST or a named query), never write.
 async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ url: URL; method: string; headers: Record<string, string>; body?: Buffer }> {
   const m = call.module.manifest;
+  // The module's own connection with its settings resolved: the worker's copy of the manifest still holds placeholders.
+  const ownConnection = (name: string) => {
+    const owner = d.registry.ownerOf(name);
+    return owner?.name === call.module.name ? owner.manifest.connections?.[name] : undefined;
+  };
   let url: URL;
   try {
     url = new URL(a.url);
@@ -102,7 +109,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
   if (a.credential) {
     if (!call.bound) refuse("this call is bound to no connection, so it carries no credential");
     const bound = call.bound ?? refuse("unreachable");
-    const conn = m.connections?.[bound.connection] ?? refuse(`connection ${bound.connection} is not this module's`);
+    const conn = ownConnection(bound.connection) ?? refuse(`connection ${bound.connection} is not this module's`);
     if (!secureAt(connectionHosts(conn))) refuse(`${url.origin} is not an https origin of connection ${bound.connection}`);
     const creds = (await d.credentials.headers(bound)) ?? refuse(`connection ${bound.connection} has no credential for account ${bound.account}: connect it`);
     for (const k of Object.keys(creds)) if (Object.keys(headers).some((h) => h.toLowerCase() === k.toLowerCase())) refuse(`header ${k} is the kernel's to set`);
@@ -117,7 +124,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
     headers[decl.header] = `${decl.prefix ?? ""}${value}`;
     injected = true;
   } else {
-    const bound = call.bound ? m.connections?.[call.bound.connection] : undefined;
+    const bound = call.bound ? ownConnection(call.bound.connection) : undefined;
     if (!at([...(m.http?.hosts ?? []), ...(bound ? connectionHosts(bound) : [])])) refuse(`${host} is not a declared host of module ${call.module.name}`);
   }
   if (injected) for (const k of Object.keys(a.headers ?? {})) if (!readHeader(k)) refuse(`header ${k} may not ride on a credentialed request`);

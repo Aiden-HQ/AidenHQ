@@ -1,0 +1,371 @@
+// Hybrid task search (docs/design/task-search.md): one core.task_search row per task, kept by an indexer that follows the
+// event log, and one query that fuses Postgres full text with cosine similarity over embeddings by reciprocal rank.
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { read } from "../events/index.ts";
+import { TaskId, WorkspaceId, type Refusal } from "../kinds/index.ts";
+import type { KeyedStatus } from "../policy/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+import { serialPass } from "../work/index.ts";
+import { ModelError, type Receipt } from "../models/index.ts";
+
+export type DocInput = {
+  identifier: string;
+  title: string;
+  labels: string[];
+  project: string | null;
+  agent: string | null;
+  description: string;
+  comments: string[];
+  prs: { repo: string; number: number; title: string }[];
+  paths: string[];
+  final: string;
+};
+type Extra = { summary: string; tags: string[] } | null;
+
+const DESCRIPTION = 4000;
+const COMMENTS = 4000;
+const FINAL = 2000;
+const PATHS = 60;
+const EMBED_CHARS = 8000;
+const DIMENSIONS = 3072;
+const THRESHOLD = 0.3;
+const RRF_K = 60;
+const PER_SIDE = 50;
+const BATCH = 500;
+const EMBED_BATCH = 20;
+const REFUSED_COOLDOWN_MS = 60_000;
+const QUERY_EMBED_MS = 2_500;
+
+const head = (s: string, n: number) => (s.length <= n ? s : [...s].slice(0, n).join(""));
+const tail = (s: string, n: number) => (s.length <= n ? s : [...s].slice(-n).join(""));
+
+export const taskIdentifier = (number: number) => `T-${number}`;
+export const headLine = (d: Pick<DocInput, "identifier" | "title">) => `${d.identifier} ${d.title}`;
+
+// Keyword-only terms, never embedded: the status, each path's segments and basenames without extension (Postgres keeps
+// `kernel/src/jobs.ts` as one token) and the identifier's bare number (`T-12` tokenizes as `t`, `-12`).
+export function keywordTerms(d: Pick<DocInput, "identifier" | "paths"> & { status?: string }): string {
+  const out = new Set<string>(d.status ? [d.status] : []);
+  for (const p of d.paths.slice(0, PATHS)) {
+    for (const seg of p.split("/").filter(Boolean)) {
+      out.add(seg);
+      const dot = seg.lastIndexOf(".");
+      if (dot > 0) out.add(seg.slice(0, dot));
+    }
+  }
+  const n = /-(\d+)$/.exec(d.identifier)?.[1];
+  if (n) out.add(n);
+  return [...out].join(" ");
+}
+
+// The outcome comes before the comments so the embedding cut never drops how the task ended.
+function fields(d: DocInput, extra: Extra): [marker: string, text: string][] {
+  const out: [string, string][] = [];
+  const put = (marker: string, text: string) => {
+    if (text.trim()) out.push([marker, text]);
+  };
+  put("labels", d.labels.join(", "));
+  put("project", d.project ?? "");
+  put("agent", d.agent ?? "");
+  for (const pr of d.prs) put("PR", `${pr.repo}#${pr.number} ${pr.title} https://github.com/${pr.repo}/pull/${pr.number}`);
+  put("files", d.paths.slice(0, PATHS).join(" "));
+  put("summary", extra?.summary ?? "");
+  put("tags", (extra?.tags ?? []).join(", "));
+  put("", head(d.description.trim(), DESCRIPTION));
+  put("outcome", head(d.final.trim(), FINAL));
+  put("comments", tail(d.comments.map((c) => c.trim()).filter(Boolean).join("\n---\n"), COMMENTS));
+  return out;
+}
+
+export const buildDoc = (d: DocInput, extra: Extra = null) => [headLine(d), ...fields(d, extra).map(([m, t]) => (m ? `${m}: ${t}` : t))].join("\n");
+export const keywordText = (d: DocInput, extra: Extra = null) => fields(d, extra).map(([, t]) => t).join("\n");
+export const embedText = (doc: string) => head(doc, EMBED_CHARS);
+// What an embedding was made from: a row is embedded when its `embed_hash` equals this.
+export const contentHash = (doc: string, model: string) => createHash("sha256").update(`${model}\n${embedText(doc)}`).digest("hex");
+
+const PATH_KEYS = new Set(["path", "paths", "file", "files", "file_path", "filepath", "filename"]);
+// The paths a write names in its arguments, whatever the tool: strings under a path-like key, in lists and nested objects.
+function pathsOf(args: unknown, depth = 0, under = false): string[] {
+  if (depth > 4) return [];
+  if (typeof args === "string") return under && args.length <= 300 && !/\s/.test(args) ? [args] : [];
+  if (Array.isArray(args)) return args.flatMap((a) => pathsOf(a, depth + 1, under));
+  if (args && typeof args === "object") return Object.entries(args).flatMap(([k, v]) => pathsOf(v, depth + 1, PATH_KEYS.has(k.toLowerCase())));
+  return [];
+}
+
+const PULL = /github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/;
+// A pull request a delivered write opened, read from the vendor's answer (`html_url`, `title`).
+export function prOf(args: unknown, result: unknown): { repo: string; number: number; title: string } | undefined {
+  const r = z.looseObject({ html_url: z.string(), title: z.string().optional() }).safeParse(result);
+  const m = r.success ? PULL.exec(r.data.html_url) : null;
+  if (!r.success || !m?.[1] || !m[2]) return undefined;
+  const a = z.looseObject({ title: z.string().optional() }).safeParse(args);
+  return { repo: m[1], number: Number(m[2]), title: r.data.title ?? (a.success ? a.data.title : undefined) ?? "" };
+}
+
+const TaskRow = z.object({ number: z.coerce.number(), title: z.string(), body: z.string(), status: z.string(), labels: z.array(z.string()), project: z.string().nullable(), agent: z.string().nullable() });
+const WriteRow = z.object({ args: z.unknown(), outcome: z.unknown() });
+
+async function loadDocInput(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<{ input: DocInput; status: string } | undefined> {
+  const t = await tx.query(
+    `select t.number, t.title, t.body, t.status, t.labels, p.name as project, a.name as agent
+     from core.tasks t left join core.projects p on p.workspace_id = t.workspace_id and p.id = t.project_id
+       left join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
+     where t.workspace_id = $1 and t.id = $2`,
+    [ws, task],
+  );
+  if (!t.rows[0]) return undefined;
+  const r = TaskRow.parse(t.rows[0]);
+  const comments = await tx.query("select body from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' order by at, id", [ws, task]);
+  const writes = await tx.query("select args, outcome from core.writes where workspace_id = $1 and task_id = $2 and state = 'delivered' order by created_at", [ws, task]);
+  const final = await tx.query(
+    `select m.output->>'text' as text from core.model_outputs m join core.attempts a on a.workspace_id = m.workspace_id and a.work_item = m.work_item
+     where m.workspace_id = $1 and a.task_id = $2 and m.output->>'kind' = 'final' order by m.at desc limit 1`,
+    [ws, task],
+  );
+  const ws2 = writes.rows.map((x) => WriteRow.parse(x));
+  const paths = [...new Set(ws2.flatMap((x) => pathsOf(x.args)))];
+  const prs = ws2.flatMap((x) => prOf(x.args, x.outcome) ?? []);
+  const input: DocInput = {
+    identifier: taskIdentifier(r.number),
+    title: r.title,
+    labels: r.labels,
+    project: r.project,
+    agent: r.agent,
+    description: r.body,
+    comments: comments.rows.map((c) => z.string().parse(c.body)),
+    prs,
+    paths,
+    final: z.string().nullish().parse(final.rows[0]?.text) ?? "",
+  };
+  return { input, status: r.status };
+}
+
+const vec = (v: number[] | null) => (v ? `[${v.join(",")}]` : null);
+
+// The only writer of a row: rebuilds it from the task's current state. An unchanged embedded text keeps its vector.
+export async function indexTask(tx: Tx, ws: WorkspaceId, task: TaskId, model: string): Promise<void> {
+  const loaded = await loadDocInput(tx, ws, task);
+  if (!loaded) return;
+  const prev = await tx.query("select summary, tags from core.task_search where workspace_id = $1 and task_id = $2", [ws, task]);
+  const old = z.object({ summary: z.string().nullable(), tags: z.array(z.string()).nullable() }).safeParse(prev.rows[0]);
+  const extra: Extra = old.success && old.data.summary ? { summary: old.data.summary, tags: old.data.tags ?? [] } : null;
+  const doc = buildDoc(loaded.input, extra);
+  const hash = contentHash(doc, model);
+  await tx.query(
+    `insert into core.task_search (workspace_id, task_id, doc, tsv, content_hash)
+     values ($1, $2, $3, setweight(to_tsvector('simple', $4), 'A') || to_tsvector('simple', $5) || to_tsvector('simple', $6), $7)
+     on conflict (workspace_id, task_id) do update set
+       doc = excluded.doc, tsv = excluded.tsv, content_hash = excluded.content_hash, updated_at = now(),
+       embed_tries = case when core.task_search.content_hash = excluded.content_hash then core.task_search.embed_tries else 0 end,
+       embed_after = case when core.task_search.content_hash = excluded.content_hash then core.task_search.embed_after end,
+       embedding = case when core.task_search.embed_hash = excluded.content_hash then core.task_search.embedding end,
+       model = case when core.task_search.embed_hash = excluded.content_hash then core.task_search.model end,
+       embed_hash = case when core.task_search.embed_hash = excluded.content_hash then core.task_search.embed_hash end`,
+    [ws, task, doc, headLine(loaded.input), keywordText(loaded.input, extra), keywordTerms({ ...loaded.input, status: loaded.status }), hash],
+  );
+}
+
+export type Embedded = { vectors: number[][]; receipt: Receipt };
+export type SearchPorts = {
+  model: string;
+  /** Absent: no provider serves embeddings, so every row stays keyword-only. */
+  embed?: (texts: string[], x: { effectKey: string; signal?: AbortSignal }) => Promise<Embedded>;
+  billing: {
+    reserveKeyed(tx: Tx, ws: WorkspaceId, o: { key: string; component: string; estimateUsd: number }): Promise<{ id: string; fresh: boolean; status: KeyedStatus } | Refusal>;
+    settleKeyed(tx: Tx, ws: WorkspaceId, key: string, receipt: Receipt): Promise<void>;
+  };
+};
+
+// Input tokens at about three characters each, at the model's list price, doubled.
+const estimateUsd = (text: string) => (Math.ceil(text.length / 3) * 0.13 * 2) / 1e6;
+const refused = (r: unknown): r is Refusal => typeof r === "object" && r !== null && "kind" in r && r.kind === "refused";
+const zero = (model: string): Receipt => ({ model, tokens: { input: 0, cached: 0, output: 0 }, costUsd: 0 });
+
+const Stale = z.object({ task_id: TaskId, content_hash: z.string(), doc: z.string(), embed_tries: z.number() });
+const BACKOFF_MS = 60_000;
+const BACKOFF_CAP_MS = 3_600_000;
+
+type Tried = { out: Embedded | undefined; unsent: boolean };
+async function embedOnce(embed: NonNullable<SearchPorts["embed"]>, text: string, key: string, signal?: AbortSignal): Promise<Tried> {
+  try {
+    return { out: await embed([text], { effectKey: key, ...(signal ? { signal } : {}) }), unsent: false };
+  } catch (e) {
+    console.error("search: embedding failed", String(e instanceof Error ? e.message : e).slice(0, 200));
+    return { out: undefined, unsent: e instanceof ModelError && e.unsent };
+  }
+}
+// A call that may have reached the vendor and failed keeps its reservation: the reconciler settles it at the estimate.
+async function settle(tx: Tx, p: SearchPorts, at: { ws: WorkspaceId; key: string }, r: Tried): Promise<void> {
+  if (r.out) await p.billing.settleKeyed(tx, at.ws, at.key, r.out.receipt);
+  else if (r.unsent) await p.billing.settleKeyed(tx, at.ws, at.key, zero(p.model));
+}
+
+// Embeds rows whose text changed. The reservation commits before the provider is called and the vector lands with the
+// settlement. A failed call leaves the row keyword-only and retries after a backoff (a minute, doubling, to an hour), each
+// retry under its own spend key; a spend refusal leaves it stale, and the pass tries again after a cooldown.
+async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId): Promise<"refused" | undefined> {
+  const embed = p.embed;
+  if (!embed) return;
+  const { rows } = await store.pool.query(
+    "select task_id, content_hash, doc, embed_tries from core.task_search where workspace_id = $1 and embed_hash is distinct from content_hash and (embed_after is null or embed_after <= now()) order by updated_at limit $2",
+    [ws, EMBED_BATCH],
+  );
+  for (const row of rows.map((r) => Stale.parse(r))) {
+    const key = `embed:${row.task_id}:${row.content_hash}${row.embed_tries ? `:${row.embed_tries}` : ""}`;
+    const text = embedText(row.doc);
+    const held = await store.tx((tx) => p.billing.reserveKeyed(tx, ws, { key, component: "search", estimateUsd: estimateUsd(text) }));
+    if (refused(held)) return "refused";
+    // Never over a row another pass already embedded for this text.
+    const mark = (tx: Tx, v: number[]) =>
+      tx.query(
+        `update core.task_search set embedding = $4::vector, embed_hash = content_hash, model = $5
+         where workspace_id = $1 and task_id = $2 and content_hash = $3 and embed_hash is distinct from content_hash`,
+        [ws, row.task_id, row.content_hash, vec(v), p.model],
+      );
+    // No vector: the row stays keyword-only and the next attempt waits out a backoff, under a new key.
+    const fail = (tx: Tx) =>
+      tx.query(
+        `update core.task_search set embed_tries = embed_tries + 1, embed_after = now() + least($4::float8 * power(2, least(embed_tries, 6)), $5::float8) * interval '1 millisecond'
+         where workspace_id = $1 and task_id = $2 and content_hash = $3 and embed_hash is distinct from content_hash and embed_tries = $6`,
+        [ws, row.task_id, row.content_hash, BACKOFF_MS, BACKOFF_CAP_MS, row.embed_tries],
+      );
+    if (!held.fresh) {
+      // A key still reserved is another pass's call, which stores its own vector; one already spent is a lost attempt.
+      if (held.status !== "reserved") await store.tx(fail);
+      continue;
+    }
+    const r = await embedOnce(embed, text, key);
+    const v = r.out?.vectors[0];
+    await store.tx(async (tx) => {
+      await settle(tx, p, { ws, key }, r);
+      if (v?.length === DIMENSIONS) await mark(tx, v);
+      else await fail(tx);
+    });
+  }
+}
+
+const Cursor = z.coerce.bigint();
+const Changed = z.object({ subjects: z.array(z.string()) });
+const AGENT_NAME = /^agent:([0-9a-f-]{36}):name$/;
+
+// Follows the event log from its own position row: every task an event names (`task.*`, `comment.*`, `write.*`,
+// `attempt.*`), and every task of an agent a `settings.changed` renamed, is rebuilt from its current state in the pass's
+// transaction, then the embedder runs.
+export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs?: number } = {}) {
+  let coolUntil = 0;
+  const indexWorkspace = async (ws: WorkspaceId) => {
+    let more = true;
+    while (more) {
+      more = await store.tx(async (tx) => {
+        await tx.query("insert into core.task_search_cursor (workspace_id) values ($1) on conflict do nothing", [ws]);
+        const locked = await tx.query("select position from core.task_search_cursor where workspace_id = $1 for update skip locked", [ws]);
+        if (!locked.rowCount) return false;
+        const after = Cursor.parse(locked.rows[0]?.position);
+        const { rows, gap, prunedThrough } = await read(tx, ws, after, { limit: BATCH });
+        // Retention removed events this indexer never saw: every task is rebuilt before the cursor moves past them.
+        const tasks = new Set<TaskId>();
+        if (gap) for (const r of (await tx.query("select id from core.tasks where workspace_id = $1", [ws])).rows) tasks.add(TaskId.parse(r.id));
+        for (const e of rows) if (e.taskId && /^(task|comment|write|attempt)\./.test(e.kind)) tasks.add(e.taskId);
+        // A renamed agent: every task it holds carries the new name.
+        const renamed = rows.filter((e) => e.kind === "settings.changed").flatMap((e) => Changed.safeParse(e.body).data?.subjects ?? []).flatMap((k) => AGENT_NAME.exec(k)?.[1] ?? []);
+        if (renamed.length) for (const r of (await tx.query("select id from core.tasks where workspace_id = $1 and assignee_agent_id = any($2::uuid[])", [ws, renamed])).rows) tasks.add(TaskId.parse(r.id));
+        for (const t of tasks) await indexTask(tx, ws, t, p.model);
+        const last = rows.at(-1)?.position;
+        const to = last !== undefined && last > prunedThrough ? last : gap ? prunedThrough : last;
+        if (to !== undefined) await tx.query("update core.task_search_cursor set position = $2 where workspace_id = $1", [ws, to.toString()]);
+        return rows.length === BATCH;
+      });
+    }
+  };
+  const pass = async () => {
+    const wss = (await store.pool.query("select id from core.workspaces")).rows.map((r) => WorkspaceId.parse(r.id));
+    for (const ws of wss) {
+      await indexWorkspace(ws);
+    }
+    embeds.kick();
+  };
+  // Embedding waits on a vendor, so it runs beside the event reader: a slow provider never holds up keyword indexing.
+  const embed = async () => {
+    const wss = (await store.pool.query("select id from core.workspaces")).rows.map((r) => WorkspaceId.parse(r.id));
+    for (const ws of wss) if (Date.now() >= coolUntil && (await embedPass(store, p, ws)) === "refused") coolUntil = Date.now() + REFUSED_COOLDOWN_MS;
+  };
+  const backstopMs = o.backstopMs ?? 5000;
+  const embeds = serialPass("search-embed", embed, backstopMs);
+  const loop = serialPass("search", pass, backstopMs);
+  const listening = store.listen("events", { notify: loop.kick, reconnected: loop.kick });
+  return {
+    // Index every pending event, then embed what changed.
+    async pass() {
+      await loop.run();
+      await embeds.run();
+    },
+    async close() {
+      await (await listening).close();
+      await loop.close();
+      await embeds.close();
+    },
+  };
+}
+
+const Hit = z.object({ id: TaskId, identifier: z.string(), title: z.string(), status: z.string(), own: z.boolean(), lex: z.number().nullable(), cos: z.number().nullable() });
+export type SearchRow = { id: TaskId; identifier: string; title: string; status: string };
+
+// The query: every typed term ANDed, each term's words as a phrase and the last term's as prefixes (so `kernel/src/jo`
+// and `dispat` match as typed), OR cosine ≥ the threshold over embedded rows. Each side brings its best 50 and the
+// union is ranked by reciprocal-rank fusion. A task whose identifier is the query ranks first and meaning adds nothing.
+export async function search(tx: Tx, ws: WorkspaceId, q: string, o: { limit: number; vector?: number[] | null; model: string }): Promise<{ rows: SearchRow[]; semantic: boolean }> {
+  const terms = q.replace(/\\/g, " ").split(/\s+/).filter(Boolean).slice(0, 32);
+  const v = o.vector ?? null;
+  if (!terms.length) return { rows: [], semantic: v !== null };
+  const { rows } = await tx.query(
+    `with q as (
+       select (select string_agg(phrase, ' & ' order by ord)::tsquery from (
+                 select ord, '(' || string_agg(w, ' <-> ' order by tok) filter (where not compound) || ' | ' || string_agg(w, ' <-> ' order by tok) || ')' as phrase
+                 from (select ord, tok, alias in ('asciihword', 'hword', 'numhword') as compound,
+                         quote_literal(lexemes[1]) || case when ord = cardinality($2::text[]) then ':*' else '' end as w
+                       from unnest($2::text[]) with ordinality as u(term, ord), ts_debug('simple', term) with ordinality as d(alias, description, token, dictionaries, dictionary, lexemes, tok)
+                       where cardinality(lexemes) > 0) l
+                 group by ord) t) as tq,
+              $3::vector as v),
+     m as (
+       select s.task_id as id, t.number, t.title, t.status, lower('t-' || t.number) = $6 as own,
+         case when q.tq is not null and s.tsv @@ q.tq then ts_rank_cd(s.tsv, q.tq) end as lex,
+         case when q.v is not null and s.embedding is not null and s.model = $4 then 1 - (s.embedding <=> q.v) end as cos
+       from core.task_search s join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id, q
+       where s.workspace_id = $1 and ((q.tq is not null and s.tsv @@ q.tq) or (q.v is not null and s.embedding is not null and s.model = $4 and 1 - (s.embedding <=> q.v) >= $5))),
+     r as (
+       select *, row_number() over (order by own desc, lex desc nulls last, id) as lr, row_number() over (order by cos desc nulls last, id) as cr, bool_or(own) over () as found
+       from m)
+     select id, 'T-' || number as identifier, title, status, own, lex, cos from r
+     where (lex is not null and lr <= $7) or (cos >= $5 and not found and cr <= $7)`,
+    [ws, terms.map((t) => t.toLowerCase()), vec(v), o.model, THRESHOLD, q.trim().toLowerCase(), PER_SIDE],
+  );
+  const hits = rows.map((r) => Hit.parse(r));
+  const rank = (key: "lex" | "cos") => new Map(hits.filter((h) => h[key] !== null).sort((a, b) => (b[key] ?? 0) - (a[key] ?? 0) || (a.id < b.id ? -1 : 1)).map((h, i) => [h.id, i + 1]));
+  const lex = rank("lex");
+  const cos = rank("cos");
+  const score = (id: TaskId) => (lex.has(id) ? 1 / (RRF_K + (lex.get(id) ?? 0)) : 0) + (cos.has(id) ? 1 / (RRF_K + (cos.get(id) ?? 0)) : 0);
+  const ranked = hits.sort((a, b) => Number(b.own) - Number(a.own) || score(b.id) - score(a.id) || (a.id < b.id ? -1 : 1)).slice(0, o.limit);
+  return { rows: ranked.map((h) => ({ id: h.id, identifier: h.identifier, title: h.title, status: h.status })), semantic: v !== null };
+}
+
+// The query's own embedding, billed under `embed:q:<request id>` (a retried request never pays twice). Null when no
+// provider embeds, the spend limit refuses, or the call fails: the query then runs on keywords only.
+export async function queryVector(store: Store, p: SearchPorts, ws: WorkspaceId, q: string, requestId: string): Promise<number[] | null> {
+  if (!p.embed || !q.trim()) return null;
+  const text = q.slice(0, 2000);
+  const key = `embed:q:${requestId}`;
+  const held = await store.tx((tx) => p.billing.reserveKeyed(tx, ws, { key, component: "search", estimateUsd: estimateUsd(text) }));
+  if (refused(held) || !held.fresh) return null;
+  const r = await embedOnce(p.embed, text, key, AbortSignal.timeout(QUERY_EMBED_MS));
+  await store.tx((tx) => settle(tx, p, { ws, key }, r));
+  const v = r.out?.vectors[0];
+  return v?.length === DIMENSIONS ? v : null;
+}
+
+export async function searchTasks(store: Store, p: SearchPorts, ws: WorkspaceId, q: string, o: { limit: number; requestId: string }): Promise<{ rows: SearchRow[]; semantic: boolean }> {
+  const vector = await queryVector(store, p, ws, q, o.requestId);
+  return store.tx((tx) => search(tx, ws, q, { limit: o.limit, vector, model: p.model }));
+}

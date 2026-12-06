@@ -35,3 +35,7 @@ export type AttemptRef = { ws: WorkspaceId; agent: AgentId; task: TaskId; attemp
 
 // One source scope: the source (its `src_<source>` schema), the connection it reads with, the account and the scope.
 export type SourceKey = { source: string; connection: string; account: string; scope: string };
+
+// A sandbox's id: the launcher names and labels its containers by it, and every restart finds the sandbox by it.
+export const SandboxId = z.string().regex(/^[a-z0-9_-]{1,64}$/).brand<"SandboxId">();
+export type SandboxId = z.infer<typeof SandboxId>;

@@ -1,0 +1,36 @@
+# Recorded-task evals
+
+Replays recorded Intake batches and chief-of-staff jobs on the new loop and scores them against today (ADR 0020,
+`[R:core.evals-on-recorded-tasks]`). It runs only on the owner's Mac.
+
+## Run
+
+```sh
+bun run db                                    # Postgres 18 for the throwaway replay databases
+export OPENROUTER_EVAL_KEY_FILE=…/openrouter_eval_key   # the capped eval key, chmod 600; never openrouter_key
+bun run eval --workload intake --from 2026-12-05 --to 2026-12-09
+bun run eval --workload aiden --from 2026-12-05 --to 2026-12-09 --model role:default,~z-ai/glm-flash-latest,~openai/gpt-luna-latest
+```
+
+Only days whose 7-day correction window has closed in the store are run (and count in coverage); with fewer than 5 such
+days it stops before any model call. `--model` takes model ids or roles, comma-separated, and runs them in parallel. `--limit n` caps the cases. Aiden cases
+replay in parallel (`--concurrency`, default 4); Intake replays its window in order, and runs its noise pass in parallel.
+
+## What it reads and what leaves the Mac
+
+- It reads `~/Development/Aiden/.private/core-rebuild-fixtures/<day>.ndjson.gz`, from the day before `--from` (the open
+  tasks it starts from) to 8 days past `--to` (the 7-day correction windows and the day they are captured), and the skills under `modules/*/skills`. Phase 8 calls `runEval` with its manifest's files.
+- Model calls go to OpenRouter with ZDR on the eval key. Answers are cached in the store's `eval-cache/`, keyed by the
+  request body, so a re-run after a scorer change costs nothing. The noise pass has its own cache namespace.
+- It prints, and writes to the store's `reports/`, one JSON report per model: counts, rates, coverage, model ids and
+  prompt revs. A report with any string over 64 characters other than a model id is refused. Only that JSON may be
+  committed (the instance repo's `baselines/`).
+
+## How a case is replayed
+
+- A connection read is served the recorded result for the same tool and arguments; anything else is `not_recorded` and
+  marks the case `tape_miss`. A write is recorded as an outcome and never sent. Core tools run for real.
+- The tools offered are those the agent was seen to call anywhere in the store, with argument schemas inferred from the
+  recorded calls; a tool name's verb decides read or write until phase 3a's manifests carry access tags.
+- A case whose tape needs a tool the new core lacks (`gh` and other shell work, the fleet tools) is `tape_incomplete`
+  and counts as uncovered. So does a job with no tape or no handbook record.
