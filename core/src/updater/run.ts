@@ -113,11 +113,10 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
         try {
           await host.migrate(s.to.images.aidenhq ?? "");
         } catch (e) {
-          // With migrations due, a lost reply is not a failed migration: once the migrator has ended, the schema says which
-          // it was. When that cannot be read the state stays `migrated` (Uncertain) and the next start asks again.
-          if (!s.dumpDue) throw e;
-          const installed = await host.migrationEnded().then(() => host.installedSchema()).catch((u: unknown) => {
-            throw new Uncertain(`the migration's outcome is unknown: ${why(u)}`);
+          // The migrator may outlive a lost reply: nothing starts until it has ended. With migrations due, the schema then says
+          // whether it applied; with none due, the failure stands. Unreadable: the state stays `migrated` for the next start.
+          const installed = await host.migrationEnded().then(() => (s.dumpDue ? host.installedSchema() : null)).catch((u: unknown) => {
+            throw new Uncertain(`the migration's outcome is unknown (${why(e)}; ${why(u)})`);
           });
           if (installed !== s.to.schema) throw e;
         }
