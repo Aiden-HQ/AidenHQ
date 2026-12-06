@@ -44,7 +44,8 @@ export type Executor = {
   execute(w: { writeId: WriteId; connection: string; tool: string; account?: string; args: unknown; rendered?: unknown; effectKey: string }): Promise<
     { outcome: "delivered"; result: unknown } | { outcome: "failed"; error: string } | { outcome: "unknown"; why: string; sent?: number[] }
   >;
-  status?(w: { ws: WorkspaceId; connection: string; effectKey: string }): Promise<"delivered" | "failed" | "unknown">;
+  // A proof of delivery may carry the recorded result (a module write's receipt).
+  status?(w: { ws: WorkspaceId; connection: string; effectKey: string }): Promise<"delivered" | "failed" | "unknown" | { delivered: unknown }>;
 };
 // The module host's side of a tool call. `ref` is absent for a write with no attempt (system, owner, module); `ws` is
 // always the write's workspace.

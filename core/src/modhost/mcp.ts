@@ -137,11 +137,13 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
     async request(connection, account, method, params, o) {
       const target = d.target(connection);
       if (!target) return { kind: "not_sent", why: `${connection} is not an MCP connection of a loaded module` };
-      const t = { ...target, timeoutMs: Math.max(1, o.timeoutMs ?? target.timeoutMs) };
+      // One deadline for the whole call: opening a session, the request and a read's one retry share it.
+      const deadline = Date.now() + Math.max(1, o.timeoutMs ?? target.timeoutMs);
+      const t = () => ({ ...target, timeoutMs: Math.max(1, deadline - Date.now()) });
       let auth: Record<string, string> = {};
-      if (t.credential) {
+      if (target.credential) {
         // A credential goes only over https (tests' net policy may allow plain http).
-        if (new URL(t.url).protocol !== "https:" && !d.net.allowHttp) return { kind: "not_sent", why: `${connection}'s server is not https, so its credential is not sent` };
+        if (new URL(target.url).protocol !== "https:" && !d.net.allowHttp) return { kind: "not_sent", why: `${connection}'s server is not https, so its credential is not sent` };
         const h = await d.credentials.headers({ connection, account }).catch((err: unknown) => {
           console.error(`modhost: the credential of ${connection} could not be had`, err);
           return undefined;
@@ -153,20 +155,30 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       const session = async (): Promise<Session | { why: string }> => {
         let s = sessions.get(key);
         if (!s) {
-          s = open(t, auth);
+          s = open(t(), auth);
           sessions.set(key, s);
         }
+        // A session other calls share is waited for only until this call's own deadline or end.
+        let stop: (why: string) => void = () => undefined;
+        const ended = new Promise<{ why: string }>((resolve) => (stop = (why) => resolve({ why })));
+        const timer = setTimeout(() => stop("the call ran past its deadline while opening a session"), Math.max(1, deadline - Date.now()));
+        const onAbort = () => stop("the call ended");
+        o.signal?.addEventListener("abort", onAbort, { once: true });
         try {
-          return await s;
+          return await Promise.race([s, ended]);
         } catch (err) {
           if (sessions.get(key) === s) sessions.delete(key);
           return { why: err instanceof Error ? err.message : String(err) };
+        } finally {
+          clearTimeout(timer);
+          o.signal?.removeEventListener("abort", onAbort);
         }
       };
       const once = async (): Promise<Posted | { kind: "session_ended" }> => {
         const s = await session();
         if ("why" in s) return { kind: "not_sent", why: s.why };
-        const r = await post(t, auth, s, { id: next++, method, params }, o.signal);
+        if (o.signal?.aborted || Date.now() >= deadline) return { kind: "not_sent", why: "the call ended before its request was sent" };
+        const r = await post(t(), auth, s, { id: next++, method, params }, o.signal);
         // A dead session, or a request that may have died with one, starts a new session next time.
         const ended = r.kind === "answer" && r.status === 404 && s.id !== undefined;
         if (ended || r.kind === "lost") sessions.delete(key);

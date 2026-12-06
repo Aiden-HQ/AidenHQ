@@ -384,7 +384,9 @@ export function startWorkers(d: WorkersDeps): Workers {
 }
 
 const errorOf = (code: number): InvokeError => {
-  if (code === ERR.method || code === ERR.refused) return "refused";
+  // ERR.method: the worker found no handler to run. ERR.refused comes from a host call refused inside a handler that
+  // was already running, so the call failed part-way.
+  if (code === ERR.method) return "refused";
   if (code === ERR.none) return "no_handler";
   return code === ERR.cancelled ? "cancelled" : "failed";
 };

@@ -96,7 +96,8 @@ function takesText(field: unknown, root: unknown, depth = 0): boolean {
 
 // Why a declared tool is held off against the upstream list, if it is. `before`: the tool as last listed, so a read
 // hint the vendor withdraws counts (MCP reads an absent hint as "may write").
-function drift(c: Connection, t: { tool: string; access: string; signs: string | null }, up: Listed | undefined, before: Listed | undefined): string | undefined {
+const HINT = "no longer says it only reads";
+function drift(c: Connection, t: { tool: string; access: string; signs: string | null }, up: Listed | undefined, before: Listed | undefined, held: string | null): string | undefined {
   if (!up) return `tool ${t.tool} is gone upstream`;
   if (t.signs) {
     const props = isMap(up.inputSchema) && isMap(up.inputSchema.properties) ? up.inputSchema.properties : {};
@@ -104,10 +105,15 @@ function drift(c: Connection, t: { tool: string; access: string; signs: string |
   }
   if (t.access === "read" && c.read_hint === "trust") {
     const hint = up.annotations?.readOnlyHint;
-    if (hint === false || (hint !== true && before?.annotations?.readOnlyHint === true)) return `tool ${t.tool} is tagged read but upstream no longer says it only reads`;
+    // A withdrawn hint holds until the vendor says read-only again.
+    const withdrawn = before?.annotations?.readOnlyHint === true || Boolean(held?.includes(HINT));
+    if (hint === false || (hint !== true && withdrawn)) return `tool ${t.tool} is tagged read but upstream ${HINT}`;
   }
   return undefined;
 }
+
+const SELECTOR = { type: "string", description: "Which connected account to use; the default account when left out.", "x-aidenhq": "account" };
+const isSelector = (schema: unknown) => isMap(schema) && isMap(schema.properties) && isMap(schema.properties.account) && schema.properties.account["x-aidenhq"] === "account";
 
 // A deadline and a signal for one call and every stage of it: a module's own call bounds a read it makes, and ending
 // that call ends the read at whatever stage it is in.
@@ -139,14 +145,15 @@ export function createToolHost(d: Deps): ToolHost {
     if (rows[0].status === "needs_connect") return refuse("not_connected", `${c.connection} is not connected: connect it in Settings → Connections`);
     let args = c.args;
     let account: string | undefined;
-    if (o.c.accounts === "many" && isMap(args) && typeof args.account === "string") {
+    const selects = o.c.transport.kind !== "mcp" || isSelector(row.input_schema);
+    if (o.c.accounts === "many" && selects && isMap(args) && typeof args.account === "string") {
       account = args.account;
       const credentialed = o.c.transport.kind === "mcp" || o.c.transport.kind === "http";
       // A named account must be one the kernel holds a credential for; it is never sent through another.
       if (credentialed && !(await d.credentials.headers({ connection: c.connection, account }).catch(() => undefined))) return refuse("unknown_account", `${c.connection} has no account ${account}`);
     }
-    // A vendor MCP server knows nothing of the kernel's accounts; the catalog adds the selector to its schema.
-    if (o.c.accounts === "many" && o.c.transport.kind === "mcp" && isMap(args)) args = Object.fromEntries(Object.entries(args).filter(([k]) => k !== "account"));
+    // A vendor MCP server knows nothing of the kernel's accounts: the selector the catalog added is taken off.
+    if (o.c.accounts === "many" && o.c.transport.kind === "mcp" && isMap(args) && isSelector(row.input_schema)) args = Object.fromEntries(Object.entries(args).filter(([k]) => k !== "account"));
     const bad = argsError(row.input_schema, args);
     if (bad) return refuse("bad_args", bad);
     if (o.m.bundle) {
@@ -237,9 +244,11 @@ export function createToolHost(d: Deps): ToolHost {
         const r = await d.mcp.request(name, "default", "tools/list", cursor ? { cursor } : {}, { write: false });
         const p = r.kind === "ok" ? ListPage.safeParse(r.result) : undefined;
         if (!p?.success) return undefined;
+        // One unreadable entry makes the whole list unusable, never a shorter one.
         for (const t of p.data.tools) {
           const l = Listed.safeParse(t);
-          if (l.success) tools.push(l.data);
+          if (!l.success) return undefined;
+          tools.push(l.data);
         }
         cursor = p.data.nextCursor;
         if (!cursor) break;
@@ -266,23 +275,28 @@ export function createToolHost(d: Deps): ToolHost {
   }
 
   async function refreshOne(name: string, m: LoadedModule, c: Connection, live: boolean): Promise<void> {
-    const listed = live ? await listOf(name, m, c) : undefined;
     const vendor = c.transport.kind === "mcp";
+    const listedLive = live ? await listOf(name, m, c) : undefined;
     await d.store.tx(async (tx) => {
+      const prev = await tx.query("select tools_seen, checked_at from core.connections where workspace_id = $1 and name = $2 for update", [d.ws, name]);
+      const before = z.array(Listed).catch([]).parse(prev.rows[0]?.tools_seen);
+      // At start the vendor's last complete list is checked against today's manifest before anything is served.
+      const listed = listedLive ?? (!live && vendor && prev.rows[0]?.checked_at ? before : undefined);
       if (listed) {
-        const prev = await tx.query("select tools_seen from core.connections where workspace_id = $1 and name = $2 for update", [d.ws, name]);
-        const before = z.array(Listed).catch([]).parse(prev.rows[0]?.tools_seen);
-        if (vendor) await tx.query("update core.connections set tools_seen = $3, checked_at = now() where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(listed)]);
+        const heldRows = await tx.query("select tool, drift from core.tools where workspace_id = $1 and connection = $2", [d.ws, name]);
+        const held = new Map(heldRows.rows.map((r) => [String(r.tool), typeof r.drift === "string" ? r.drift : null]));
+        if (vendor && listedLive) await tx.query("update core.connections set tools_seen = $3, checked_at = now() where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(listed)]);
         for (const t of toolsOf(c)) {
           const up = listed.find((l) => l.name === t.tool);
           // A code connection declares its own tools, so only a vendor's list can drift under the manifest.
-          const why = vendor ? drift(c, t, up, before.find((l) => l.name === t.tool)) : undefined;
+          const why = vendor ? drift(c, t, up, before.find((l) => l.name === t.tool), held.get(t.tool) ?? null) : undefined;
           const lead = c.lead?.[t.tool];
           let schema = isMap(up?.inputSchema) ? normaliseToolSchema(up.inputSchema) : undefined;
-          // The kernel's own account selector, for a connection holding several accounts.
+          // The kernel's own account selector, for a connection holding several accounts, unless the vendor takes an
+          // `account` of its own (then only the default account is used).
           if (vendor && c.accounts === "many" && isMap(schema)) {
             const props = isMap(schema.properties) ? schema.properties : {};
-            schema = { ...schema, properties: { ...props, account: { type: "string", description: "Which connected account to use; the default account when left out." } } };
+            if (!("account" in props)) schema = { ...schema, properties: { ...props, account: SELECTOR } };
           }
           await tx.query(
             "update core.tools set drift = $4, description = $5, input_schema = coalesce($6, input_schema) where workspace_id = $1 and connection = $2 and tool = $3",

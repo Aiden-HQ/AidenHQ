@@ -84,7 +84,7 @@ function classifyMcp(c: Connection, r: McpOutcome): Outcome {
     case "too_big":
       return { outcome: "unknown", why: `the vendor's answer ran past ${r.bytes} bytes before it could be read` };
     case "session_ended":
-      return failed("the vendor had ended the session and read nothing of the write: send it again");
+      return { outcome: "unknown", why: "the vendor answered 404 on the session: it may or may not have acted" };
     case "not_sent":
       return failed(r.why);
     case "lost":
@@ -177,8 +177,10 @@ export function createExecutor(d: Deps): Executor {
     async status(w) {
       // Another workspace's write is not this executor's to prove.
       if (w.ws !== d.ws) return "unknown";
+      // A receipt proves a module's own write whatever has become of the module since.
+      const done = await receipt(w.effectKey);
+      if (done) return { delivered: capped(done.result, { connection: w.connection, tool: "result" }) };
       const o = owner(w.connection);
-      if (o?.c.transport.kind === "worker") return (await receipt(w.effectKey)) ? "delivered" : "unknown";
       if (o?.c.transport.kind === "adapter" && d.adapter?.status) return d.adapter.status(w);
       // A vendor MCP server or an http vendor cannot prove what it received.
       return "unknown";
