@@ -127,10 +127,12 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   const revokeAtVendor = async (connection: string, held: StoredToken): Promise<boolean | undefined> => {
     const t = target(connection);
     if ("kind" in t) return undefined;
-    const found = t.oauth.endpoints?.revoke ?? (await Promise.race([discoverFor(t).then((e) => e.revoke), new Promise<undefined>((r) => void setTimeout(r, 8000))]).catch(() => undefined));
-    if (!found) return undefined;
+    const declared = t.oauth.endpoints?.revoke;
+    const found = declared ?? (await Promise.race([discoverFor(t).then((e) => e.revoke), new Promise<undefined>((r) => void setTimeout(r, 8000))]).catch(() => undefined));
+    // A discovered endpoint must be on the issuer the token came from; a declared one is the manifest's own.
+    if (!found || (!declared && (!held.issuer || !URL.canParse(held.issuer) || new URL(found).origin !== new URL(held.issuer).origin))) return undefined;
     const { client_secret: secret, ...bare } = held;
-    const sendSecret = secret !== undefined && secretMayGo(t, { id: held.client_id ?? "", secret }, found);
+    const sendSecret = secret !== undefined && (declared !== undefined || secretMayGo(t, { id: held.client_id ?? "", secret }, found));
     return revoke(net, sendSecret ? held : bare, found);
   };
   const scopesOf = (t: Target, groups?: string[]) => {

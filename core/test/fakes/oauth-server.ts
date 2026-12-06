@@ -75,6 +75,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
         case "/revoke":
           // RFC 7009: the token is a form field; `revokeStatus` makes the vendor refuse or fail.
           stats.revoked.push(form?.get("token") ?? "");
+          if (cfg.revokeStatus === 200) refreshes.delete(form?.get("token") ?? "");
           return json({}, cfg.revokeStatus);
         case "/token-moved":
           stats.followed += 1;

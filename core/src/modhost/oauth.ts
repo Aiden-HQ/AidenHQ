@@ -296,8 +296,8 @@ export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_use
 }
 
 // Revokes the sign-in's grant at the vendor (RFC 7009: the refresh token, which ends the grant, and the access token),
-// at the revocation endpoint its metadata or manifest names. Best effort: true when the vendor took at least one of the
-// tokens, false on any refusal, failure or timeout, never a throw. A vendor with its own dialect (Slack's `auth.revoke`
+// at the revocation endpoint its metadata or manifest names. Best effort: true when the vendor took the grant's token,
+// false on any refusal, failure or timeout, never a throw. A vendor with its own dialect (Slack's `auth.revoke`
 // answers 200 with `{ok: false}` on a refusal) is read the same way, since both take the token as a form field.
 export async function revoke(d: OAuthNet, t: StoredToken, endpoint: string, timeoutMs = 8000): Promise<boolean> {
   if (!secureUrl(d.net, endpoint)) return false;
@@ -308,9 +308,13 @@ export async function revoke(d: OAuthNet, t: StoredToken, endpoint: string, time
     const r = await tokenRequest(d, endpoint, form);
     return r.status >= 200 && r.status < 300 && r.body?.ok !== false && typeof r.body?.error !== "string";
   };
-  const timeout = new Promise<boolean[]>((resolve) => setTimeout(() => resolve([false]), timeoutMs).unref());
-  const done = Promise.all([...(t.refresh_token ? [one(t.refresh_token, "refresh_token")] : []), one(t.access_token, "access_token")].map((p) => p.catch(() => false)));
-  return (await Promise.race([done, timeout])).some(Boolean);
+  // The grant is revoked when its refresh token is (the RFC's way to end it); a grant with none, when its access token is.
+  const attempt = (token: string, hint: string) => one(token, hint).catch(() => false);
+  const timeout = new Promise<false>((resolve) => void setTimeout(() => resolve(false), timeoutMs));
+  const access = attempt(t.access_token, "access_token");
+  const grant = t.refresh_token ? attempt(t.refresh_token, "refresh_token") : access;
+  const [ended] = await Promise.all([Promise.race([grant, timeout]), Promise.race([access, timeout])]);
+  return ended;
 }
 
 // A form POST through the same policy, for the device flow: the status and the JSON object answered.

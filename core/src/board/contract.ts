@@ -453,6 +453,8 @@ export const RevisionsQuery = z.object({ subject: z.string().optional(), limit: 
 export const Revisions = z.object({ revisions: z.array(RevisionRow) });
 
 export const Ok = z.object({ ok: z.literal(true) });
+/** A disconnect: `revoked` is whether the vendor took the revoke (absent when it has no revocation endpoint); the disconnect stands either way. */
+export const Disconnected = Ok.extend({ revoked: z.boolean().optional() });
 
 // --- Modules and the Library (Task 7) ---
 

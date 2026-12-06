@@ -1,13 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createIdentity } from "../../src/identity/index.ts";
 import { netPolicy, resolveRoute, SIGNIN_LOOPBACK, type RouteInput } from "../../src/modhost/index.ts";
 import { oauthServer } from "../fakes/oauth-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import { z } from "zod";
 import { until } from "../until.ts";
 
 let h: HostWorld | undefined;
@@ -126,11 +127,10 @@ test("disconnect revokes the grant at the vendor; a vendor that refuses still di
   const s = await setup();
   await s.connect("sgn-dyn", { account: "a" });
   await s.connect("sgn-dyn", { account: "b" });
-  const held = await s.w.host.credentials.get("sgn-dyn", "a");
+  const held = z.object({ access_token: z.string(), refresh_token: z.string() }).parse(JSON.parse(readFileSync(tokenFile(s.w, "sgn-dyn", "a"), "utf8")));
   expect(await (await s.post("/c/sgn-dyn/auth/disconnect", { account: "a" })).json()).toEqual({ ok: true, revoked: true });
   // The refresh token and the access token both went to the vendor's revocation endpoint.
-  expect(s.v.stats.revoked).toHaveLength(2);
-  expect(s.v.stats.revoked).toContain(held?.value ?? "missing");
+  expect(s.v.stats.revoked).toEqual([held.refresh_token, held.access_token]);
   expect(await s.w.host.credentials.get("sgn-dyn", "a")).toBeUndefined();
   s.v.cfg.revokeStatus = 503;
   expect(await (await s.post("/c/sgn-dyn/auth/disconnect", { account: "b" })).json()).toEqual({ ok: true, revoked: false });
