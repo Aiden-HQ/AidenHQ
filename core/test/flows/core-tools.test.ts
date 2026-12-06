@@ -71,7 +71,7 @@ test("memory refuses what today refuses", async () => {
   const agent = await w.agent("a");
   const ws = w.ws;
   let n = 0;
-  const key = () => ({ attempt: "x", effectKey: `k${n++}`, item: "item" });
+  const key = () => ({ attempt: `x${n}`, effectKey: `k${n++}`, item: "item" });
   const noted = (fact: string) => w?.tx((x) => note(x.tx, ws, agent, { fact, src: "WOR-1", day: "2026-12-06" }, key()));
   expect(await noted("x".repeat(501))).toMatchObject({ code: "bad_fact" });
   expect(await noted("```fenced```")).toMatchObject({ code: "refused" });
@@ -82,6 +82,8 @@ test("memory refuses what today refuses", async () => {
   expect((await w.q("select fact from core.memory where agent_id = $1 order by at desc limit 1", [agent]))[0]?.fact).toBe("The signed report link is https://x.test/r?sig=…&id=4");
   expect(await w.tx((x) => note(x.tx, ws, agent, { fact: "A plain fact.", src: "somewhere", day: "2026-12-06" }, key()))).toMatchObject({ code: "bad_source" });
   expect(await noted("The owner flies on Fridays.")).toEqual({ ok: true });
+  expect(await noted("The owner flies home on Fridays twice a month.")).toEqual({ ok: true });
+  expect(await w.tx((x) => forget(x.tx, ws, agent, "on fridays", key()))).toMatchObject({ code: "ambiguous" });
   expect(await w.tx((x) => forget(x.tx, ws, agent, "flies on fridays", key()))).toEqual({ ok: true, forgotten: 1 });
   expect(await noted("The owner flies on Fridays")).toMatchObject({ code: "forgotten" });
 });

@@ -189,7 +189,8 @@ test("unknown delivery never parks chat", async () => {
   w.replyAs(agent, { events: calls(call("s1", "slack__post", { q: "hello team" })) }, { events: answer("I sent it, but its delivery is unconfirmed.") });
   await say(w, chat, "post hello to the team");
   await w.settled(chat, 2);
-  expect(outputs(w.bodies().at(-1))[0]).toStartWith("error: delivery_unknown: slack.post; followed up on task");
+  expect(outputs(w.bodies().at(-1))[0]).toStartWith("error: delivery_unknown:");
+  expect(outputs(w.bodies().at(-1))[0]).toContain("slack.post; followed up on task");
   w.replyAs(agent, { events: answer("Yes?") });
   await say(w, chat, "and now?");
   await w.settled(chat, 3);
@@ -216,7 +217,8 @@ test("a held chat write the owner approves is sent by its self-task", async () =
   w.replyAs(agent, { events: calls(call("s1", "slack__post", { q: "hello" })) }, { events: answer("That post waits on your approval.") });
   await say(w, chat, "post hello");
   await w.settled(chat, 2);
-  expect(outputs(w.bodies().at(-1))[0]).toStartWith("error: awaiting_owner: slack.post");
+  expect(outputs(w.bodies().at(-1))[0]).toStartWith("error: awaiting_owner:");
+  expect(outputs(w.bodies().at(-1))[0]).toContain("slack.post; followed up on task");
   expect(vendor).toBe(0);
   const dec = (await w.q("select id, digest, task_id from core.decisions where workspace_id = $1", [w.ws]))[0];
   const self = TaskId.parse(dec?.task_id);

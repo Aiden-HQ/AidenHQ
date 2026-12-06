@@ -65,7 +65,8 @@ export function resultText(r: ToolResult, tool: Pick<ToolView, "connection" | "t
       return tool.fenced ? fence(text, `${tool.connection}.${tool.tool}`) : text;
     }
     case "refused":
-      return `error: ${r.code}: ${r.why}`;
+      // The code is the core's; the detail may be a module's words, fenced like the tool's results.
+      return tool.fenced ? `error: ${r.code}:\n${fence(cap(r.why, 2_000), `${tool.connection}.${tool.tool}`)}` : `error: ${r.code}: ${r.why}`;
     case "failed":
       // A vendor's failure text is the vendor's, fenced like its result.
       return tool.fenced ? `error: failed:\n${fence(cap(r.error, 2_000), `${tool.connection}.${tool.tool}`)}` : `error: failed: ${cap(r.error, 2_000)}`;
@@ -158,7 +159,8 @@ export function createBody(d: BodyDeps): AttemptBody {
         for (let n = 1; ; n++) {
           const out = Called.parse(
             await beating(a, d.heartbeatMs, d.log, () =>
-              a.step(label, async () => {
+              // Each try is its own journal entry, so a wake after a pause calls the provider again.
+              a.step(n === 1 ? label : `${label}:try${n}`, async () => {
                 const ports = billingPorts(store, a.ws);
                 try {
                   const est = models.estimateUsd(req, TASK_USD);
@@ -240,7 +242,7 @@ export function createBody(d: BodyDeps): AttemptBody {
                 break;
               }
             }
-            return { reply: action.text, ...(close ? { close } : {}) };
+            return { reply: closeNote ? `${action.text}\n\n${closeNote}` : action.text, ...(close ? { close } : {}) };
           }
           case "stop_silent":
             // A close note is the run's record of why it closed, even when it says nothing else.

@@ -68,7 +68,8 @@ const Schemas = {
   task_get: z.object({ task: Num }),
   task_search: z.object({ marker: z.string().min(1).max(300) }),
   task_close: z.object({ task: Num.optional(), status: z.enum(["done", "cancelled"]), note: z.string().max(4_000).optional() }),
-  remind_at: z.object({ at: z.iso.datetime({ offset: true }), note: z.string().min(1).max(1_000) }),
+  // A UTC instant with an offset, to the minute or finer, as the facts line shows them (2026-11-28T05:00Z).
+  remind_at: z.object({ at: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/).refine((s) => !Number.isNaN(Date.parse(s)), "not a real instant"), note: z.string().min(1).max(1_000) }),
   memory_note: z.object({ fact: z.string().min(1), src: z.string().min(1) }),
   memory_forget: z.object({ fact: z.string().min(1) }),
   skill_read: z.object({ id: z.string().min(1), ref: z.string().optional() }),
@@ -143,6 +144,10 @@ export function billingPorts(store: Store, ws: WorkspaceId) {
   };
 }
 
+const standingTask = async (store: Store, ws: string, id: TaskId) =>
+  ((
+    await store.tx((tx) => tx.query("select 1 from core.agents where workspace_id = $1 and chat_task = $2 union all select 1 from core.subscriptions where workspace_id = $1 and task_id = $2", [ws, id]))
+  ).rowCount ?? 0) > 0;
 const numberOf = async (store: Store, ws: string, id: TaskId) =>
   z.coerce.number().parse((await store.tx((tx) => tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id]))).rows[0]?.number);
 
@@ -236,6 +241,8 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       const p = Schemas.task_assign.parse(raw);
       const t = await store.tx((tx) => taskByNumber(tx, ws, p.task));
       if (!t || (t.id !== a.task && t.parent_id !== a.task)) return error("not_yours", "you can reassign only this task or a task under it");
+      // A chat or a feed belongs to its agent: hand the work over as a task under it instead.
+      if (await standingTask(store, ws, t.id)) return error("standing_task", "a chat or a feed stays with its agent; create a task for the other agent instead");
       const to = await agentByKey(store, ws, p.to);
       if (!to) return error("unknown_agent", `no enabled agent with key ${p.to.slice(0, 60)}`);
       await a.assign(name, t.id, to);
@@ -300,10 +307,7 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       if (e.scope !== null && !e.scope.includes("core.task_close")) return error("not_in_scope", "this run closes only its own task");
       if (t.status === "done" || t.status === "cancelled") return ok(`task #${t.number} is already ${t.status}`);
       // A chat or a feed someone watches stays open, whoever asks to close it.
-      const standing = await store.tx((tx) =>
-        tx.query("select 1 from core.agents where workspace_id = $1 and chat_task = $2 union all select 1 from core.subscriptions where workspace_id = $1 and task_id = $2", [ws, t.id]),
-      );
-      if (standing.rowCount) return error("standing_task", `task #${t.number} is a standing chat or feed and stays open`);
+      if (await standingTask(store, ws, t.id)) return error("standing_task", `task #${t.number} is a standing chat or feed and stays open`);
       if (p.note) await a.comment(`${name}:note`, p.note, t.id);
       await a.close(name, t.id, p.status);
       return ok(`task #${t.number} closed as ${p.status}`);

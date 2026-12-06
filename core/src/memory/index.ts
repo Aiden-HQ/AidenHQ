@@ -111,21 +111,25 @@ async function check(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: string;
   return undefined;
 }
 
-/** Forgets every live fact containing `match` (normalised) and keeps a tombstone for each, so it is never noted again. */
+/** Forgets the one live fact containing `match` (normalised) and keeps its tombstone, so it is never noted again. */
 export async function forget(tx: Tx, ws: WorkspaceId, agent: AgentId, match: string, w: Write): Promise<{ ok: true; forgotten: number } | Refusal> {
   const c = await claim(tx, ws, w);
   const Forgot = z.union([z.object({ ok: z.literal(true), forgotten: z.number() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() })]);
   if (!c.fresh) return Forgot.parse(c.result);
   const m = norm(match);
-  let result: { ok: true; forgotten: number } | Refusal = (await budget(tx, ws, w)) ?? (m ? { ok: true, forgotten: 0 } : refuse("bad_fact", "say which fact to forget"));
+  let result: { ok: true; forgotten: number } | Refusal = (await budget(tx, ws, w)) ?? (m.length >= 3 ? { ok: true, forgotten: 0 } : refuse("bad_fact", "quote at least 3 characters of the fact to forget"));
   if ("ok" in result) {
     const { rows } = await tx.query("select id, fact from core.memory where workspace_id = $1 and agent_id = $2 and forgotten_at is null", [ws, agent]);
     const gone = rows.map((r) => z.object({ id: z.string(), fact: z.string() }).parse(r)).filter((r) => norm(r.fact).includes(m));
-    for (const g of gone) {
-      await tx.query("update core.memory set forgotten_at = now() where workspace_id = $1 and id = $2", [ws, g.id]);
-      await tx.query("insert into core.memory_tombstones (workspace_id, agent_id, mark) values ($1, $2, $3) on conflict do nothing", [ws, agent, mark(g.fact)]);
+    const [one, ...more] = gone;
+    // One fact a call: a match that names several forgets none, since a forgotten fact is never noted again.
+    if (more.length) result = refuse("ambiguous", `that matches ${gone.length} facts: quote more of the one to forget`);
+    else if (!one) result = refuse("not_found", "no fact in memory matches that");
+    else {
+      await tx.query("update core.memory set forgotten_at = now() where workspace_id = $1 and id = $2", [ws, one.id]);
+      await tx.query("insert into core.memory_tombstones (workspace_id, agent_id, mark) values ($1, $2, $3) on conflict do nothing", [ws, agent, mark(one.fact)]);
+      result = { ok: true, forgotten: 1 };
     }
-    result = gone.length ? { ok: true, forgotten: gone.length } : refuse("not_found", "no fact in memory matches that");
   }
   await record(tx, ws, w, result);
   return result;
