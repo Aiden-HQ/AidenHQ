@@ -136,7 +136,7 @@ export async function startCore(
         deps.body,
       );
       if (!deps.sources) return { attempt };
-      const s: SourcesDeps = { store, engine, calls: deps.sources.calls, needs: deps.sources.needs ?? loadedModules, now: base.now, attests, source: (n) => sourceList.get(n) };
+      const s: SourcesDeps = { store, engine, calls: deps.sources.calls, needs: deps.sources.needs ?? loadedModules, now: base.now, attests, source: (n) => sourceList.get(n), loaded: () => [...sourceList.values()] };
       sourcesDeps = s;
       return { attempt, source: sourceHandler(s) };
     },
@@ -147,13 +147,19 @@ export async function startCore(
   const w = writes;
   const sd = sourcesDeps;
   let lastSourcesReconcile = 0;
+  let sourcesReconciling: Promise<void> | undefined;
   const scheduler = startScheduler(store, work, {
     reconcile: async () => {
       await reconcileSpend(store, deps.trueUp);
       await w.reconcileSends();
-      if (sd && Date.now() - lastSourcesReconcile >= SOURCES_RECONCILE_MS) {
+      // Vendor listings run on their own, so a slow vendor never holds up spend and send recovery.
+      if (sd && !sourcesReconciling && Date.now() - lastSourcesReconcile >= SOURCES_RECONCILE_MS) {
         lastSourcesReconcile = Date.now();
-        await reconcileAll(sd);
+        sourcesReconciling = reconcileAll(sd)
+          .catch((err: unknown) => console.error("sources: reconcile failed", err))
+          .finally(() => {
+            sourcesReconciling = undefined;
+          });
       }
     },
     ...(sd ? { due: () => dueSources(sd), retain: () => sourcesRetention(sd) } : {}),
@@ -179,6 +185,7 @@ export async function startCore(
     async close() {
       await consumer.close();
       await scheduler.close();
+      await sourcesReconciling;
       await started.close();
       await host?.stop();
       await store.close();

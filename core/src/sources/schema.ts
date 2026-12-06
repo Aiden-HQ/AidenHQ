@@ -155,7 +155,7 @@ export async function applySchema(d: SchemaDeps, ws: WorkspaceId, module: string
       // Readers see views only, never the tables behind them.
       await owner.query(`revoke all on all tables in schema ${ident(schema)} from agents_open`);
       for (const v of decl.views) await owner.query(`grant select on ${ident(schema)}.${ident(v.name)} to agents_open`);
-      await owner.query("update core.source_schemas set ddl_sha256 = $3, applied_at = now() where workspace_id = $1 and source = $2", [ws, decl.name, sha]);
+      await owner.query("update core.source_schemas set ddl_sha256 = $3, views = $4, applied_at = now() where workspace_id = $1 and source = $2", [ws, decl.name, sha, decl.views.map((v) => v.name)]);
     } finally {
       await owner.query("select pg_advisory_unlock(hashtext($1))", [schema]);
     }
@@ -270,9 +270,10 @@ export async function grantSourceReads(admin: Store, ws: WorkspaceId, role: stri
   await admin.tx(async (tx) => {
     const r = await tx.query("select 1 from pg_roles where rolname = $1", [role]);
     if (!r.rowCount) throw new Error(`role ${role} does not exist`);
-    const { rows } = await tx.query("select source, schema from core.source_schemas where workspace_id = $1 and applied_at is not null", [ws]);
-    for (const row of rows.map((x) => z.object({ source: z.string(), schema: z.string() }).parse(x))) {
-      const views = await tx.query("select viewname from pg_views where schemaname = $1", [row.schema]);
+    const { rows } = await tx.query("select source, schema, views from core.source_schemas where workspace_id = $1 and applied_at is not null", [ws]);
+    for (const row of rows.map((x) => z.object({ source: z.string(), schema: z.string(), views: z.array(z.string()) }).parse(x))) {
+      // Only the views the current declaration publishes, and only those that exist.
+      const views = await tx.query("select viewname from pg_views where schemaname = $1 and viewname = any($2)", [row.schema, row.views]);
       const names = views.rows.map((v) => `${ident(row.schema)}.${ident(String(v.viewname))}`);
       if (sources.includes(row.source)) {
         await tx.query(`grant usage on schema ${ident(row.schema)} to ${ident(role)}`);
@@ -308,10 +309,11 @@ export function sourceReader(d: Pick<SchemaDeps, "databaseUrl" | "store" | "vaul
       try {
         await c.query("begin transaction read only");
         await c.query(`set local statement_timeout = ${Math.max(1, Math.floor(deadlineMs))}`);
-        const q: pg.QueryConfig & { queryMode: "extended" } = { text: sql, values: [ws, ...params], queryMode: "extended" };
+        // The cap is applied by Postgres, so a large result is never buffered; the read goes last, after a newline.
+        const q: pg.QueryConfig & { queryMode: "extended" } = { text: `SELECT * FROM (\n${sql}\n) AS r LIMIT ${READ_ROWS}`, values: [ws, ...params], queryMode: "extended" };
         const r = await c.query(q);
         await c.query("commit");
-        return { rows: r.rows.slice(0, READ_ROWS) };
+        return { rows: r.rows };
       } catch (err) {
         await c.query("rollback").catch(() => undefined);
         throw err;

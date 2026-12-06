@@ -111,6 +111,9 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
         [ws, k.source, `${k.account}/${k.scope}`, ctx.startedAt ?? ctx.now, ctx.now, ctx.rows ?? 0, e.error ?? null, e.status, e.error ? null : (ctx.measured?.total ?? null), e.error ? null : (ctx.measured?.fetched ?? null), e.finished ?? null, e.detail ?? null],
       );
     } else if (e.kind === "purge") {
+      // Warehouse rows carry the scope, not the account: another account still reading the same scope keeps them.
+      const shared = await tx.query("select 1 from core.source_scopes where workspace_id = $1 and source = $2 and scope = $3 and account <> $4 and state <> 'retired'", [ws, k.source, k.scope, k.account]);
+      if (shared.rowCount) continue;
       const schema = schemaOf(k.source);
       for (const t of ctx.decl.tables) if (t.scope) await tx.query(`delete from ${ident(schema)}.${ident(t.name)} where workspace_id = $1 and ${ident(t.scope)} = $2`, [ws, k.scope]);
       await tx.query(`delete from ${ident(schema)}.change where workspace_id = $1 and scope = $2`, [ws, k.scope]);
@@ -156,9 +159,11 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     if (!scope.liveSince) return refuse("superseded", "the scope has not started");
     liveSince = scope.liveSince;
   } else {
-    const { rows } = await tx.query("select live_since, lease_holder, lease_until from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for update", [ws, key.source, key.account]);
-    const acct = z.object({ live_since: z.date(), lease_holder: z.string().nullable(), lease_until: z.date().nullable() }).safeParse(rows[0]);
+    const { rows } = await tx.query("select live, live_since, lease_holder, lease_until from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for update", [ws, key.source, key.account]);
+    const acct = z.object({ live: z.boolean(), live_since: z.date(), lease_holder: z.string().nullable(), lease_until: z.date().nullable() }).safeParse(rows[0]);
     if (!acct.success) return refuse("unknown_account", `no account ${key.account} for source ${key.source}`);
+    // Live input is taken only while the account is live; a replay (the shadow week) runs while it is not.
+    if (guard.kind !== "replay" && !acct.data.live) return refuse("not_live", "the account is not live on this core");
     if (guard.kind === "push" && (acct.data.lease_holder !== guard.holder || !acct.data.lease_until || acct.data.lease_until <= ctx.now)) return refuse("superseded", "the lease is held elsewhere");
     liveSince = acct.data.live_since;
   }
@@ -206,7 +211,13 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       }
       if (ctx.writes(table.name)) {
         const { baseline } = classify(item, "new", liveSince, silent);
-        up = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, history, tombstone: item.tombstone === true });
+        const row = item.row;
+        const written = await isolated(tx, () => upsertIn(tx, ws, schemaOf(key.source), table, row, { baseline, history, tombstone: item.tombstone === true }));
+        if ("invalid" in written) {
+          await bad(`a value does not fit its column: ${written.invalid}`, { table: table.name });
+          continue;
+        }
+        up = written.up;
         if (up !== "same") rows++;
       }
     }
@@ -236,7 +247,8 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
 
   if (guard.kind === "pass" && scope) {
     const r = await transition(tx, ws, key, scope, { kind: "committed", run: guard.run, walk: guard.walk, next: page.next, done: page.done, high: guard.walk === "live" ? high : null, ...(page.lost ? { lost: page.lost } : {}) }, { ...ctx, ...(moduleState ? { moduleState } : {}) });
-    if ("kind" in r) return r;
+    // The guard held under the row lock, so a refusal here is a bug: throw, so the rows roll back with it.
+    if ("kind" in r) throw new Error(`the page committed but its scope refused the move: ${r.why}`);
     await tx.query(
       `insert into ${ident(schemaOf(key.source))}.scope (workspace_id, scope, cursor, baselined_at, updated_at) values ($1, $2, $3, case when $4 then $5::timestamptz end, $5)
        on conflict (workspace_id, scope) do update set cursor = excluded.cursor, baselined_at = coalesce(${ident(schemaOf(key.source))}.scope.baselined_at, excluded.baselined_at), updated_at = excluded.updated_at`,
@@ -246,6 +258,23 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     await tx.query("update core.source_accounts set position = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, key.source, key.account, page.position]);
   }
   return { rows, events };
+}
+
+// One item's write behind a savepoint: a value Postgres rejects as data (SQLSTATE class 22, such as a malformed time or
+// an out-of-range number) becomes that item's `invalid_item`, so one bad row never stalls its scope; any other error
+// still fails the page.
+async function isolated(tx: Tx, fn: () => Promise<Upserted>): Promise<{ up: Upserted } | { invalid: string }> {
+  await tx.query("savepoint item");
+  try {
+    const up = await fn();
+    await tx.query("release savepoint item");
+    return { up };
+  } catch (err) {
+    const code = z.object({ code: z.string() }).safeParse(err);
+    if (!code.success || !code.data.code.startsWith("22")) throw err;
+    await tx.query("rollback to savepoint item");
+    return { invalid: err instanceof Error ? err.message.slice(0, 200) : code.data.code };
+  }
 }
 
 function rowProblem(t: Table, row: Row): string | undefined {
@@ -268,8 +297,18 @@ const asText = (v: unknown): string | null => (v == null ? null : typeof v === "
 // only when a written column differs, bumping `seq`; tracked differences are logged unless the write is a baseline. A
 // history write never revives a deleted row nor overwrites a newer edit. A tombstone logs no text and blanks the row's
 // earlier text revisions, so deleted text stays readable nowhere.
-async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, row: Row, o: { baseline: boolean; history: boolean; tombstone: boolean }): Promise<Upserted> {
+async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; history: boolean; tombstone: boolean }): Promise<Upserted> {
   const s = ident(schema);
+  const textual = (k: string) => t.cols[k] === "text";
+  // A tombstone blanks every tracked or searched text column, whether or not the module sent it.
+  const blanked = o.tombstone ? [...new Set([...t.tracked, ...(t.search ?? [])])].filter((c) => textual(c) && !t.key.includes(c)) : [];
+  const row: Row = { ...given, ...Object.fromEntries(blanked.map((c) => [c, ""])) };
+  const scrub = async () => {
+    const fields = t.tracked.filter(textual);
+    if (!o.tombstone || !fields.length) return;
+    const entity = t.key.map((k) => String(row[k])).join("/");
+    await tx.query(`UPDATE ${s}.change SET old_value = NULL, new_value = NULL WHERE workspace_id = $1 AND entity = $2 AND entity_id = $3 AND field = ANY($4) AND (old_value IS NOT NULL OR new_value IS NOT NULL)`, [ws, t.name, entity, fields]);
+  };
   const name = ident(t.name);
   const cols = Object.keys(t.cols).filter((k) => k in row);
   const vals = cols.map((k) => toParam(t, k, row[k]));
@@ -293,14 +332,17 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, row: 
     }
   }
   const changed = nonKey.filter((k) => cur[`d_${k}`]);
-  if (!changed.length) return "same";
+  if (!changed.length) {
+    await scrub();
+    return "same";
+  }
   const used = [...changed, ...t.key];
   const sets = changed.map((k, i) => `${ident(k)} = $${i + 2}::${t.cols[k]}`).join(", ");
   const where = t.key.map((k, i) => `${ident(k)} = $${changed.length + i + 2}::${t.cols[k]}`).join(" AND ");
   // A row that changes after its baseline is no longer baseline: it is a recent change.
   await tx.query(`UPDATE ${s}.${name} SET ${sets},${o.baseline ? "" : " baseline = false,"} ingested_at = now(), seq = nextval('src_meta.seq') WHERE workspace_id = $1 AND ${where}`, [ws, ...used.map((k) => vals[cols.indexOf(k)])]);
+  // The legacy change-log id (`<key>/<key>`), which the ported views expose as is.
   const entityId = t.key.map((k) => String(row[k])).join("/");
-  const textual = (k: string) => t.cols[k] === "text";
   if (!o.baseline) {
     const scope = t.scope ? asText(row[t.scope]) : null;
     const url = t.url ? asText(row[t.url]) : null;
@@ -311,12 +353,7 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, row: 
       }
     }
   }
-  if (o.tombstone) {
-    const fields = t.tracked.filter(textual);
-    if (fields.length) {
-      await tx.query(`UPDATE ${s}.change SET old_value = NULL, new_value = NULL WHERE workspace_id = $1 AND entity = $2 AND entity_id = $3 AND field = ANY($4) AND (old_value IS NOT NULL OR new_value IS NOT NULL)`, [ws, t.name, entityId, fields]);
-    }
-  }
+  await scrub();
   return "changed";
 }
 

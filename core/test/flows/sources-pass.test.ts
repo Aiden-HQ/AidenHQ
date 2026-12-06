@@ -45,6 +45,7 @@ async function setup(o: Opts = {}) {
     });
   // Moves the clock past the scope's next pass and waits for that pass to finish.
   const nextPass = async (name = "c1") => {
+    await idle(name);
     const before = Number((await scope(name)).runs);
     w.clock.offsetMs += 2 * MIN;
     await until(`another pass of ${name}`, async () => {
@@ -228,10 +229,11 @@ test("expired window shows resync, not silence", () =>
     expect(d.map((x) => x.outcome)).toEqual(["window_expired"]);
     expect((await s.coreEvents("source.resync_needed")).length).toBe(1);
     const runs = Number((await s.scope()).runs);
+    const calls = v.log.length;
     s.w.clock.offsetMs += HOUR;
-    await s.w.core.pass();
-    await Bun.sleep(200);
+    await s.api.due();
     expect(Number((await s.scope()).runs)).toBe(runs);
+    expect(v.log.length).toBe(calls);
     expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
     await until("the resync walk ends", async () => (await s.scope()).state === "live" && (await s.scope()).live_run === null);
     expect(await s.events()).toEqual([]);
@@ -253,12 +255,15 @@ test("connect, disconnect and reconnect run through the scheduler", () =>
     expect((await s.scope("c2")).state).toBe("retired");
     const retiredRuns = Number((await s.scope("c2")).runs);
     s.w.clock.offsetMs += 5 * MIN;
-    await s.w.core.pass();
+    await s.api.due();
     expect(Number((await s.scope("c2")).runs)).toBe(retiredRuns);
     v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "c2", retire: "keep", requiredBy: ["intake"] }];
     await s.api.reconcile(s.w.ws, "test", "acct");
     await until("c2 restarts", async () => (await s.scope("c2")).state === "live" && Number((await s.scope("c2")).runs) > retiredRuns && (await s.scope("c2")).live_run === null);
     await s.api.disconnect(s.w.ws, "test", "acct");
+    expect((await s.w.q("select state from core.source_scopes")).map((r) => r.state)).toEqual(["retired", "retired"]);
+    // The hourly reconcile never restarts a disconnected account.
+    expect(await s.api.reconcile(s.w.ws, "test", "acct")).toMatchObject({ code: "disconnected" });
     expect((await s.w.q("select state from core.source_scopes")).map((r) => r.state)).toEqual(["retired", "retired"]);
     const gone = s.now().getTime();
     v.add("c1", "while-away", gone + 1000);
@@ -275,9 +280,10 @@ test("connect, disconnect and reconnect run through the scheduler", () =>
     await s.connect();
     s.w.clock.offsetMs += HOUR;
     const runs = Number((await s.scope("c1")).runs);
-    await s.w.core.pass();
-    await Bun.sleep(200);
+    const fetches = v.log.filter((l) => l.startsWith("fetch:")).length;
+    await s.api.due();
     expect(Number((await s.scope("c1")).runs)).toBe(runs);
+    expect(v.log.filter((l) => l.startsWith("fetch:")).length).toBe(fetches);
   }), 30_000);
 
 test("rate limit honours Retry-After, errors back off to 1 h", () =>

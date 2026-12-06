@@ -8,7 +8,7 @@ cite them) for any change under `core/`.
   store); only migrations and test fixtures use the login role (the owner store). Enforced by: `core/test/flows/schema.test.ts`.
 - **[R:core.functional-core]** Every branching lifecycle is a pure reducer in its module's `decide.ts`; the module's shell
   loads state, calls the reducer and applies the result. A `decide*.ts` file and `core/src/kinds/` import only `zod`, the
-  kinds entry, the module SDK's types and their own module's `decide*.ts`. Enforced by: `.dependency-cruiser.mjs` (`pure-core`).
+  kinds entry, the SDK's contract types (`core/sdk/src/source.ts`, `module.ts`) and their own module's `decide*.ts`. Enforced by: `.dependency-cruiser.mjs` (`pure-core`).
 - **[R:core.state-in-sql]** Stored invariants are SQL constraints (checks, unique and partial unique indexes, foreign
   keys), not code checks before a write. A transition is one conditional `UPDATE` whose `WHERE` is its guard; zero rows
   means it lost and returns a `Refusal`.

@@ -42,7 +42,11 @@ async function setup(o: { liveSince?: Date; history?: boolean } = {}) {
   };
   const q = async (sql: string, p: unknown[] = []) => (await w.db.owner.pool.query(sql, p)).rows;
   const events = () => q("select position, source, source_id, kind, actor, body from events.log where kind not like 'source.%' order by position");
-  return { w, decl, commit, cursorOf, q, events, ctx };
+  // A database failure that is not about the data: writing message `ts` raises, failing the whole page.
+  const boom = (ts: string) =>
+    w.db.owner.pool.query(`create function public.boom() returns trigger language plpgsql as $$ begin if new.ts = '${ts}' then raise exception 'boom'; end if; return new; end $$;
+      create trigger boom before insert on src_test.message for each row execute function public.boom()`);
+  return { w, decl, commit, cursorOf, q, events, ctx, boom };
 }
 type S = Awaited<ReturnType<typeof setup>>;
 async function run(o: Parameters<typeof setup>[0], fn: (s: S) => Promise<void>) {
@@ -57,8 +61,9 @@ async function run(o: Parameters<typeof setup>[0], fn: (s: S) => Promise<void>) 
 test("page, rows, events and cursor commit together", () =>
   run({}, async (s) => {
     const before = await s.cursorOf("live");
-    const items = [msg("1", at(1000)), msg("2", at(2000)), msg("3", at(3000)), { ...msg("4", at(4000)), row: { ...msg("4", at(4000)).row, sent_at: "not a time" } }];
-    await expect(s.commit(items, { page: { next: { kind: "time", high: at(5000) }, done: true } })).rejects.toThrow();
+    await s.boom("4");
+    const items = [msg("1", at(1000)), msg("2", at(2000)), msg("3", at(3000)), msg("4", at(4000))];
+    await expect(s.commit(items, { page: { next: { kind: "time", high: at(5000) }, done: true } })).rejects.toThrow(/boom/);
     expect(await s.q("select * from src_test.message")).toEqual([]);
     expect(await s.events()).toEqual([]);
     expect(await s.cursorOf("live")).toEqual(before);
@@ -156,6 +161,24 @@ test("history never revives a tombstone or overwrites a newer edit", () =>
     expect((await s.q("select text from src_test.message where ts = '2'"))[0].text).toBe("newest");
   }));
 
+test("a value that does not fit its column is one invalid item", () =>
+  run({}, async (s) => {
+    const bad = { ...msg("2", at(2000)), row: { ...msg("2", at(2000)).row, sent_at: "not a time" } };
+    expect(await s.commit([msg("1", at(1000)), bad, msg("3", at(3000))], { page: { next: { kind: "time", high: at(5000) }, done: true } })).toEqual({ rows: 2, events: 2 });
+    expect((await s.q("select ts from src_test.message order by ts")).map((r) => r.ts)).toEqual(["1", "3"]);
+    expect((await s.q("select outcome, why from core.dispositions"))[0]).toMatchObject({ outcome: "invalid_item", why: expect.stringMatching(/does not fit its column/) });
+    expect((await s.cursorOf("live"))?.kind).toBe("time");
+  }));
+
+test("a tombstone with only its keys still blanks the text", () =>
+  run({}, async (s) => {
+    await s.commit([msg("1", at(1000), "first")]);
+    await s.commit([msg("1", at(2000), "second")]);
+    await s.commit([{ at: at(3000), table: "message", row: { channel_id: "c1", ts: "1", deleted: true }, tombstone: true }]);
+    expect((await s.q("select text, deleted from src_test.message"))[0]).toEqual({ text: "", deleted: true });
+    expect(await s.q("select old_value, new_value from src_test.change where field = 'text'")).toEqual([{ old_value: null, new_value: null }]);
+  }));
+
 test("superseded run writes nothing", () =>
   run({}, async (s) => {
     const r = await s.commit([msg("1", at(1000))], { guard: { kind: "pass", run: "r2", walk: "live", readCursor: await s.cursorOf("live") } });
@@ -179,8 +202,8 @@ test("a module cannot claim another connection", () =>
 test("module state commits with its page", () =>
   run({}, async (s) => {
     await s.commit([msg("1", at(1000))], { page: { state: { set: { etag: "a" } } } });
-    const bad = { ...msg("2", at(2000)), row: { ...msg("2", at(2000)).row, sent_at: "nope" } };
-    await expect(s.commit([bad], { page: { state: { set: { etag: "b" } } } })).rejects.toThrow();
+    await s.boom("2");
+    await expect(s.commit([msg("2", at(2000))], { page: { state: { set: { etag: "b" } } } })).rejects.toThrow(/boom/);
     expect((await s.q("select module_state from core.source_scopes"))[0].module_state).toEqual({ etag: "a" });
     const before = await s.cursorOf("live");
     const big = { blob: "x".repeat(9 * 1024 * 1024) };
@@ -196,7 +219,8 @@ test("replace removes only vanished rows in scope", () =>
     const f = (pr: number, path: string) => ({ at: at(1000), table: "file", row: { repo: "r", pr, path, size: 1 } });
     await s.commit([f(1, "a"), f(1, "b"), f(2, "c")]);
     const replace = { at: at(2000), replace: { table: "file", where: { repo: "r", pr: 1 }, keys: [{ repo: "r", pr: 1, path: "a" }] } };
-    await expect(s.commit([replace, { ...msg("x", at(1)), row: { ...msg("x", at(1)).row, sent_at: "nope" } }])).rejects.toThrow();
+    await s.boom("x");
+    await expect(s.commit([replace, msg("x", at(1))])).rejects.toThrow(/boom/);
     expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "b", "c"]);
     await s.commit([replace]);
     expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "c"]);
@@ -213,7 +237,8 @@ test("scoped reads stay in their schema and read only", () =>
     try {
       expect(await reader.read(s.w.ws, { module: "test" }, decl, "recent", [10], 5000)).toEqual({ rows: [{ channel_id: "c1", ts: "1" }] });
       expect(await reader.read(s.w.ws, { module: "other" }, decl, "recent", [10], 5000)).toMatchObject({ refused: expect.stringMatching(/only module test/) });
-      await expect(reader.read(s.w.ws, { module: "test" }, decl, "write", [], 5000)).rejects.toThrow(/read-only/);
+      await expect(reader.read(s.w.ws, { module: "test" }, decl, "write", [], 5000)).rejects.toThrow();
+      expect(await s.q("select * from src_test.file")).toEqual([]);
     } finally {
       await reader.close();
     }

@@ -127,6 +127,10 @@ test("an app login reads only its declared sources' views", () =>
       expect(await can("src_other.v")).toBe(true);
       const usage = await w.db.owner.pool.query("select has_schema_privilege('app_probe', 'src_test', 'usage') as ok");
       expect(usage.rows[0].ok).toBe(false);
+      // A view the current declaration dropped stays in the schema but is granted to no app.
+      await w.apply(testDecl({ views: [] }));
+      await grantSourceReads(w.deps.admin(), w.ws, "app_probe", ["test"]);
+      expect(await can("src_test.messages")).toBe(false);
     } finally {
       await w.db.owner.pool.query("drop owned by app_probe; drop role app_probe");
     }

@@ -46,12 +46,15 @@ create table core.source_schemas (
   module text not null,
   schema text not null unique,
   ddl_sha256 text,
+  -- The views the current declaration publishes (removed ones stay in the schema but are granted to no reader).
+  views text[] not null default '{}',
   applied_at timestamptz,
   primary key (workspace_id, source)
 );
 
--- A connected account of a source. `live` gates listeners and passes (the cutover imports accounts with it false);
--- `live_since` is the connect time that decides whether a pushed item is news.
+-- A connected account of a source, in the workspace that holds the source's schema. `live` gates listeners and passes
+-- (the cutover imports accounts with it false); `live_since` is the connect time that decides whether a pushed item is
+-- news; `disconnected_at` is set by the owner's disconnect, so no reconcile restarts the account's scopes.
 create table core.source_accounts (
   workspace_id uuid not null references core.workspaces,
   source text not null,
@@ -62,7 +65,9 @@ create table core.source_accounts (
   position text,
   lease_holder text,
   lease_until timestamptz,
+  disconnected_at timestamptz,
   primary key (workspace_id, source, account),
+  foreign key (workspace_id, source) references core.source_schemas (workspace_id, source),
   check ((lease_holder is null) = (lease_until is null))
 );
 

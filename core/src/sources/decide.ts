@@ -1,4 +1,5 @@
-import type { Cursor, FetchFrom, Item, Json, Row, SourceEvent, Table } from "@aidenhq/core-sdk";
+import type { Json } from "../../sdk/src/module.ts";
+import type { Cursor, FetchFrom, Item, Row, SourceEvent, Table } from "../../sdk/src/source.ts";
 
 // The source runner's pure rules: news or history, derived events, which cursor a pass reads and from where, backoff,
 // which streams bulk-off keeps, and the scope lifecycle (S1-S11). The shells load rows, call these and apply the result.
@@ -22,7 +23,8 @@ export function classify(item: Pick<Item, "at" | "events">, up: Up, liveSince: D
 // so an edit announces again while an overlap re-read dedupes.
 export function deriveEvent(table: Table, row: Row, at: string, up: Up): SourceEvent | undefined {
   if (!table.announce) return undefined;
-  const id = `${table.name}:${table.key.map((k) => String(row[k] ?? "")).join("/")}`;
+  // Each key part is escaped, so no two keys share an id.
+  const id = `${table.name}:${table.key.map((k) => encodeURIComponent(String(row[k] ?? ""))).join("/")}`;
   const resource = row[table.announce.resource];
   return {
     id,
@@ -105,7 +107,7 @@ export type ScopeEvent =
   // S1 / S11: `scopes()` declares it (a retired scope restarts).
   | { kind: "declared"; retire: "keep" | "purge"; historyDays: number; everyMs: number }
   // S2: the pass's first step took the live cursor (and the history cursor when history is wanted).
-  | { kind: "started"; run: string; live: Cursor; history: Cursor | null }
+  | { kind: "started"; run: string; live: Cursor; history: Cursor | null; liveSince: Date }
   // S3 (+ S6b): a page of `walk` committed.
   | { kind: "committed"; run: string; walk: Walk; next: Cursor | undefined; done: boolean; high: Date | null; lost?: { from: string; to: string } }
   // S4: a dead cursor was replaced (a live replacement from `start`, or a history listing restarted).
@@ -113,13 +115,13 @@ export type ScopeEvent =
   // S5: an error, a rate limit or a deadline.
   | { kind: "failed"; run: string; error: string; retryAfterMs?: number }
   // S6: the vendor can no longer list from where we need, or a repair failed twice.
-  | { kind: "expired"; earliest: string; why: string }
+  | { kind: "expired"; run: string; from: string; to: string; why: string }
   // S7: an owner's resync, with the cursors the shell took.
   | { kind: "resync"; live: Cursor | null; history: Cursor; from: string; to: string }
   // S8: no longer declared, or the account disconnected; `purge` only when the source asked for it.
   | { kind: "retired"; purge: boolean }
   // S9: the pass ended; `unfinished` when a walk stopped before `done`.
-  | { kind: "ended"; run: string; unfinished: boolean; finished: boolean }
+  | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number }
   // S10: the run died without ending the pass.
   | { kind: "lost"; run: string };
 
@@ -144,7 +146,8 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     case "started": {
       if (!mine || s.state !== "starting") return { refused: "the scope is not starting under this run" };
       const history = s.historyDays > 0 ? e.history : null;
-      return { state: { ...s, state: history ? "history" : "live", live: e.live, history, liveSince: now }, effects: [] };
+      // `liveSince` is the instant before the live cursor was taken, so anything the cursor reads forward is news.
+      return { state: { ...s, state: history ? "history" : "live", live: e.live, history, liveSince: e.liveSince }, effects: [] };
     }
     case "committed": {
       if (!mine || !running(s)) return { refused: "superseded" };
@@ -184,13 +187,12 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       return { state: { ...s, fails, lastError: e.error.slice(0, 500), liveRun: null, nextAt: new Date(now.getTime() + backoff(fails, s.everyMs, e.retryAfterMs)) }, effects: [{ kind: "ingest_run", status: null, error: e.error.slice(0, 500) }] };
     }
     case "expired": {
-      if (s.state === "retired") return { refused: "retired" };
-      const to = (s.liveSince ?? now).toISOString();
+      if (!mine || !running(s) || !s.live) return { refused: "superseded" };
       return {
         state: { ...s, state: "needs_resync", liveRun: null, nextAt: null, history: null },
         effects: [
-          { kind: "disposition", d: { outcome: "window_expired", why: e.why, detail: { from: e.earliest, to } } },
-          { kind: "event", event: "source.resync_needed", body: { from: e.earliest, to } },
+          { kind: "disposition", d: { outcome: "window_expired", why: e.why, detail: { from: e.from, to: e.to } } },
+          { kind: "event", event: "source.resync_needed", body: { from: e.from, to: e.to } },
         ],
       };
     }
@@ -213,8 +215,10 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     }
     case "ended": {
       if (!mine) return { refused: "superseded" };
-      const nextAt = e.unfinished ? now : s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
-      return { state: { ...s, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, finished: e.finished }] };
+      const next = e.unfinished ? now : s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
+      // A vendor that asked for a pause on a good page is not called again before it.
+      const nextAt = e.delayMs && next ? new Date(Math.max(next.getTime(), now.getTime() + e.delayMs)) : next;
+      return { state: { ...s, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, finished: !e.unfinished }] };
     }
     case "lost": {
       if (!mine) return { refused: "superseded" };
