@@ -150,8 +150,9 @@ describe("runUpgrade", () => {
   test("with no migration due a migrate failure is a failure, never read back from the schema", async () => {
     const w = setup();
     w.host.fail.migrate = "0007_x.sql was edited after it was applied";
-    expect(await runUpgrade(w.host, w.store, manifest({ release: "core-2026.12.20", schema: 17 }), opts)).toMatchObject({ phase: "failed" });
-    expect(w.hostCalls().slice(-4)).toEqual(["migrate", "migrationEnded", ...BACK]);
+    w.host.fail.migrationEnded = "docker is not answering";
+    expect(await runUpgrade(w.host, w.store, manifest({ release: "core-2026.12.20", schema: 17 }), opts)).toMatchObject({ phase: "failed", why: "migrated: 0007_x.sql was edited after it was applied" });
+    expect(w.hostCalls().slice(-3)).toEqual(["migrate", ...BACK]);
   });
 
   test("open losing its reply after writing the row: /ready decides, and the release is good", async () => {
