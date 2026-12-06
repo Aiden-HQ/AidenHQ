@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import { mergeDaemon } from "./daemon.ts";
 import { type CoreManifest } from "./decide.ts";
 import { HEADER, INTERNAL_NETWORK, PROJECT, Paths, renderCompose, type Exposure } from "./compose.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
@@ -40,6 +41,8 @@ export type DockerHostOpts = {
   apparmorDir?: string | null;
   /** The computers network script (phase 6), run before every `up` when the launcher runs; absent, none. */
   computerNet?: string;
+  /** Docker's daemon.json (default /etc/docker/daemon.json). */
+  daemonFile?: string;
   now?(): number;
 } & Pick<Host, "verifyRoute" | "exposeLocal" | "selfReplace">;
 
@@ -79,7 +82,7 @@ const Services = z.object({ services: z.object({ kernel: z.object({ image: z.str
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void> } {
+export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   const composeFile = join(paths.opt, "compose.yaml");
@@ -132,6 +135,18 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
 
   return {
     installProfiles: loadProfiles,
+
+    // runsc's `--overlay2=none` (and its path) merged into daemon.json; a changed file is reloaded without stopping a container
+    // (SIGHUP carries `runtimes`). Returns whether it changed.
+    async applyDaemonConfig(runscPath) {
+      const file = o.daemonFile ?? "/etc/docker/daemon.json";
+      const before = existsSync(file) ? readFileSync(file, "utf8") : "";
+      const after = mergeDaemon(before, runscPath);
+      if (after === before) return false;
+      writeWhole(file, after);
+      await ok(["systemctl", "reload", "docker"], "reloading docker for daemon.json");
+      return true;
+    },
     verifyRoute: o.verifyRoute,
     exposeLocal: o.exposeLocal,
     selfReplace: o.selfReplace,

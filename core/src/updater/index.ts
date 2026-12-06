@@ -6,3 +6,4 @@ export { EXIT_RESTART, Restart, archKey, repair, replaceBinary, resume, runUpgra
 export { Busy, STATE_DIR, fileStore, nodeFs, withLock, type Alert, type Fs, type StateStore } from "./state.ts";
 export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, renderCompose, type Exposure } from "./compose.ts";
 export { dockerHost, exec, type DockerHostOpts, type Exec, type Result } from "./host.ts";
+export { RUNSC_ARGS, mergeDaemon } from "./daemon.ts";

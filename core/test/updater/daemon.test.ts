@@ -1,0 +1,34 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { dockerHost, mergeDaemon, Paths, type Exec } from "../../src/updater/index.ts";
+
+const RUNSC = "/usr/bin/runsc";
+
+test("runsc gets --overlay2=none and every other key survives", () => {
+  const out = JSON.parse(mergeDaemon('{"live-restore": true, "runtimes": {"other": {"path": "/x"}, "runsc": {"path": "/old", "extra": 1}}}', RUNSC));
+  expect(out["live-restore"]).toBe(true);
+  expect(out.runtimes.other).toEqual({ path: "/x" });
+  expect(out.runtimes.runsc).toEqual({ path: RUNSC, extra: 1, runtimeArgs: ["--overlay2=none"] });
+  expect(JSON.parse(mergeDaemon("", RUNSC)).runtimes.runsc.runtimeArgs).toEqual(["--overlay2=none"]);
+});
+
+test("a converged file is left byte-identical and an array is refused", () => {
+  const once = mergeDaemon("{}", RUNSC);
+  expect(mergeDaemon(once, RUNSC)).toBe(once);
+  expect(() => mergeDaemon("[]", RUNSC)).toThrow("not a JSON object");
+});
+
+test("the host writes the merge, reloads docker once, and does nothing when converged", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-daemon-"));
+  const daemonFile = join(dir, "daemon.json");
+  writeFileSync(daemonFile, '{"log-driver": "local"}');
+  const calls: string[] = [];
+  const exec: Exec = async (argv) => (calls.push(argv.join(" ")), { code: 0, out: "", err: "" });
+  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, daemonFile, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  expect(await host.applyDaemonConfig(RUNSC)).toBe(true);
+  expect(JSON.parse(readFileSync(daemonFile, "utf8"))).toMatchObject({ "log-driver": "local", runtimes: { runsc: { path: RUNSC, runtimeArgs: ["--overlay2=none"] } } });
+  expect(await host.applyDaemonConfig(RUNSC)).toBe(false);
+  expect(calls).toEqual(["systemctl reload docker"]);
+});
