@@ -8,8 +8,9 @@ import { prefetchView, QUERIES } from "./queries";
 import { CATEGORIES } from "./settings-layout";
 import { openAsk, useAskOpen } from "./AskAiden";
 import type { C, Of } from "./kernel";
-import type { ModuleRow, RosterAgent } from "./types";
-import { Face, Kbd, faceProps } from "./ui";
+import type { RosterAgent } from "./kernel-agents";
+import type { ModuleRow } from "./types";
+import { Face, Kbd } from "./ui";
 import { Icon, isIcon, type IconName } from "./ui/icons";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
 import { Ticker } from "./ui/Ticker";
@@ -84,7 +85,7 @@ const usd = (n: number) => `$${n.toFixed(2)}`;
 function AidenFace({ size }: { size: number }) {
   const roster = peek<{ roster: RosterAgent[] }>(QUERIES.roster.key)?.data.roster ?? [];
   const a = roster.find((r) => r.key === "chief-of-staff");
-  return <Face seed="chief-of-staff" {...faceProps(a?.teammate?.face)} size={size} label={a?.name ?? "Aiden"} />;
+  return <Face seed="chief-of-staff" size={size} label={a?.name ?? "Aiden"} />;
 }
 
 export function TopNav({ view, needs, working, onNav, spend, onPalette }: {
@@ -311,8 +312,8 @@ export function Palette({ open, onClose, go, roster, onNewTask, tasks = [] }: { 
       ...(Object.entries(ITEMS) as [NavView, Item][]).map(([v, i]) => ({ id: `v-${v}`, kind: "Go to", label: i.name, icon: i.icon, run: nav(i.href) })),
       ...byOrder(pages).map((p) => ({ id: `pg-${p.id}`, kind: "Go to", label: p.title, icon: iconOf(p), run: nav(pageHref(p)) })),
       ...CATEGORIES.map((c) => ({ id: `s-${c.key}`, kind: "Settings", label: c.name, icon: "settings" as const, run: nav(`#/settings/${c.key}`) })),
-      ...roster.filter((a) => a.key && a.teammate).map((a) => ({ id: `a-${a.key}`, kind: "Teammate", label: `${a.name} · ${a.teammate!.job}`, icon: "agents" as const, run: nav(`#/agents/${a.key}`) })),
-      ...roster.filter((a) => a.key && !a.teammate).map((a) => ({ id: `a-${a.key}`, kind: "Agent", label: a.name, icon: "agents" as const, run: nav(`#/agents/all/${a.key}`) })),
+      ...roster.filter((a) => a.hasChat).map((a) => ({ id: `a-${a.key}`, kind: "Teammate", label: a.name, icon: "agents" as const, run: nav(`#/agents/${a.key}`) })),
+      ...roster.filter((a) => !a.hasChat).map((a) => ({ id: `a-${a.key}`, kind: "Agent", label: a.name, icon: "agents" as const, run: nav(`#/agents/all/${a.key}`) })),
       { id: "brief", kind: "Go to", label: "Today's brief", hint: "b", icon: "brief", run: nav("#/brief") },
       ...modules.map((m) => ({ id: `m-${m.name}`, kind: "Module", label: m.title || m.name, hint: m.description, icon: "modules" as const, run: nav(`#/agents/modules/${m.name}`) })),
       { id: "help", kind: "Go to", label: "Keyboard shortcuts", icon: "help", run: nav("#/help") },

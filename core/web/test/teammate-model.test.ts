@@ -4,16 +4,14 @@ import { describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ModelCard } from "../src/Teammate";
-import type { RosterAgent } from "../src/types";
+import type { RosterAgent } from "../src/kernel-agents";
 
-const agent = (model: string | null): RosterAgent => ({
-  id: "a1", key: "iris", name: "Iris", title: "App builder", system: false,
-  department: { id: "eng", name: "Engineering", order: 0 },
-  teammate: { job: "App builder", sample: "Build me an app", staff: [], controls: [], face: null },
-  model, reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, schedules: [], lastRunAt: null, lastRunStatus: null,
+const agent = (model: string): RosterAgent => ({
+  id: "a1", key: "iris", name: "Iris", model, reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1,
+  schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true,
 });
 
-const html = (model: string | null) => renderToStaticMarkup(createElement(ModelCard, { a: agent(model) }));
+const html = (model: string) => renderToStaticMarkup(createElement(ModelCard, { a: agent(model) }));
 
 describe("a teammate's Model card", () => {
   it("shows the model's short name and links to its settings editor", () => {
@@ -24,7 +22,7 @@ describe("a teammate's Model card", () => {
   });
 
   it("names the default when the agent has no model of its own, and still links to settings", () => {
-    const card = html(null);
+    const card = html("");
     expect(card).toContain("the runner&#x27;s default");
     expect(card).toContain('href="#/team/agents/iris/settings"');
   });

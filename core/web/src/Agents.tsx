@@ -113,7 +113,7 @@ function fold(runs: Finished[]) {
  * slower) fills Now and Last result after. Both show the last good copy at once (cache.ts) while they refresh.
  */
 export function CrewView({ crew, onSignIn }: { crew: Assignee[]; onSignIn: () => void }) {
-  const fleet = useQuery(QUERIES.roster, onSignIn);
+  const fleet = useQuery(QUERIES.legacyRoster, onSignIn);
   const runs = useQuery(QUERIES.agents, onSignIn);
   const builders = useQuery(QUERIES.builders, onSignIn);
   const [now, setNow] = useState(Date.now());

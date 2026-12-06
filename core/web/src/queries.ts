@@ -5,6 +5,9 @@ import { homeApi } from "./kernel-home";
 import { adoptStoredAccount, load, prefetch, useCached, type Persist } from "./cache";
 import { chatApi } from "./kernel-chat";
 import { frameApi } from "./kernel-frame";
+import { agentsApi } from "./kernel-agents";
+import { modulesApi } from "./kernel-modules";
+import { HttpStatusError } from "./kernel";
 
 /** The address after `#/`: its path decoded, its query (after the first `?`) left encoded for URLSearchParams to read (an encoded `&` or `?` in a value stays in it); a malformed escape stays raw. */
 export function hashPath(): string {
@@ -36,12 +39,19 @@ export const QUERIES = {
   board: q("board", frameApi.board),
   // Connections that worked and stopped: the phone's More sheet names the first under Connections. Memory only.
   reconnect: q("connections.banner", frameApi.reconnect, false),
-  roster: q("agents.roster", api.roster),
+  // The roster and its attention strip (failed, idle, behind): the palette, the faces, @-mentions, Team.
+  roster: q("agents.roster", agentsApi.read),
+  // The legacy roster All agents still reads until the Agents door moves to the kernel (PR 5).
+  legacyRoster: q("agents.roster.legacy", api.roster),
   agents: q("agents", api.agents),
   // The agents that build (the App builder, the Agent Architect), found by role: New app and New agent open their page.
   builders: q("build-builders", api.buildBuilders, false),
   modules: q("modules", api.modules),
-  pages: q("pages", api.pages),
+  // The enabled modules' pages: the Agents sidebar lists them. Before the kernel serves the route, a 404 is no pages.
+  pages: q("pages", () => modulesApi.pages().catch((e: unknown) => {
+    if (e instanceof HttpStatusError && e.status === 404) return { pages: [] };
+    throw e;
+  })),
   // What the owner decides on is never read back from the device: memory only, refetched on every visit.
   approvals: q("approvals", api.approvals, false),
   needsYou: q("needs-you", api.needsYou, false),
@@ -70,7 +80,7 @@ export const useQuery = <T,>(query: Query<T>, onSignIn?: () => void) => useCache
 const VIEW_QUERIES: Record<string, Query<unknown>[]> = {
   home: [QUERIES.home],
   teammates: [QUERIES.roster],
-  agents: [QUERIES.roster, QUERIES.agents],
+  agents: [QUERIES.legacyRoster, QUERIES.agents],
   modules: [QUERIES.modules],
   decisions: [QUERIES.approvals],
 };

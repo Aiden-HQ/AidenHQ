@@ -469,7 +469,7 @@ export function App() {
   const signInConnect = local || !!session?.signInConnect;
   // The teammates only: what every composer offers for @-mentions (hidden agents work through their teammate).
   // An assignee's seed is its definition key, the roster's `key`.
-  const mateKeys = new Set((rosterQ.data?.roster ?? []).filter((a) => a.teammate).map((a) => a.key));
+  const mateKeys = new Set((rosterQ.data?.roster ?? []).filter((a) => a.hasChat).map((a) => a.key));
   const mates = board.assignees.filter((a) => mateKeys.has(a.seed));
 
   return (

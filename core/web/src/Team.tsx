@@ -1,5 +1,4 @@
-// Team (#/team): the teammates, each a card with its face and state, "Name · Role", what it is doing now, Rename, and who
-// works behind it. A card opens the teammate's page (#/team/<key>). Hidden agents are on Team › All agents.
+// Team (#/team): the teammates, each a card with its face and state, its name, what it is doing now, and Rename. A card opens the teammate's page (#/team/<key>). Hidden agents are on Team › All agents.
 import { useRef, useState, type CSSProperties } from "react";
 import { SignInRequired, api } from "./api";
 import { load } from "./cache";
@@ -7,14 +6,14 @@ import { useLive } from "./events";
 import { QUERIES, useQuery } from "./queries";
 import { LaunchBar, type LaunchSection } from "./LaunchBar";
 import { FleetSkeleton } from "./Skeleton";
-import type { RosterAgent } from "./types";
-import { Button, Dialog, EmptyState, Face, Field, Input, Monogram, Page, PageHeader, Tile, faceProps, faceStateOf } from "./ui";
+import type { RosterAgent } from "./kernel-agents";
+import { Button, Dialog, EmptyState, Face, Field, Input, Monogram, Page, PageHeader, Tile, faceStateOf } from "./ui";
 import { teammateNameProblem } from "@aidenhq/sdk/teammate-name";
 import { ago } from "./util";
 import "./team.css";
 
-/** The roster's teammates (an agent with a `teammate:` block), Aiden first. */
-const teammatesOf = (roster: RosterAgent[]) => roster.filter((a) => a.key && a.teammate).sort((a, b) => Number(b.key === "chief-of-staff") - Number(a.key === "chief-of-staff"));
+/** The roster's teammates (the agents with a chat), Aiden first. */
+const teammatesOf = (roster: RosterAgent[]) => roster.filter((a) => a.hasChat).sort((a, b) => Number(b.key === "chief-of-staff") - Number(a.key === "chief-of-staff"));
 
 /** One line on what a teammate is doing: what needs you, what it works on, or how long it has been idle. */
 export function statusLine(a: RosterAgent, needs: number): string {
@@ -32,7 +31,6 @@ export function TeamView({ go, onSignIn }: { go: (h: string) => void; onSignIn: 
   const roster = rosterQ.data?.roster;
   if (!roster) return <Page label="Team">{rosterQ.error ? <EmptyState>Couldn't load your team: {rosterQ.error}</EmptyState> : <FleetSkeleton groups={[4]} />}</Page>;
   const mates = teammatesOf(roster);
-  const names = new Map(roster.map((a) => [a.key, a.name]));
   const needs = (key: string) => home?.needs.rows.filter((n) => n.agent?.key === key).length ?? 0;
   return (
     <Page className="team" label="Team">
@@ -40,17 +38,15 @@ export function TeamView({ go, onSignIn }: { go: (h: string) => void; onSignIn: 
       <HireBar mates={mates} go={go} onSignIn={onSignIn} />
       <div className="team-grid">
         {mates.map((a, i) => {
-          const n = needs(a.key!);
-          const staff = a.teammate!.staff.map((k) => names.get(k) ?? k);
+          const n = needs(a.key);
           return (
             <div key={a.key} className="enter" style={{ "--i": i } as CSSProperties}>
               <Tile
                 href={`#/team/${a.key}`}
-                name={a.key!}
-                title={`${a.name} · ${a.teammate!.job}`}
+                name={a.key}
+                title={a.name}
                 tone={n ? "needs" : undefined}
-                face={<Face seed={a.key!} {...faceProps(a.teammate!.face)} state={faceStateOf(a, n > 0)} size={64} label={a.name} />}
-                foot={staff.length ? `Behind the scenes: ${staff.join(", ")}` : "Works on its own"}
+                face={<Face seed={a.key} state={faceStateOf(a, n > 0)} size={64} label={a.name} />}
                 action={<RenameButton agent={a} roster={roster} />}
               >
                 {statusLine(a, n)}
@@ -81,7 +77,7 @@ function HireBar({ mates, go, onSignIn }: { mates: RosterAgent[]; go: (h: string
   const builder = builders?.teammate;
   const text = q.trim();
   const t = text.toLowerCase();
-  const found = t ? mates.map((a) => ({ name: a.key!, title: `${a.name} · ${a.teammate!.job}` })).filter((m) => m.name.includes(t) || m.title.toLowerCase().includes(t)).slice(0, 5) : [];
+  const found = t ? mates.map((a) => ({ name: a.key, title: a.name })).filter((m) => m.name.includes(t) || m.title.toLowerCase().includes(t)).slice(0, 5) : [];
   const busy = filing === "busy";
 
   async function file() {
@@ -102,7 +98,7 @@ function HireBar({ mates, go, onSignIn }: { mates: RosterAgent[]; go: (h: string
     label: "Open",
     rows: found.map((m) => {
       const a = mate(m.name);
-      return { key: `open-${m.name}`, icon: a ? <Face seed={a.key!} {...faceProps(a.teammate!.face)} size={32} label={a.name} /> : <Monogram name={m.name} size={32} />, title: m.title, run: () => go(`#/agents/${m.name}`) };
+      return { key: `open-${m.name}`, icon: a ? <Face seed={a.key} size={32} label={a.name} /> : <Monogram name={m.name} size={32} />, title: m.title, run: () => go(`#/agents/${m.name}`) };
     }),
     empty: <>No teammate matches “{text}”.</>,
   };
@@ -130,13 +126,13 @@ export function RenameButton({ agent, roster }: { agent: RosterAgent; roster: Ro
   const [error, setError] = useState("");
   const [filed, setFiled] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const others = Object.fromEntries(roster.filter((a) => a.key).map((a) => [a.key!, { name: a.name }]));
-  const problem = name === agent.name ? undefined : teammateNameProblem(name, agent.key!, others);
+  const others = Object.fromEntries(roster.map((a) => [a.key, { name: a.name }]));
+  const problem = name === agent.name ? undefined : teammateNameProblem(name, agent.key, others);
   const save = async () => {
     setBusy(true);
     setError("");
     try {
-      const r = await api.changeSettings([{ kind: "agent", agent: agent.key!, field: "name", value: name }]);
+      const r = await api.changeSettings([{ kind: "agent", agent: agent.key, field: "name", value: name }]);
       setFiled(r.identifier);
       // ignore: the roster refreshes on the next event or poll
       void load(QUERIES.roster.key, QUERIES.roster.fetch, QUERIES.roster.persist, true).catch(() => {});
@@ -170,7 +166,7 @@ export function RenameButton({ agent, roster }: { agent: RosterAgent; roster: Ro
           </p>
         ) : (
           <form onSubmit={(e) => (e.preventDefault(), !problem && name !== agent.name && void save())}>
-            <Field label="Name" error={problem || error || null} help={`${agent.teammate?.job ?? "Its job"} stays the same.`}>
+            <Field label="Name" error={problem || error || null} help="Its job stays the same.">
               {(id, note) => <Input id={id} aria-describedby={note} value={name} autoFocus maxLength={24} aria-invalid={!!problem || !!error} onChange={(e) => setName(e.target.value)} />}
             </Field>
           </form>

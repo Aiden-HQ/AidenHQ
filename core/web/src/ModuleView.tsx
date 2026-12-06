@@ -5,7 +5,7 @@
 // the owner's own click on the bar below the frame. Docs: docs/design/board-ui.md "Modules".
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, SignInRequired } from "./api";
-import type { PageRow } from "./types";
+import type { PageRow } from "./kernel-modules";
 import { IN_FLIGHT } from "./settings-ui";
 import type { FiledChange } from "./types";
 import { SecretMaps } from "./SecretMaps";
@@ -79,7 +79,7 @@ function hostContext(frame?: HTMLIFrameElement | null) {
   return { theme: resolvedTheme(), styles: { variables }, displayMode: "inline", platform: matchMedia("(max-width: 720px)").matches ? "mobile" : "web", locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(visible ? { frameViewport: visible } : {}) };
 }
 
-export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined; /** The part of the address after the page's own (#/team/m/<id>/<sub>): handed to the view in its host context. */ sub?: string; onSignIn: () => void }) {
+export function ModuleView({ page, sub, onSignIn }: { page: (PageRow & { write_tools?: string[] }) | undefined; /** The part of the address after the page's own (#/team/m/<id>/<sub>): handed to the view in its host context. */ sub?: string; onSignIn: () => void }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(480);
   const [proposal, setProposal] = useState<Proposal | null>(null);

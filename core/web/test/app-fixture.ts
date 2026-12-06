@@ -26,7 +26,7 @@ export const home = {
   since: { position: "0", from: "0", clamped: false, total: 0, items: [] }, team: [],
 };
 const roster = [
-  { id: "a1", key: "chief-of-staff", name: "Aiden", title: "Chief of staff", system: false, department: { id: "ops", name: "Ops", order: 0 }, teammate: { job: "Chief of staff", sample: "Ask me", staff: [], controls: [], face: null }, model: null, reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, schedules: [], lastRunAt: null, lastRunStatus: null },
+  { id: "a1", key: "chief-of-staff", name: "Aiden", model: "m", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true },
 ];
 
 export type Sent = { path: string; method: string; body: unknown; signal?: AbortSignal };
@@ -49,13 +49,12 @@ export async function mountApp(hash: string, routes: (path: string, method: stri
       if (path.startsWith("/api/home/")) return answer({ seen: body && (body as { as_of?: string }).as_of, until: "2026-11-27T08:00:00Z" });
       if (path.startsWith("/api/home")) return answer(home);
       if (path === "/api/get-started") return answer({ getStarted: null });
-      if (path === "/api/agents/roster") return answer({ roster });
+      if (path === "/api/agents") return answer({ roster, attention: { failed: [], idle: [], behind: [] } });
       if (path === "/api/needs-you") return answer({ approvals: 0, items: [], counts: { needs_you: 0, failed: 0, unexplained_idle: 0 } });
       const chat = /^\/api\/chats\/([^/?]+)/.exec(path)?.[1];
       if (chat) return answer({ id: `id-${chat}`, identifier: chat, title: "A chat", open: true, agent: { key: "chief-of-staff", name: "Aiden" }, state: null, messages: [], working: null, files: [], approvals: [], handedOut: [], parent: null, runs: [], asks: [] });
       if (path.startsWith("/api/chats")) return method === "POST" ? answer({ identifier: "WOR-900" }) : answer({ chats: [], agents: [], more: false });
       if (path === "/api/connections/banner") return answer({ rows: [] });
-      if (path === "/api/pages") return answer({ pages: [] });
       if (path === "/api/lane") return answer({ agents: [] });
       if (path === "/api/views") return answer({ views: [] });
       if (path.startsWith("/api/approvals/") && method === "POST") return answer({ ok: true });
