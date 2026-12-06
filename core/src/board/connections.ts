@@ -9,7 +9,7 @@ import type { ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
-import { Connections, ConnectInput, ConnectStarted, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTestInput, ConnectionTested, IngestInput, Ok, PairCode, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
+import { Connections, ConnectInput, ConnectStarted, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTestInput, ConnectionTested, Disconnected, IngestInput, Ok, PairCode, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
 import type { StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, route, type Ctx, type Route } from "./route.ts";
 
@@ -234,7 +234,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     path: "/api/connections/:id/disconnect",
     auth: "session",
     input: NoInput,
-    output: Ok,
+    output: Disconnected,
     async handle(ctx) {
       if (!(await owner(ctx))) return noOwner;
       const id = ctx.params.id ?? "";
