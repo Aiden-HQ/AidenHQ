@@ -402,7 +402,7 @@ test("detached delivery keeps the write", async () => {
   expect((await x.attempts(task))[0]?.state).toBe("done");
   const [write] = await x.q("select * from core.writes where task_id = $1", [task]);
   const [held] = await x.q("select id, number, status, waiting_on, parent_id from core.tasks where id = $1", [write.wait_task]);
-  expect(results).toEqual([{ kind: "failed", error: `delivery_unknown: chat.send; followed up on task ${held.number}` }]);
+  expect(results).toEqual([{ kind: "refused", code: "delivery_unknown", why: `chat.send; followed up on task ${held.number}` }]);
   expect(held).toMatchObject({ status: "waiting_owner", parent_id: task, waiting_on: { kind: "delivery", write: write.id, wait: `write:${write.id}:delivery` } });
   expect(held.waiting_on.run).toBeUndefined();
   expect(await x.q("select 1 from core.pending where task_id = $1", [held.id])).toEqual([]);
@@ -487,7 +487,7 @@ test("gate escalates before sending", async () => {
   await x.settled(detached);
   const [dw] = await x.q("select * from core.writes where task_id = $1", [detached]);
   const [held] = await x.q("select number, status, waiting_on from core.tasks where id = $1", [dw.wait_task]);
-  expect(results.get("detached")).toEqual({ kind: "failed", error: `awaiting_owner: chat.send; followed up on task ${held.number}` });
+  expect(results.get("detached")).toEqual({ kind: "refused", code: "awaiting_owner", why: `chat.send; followed up on task ${held.number}` });
   expect(held).toMatchObject({ status: "waiting_owner", waiting_on: { kind: "decision", write: dw.id } });
   expect(dw.state).toBe("awaiting_decision");
   expect((await x.q("select status from core.tasks where id = $1", [detached]))[0].status).toBe("open");
@@ -672,7 +672,7 @@ test("a destructive chat write the reviewer escalates is held, never parks the c
   expect((await x.attempts(task))[0]?.state).toBe("done");
   const [write] = await x.q("select * from core.writes where task_id = $1", [task]);
   const [held] = await x.q("select number, status from core.tasks where id = $1", [write.wait_task]);
-  expect(results).toEqual([{ kind: "failed", error: `awaiting_owner: chat.drop; followed up on task ${held.number}` }]);
+  expect(results).toEqual([{ kind: "refused", code: "awaiting_owner", why: `chat.drop; followed up on task ${held.number}` }]);
   expect(held.status).toBe("waiting_owner");
   expect((await x.q("select status from core.tasks where id = $1", [task]))[0].status).toBe("open");
   expect(calls).toHaveLength(0);
