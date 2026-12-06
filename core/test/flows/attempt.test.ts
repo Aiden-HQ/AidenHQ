@@ -450,6 +450,38 @@ test("missed schedule slots fire once", async () => {
   expect(new Date((await w.q("select last_slot from core.schedules"))[0].last_slot).getTime()).toBe(minute);
 });
 
+test("skip_if_active: an overlapping slot is skipped and recorded, a slot after the run ends files", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const gate = latch();
+  w.bodies.set(a, async () => {
+    await gate.promise;
+    return {};
+  });
+  const minute = Math.floor(Date.now() / 60_000) * 60_000;
+  await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, '{\"title\": \"daily\", \"concurrency\": \"skip_if_active\"}', '* * * * *', 'UTC', $3)", [w.ws, a, new Date(minute - 60_000)]);
+  let at = new Date(minute);
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
+  await s.pass();
+  const titles = async () => (await w.q("select id from core.tasks where title = 'daily'")).map((r) => r.id as TaskId);
+  // Two slots were due: the first filed, the second found it running.
+  expect(await titles()).toHaveLength(1);
+  expect(await w.events("schedule.skipped")).toHaveLength(1);
+  await until("the run to start", async () => (await w.q("select 1 from core.pending where live_run is not null")).length === 1);
+  at = new Date(minute + 60_000);
+  await s.pass();
+  expect(await titles()).toHaveLength(1);
+  expect(await w.events("schedule.skipped")).toHaveLength(2);
+  gate.resolve();
+  const [first] = await titles();
+  await w.settled(first as TaskId);
+  at = new Date(minute + 120_000);
+  await s.pass();
+  await s.close();
+  expect(await titles()).toHaveLength(2);
+  expect(await w.events("schedule.skipped")).toHaveLength(2);
+});
+
 test("retention prunes metadata, never domain rows", async () => {
   w = await world();
   const a = await w.agent("a");

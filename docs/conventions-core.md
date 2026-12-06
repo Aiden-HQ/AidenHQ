@@ -181,3 +181,6 @@ cite them) for any change under `core/`.
   `reportStatus` (which appends `connection.status`), and "what to do" is derived once by the pure `connectionView`. Every
   surface (Connections, the banner, Get started, the owner MCP) reads that row. Enforced by:
   `core/test/flows/connection-status.test.ts`.
+- **[R:core.migration-order]** A migration is numbered above every migration on main at the merge base: the migrator refuses
+  one below the newest applied, so a PR adding a number at or below main's newest fails its own CI, never an install.
+  Enforced by: `core/test/flows/migrations.test.ts`.
