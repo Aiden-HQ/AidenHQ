@@ -2,12 +2,14 @@ import pg from "pg";
 import { z } from "zod";
 import { loadConfig } from "../../src/config/index.ts";
 import { pingParent } from "../../src/engine/index.ts";
-import { UserId } from "../../src/kinds/index.ts";
+import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
+import { adapterClient, fileVault } from "../../src/modhost/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
 import type { AttemptBody } from "../../src/work/index.ts";
 import { createReviewer, loadPrompts, PROMPTS_DIR } from "../../src/loop/index.ts";
 import { createModels, createOpenRouter } from "../../src/models/index.ts";
-import type { Executor, ReviewHook, ToolPorts } from "../../src/writes/index.ts";
+import { openStore } from "../../src/store/index.ts";
+import { DEFAULT_SIGNATURE, type Executor, type ReviewHook, type ToolPorts } from "../../src/writes/index.ts";
 import { inStep } from "./latch.ts";
 
 // A worker process for the restart gate, started only through `startCore`. The scripted body picks its script from the
@@ -23,6 +25,10 @@ const env = z
     STATUS: z.enum(["", "failed"]).default(""),
     BLOCK_MS: z.coerce.number().default(0),
     ASYNC_MS: z.coerce.number().default(0),
+    // Set, connection `t` is a foreign-runtime adapter at this URL, sent to through the kernel's adapter client.
+    ADAPTER_URL: z.string().default(""),
+    VAULT_DIR: z.string().default(""),
+    WS: z.string().default(""),
     OPENROUTER_URL: z.string().default(""),
   })
   .parse(process.env);
@@ -35,7 +41,25 @@ const at = async (name: string) => {
 };
 const Args = z.object({ step: z.string() });
 
-const executor: Executor = {
+const adapter = env.ADAPTER_URL
+  ? adapterClient({
+      store: openStore(loadConfig({ DATABASE_URL: env.DATABASE_URL })),
+      ws: WorkspaceId.parse(env.WS),
+      vault: fileVault(env.VAULT_DIR),
+      locate: (c) => (c === "t" ? { service: "fake", url: env.ADAPTER_URL } : undefined),
+      signature: () => DEFAULT_SIGNATURE,
+    })
+  : undefined;
+const viaAdapter = (a: NonNullable<typeof adapter>): Executor => ({
+  async execute(w) {
+    const out = await a.execute(w);
+    await inStep(pool, `${env.WORKER}:after-vendor:${w.tool}`);
+    return out;
+  },
+  status: (w) => a.status(w),
+});
+
+const direct: Executor = {
   async execute(w) {
     await inStep(pool, `${env.WORKER}:after-claim:${w.tool}`);
     const res = await fetch(env.VENDOR_URL, { method: "POST", headers: { "x-effect-key": w.effectKey }, body: JSON.stringify(w.args) });
@@ -45,6 +69,7 @@ const executor: Executor = {
   },
   ...(env.STATUS ? { status: async () => "failed" as const } : {}),
 };
+const executor = adapter ? viaAdapter(adapter) : direct;
 const tools: ToolPorts = {
   prepare: async (_ref, c) => ({ args: c.args }),
   async read(_ref, c) {
@@ -64,6 +89,10 @@ const scripts: Record<string, AttemptBody> = {
   async send(a) {
     const r = await a.tool("send", { connection: "t", tool: "send", args: { text: "hello" } });
     await a.step("after-send", () => at("after-send"));
+    return { reply: JSON.stringify(r) };
+  },
+  async tgsend(a) {
+    const r = await a.tool("send", { connection: "t", tool: "telegram_send", args: { chat_id: "42", text: "hello from the gate" } });
     return { reply: JSON.stringify(r) };
   },
   async reply(a) {

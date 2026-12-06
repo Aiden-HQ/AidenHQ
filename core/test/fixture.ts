@@ -26,7 +26,6 @@ type WorldOpts = {
   systemTools?: { connection?: string; tool: string }[];
   limits?: Limits;
   gate?: SendGate;
-  // The settings' module facts when no module host runs (the settings tests' stand-in for 3a's registry).
   settings?: SettingsPorts;
   updater?: UpdaterClient;
   failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>;

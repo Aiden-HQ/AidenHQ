@@ -1,4 +1,4 @@
-# ADR 0019: The Board on the kernel, one origin
+# ADR 0020: The Board on the kernel, one origin
 
 Status: accepted (2026-12-06)
 

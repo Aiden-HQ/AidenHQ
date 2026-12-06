@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isRefusal, moduleRoutes, refusalBody, statusOf, type LibraryPort, type Route } from "../../src/board/index.ts";
-import { fetchLocal, fetchThirdParty, loadModules, marketplacesOf, pinnedRoots, type FetchOpts, type ModuleDirs, type Registry, type Run } from "../../src/modhost/index.ts";
+import { fetchLocal, fetchThirdParty, loadModules, marketplacesOf, pinnedRoots, writeHome, type FetchOpts, type ModuleDirs, type Registry, type Run } from "../../src/modhost/index.ts";
 import { installCoreTools, type ModuleFacts, type SettingsPorts } from "../../src/settings/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
@@ -67,7 +67,7 @@ async function modulesWorld() {
     return { status: 200, body: r.output.parse(JSON.parse(JSON.stringify(out))) };
   };
   const load = async (dirs: Partial<ModuleDirs> = {}) => {
-    registry = await loadModules(w.core.store, w.ws, { official, ...dirs }, { bundles: { lib: run, out: join(run, "bundles"), sdk: join(run, "sdk.js"), builder: join(run, "bundle.ts") }, sandbox: { unavailable: "these modules run no worker" } });
+    registry = await loadModules(w.core.store, w.ws, { official, ...dirs }, { bundles: { lib: run, out: join(run, "bundles"), sdk: join(run, "sdk.js"), builder: join(run, "bundle.ts") }, sandbox: { unavailable: "these modules run no worker" }, decl: { seed: writeHome, timezone: "UTC", now: () => new Date() } });
     return registry;
   };
   // What the host does on `module.changed`: fetch every pinned source, then load.

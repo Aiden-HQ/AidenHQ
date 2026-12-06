@@ -1,0 +1,315 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { chmodSync, closeSync, createReadStream, createWriteStream, fstatSync, mkdirSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { z } from "zod";
+import type { Config } from "./config.ts";
+import { type Box, boxes, docker, exec, removeBox } from "./docker.ts";
+import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
+import { type Ctx, inDir, loginDir, outDir, outRoot, Refused, runArgs, runDir, sessionSecrets } from "./kinds.ts";
+import { BuildResult, CheckpointManifest, CheckResult, containerName, PutRun, type RunResult, RunId, type RunView } from "./protocol.ts";
+import { TERM_ROUTE, termProxy } from "./term.ts";
+
+class Problem extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message = code) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const CONTEXT_MAX = 2 * 1024 ** 3;
+const JSON_MAX = 1024 * 1024;
+const PROGRESS_PAGE = 1000;
+const digest = (v: string) => createHash("sha256").update(v).digest();
+
+const json = (res: http.ServerResponse, status: number, body: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+
+async function body(req: http.IncomingMessage, max: number) {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    const buf = Buffer.isBuffer(c) ? c : Buffer.from(String(c));
+    size += buf.length;
+    if (size > max) throw new Problem(413, "too_large", `a body is at most ${max} bytes`);
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+
+// Entries the box side may not smuggle into a context: anything but regular files and folders, or a path that climbs out.
+function walkClean(dir: string) {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (e.isDirectory()) walkClean(join(dir, e.name));
+    else if (!e.isFile()) throw new Problem(400, "bad_context", `${join(dir, e.name)} is not a regular file`);
+  }
+}
+
+const PROGRESS_BYTES = 256 * 1024;
+const LINE_MAX = 16 * 1024;
+const TermJson = z.object({ username: z.string().min(1), credential: z.string().min(1) });
+const CKPT_FILES = ["state.bundle", "harness.tar", "manifest.json"];
+
+export function controlServer(cfg: Config, runtime: string) {
+  const ctx = (): Ctx => ({ state: cfg.state, runtime, network: cfg.network.name, boxUrl: cfg.boxUrl, user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, now: Date.now() });
+  const latest = (list: Box[]) => list.sort((a, b) => b.gen - a.gen)[0];
+  const locks = new Map<string, Promise<unknown>>();
+  // One mutation of a run at a time (launch, publish a context, stop, purge), so two PUTs of one generation make one container.
+  const serial = <T>(id: string, f: () => Promise<T>): Promise<T> => {
+    const run = (locks.get(id) ?? Promise.resolve()).then(f, f);
+    const tail = run.catch(() => undefined);
+    locks.set(id, tail);
+    void tail.then(() => locks.get(id) === tail && locks.delete(id));
+    return run;
+  };
+
+  const dir = (b: Box) => outDir(cfg.state, b.id, b.gen);
+  const hasResult = (b: Box) => (b.kind === "session" ? has(dir(b), "result.json") : b.state === "exited");
+  const view = (b: Box): RunView => ({ id: b.id, gen: b.gen, state: b.state === "created" ? "missing" : b.state, exitCode: b.exitCode, oom: b.oom, hasResult: hasResult(b), startedAt: b.startedAt, finishedAt: b.finishedAt });
+
+  // A fresh out folder for this generation, made by the launcher alone.
+  const freshOut = (id: string, gen: number, kind: string) => {
+    const out = outDir(cfg.state, id, gen);
+    rmSync(out, { recursive: true, force: true });
+    mkdirSync(out, { recursive: true });
+    // The builder runs as its own uid, so its out folder must let it write.
+    if (kind === "build") chmodSync(out, 0o777);
+    mkdirSync(kind === "check" ? join(inDir(cfg.state, id), "ws") : inDir(cfg.state, id), { recursive: true });
+    if (kind === "claude") mkdirSync(loginDir(cfg.state), { recursive: true, mode: 0o700 });
+    return out;
+  };
+
+  // A relaunch that resumes this run's own checkpoint gets it as /aidenhq-in/checkpoint, copied from the latest earlier generation.
+  async function stageCheckpoint(id: string, gen: number, n: number) {
+    const root = outRoot(cfg.state, id);
+    const prev = listConfined(root, "")
+      .flatMap((x) => (/^g\d+$/.test(x) && Number(x.slice(1)) < gen ? [Number(x.slice(1))] : []))
+      .sort((a, b) => b - a)
+      .find((g) => listConfined(root, `g${g}/checkpoint/${n}`).length > 0);
+    if (prev === undefined) throw new Problem(409, "resume_missing", `run ${id} has no checkpoint ${n} to resume`);
+    const stage = join(runDir(cfg.state, id), `ckpt-${randomBytes(6).toString("hex")}`);
+    mkdirSync(stage);
+    try {
+      for (const name of listConfined(root, `g${prev}/checkpoint/${n}`).filter((x) => CKPT_FILES.includes(x))) {
+        const fd = openConfined(root, `g${prev}/checkpoint/${n}/${name}`);
+        await pipeline(createReadStream("", { fd }), createWriteStream(join(stage, name)));
+      }
+      rmSync(join(inDir(cfg.state, id), "checkpoint"), { recursive: true, force: true });
+      renameSync(stage, join(inDir(cfg.state, id), "checkpoint"));
+    } finally {
+      rmSync(stage, { recursive: true, force: true });
+    }
+  }
+
+  async function put(id: string, raw: unknown) {
+    const { gen, spec } = PutRun.parse(raw);
+    return serial(id, async () => {
+      const have = await boxes(id);
+      if (have.some((b) => b.gen > gen)) throw new Problem(409, "stale_gen", `run ${id} is at a higher generation`);
+      const same = have.find((b) => b.gen === gen);
+      // A container that never started (the launch was cut off) is removed and run again.
+      if (same && same.state !== "created") return view(same);
+      for (const b of have) await removeBox(b.name);
+      const out = freshOut(id, gen, spec.kind);
+      if (spec.kind === "session") {
+        const resume = spec.sessionJson.resumeFrom;
+        if (resume?.sandbox === id) await stageCheckpoint(id, gen, resume.checkpoint);
+        writeFileSync(join(out, "session.json"), JSON.stringify(spec.sessionJson));
+      }
+      const envFile = spec.kind === "session" ? join(cfg.state, "env", `${id}-g${gen}.env`) : undefined;
+      if (envFile && spec.kind === "session") {
+        mkdirSync(join(cfg.state, "env"), { recursive: true, mode: 0o700 });
+        writeFileSync(envFile, Object.entries(sessionSecrets(spec.token)).map(([k, v]) => `${k}=${v}\n`).join(""), { mode: 0o600 });
+      }
+      try {
+        const r = await docker(runArgs(id, gen, spec, { ...ctx(), ...(envFile ? { envFile } : {}) }));
+        if (r.exitCode !== 0) {
+          await removeBox(containerName(id, gen));
+          throw new Problem(500, "docker_run_failed", r.stderr.trim());
+        }
+      } catch (e) {
+        throw e instanceof Refused ? new Problem(400, "refused", e.message) : e;
+      } finally {
+        if (envFile) rmSync(envFile, { force: true });
+      }
+      const made = latest(await boxes(id));
+      if (!made) throw new Problem(500, "docker_run_failed", "the container is gone");
+      return view(made);
+    });
+  }
+
+  // The upload is staged under names of its own and published atomically under the run's lock.
+  async function putContext(id: string, req: http.IncomingMessage) {
+    if (Number(req.headers["content-length"] ?? 0) > CONTEXT_MAX) throw new Problem(413, "too_large");
+    const run = runDir(cfg.state, id), tag = randomBytes(6).toString("hex");
+    const tar = join(run, `context-${tag}.tar`), next = join(run, `stage-${tag}`);
+    mkdirSync(run, { recursive: true });
+    let size = 0;
+    req.on("data", (c: Buffer) => ((size += c.length) > CONTEXT_MAX && req.destroy()));
+    try {
+      await pipeline(req, createWriteStream(tar));
+      if (size > CONTEXT_MAX) throw new Problem(413, "too_large");
+      mkdirSync(next);
+      await unpack(tar, next);
+      walkClean(next);
+      await serial(id, async () => {
+        rmSync(inDir(cfg.state, id), { recursive: true, force: true });
+        renameSync(next, inDir(cfg.state, id));
+      });
+    } finally {
+      rmSync(tar, { force: true });
+      rmSync(next, { recursive: true, force: true });
+    }
+  }
+
+  const logs = async (name: string) => {
+    const r = await docker(["logs", "--tail", "400", name]);
+    return (r.stdout + r.stderr).slice(-64 * 1024);
+  };
+
+  async function resultOf(b: Box): Promise<RunResult> {
+    const out = dir(b);
+    let record: unknown = null;
+    if (b.kind === "session") record = readConfinedJson(out, "result.json");
+    else if (b.state === "exited" && b.kind === "check") {
+      const timedOut = b.deadline !== null && b.finishedAt !== null && Date.parse(b.finishedAt) > b.deadline;
+      record = CheckResult.parse({ exitCode: timedOut ? null : b.exitCode, timedOut, verdict: readConfinedJson(out, "verdict.json"), result: readConfinedJson(out, "result.json"), log: await logs(b.name) });
+    } else if (b.state === "exited" && b.kind === "build") {
+      record = BuildResult.parse({ exitCode: b.exitCode, tag: b.exitCode === 0 ? b.tag : null, log: await logs(b.name) });
+    }
+    return { result: record, checkpoint: checkpoint(out) };
+  }
+
+  // Where the run's ttyd is: the box's address, and the credential its runner wrote to term.json (the box's own address field is not trusted).
+  const target = async (id: string) => {
+    const b = latest((await boxes(id)).filter((x) => x.state === "running"));
+    if (!b) return undefined;
+    const t = TermJson.safeParse(readConfinedJson(dir(b), "term.json", 64 * 1024));
+    const r = await docker(["inspect", "-f", `{{(index .NetworkSettings.Networks "${cfg.network.name}").IPAddress}}`, b.name]);
+    const host = r.exitCode === 0 ? r.stdout.trim() : "";
+    if (!t.success || !host) return undefined;
+    return { host, authorization: `Basic ${Buffer.from(`${t.data.username}:${t.data.credential}`).toString("base64")}` };
+  };
+  const term = termProxy(target);
+
+  function progress(b: Box, after: number) {
+    let fd: number;
+    try {
+      fd = openConfined(dir(b), "progress.jsonl");
+    } catch (e) {
+      if (e instanceof Missing) return { lines: [], next: after };
+      throw e;
+    }
+    try {
+      const buf = Buffer.alloc(Math.min(PROGRESS_BYTES, Math.max(0, fstatSync(fd).size - after)));
+      const n = buf.length ? readSync(fd, buf, 0, buf.length, after) : 0;
+      const chunk = buf.subarray(0, n);
+      // Whole lines only; a line that fills the page without ending is cut at the page.
+      const end = chunk.lastIndexOf(10) + 1 || (n === PROGRESS_BYTES ? n : 0);
+      const lines = chunk.subarray(0, end).toString("utf8").split("\n").filter(Boolean).map((l) => l.slice(0, LINE_MAX));
+      return { lines, next: after + end };
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  const authorized = (req: http.IncomingMessage) => timingSafeEqual(digest(String(req.headers.authorization ?? "")), digest(`Bearer ${cfg.key}`));
+
+  async function route(req: http.IncomingMessage, res: http.ServerResponse) {
+    const url = new URL(req.url ?? "/", "http://launcher");
+    const m = req.method ?? "GET", p = url.pathname;
+    if (m === "GET" && p === "/health") return json(res, 200, { ok: true });
+    if (!authorized(req)) throw new Problem(401, "unauthorized");
+    if (m === "GET" && p === "/runs") {
+      const by = new Map<string, Box[]>();
+      for (const b of await boxes()) by.set(b.id, [...(by.get(b.id) ?? []), b]);
+      return json(res, 200, [...by.values()].flatMap((l) => (latest(l) ? [view(latest(l)!)] : [])).sort((a, b) => a.id.localeCompare(b.id)));
+    }
+    if (TERM_ROUTE.test(p)) return term.http(req, res);
+    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|files\/.+))?$/.exec(p);
+    if (!r) throw new Problem(404, "not_found");
+    const id = RunId.parse(r[1]), sub = r[2];
+    if (m === "PUT" && !sub) return json(res, 200, await put(id, JSON.parse((await body(req, JSON_MAX)).toString("utf8"))));
+    if (m === "PUT" && sub === "context") return await putContext(id, req), json(res, 200, { ok: true });
+    if (m === "DELETE" && !sub) {
+      const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
+      return json(res, 200, await serial(id, () => stop(id, gen, url.searchParams.get("purge") === "1")));
+    }
+    if (m !== "GET" || !sub) throw new Problem(404, "not_found");
+    const b = latest(await boxes(id));
+    if (!b) throw new Problem(404, "not_found");
+    if (sub === "result") return json(res, 200, await resultOf(b));
+    if (sub === "progress") return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
+    const rel = sub.slice(6);
+    let fd: number;
+    try {
+      fd = openConfined(dir(b), rel.split("/").map(decodeURIComponent).join("/"));
+    } catch (e) {
+      throw e instanceof Missing || e instanceof URIError ? new Problem(404, "not_found") : e;
+    }
+    res.writeHead(200, { "content-type": "application/octet-stream" });
+    createReadStream("", { fd }).on("error", () => res.destroy()).pipe(res);
+  }
+
+  // Stop keeps the exited containers and the folder, so the result is still there to collect; purge removes them.
+  async function stop(id: string, gen: number, purge: boolean) {
+    const some = (await boxes(id)).filter((b) => b.gen <= gen);
+    for (const b of some) await docker(["stop", "-t", "10", b.name], { timeoutMs: 30_000 });
+    if (!purge) return { stopped: some.map((b) => b.name) };
+    for (const b of some) await removeBox(b.name);
+    // The folder goes only when no container of the run remains.
+    if ((await boxes(id)).length === 0) rmSync(runDir(cfg.state, id), { recursive: true, force: true });
+    return { removed: some.map((b) => b.name) };
+  }
+
+  const server = http.createServer((req, res) => {
+    route(req, res).catch((e: unknown) => {
+      if (res.headersSent) return void res.destroy();
+      if (e instanceof Problem) return json(res, e.status, { error: e.code, message: e.message });
+      if (e instanceof z.ZodError || e instanceof SyntaxError) return json(res, 400, { error: "bad_request", message: e.message.slice(0, 500) });
+      console.error("launcher:", e);
+      json(res, 500, { error: "internal", message: e instanceof Error ? e.message : String(e) });
+    });
+  });
+  server.on("upgrade", (req, socket, head) => {
+    if (!authorized(req) || !TERM_ROUTE.test(req.url ?? "")) return void socket.end("HTTP/1.1 401 Unauthorized\r\nconnection: close\r\ncontent-length: 0\r\n\r\n");
+    // A failed lookup (Docker restarting) ends this socket only, never the launcher.
+    term.upgrade(req, socket, head).catch((e: unknown) => {
+      console.error("launcher: terminal upgrade:", e);
+      socket.destroy();
+    });
+  });
+  return server;
+}
+
+function has(root: string, rel: string) {
+  try {
+    closeSync(openConfined(root, rel));
+    return true;
+  } catch (e) {
+    if (e instanceof Missing) return false;
+    throw e;
+  }
+}
+
+function checkpoint(out: string) {
+  for (const n of listConfined(out, "checkpoint").filter((x) => /^\d+$/.test(x)).sort((a, b) => Number(b) - Number(a))) {
+    const m = CheckpointManifest.safeParse(readConfinedJson(out, `checkpoint/${n}/manifest.json`));
+    if (m.success) return m.data;
+  }
+  return null;
+}
+
+// The archive is listed before it is unpacked: no link or device member, no absolute or climbing path.
+async function unpack(tar: string, into: string) {
+  const names = await exec("tar", ["-tf", tar]), kinds = await exec("tar", ["-tvf", tar]);
+  if (names.exitCode !== 0) throw new Problem(400, "bad_context", `not a tar archive: ${names.stderr.trim()}`);
+  for (const n of names.stdout.split("\n").filter(Boolean)) if (n.startsWith("/") || n.split("/").includes("..")) throw new Problem(400, "bad_context", `member ${n} leaves the folder`);
+  for (const l of kinds.stdout.split("\n").filter(Boolean)) if (!"-d".includes(l[0] ?? "?")) throw new Problem(400, "bad_context", `member is not a regular file or folder: ${l.slice(0, 120)}`);
+  const r = await exec("tar", ["-xf", tar, "-C", into, "--no-same-owner"], { timeoutMs: 10 * 60_000 });
+  if (r.exitCode !== 0) throw new Problem(400, "bad_context", r.stderr.trim());
+}

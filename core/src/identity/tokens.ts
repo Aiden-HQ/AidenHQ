@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import { AgentId, AttemptId, TaskId, WorkspaceId } from "../kinds/index.ts";
+import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 
 const PREFIX = "ahqa_";
@@ -66,6 +66,36 @@ export function capTokens(key: string) {
         // ignore: a body that is not JSON was never minted here.
         return undefined;
       }
+    },
+  };
+}
+
+const BOX = "ahqs_";
+
+// A sandbox's one credential, bound to its id and generation. Only the MAC lives here (identity sits below work); the
+// row and owner checks are `sandbox`'s verifySandboxToken. The MAC covers a "sandbox" domain string, so it never
+// verifies as an agent or capability token, nor the other way round.
+export function sandboxTokens(key: string) {
+  if (key.length < 32) throw new Error("agent_token_key must be at least 32 characters");
+  const sign = (body: string) => createHmac("sha256", key).update(`sandbox:${body}`).digest("base64url");
+  return {
+    mint(id: SandboxId, gen: number): string {
+      const body = Buffer.from(`${id}.${gen}`).toString("base64url");
+      return `${BOX}${body}.${sign(body)}`;
+    },
+    read(token: string): { id: SandboxId; gen: number } | undefined {
+      if (!token.startsWith(BOX)) return undefined;
+      const [body, mac, extra] = token.slice(BOX.length).split(".");
+      if (!body || !mac || extra !== undefined) return undefined;
+      const want = Buffer.from(sign(body));
+      const got = Buffer.from(mac);
+      if (got.length !== want.length || !timingSafeEqual(got, want)) return undefined;
+      const claim = Buffer.from(body, "base64url").toString("utf8");
+      const dot = claim.lastIndexOf(".");
+      const gen = Number(claim.slice(dot + 1));
+      const id = SandboxId.safeParse(claim.slice(0, dot));
+      if (dot <= 0 || !Number.isInteger(gen) || gen < 1 || !id.success) return undefined;
+      return { id: id.data, gen };
     },
   };
 }

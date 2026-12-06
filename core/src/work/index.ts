@@ -1,8 +1,8 @@
 export { BUCKETS, PRIORITIES, markRead, merge, plan, seen, snooze, type Bucket, type Plan, type Planned, type Priority } from "./board.ts";
 export { serialPass } from "./loop.ts";
-export { attemptHandler, type AttemptBody, type AttemptCtx, type AttemptDeps, type Outcome } from "./attempt.ts";
+export { attemptHandler, itemOwner, type AttemptBody, type AttemptCtx, type AttemptDeps, type Outcome } from "./attempt.ts";
 export { pendingStep, spawnKey, taskStep, type PendingEvent, type PendingState, type Requester, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 export { requesterOf } from "./requester.ts";
-export { partitionUpkeep, startScheduler } from "./scheduler.ts";
+export { partitionUpkeep, runAfterSetup, runTrial, startScheduler } from "./scheduler.ts";
 export { startConsumer } from "./subscribe.ts";
-export { applyPending, assign, attach, authorityFor, close, comment, createAgent, createTask, enqueue, grant, recur, remind, REMIND_BODY, reopen, retry, taskWaits, type NewTask, type W, type WorkDeps } from "./tasks.ts";
+export { applyPending, assign, attach, authorityFor, close, comment, createAgent, createTask, enqueue, grant, recur, remind, REMIND_BODY, reopen, resumeWait, retry, taskWaits, type NewTask, type W, type WorkDeps } from "./tasks.ts";

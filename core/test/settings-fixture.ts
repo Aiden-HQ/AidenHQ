@@ -20,8 +20,8 @@ export const moduleFacts = (name: string, o: Partial<ModuleFacts> = {}): ModuleF
 });
 
 /**
- * A running core with a stand-in for phase 3a's registry: modules are `ModuleFacts` the test edits, `core.modules` is
- * created here with the columns the `module` subject uses, ceilings are per agent, and the module's own check is a
+ * A running core with a stand-in for the registry's settings view: modules are `ModuleFacts` the test edits (rows in
+ * `core.modules`), ceilings are per agent, and the module's own check is a
  * function the test sets. The core tools are installed.
  */
 export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: ReviewHook; executor?: Executor; updater?: UpdaterClient; attempts?: number; gate?: SendGate } = {}) {
@@ -38,13 +38,6 @@ export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: Revie
     validate: async (ws, module, input) => (validateCalls.push({ module, input }), validator(ws, module, input)),
   };
   const w = await world({ settings: ports, ...(o.review ? { review: o.review } : {}), ...(o.executor ? { executor: o.executor } : {}), ...(o.updater ? { updater: o.updater } : {}), ...(o.attempts ? { attempts: o.attempts } : {}), ...(o.gate ? { gate: o.gate } : {}) });
-  await w.db.owner.tx(async (tx) => {
-    await tx.query(`create table if not exists core.modules (
-      workspace_id uuid not null references core.workspaces, name text not null, tier text not null, version text, digest text,
-      state text not null default 'loaded', why text, loaded_at timestamptz default now(), later jsonb,
-      enabled boolean not null default false, source jsonb, primary key (workspace_id, name))`);
-    await tx.query("grant select, insert, update, delete on core.modules to aidenhq_app");
-  });
   await w.core.store.tx((tx) => installCoreTools(tx, w.ws));
   const s = w.core.settings;
   return {
@@ -58,7 +51,7 @@ export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: Revie
     },
     async addModule(m: ModuleFacts, enabled = false) {
       facts.push(m);
-      await w.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, $2, $3, $4, $5, $6)", [w.ws, m.name, m.tier, "test", "loaded", enabled]);
+      await w.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, $2, $3, 'sha256:test', 'loaded', $4)", [w.ws, m.name, m.tier, enabled]);
     },
     async grantTools(agent: AgentId, connection: string, tools: string[]) {
       for (const t of tools) await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, agent, connection, t]);

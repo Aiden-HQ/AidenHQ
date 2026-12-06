@@ -205,8 +205,6 @@ const module: SubjectKind = {
   schema: () => ModuleValue,
   async read(tx, ws, s) {
     if (s.kind !== "module") return undefined;
-    // core.modules is phase 3a's table; until it lands there is no module to change.
-    if (!(await one(tx, "select to_regclass('core.modules') is not null as ok", []))?.ok) return undefined;
     const row = await one(tx, "select enabled, source from core.modules where workspace_id = $1 and name = $2", [ws, s.module]);
     return row ? { value: ModuleValue.parse({ on: row.enabled, ...(row.source ? { source: row.source } : {}) }) } : undefined;
   },

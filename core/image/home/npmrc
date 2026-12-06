@@ -1,0 +1,6 @@
+# ~/.npmrc in a box (copied into the job's HOME when missing): global installs go under HOME, and only versions published 7+ days ago.
+# npm 12 runs a dependency's install scripts only when allowed; npm 11.21.2 ran unreviewed ones, so this keeps a repo's `npm ci`
+# building native deps (better-sqlite3, canvas, ...) as before — the one place npm 12's new gate would otherwise change the box.
+min-release-age=7
+prefix=${HOME}/.local
+dangerously-allow-all-scripts=true

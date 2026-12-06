@@ -1,6 +1,7 @@
 // Module pages (Decision 8): each `pages` view is an MCP Apps resource its module serves, framed on this origin under its
 // own sandbox CSP, so the module's HTML reaches nothing but the web's postMessage bridge. The page calls only the tools
 // it declares, through the route below; a settings change it proposes is inert until the owner's Save.
+import type { InvokeResult } from "../modhost/index.ts";
 import { z } from "zod";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { CORE_CONNECTION, moduleScope, type Catalog, type ModuleFacts, type Settings, type SettingsPorts } from "../settings/index.ts";
@@ -22,8 +23,6 @@ export type SecretMapDecl = { secret: string; keys_from: string; fields: z.infer
 /** One declared page, from its module's validated manifest; `connection` is one of that module's own connections. */
 export type PageDecl = { id: string; title: string; icon: string; order: number; module: string; connection: string; view: string; tools: string[]; settings?: string[]; secret_maps?: SecretMapDecl[] };
 
-// Phase 3a's `Workers.invoke` result, names as merged.
-export type InvokeResult = { ok: true; value: unknown } | { error: "timeout" | "worker_restarted" | "refused" | "cancelled" | "failed"; why: string };
 /** Phase 3a's module host as pages use it: the pages of enabled modules, `Workers.invoke` and `registerOpNamespace`. */
 export type PagesPort = {
   pages(ws: WorkspaceId): PageDecl[];

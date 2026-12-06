@@ -5,28 +5,39 @@ import { append } from "../events/index.ts";
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import { authorize, authorizeAgent, holds, type LimitsOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import type { ReviewHook, ToolPorts, ToolResult } from "../writes/index.ts";
+import type { Executor, ReviewHook, ToolPorts } from "../writes/index.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
+import { createExecutor } from "./executor.ts";
 import { hostFns, type Credentials } from "./host-api.ts";
+import { createMcp } from "./mcp.ts";
 import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
-import { loadModules, type ModuleDirs, type Registry } from "./registry.ts";
+import { loadSkills, type SkillIndex } from "../loop/index.ts";
+import { pointEntries, writeHome, type Seed } from "./declarations.ts";
+import { loadModules, publishModule, type LoadedModule, type ModuleDirs, type Registry } from "./registry.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { signins, type Signin } from "./signin.ts";
 import { reportModuleStatus } from "./status.ts";
-import { HostRefused, opNamespaces, startWorkers, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
+import { createToolHost } from "./tools.ts";
+import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
+export { adapterClient, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts } from "./adapter-client.ts";
 export type { Credential, CredentialStore } from "./credentials.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
+export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
-export { publishModule, type LoadedModule, type ModuleDirs, type Registry } from "./registry.ts";
+export { ceilingOf, seedGrants, WEB_SEARCH, writeHome, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
+export { publishModule, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { KERNEL_DIGEST, loadModules, seedKernelModule, type PinnedDir } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, listedAt, marketplacesOf, pinnedRoots, SHA, sourceOf, THIRD_PARTY_HOSTS, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
+export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
 export { mountSignin, type Signin } from "./signin.ts";
 export { reportModuleStatus, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
+export { oversized } from "./tools.ts";
+export { normaliseToolSchema } from "./tool-schema.ts";
 export { HostRefused, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
 
 export type ModuleHostOpts = {
@@ -43,13 +54,30 @@ export type ModuleHostOpts = {
   livenessMs?: number;
   // Delivers an owner notice once it is recorded (Task 11 binds the owner's channels).
   deliver?(ws: WorkspaceId, n: { text: string; urgency: string; task: string }): Promise<void>;
+  // The foreign-runtime adapters' client (Task 8); absent, adapter writes fail before anything is sent.
+  adapter?: Executor;
+  // How the loader writes a manifest value the owner may change; default: the home row (phase 5 binds `seedDefault`).
+  seed?: Seed;
+  // The instance's own rules per agent key (its `agents/<key>.md`), appended to that agent's handbook.
+  instance?: { agentRules: Record<string, string> };
+  // The install's time zone for routines that name none; default UTC (phase 5 makes it a live setting).
+  timezone?: string;
+  now?(): Date;
 };
 export type ModuleHost = {
   registry: Registry;
   // The modules loaded now (their core.modules rows in state 'loaded'), sorted: the context's `modules()` port.
   loaded(): string[];
+  // Every loaded module's skills, whatever its tier: the context's `skills()` port.
+  skills(): SkillIndex;
+  // Publishes one module revision's rows (the loader's entry on `module.changed`) against the loaded modules.
+  publish(m: LoadedModule): Promise<{ ok: true } | { refused: string }>;
   workers: Workers;
   tools: ToolPorts;
+  // The one signed write executor for this workspace's connections.
+  executor: Executor;
+  // Every connection's tool list into the catalog (tools/list and the workers' hook:tools), with the drift rule.
+  refresh(): Promise<void>;
   credentials: CredentialStore;
   signin: Signin;
   // The runtime's review hook, with each destructive tool's declared `review` applied first.
@@ -104,8 +132,6 @@ async function buildLib(runDir: string): Promise<{ lib: string; sdk: string }> {
   return { lib, sdk: join(lib, "sdk.js") };
 }
 
-const toolResult = (r: InvokeResult): ToolResult => ("ok" in r ? { kind: "ok", result: r.value } : r.error === "refused" ? { kind: "refused", code: "refused", why: r.why } : { kind: "failed", error: r.why });
-
 // The board's https address: an http one would hand an https-only vendor a plain callback, so it is refused.
 function httpsBoard(board: string): URL {
   const u = new URL(board);
@@ -123,49 +149,47 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   })();
   const { lib, sdk } = await buildLib(o.runDir);
   const db = modDb({ databaseUrl: o.databaseUrl, admin: o.admin, store, ws: o.ws, vault: o.vault });
+  const decl = { seed: o.seed ?? writeHome, ...(o.instance ? { instance: o.instance } : {}), timezone: o.timezone ?? "UTC", now: o.now ?? (() => new Date()) };
   const registry = await loadModules(store, o.ws, o.dirs, {
     bundles: { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname },
     sandbox,
+    decl,
     prepare: (m) => db.provision(m),
   });
+  // Each loaded module's skills loaded at its publish, so the whole index builds.
+  const skillIndex = () => loadSkills([...registry.modules.values()].map((m) => ({ module: m.name, dir: m.dir })));
+  let skills = skillIndex();
+  // Revisions publish one at a time, each against the live revisions, and a published one replaces its predecessor
+  // in the registry and the skill index (a refused one changes nothing). Restarting its worker on the new bundle is
+  // phase 5's `module.changed` handling.
+  let publishing: Promise<unknown> = Promise.resolve();
+  const publish = (m: LoadedModule) => {
+    const run = publishing.then(async () => {
+      const r = await publishModule(store, o.ws, m, { ...decl, all: registry.modules, admitted: registry.modules, settled: true });
+      if ("ok" in r) {
+        registry.modules.set(m.name, m);
+        skills = skillIndex();
+      }
+      return r;
+    });
+    publishing = run.catch(() => undefined);
+    return run;
+  };
   const fns = new Map<string, HostFn>();
   const ops = opNamespaces();
   const ownerConn = (c: string) => registry.ownerOf(c);
   const timeoutOf = (connection: string) => (ownerConn(connection)?.manifest.connections?.[connection]?.timeout_s ?? TOOL_MS / 1000) * 1000;
 
-  // A read of a connection's tool: a module's own `worker` tools run in its worker as the attempt; vendor transports
-  // join with the MCP client and HTTP transport (Task 7).
-  const readTool = async (ref: AttemptRef | undefined, c: { connection: string; tool: string; args: unknown }, parent?: LiveCall): Promise<ToolResult> => {
-    if (ref && ref.ws !== o.ws) return { kind: "refused", code: "other_workspace", why: "this module host serves another workspace" };
-    const m = ownerConn(c.connection);
-    const conn = m?.manifest.connections?.[c.connection];
-    if (!m || !conn) return { kind: "refused", code: "unknown_connection", why: `no loaded module declares ${c.connection}` };
-    if (conn.transport.kind !== "worker") return { kind: "refused", code: "not_wired", why: `${conn.transport.kind} connections are read through the kernel's client (Task 7)` };
-    // A tool module code calls lives within its caller's call: never started after it, never past its deadline.
-    if (parent && (parent.ended || Date.now() >= parent.deadline)) return { kind: "refused", code: "cancelled", why: "the calling module's call ended" };
-    const ms = parent ? Math.min(timeoutOf(c.connection), parent.deadline - Date.now()) : timeoutOf(c.connection);
-    // The child is cancelled the moment its caller ends, however it ends.
-    const stop = new AbortController();
-    const hook = () => stop.abort();
-    parent?.cleanup.push(hook);
-    try {
-      return toolResult(await workers.invoke(m.name, `tool:${c.connection}.${c.tool}`, c.args, ms, { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: "default" }, signal: stop.signal }));
-    } finally {
-      const i = parent?.cleanup.indexOf(hook) ?? -1;
-      if (i >= 0) parent?.cleanup.splice(i, 1);
-    }
-  };
-
   // Module code calling a connection's tool: as the attempt the call carries, through `authorize`; with none, as the
   // module's `calls.as` agent. Reads run at once; a write from module code inside an attempt lands with the write arms
-  // (Task 7), and outside one it is a returned call effect (phase 4), never an inline send.
+  // effect (phase 4), and outside one it is a returned call effect (phase 4), never an inline send.
   const callTool = async (call: LiveCall, c: { connection: string; tool: string; args: unknown }): Promise<unknown> => {
     const ref = call.ref;
     if (ref) {
       const v = await store.tx(async (tx) => authorize(tx, ref, c, await o.limits(tx, ref.ws)));
       if (v.kind === "refused") return v;
-      if (v.access !== "read") return { kind: "refused", code: "not_wired", why: "a write from module code inside an attempt runs through the write arms (Task 7)" };
-      const r = await readTool(ref, c, call);
+      if (v.access !== "read") return { kind: "refused", code: "not_wired", why: "a write from module code inside an attempt is a returned call effect (phase 4), not an inline call" };
+      const r = await toolHost.readFor(ref, c, call);
       const after = await store.tx(async (tx) => authorize(tx, ref, c, await o.limits(tx, ref.ws)));
       return after.kind === "refused" ? after : r;
     }
@@ -174,7 +198,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     const v = await store.tx(async (tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", await o.limits(tx, o.ws)));
     if (v.kind === "refused") return v;
     if (v.access !== "read") return { kind: "refused", code: "returned_effect", why: "outside an attempt a module files writes as returned call effects, never inline" };
-    const r = await readTool(undefined, c, call);
+    const r = await toolHost.readFor(undefined, c, call);
     // A grant revoked or an agent disabled while the read ran withholds its data.
     const after = await store.tx(async (tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", await o.limits(tx, o.ws)));
     return after.kind === "refused" ? after : r;
@@ -193,7 +217,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   };
 
   const net = o.net ?? netPolicy();
-  const credentials = credentialStore({ store, ws: o.ws, vault: o.vault, registry, net });
+  // The kernel's store; a caller's own headers port, when given, is what every vendor call signs with.
+  const creds = credentialStore({ store, ws: o.ws, vault: o.vault, registry, net });
+  const credentials: Credentials = o.credentials ?? creds;
   for (const [k, f] of hostFns({
     store,
     ws: o.ws,
@@ -201,10 +227,20 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     db,
     vault: o.vault,
     net,
-    credentials: o.credentials ?? credentials,
+    credentials,
     notify,
     callTool,
   })) fns.set(k, f);
+  // The entries other modules contribute to one of the calling module's own points.
+  fns.set("points.read", {
+    args: z.object({ point: z.string() }),
+    declared: (m) => m.manifest.points !== undefined,
+    run: async (call, a) => {
+      const { point } = z.object({ point: z.string() }).parse(a);
+      if (!call.module.manifest.points || !Object.hasOwn(call.module.manifest.points, point)) throw new HostRefused(`point ${point} is not declared by module ${call.module.name}`);
+      return store.tx((tx) => pointEntries(tx, o.ws, call.module, point));
+    },
+  });
 
   // Where the sandbox can't start, the registry refused every module with code, so no worker is spawned at all.
   const workers = startWorkers({
@@ -225,16 +261,21 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
   });
 
+  const mcp = createMcp({
+    net,
+    credentials,
+    target: (connection) => {
+      const t = ownerConn(connection)?.manifest.connections?.[connection]?.transport;
+      return t?.kind === "mcp" ? { url: t.url, headers: t.headers ?? {}, credential: t.auth !== "none", timeoutMs: timeoutOf(connection) } : undefined;
+    },
+  });
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
-  const tools: ToolPorts = {
-    prepare: async (_ref, c) => {
-      if (c.ws !== o.ws) return { kind: "refused", code: "other_workspace", why: "this module host serves another workspace" };
-      if (!ownerConn(c.connection)) return { kind: "refused", code: "unavailable", why: `no loaded module serves ${c.connection}` };
-      return { args: c.args };
-    },
-    read: (ref, c) => readTool(ref, c),
-  };
+  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, credentials, timeoutOf });
+  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
+  // A drift found before applies at once; the vendors are asked again in the background, then every 10 minutes.
+  await toolHost.refresh({ live: false });
+  void toolHost.refresh();
 
   const signin = signins({
     store,
@@ -242,17 +283,21 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     vault: o.vault,
     registry,
     net,
-    creds: credentials,
+    creds,
     ...(o.board ? { board: httpsBoard(o.board) } : {}),
-    probe: (connection, tool, args) => readTool(undefined, { connection, tool, args }),
+    probe: (connection, tool, args) => toolHost.readFor(undefined, { connection, tool, args }),
   });
 
   return {
     registry,
     loaded: () => [...registry.modules.keys()].sort(),
+    skills: () => skills,
+    publish,
     workers,
-    tools,
-    credentials,
+    tools: toolHost.ports,
+    executor,
+    refresh: () => toolHost.refresh(),
+    credentials: creds,
     signin,
     review: (inner) => async (r) => {
       // This host's workspace only; a write it can't find there goes to the owner, the strictest rule.
@@ -275,6 +320,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
     async stop() {
       signin.stop();
+      await toolHost.stop();
+      mcp.reset();
       await workers.stop();
       await db.close();
     },

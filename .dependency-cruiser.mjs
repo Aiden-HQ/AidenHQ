@@ -23,19 +23,16 @@ export default {
     {
       name: "pure-core",
       severity: "error",
-      // Settings' kinds/decide read the SDK's declarations and zod; main's loop reducer reads only its own module and kinds.
-      comment: "Keep reducers and kinds pure: move the I/O to the module's shell and pass its result in. The SDK's contract files (types and zod only) may be read. [R:core.functional-core]",
+      comment: "Keep reducers and kinds pure: move the I/O to the module's shell and pass its result in. The SDK (pure by sdk-standalone) may be read. [R:core.functional-core]",
       from: { path: "^core/src/(?:([^/]+)/decide[^/]*\\.ts|kinds/.+)$" },
-      to: {
-        pathNot: [
-          "^core/src/kinds/index\\.ts$",
-          "^core/src/$1/decide[^/]*\\.ts$",
-          "^core/sdk/src/(?:source|module)\\.ts$",
-          "^@aidenhq/core-sdk$",
-          "node_modules/zod/",
-          "^zod$",
-        ],
-      },
+      to: { pathNot: ["^core/src/kinds/index\\.ts$", "^core/src/$1/decide[^/]*\\.ts$", "node_modules/zod/", "^zod$", "^core/sdk/src/", "^@aidenhq/core-sdk$"], dependencyTypesNot: ["type-only"] },
+    },
+    {
+      name: "pure-core-types",
+      severity: "error",
+      comment: "A reducer may name another module's types (`import type`), never import its code: move the I/O to the module's shell and pass its result in. [R:core.functional-core]",
+      from: { path: "^core/src/(?:([^/]+)/decide[^/]*\\.ts|kinds/.+)$" },
+      to: { dependencyTypes: ["type-only"], pathNot: ["^core/src/kinds/index\\.ts$", "^core/src/$1/decide[^/]*\\.ts$", "^core/launcher/protocol\\.ts$", "^core/sdk/src/(?:source|module)\\.ts$", "node_modules/zod/", "^zod$"] },
     },
     {
       name: "pure-loop",
@@ -99,6 +96,34 @@ export default {
       comment: "core/src/writes reaches the module host only through the ToolPorts and Executor the runtime injects: take the port as a dependency instead. [R:code.module-entries]",
       from: { path: "^core/src/writes/" },
       to: { path: "^core/src/modhost/" },
+    },
+    {
+      name: "launcher-standalone",
+      severity: "error",
+      comment: "core/launcher is a separate process that keeps no state: it imports only its own files, zod and node:*. Pass what it needs over its HTTP API, and put shared shapes in core/launcher/protocol.ts. [R:core.sandbox-one-record]",
+      from: { path: "^core/launcher/" },
+      to: { pathNot: ["^core/launcher/", "node_modules/zod/", "^zod$", "^node:"], dependencyTypesNot: ["core"] },
+    },
+    {
+      name: "runner-standalone",
+      severity: "error",
+      comment: "The in-box runner (core/image/runner) ships in the computer image: it imports only its own files, zod, node:* and core/launcher/protocol.ts. [R:core.sandbox-one-record]",
+      from: { path: "^core/image/runner/" },
+      to: { pathNot: ["^core/image/runner/", "^core/launcher/protocol\\.ts$", "node_modules/zod/", "^zod$", "^node:"], dependencyTypesNot: ["core"] },
+    },
+    {
+      name: "sandbox-launcher-protocol-only",
+      severity: "error",
+      comment: "The kernel reaches the launcher only over its HTTP API: import core/launcher/protocol.ts, never another launcher file. [R:core.sandbox-one-record]",
+      from: { path: "^core/src/" },
+      to: { path: "^core/launcher/", pathNot: "^core/launcher/protocol\\.ts$" },
+    },
+    {
+      name: "sandbox-above",
+      severity: "error",
+      comment: "Only loop and runtime import the sandbox module (cancellation is level-triggered by its reconciler, not called from below): pass what the lower module needs in, or move the code. [R:code.module-entries]",
+      from: { path: "^core/src/", pathNot: "^core/src/(sandbox|loop|runtime)/" },
+      to: { path: "^core/src/sandbox/" },
     },
     {
       name: "no-circular",

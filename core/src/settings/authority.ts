@@ -37,9 +37,7 @@ async function effectiveChange(tx: Tx, ws: WorkspaceId, changes: Change[], ctx: 
   const extra: Subject[] = parsed.changes.some((c) => c.subject.kind === "module") ? modules.map((m) => ({ kind: "module", module: m.name })) : [];
   const keys = new Set(parsed.changes.map((c) => subjectKey(c.subject)));
   const locks = await lockSubjects(tx, ws, [...parsed.changes.map((c) => c.subject), ...extra.filter((s) => !keys.has(subjectKey(s)))]);
-  // core.modules is phase 3a's table; until it lands, no module is on.
-  const has = await tx.query("select to_regclass('core.modules') is not null as ok");
-  const rows = has.rows[0]?.ok ? (await tx.query("select name from core.modules where workspace_id = $1 and enabled", [ws])).rows : [];
+  const { rows } = await tx.query("select name from core.modules where workspace_id = $1 and enabled", [ws]);
   const enabled = new Set(rows.map((r) => z.string().parse(r.name)));
   const inputs: ClassifyInput[] = [];
   const effective: Effective[] = [];

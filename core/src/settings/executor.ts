@@ -64,9 +64,10 @@ const CORE_TOOLS = [
 export async function installCoreTools(tx: Tx, ws: WorkspaceId): Promise<void> {
   for (const t of CORE_TOOLS) {
     await tx.query(
-      `insert into core.tools (workspace_id, connection, tool, access, needs_owner, description, input_schema, fenced) values ($1, $2, $3, $4, $5, $6, $7, false)
-       on conflict (workspace_id, connection, tool) do update set access = excluded.access, needs_owner = excluded.needs_owner, description = excluded.description, input_schema = excluded.input_schema, fenced = false`,
-      [ws, CORE_CONNECTION, t.tool, t.access, t.needsOwner, t.description, JSON.stringify(t.inputSchema)],
+      `insert into core.tools (workspace_id, connection, tool, access, needs_owner, description, input_schema, fenced, review, sends) values ($1, $2, $3, $4, $5, $6, $7, false, 'ai', $8)
+       on conflict (workspace_id, connection, tool) do update set access = excluded.access, needs_owner = excluded.needs_owner, description = excluded.description,
+         input_schema = excluded.input_schema, fenced = false, review = 'ai', sends = excluded.sends`,
+      [ws, CORE_CONNECTION, t.tool, t.access, t.needsOwner, t.description, JSON.stringify(t.inputSchema), JSON.stringify({ none: "settings revision; recorded with Undo" })],
     );
   }
 }

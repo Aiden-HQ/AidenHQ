@@ -10,7 +10,7 @@ type Refused = Extract<Verdict, { kind: "refused" }>;
 // `rule` is the destructive tool's declared review ('ai', 'owner' or 'none'), part of the rules a write is claimed under.
 export type Authorized = Exclude<Verdict, { kind: "refused" }> & { access: Access; signs: string | null; rule: string; authority: Authority };
 
-const Tool = z.object({ access: z.enum(["read", "write", "destructive"]), signs: z.string().nullable(), needs_owner: z.boolean(), review: z.string(), sends: z.object({ refuse: z.string().optional() }).nullable() });
+const Tool = z.object({ access: z.enum(["read", "write", "destructive"]), signs: z.string().nullable(), needs_owner: z.boolean(), review: z.string(), sends: z.object({ refuse: z.string().optional() }).nullable(), drift: z.string().nullable() });
 // The tool as `check` sees it; a tool with no row is unknown, so the strictest.
 const toolInput = (tool: z.infer<typeof Tool> | undefined) => ({
   access: tool?.access ?? "destructive",
@@ -18,6 +18,8 @@ const toolInput = (tool: z.infer<typeof Tool> | undefined) => ({
   ...(tool?.sends?.refuse !== undefined ? { refuses: tool.sends.refuse } : {}),
 });
 
+// A tool the vendor changed under its declaration is held off until the vendor or the module catches up.
+const disabledTool = (why: string): Refused => ({ kind: "refused", code: "tool_refuses", why });
 const stale: Refused = { kind: "refused", code: "stale_authority", why: "this attempt no longer holds the task" };
 const off: Refused = { kind: "refused", code: "not_granted", why: "the owner disabled this connection" };
 // The owner's off switch on a connection holds for every grant on it.
@@ -32,7 +34,7 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: { connection: str
   if (!r) return stale;
   if (await disabled(tx, ref.ws, call.connection)) return off;
   const grant = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4 for share", [ref.ws, r.agent_id, call.connection, call.tool]);
-  const toolRow = await tx.query("select access, signs, needs_owner, review, sends from core.tools where workspace_id = $1 and connection = $2 and tool = $3 for share", [ref.ws, call.connection, call.tool]);
+  const toolRow = await tx.query("select access, signs, needs_owner, review, sends, drift from core.tools where workspace_id = $1 and connection = $2 and tool = $3 for share", [ref.ws, call.connection, call.tool]);
   const tool = toolRow.rows[0] ? Tool.parse(toolRow.rows[0]) : undefined;
   // A recipe's work is held to its scope: a tool it does not name counts as ungranted, whatever the agent holds.
   const scope = await scopeOf(tx, ref.ws, r.work_item);
@@ -51,6 +53,7 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: { connection: str
     spend: await spent(tx, ref.ws, limits),
   });
   if (v.kind === "refused") return v;
+  if (tool?.drift) return disabledTool(tool.drift);
   return { ...v, access: tool?.access ?? "destructive", signs: tool?.signs ?? null, rule: tool?.review ?? "owner", authority };
 }
 
@@ -64,7 +67,7 @@ export async function authorizeAgent(tx: Tx, ws: WorkspaceId, by: { module: stri
   const agent = AgentId.parse(rows[0].id);
   if (await disabled(tx, ws, call.connection)) return off;
   const grant = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4 for share", [ws, agent, call.connection, call.tool]);
-  const toolRow = await tx.query("select access, signs, needs_owner, review, sends from core.tools where workspace_id = $1 and connection = $2 and tool = $3 for share", [ws, call.connection, call.tool]);
+  const toolRow = await tx.query("select access, signs, needs_owner, review, sends, drift from core.tools where workspace_id = $1 and connection = $2 and tool = $3 for share", [ws, call.connection, call.tool]);
   const tool = toolRow.rows[0] ? Tool.parse(toolRow.rows[0]) : undefined;
   const v = check({
     agent,
@@ -75,5 +78,6 @@ export async function authorizeAgent(tx: Tx, ws: WorkspaceId, by: { module: stri
     spend: await spent(tx, ws, limits),
   });
   if (v.kind === "refused") return v;
+  if (tool?.drift) return disabledTool(tool.drift);
   return { ...v, access: tool?.access ?? "destructive", signs: tool?.signs ?? null, rule: tool?.review ?? "owner", authority, agent };
 }
