@@ -203,12 +203,19 @@ test("range resync keeps its bounds and stays silent", () =>
     for (const [id, dt] of [["x1", 2 * MIN], ["x2", 3 * MIN], ["x3", 4 * MIN]] as const) v.add("c1", id, live + dt);
     v.script.push(() => ({ page: { items: [], done: true, lost } }));
     await s.nextPass();
+    // Armed before the resync: the range walk's second page fetch crashes, whenever the scheduler claims the pass.
+    let historyFetches = 0;
+    const crash = (_: unknown, mode: "live" | "history") => {
+      if (mode === "history" && ++historyFetches === 2) return "throw" as const;
+      v.script.unshift(crash);
+      return undefined;
+    };
+    v.script.push(crash);
     await s.api.resync(s.w.ws, "test", "acct", "c1");
-    // The pass after the resync reads live, then the range's first page, then crashes on its second.
-    v.script.push(() => undefined, () => undefined, () => "throw");
     await until("the walk stops mid-range", async () => (await s.scope()).fails === 1 && (await s.scope()).live_run === null);
     expect((await s.scope()).resync).toEqual(lost);
     expect((await s.scope()).state).toBe("history");
+    v.script.length = 0;
     s.w.clock.offsetMs += 2 * HOUR;
     await until("the walk resumes and ends", async () => (await s.scope()).state === "live" || (await s.nextPass(), false));
     const walked = v.log.filter((l) => l.includes(":history:"));

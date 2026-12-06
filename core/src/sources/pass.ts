@@ -3,7 +3,7 @@ import { z } from "zod";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
 import { refuse, WorkspaceId, type Refusal, type SourceKey } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { CHUNK, commitPage, disposition, loadScope, subjectOf, transition, type LoadedScope } from "./commit.ts";
+import { applyEffects, CHUNK, commitPage, disposition, loadScope, subjectOf, transition, type LoadedScope } from "./commit.ts";
 import { fetchFrom, repairSince, required, walkOf, type ScopeEvent, type Walk } from "./decide.ts";
 
 // A source as the kernel holds it after load: its module, the one connection it reads with, and its declaration.
@@ -35,6 +35,7 @@ export type SourcesDeps = {
 };
 
 const PASS_MS = 10 * 60_000;
+const STATE_MAX = 8 * 1024 * 1024;
 const CALL_MS = 5 * 60_000;
 const DAY = 86_400_000;
 const RETAIN_DISPOSITIONS_MS = 62 * DAY;
@@ -111,8 +112,16 @@ export function sourceHandler(deps: SourcesDeps) {
           if (out.walk === "live" && out.done) liveDone = true;
           if (out.measured) measured = out.measured;
           if (out.delayMs !== undefined) {
-            delayMs = out.delayMs;
-            break;
+            // A pause that fits the budget is slept inside the pass (a journaled timer), so a pending history walk
+            // still moves; a longer one ends the pass and the next starts no earlier.
+            const pause = out.delayMs;
+            // Decided once and journaled, so a replay after the timer follows the same branch.
+            const plan = await ctx.step(`delay:${k}`, async () => ({ sleep: deps.now().getTime() + pause - began.getTime() < PASS_MS, until: new Date(Date.now() + pause).toISOString() }));
+            if (!plan.sleep) {
+              delayMs = pause;
+              break;
+            }
+            await ctx.sleepUntil(`delay:${k}`, new Date(plan.until));
           }
           const s = await deps.store.tx((tx) => loadScope(tx, input.ws, key, { lock: false }));
           if (!s || s.liveRun !== ctx.runId || walkOf(s, liveDone) === undefined) break;
@@ -185,6 +194,19 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     const page = r.page;
     // A page that is not done must say where the walk goes next, or the same read would repeat for the whole pass.
     if (!page.done && !page.next) return fail("fetch answered an unfinished page with no next cursor");
+    // Checked before the first chunk commits, so a refused page lands nothing.
+    if (page.state) {
+      const merged: Record<string, unknown> = { ...s.moduleState, ...page.state.set };
+      for (const k of page.state.del ?? []) delete merged[k];
+      if (Buffer.byteLength(JSON.stringify(merged)) > STATE_MAX) {
+        // Recorded only while this pass still owns the scope.
+        await deps.store.tx(async (tx) => {
+          const cur = await loadScope(tx, ws, key, { lock: true });
+          if (cur?.liveRun === ctx.runId) await disposition(tx, ws, subjectOf(key), { outcome: "too_large", why: "the scope's module state would exceed 8 MiB", detail: {} });
+        });
+        return fail("the scope's module state would exceed 8 MiB");
+      }
+    }
     const items = page.items;
     let rows = 0;
     for (let i = 0; i === 0 || i < items.length; i += CHUNK) {
@@ -335,6 +357,11 @@ export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source
       const purge = !declaredNames.has(scope) && s?.retire === "purge";
       await transition(tx, ws, key, s, { kind: "retired", purge }, { decl: src.decl, now });
     }
+    // A scope the bulk rule retired with its rows kept still owes its purge once it is no longer declared at all.
+    const owed = await tx.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and state = 'retired' and retire = 'purge'", [ws, source, account]);
+    for (const scope of owed.rows.map((r) => String(r.scope)).filter((sc) => !declaredNames.has(sc))) {
+      await applyEffects(tx, ws, keyOf(src, account, scope), [{ kind: "purge" }], { decl: src.decl, now });
+    }
     return undefined;
   });
 }
@@ -384,10 +411,19 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   if (!range.success) return refuse("nothing_to_resync", "the scope has no uncovered range");
   const live = s.state === "needs_resync" ? await startCursor(deps, src, key, "now", CALL_MS) : null;
   if (live && "windowExpired" in live) return refuse("vendor_refused", "the vendor refused a cursor from now");
-  const history = await startCursor(deps, src, key, new Date(range.data.from), CALL_MS);
-  if ("windowExpired" in history) return refuse("window_expired", `the vendor can list only from ${history.windowExpired.earliest}`);
+  // When part of the range has aged out of the vendor, the rest is walked from what it still lists and the original
+  // range stays recorded, unresolved, as the gap.
+  let from = range.data.from;
+  let history = await startCursor(deps, src, key, new Date(from), CALL_MS);
+  if ("windowExpired" in history) {
+    from = history.windowExpired.earliest;
+    history = await startCursor(deps, src, key, new Date(from), CALL_MS);
+    if ("windowExpired" in history) return refuse("window_expired", `the vendor can list only from ${history.windowExpired.earliest}`);
+  }
+  if (Date.parse(from) >= Date.parse(range.data.to)) return refuse("window_expired", `the vendor can list only from ${from}, after the uncovered range ends`);
+  const h = history;
   const r = await deps.store.tx(async (tx) =>
-    transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "resync", live, history, from: range.data.from, to: range.data.to }, { decl: src.decl, now: deps.now() }),
+    transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "resync", live, history: h, from, to: range.data.to }, { decl: src.decl, now: deps.now() }),
   );
   if ("kind" in r) return r;
 }

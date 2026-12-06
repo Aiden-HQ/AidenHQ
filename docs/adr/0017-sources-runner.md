@@ -14,7 +14,9 @@ ingest into the kernel on the one Postgres.
   and maps vendor pages; the kernel owns cursors, repair, history, backoff and the store. Passes are engine runs spawned
   by the scheduler's one due pass, never a second poller.
 - One transaction per page: the `src_*` rows, the change log, the events, the module state and the cursor commit
-  together, after the workspace's head lock, so warehouse `seq` and event positions both follow commit order.
+  together, after the workspace's head lock, so warehouse `seq` and event positions both follow commit order. A page
+  over 200 items commits in chunks of 200 and only its last chunk saves the cursor and module state: earlier chunks may
+  be visible before the page ends, and a crash between chunks re-reads the page, which dedupe absorbs.
 - History is silent: rows before a scope's `live_since` are baseline with no event; the live cursor is taken first.
 - One live consumer per source account, owned by its module, gated by `source_accounts.live`.
 - Modules hold no database credentials. Each `src_<x>` schema is owned by its own login, which runs all of the module's

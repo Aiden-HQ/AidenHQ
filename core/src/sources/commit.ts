@@ -118,6 +118,8 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
       for (const t of ctx.decl.tables) if (t.scope) await tx.query(`delete from ${ident(schema)}.${ident(t.name)} where workspace_id = $1 and ${ident(t.scope)} = $2`, [ws, k.scope]);
       await tx.query(`delete from ${ident(schema)}.change where workspace_id = $1 and scope = $2`, [ws, k.scope]);
       await tx.query(`delete from ${ident(schema)}.scope where workspace_id = $1 and scope = $2`, [ws, k.scope]);
+      // Done once: a purged scope owes nothing more (a later declaration sets its retire rule again).
+      await tx.query("update core.source_scopes set retire = 'keep' where workspace_id = $1 and source = $2 and account = $3 and scope = $4", [ws, k.source, k.account, k.scope]);
     } else if (e.kind === "resolve_window") {
       await tx.query(
         `update core.dispositions set resolved_at = $5 where workspace_id = $1 and subject = $2 and outcome = 'window_expired' and resolved_at is null
@@ -211,44 +213,48 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       await bad(problem, { table: item.table ?? "" });
       continue;
     }
-    // The item's row and its replace are written together behind one savepoint.
+    // The item's row, its replace and its events are written together behind one savepoint.
     const written = await isolated(tx, async () => {
       let up: Up = "none";
       let stored: Row | undefined;
+      let appended = 0;
       if (table && item.row && ctx.writes(table.name)) {
         const { baseline } = classify(item, "new", liveSince, silent);
         ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, history, tombstone: item.tombstone === true }));
       }
+      // A history walk reads an older snapshot: it never removes rows the live feed may have added since.
       const r = item.replace;
       const t = r ? tables.get(r.table) : undefined;
-      if (r && t && ctx.writes(t.name)) await replaceIn(tx, ws, schemaOf(key.source), t, r);
-      return { up, stored };
+      if (r && t && !history && ctx.writes(t.name)) await replaceIn(tx, ws, schemaOf(key.source), t, r);
+      const { announce } = classify(item, up, liveSince, silent);
+      if (!announce) return { up, appended };
+      // Derived from the row as stored; a tombstone's explicit events lose their text too.
+      const derived = table && stored && up !== "none" ? deriveEvent(table, stored, item.at, up) : undefined;
+      for (const ev of item.events ?? (derived ? [derived] : [])) {
+        const parsed = SourceEvent.parse(ev);
+        const { text: _text, data: _data, ...scrubbed } = parsed;
+        const e = item.tombstone && item.events ? scrubbed : parsed;
+        if (e.connection !== undefined && e.connection !== key.connection) {
+          await disposition(tx, ws, subject, { outcome: "invalid_item", why: "connection mismatch", detail: { claimed: e.connection, connection: key.connection } }, { sourceId: e.id, kind: "event" });
+          continue;
+        }
+        const res = await append(tx, ws, {
+          source: key.connection,
+          sourceId: e.revision === undefined ? e.id : `${e.id}:${e.revision}`,
+          kind: e.kind,
+          actor: { kind: "connector", connection: key.connection, externalId: e.author ?? "", attestedOwner: e.from_owner === true && ctx.attests },
+          body: { ...e, connection: key.connection },
+        });
+        if ("position" in res) appended++;
+      }
+      return { up, appended };
     });
     if ("invalid" in written) {
       await bad(`a value does not fit its column: ${written.invalid}`, { table: item.table ?? item.replace?.table ?? "" });
       continue;
     }
-    const { up, stored } = written.out;
-    if (up === "new" || up === "changed") rows++;
-    const { announce } = classify(item, up, liveSince, silent);
-    if (!announce) continue;
-    // Derived from the row as stored, so a tombstone's event carries no text.
-    const derived = table && stored && up !== "none" ? deriveEvent(table, stored, item.at, up) : undefined;
-    for (const ev of item.events ?? (derived ? [derived] : [])) {
-      const e = SourceEvent.parse(ev);
-      if (e.connection !== undefined && e.connection !== key.connection) {
-        await disposition(tx, ws, subject, { outcome: "invalid_item", why: "connection mismatch", detail: { claimed: e.connection, connection: key.connection } }, { sourceId: e.id, kind: "event" });
-        continue;
-      }
-      const r = await append(tx, ws, {
-        source: key.connection,
-        sourceId: e.revision === undefined ? e.id : `${e.id}:${e.revision}`,
-        kind: e.kind,
-        actor: { kind: "connector", connection: key.connection, externalId: e.author ?? "", attestedOwner: e.from_owner === true && ctx.attests },
-        body: { ...e, connection: key.connection },
-      });
-      if ("position" in r) events++;
-    }
+    if (written.out.up === "new" || written.out.up === "changed") rows++;
+    events += written.out.appended;
   }
 
   if (guard.kind === "pass" && scope) {

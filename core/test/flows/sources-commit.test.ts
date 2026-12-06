@@ -179,6 +179,9 @@ test("a tombstone with only its keys still blanks the text", () =>
     // The delete's event is derived from the blanked row, so it carries no copy of the text.
     const last = (await s.events()).at(-1);
     expect(JSON.stringify(last?.body)).not.toContain("still here");
+    expect(last?.body.data).toMatchObject({ channel_id: "c1", ts: "1", deleted: true });
+    await s.commit([{ at: at(4000), table: "message", row: { channel_id: "c1", ts: "2", text: "", deleted: true }, tombstone: true, events: [{ id: "del-2", kind: "message_deleted", text: "secret words" }] }]);
+    expect(JSON.stringify((await s.events()).at(-1)?.body)).not.toContain("secret words");
     expect(await s.q("select old_value, new_value from src_test.change where field = 'text'")).toEqual([{ old_value: null, new_value: null }]);
   }));
 

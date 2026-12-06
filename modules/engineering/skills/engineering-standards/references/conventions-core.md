@@ -88,7 +88,7 @@ cite them) for any change under `core/`.
   tool's result, and the task and parent text (hidden comments stripped, at most 12,000 characters). Enforced by:
   `core/test/flows/context.test.ts`.
 - **[R:core.page-transaction]** A source page's `src_*` rows, change log, events, module state and cursor commit in one
-  transaction that takes the workspace's `events.heads` lock first, so warehouse `seq` and event positions follow commit
+  transaction (a page over 200 items in chunks, the cursor with the last) that takes the workspace's `events.heads` lock first, so warehouse `seq` and event positions follow commit
   order; a vendor call never runs inside a transaction, and a page from a superseded pass writes nothing. Enforced by:
   `core/test/flows/sources-commit.test.ts`.
 - **[R:core.history-silent]** An item older than its scope's `live_since` (its account's, when pushed) is written as
