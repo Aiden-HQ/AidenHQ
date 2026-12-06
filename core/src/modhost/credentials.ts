@@ -192,7 +192,9 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     },
     async unbound(connection) {
       const c = connOf(connection);
-      const auth = c ? authOf(c) : "none";
+      // No loaded module serves it: nothing can use its tokens.
+      if (!c) return true;
+      const auth = authOf(c);
       if (auth === "none" || "pairing" in auth) return false;
       const account = await resolve(connection);
       const t = account ? read(connection, account) : undefined;
