@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
+import { parseMembers, parsePool } from "./appnet.ts";
 
 const Env = z.object({
   LAUNCHER_LISTEN: z.string().default("127.0.0.1:8201"),
@@ -21,6 +22,11 @@ const Env = z.object({
   LAUNCHER_NET_BRIDGE: z.string().min(1).default("ahq-core-boxes"),
   LAUNCHER_NET_SUBNET: z.string().min(1).default("10.231.10.0/24"),
   LAUNCHER_NET_GATEWAY: z.string().min(1).default("10.231.10.1"),
+  // The containers joined to every app network, as role=container in a fixed order (e.g. gate=<the gate>,postgres=<core
+  // Postgres>); an app reaches each by its role name. Unset: apps get a network of their own and nothing else.
+  LAUNCHER_APP_MEMBERS: z.string().optional(),
+  // Where app networks (/28 each) come from: disjoint from the computers network and Docker's own pools.
+  LAUNCHER_APP_POOL: z.string().default("10.232.0.0/16"),
 });
 
 const addr = (v: string) => {
@@ -44,6 +50,7 @@ export function loadConfig(env: Record<string, string | undefined>) {
     key,
     kernelUrl: e.KERNEL_URL.replace(/\/$/, ""),
     runtime: e.SANDBOX_RUNTIME,
+    apps: { members: parseMembers(e.LAUNCHER_APP_MEMBERS), pool: parsePool(e.LAUNCHER_APP_POOL) },
     network: { name: e.LAUNCHER_NETWORK, bridge: e.LAUNCHER_NET_BRIDGE, subnet: e.LAUNCHER_NET_SUBNET, gateway: e.LAUNCHER_NET_GATEWAY },
   };
 }

@@ -19,11 +19,13 @@ export function exec(cmd: string, args: string[], o: { timeoutMs?: number } = {}
 export const docker = (args: string[], o: { timeoutMs?: number } = {}) => exec("docker", args, o);
 
 // The label names the launcher adds beside protocol.ts's: when a check or build must be killed, and what a build tags.
-export const EXTRA = { deadline: "aidenhq.deadline", tag: "aidenhq.tag" } as const;
+// `app` marks an app's own network (appnet.ts); `port` and `health` are where an app's health is probed.
+export const EXTRA = { deadline: "aidenhq.deadline", tag: "aidenhq.tag", app: "aidenhq.app", port: "aidenhq.port", health: "aidenhq.health" } as const;
 
 const Inspect = z.array(
   z.object({
     Name: z.string(),
+    RestartCount: z.number(),
     Config: z.object({ Labels: z.record(z.string(), z.string()).nullable() }),
     State: z.object({ Status: z.string(), ExitCode: z.number(), OOMKilled: z.boolean(), StartedAt: z.string(), FinishedAt: z.string() }),
   }),
@@ -39,6 +41,7 @@ export type Box = {
   state: "running" | "created" | "exited";
   exitCode: number | null;
   oom: boolean;
+  restarts: number;
   startedAt: string | null;
   finishedAt: string | null;
 };
@@ -72,6 +75,7 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
         state: created ? "created" : running ? "running" : "exited",
         exitCode: running || created ? null : x.State.ExitCode,
         oom: x.State.OOMKilled,
+        restarts: x.RestartCount,
         startedAt: stamp(x.State.StartedAt),
         finishedAt: running || created ? null : stamp(x.State.FinishedAt),
       } satisfies Box,
@@ -80,3 +84,4 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
 }
 
 export const removeBox = (name: string) => docker(["rm", "-f", "-v", name], { timeoutMs: 30_000 });
+

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { type AddressInfo, createServer } from "node:net";
@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { loadConfig } from "../../launcher/config.ts";
-import { Hint, LAUNCHER_HEADER, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
+import { type AppSpec, Hint, LAUNCHER_HEADER, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
+import { launcherApps } from "../../src/sandbox/index.ts";
 import { until } from "../until.ts";
 
 // Real Docker, runc, the fake box (test/sandbox/fake), the launcher as its own process and a stub kernel. Everything this file
@@ -26,6 +27,9 @@ const NET = linux
   ? { bridge: "ahq-core-boxes", subnet: "10.231.10.0/24", gateway: "10.231.10.1" }
   : { bridge: `ahqt${RUN.slice(1, 7)}`, subnet: `10.231.${octet}.0/24`, gateway: `10.231.${octet}.1` };
 const GATEWAY = NET.gateway;
+// The app networks' members: a gate stand-in and a Postgres stand-in, both on a "core" network of their own.
+const CORE_NET = `ahq-core-${RUN}`, GATE = `${RUN}-gate`, PG = `${RUN}-pg`;
+const POOL = `10.${240 + Math.floor(Math.random() * 10)}.0.0/16`;
 
 const boundPort = (a: string | AddressInfo | null) => (a && typeof a === "object" ? a.port : 0);
 const freePort = () =>
@@ -79,6 +83,8 @@ const env = () => ({
   LAUNCHER_NET_SUBNET: NET.subnet,
   LAUNCHER_NET_GATEWAY: NET.gateway,
   SANDBOX_RUNTIME: "runc",
+  LAUNCHER_APP_MEMBERS: `gate=${GATE},postgres=${PG}`,
+  LAUNCHER_APP_POOL: POOL,
   ...(linux ? {} : { LAUNCHER_BOX_LISTEN: `0.0.0.0:${boxPort}`, LAUNCHER_BOX_URL: `http://${hostIp}:${boxPort}` }),
 });
 
@@ -118,6 +124,20 @@ const session = (id: string, prompt: string, gen = 1, resumeFrom?: { sandbox: st
 const check = (command: string[], o: { readOnly: boolean; timeoutMs?: number }) =>
   PutRun.parse({ gen: 1, spec: { kind: "check", image: IMAGE, command, timeoutMs: o.timeoutMs ?? 60_000, readOnly: o.readOnly } });
 
+// The fake app as two images (a deploy and its rollback), each run by its local image id: content, never a tag.
+const appImages: string[] = [];
+const appImage = (v: number) => {
+  const tag = `aidenhq-sandbox-fake-app:${RUN}-${v}`;
+  execFileSync("docker", ["build", "-q", "-t", tag, "-"], { input: `FROM ${IMAGE}\nLABEL v=${v}\nUSER 1000\nCMD ["bun", "/app.ts"]\n` });
+  appImages.push(tag);
+  return sh("docker", ["inspect", "-f", "{{.Id}}", tag]).trim();
+};
+const apps = () => launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
+const appSpec = (image: string, o: Partial<AppSpec> = {}): AppSpec => ({
+  image, port: 8080, health: "/health", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, env: {}, secrets: { AIDENHQ_APP_TOKEN: "ahqa_test", API_KEY: "k1" }, ...o,
+});
+const appContainer = (name: string, gen: number) => `aidenhq-sbx-app-${name}-g${gen}`;
+
 const names = () => sh("docker", ["ps", "-a", "--format", "{{.Names}}", "--filter", `name=aidenhq-sbx-${RUN}`]).split("\n").filter(Boolean).sort();
 const exited = (id: string) => until(`${id} to exit`, async () => ((await view(id))?.state === "exited" ? await view(id) : undefined), 60_000);
 const tarOf = (dir: string) => {
@@ -134,6 +154,10 @@ beforeAll(async () => {
   sh("docker", ["build", "-q", "-t", IMAGE, join(core, "test/sandbox/fake")]);
   // Boxes resolve through public resolvers, so the VM's host name is dialled by address.
   if (!linux) hostIp = sh("docker", ["run", "--rm", "--entrypoint", "getent", IMAGE, "hosts", "host.docker.internal"]).split(/\s+/)[0] ?? "";
+  sh("docker", ["network", "create", CORE_NET]);
+  // Stand-ins that accept TCP: the gate on 7000, Postgres on 5432.
+  for (const [name, port] of [[GATE, 7000], [PG, 5432]] as const)
+    sh("docker", ["run", "-d", "--name", name, "--network", CORE_NET, "--entrypoint", "bun", IMAGE, "-e", `require("node:net").createServer((s) => s.end()).listen(${port}, "0.0.0.0")`]);
   await kernel.start(kernelPort);
   await startLauncher();
 }, 240_000);
@@ -141,7 +165,16 @@ beforeAll(async () => {
 afterAll(async () => {
   proc?.kill();
   await kernel.stop();
-  for (const n of names()) sh("docker", ["rm", "-f", "-v", n]);
+  for (const n of [...names(), ...sh("docker", ["ps", "-aq", "--filter", `name=aidenhq-sbx-app-${RUN}`]).split("\n").filter(Boolean)]) sh("docker", ["rm", "-f", "-v", n]);
+  for (const n of sh("docker", ["network", "ls", "-q", "--filter", "label=aidenhq.app"]).split("\n").filter(Boolean)) {
+    if (!sh("docker", ["network", "inspect", "-f", "{{.Name}}", n]).includes(RUN)) continue;
+    for (const c of [GATE, PG]) spawnSync("docker", ["network", "disconnect", "-f", n, c]);
+    spawnSync("docker", ["network", "rm", n]);
+  }
+  sh("docker", ["rm", "-f", GATE, PG]);
+  sh("docker", ["network", "rm", CORE_NET]);
+  for (const v of sh("docker", ["volume", "ls", "-q", "--filter", `name=${RUN}`]).split("\n").filter(Boolean)) sh("docker", ["volume", "rm", "-f", v]);
+  for (const i of appImages) spawnSync("docker", ["rmi", "-f", i]);
   sh("docker", ["rmi", "-f", IMAGE]);
   if (!linux) sh("docker", ["network", "rm", NETWORK]);
   rmSync(state, { recursive: true, force: true });
@@ -328,4 +361,72 @@ test("a check past its time limit is killed, and a context with a link is refuse
   const refused = await api(`/runs/${id}/context`, { method: "PUT", body: tarOf(ctx) });
   expect(refused.status).toBe(400);
   rmSync(ctx, { recursive: true, force: true });
+});
+
+const appLog = (name: string, want: string) => until(`${name}'s log to show ${want}`, async () => ((await apps().logs(name)).includes(want) || undefined), 60_000);
+
+test("an app restarts after a crash, keeps its data across generations and rolls back to an earlier image", async () => {
+  const name = `${RUN}x`, a = appImage(1), b = appImage(2), port = apps();
+  const first = await port.start(name, 1, appSpec(a, { stateful: true, env: { CRASH_ONCE: "1", GREETING: "hi" } }));
+  expect(first.gen).toBe(1);
+  // The first boot exits; the restart policy brings it back with its secrets and volume.
+  await appLog(name, "boot=2 secrets=AIDENHQ_APP_TOKEN,API_KEY key=k1 greeting=hi");
+  const up = await until("the app to be running again", async () => {
+    const s = await port.status(name);
+    return s?.state === "running" && s.restarts >= 1 ? s : undefined;
+  });
+  expect(up.address).toMatch(/^10\.\d+\.\d+\.\d+:8080$/);
+  // The host reaches an app's address only on Linux (a Docker VM's bridge is not routable from the Mac).
+  if (linux) expect(await until("the app to be healthy", async () => (await port.status(name))?.healthy || undefined)).toBe(true);
+  // Secrets are files: never in the container's configuration.
+  expect(sh("docker", ["inspect", appContainer(name, 1)])).not.toContain("ahqa_test");
+  // A redeploy with a rotated secret, then a rollback to the first image: each a new generation on the same volume.
+  await port.start(name, 2, appSpec(b, { stateful: true, secrets: { AIDENHQ_APP_TOKEN: "ahqa_test", API_KEY: "k2" } }));
+  await appLog(name, "boot=3 secrets=AIDENHQ_APP_TOKEN,API_KEY key=k2");
+  expect(spawnSync("docker", ["inspect", appContainer(name, 1)]).status).not.toBe(0);
+  await port.start(name, 3, appSpec(a, { stateful: true }));
+  await appLog(name, "boot=4");
+  expect(sh("docker", ["inspect", "-f", "{{.Image}}", appContainer(name, 3)]).trim()).toBe(a);
+  // Apps are not sandboxes: never listed with them, and their restarts wake no one.
+  expect((await runs()).some((r) => r.id === `app-${name}`)).toBe(false);
+  expect(kernel.seen.some((x) => x.url === "/sandbox/hint" && x.body.includes(name))).toBe(false);
+  // Stop keeps the data; remove deletes the container, network, secrets and data.
+  await port.stop(name, 3);
+  expect(await port.status(name)).toMatchObject({ gen: 3, state: "exited", healthy: false });
+  expect(sh("docker", ["volume", "ls", "-q", "--filter", `name=aidenhq-app-${name}-data`]).trim()).not.toBe("");
+  await port.stop(name, 3, { remove: true });
+  expect(await port.status(name)).toBeNull();
+  expect(sh("docker", ["volume", "ls", "-q", "--filter", `name=aidenhq-app-${name}-data`]).trim()).toBe("");
+  expect(spawnSync("docker", ["network", "inspect", `aidenhq-app-${name}`]).status).not.toBe(0);
+  expect(spawnSync("ls", [join(state, "runs", `app-${name}`)]).status).not.toBe(0);
+}, 180_000);
+
+test("an app reaches its gate and Postgres by name and nothing else, and the gate reaches it", async () => {
+  const other = `${RUN}y`, name = `${RUN}w`, image = appImage(3), port = apps();
+  const o = await port.start(other, 1, appSpec(image));
+  const pgCore = sh("docker", ["inspect", "-f", `{{(index .NetworkSettings.Networks "${CORE_NET}").IPAddress}}`, PG]).trim();
+  const targets = ["postgres:5432", "gate:7000", `${pgCore}:5432`, o.address ?? ""];
+  await port.start(name, 1, appSpec(image, { env: { PROBE: targets.join(",") } }));
+  await appLog(name, "connect ");
+  const line = (await port.logs(name)).split("\n").find((l) => l.startsWith("connect ")) ?? "";
+  expect(JSON.parse(line.slice(8))).toEqual({ [targets[0] ?? ""]: true, [targets[1] ?? ""]: true, [targets[2] ?? ""]: false, [targets[3] ?? ""]: false });
+  const address = (await until("an address", async () => (await port.status(name))?.address ?? undefined)) ?? "";
+  const fromGate = () => sh("docker", ["exec", GATE, "bun", "-e", `console.log((await fetch("http://${address}/health")).status)`]).trim();
+  expect(fromGate()).toBe("200");
+  // A gate recreated by an apply loses its networks; the launcher's sweep joins it again at the same address.
+  const net = `aidenhq-app-${name}`, gateIp = () => spawnSync("docker", ["inspect", "-f", `{{with index .NetworkSettings.Networks "${net}"}}{{.IPAddress}}{{end}}`, GATE], { encoding: "utf8" }).stdout.trim();
+  const before = gateIp();
+  sh("docker", ["network", "disconnect", "-f", net, GATE]);
+  expect(await until("the gate to rejoin", async () => gateIp() || undefined, 30_000)).toBe(before);
+  expect(fromGate()).toBe("200");
+  await port.stop(name, 1, { remove: true });
+  await port.stop(other, 1, { remove: true });
+}, 180_000);
+
+test("an app image must be pinned by digest", async () => {
+  const id = `app-${RUN}v`;
+  const r = await put(id, { gen: 1, spec: { kind: "app", ...appSpec(IMAGE) } });
+  expect(r.status).toBe(400);
+  expect(await r.text()).toContain("pinned by digest");
+  expect(await apps().status(`${RUN}v`)).toBeNull();
 });

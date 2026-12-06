@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { EXTRA } from "./docker.ts";
 import { containerName, LABEL, type LaunchSpec, type Limits } from "./protocol.ts";
 
-export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string };
+export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[] };
 
 export const runDir = (state: string, id: string) => join(state, "runs", id);
 // One out folder per generation, made fresh by the launcher: a later generation never sees an earlier one's files.
@@ -10,6 +10,11 @@ export const outRoot = (state: string, id: string) => join(runDir(state, id), "o
 export const outDir = (state: string, id: string, gen: number) => join(outRoot(state, id), `g${gen}`);
 export const inDir = (state: string, id: string) => join(runDir(state, id), "in");
 export const loginDir = (state: string) => join(state, "claude-login");
+// An app's secrets, rewritten at each generation and kept while it runs (its restart policy restarts it with them).
+export const secretsDir = (state: string, id: string) => join(runDir(state, id), "app", "secrets");
+// An app's own network and volume, named from its run id so every generation shares them (appnet.ts makes the network).
+export const appNetwork = (id: string) => `aidenhq-${id}`;
+export const appVolume = (id: string) => `aidenhq-${id}-data`;
 
 // Checks and builds carry no limits of their own on the wire.
 const FIXED: Limits = { memoryMb: 6144, cpus: 2, pids: 1024 };
@@ -31,11 +36,11 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
   const out = outDir(c.state, id, gen), inn = inDir(c.state, id), resolv = `${join(c.state, "resolv.conf")}:/etc/resolv.conf:ro`;
   const labels = (extra: Record<string, string> = {}) =>
     Object.entries({ [LABEL.sandbox]: id, [LABEL.gen]: String(gen), [LABEL.kind]: spec.kind, ...extra }).flatMap(([k, v]) => ["--label", `${k}=${v}`]);
-  const head = (l: Limits, o: { user?: string; shm?: boolean; hardened?: boolean; extra?: Record<string, string> } = {}) => [
-    "run", "-d", "--name", containerName(id, gen), `--runtime=${c.runtime}`, "--init", "--network", c.network, ...limits(l),
+  const head = (l: Limits, o: { user?: string | null; network?: string; shm?: boolean; hardened?: boolean; extra?: Record<string, string> } = {}) => [
+    "run", "-d", "--name", containerName(id, gen), `--runtime=${c.runtime}`, "--init", "--network", o.network ?? c.network, ...limits(l),
     ...(o.shm === false ? [] : ["--shm-size", "1g"]),
     ...(o.hardened === false ? [] : ["--security-opt", "no-new-privileges"]),
-    "--user", o.user ?? c.user, ...labels(o.extra),
+    ...(o.user === null ? [] : ["--user", o.user ?? c.user]), ...labels(o.extra),
   ];
   const v = (...m: string[]) => m.flatMap((x) => ["-v", x]);
 
@@ -71,6 +76,18 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
       "--entrypoint", "buildctl-daemonless.sh", spec.builder,
       "build", "--frontend", "dockerfile.v0", "--local", "context=/ctx", "--local", "dockerfile=/ctx",
       "--output", `type=docker,name=${spec.tag},dest=/out/image.tar`, "--metadata-file", "/out/meta.json",
+    ];
+  }
+
+  if (spec.kind === "app") {
+    // The image's own user, no capability, its own network and nothing else of the host but its secrets and volume. The
+    // network's members (the gate, Postgres) are named by `hosts`.
+    return [
+      ...head(spec.limits, { user: null, network: appNetwork(id), shm: false, extra: { [EXTRA.port]: String(spec.port), [EXTRA.health]: spec.health } }), "--restart", "unless-stopped", "--cap-drop", "ALL",
+      ...(c.hosts ?? []).flatMap((h) => ["--add-host", h]),
+      ...Object.entries(spec.env).flatMap(([k, x]) => ["-e", `${k}=${x}`]),
+      ...v(resolv, `${secretsDir(c.state, id)}:/run/secrets:ro`, ...(spec.stateful ? [`${appVolume(id)}:/data`] : [])),
+      spec.image,
     ];
   }
 

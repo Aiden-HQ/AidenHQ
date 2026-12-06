@@ -6,10 +6,11 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import type { Config } from "./config.ts";
-import { type Box, boxes, docker, exec, removeBox } from "./docker.ts";
+import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
-import { type Ctx, inDir, loginDir, outDir, outRoot, Refused, runArgs, runDir, sessionSecrets } from "./kinds.ts";
-import { BuildResult, CheckpointManifest, CheckResult, containerName, PutRun, type RunResult, RunId, type RunView } from "./protocol.ts";
+import { ensureAppNetwork, memberHosts, removeAppNetwork } from "./appnet.ts";
+import { appNetwork, appVolume, type Ctx, inDir, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
+import { type AppStatus, BuildResult, CheckpointManifest, CheckResult, containerName, PutRun, type RunResult, RunId, type RunView } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 
 class Problem extends Error {
@@ -53,6 +54,15 @@ const PROGRESS_BYTES = 256 * 1024;
 const LINE_MAX = 16 * 1024;
 const TermJson = z.object({ username: z.string().min(1), credential: z.string().min(1) });
 const CKPT_FILES = ["state.bundle", "harness.tar", "manifest.json"];
+// A `docker run` may pull its image first.
+const RUN_MS = 10 * 60_000;
+const HEALTH_MS = 2000;
+const AppLabels = z.array(
+  z.object({
+    Config: z.object({ Labels: z.record(z.string(), z.string()).nullable() }),
+    NetworkSettings: z.object({ Networks: z.record(z.string(), z.object({ IPAddress: z.string() })).nullable() }),
+  }),
+);
 
 export function controlServer(cfg: Config, runtime: string) {
   const ctx = (): Ctx => ({ state: cfg.state, runtime, network: cfg.network.name, boxUrl: cfg.boxUrl, user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, now: Date.now() });
@@ -125,8 +135,18 @@ export function controlServer(cfg: Config, runtime: string) {
         mkdirSync(join(cfg.state, "env"), { recursive: true, mode: 0o700 });
         writeFileSync(envFile, Object.entries(sessionSecrets(spec.token)).map(([k, v]) => `${k}=${v}\n`).join(""), { mode: 0o600 });
       }
+      let hosts: string[] | undefined;
+      if (spec.kind === "app") {
+        const subnet = await ensureAppNetwork(appNetwork(id), id, cfg.apps.pool, cfg.apps.members);
+        hosts = memberHosts(subnet, cfg.apps.members);
+        writeSecrets(id, spec.secrets);
+        if (spec.stateful) {
+          const v = await docker(["volume", "create", appVolume(id)]);
+          if (v.exitCode !== 0) throw new Problem(500, "docker_volume_failed", v.stderr.trim());
+        }
+      }
       try {
-        const r = await docker(runArgs(id, gen, spec, { ...ctx(), ...(envFile ? { envFile } : {}) }));
+        const r = await docker(runArgs(id, gen, spec, { ...ctx(), ...(envFile ? { envFile } : {}), ...(hosts ? { hosts } : {}) }), { timeoutMs: RUN_MS });
         if (r.exitCode !== 0) {
           await removeBox(containerName(id, gen));
           throw new Problem(500, "docker_run_failed", r.stderr.trim());
@@ -140,6 +160,33 @@ export function controlServer(cfg: Config, runtime: string) {
       if (!made) throw new Problem(500, "docker_run_failed", "the container is gone");
       return view(made);
     });
+  }
+
+  // Readable by any uid in the box (the app runs as its image's user); on the host the run's 0700 `app` folder keeps them.
+  function writeSecrets(id: string, secrets: Record<string, string>) {
+    const dir = secretsDir(cfg.state, id);
+    mkdirSync(join(dir, ".."), { recursive: true, mode: 0o700 });
+    chmodSync(join(dir, ".."), 0o700);
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { mode: 0o755 });
+    for (const [k, v] of Object.entries(secrets)) writeFileSync(join(dir, k), v, { mode: 0o444 });
+  }
+
+  async function appStatus(b: Box): Promise<AppStatus> {
+    let address: string | null = null, healthy = false;
+    if (b.state === "running") {
+      const r = await docker(["inspect", b.name]);
+      const x = r.exitCode === 0 ? AppLabels.parse(JSON.parse(r.stdout))[0] : undefined;
+      const ip = x?.NetworkSettings.Networks?.[appNetwork(b.id)]?.IPAddress, l = x?.Config.Labels ?? {};
+      if (ip && l[EXTRA.port]) {
+        address = `${ip}:${l[EXTRA.port]}`;
+        // Built from the inspected address and the labels the launcher set, never a URL from the caller.
+        healthy = await fetch(`http://${address}${l[EXTRA.health] ?? "/"}`, { redirect: "manual", signal: AbortSignal.timeout(HEALTH_MS) })
+          .then((res) => (res.body?.cancel(), res.ok))
+          .catch(() => false);
+      }
+    }
+    return { gen: b.gen, state: b.state === "created" ? "missing" : b.state, healthy, restarts: b.restarts, exitCode: b.exitCode, oom: b.oom, address, startedAt: b.startedAt };
   }
 
   // The upload is staged under names of its own and published atomically under the run's lock.
@@ -226,11 +273,12 @@ export function controlServer(cfg: Config, runtime: string) {
     if (!authorized(req)) throw new Problem(401, "unauthorized");
     if (m === "GET" && p === "/runs") {
       const by = new Map<string, Box[]>();
-      for (const b of await boxes()) by.set(b.id, [...(by.get(b.id) ?? []), b]);
+      // Apps are listed through their own port (status per app), so a sandbox reconciler never sees one.
+      for (const b of await boxes()) if (b.kind !== "app") by.set(b.id, [...(by.get(b.id) ?? []), b]);
       return json(res, 200, [...by.values()].flatMap((l) => (latest(l) ? [view(latest(l)!)] : [])).sort((a, b) => a.id.localeCompare(b.id)));
     }
     if (TERM_ROUTE.test(p)) return term.http(req, res);
-    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|files\/.+))?$/.exec(p);
+    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|files\/.+))?$/.exec(p);
     if (!r) throw new Problem(404, "not_found");
     const id = RunId.parse(r[1]), sub = r[2];
     if (m === "PUT" && !sub) return json(res, 200, await put(id, JSON.parse((await body(req, JSON_MAX)).toString("utf8"))));
@@ -243,6 +291,11 @@ export function controlServer(cfg: Config, runtime: string) {
     const b = latest(await boxes(id));
     if (!b) throw new Problem(404, "not_found");
     if (sub === "result") return json(res, 200, await resultOf(b));
+    if (sub === "logs") return json(res, 200, { log: await logs(b.name) });
+    if (sub === "app") {
+      if (b.kind !== "app") throw new Problem(404, "not_found");
+      return json(res, 200, await appStatus(b));
+    }
     if (sub === "progress") return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
     const rel = sub.slice(6);
     let fd: number;
@@ -261,8 +314,13 @@ export function controlServer(cfg: Config, runtime: string) {
     for (const b of some) await docker(["stop", "-t", "10", b.name], { timeoutMs: 30_000 });
     if (!purge) return { stopped: some.map((b) => b.name) };
     for (const b of some) await removeBox(b.name);
-    // The folder goes only when no container of the run remains.
-    if ((await boxes(id)).length === 0) rmSync(runDir(cfg.state, id), { recursive: true, force: true });
+    // The folder, and an app's network and data, go only when no container of the run remains.
+    if ((await boxes(id)).length === 0) {
+      await removeAppNetwork(appNetwork(id));
+      const v = await docker(["volume", "rm", "-f", appVolume(id)]);
+      if (v.exitCode !== 0) throw new Problem(500, "docker_volume_failed", v.stderr.trim());
+      rmSync(runDir(cfg.state, id), { recursive: true, force: true });
+    }
     return { removed: some.map((b) => b.name) };
   }
 
