@@ -249,7 +249,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     for (const e of rows) {
       // Attempt and work bookkeeping reaches only a subscription that names it, or two wildcard subscribers wake each other forever.
       // Its standing task's own lifecycle is bookkeeping too (a routine reading task.created would wake on its own filing).
-      if ((e.source === "core" && e.taskId !== undefined && e.taskId === s.task_id) || (e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.")))) continue;
+      if ((s.routine !== null && e.source === "core" && e.taskId !== undefined && e.taskId === s.task_id) || (e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.")))) continue;
       const route = routes.get(e.position);
       // A summoned conversation's messages are its task's: routines never see them, only the hand-back.
       if (route === "held" || route === "pending") continue;
@@ -271,8 +271,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   };
 
   // What a module subscription is handed: its selector's events, held ones flagged, no hand-back copies.
-  // A source connection's events reach module code only through the module that owns the connection, or through its
-  // `calls.as` agent holding one of that source's designated read tools: an agent's read gate, for code.
+  // Module code's read gate, [R:core.routed-before-delivered]: the owning module, or its own enabled `calls.as` agent.
   const owns = (module: string) => (connection: string) => ports.ownerOf?.(connection) === module;
   const moduleReads = async (tx: Tx, ws: WorkspaceId, module: string, connection: string): Promise<boolean> => {
     if (ports.readsOf?.(connection) === undefined || ports.ownerOf?.(connection) === module) return true;
@@ -451,7 +450,9 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
           if (!e) return refuse("pruned", "the event is not in the routed log");
           // The live pass's guards, on the row read under its lock: an active subscription whose routine may run, or
           // whose fixed standing task is still its agent's, and its own kind and source filters.
-          const live = await tx.query(`select ${AGENT_COLS} from core.subscriptions s where s.workspace_id = $1 and s.id = $2 for update of s`, [ws, sub]);
+          // Locked first, then read in a fresh statement, so the schedule columns are as current as the row.
+          await tx.query("select 1 from core.subscriptions where workspace_id = $1 and id = $2 for update", [ws, sub]);
+          const live = await tx.query(`select ${AGENT_COLS} from core.subscriptions s where s.workspace_id = $1 and s.id = $2`, [ws, sub]);
           if (!live.rowCount) return refuse("unknown_subscription", "no such subscription");
           const s = AgentSub.parse(live.rows[0]);
           const conn = connectionOf(e);
