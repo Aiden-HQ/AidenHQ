@@ -13,6 +13,7 @@ function fakeStore(failIngestInsert = { value: false }) {
   const runs: { scope: string; error: string | null; commit: string | null; status: string | null }[] = [];
   const changes: { entity_id: string; scope: string; field: string; old_value: string | null; new_value: string | null }[] = [];
   const scopes = new Map<string, { baselined: boolean; cursor: string | null; syncedAt: number }>();
+  const attempts = new Map<string, number>();
   const key = (r: Record<string, any>) => [r.target, r.package, r.version, r.vuln_id].join("|");
   const store = {
     migrate: async () => undefined,
@@ -59,6 +60,12 @@ function fakeStore(failIngestInsert = { value: false }) {
   };
   async function query(sql: string, p: any[] = []) {
     const all = [...rows.values()];
+    if (sql.startsWith("SELECT target, attempted_at FROM src_security.scan_attempt"))
+      return { rows: [...attempts].map(([target, at]) => ({ target, attempted_at: new Date(at) })) };
+    if (sql.startsWith("INSERT INTO src_security.scan_attempt")) {
+      attempts.set(String(p[0]), new Date(p[1] as string).getTime());
+      return { rows: [] };
+    }
     if (sql.startsWith("INSERT INTO src_meta.ingest_run") && p[5] != null && failIngestInsert.value) throw new Error("column status does not exist");
     if (sql.startsWith("INSERT INTO src_meta.ingest_run") && p[5] != null) runs.push({ scope: p[1], error: p[4] ?? null, commit: null, status: p[5] });
     else if (sql.startsWith("INSERT INTO src_meta.ingest_run")) runs.push({ scope: p[1], error: p[4] ?? null, commit: null, status: null });
@@ -81,7 +88,7 @@ function fakeStore(failIngestInsert = { value: false }) {
     if (sql.includes("DISTINCT target")) return { rows: [...new Set(all.filter((r) => r.present).map((r) => r.target))].map((target) => ({ target })) };
     return { rows: all.filter((r) => r.target === p[0] && r.tool === p[1] && r.present) };
   }
-  return { store: store as unknown as SourceStore, rows, runs, changes, scopes, failIngestInsert };
+  return { store: store as unknown as SourceStore, rows, runs, changes, scopes, attempts, failIngestInsert };
 }
 
 const match = (pkg: string, version: string, id: string, path: string, fixed = "1.2.4") => ({
@@ -668,6 +675,42 @@ it("src_security: a partial pass that scanned one target keeps the pass row's er
   expect(written).toBe(1);
   expect(runs.find((r) => r.scope === "pass")).toMatchObject({ error: null });
   expect(runs.find((r) => r.scope === failed)?.error).toMatch(/no room/);
+});
+
+it("src_security: a target that keeps failing moves behind one the budget never reached", async () => {
+  // The failing target has the oldest syncedAt, so sorting on syncs alone retries it first every pass and can keep a target
+  // behind the deadline from ever being scanned. An attempt has to count like a sync: the untouched target then goes first.
+  const { store, scopes } = fakeStore();
+  const now = Date.parse("2026-12-06T10:00:00Z");
+  const day = 86_400_000;
+  const failing = "image:acme/failing:local";
+  const healthy = "image:acme/healthy:local";
+  scopes.set(failing, { baselined: true, cursor: null, syncedAt: now - 5 * day });
+  scopes.set(healthy, { baselined: true, cursor: null, syncedAt: now - 4 * day });
+  const order: string[] = [];
+  let listed = [`${failing}\tf.json\t\t`];
+  const deps = {
+    dbUpdate: async () => undefined,
+    readBatch: async (): Promise<Batch> => ({
+      finishedAt: new Date(now - 3_600_000),
+      targets: parseTargets(listed.join("\n"), "/sbom"),
+      imagesComplete: true,
+    }),
+    grype: async (f: string) => {
+      order.push(f.split("/").pop()!);
+      if (f.endsWith("f.json")) throw new Error("Command failed: grype\nDB is locked");
+      return { matches: [] };
+    },
+    now: () => now,
+  };
+  // Its failed attempt is recorded, though its syncedAt stays five days old.
+  await scanPass(store, deps).catch(() => undefined);
+  expect(order).toEqual(["f.json"]);
+  // A fresh batch lists both; the healthy, never-attempted target now sorts ahead of the just-attempted failure.
+  listed = [`${failing}\tf.json\t\t`, `${healthy}\th.json\t\t`];
+  order.length = 0;
+  await scanPass(store, deps).catch(() => undefined);
+  expect(order).toEqual(["h.json", "f.json"]);
 });
 
 it("src_security: a total CVE failure still runs the App Auditor and Zero Wire passes and records no synced pass", async () => {

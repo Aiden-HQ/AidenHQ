@@ -24,6 +24,10 @@ export const FINDING: Table = {
 
 const common = "baseline, first_seen_at, ingested_at, seq";
 export const DDL = `${tableDdl("src_security", FINDING)}
+CREATE TABLE IF NOT EXISTS src_security.scan_attempt (
+  target text PRIMARY KEY,
+  attempted_at timestamptz NOT NULL DEFAULT now()
+);
 ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS resolved_reason text;
 ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS kev boolean;
 ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS kev_added date;
@@ -300,6 +304,19 @@ function failureSummary(failures: string[]): string {
   return `${failures.length} targets: ${capText(parts.join(", "), 300).text ?? ""}`;
 }
 
+/** When each target was last attempted, success or failure: the retry order's own clock, so a target that keeps failing does not sort ahead of one the budget never reached. */
+async function attemptedAt(store: SourceStore): Promise<Map<string, number>> {
+  const r = await store.pool.query<{ target: string; attempted_at: string | Date }>(`SELECT target, attempted_at FROM src_security.scan_attempt`);
+  return new Map(r.rows.map((x) => [x.target, new Date(x.attempted_at).getTime()]));
+}
+
+async function recordAttempt(store: SourceStore, target: string, now: Date): Promise<void> {
+  await store.pool.query(
+    `INSERT INTO src_security.scan_attempt (target, attempted_at) VALUES ($1, $2) ON CONFLICT (target) DO UPDATE SET attempted_at = EXCLUDED.attempted_at`,
+    [target, now],
+  );
+}
+
 const NO_REPLACEMENT_REASON = "retired: no container runs this image and no configured image names it";
 
 /** The security pass's own deadline, measured from its start: the 20-minute DB update, the 50-minute start cutoff, and a grouped
@@ -415,7 +432,10 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
   }
   const clean = new Map<string, Row[]>(); // targets scanned cleanly this pass, with the rows that scan wrote
   const synced = await store.scopesByPrefix("");
-  const order = [...batch.targets].sort((a, b) => (synced.get(a.target)?.syncedAt ?? 0) - (synced.get(b.target)?.syncedAt ?? 0));
+  const attempted = await attemptedAt(store);
+  // Least recently touched first, an attempt counting like a sync: a target that failed keeps its old syncedAt, so sorting on syncs alone would keep retrying it first and starve the targets the budget never reached.
+  const touched = (t: string) => Math.max(attempted.get(t) ?? 0, synced.get(t)?.syncedAt ?? 0);
+  const order = [...batch.targets].sort((a, b) => touched(a.target) - touched(b.target));
   // A batch can list several SBOMs for one target (two containers on one image index, or a configured tag naming what a container runs): reconciled as one inventory, since syncing each as a full scan would resolve the other's findings as gone; a failed member leaves the target unverified.
   const groups = new Map<string, Batch["targets"]>();
   for (const t of order) groups.set(t.target, [...(groups.get(t.target) ?? []), t]);
@@ -435,6 +455,8 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
       written += await retireTarget(store, target, null, [], new Date(now()), outOfScope);
       continue;
     }
+    // Recorded before the scan, so an attempt that fails (or hangs to the deadline) still moves behind unattempted targets on the next pass.
+    await recordAttempt(store, target, new Date(now()));
     try {
       written += await store.run("security", target, async () => {
         const byKey = new Map<string, Row>();
