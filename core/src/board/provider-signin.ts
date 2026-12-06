@@ -335,6 +335,8 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
         await b.startBox().catch(() => undefined);
         // The plan login lives in the box: it is forgotten here only once the box has let it go.
         const out = await command(["claude", "auth", "logout"]);
+        // A check that started while the logout ran read the login it removed: it can't save it back either.
+        claudeGeneration++;
         if (out.code !== 0) return refuse("signout_failed", `Claude didn't sign out: ${said(out.out) || "no answer"}. Try again.`);
         d.credentials.saveSecret(CLAUDE_ACCOUNT, "");
       }

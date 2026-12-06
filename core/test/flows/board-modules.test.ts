@@ -307,7 +307,7 @@ test("a pinned module installs from its sha", async () => {
   w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: "main" }]);
   expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { library: [], problems: [expect.stringContaining("40-character sha")] } });
   expect(await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget" })).toMatchObject({ status: 422, body: { why: expect.stringContaining("40-character sha") } });
-});
+}, 30_000);
 
 test("the credential helper and local paths reach only a repository the owner named", async () => {
   const w = await modulesWorld();

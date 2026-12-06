@@ -223,7 +223,8 @@ const lockDeclarations = (tx: Tx, ws: WorkspaceId) => tx.query("select pg_adviso
 function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   return store.tx(async (tx) => {
     await lockDeclarations(tx, ws);
-    const declared = Object.entries(m.manifest.connections ?? {});
+    // In name order, the order `reportModuleStatus` locks a module's rows in.
+    const declared = Object.entries(m.manifest.connections ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     const names = declared.map(([n]) => n);
     const taken = await tx.query("select name, module from core.connections where workspace_id = $1 and name = any($2) and module <> $3", [ws, names, m.name]);
     if (taken.rows[0]) return { refused: `connection ${String(taken.rows[0].name)} belongs to module ${String(taken.rows[0].module)}` };

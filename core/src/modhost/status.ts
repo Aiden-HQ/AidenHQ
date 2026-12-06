@@ -60,6 +60,6 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
 
 /** Every connection of one module reports the same status (a refused or hanging module). All its rows are locked before the first event, so a single report racing it never waits on the event head while holding one. */
 export async function reportModuleStatus(tx: Tx, ws: WorkspaceId, module: string, s: StatusReport): Promise<void> {
-  const { rows } = await tx.query("select name from core.connections where workspace_id = $1 and module = $2 order by name for update", [ws, module]);
+  const { rows } = await tx.query(`select name from core.connections where workspace_id = $1 and module = $2 order by name collate "C" for update`, [ws, module]);
   for (const r of rows) await reportStatus(tx, ws, z.string().parse(r.name), s);
 }
