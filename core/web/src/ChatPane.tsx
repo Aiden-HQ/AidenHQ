@@ -1,0 +1,1080 @@
+// The chat pane: a conversation with one agent: its messages, cards and questions in time order, the live row, the composer, and the
+// Details panel (context, the tasks the chat handed out, progress and files) opened over it. Shown on a teammate's page
+// (Teammate.tsx), in Ask Aiden (AskAiden.tsx) and with the fast lane's chat (LaneChat.tsx, which reuses the Composer).
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { MODEL_FIRST } from "./shared/model-first";
+import { SignInRequired, admin, api } from "./api";
+import { load as loadCached } from "./cache";
+import { chatQuery, useQuery } from "./queries";
+import { SkeletonLines } from "./Skeleton";
+import { AnswerForm } from "./AnswerForm";
+import { ApprovalCard } from "./ApprovalCard";
+import { FeatureCostStrip } from "./FeatureCost";
+import { DelegatedList, LineageStrip, useLineage } from "./Lineage";
+import { live as streaming, useEvents } from "./events";
+import { AgentFace, CloseIcon, Plan } from "./components";
+import { Markdown } from "./markdown";
+import { anyLive, groupTasks, settleableChat } from "./sidebar";
+import { TaskState, needsOwner, waitsForAnswer } from "./ui/TaskState";
+import { foldCount, foldNoise, isNoise, seenByOwner, shortTitle, shownInChat, type Folded } from "./conversation";
+import type { Approval, Assignee, ChatDetail, ChatMessage, ChatRow, FileView, Lineage, Working } from "./types";
+import { MAX_FILE, ago, elapsed, fileSize, handleOf, clockOpts, stampOpts } from "./util";
+
+const QUIET_MS = 2 * 60_000;
+
+
+/**
+ * The fallback timer (the cache fetched on mount already; live updates, events.ts, refetch on every change): at the old
+ * pace while the live stream is down, once a minute while it is up, and only while the page is visible.
+ */
+function usePoll(load: () => Promise<unknown>, fast: boolean, idleMs: number) {
+  useEffect(() => {
+    let last = Date.now();
+    const t = setInterval(() => {
+      if (document.visibilityState !== "visible" || (streaming() && Date.now() - last < 60_000)) return;
+      last = Date.now();
+      void load();
+    }, fast ? 2_000 : idleMs);
+    return () => clearInterval(t);
+  }, [load, fast, idleMs]);
+}
+
+// ------------------------------------------------------------------ the conversation
+
+interface Pending {
+  id: number;
+  /** The browser's id for this send: a retry (or a recovered one) sends it again so the board stores it once. */
+  sendId: string;
+  text: string;
+  files: string[];
+  state: "sending" | "sent" | "failed";
+  queued: boolean;
+  error?: string;
+  retry: () => void;
+}
+
+/**
+ * Messages on their way, per chat, outside any component: switching chats and back keeps a sending or failed message
+ * (with its Retry) in place, and a send that lands after the switch still settles.
+ */
+const outbox = { byChat: new Map<string, Pending[]>(), listeners: new Set<() => void>() };
+const NOTHING_PENDING: Pending[] = [];
+function setOutbox(ref: string, fn: (p: Pending[]) => Pending[]) {
+  const now = outbox.byChat.get(ref) ?? NOTHING_PENDING;
+  const next = fn(now);
+  if (next === now) return;
+  if (next.length) outbox.byChat.set(ref, next);
+  else outbox.byChat.delete(ref);
+  outbox.listeners.forEach((l) => l());
+}
+/** One send at a time per chat, in the order written: the box is free at once, but messages never overtake each other. */
+const turns = new Map<string, Promise<void>>();
+function inTurn(ref: string, run: () => Promise<void>): Promise<void> {
+  const next = (turns.get(ref) ?? Promise.resolve()).then(run);
+  turns.set(ref, next);
+  void next.then(() => turns.get(ref) === next && turns.delete(ref));
+  return next;
+}
+const subscribeOutbox =(l: () => void) => (outbox.listeners.add(l), () => void outbox.listeners.delete(l));
+const useOutbox = (ref: string) => useSyncExternalStore(subscribeOutbox, () => outbox.byChat.get(ref) ?? NOTHING_PENDING);
+
+/**
+ * Words on their way are also kept in this browser until the send is confirmed, so a reload, a closed tab or a sleeping laptop
+ * mid-send doesn't lose them: the next time the chat opens each comes back as its own message with its send ID and a Retry, so
+ * retrying it stores the first copy rather than posting a second (files can't be kept). `liveSends` are this page's own sends,
+ * still tracked by the outbox: those are never restored.
+ */
+const liveSends = new Set<string>();
+const draftKeyOf = (chatId: string) => `draft:${chatId}`;
+function unsentEdit(draftKey: string, fn: (m: Record<string, string>) => Record<string, string>): Record<string, string> {
+  try {
+    const k = `${draftKey}:unsent`;
+    const next = fn(JSON.parse(localStorage.getItem(k) ?? "{}") as Record<string, string>);
+    if (Object.keys(next).length) localStorage.setItem(k, JSON.stringify(next));
+    else localStorage.removeItem(k);
+    return next;
+  } catch {
+    return {};
+  }
+}
+/** The sends whose page went away before they were confirmed, each with its own id and words (the oldest first). */
+const lostSends = (draftKey: string): [string, string][] => {
+  try {
+    const m = JSON.parse(localStorage.getItem(`${draftKey}:unsent`) ?? "{}") as Record<string, string>;
+    return Object.entries(m).filter(([id]) => !liveSends.has(id));
+  } catch {
+    return [];
+  }
+};
+
+type Ask = ChatDetail["asks"][number];
+type Item = { at: string; key: string } & ({ type: "message"; m: ChatMessage } | { type: "approval"; a: Approval } | { type: "ask"; q: Ask });
+
+/** One chat. `crew`: who the composer offers for @-mentions (teammates only); `faces`: every agent, so each message shows its speaker's own face. `compact` (Ask Aiden): the header drops the agent's face and name; `bare` (an app's Studio): no header or strips, only the conversation and its composer. */
+export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSignIn, toast, reloadList, compact, bare, intercept }: { refId: string; row?: ChatRow; mobile: boolean; crew: Assignee[]; faces: Assignee[]; prefix: string; go: (h: string) => void; onSignIn: () => void; toast: (t: string) => void; reloadList: () => Promise<unknown>; compact?: boolean; bare?: boolean; /** A message the caller takes instead (Ask Aiden: "@Max …" starts a chat with Max); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean> }) {
+  // From the cache (queries.ts): a chat opened before (or warmed by a hover) paints at once, then refreshes.
+  const query = useQuery(chatQuery(refId), onSignIn);
+  const chat = query.data ?? null;
+  // One read of the delegated work, for the strip above the conversation and the Details panel.
+  const lineage = useLineage(refId, onSignIn);
+  const error = query.error;
+  const load = query.reload;
+  // Cards shown from an earlier load can't be decided until the fresh copy lands (as on Approvals).
+  const hold = query.stale;
+  const stop = async () => {
+    try {
+      await api.stop(refId);
+      toast("Stopped");
+      await Promise.all([load(), reloadList()]);
+    } catch (e) {
+      toast(`Couldn't stop: ${(e as Error).message}`);
+    }
+  };
+  const pending = useOutbox(refId);
+  const setPending = useCallback((fn: (p: Pending[]) => Pending[]) => setOutbox(refId, fn), [refId]);
+  const [sheet, setSheet] = useState(false);
+  // A sent message drops its placeholder once it shows in the conversation.
+  useEffect(() => {
+    if (!chat) return;
+    const said = new Set(chat.messages.filter((m) => m.kind === "owner").map((m) => (m as { text: string }).text.trim()));
+    setPending((p) => (p.some((x) => x.state === "sent" && said.has(x.text.trim())) ? p.filter((x) => x.state !== "sent" || !said.has(x.text.trim())) : p));
+  }, [chat, pending, setPending]);
+  const live = anyLive(chat ? [chat, ...chat.handedOut] : []);
+  usePoll(load, live, 8_000);
+  // Changes arrive at once (events.ts): a message from either side, the run starting, saying more or ending, the work
+  // handed out moving on, a card filed or decided, a grade.
+  useEvents(["chat", "tasks", "progress"], load, chat?.id);
+  useEvents(["approvals"], load);
+
+  const scroller = useRef<HTMLDivElement>(null);
+  const [atEnd, setAtEnd] = useState(true);
+  const count = (chat?.messages.length ?? 0) + pending.length + (chat?.approvals.length ?? 0);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && atEnd) el.scrollTop = el.scrollHeight;
+    // Follows the end only when the chat grows or its state changes, not on every render.
+  }, [count, chat?.working?.said, chat?.state]);
+  // At the end, stay there as the conversation grows under you: a failed send's Retry line, a card's outcome, rows
+  // drawn at their real height after an estimate (content-visibility).
+  // Updated straight from the scroll handler (not on the next render), so a slow scroll up stops the sticking at once.
+  const stick = useRef(atEnd);
+  const lastTop = useRef(0);
+  const shown = !!chat;
+  useEffect(() => {
+    const el = scroller.current;
+    const inner = el?.firstElementChild;
+    if (!el || !inner) return;
+    const ro = new ResizeObserver(() => stick.current && (el.scrollTop = el.scrollHeight));
+    ro.observe(inner);
+    return () => ro.disconnect();
+  }, [shown]);
+  const toEnd = () => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" });
+
+  /**
+   * The message shows at once (pending), the box is free for the next one straight away, and the send runs on its own:
+   * a failure stays on the message with Retry, even after a switch to another chat and back.
+   */
+  // A send whose page went away mid-flight: kept as the message it was, with its own id, so its Retry asks the board to store that
+  // one again (the server skips an already stored send) instead of posting a second. Run once per chat on opening.
+  useEffect(() => {
+    if (!chat) return;
+    const dk = draftKeyOf(chat.id);
+    for (const [sendId, text] of lostSends(dk)) {
+      liveSends.add(sendId);
+      const id = Date.now() + Math.random();
+      // Its stored copy stays until the send is confirmed, so closing the page again before a retry (or after a failed one) still recovers it.
+      setOutbox(refId, (p) => (p.some((x) => x.sendId === sendId) ? p : [...p, { id, sendId, text, files: [], state: "failed", error: "Not confirmed before the page closed", queued: false, retry: () => void inTurn(refId, () => attemptRecovered(sendId, text)) }]));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chat?.id, refId]);
+
+  /** Send a recovered message again under its original id: the board posts it only if its first attempt wasn't stored. */
+  async function attemptRecovered(sendId: string, text: string) {
+    setOutbox(refId, (p) => p.map((x) => (x.sendId === sendId ? { ...x, state: "sending", error: undefined } : x)));
+    try {
+      const view = await api.comment(refId, text, false, true, sendId);
+      liveSends.delete(sendId);
+      // Confirmed: its stored copy is no longer needed.
+      if (chat) unsentEdit(draftKeyOf(chat.id), (m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== sendId)));
+      if (view.movedTo) (toast(`Sent to ${view.movedTo}`), setOutbox(refId, (p) => p.filter((x) => x.sendId !== sendId)));
+      else setOutbox(refId, (p) => p.map((x) => (x.sendId === sendId ? { ...x, text, state: "sent" } : x)));
+      // ignore: the next event or poll refreshes it
+      await Promise.all([loadCached(chatQuery(refId).key, chatQuery(refId).fetch, false, true), reloadList()]).catch(() => {});
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      setOutbox(refId, (p) => p.map((x) => (x.sendId === sendId ? { ...x, state: "failed", error: (e as Error).message } : x)));
+    }
+  }
+
+  async function send(text: string, files: File[], answer = false) {
+    if (!answer && intercept && (await intercept(text, files))) return;
+    const id = Date.now() + Math.random();
+    const queued = live;
+    const q = chatQuery(refId);
+    const sendId = String(id);
+    const dk = chat ? draftKeyOf(chat.id) : undefined;
+    // The body that gets posted, computed before anything is awaited: a recovery stored before the page went away must carry the
+    // same words (with its attachment names) so the server's exact-body check recognises the post it may already have made.
+    const body = !text.trim() ? "" : files.length ? `${text.trimEnd()}\n\nAttached: ${files.map((f) => `\`${f.name.replace(/`/g, "")}\``).join(", ")}` : text;
+    const settled = () => (liveSends.delete(sendId), dk && unsentEdit(dk, (m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== sendId))));
+    const attempt = async () => {
+      setOutbox(refId, (p) => p.map((x) => (x.id === id ? { ...x, state: "sending", error: undefined } : x)));
+      try {
+        for (const f of files) await api.attach(refId, f);
+        if (body) {
+          const view = await api.comment(refId, body, answer, true, sendId);
+          settled();
+          // A message that went to another agent's chat never shows in this one: its placeholder has nothing to wait for.
+          if (view.movedTo) (toast(`Sent to ${view.movedTo}`), setOutbox(refId, (p) => p.filter((x) => x.id !== id)));
+          else setOutbox(refId, (p) => p.map((x) => (x.id === id ? { ...x, text: body, state: "sent" } : x)));
+        } else (settled(), setOutbox(refId, (p) => p.filter((x) => x.id !== id)));
+      } catch (e) {
+        if (e instanceof SignInRequired) onSignIn();
+        setOutbox(refId, (p) => p.map((x) => (x.id === id ? { ...x, state: "failed", error: (e as Error).message } : x)));
+        return;
+      }
+      // Sent: a refresh that fails is never a Retry (that would post it twice); the next event or poll brings it.
+      // Through the cache, not this view: it may have closed by now.
+      // ignore: the next event or poll refreshes it
+      await Promise.all([loadCached(q.key, q.fetch, false, true), reloadList()]).catch(() => {});
+    };
+    liveSends.add(sendId);
+    if (dk && body) unsentEdit(dk, (m) => ({ ...m, [sendId]: body }));
+    setOutbox(refId, (p) => [...p, { id, sendId, text, files: files.map((f) => f.name), state: "sending", queued, retry: () => void inTurn(refId, attempt) }]);
+    (stick.current = true), setAtEnd(true);
+    void inTurn(refId, attempt);
+  }
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const answer = useCallback((t: string) => void sendRef.current(t, [], true), []);
+  // The form's answer to the question the kernel says is open: claimed against that wait (never routed by @mentions), then the chat refreshes.
+  const waitSince = chat?.state?.wait_since;
+  const answerAsk = useCallback(
+    async (t: string) => {
+      if (!waitSince) throw new Error("This question was already answered or has changed.");
+      await api.answer(refId, t, waitSince);
+      const q = chatQuery(refId);
+      // ignore: the next event or poll refreshes it
+      await Promise.all([loadCached(q.key, q.fetch, false, true), reloadList()]).catch(() => {});
+    },
+    [refId, waitSince, reloadList],
+  );
+  const openChat = useCallback((id: string) => go(`#/t/${id}`), [go]);
+
+  async function settle(on: boolean) {
+    await api.settle(refId, on).then(
+      () => toast(on ? `${compact ? "Archived" : "Settled"} “${shortTitle(chat!.title)}”` : "Back in the active list"),
+      (e: Error) => toast(`Couldn't ${on ? "settle" : "reopen"}: ${e.message}`),
+    );
+    // ignore: the next event or poll refreshes it
+    await Promise.all([load(), reloadList()]).catch(() => {});
+  }
+
+  const notRight = useCallback(
+    async (text: string) => {
+      try {
+        await api.notRight(refId, text);
+      } catch (e) {
+        toast(`Couldn't send the correction: ${(e as Error).message}`);
+        return false;
+      }
+      toast("Sent back as a correction");
+      await load();
+      return true;
+    },
+    [refId, toast, load],
+  );
+
+  // A card the owner saw waiting for him here stays in this view after he decides it (an applied card's result is on
+  // screen rather than vanishing under his tap). The set is this chat's visit only: leaving it forgets, so a fresh visit
+  // shows exactly the cards that still need him. Only cards that were his to decide are kept: a Tier 1 card waiting on
+  // the AI reviewer is never shown, and must not appear once the reviewer approves it.
+  const seen = useRef(new Set<string>());
+  useEffect(() => {
+    for (const id of seenByOwner(chat?.approvals ?? [])) seen.current.add(id);
+  }, [chat?.approvals]);
+  // Messages, cards and questions in time order; runs of progress lines (notes, wake-ups) fold to one line.
+  const items: Folded<Item>[] = useMemo(() => {
+    if (!chat) return [];
+    const list: Item[] = [
+      ...chat.messages.map((m) => ({ type: "message" as const, m, at: m.at, key: m.id })),
+      ...chat.approvals.filter((a) => shownInChat(a, seen.current.has(a.id))).map((a) => ({ type: "approval" as const, a, at: a.createdAt, key: a.id })),
+      ...(chat.asks ?? []).map((q) => ({ type: "ask" as const, q, at: q.at, key: q.id })),
+    ];
+    return foldNoise(
+      list.sort((x, y) => x.at.localeCompare(y.at)),
+      (it) => it.type === "message" && isNoise(it.m),
+    );
+  }, [chat?.messages, chat?.approvals, chat?.asks]);
+  const messages = chat?.messages;
+  const lastReply = useMemo(() => messages && [...messages].reverse().find((m) => m.kind === "reply" || m.kind === "owner"), [messages]);
+  // Questions stay answerable after the agent posts later updates, for as long as the kernel says the chat waits on the owner's
+  // answer: the newest reply that offered some.
+  const waits = waitsForAnswer(chat?.state);
+  const asking = useMemo(() => (waits ? messages?.findLast((m) => m.kind === "reply" && m.questions?.length) : undefined), [messages, waits]);
+  // The conversation itself is rebuilt only when what it shows changes: typing, the live clock and polls that bring
+  // nothing new leave it alone, and a new message re-renders only its own row (MessageView is memoised).
+  const open = chat?.open ?? false;
+  const conversationRows = useMemo(
+    () =>
+      items.map((it, i) => {
+        const prev = items[i - 1];
+        const day = new Date(it.at).toDateString();
+        const sep = !prev || new Date(prev.at).toDateString() !== day;
+        return (
+          <div key={it.key} className="conv-item">
+            {sep && <div className="day-sep">{dayLabel(it.at)}</div>}
+            {it.type === "fold" ? (
+              <NoiseFold lines={it.items.map((x) => (x as Item & { type: "message" }).m)} from={it.at} until={it.until} prefix={prefix} />
+            ) : it.type === "approval" ? (
+              <ul className="approval-list inline">
+                <ApprovalCard a={it.a} open={openChat} inline prefix={prefix} hold={hold} />
+              </ul>
+            ) : it.type === "ask" ? (
+              <AskView q={it.q} crew={faces} prefix={prefix} go={go} answered={load} toast={toast} />
+            ) : (
+              <MessageView m={it.m} crew={faces} prefix={prefix} lastReply={it.m === lastReply} asking={it.m === asking} open={open} notRight={notRight} answer={answer} answerAsk={answerAsk} />
+            )}
+          </div>
+        );
+      }),
+    [items, faces, prefix, lastReply, asking, open, hold, openChat, load, go, toast, notRight, answer, answerAsk],
+  );
+
+  if (!chat)
+    return (
+      <div className="chatpane">
+      <section className="ws-main conv">
+        {/* The chat's header comes from its row in the list, so only the messages wait. */}
+        {row && !bare && (
+          <header className="conv-head">
+            {!compact && <AgentFace crew={faces} agent={row.agent.key} name={row.agent.name} size={32} />}
+            <span className="conv-who">
+              <span className="conv-name" title={row.title}>
+                {shortTitle(row.title)}
+              </span>
+              <span className="conv-title">
+                {row.agent.name}
+                {!compact && ` · ${row.identifier}`}
+              </span>
+            </span>
+          </header>
+        )}
+        {error ? (
+          <div className="alert">
+            Couldn't open this chat: {error}{" "}
+            <button className="link-btn" onClick={() => void load()}>
+              Retry
+            </button>
+          </div>
+        ) : (
+          <div className="sk-conv" role="status" aria-label="Opening the chat">
+            <SkeletonLines lines={2} />
+            <SkeletonLines lines={4} />
+            <SkeletonLines lines={3} />
+          </div>
+        )}
+      </section>
+      </div>
+    );
+
+  const needs = groupTasks(chat.handedOut).needs.length;
+  const shut = !sheet;
+  return (
+    <div className="chatpane">
+      <section
+        className="ws-main conv"
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+        }}
+      >
+        {!bare && (
+        <header className="conv-head">
+          {!compact && <AgentFace crew={faces} agent={chat.agent.key} name={chat.agent.name} size={32} state={chat.state?.kind === "working" ? "working" : needsOwner(chat.state) ? "needs" : "idle"} />}
+          <span className="conv-who">
+            <span className="conv-name" title={chat.title}>
+              {shortTitle(chat.title)}
+            </span>
+            <span className="conv-title">
+              {chat.agent.name}
+              {!compact && ` · ${chat.identifier}`}
+            </span>
+          </span>
+          <TaskState state={chat.state} />
+          {chat.settled ? (
+            <button className="btn settle-btn on" onClick={() => void settle(false)} title={`${compact ? "Archived" : "Settled"}: bring it back to the active list`}>
+              ◆ {compact ? "Archived" : "Settled"} · Reopen
+            </button>
+          ) : (
+            !live &&
+            settleableChat(chat.state) && (
+              <button className="btn settle-btn" onClick={() => void settle(true)} title={`Move this finished chat to ${compact ? "Archived" : "Settled"}`}>
+                ◆ {compact ? "Archive" : "Settle"}
+              </button>
+            )
+          )}
+          {chat.runs.length > 0 && !compact && (
+            <a className="btn last-run-btn" href={`#/r/${chat.runs[0]!.id}`} title="The trace of this chat's latest run">
+              Last run
+            </a>
+          )}
+          <button className={`btn details-btn${shut ? "" : " on"}`} aria-expanded={!shut} onClick={() => setSheet(!sheet)} title="Tasks, progress, files and context">
+            {shut ? "Details" : "Hide details"}
+            {shut && needs > 0 && (
+              <span className="details-needs" title={`${needs} task${needs > 1 ? "s" : ""} need${needs > 1 ? "" : "s"} you`}>
+                {needs}
+              </span>
+            )}
+          </button>
+        </header>
+        )}
+        {chat.parent && !bare && (
+          <div className="conv-from muted small">
+            Handed out from{" "}
+            <a href={`#/t/${chat.parent.identifier}`} onClick={(e) => (e.preventDefault(), go(`#/t/${chat.parent!.identifier}`))}>
+              {chat.parent.title}
+            </a>
+          </div>
+        )}
+        {!bare && <LineageStrip data={lineage} refId={chat.identifier} title={chat.title} agent={chat.agent.name} crew={faces} prefix={prefix} href={(id) => `#/t/${id}`} onSignIn={onSignIn} />}
+        {!bare && <FeatureCostStrip refId={chat.identifier} />}
+        <div
+          className="conv-scroll"
+          ref={scroller}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            // Any move up is the reader leaving the end, even within 80px of it: rows above drawn at their real height
+            // (content-visibility) resize the list, and sticking then would snap a slow scroll back down.
+            const up = el.scrollTop < lastTop.current;
+            lastTop.current = el.scrollTop;
+            const end = !up && el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            stick.current = end;
+            setAtEnd(end);
+          }}
+        >
+          <div className="conv-inner">
+            {!items.length && !pending.length && <p className="conv-empty muted">No messages yet.</p>}
+            {conversationRows}
+            {pending.map((p) => (
+              <div key={p.id} className={`msg owner pending ${p.state}`}>
+                <div className="bubble">{p.text || p.files.join(", ")}</div>
+                <div className="msg-meta">
+                  {p.state === "failed" ? (
+                    <>
+                      <span className="bad">Not sent{p.error ? `: ${p.error}` : ""}</span> ·{" "}
+                      <button className="link-btn" onClick={p.retry}>
+                        Retry
+                      </button>
+                    </>
+                  ) : p.state === "sending" ? (
+                    p.files.length ? "Uploading…" : "Sending…"
+                  ) : p.queued ? (
+                    "Queued for the next turn"
+                  ) : (
+                    "Sent"
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+        {!atEnd && (
+          <button className="jump-end" onClick={toEnd} aria-label="Jump to the latest message">
+            ↓
+          </button>
+        )}
+        <LiveRow chat={chat} retry={() => void send("Please try again.", [], true)} stop={stop} />
+        <Composer
+          placeholder={`Message ${chat.agent.name}${chat.open ? "" : " (this reopens the chat)"}`}
+          draftKey={draftKeyOf(chat.id)}
+          mobile={mobile}
+          crew={crew}
+          autoFocus={!mobile}
+          onSend={send}
+          dropZone
+        />
+      </section>
+      {!mobile && sheet && (
+        <aside className="ws-panel" aria-label="Details">
+          <button className="icon-btn subtle panel-close" aria-label="Hide details" onClick={() => setSheet(false)}>
+            <CloseIcon />
+          </button>
+          <DetailsPanel chat={chat} lineage={lineage} go={go} />
+        </aside>
+      )}
+      {mobile && sheet && (
+        <div className="sheet-backdrop" onClick={(e) => e.target === e.currentTarget && setSheet(false)}>
+          <div className="sheet" role="dialog" aria-label="Details">
+            <button className="icon-btn subtle sheet-close" aria-label="Close" onClick={() => setSheet(false)}>
+              <CloseIcon />
+            </button>
+            <DetailsPanel
+              chat={chat}
+              lineage={lineage}
+              go={(h) => {
+                setSheet(false);
+                go(h);
+              }}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function dayLabel(iso: string): string {
+  const d = new Date(iso);
+  const today = new Date();
+  const y = new Date(Date.now() - 86_400_000);
+  if (d.toDateString() === today.toDateString()) return "Today";
+  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  return d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
+}
+const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { ...clockOpts() });
+
+const MessageView = memo(function MessageView({ m, crew, prefix, lastReply, asking, open, notRight, answer, answerAsk }: { m: ChatMessage; crew: Assignee[]; prefix: string; lastReply: boolean; asking: boolean; open: boolean; notRight: (t: string) => Promise<boolean>; answer: (t: string) => void; answerAsk: (t: string) => Promise<unknown> }) {
+  const [fixing, setFixing] = useState(false);
+  const [fix, setFix] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  // The box closes and clears only when the correction went; a failure keeps the text.
+  const sendFix = () => {
+    setBusy(true);
+    void notRight(fix.trim()).then((sent) => {
+      setBusy(false);
+      if (sent) (setFixing(false), setFix(""));
+    });
+  };
+  if (m.kind === "owner")
+    return (
+      <div className="msg owner">
+        <div className="bubble">
+          {m.correction && <span className="tag bad">Not right</span>}
+          <Markdown text={m.text} prefix={prefix} className="md" />
+        </div>
+        <div className="msg-meta" title={new Date(m.at).toLocaleString(undefined, stampOpts())}>
+          {clock(m.at)}
+          {m.by ? ` · by ${m.by}` : ""}
+          {m.via ? ` · via ${m.via}` : ""}
+        </div>
+      </div>
+    );
+  if (m.kind === "notice") return <div className="notice">{m.text}</div>;
+  if (m.kind === "notes")
+    return (
+      <div className="notes">
+        <button className="notes-line" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
+          {m.agent} · {m.notes.length === 1 ? "1 note" : `${m.notes.length} notes`} · {clock(m.at)} <span className={`chev${expanded ? " open" : ""}`} aria-hidden>
+            <Chevron />
+          </span>
+        </button>
+        {expanded && (
+          <ol className="notes-list">
+            {m.notes.map((n, i) => (
+              <li key={i}>
+                <span className="muted small">
+                  {n.by} · {clock(n.at)}
+                </span>
+                <Markdown text={n.text} prefix={prefix} className="md" />
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+    );
+  const long = m.text.split("\n").length > 25 || m.text.length > 2400;
+  return (
+    <div className="msg agent">
+      <div className="msg-who">
+        <AgentFace crew={crew} agent={m.agent} name={m.agent} size={26} /> <b className="msg-name">{m.agent}</b> <span className="msg-time">{clock(m.at)}</span>
+      </div>
+      <div className={`bubble${long && !expanded ? " clipped" : ""}`}>
+        <Markdown text={m.text} prefix={prefix} className="md" />
+      </div>
+      {long && (
+        <button className="link-btn small" onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Show less" : "Show more"}
+        </button>
+      )}
+      {lastReply && open && m.actions && (
+        <div className="answers">
+          {m.actions.map((a) => (
+            <button key={a} className="btn answer" onClick={() => answer(a)}>
+              {a}
+            </button>
+          ))}
+        </div>
+      )}
+      {m.run && (
+        <a className="run-line muted small" href={`#/r/${m.run.id}`} title="Open this run's steps">
+          Ran for {m.run.seconds >= 60 ? `${Math.floor(m.run.seconds / 60)}m ${m.run.seconds % 60}s` : `${m.run.seconds}s`}
+          {m.run.trigger ? ` · ${m.run.trigger}` : ""} ›
+        </a>
+      )}
+      {asking && open && m.questions && <AnswerForm questions={m.questions} onAnswer={answerAsk} />}
+      <div className="msg-actions">
+        <button className="link-btn small" onClick={() => setFixing(!fixing)} title="Tell the agent this reply was wrong (recorded as a correction)">
+          Not right
+        </button>
+      </div>
+      {fixing && (
+        <div className="not-right">
+          <input
+            autoFocus
+            placeholder="What's not right, in one line"
+            value={fix}
+            maxLength={500}
+            onChange={(e) => setFix(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && fix.trim() && !busy && sendFix()}
+            aria-label="What's not right"
+          />
+          <button className="btn primary" disabled={!fix.trim() || busy} onClick={() => sendFix()}>
+            Send
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
+
+/** A run of progress lines (notes, wake-ups, card outcomes) as one muted line; a tap lists each in order. */
+function NoiseFold({ lines, from, until, prefix }: { lines: ChatMessage[]; from: string; until: string; prefix: string }) {
+  const [open, setOpen] = useState(false);
+  const n = foldCount(lines);
+  const span = clock(from) === clock(until) ? clock(from) : `${clock(from)}–${clock(until)}`;
+  const entries = lines.flatMap((m) => (m.kind === "notes" ? m.notes.map((x) => ({ by: x.by, at: x.at, text: x.text })) : m.kind === "notice" ? [{ by: "Board", at: m.at, text: m.text }] : []));
+  return (
+    <div className="notes">
+      <button className="notes-line" onClick={() => setOpen(!open)} aria-expanded={open}>
+        {n} updates · {span}{" "}
+        <span className={`chev${open ? " open" : ""}`} aria-hidden>
+          <Chevron />
+        </span>
+      </button>
+      {open && (
+        <ol className="notes-list">
+          {entries.map((e, i) => (
+            <li key={i}>
+              <span className="muted small">
+                {e.by} · {clock(e.at)}
+              </span>
+              <Markdown text={e.text} prefix={prefix} className="md" />
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+const STEP_ICON ={ tool: "⚙", thought: "…", message: "💬" } as const;
+
+/** The latest line, a tap away from every step so far: proof the agent is working, not a guess. */
+function Steps({ steps, said }: { steps: NonNullable<Working["steps"]>; said?: string }) {
+  const [open, setOpen] = useState(false);
+  const last = steps.at(-1)!;
+  return (
+    <div className="live-steps">
+      <button className="live-said live-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="muted">{open ? "▾" : "▸"}</span> {said ?? last.text}
+        {!open && <span className="muted small"> · {steps.length} steps</span>}
+      </button>
+      {open && (
+        <ol className="step-list">
+          {steps.map((s, i) => (
+            <li key={i} className={`step-${s.kind}`}>
+              <span className="step-icon" aria-hidden>{STEP_ICON[s.kind]}</span>
+              <span className="step-text">{s.text}</span>
+              {s.at && <span className="step-at muted small">{ago(s.at)}</span>}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+/** One live row pinned above the composer: what the run is doing now, or why it stopped. The plan lives in the panel. */
+function LiveRow({ chat, retry, stop }: { chat: ChatDetail; retry: () => void; stop: () => void }) {
+  const [, tick] = useState(0);
+  const ticking = chat.state?.kind === "working";
+  useEffect(() => {
+    // Its clock ("1m 20s", "nothing new for 3 min"): only this row re-renders each second.
+    if (!ticking) return;
+    const t = setInterval(() => tick((n) => n + 1), 1_000);
+    return () => clearInterval(t);
+  }, [ticking]);
+  const w = chat.working;
+  const name = chat.agent.name;
+  if (chat.state?.kind === "working" && w) {
+    const lastAt = w.saidAt ?? w.since;
+    const quiet = lastAt ? Date.now() - Date.parse(lastAt) : 0;
+    return (
+      <div className="live-row working">
+        <div className="live-line">
+          <span className="pulse" /> <b>{w.agent || name}</b> <span className="shimmer">is working</span>
+          {w.since && <span className="live-clock">{elapsed(w.since)}</span>}
+          {quiet > QUIET_MS && <span className="muted"> · nothing new for {Math.floor(quiet / 60_000)} min</span>}
+          <button className="btn" onClick={stop}>
+            Stop
+          </button>
+        </div>
+        {w.steps?.length ? <Steps steps={w.steps} said={w.said} /> : w.said && <div className="live-said">{w.said}</div>}
+      </div>
+    );
+  }
+  if (chat.state?.kind === "working")
+    return (
+      <div className="live-row working">
+        <div className="live-line">
+          <span className="pulse" /> <b>{name}</b> <span className="shimmer">is working</span>
+          <button className="btn" onClick={stop}>
+            Stop
+          </button>
+        </div>
+      </div>
+    );
+  if (chat.state?.reason === "job_queued") return <div className="live-row">Queued: {name} starts when free.</div>;
+  if (chat.state?.reason === "card_owner") return <div className="live-row you">Waiting for your approval (above).</div>;
+  if (waitsForAnswer(chat.state)) return <div className="live-row you">Needs your input.</div>;
+  if (chat.state?.reason === "failed")
+    return (
+      <div className="live-row failed">
+        {`${name} stopped: ${chat.state.refLabel ?? "no reason given"}.`}{" "}
+        <button className="btn" onClick={retry}>
+          Try again
+        </button>
+      </div>
+    );
+  if (!chat.open) return <div className="live-row muted">Finished. A new message reopens this chat.</div>;
+  return null;
+}
+
+// ------------------------------------------------------------------ the right panel
+
+/**
+ * The one details panel: the chat's context in a line, then the work it handed out (the Lineage list, you first), then progress and files only when there are some.
+ */
+function DetailsPanel({ chat, lineage, go }: { chat: ChatDetail; lineage: Lineage | null; go: (h: string) => void }) {
+  const files = chat.files.filter((f) => !f.textOf);
+  const plan = chat.working?.plan ?? [];
+  const done = plan.filter((p) => p.state === "done").length;
+  const waiting = chat.approvals.filter((a) => a.state === "pending");
+  const onYou = waiting.length ? `${waiting.length} approval${waiting.length > 1 ? "s" : ""}` : waitsForAnswer(chat.state) ? "a reply" : "";
+  const quiet = !chat.handedOut.length && !lineage?.children.length && !plan.length && chat.state?.kind !== "working" && !files.length;
+  return (
+    <div className="panel">
+      <dl className="panel-context" aria-label="Context">
+        <div>
+          <dt>State</dt>
+          <dd>{chat.state ? <TaskState state={chat.state} /> : chat.open ? "open" : "finished"}</dd>
+        </div>
+        <div>
+          <dt>On you</dt>
+          <dd className={onYou ? "needs" : ""}>{onYou || "nothing"}</dd>
+        </div>
+        {chat.runs.length > 0 && (
+          <div className="panel-run">
+            <dt>Run</dt>
+            <dd>
+              <a href={`#/r/${chat.runs[0]!.id}`} onClick={(e) => (e.preventDefault(), go(`#/r/${chat.runs[0]!.id}`))}>
+                the latest
+              </a>
+            </dd>
+          </div>
+        )}
+        {chat.parent && (
+          <div className="wide">
+            <dt>From</dt>
+            <dd>
+              <a href={`#/t/${chat.parent.identifier}`} onClick={(e) => (e.preventDefault(), go(`#/t/${chat.parent!.identifier}`))}>
+                {chat.parent.title}
+              </a>
+            </dd>
+          </div>
+        )}
+      </dl>
+      {(chat.handedOut.length > 0 || (lineage?.children.length ?? 0) > 0) && (
+        <section className="panel-card">
+          <h3>
+            Delegated{lineage && <span className="panel-count">{lineage.total.tasks}</span>}
+          </h3>
+          {lineage ? <DelegatedList lineage={lineage} go={go} /> : <p className="muted small">Loading…</p>}
+        </section>
+      )}
+      {(plan.length > 0 || chat.state?.kind === "working") && (
+        <section className="panel-card">
+          <h3>
+            Progress
+            {plan.length > 0 && (
+              <span className="panel-count">
+                {done} of {plan.length}
+              </span>
+            )}
+          </h3>
+          {plan.length > 0 && (
+            <div className="meter" aria-hidden>
+              <i style={{ width: `${(100 * done) / plan.length}%` }} />
+            </div>
+          )}
+          {plan.length > 0 ? <Plan items={plan} /> : <p className="muted small">Working; no plan shared yet.</p>}
+        </section>
+      )}
+      {files.length > 0 && (
+        <section className="panel-card">
+          <h3>
+            Files<span className="panel-count">{files.length}</span>
+          </h3>
+          <ul className="panel-list">
+            {files.map((f) => (
+              <FileRow key={f.id} f={f} chatId={chat.id} />
+            ))}
+          </ul>
+        </section>
+      )}
+      {quiet && <p className="panel-empty muted small">Work this chat hands out, its plan and any files show here. Drop a file on the chat to attach it.</p>}
+    </div>
+  );
+}
+
+function FileRow({ f, chatId }: { f: FileView; chatId: string }) {
+  return (
+    <li>
+      <a href={`/api/issues/${encodeURIComponent(chatId)}/files/${f.id}`} target="_blank" rel="noopener noreferrer">
+        {f.name}
+      </a>
+      <span className="muted small">
+        {fileSize(f.size)} · {f.by === "me" ? "you" : "agent"} · {ago(f.createdAt)}
+      </span>
+    </li>
+  );
+}
+
+// ------------------------------------------------------------------ the composer
+
+export function Composer({ initialText, placeholder, draftKey, mobile, crew = [], autoFocus, onSend, starters = [], dropZone, noFiles }: { initialText?: string; placeholder: string; draftKey: string; mobile: boolean; crew?: Assignee[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; dropZone?: boolean; /** The conversation can't take files (Fast chat): no attach button, no pasted files. */ noFiles?: boolean }) {
+  const [text, setText] = useState(() => {
+    if (initialText) return initialText;
+    try {
+      return localStorage.getItem(draftKey) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [files, setFiles] = useState<File[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const [dragging, setDragging] = useState(false);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const [caret, setCaret] = useState(0);
+  const typed = crew.length ? /(?:^|\s)@([A-Za-z]*)$/.exec(text.slice(0, caret)) : null;
+  const offers = typed ? crew.filter((a) => a.kind !== "me" && handleOf(a).toLowerCase().startsWith(typed[1]!.toLowerCase())).slice(0, 6) : [];
+  useEffect(() => {
+    try {
+      if (text) localStorage.setItem(draftKey, text);
+      else localStorage.removeItem(draftKey);
+    // ignore: no storage: the draft isn't kept
+    } catch {}
+  }, [draftKey, text]);
+  // The box grows with its text. Resetting its height lays out the whole conversation above it, so that happens only
+  // when the text got shorter (it may need to shrink) or no longer fits; a keystroke that fits costs nothing.
+  const typedLength = useRef(text.length);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const shorter = text.length < typedLength.current;
+    typedLength.current = text.length;
+    if (!shorter && el.scrollHeight <= el.clientHeight) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.4))}px`;
+  }, [text]);
+  // Drop anywhere on the conversation, not only on the box.
+  useEffect(() => {
+    if (!dropZone) return;
+    const pane = box.current?.closest(".ws-main");
+    if (!pane) return;
+    const over = (e: Event) => {
+      const d = (e as DragEvent).dataTransfer;
+      if (d?.types.includes("Files")) (e.preventDefault(), setDragging(true));
+    };
+    const leave = (e: Event) => {
+      if (e.target === pane || !(pane as HTMLElement).contains((e as DragEvent).relatedTarget as Node)) setDragging(false);
+    };
+    const drop = (e: Event) => {
+      const d = (e as DragEvent).dataTransfer;
+      setDragging(false);
+      if (d?.files.length) (e.preventDefault(), add(d.files));
+    };
+    pane.addEventListener("dragover", over);
+    pane.addEventListener("dragleave", leave);
+    pane.addEventListener("drop", drop);
+    return () => {
+      pane.removeEventListener("dragover", over);
+      pane.removeEventListener("dragleave", leave);
+      pane.removeEventListener("drop", drop);
+    };
+  });
+  function add(list: FileList | null | undefined) {
+    const picked = [...(list ?? [])];
+    const big = picked.filter((f) => f.size > MAX_FILE);
+    setNote(big.length ? `${big.map((f) => f.name).join(", ")} ${big.length > 1 ? "are" : "is"} over 10 MB and can't be sent.` : "");
+    setFiles((now) => [...now, ...picked.filter((f) => f.size <= MAX_FILE && f.size > 0)]);
+  }
+  function mention(a: Assignee) {
+    const start = caret - typed![1]!.length;
+    const next = `${text.slice(0, start)}${handleOf(a)} ${text.slice(caret)}`;
+    setText(next);
+    const at = start + handleOf(a).length + 1;
+    setCaret(at);
+    requestAnimationFrame(() => box.current?.setSelectionRange(at, at));
+  }
+  async function send() {
+    if ((!text.trim() && !files.length) || busy) return;
+    const t = text;
+    const f = files;
+    setBusy(true);
+    setText("");
+    setFiles([]);
+    try {
+      await onSend(t, f);
+    } catch (e) {
+      // Nothing is lost: the words and files come back to the box.
+      setText(t);
+      setFiles(f);
+      setNote(`Couldn't send: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+      box.current?.focus();
+    }
+  }
+  return (
+    <footer className="ws-composer">
+      {dragging && <div className="drop-hint">Drop files to attach them</div>}
+      {starters.length > 0 && !text && (
+        <div className="starters">
+          {starters.map((s) => (
+            <button key={s} className="btn starter" onClick={() => (setText(s), box.current?.focus())}>
+              {s}
+            </button>
+          ))}
+        </div>
+      )}
+      {offers.length > 0 && (
+        <div className="mention-offers" role="listbox" aria-label="Mention an agent">
+          {offers.map((a) => (
+            <button key={a.key} className="mention-offer" role="option" aria-selected={a === offers[0]} onMouseDown={(e) => (e.preventDefault(), mention(a))}>
+              @{handleOf(a)}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="composer-box">
+        {files.length > 0 && (
+          <div className="attach-list">
+            {files.map((f, i) => (
+              <span key={`${f.name}-${i}`} className="attach-chip">
+                {f.name} <span className="muted small">{fileSize(f.size)}</span>
+                <button className="icon-btn subtle" aria-label={`Remove ${f.name}`} disabled={busy} onClick={() => setFiles((now) => now.filter((x) => x !== f))}>
+                  <CloseIcon />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <textarea
+          ref={box}
+          rows={1}
+          autoFocus={autoFocus}
+          placeholder={placeholder}
+          value={text}
+          onChange={(e) => (setText(e.target.value), setCaret(e.target.selectionStart))}
+          onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
+          onPaste={(e) => {
+            if (noFiles || !e.clipboardData.files.length) return;
+            e.preventDefault();
+            add(e.clipboardData.files);
+          }}
+          onKeyDown={(e) => {
+            if (offers.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) return e.preventDefault(), mention(offers[0]!);
+            // Enter sends on a computer (Shift+Enter: a new line); on a phone, return is a new line and Send sends.
+            if (e.key === "Enter" && !e.shiftKey && !mobile && !e.nativeEvent.isComposing) return e.preventDefault(), void send();
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) return e.preventDefault(), void send();
+          }}
+          aria-label={placeholder}
+        />
+        <div className="composer-row">
+          {!noFiles && (
+            <>
+              <input
+                ref={picker}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  add(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+              <button className="icon-btn" title="Attach files" aria-label="Attach files" disabled={busy} onClick={() => picker.current?.click()}>
+                <ClipIcon />
+              </button>
+            </>
+          )}
+          <span className="muted small composer-hint">{mobile ? "" : "Enter to send · Shift+Enter for a new line · @ to bring in an agent"}</span>
+          <button className="send-btn" aria-label="Send" disabled={(!text.trim() && !files.length) || busy} onClick={() => void send()}>
+            <SendIcon />
+          </button>
+        </div>
+      </div>
+      {note && (
+        <div className="composer-note" role="status" onClick={() => setNote("")}>
+          {note}
+          {note.includes(MODEL_FIRST) && <> <a href={admin.url ? `${admin.url}/setup/model` : "#/settings/model"} onClick={(e) => e.stopPropagation()}>Connect a model</a></>}
+        </div>
+      )}
+    </footer>
+  );
+}
+
+const Chevron = () => (
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d="M9 6l6 6-6 6" />
+  </svg>
+);
+const ClipIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" />
+  </svg>
+);
+const SendIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d="M12 19V5M5 12l7-7 7 7" />
+  </svg>
+);
+
+/**
+ * A question from an agent this chat handed work to, shown in this chat: the answer goes to that agent's own task (as
+ * the owner's message there, which wakes it), not to this chat's agent.
+ */
+function AskView({ q, crew, prefix, go, answered, toast }: { q: Ask; crew: Assignee[]; prefix: string; go: (h: string) => void; answered: () => Promise<void>; toast: (t: string) => void }) {
+  const answer = (t: string) => api.answer(q.identifier, t, q.waitSince).then(() => (toast(`Sent to ${q.agent}`), void answered()));
+  return (
+    <div className="msg agent">
+      <div className="msg-who">
+        <AgentFace crew={crew} agent={q.agent} name={q.agent} size={26} /> <b className="msg-name">{q.agent}</b>{" "}
+        <span className="msg-time">
+          {clock(q.at)} · on{" "}
+          <a href={`#/t/${q.identifier}`} onClick={(e) => (e.preventDefault(), go(`#/t/${q.identifier}`))}>
+            {q.identifier}
+          </a>
+        </span>
+      </div>
+      <div className="bubble">
+        <Markdown text={q.text} prefix={prefix} className="md" />
+      </div>
+      <AnswerForm key={`${q.waitSince}:${q.questions.length}`} questions={q.questions} onAnswer={answer} />
+    </div>
+  );
+}

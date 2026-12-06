@@ -1,0 +1,69 @@
+/* The assign picker (AssignPicker.tsx): a popover under its trigger on a desktop, a bottom sheet on a phone. One line per agent,
+ * one quiet fact on the right. Tokens only. */
+.ap-you { flex: none; display: inline-grid; place-items: center; border-radius: 50%; background: var(--text); color: var(--bg); font-weight: 700; line-height: 1; }
+
+/* The trigger: the assignee's face and name; a border and chevron appear on hover and focus (always on a touch screen). */
+.ap-trigger { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; height: 26px; padding: 0 5px 0 3px; margin-left: -3px; border: 1px solid transparent; border-radius: var(--radius-md); background: none; color: var(--muted); font: inherit; font-size: var(--text-sm); cursor: pointer; transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease); }
+.ap-trigger .ui-mono { border-radius: 6px; }
+.ap-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-chev { flex: none; display: grid; place-items: center; opacity: 0; color: var(--faint); transition: opacity var(--fast) var(--ease); }
+.ap-trigger:hover, .ap-trigger[aria-expanded="true"] { border-color: var(--border); background: var(--surface); color: var(--text); }
+.ap-trigger:hover .ap-chev, .ap-trigger:focus-visible .ap-chev, .ap-trigger[aria-expanded="true"] .ap-chev { opacity: 1; }
+.ap-trigger:focus-visible { outline: none; box-shadow: var(--ring); }
+@media (hover: none) { .ap-chev { opacity: 1; } }
+
+/* The "+" a Mine row shows on a phone, where there is no hover to reveal Assign…. */
+.ap-plus { display: none; place-items: center; width: 28px; height: 28px; padding: 0; border: 1px dashed var(--border-strong); border-radius: var(--radius-md); background: none; color: var(--muted); cursor: pointer; }
+.ap-plus:focus-visible { outline: none; box-shadow: var(--ring); }
+@media (hover: none), (max-width: 600px) { .ap-plus { display: inline-grid; } }
+
+/* The popover */
+.menu.popover.ap { display: flex; flex-direction: column; width: 340px; min-width: 0; max-height: min(440px, calc(100vh - 16px)); padding: 0; overflow: hidden; }
+.ap-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 0; color: var(--faint); font-size: var(--text-xs); }
+.ap-head b { color: var(--text); font-weight: 600; font-size: var(--text-md); }
+.ap-id { margin-left: auto; font-family: var(--mono); font-size: var(--text-2xs); }
+.ap-q { display: flex; align-items: center; gap: 8px; margin: 8px 8px 4px; padding: 0 8px 0 10px; height: 34px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface-2); color: var(--faint); cursor: text; }
+.ap-q:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
+.ap-q input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: inherit; font-size: var(--text-md); }
+.ap-q input::placeholder { color: var(--faint); }
+.ap-list { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 0 6px; }
+.ap-sec { padding: 8px 14px 4px; color: var(--faint); font-size: var(--text-2xs); font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; }
+.ap-rule { height: 1px; margin: 4px 0; background: var(--border); }
+.ap-empty { margin: 0; padding: 12px 14px; color: var(--faint); font-size: var(--text-sm); }
+.ap .ap-opt, .ap-sheet .ap-opt { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; justify-content: normal; gap: 10px; width: calc(100% - 8px); height: 34px; margin: 0 4px; padding: 0 10px; border: 0; border-radius: var(--radius-md); background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.ap .ap-opt:hover, .ap .ap-opt[data-hi] { background: var(--hover); }
+@media (hover: hover) { .ap-sheet .ap-opt[data-hi] { background: var(--hover); } }
+.ap-sheet .ap-list[data-kb] .ap-opt[data-hi] { background: var(--hover); }
+.ap .ap-opt[data-hi] { box-shadow: inset 0 0 0 1px var(--border-strong); }
+.ap .ap-opt:focus-visible, .ap-sheet .ap-opt:focus-visible { outline: none; box-shadow: var(--ring); }
+.ap .ap-opt:disabled, .ap-sheet .ap-opt:disabled { cursor: default; }
+.ap .ap-opt:disabled:hover { background: none; }
+.ap-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.ap-line b { flex: none; font-size: var(--text-md); font-weight: 600; }
+.ap-line small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: var(--text-sm); }
+.ap-meta { color: var(--faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ap-tick { display: grid; place-items: center; color: var(--accent); }
+
+/* The confirm step: who, what happens, an optional note */
+.ap-confirm { display: grid; gap: 10px; padding: 12px; }
+.ap-to { display: flex; align-items: center; gap: 8px; font-size: var(--text-md); }
+.ap-to b { font-weight: 600; }
+.ap-confirm p { margin: 0; color: var(--muted); font-size: var(--text-sm); line-height: 1.45; }
+.ap-confirm p.ap-warn { padding: 8px 10px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--warn) 14%, var(--surface)); color: var(--warn-text); }
+.ap-confirm textarea { width: 100%; min-height: 64px; resize: vertical; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface-2); color: var(--text); font: inherit; font-size: var(--text-md); }
+.ap-confirm textarea:focus-visible { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
+.ap-btns { display: flex; justify-content: flex-end; gap: 6px; }
+/* The menu's own button rules (styles.css .menu button) would stretch and blank these. */
+.menu.ap .ap-btns .btn { width: auto; justify-content: center; padding: 5px 12px; background: var(--surface); }
+.menu.ap .ap-btns .btn.primary { background: var(--brand-grad); }
+
+/* The phone's sheet */
+.ap-scrim { position: fixed; inset: 0; z-index: 80; display: flex; align-items: flex-end; background: var(--scrim); animation: ui-fade var(--medium) var(--ease-out); }
+.ap-sheet { display: flex; flex-direction: column; width: 100%; max-height: 82dvh; padding: 6px 0 max(12px, env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; border-top: 1px solid var(--border); background: var(--surface); box-shadow: var(--shadow-lg); animation: ui-dialog-in var(--medium) var(--ease-out); }
+.ap-grab { align-self: center; width: 36px; height: 4px; margin-bottom: 4px; border-radius: 2px; background: var(--border-strong); }
+.ap-sheet .ap-opt { height: 48px; padding: 0 12px; }
+.ap-sheet .ap-head b { font-size: var(--text-lg); }
+.ap-sheet .ap-q { height: 40px; }
+.ap-sheet .ap-q input { font-size: var(--text-input); }
+.ap-sheet .ap-confirm textarea { font-size: var(--text-input); }
+@media (prefers-reduced-motion: reduce) { .ap-scrim, .ap-sheet { animation: none; } }

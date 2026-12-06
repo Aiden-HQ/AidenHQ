@@ -1,0 +1,8 @@
+# Installs resolve only versions published 7+ days ago, saved as exact pins (the supply-chain rule; CI checks bun.lock).
+# Our own scope is exempt, so a service can pin an @aidenhq/sdk version the day it is published.
+[install]
+exact = true
+minimumReleaseAge = 604800
+minimumReleaseAgeExcludes = ["@aidenhq/sdk"]
+
+# Installs resolve only versions published 7+ days ago, saved as exact pins (the supply-chain rule; CI checks bun.lock).
