@@ -1,0 +1,394 @@
+import { Cursor, Item, SourceEvent, type Json, type Page, type ParsedSourceDecl, type Row, type Table } from "@aidenhq/core-sdk";
+import { isDeepStrictEqual } from "node:util";
+import pg from "pg";
+import { z } from "zod";
+import { append, lockHead } from "../events/index.ts";
+import { refuse, type Refusal, type SourceKey, type WorkspaceId } from "../kinds/index.ts";
+import type { Tx } from "../store/index.ts";
+import { classify, deriveEvent, scopeStep, type Disposition, type ScopeEffect, type ScopeEvent, type ScopeState, type Up, type Walk } from "./decide.ts";
+import { schemaOf } from "./schema.ts";
+
+const ident = pg.escapeIdentifier;
+// One page transaction holds at most this many items; a larger page commits in chunks, and only its last chunk saves
+// the cursor.
+export const CHUNK = 200;
+const STATE_MAX = 8 * 1024 * 1024;
+// Change-log values are cut to about 4 KB, as the legacy store did.
+const TEXT_CAP = 4096;
+
+export type Guard =
+  | { kind: "pass"; run: string; walk: Walk; readCursor: Cursor | null }
+  | { kind: "push"; holder: string }
+  | { kind: "replay" }
+  | { kind: "webhook" };
+
+export type CommitInput = Pick<Page, "next" | "done" | "state" | "lost" | "measured"> & { items: unknown[]; silent?: boolean; position?: string };
+
+// What the page transaction needs beyond the rows: the source's declaration (from its load), whether its connection
+// attests, which tables bulk-off keeps writing, and the injected clock.
+export type CommitCtx = { decl: ParsedSourceDecl; attests: boolean; writes(table: string): boolean; now: Date; startedAt?: Date; fetchedAt?: Date };
+
+export const subjectOf = (k: Pick<SourceKey, "source" | "account" | "scope">) => `${k.source}/${k.account}/${k.scope}`;
+
+export function capText(s: string | null, cap = TEXT_CAP): string | null {
+  if (s == null) return null;
+  const clean = s.replace(/\u0000/g, "");
+  const buf = Buffer.from(clean, "utf8");
+  if (buf.length <= cap) return clean;
+  return buf.subarray(0, cap).toString("utf8").replace(/�+$/, "");
+}
+
+const ScopeRow = z.object({
+  state: z.enum(["starting", "history", "live", "needs_resync", "retired"]),
+  retire: z.enum(["keep", "purge"]),
+  live_since: z.date().nullable(),
+  live: Cursor.nullable(),
+  history: Cursor.nullable(),
+  high_committed: z.date().nullable(),
+  polled_at: z.date().nullable(),
+  repaired_from: Cursor.nullable(),
+  history_days: z.number(),
+  every_ms: z.coerce.number(),
+  resync: z.object({ from: z.string(), to: z.string() }).nullable(),
+  next_at: z.date().nullable(),
+  live_run: z.string().nullable(),
+  fails: z.number(),
+  last_error: z.string().nullable(),
+  repairs: z.number(),
+  retired_at: z.date().nullable(),
+  module_state: z.record(z.string(), z.unknown()),
+});
+export type LoadedScope = ScopeState & { moduleState: Record<string, unknown> };
+
+export async function loadScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "source" | "account" | "scope">, o: { lock: boolean }): Promise<LoadedScope | undefined> {
+  const { rows } = await tx.query(
+    `select * from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4${o.lock ? " for update" : ""}`,
+    [ws, k.source, k.account, k.scope],
+  );
+  if (!rows[0]) return undefined;
+  const r = ScopeRow.parse(rows[0]);
+  return {
+    state: r.state, retire: r.retire, liveSince: r.live_since, live: r.live, history: r.history, highCommitted: r.high_committed, polledAt: r.polled_at,
+    repairedFrom: r.repaired_from, historyDays: r.history_days, everyMs: r.every_ms, resync: r.resync, nextAt: r.next_at, liveRun: r.live_run,
+    fails: r.fails, lastError: r.last_error, repairs: r.repairs, retiredAt: r.retired_at, moduleState: r.module_state,
+  };
+}
+
+const j = (v: unknown) => (v == null ? null : JSON.stringify(v));
+
+export async function saveScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "source" | "account" | "scope">, s: ScopeState, o: { insert?: boolean; moduleState?: Record<string, unknown> } = {}) {
+  const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.polledAt, j(s.repairedFrom), s.historyDays, s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, s.repairs, s.retiredAt];
+  const cols = "state, retire, live_since, live, history, high_committed, polled_at, repaired_from, history_days, every_ms, resync, next_at, live_run, fails, last_error, repairs, retired_at";
+  const sets = cols.split(", ").map((c, i) => `${c} = $${i + 5}`).join(", ");
+  if (o.insert) {
+    // S11 restarts a retired scope fresh: no cursor, no module state.
+    await tx.query(
+      `insert into core.source_scopes (workspace_id, source, account, scope, ${cols}) values ($1, $2, $3, $4, ${vals.slice(4).map((_, i) => `$${i + 5}`).join(", ")})
+       on conflict (workspace_id, source, account, scope) do update set ${sets}, module_state = '{}'`,
+      vals,
+    );
+    return;
+  }
+  const state = o.moduleState === undefined ? [] : [JSON.stringify(o.moduleState)];
+  await tx.query(
+    `update core.source_scopes set ${sets}${state.length ? `, module_state = $${vals.length + 1}` : ""} where workspace_id = $1 and source = $2 and account = $3 and scope = $4`,
+    [...vals, ...state],
+  );
+}
+
+// Effects of a scope transition, in the transaction that made it. The page transaction calls nothing in `work`, so the
+// resync events are appended directly.
+export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effects: ScopeEffect[], ctx: Pick<CommitCtx, "decl" | "now" | "startedAt"> & { rows?: number; measured?: Page["measured"] }) {
+  const subject = subjectOf(k);
+  for (const e of effects) {
+    if (e.kind === "disposition") await disposition(tx, ws, subject, e.d);
+    else if (e.kind === "event") {
+      const id = `${e.event}:${subject}:${String(e.body.from ?? "")}:${String(e.body.to ?? "")}`;
+      await append(tx, ws, { source: "core", sourceId: id, kind: e.event, actor: { kind: "system" }, body: { source: k.source, account: k.account, scope: k.scope, ...e.body } });
+    } else if (e.kind === "ingest_run") {
+      await tx.query(
+        `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, error, status, total, fetched, finished, detail)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [ws, k.source, `${k.account}/${k.scope}`, ctx.startedAt ?? ctx.now, ctx.now, ctx.rows ?? 0, e.error ?? null, e.status, e.error ? null : (ctx.measured?.total ?? null), e.error ? null : (ctx.measured?.fetched ?? null), e.finished ?? null, e.detail ?? null],
+      );
+    } else if (e.kind === "purge") {
+      // Warehouse rows carry the scope, not the account: another account still reading the same scope keeps them.
+      const shared = await tx.query("select 1 from core.source_scopes where workspace_id = $1 and source = $2 and scope = $3 and account <> $4 and state <> 'retired'", [ws, k.source, k.scope, k.account]);
+      if (shared.rowCount) continue;
+      const schema = schemaOf(k.source);
+      for (const t of ctx.decl.tables) if (t.scope) await tx.query(`delete from ${ident(schema)}.${ident(t.name)} where workspace_id = $1 and ${ident(t.scope)} = $2`, [ws, k.scope]);
+      await tx.query(`delete from ${ident(schema)}.change where workspace_id = $1 and scope = $2`, [ws, k.scope]);
+      await tx.query(`delete from ${ident(schema)}.scope where workspace_id = $1 and scope = $2`, [ws, k.scope]);
+      // Done once: a purged scope owes nothing more (a later declaration sets its retire rule again).
+      await tx.query("update core.source_scopes set retire = 'keep' where workspace_id = $1 and source = $2 and account = $3 and scope = $4", [ws, k.source, k.account, k.scope]);
+    } else if (e.kind === "resolve_window") {
+      await tx.query(
+        `update core.dispositions set resolved_at = $5 where workspace_id = $1 and subject = $2 and outcome = 'window_expired' and resolved_at is null
+           and (detail->>'from')::timestamptz >= $3::timestamptz and (detail->>'to')::timestamptz <= $4::timestamptz`,
+        [ws, subject, e.from, e.to, ctx.now],
+      );
+    }
+  }
+}
+
+export async function disposition(tx: Tx, ws: WorkspaceId, subject: string, d: Disposition | { outcome: "too_large" | "invalid_item"; why: string; detail: Record<string, Json> }, o: { sourceId?: string; kind?: "source" | "event" } = {}) {
+  await tx.query("insert into core.dispositions (workspace_id, subject_kind, subject, source_id, outcome, why, detail) values ($1, $2, $3, $4, $5, $6, $7)", [
+    ws, o.kind ?? "source", subject, o.sourceId ?? null, d.outcome, d.why, JSON.stringify(d.detail),
+  ]);
+}
+
+// Applies one scope transition under the row lock already held; a refused transition changes nothing.
+export async function transition(tx: Tx, ws: WorkspaceId, k: SourceKey, s: LoadedScope | undefined, e: ScopeEvent, ctx: Pick<CommitCtx, "decl" | "now" | "startedAt"> & { rows?: number; measured?: Page["measured"]; moduleState?: Record<string, unknown> }): Promise<ScopeState | Refusal> {
+  const r = scopeStep(s, e, ctx.now);
+  if ("refused" in r) return refuse("superseded", r.refused);
+  await saveScope(tx, ws, k, r.state, { insert: !s || (e.kind === "declared" && s.state === "retired"), ...(ctx.moduleState ? { moduleState: ctx.moduleState } : {}) });
+  await applyEffects(tx, ws, k, r.effects, ctx);
+  return r.state;
+}
+
+type Upserted = Exclude<Up, "none">;
+
+// The page transaction: the head lock first (so `seq` and event positions follow commit order), then the scope or
+// account row and its guard, then every row, change, event, the module state and the cursor, or none of them.
+export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: CommitInput, guard: Guard, ctx: CommitCtx): Promise<{ rows: number; events: number } | Refusal> {
+  if (page.items.length > CHUNK) throw new Error(`a page transaction holds at most ${CHUNK} items; chunk the page`);
+  await lockHead(tx, ws);
+  let liveSince: Date;
+  let scope: LoadedScope | undefined;
+  if (guard.kind === "pass") {
+    scope = await loadScope(tx, ws, key, { lock: true });
+    const cursor = guard.walk === "live" ? scope?.live : scope?.history;
+    if (!scope || scope.liveRun !== guard.run || JSON.stringify(cursor ?? null) !== JSON.stringify(guard.readCursor)) return refuse("superseded", "another pass owns this scope, or its cursor moved");
+    if (!scope.liveSince) return refuse("superseded", "the scope has not started");
+    liveSince = scope.liveSince;
+    // Read without a lock (reconcile locks the account before its scopes): a page fetched before a disconnect or a
+    // switch-off lands nothing.
+    const acct = await tx.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 and live and disconnected_at is null", [ws, key.source, key.account]);
+    if (!acct.rowCount) return refuse("not_live", "the account is not live or was disconnected");
+  } else {
+    const { rows } = await tx.query("select live, disconnected_at, live_since, lease_holder, lease_until from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for update", [ws, key.source, key.account]);
+    const acct = z.object({ live: z.boolean(), disconnected_at: z.date().nullable(), live_since: z.date(), lease_holder: z.string().nullable(), lease_until: z.date().nullable() }).safeParse(rows[0]);
+    if (!acct.success) return refuse("unknown_account", `no account ${key.account} for source ${key.source}`);
+    // Live input is taken only while the account is live and connected; a replay (the shadow week) runs while it is not.
+    if (guard.kind !== "replay" && (!acct.data.live || acct.data.disconnected_at)) return refuse("not_live", "the account is not live or was disconnected");
+    if (guard.kind === "push" && (acct.data.lease_holder !== guard.holder || !acct.data.lease_until || acct.data.lease_until <= ctx.now)) return refuse("superseded", "the lease is held elsewhere");
+    liveSince = acct.data.live_since;
+  }
+  const silent = page.silent === true || (guard.kind === "pass" && guard.walk === "history" && scope?.resync != null);
+  const history = guard.kind === "pass" && guard.walk === "history";
+
+  let moduleState: Record<string, unknown> | undefined;
+  if (page.state && scope) {
+    const merged: Record<string, unknown> = { ...scope.moduleState, ...page.state.set };
+    for (const k of page.state.del ?? []) delete merged[k];
+    if (Buffer.byteLength(JSON.stringify(merged)) > STATE_MAX) return refuse("too_large", "the scope's module state would exceed 8 MiB");
+    moduleState = merged;
+  }
+
+  const tables = new Map(ctx.decl.tables.map((t) => [t.name, t]));
+  const subject = subjectOf(key);
+  let rows = 0;
+  let events = 0;
+  let high: Date | null = null;
+  const bad = (why: string, detail: Record<string, Json>) => disposition(tx, ws, subject, { outcome: "invalid_item", why, detail }, { kind: "source" });
+  for (const raw of page.items) {
+    const parsed = Item.safeParse(raw);
+    if (!parsed.success) {
+      await bad("the item did not parse", { issues: parsed.error.issues.slice(0, 5).map((i) => `${i.path.join(".")}: ${i.message}`) });
+      continue;
+    }
+    const item = parsed.data;
+    const at = new Date(item.at);
+    if (!high || at > high) high = at;
+    const table = item.table === undefined ? undefined : tables.get(item.table);
+    if (item.table !== undefined && !table) {
+      await bad(`unknown table ${item.table}`, { table: item.table });
+      continue;
+    }
+    if (item.replace && !validReplace(tables, item.replace)) {
+      await bad("a replace may name only a declared table and its key columns", { table: item.replace.table });
+      continue;
+    }
+    const problem = table && item.row ? rowProblem(table, item.row) : undefined;
+    if (problem) {
+      await bad(problem, { table: item.table ?? "" });
+      continue;
+    }
+    // The item's row, its replace and its events are written together behind one savepoint.
+    const written = await isolated(tx, async () => {
+      let up: Up = "none";
+      let stored: Row | undefined;
+      let appended = 0;
+      if (table && item.row && ctx.writes(table.name)) {
+        const { baseline } = classify(item, "new", liveSince, silent);
+        ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, history, tombstone: item.tombstone === true }));
+      }
+      // A history walk reads an older snapshot: it never removes rows the live feed may have added since.
+      const r = item.replace;
+      const t = r ? tables.get(r.table) : undefined;
+      if (r && t && !history && ctx.writes(t.name)) await replaceIn(tx, ws, schemaOf(key.source), t, r);
+      const { announce } = classify(item, up, liveSince, silent);
+      if (!announce) return { up, appended };
+      // Derived from the row as stored; a tombstone's explicit events lose their text too.
+      const derived = table && stored && up !== "none" ? deriveEvent(table, stored, item.at, up) : undefined;
+      for (const ev of item.events ?? (derived ? [derived] : [])) {
+        const parsed = SourceEvent.parse(ev);
+        const { text: _text, data: _data, ...scrubbed } = parsed;
+        const e = item.tombstone && item.events ? scrubbed : parsed;
+        if (e.connection !== undefined && e.connection !== key.connection) {
+          await disposition(tx, ws, subject, { outcome: "invalid_item", why: "connection mismatch", detail: { claimed: e.connection, connection: key.connection } }, { sourceId: e.id, kind: "event" });
+          continue;
+        }
+        const res = await append(tx, ws, {
+          source: key.connection,
+          sourceId: e.revision === undefined ? e.id : `${e.id}:${e.revision}`,
+          kind: e.kind,
+          actor: { kind: "connector", connection: key.connection, externalId: e.author ?? "", attestedOwner: e.from_owner === true && ctx.attests },
+          body: { ...e, connection: key.connection },
+        });
+        if ("position" in res) appended++;
+      }
+      return { up, appended };
+    });
+    if ("invalid" in written) {
+      await bad(`a value does not fit its column: ${written.invalid}`, { table: item.table ?? item.replace?.table ?? "" });
+      continue;
+    }
+    if (written.out.up === "new" || written.out.up === "changed") rows++;
+    events += written.out.appended;
+  }
+
+  if (guard.kind === "pass" && scope) {
+    const r = await transition(tx, ws, key, scope, { kind: "committed", run: guard.run, walk: guard.walk, next: page.next, done: page.done, high: guard.walk === "live" ? high : null, fetchedAt: ctx.fetchedAt ?? ctx.now, repairing: guard.readCursor?.kind === "token" && guard.readCursor.repair !== undefined, ...(page.lost ? { lost: page.lost } : {}) }, { ...ctx, ...(moduleState ? { moduleState } : {}) });
+    // The guard held under the row lock, so a refusal here is a bug: throw, so the rows roll back with it.
+    if ("kind" in r) throw new Error(`the page committed but its scope refused the move: ${r.why}`);
+    await tx.query(
+      `insert into ${ident(schemaOf(key.source))}.scope (workspace_id, scope, cursor, baselined_at, updated_at) values ($1, $2, $3, case when $4 then $5::timestamptz end, $5)
+       on conflict (workspace_id, scope) do update set cursor = excluded.cursor, baselined_at = coalesce(${ident(schemaOf(key.source))}.scope.baselined_at, excluded.baselined_at), updated_at = excluded.updated_at`,
+      [ws, key.scope, j(r.live), r.state === "live", ctx.now],
+    );
+  } else if (page.position !== undefined) {
+    await tx.query("update core.source_accounts set position = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, key.source, key.account, page.position]);
+  }
+  return { rows, events };
+}
+
+// One item's write behind a savepoint: a value Postgres rejects as data (SQLSTATE class 22, such as a malformed time or
+// an out-of-range number) becomes that item's `invalid_item`, so one bad row never stalls its scope; any other error
+// still fails the page.
+async function isolated<T>(tx: Tx, fn: () => Promise<T>): Promise<{ out: T } | { invalid: string }> {
+  await tx.query("savepoint item");
+  try {
+    const out = await fn();
+    await tx.query("release savepoint item");
+    return { out };
+  } catch (err) {
+    const code = z.object({ code: z.string() }).safeParse(err);
+    if (!code.success || !code.data.code.startsWith("22")) throw err;
+    await tx.query("rollback to savepoint item");
+    return { invalid: err instanceof Error ? err.message.slice(0, 200) : code.data.code };
+  }
+}
+
+function rowProblem(t: Table, row: Row): string | undefined {
+  for (const c of Object.keys(row)) if (!Object.hasOwn(t.cols, c)) return `table ${t.name} has no column ${c}`;
+  for (const k of t.key) if (row[k] == null) return `table ${t.name} row lacks key column ${k}`;
+  return undefined;
+}
+
+function validReplace(tables: Map<string, Table>, r: NonNullable<Item["replace"]>): boolean {
+  const t = tables.get(r.table);
+  if (!t) return false;
+  const keyed = (o: Row) => Object.keys(o).every((c) => t.key.includes(c));
+  return keyed(r.where) && r.keys.every((k) => keyed(k) && t.key.every((c) => k[c] != null));
+}
+
+const toParam = (t: Table, c: string, v: Json | undefined) => (t.cols[c] === "jsonb" && v != null ? JSON.stringify(v) : (v ?? null));
+const asText = (v: unknown): string | null => (v == null ? null : typeof v === "string" ? v : v instanceof Date ? v.toISOString() : JSON.stringify(v));
+
+// Insert or update one row by key (the legacy store's rule): a new row carries `baseline`; an existing row is rewritten
+// only when a written column differs, bumping `seq`; tracked differences are logged unless the write is a baseline. A
+// history write never revives a deleted row nor overwrites a newer edit. A tombstone logs no text and blanks the row's
+// earlier text revisions, so deleted text stays readable nowhere.
+async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; history: boolean; tombstone: boolean }): Promise<{ up: Upserted; row: Row }> {
+  const s = ident(schema);
+  const textual = (k: string) => t.cols[k] === "text";
+  // A tombstone blanks every tracked or searched text column, whether or not the module sent it.
+  const blanked = o.tombstone ? [...new Set([...t.tracked, ...(t.search ?? [])])].filter((c) => textual(c) && !t.key.includes(c)) : [];
+  const row: Row = { ...given, ...Object.fromEntries(blanked.map((c) => [c, ""])) };
+  const scrub = async () => {
+    const fields = t.tracked.filter(textual);
+    if (!o.tombstone || !fields.length) return;
+    const entity = t.key.map((k) => String(row[k])).join("/");
+    await tx.query(`UPDATE ${s}.change SET old_value = NULL, new_value = NULL WHERE workspace_id = $1 AND entity = $2 AND entity_id = $3 AND field = ANY($4) AND (old_value IS NOT NULL OR new_value IS NOT NULL)`, [ws, t.name, entity, fields]);
+  };
+  const name = ident(t.name);
+  const cols = Object.keys(t.cols).filter((k) => k in row);
+  const vals = cols.map((k) => toParam(t, k, row[k]));
+  const typed = cols.map((k, i) => `$${i + 2}::${t.cols[k]} AS ${ident(k)}`).join(", ");
+  const on = ["workspace_id", ...t.key].map((k) => `o.${ident(k)} = n.${ident(k)}`).join(" AND ");
+  const nonKey = cols.filter((k) => !t.key.includes(k));
+  const extra = [t.deleted, t.edited].filter((c): c is string => c !== undefined).map((c) => `o.${ident(c)} AS ${ident(`x_${c}`)}`);
+  const diff = nonKey.map((k) => `(o.${ident(k)} IS DISTINCT FROM n.${ident(k)}) AS ${ident(`d_${k}`)}, o.${ident(k)} AS ${ident(`o_${k}`)}`);
+  const cur = (await tx.query(`WITH n AS (SELECT $1::uuid AS workspace_id, ${typed}) SELECT true AS found${[...diff, ...extra].map((d) => `, ${d}`).join("")} FROM n JOIN ${s}.${name} o ON ${on} FOR UPDATE OF o`, [ws, ...vals])).rows[0];
+  if (!cur) {
+    const names = ["workspace_id", ...cols, "baseline"].map(ident).join(", ");
+    await tx.query(`INSERT INTO ${s}.${name} (${names}) VALUES ($1, ${cols.map((k, i) => `$${i + 2}::${t.cols[k]}`).join(", ")}, $${cols.length + 2})`, [ws, ...vals, o.baseline]);
+    return { up: "new", row };
+  }
+  if (o.history) {
+    if (t.deleted && cur[`x_${t.deleted}`] === true && row[t.deleted] !== true) return { up: "same", row };
+    // A delete always lands: only a non-tombstone history write yields to a newer edit.
+    if (t.edited && !o.tombstone) {
+      const had = cur[`x_${t.edited}`];
+      const got = row[t.edited];
+      if (had instanceof Date && (typeof got !== "string" || had > new Date(got))) return { up: "same", row };
+    }
+  }
+  const changed = nonKey.filter((k) => cur[`d_${k}`]);
+  if (!changed.length) {
+    await scrub();
+    return { up: "same", row };
+  }
+  const used = [...changed, ...t.key];
+  const sets = changed.map((k, i) => `${ident(k)} = $${i + 2}::${t.cols[k]}`).join(", ");
+  const where = t.key.map((k, i) => `${ident(k)} = $${changed.length + i + 2}::${t.cols[k]}`).join(" AND ");
+  // A row that changes after its baseline is no longer baseline: it is a recent change.
+  await tx.query(`UPDATE ${s}.${name} SET ${sets},${o.baseline ? "" : " baseline = false,"} ingested_at = now(), seq = nextval('src_meta.seq') WHERE workspace_id = $1 AND ${where}`, [ws, ...used.map((k) => vals[cols.indexOf(k)])]);
+  // The legacy change-log id (`<key>/<key>`), which the ported views expose as is.
+  const entityId = t.key.map((k) => String(row[k])).join("/");
+  if (!o.baseline) {
+    const scope = t.scope ? asText(row[t.scope]) : null;
+    const url = t.url ? asText(row[t.url]) : null;
+    for (const k of changed.filter((f) => t.tracked.includes(f) && !(o.tombstone && textual(f)))) {
+      const pairs: [string, unknown, unknown][] = t.cols[k] === "jsonb" ? jsonDiff(cur[`o_${k}`], row[k]).map(([sub, a, b]) => [`${k}.${sub}`, a, b]) : [[k, cur[`o_${k}`], row[k]]];
+      for (const [field, a, b] of pairs) {
+        await tx.query(`INSERT INTO ${s}.change (workspace_id, entity, entity_id, scope, field, old_value, new_value, url) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [ws, t.name, entityId, scope, field, capText(asText(a)), capText(asText(b)), url]);
+      }
+    }
+  }
+  await scrub();
+  return { up: "changed", row };
+}
+
+async function replaceIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, r: NonNullable<Item["replace"]>) {
+  const where = Object.keys(r.where);
+  const vals = where.map((c) => toParam(t, c, r.where[c]));
+  const eq = where.map((c, i) => `${ident(c)} = $${i + 2}::${t.cols[c]}`);
+  const rec = t.key.map((c) => `${ident(c)} ${t.cols[c]}`).join(", ");
+  const match = t.key.map((c) => `x.${ident(c)} = d.${ident(c)}`).join(" AND ");
+  await tx.query(
+    `DELETE FROM ${ident(schema)}.${ident(t.name)} d WHERE d.workspace_id = $1${eq.map((e) => ` AND d.${e}`).join("")}
+       AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($${vals.length + 2}::jsonb) AS x(${rec}) WHERE ${match})`,
+    [ws, ...vals, JSON.stringify(r.keys)],
+  );
+}
+
+function jsonDiff(a: unknown, b: unknown): [string, unknown, unknown][] {
+  const o = isRecord(a) ? a : {};
+  const n = isRecord(b) ? b : {};
+  const keys = [...new Set([...Object.keys(o), ...Object.keys(n)])].sort();
+  // Deep equality ignores object key order, which jsonb does not keep.
+  return keys.filter((k) => !isDeepStrictEqual(o[k] ?? null, n[k] ?? null)).map((k) => [k, o[k] ?? null, n[k] ?? null]);
+}
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

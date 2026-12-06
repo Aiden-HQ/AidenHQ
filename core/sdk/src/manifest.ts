@@ -164,12 +164,28 @@ const Calls = z.record(z.string(), z.union([z.string(), z.array(z.string())])).s
   }
 });
 
+// A source the module's code implements (phase 4): the one connection of this module whose credential and attestation
+// it uses, the read tools that let an agent see its events, and optionally a verified webhook and the summon reaction.
+const SOURCE_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+const SourceEntry = z.strictObject({
+  connection: name,
+  reads: z.array(ToolName).default([]),
+  webhook: z
+    .strictObject({
+      path: z.string().regex(/^\/[a-z0-9/_-]+$/).optional(),
+      verify: z.strictObject({ scheme: z.enum(["hmac-sha256", "slack-v0"]), header: text, secret: text }),
+      challenge: z.literal("slack-url-verification").optional(),
+    })
+    .optional(),
+  summon: z.strictObject({ react: text }).optional(),
+});
+
 // Keys a later task or phase owns: accepted typed-loose until its owner replaces each with a strict schema.
 const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
 const laterShape = {
   agents: Later, routines: Later, skills: Later, prompts: Later, default_grants: Later, labels: Later, points: Later, contributes: Later,
   kind: Later, needs: Later, uses: Later, web_search: Later, group: Later, sample: Later,
-  pages: Later, teammate: Later, sources: Later, subscribes: Later, summon: Later, apps: Later, provides: Later,
+  pages: Later, teammate: Later, subscribes: Later, summon: Later, apps: Later, provides: Later,
 };
 // Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
 const portShape = { checks: Later, journeys: Later, services: Later, codehost: Later, isolation: Later };
@@ -193,8 +209,16 @@ export const Manifest = z.strictObject({
   worker: z.strictObject({ entry: text }).optional(),
   license: text.optional(),
   replaces: z.array(name).optional(),
+  sources: z.record(z.string(), SourceEntry).optional(),
   ...laterShape,
   ...portShape,
+}).superRefine((m, ctx) => {
+  for (const [s, def] of Object.entries(m.sources ?? {})) {
+    if (!SOURCE_NAME.test(s)) ctx.addIssue({ code: "custom", path: ["sources", s], message: "a source name is lowercase letters, digits and _ (at most 40), as its src_<name> schema" });
+    const c = m.connections?.[def.connection];
+    if (!c) ctx.addIssue({ code: "custom", path: ["sources", s, "connection"], message: `source ${s} names connection ${def.connection}, which this module does not declare` });
+    for (const t of def.reads) if (c && !c.tools.read.includes(t)) ctx.addIssue({ code: "custom", path: ["sources", s, "reads"], message: `${t} is not a read tool of connection ${def.connection}` });
+  }
 });
 export type Manifest = z.infer<typeof Manifest>;
 

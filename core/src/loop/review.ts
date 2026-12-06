@@ -1,11 +1,12 @@
 import { z } from "zod";
 import { Actor, type AttemptRef, type Authority, type Input, type WorkspaceId } from "../kinds/index.ts";
 import { ModelError, modelCall, Turn, type Models, type TurnRequest } from "../models/index.ts";
-import { releaseUnstarted, stampGeneration, TASK_USD, type BilledOpts } from "../policy/index.ts";
+import { TASK_USD, type BilledOpts } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
 import { cap, fence, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
+import { billingPorts } from "./tools.ts";
 
 // The reviewer of destructive writes (malice only, owner 2026-11-22): one checker call per try, billed to the attempt
 // running the review step and stored with its settlement, so a rerun buys nothing twice. A provider failure or an answer
@@ -160,16 +161,7 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
     let failure = "";
     for (; k <= TRIES; k++) {
       let turn: z.infer<typeof Turn>;
-      // A storage failure in the policy's stamp or release is the core's, never the provider's: it is rethrown.
-      let billing: unknown;
-      const guard = async (fn: () => Promise<void>) => {
-        try {
-          await fn();
-        } catch (e) {
-          billing = e;
-          throw e;
-        }
-      };
+      const ports = billingPorts(d.store, ref.ws);
       try {
         // Priced only when a new call is needed: a stored verdict replays whatever the catalog says now.
         const est = (await stored(k)) ? { usd: 0, maxOutput: VERDICT_TOKENS } : d.models.estimateUsd(req, TASK_USD);
@@ -177,14 +169,11 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
           schema: Turn,
           estimateUsd: est.usd,
           ...(taskSince ? { taskSince } : {}),
-          call: modelCall(d.models, { ...req, maxOutput: est.maxOutput }, {
-            stamp: (id, gen) => guard(() => d.store.tx((tx) => stampGeneration(tx, ref.ws, id, gen))),
-            release: (id) => guard(() => d.store.tx((tx) => releaseUnstarted(tx, ref.ws, id))),
-          }),
+          call: modelCall(d.models, { ...req, maxOutput: est.maxOutput }, ports),
         });
       } catch (err) {
         // Only the provider's failure is the reviewer's own; policy, billing and storage failures end the step as usual.
-        if (billing !== undefined) throw billing;
+        ports.rethrow();
         if (!(err instanceof ModelError)) throw err;
         failure = err.message.slice(0, 300);
         continue;

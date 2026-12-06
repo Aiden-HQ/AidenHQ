@@ -5,6 +5,7 @@ import { createIdentity } from "../identity/index.ts";
 import type { AttemptRef, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type Limits, type Receipt, type TrueUp } from "../policy/index.ts";
+import { applySchema, connectAccount, disconnectAccount, dueSources, reconcileAll, reconcileScopes, resync, sourceHandler, sourcesRetention, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Vault } from "../sources/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type WorkDeps } from "../work/index.ts";
@@ -41,6 +42,10 @@ type CoreDeps = {
   trueUp?: TrueUp;
   // Kernel-composed receipts allowed as system writes, such as the summon reaction.
   systemTools?: readonly { connection?: string; tool: string }[];
+  // The source runner: the loaded sources (their declarations are applied as schemas at start), the worker port that
+  // runs their `scopes`, `start` and `fetch`, and what decides bulk-off streams (default: bulk off, every loaded
+  // module enabled, no app sources). Absent, no source runs.
+  sources?: { ws: WorkspaceId; loaded: { module: string; connection: string; decl: unknown }[]; calls: SourceCalls; vault: Vault; needs?: SourceNeeds };
   // Seconds.
   decisionExpiry?: number;
   deliveryExpiry?: number;
@@ -50,6 +55,14 @@ type CoreDeps = {
 const ATTEMPT_RETRY = { attempts: 5, baseSeconds: 1 };
 const migrations = new URL("../../migrations/", import.meta.url);
 const DAY = 86_400;
+const SOURCES_RECONCILE_MS = 3_600_000;
+const loadedModules: SourceNeeds = {
+  bulkIngest: async () => false,
+  async enabled(tx, ws) {
+    const { rows } = await tx.query("select name from core.modules where workspace_id = $1 and state = 'loaded'", [ws]);
+    return { features: rows.map((r) => String(r.name)), appSources: [] };
+  },
+};
 const unwired: Executor = { execute: async () => ({ outcome: "failed", error: "no executor is wired in this build" }) };
 const escalate: ReviewHook = async () => ({ decision: "escalate", reason: "no reviewer is wired in this build" });
 
@@ -64,7 +77,7 @@ export type Billing = {
 export async function startCore(
   cfg: Config,
   deps: CoreDeps,
-): Promise<{ store: Store; engine: Engine; writes: Writes; billing: Billing; modules?: ModuleHost; http?: Http; pass(): Promise<void>; close(): Promise<void> }> {
+): Promise<{ store: Store; engine: Engine; writes: Writes; billing: Billing; modules?: ModuleHost; http?: Http; sources?: SourcesApi; pass(): Promise<void>; close(): Promise<void> }> {
   const owner = openStore(cfg, { role: "owner" });
   try {
     await migrate(owner, migrations);
@@ -83,8 +96,9 @@ export async function startCore(
   const loop = deps.loop?.({ store, billing });
   const body = loop?.body ?? deps.body;
   if (!body) throw new Error("runtime: startCore needs a body or a loop");
-  const review = loop?.review ?? deps.review ?? escalate;
-  const failedReply = loop?.failedReply ?? deps.failedReply;
+  // A hook the caller supplies wins; otherwise the loop's own one decides.
+  const review = deps.review ?? loop?.review ?? escalate;
+  const failedReply = deps.failedReply ?? loop?.failedReply;
   const host = deps.modules
     ? await startModuleHost(store, {
         ...deps.modules,
@@ -98,6 +112,15 @@ export async function startCore(
   const tools = host?.tools ?? deps.tools;
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
   const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}) };
+  const sourceList = new Map<string, LoadedSource>();
+  if (deps.sources) {
+    const schemaDeps = { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: deps.sources.vault };
+    for (const l of deps.sources.loaded) {
+      const decl = await applySchema(schemaDeps, deps.sources.ws, l.module, l.decl);
+      sourceList.set(decl.name, { module: l.module, connection: l.connection, decl });
+    }
+  }
+  let sourcesDeps: SourcesDeps | undefined;
   let writes: Writes | undefined;
   const started = await startEngine(
     store,
@@ -131,18 +154,34 @@ export async function startCore(
         },
         body,
       );
-      return { attempt };
+      if (!deps.sources) return { attempt };
+      const s: SourcesDeps = { store, engine, calls: deps.sources.calls, needs: deps.sources.needs ?? loadedModules, now: base.now, attests, source: (n) => sourceList.get(n), loaded: () => [...sourceList.values()] };
+      sourcesDeps = s;
+      return { attempt, source: sourceHandler(s) };
     },
     { leaseSeconds: deps.leaseSeconds ?? 120, retry: deps.retry ?? ATTEMPT_RETRY },
   );
   if (!writes) throw new Error("runtime: the engine started without building its handlers");
   const work: WorkDeps = { ...base, engine: started.engine };
   const w = writes;
+  const sd = sourcesDeps;
+  let lastSourcesReconcile = 0;
+  let sourcesReconciling: Promise<void> | undefined;
   const scheduler = startScheduler(store, work, {
     reconcile: async () => {
       await reconcileSpend(store, deps.trueUp);
       await w.reconcileSends();
+      // Vendor listings run on their own, so a slow vendor never holds up spend and send recovery.
+      if (sd && !sourcesReconciling && Date.now() - lastSourcesReconcile >= SOURCES_RECONCILE_MS) {
+        lastSourcesReconcile = Date.now();
+        sourcesReconciling = reconcileAll(sd)
+          .catch((err: unknown) => console.error("sources: reconcile failed", err))
+          .finally(() => {
+            sourcesReconciling = undefined;
+          });
+      }
     },
+    ...(sd ? { due: () => dueSources(sd), retain: () => sourcesRetention(sd) } : {}),
   });
   const consumer = startConsumer(store, work);
   const http = deps.http ? startHttp(deps.http) : undefined;
@@ -153,6 +192,7 @@ export async function startCore(
     writes,
     billing,
     ...(host ? { modules: host } : {}),
+    ...(sd ? { sources: sourcesApi(sd) } : {}),
     ...(http ? { http } : {}),
     async pass() {
       await consumer.pass();
@@ -162,9 +202,23 @@ export async function startCore(
       await http?.stop();
       await consumer.close();
       await scheduler.close();
+      await sourcesReconciling;
       await started.close();
       await host?.stop();
       await store.close();
     },
+  };
+}
+
+// The source runner's entries for connection lifecycle and the owner's resync (phase 5's Board and 3a's sign-ins call
+// these).
+type SourcesApi = ReturnType<typeof sourcesApi>;
+function sourcesApi(d: SourcesDeps) {
+  return {
+    connect: (ws: WorkspaceId, source: string, account: string) => connectAccount(d, ws, source, account),
+    disconnect: (ws: WorkspaceId, source: string, account: string) => disconnectAccount(d, ws, source, account),
+    reconcile: (ws: WorkspaceId, source: string, account: string) => reconcileScopes(d, ws, source, account),
+    resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(d, ws, source, account, scope),
+    due: () => dueSources(d),
   };
 }
