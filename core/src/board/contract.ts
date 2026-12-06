@@ -97,7 +97,7 @@ export const WorkCard = Card.extend({ lane: Lane, failed: z.boolean(), openChild
 export type WorkCard = z.infer<typeof WorkCard>;
 export const SpendNow = z.object({ day: z.object({ spent: z.number(), cap: z.number() }), month: z.object({ spent: z.number(), cap: z.number() }) });
 export type SpendNow = z.infer<typeof SpendNow>;
-export const ScheduledRow = z.object({ id: Id, agent: FaceRef, title: z.string(), cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), lastRunAt: At.nullable(), paused: z.boolean(), task: Id.nullable() });
+export const ScheduledRow = z.object({ id: Id, agent: FaceRef, title: z.string(), cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), lastRunAt: At.nullable(), paused: z.boolean(), task: Id.nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number() }) });
 export type ScheduledRow = z.infer<typeof ScheduledRow>;
 export const Board = z.object({
   buckets: z.record(Bucket, z.array(Card)),
