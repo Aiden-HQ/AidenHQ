@@ -33,29 +33,65 @@ const Line = z.object({ key: z.string(), req: z.unknown(), res: z.unknown() });
 // caching headers) is redacted whole, whatever its value looks like.
 const SECRET_KEY = /authori[sz]ation|cookie|passw|secret|credential|api[_-]?key|private[_-]?key|bearer|^(?:access_|refresh_|auth_|id_)?token$/i;
 
-// Every string leaf masked (a string holding JSON is scrubbed as that JSON), keys too, and every credential-named member
-// masked whole; numbers, booleans and structure kept. `found` hears each original value masked.
-export function scrub(v: Json, key = "", found?: (original: string) => void): Json {
+// Values shorter than this are never tracked as secrets: they are ordinary words ("false", "none") as often as not, and
+// a short secret sent back by a replayed mapper misses its recorded answer loudly.
+const TRACKED = 8;
+
+// Replaces each value of `values` in `text` with the mask, in its plain and its JSON-escaped spelling, longest first (a
+// short one may sit inside a longer one). Text is never re-serialized, so a vendor's numbers and spelling stay exact.
+function replaceValues(text: string, values: Iterable<string>): string {
+  let out = text;
+  for (const m of [...values].filter((x) => x.length >= TRACKED).sort((x, y) => y.length - x.length)) {
+    out = out.split(m).join(MASK);
+    const escaped = JSON.stringify(m).slice(1, -1);
+    if (escaped !== m) out = out.split(escaped).join(MASK);
+  }
+  return out;
+}
+
+type Found = (original: string) => void;
+
+// Every string leaf masked (a string holding JSON has its credentials found as JSON, then is masked as text), keys too,
+// and every credential-named member masked whole; numbers, booleans and structure kept. `found` hears each original
+// value masked.
+export function scrub(v: Json, key = "", found?: Found): Json {
   if (v !== null && v !== "" && SECRET_KEY.test(key)) {
-    if (typeof v === "string") found?.(v);
+    leaves(v, found);
     return MASK;
   }
-  if (typeof v === "string") {
-    const inner = /^\s*[[{]/.test(v) ? jsonOf(v) : undefined;
-    return inner !== undefined && inner !== null && typeof inner === "object" ? JSON.stringify(scrub(inner, "", found)) : maskSecrets(v, found);
-  }
+  if (typeof v === "string") return scrubText(v, found);
   if (v === null || typeof v !== "object") return v;
   if (Array.isArray(v)) return v.map((x) => scrub(x, key, found));
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [maskSecrets(k, found), typeof x === "string" ? member(k, x, found) : scrub(x, k, found)]));
 }
 
+// Every string under a credential-named member is a secret, however deep.
+function leaves(v: Json, found?: Found): void {
+  if (typeof v === "string") found?.(v);
+  else if (Array.isArray(v)) for (const x of v) leaves(x, found);
+  else if (v !== null && typeof v === "object") for (const x of Object.values(v)) leaves(x, found);
+}
+
 // A string member is masked as `name=value`, as text would be (`"next_token": "…"` masks its value), unless its name
 // alone already says it is a credential.
-function member(k: string, v: string, found?: (original: string) => void): Json {
+function member(k: string, v: string, found?: Found): Json {
   const s = scrub(v, k, found);
   if (typeof s !== "string" || s !== maskSecrets(v)) return s;
   const pair = maskSecrets(`${k}=${v}`, found);
   return pair.startsWith(`${k}=`) ? pair.slice(k.length + 1) : MASK;
+}
+
+// Text that holds JSON: its credential-named and secret-shaped members are found by walking the JSON, then replaced in
+// the text itself (never re-serialized), then the text is masked as text.
+function scrubText(text: string, found?: Found): string {
+  const inner = /^\s*[[{]/.test(text) ? jsonOf(text) : undefined;
+  if (inner === undefined || inner === null || typeof inner !== "object") return maskSecrets(text, found);
+  const local = new Set<string>();
+  scrub(inner, "", (original) => {
+    local.add(original);
+    found?.(original);
+  });
+  return maskSecrets(replaceValues(text, local), found);
 }
 
 function jsonOf(text: string): Json | undefined {
@@ -68,26 +104,12 @@ function jsonOf(text: string): Json | undefined {
 }
 
 const same = (s: string) => s;
-// Applies `f` to every string a value holds, looking inside a string that holds JSON, so a value is matched as itself
-// (decoded), never as its escaped spelling.
+// Applies `f` to every string a value holds.
 function deep(v: Json, f: (s: string) => string): Json {
-  if (typeof v === "string") {
-    const inner = /^\s*[[{]/.test(v) ? jsonOf(v) : undefined;
-    if (inner !== undefined && inner !== null && typeof inner === "object") return JSON.stringify(deep(inner, f));
-    return f(v);
-  }
+  if (typeof v === "string") return f(v);
   if (v === null || typeof v !== "object") return v;
   if (Array.isArray(v)) return v.map((x) => deep(x, f));
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x, f)]));
-}
-// A request body as the tape matches it: a form body value by value (by its content type), any other body as text that
-// may hold JSON.
-function bodyText(body: Buffer, headers: Record<string, string>, f: (s: string) => string): string {
-  const text = body.toString("utf8");
-  const form = Object.entries(headers).some(([k, v]) => k.toLowerCase() === "content-type" && v.startsWith("application/x-www-form-urlencoded"));
-  if (form) return new URLSearchParams([...new URLSearchParams(text)].map(([k, x]) => [k, f(x)])).toString();
-  const out = deep(text, f);
-  return typeof out === "string" ? out : JSON.stringify(out);
 }
 
 // A URL as a tape names it: each parameter masked on its own, as `name=value` (so a masked token never swallows the
@@ -111,10 +133,18 @@ export function maskUrl(href: string, subst: (s: string) => string = same): stri
       return maskSecrets(subst(seg));
     }
     const out = maskSecrets(subst(plain));
-    return out === plain ? seg : encodeURIComponent(out);
+    // A masked segment has one spelling, however it was sent (`%5Bsecret%20masked%5D`).
+    return out === plain && !out.includes(MASK) ? seg : encodeURIComponent(out);
   };
   u.pathname = u.pathname.split("/").map(segment).join("/");
   return u.href;
+}
+
+// A request body as the tape matches it: a form body value by value (by its content type), any other body as text.
+function bodyText(body: Buffer, headers: Record<string, string>, f: (s: string) => string): string {
+  const text = body.toString("utf8");
+  const form = Object.entries(headers).some(([k, v]) => k.toLowerCase() === "content-type" && v.startsWith("application/x-www-form-urlencoded"));
+  return form ? new URLSearchParams([...new URLSearchParams(text)].map(([k, x]) => [k, f(x)])).toString() : f(text);
 }
 
 export function readTape(path: string): { key: string; req: Json; res: Json }[] {
@@ -134,12 +164,12 @@ const JsonValue: z.ZodType<Json> = z.lazy(() => z.union([z.null(), z.boolean(), 
 export function openTape(mode: TapeMode): Tape {
   if ("record" in mode) {
     const lines: string[] = [];
-    // Every value masked so far. A value is masked when it comes back whole; a long one also inside other text, longest
-    // first (a short one may sit inside a longer one, and a short one inside ordinary text is no secret's).
+    // Every value masked so far (of at least TRACKED characters), masked again wherever it comes back.
     const masked = new Set<string>();
-    const found = (original: string) => void masked.add(original);
-    const subst = (text: string) =>
-      masked.has(text) ? MASK : [...masked].filter((m) => m.length >= 8).sort((a, b) => b.length - a.length).reduce((t, m) => t.split(m).join(MASK), text);
+    const found = (original: string) => {
+      if (original.length >= TRACKED) masked.add(original);
+    };
+    const subst = (text: string) => replaceValues(text, masked);
     return {
       subst,
       async call(key, req, live, keep) {

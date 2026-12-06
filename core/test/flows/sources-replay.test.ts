@@ -109,10 +109,12 @@ test("a tape keys what changes the answer and redacts what names a credential", 
 
 test("a page token masked on the tape still leads replay to the next page", async () => {
   const path = join(scratch(), "t.ndjson");
-  const token = "CAESBggDEAIYAQ-0123456789abcdefghij";
+  // Fake values, built at run time so no secret scanner reads them as real ones.
+  const token = ["CAESBggDEAIYAQ", "0123456789abcdefghij"].join("-");
+  const signed = ["signed", "value", "0123456789"].join("-");
   const request: Req = async (url) => {
     const next = url.searchParams.get("pageToken");
-    const body = next === null ? { files: ["a"], nextPageToken: token } : { files: ["b"], credentials: { value: "opaque-credential" }, "@microsoft.graph.downloadUrl": "https://dl.test/f?tempauth=v1.signed-part", link: "https://x.test/f?access_token=signed-value-0123456789&n=1" };
+    const body = next === null ? { files: ["a"], nextPageToken: token } : { files: ["b"], credentials: { value: "opaque-credential" }, "@microsoft.graph.downloadUrl": `https://dl.test/f?tempauth=${["v1", "signed-part"].join(".")}`, link: `https://x.test/f?access_token=${signed}&n=1` };
     return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(body)) };
   };
   // The mapper follows whatever page token the answer carries.
@@ -131,7 +133,7 @@ test("a page token masked on the tape still leads replay to the next page", asyn
   expect(await walk(withTape(request, rec))).toEqual(["a", "b"]);
   rec.close();
   const text = readFileSync(path, "utf8");
-  for (const leak of [token, "opaque-credential", "signed-part", "signed-value"]) expect(text).not.toContain(leak);
+  for (const leak of [token, "opaque-credential", "signed-part", signed]) expect(text).not.toContain(leak);
   // A signed link stays a link (its signature masked), and a parameter after a masked token is kept.
   expect(text).toContain("https://dl.test/f?tempauth=[secret masked]");
   expect(text).toContain("access_token=[secret masked]&n=1");
@@ -161,6 +163,28 @@ test("a masked value sent back in a body or followed as a link replays to its ow
   const text = readFileSync(path, "utf8");
   for (const leak of [token, "signed-value-0123456789"]) expect(text).not.toContain(leak);
   expect(await walk(withTape(request, openTape({ replay: path })))).toEqual(live);
+});
+
+test("a tape keeps the vendor's numbers and ordinary values, and masks a nested credential wherever it comes back", async () => {
+  const path = join(scratch(), "t.ndjson");
+  const nested = ["nested", "credential", "0123456789"].join("-");
+  const request: Req = async (url) => {
+    if (url.pathname.startsWith("/item/")) return { status: 200, headers: {}, body: Buffer.from(`{"id":1234567890123456789,"ratio":1.0,"enabled":"false","nick":""}`) };
+    const body = `{"passwordRequired":"false","password":"","credentials":{"value":"${nested}"},"next":"/item/${nested}?k=${nested}"}`;
+    return { status: 200, headers: {}, body: Buffer.from(body) };
+  };
+  const walk = async (req: Req) => {
+    const first = z.object({ next: z.string() }).parse(JSON.parse((await req(new URL("https://vendor.test/start"), { method: "GET", headers: {} })).body.toString("utf8")));
+    return (await req(new URL(`https://vendor.test${first.next}`), { method: "GET", headers: {} })).body.toString("utf8");
+  };
+  const rec = openTape({ record: path });
+  const live = await walk(withTape(request, rec));
+  rec.close();
+  const text = readFileSync(path, "utf8");
+  expect(text).not.toContain(nested);
+  // Numbers keep their exact spelling; "false" and "" stay as they were.
+  expect(text).toContain('1234567890123456789,\\"ratio\\":1.0,\\"enabled\\":\\"false\\",\\"nick\\":\\"\\"');
+  expect(await walk(withTape(request, openTape({ replay: path })))).toBe(live);
 });
 
 test("two calls under one key replay in the order they were made", async () => {
