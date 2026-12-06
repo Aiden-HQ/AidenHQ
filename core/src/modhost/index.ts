@@ -69,6 +69,8 @@ export type ModuleHost = {
   // Publishes one module revision's rows (the loader's entry on `module.changed`) against the loaded modules.
   publish(m: LoadedModule): Promise<{ ok: true } | { refused: string }>;
   workers: Workers;
+  // The sandbox module code runs in, with the bwrap form its probe chose, or why none could start.
+  sandbox: string;
   tools: ToolPorts;
   // The one signed write executor for this workspace's connections.
   executor: Executor;
@@ -290,6 +292,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     skills: () => skills,
     publish,
     workers,
+    sandbox: "unavailable" in sandbox ? `unavailable: ${sandbox.unavailable}` : sandbox.describe(),
     tools: toolHost.ports,
     executor,
     refresh: () => toolHost.refresh(),

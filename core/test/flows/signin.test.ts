@@ -117,9 +117,18 @@ test("refresh happens once under concurrency", async () => {
   await s.connect("sgn-dyn");
   let release = () => {};
   s.v.cfg.hold = new Promise<void>((r) => (release = r));
+  // A caller's account lookup is its only await before it reads the expired token and joins (or starts) the refresh.
+  const pool = s.w.core.store.pool;
+  const query = pool.query.bind(pool) as (...a: unknown[]) => Promise<unknown>;
+  let looked = 0;
+  (pool as { query: unknown }).query = async (...a: unknown[]) => {
+    const r = await query(...a);
+    if (String(typeof a[0] === "string" ? a[0] : "").includes("core.connection_accounts")) looked++;
+    return r;
+  };
   const pending = Promise.all(Array.from({ length: 5 }, () => s.w.host.credentials.get("sgn-dyn")));
-  // The vendor holds the first refresh while every caller is waiting on the store.
-  await until("the vendor receives the refresh", async () => s.v.stats.refresh === 1);
+  // The vendor holds the first refresh until all five callers are past the lookup, so none can start a second one.
+  await until("all five callers are inside get()", async () => looked === 5 && s.v.stats.refresh === 1);
   release();
   const got = await pending;
   expect(s.v.stats.refresh).toBe(1);
