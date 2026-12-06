@@ -14,6 +14,7 @@ import { HomeView } from "./Home";
 import { AskAiden, closeAsk, toggleAsk } from "./AskAiden";
 import { PoweredBy } from "./components";
 import { ReconnectBanner } from "./ReconnectBanner";
+import { Consent, SignIn } from "./SignIn";
 import { TaskPage } from "./Drawer";
 import { SetupFlow } from "./SetupFlow";
 import { Markdown, setSlackTeams } from "./markdown";
@@ -447,7 +448,8 @@ export function App() {
   const pages = pagesQ.data?.pages ?? [];
   // Turning a module on or off adds or removes its page: the Agents door's Features follow the settings stream.
   useEvents(["settings"], pagesQ.reload);
-  if (needsSignIn || route.kind === "sign-in" || route.kind === "consent") return <AuthPlaceholder consent={route.kind === "consent"} />;
+  if (route.kind === "consent") return <Consent />;
+  if (needsSignIn || route.kind === "sign-in") return <SignIn />;
 
   if (!board)
     return error ? (
@@ -593,34 +595,22 @@ export function App() {
   );
 }
 
-/** #/sign-in and #/consent until their pages are ported (Task 16); any 401 lands here too. */
-function AuthPlaceholder({ consent }: { consent?: boolean }) {
-  return (
-    <div className="splash" role="main">
-      {consent ? "An app is asking to use AidenHQ as you. The consent page is on its way." : "Sign in to AidenHQ to continue."}
-    </div>
-  );
-}
 function Help({ onClose }: { onClose: () => void }) {
   const rows: [string, string][] = [
-    ["⌘K", "Search and jump to any page, agent, chat or module"],
-    ["j / k  ↓ ↑", "Select next / previous"],
-    ["h / l  ← →", "Previous / next column"],
-    ["Enter", "Open task"],
-    ["e", "Done"],
-    ["1 – 5", "All: move to New, Today, Tomorrow, Upcoming, Later. Mine: 1 Today, 2 Upcoming, 3 Later"],
-    ["x", "Mine: dismiss (cancel; it stays in history)"],
-    ["m", "Merge into another task"],
-    ["J / K  ⇧↓ ⇧↑", "Move down / up in the column"],
-    ["c", "New task, for you or someone in the crew (lands in New)"],
-    ["/", "Search"],
-    ["b", "Today's brief"],
-    ["d", "Show recently done"],
-    ["r", "Show recurring tasks"],
-    ["a", "Tasks: assign the selected task to an agent, or back to you. Elsewhere: Agents"],
+    ["⌘K", "Search and jump to any page, agent or module"],
     ["⌘J", "Ask Aiden"],
-    ["J / K, E, S", "On Home: move through Needs you, done, snooze"],
-    ["⌘↵", "Send reply / save description"],
+    ["j / k  ↓ ↑", "Tasks (Mine, Delegated, All): select next / previous"],
+    ["Enter", "Open the selected task"],
+    ["e", "Done"],
+    ["x", "Dismiss (it stays in history)"],
+    ["a", "Tasks: assign the selected task. Elsewhere: Agents"],
+    ["l", "Later"],
+    ["1 – 5", "Move the task to that column of the view, left to right"],
+    ["c", "New task"],
+    ["/", "Search tasks"],
+    ["b", "Today's brief"],
+    ["J / K, E, S", "On Home: move through Needs you, done, later"],
+    ["⌘↵", "Send"],
     ["Esc", "Close"],
   ];
   return (
