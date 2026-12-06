@@ -1,4 +1,4 @@
-import type { HttpRequest, HttpResponse, Json, SourceImpl } from "@aidenhq/core-sdk";
+import type { HttpRequest, HttpResponse, Json, ListenCtx, SourceImpl } from "@aidenhq/core-sdk";
 import { world } from "../fixture.ts";
 import { memVault } from "../sources-fixture.ts";
 import { until } from "../until.ts";
@@ -20,7 +20,7 @@ export function tapedHttp(path: string): (req: HttpRequest) => Promise<HttpRespo
 }
 
 // `SourceCalls` over ported sources' module code, as the runtime's worker binding would route it by source name.
-export function callsOf(impls: SourceImpl[]): SourceCalls {
+export function callsOf(impls: SourceImpl[], listenCtx: (source: string, account: string, o: { signal: AbortSignal }) => ListenCtx): SourceCalls {
   const of = (name: string) => {
     const impl = impls.find((i) => i.decl.name === name);
     if (!impl) throw new Error(`no source ${name}`);
@@ -33,21 +33,59 @@ export function callsOf(impls: SourceImpl[]): SourceCalls {
       const json: Record<string, Json> = JSON.parse(JSON.stringify(state));
       return of(src.decl.name).fetch(account, scope, from, mode, json);
     },
+    summonCheck: async () => {
+      throw new Error("no ported source in these tests summons");
+    },
+    webhook: async (src, envelope) => {
+      const hook = of(src.decl.name).webhook;
+      if (!hook) throw new Error(`source ${src.decl.name} has no webhook`);
+      return hook(envelope);
+    },
+    listen: async (src, account, o) => {
+      const listen = of(src.decl.name).listen;
+      if (!listen) throw new Error(`source ${src.decl.name} does not listen`);
+      await listen({ account, position: o.position }, listenCtx(src.decl.name, account, o));
+    },
   };
 }
 
 // The real runner over ported sources: one module, one connection, the sources' declarations, and a clock tests move.
+// A stream a source's listen opened: its request, and a way to deliver frames as the kernel would.
+export type Stream = { req: { url: string; headers?: Record<string, string> | undefined }; send(frame: unknown): void };
+
+// What a held `listen` sees in tests: the streams it opens are recorded, and `sources.push` is the runner's own push for
+// the account the call is bound to, answering after the commit.
+function listenCtx(ref: { w?: Awaited<ReturnType<typeof world>> }, source: string, account: string, signal: AbortSignal, streams: Stream[]): ListenCtx {
+  return {
+    call: { signal },
+    stream: {
+      async open(req, onFrame) {
+        streams.push({ req: { url: req.url, headers: req.headers }, send: onFrame });
+      },
+      async send() {
+        throw new Error("an SSE stream takes no frames back");
+      },
+    },
+    host: async (fn, args) => {
+      const api = ref.w?.core.sources;
+      if (fn !== "sources.push" || !api || !ref.w) throw new Error(`no host function ${fn}`);
+      return api.push(ref.w.ws, { source, account }, args, { via: "listen", holder: api.holder });
+    },
+  };
+}
+
 export async function sourceWorld(o: { module: string; connection: string; make: (now: () => Date) => SourceImpl[]; features?: string[]; bulk?: boolean; epoch: number }) {
   const ref: { w?: Awaited<ReturnType<typeof world>> } = {};
   const now = () => new Date(o.epoch + (ref.w?.clock.offsetMs ?? 0));
   const impls = o.make(now);
+  const streams: Stream[] = [];
   const needs = { bulk: o.bulk ?? false, features: new Set(o.features ?? ["intake", "aria", "meetings"]) };
   const w = await world({
     epoch: o.epoch,
     attests: (c) => c === o.connection,
     sources: {
-      loaded: impls.map((i) => ({ module: o.module, connection: o.connection, decl: i.decl })),
-      calls: callsOf(impls),
+      loaded: impls.map((i) => ({ module: o.module, connection: o.connection, decl: i.decl, listen: i.listen !== undefined, reads: [] })),
+      calls: callsOf(impls, (source, account, o) => listenCtx(ref, source, account, o.signal, streams)),
       vault: memVault(),
       needs: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: [...needs.features], appSources: [] }) },
     },
@@ -64,11 +102,13 @@ export async function sourceWorld(o: { module: string; connection: string; make:
     w,
     api,
     needs,
+    streams,
     // The injected clock, moved by `advance`; the sources read the same one.
     now,
     advance: (ms: number) => void (w.clock.offsetMs += ms),
     scope,
     connect: (source: string, account: string) => api.connect(w.ws, source, account),
+    keep: () => api.keep(),
     // Idle after a pass that reached live.
     idle: (source: string, name: string) =>
       until(`scope ${source}/${name} is idle`, async () => {

@@ -37,6 +37,7 @@ type WorldOpts = {
   modules?: Omit<ModuleHostOpts, "ws">;
   sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
   http?: { port: number };
+  consumer?: Parameters<typeof startCore>[1]["consumer"];
   board?: Omit<BoardOpts, "ws">;
 };
 export async function world(o: WorldOpts = {}) {
@@ -77,6 +78,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.modules ? { modules: { ...o.modules, ws } } : {}),
     ...(o.sources ? { sources: { ...o.sources, ws } } : {}),
     ...(o.http ? { http: o.http } : {}),
+    ...(o.consumer ? { consumer: o.consumer } : {}),
     ...(o.board ? { board: { ...o.board, ws } } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>

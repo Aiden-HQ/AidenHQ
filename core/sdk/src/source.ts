@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Json } from "./module.ts";
+import type { HostApi, Json } from "./module.ts";
 
 // The source contract (phase 4): a source module declares its tables and maps vendor pages; the kernel owns the
 // store, cursors, history and events. Everything a module returns is untrusted and parsed with these schemas before
@@ -150,11 +150,38 @@ export type FetchResult = { page: Page } | { cursorInvalid: true } | { rateLimit
 export const StartResult = z.union([Cursor, WindowExpired]);
 export type StartResult = Cursor | WindowExpired;
 
-// What a polling source's module code implements (the dynamic half; `SourceDecl` is the static one). Vendor calls go
-// through the invoke's host `http.fetch`, so the module holds no credential and issues only reads.
+// One pushed delivery, as the kernel hands it to `webhook`: a verified HTTP request or a held connection's frame (Socket
+// Mode pushes the same shape through `sources.push`), so one mapping serves both transports.
+export const Envelope = z.strictObject({
+  type: z.string().min(1),
+  payload: Json,
+  headers: z.record(z.string(), z.string()).optional(),
+});
+export type Envelope = z.infer<typeof Envelope>;
+
+// What `webhook` answers: the account and scope the delivery belongs to (checked by the kernel), its items, and for a
+// held connection the resume point; or a refusal of a payload for an installation this instance does not hold.
+export const WebhookResult = z.union([
+  z.strictObject({ reject: z.literal("foreign_installation") }),
+  z.strictObject({ account: z.string().min(1), scope: z.string().min(1), items: z.array(z.unknown()), position: z.string().optional() }),
+]);
+export type WebhookResult = { reject: "foreign_installation" } | { account: string; scope: string; items: Item[]; position?: string };
+
+// What the `decl` op answers: the source's declaration and whether the module holds a vendor connection (`listen`).
+export const DeclResult = z.strictObject({ decl: z.unknown(), listen: z.boolean().default(false) });
+export type DeclResult = { decl: SourceDecl; listen?: boolean };
+
+// What a source's module code implements (the dynamic half; `SourceDecl` is the static one). Vendor calls go through the
+// invoke's host `http.fetch`, so the module holds no credential and issues only reads. A polling source has `scopes`,
+// `start` and `fetch`; a pushed one has `webhook` (and, for a held vendor connection, `listen`, which pushes each frame
+// through the host's `sources.push` and returns only when its call is cancelled).
+// The part of a call's host API a `listen` uses: its cancellation, the stream it holds and the host's `sources.push`.
+export type ListenCtx = { call: { signal: AbortSignal }; stream: HostApi["stream"]; host: HostApi["host"] };
 export type SourceImpl = {
   decl: SourceDecl;
   scopes(account: string): Promise<ScopeDecl[]>;
   start(account: string, scope: string, since: Date | "now"): Promise<StartResult>;
   fetch(account: string, scope: string, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>): Promise<FetchResult>;
+  webhook?(envelope: Envelope): Promise<WebhookResult>;
+  listen?(input: { account: string; position: string | null }, ctx: ListenCtx): Promise<void>;
 };
