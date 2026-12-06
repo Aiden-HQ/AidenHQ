@@ -128,7 +128,7 @@ export function parseAptConfig(text: string): Map<string, string> {
 
 type UnattendedUpgrades = "on" | "off" | "unknown";
 
-export type TimerState = "runs" | "stopped" | "unknown";
+type TimerState = "runs" | "stopped" | "unknown";
 
 /** Whether the periodic job (`apt-daily-upgrade.timer`) can run: enabled or active. Disabled, masked or missing and not active is stopped; any other answer is unknown, never a silent skip. */
 export function timerState(enabled: { code: number; stdout: string; stderr?: string }, active: { code: number; stdout: string; stderr?: string }): TimerState {
