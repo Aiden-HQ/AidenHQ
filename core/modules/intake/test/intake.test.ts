@@ -238,6 +238,8 @@ test("the agent's outcomes: a filed task becomes the conversation's, an answered
   expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i2", outcome: "owner", task: 13 }] })).ok).toMatchObject({ decided: 1, close: ["13"] });
   expect(await sql(h, "select outcome from intake.items where id = 'google_workspace:i2'")).toEqual([{ outcome: "nothing" }]);
   expect(await sql(h, "select 1 from intake.markers where conv = 'gmail:t3'")).toEqual([]);
+  // An ask the owner answered first is no evidence about its sender: nothing toward a learned rule.
+  expect(await sql(h, "select 1 from intake.decisions where item = 'google_workspace:i2'")).toEqual([]);
   // Twenty `nothing`s on one sender propose a drop rule; learning it needs them still to agree.
   for (let i = 0; i < 20; i++) await seedItem(h, `slack:s${i}`, { connection: "slack", resource: "C9", id: `C9:${i}`, kind: "message", author: "U_BOT", at: T0 }, `slack:C9:${i}`);
   let proposed: unknown;

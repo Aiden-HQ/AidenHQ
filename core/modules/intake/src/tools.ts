@@ -145,7 +145,8 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       await q("update items set state = 'decided', outcome = $2 where id = $1", [d.item, outcome]);
       // A pin names the owner who reacted: it teaches no rule and no sender key.
       const senderKeys = isPin(ev) ? [] : keysOf(ev, c);
-      for (const k of senderKeys) {
+      // An ask the owner answered first says nothing about the sender: it is not evidence for a learned rule.
+      for (const k of stale ? [] : senderKeys) {
         await q("insert into decisions (item, key, outcome) values ($1, $2, $3) on conflict do nothing", [d.item, k.key, outcome]);
         keys.push(k.key);
       }
