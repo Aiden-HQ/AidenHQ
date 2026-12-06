@@ -8,7 +8,7 @@ cite them) for any change under `core/`.
   store); only migrations and test fixtures use the login role (the owner store). Enforced by: `core/test/flows/schema.test.ts`.
 - **[R:core.functional-core]** Every branching lifecycle is a pure reducer in its module's `decide.ts`; the module's shell
   loads state, calls the reducer and applies the result. A `decide*.ts` file and `core/src/kinds/` import only `zod`, the
-  kinds entry and their own module's `decide*.ts`. Enforced by: `.dependency-cruiser.mjs` (`pure-core`).
+  kinds entry, the SDK's contract types (`core/sdk/src/source.ts`, `module.ts`) and their own module's `decide*.ts`. Enforced by: `.dependency-cruiser.mjs` (`pure-core`).
 - **[R:core.state-in-sql]** Stored invariants are SQL constraints (checks, unique and partial unique indexes, foreign
   keys), not code checks before a write. A transition is one conditional `UPDATE` whose `WHERE` is its guard; zero rows
   means it lost and returns a `Refusal`.
@@ -112,3 +112,14 @@ cite them) for any change under `core/`.
   are self-tasks with `due`, and destructive tools are not offered there. Each send detaches an unknown delivery, or an
   escalated one, to a self-task. The chat waits only on the owner's own reply to `ask` and on a plan-limit pause.
   Enforced by: `core/test/flows/chat.test.ts`.
+- **[R:core.page-transaction]** A source page's `src_*` rows, change log, events, module state and cursor commit in one
+  transaction (a page over 200 items in chunks, the cursor with the last) that takes the workspace's `events.heads` lock first, so warehouse `seq` and event positions follow commit
+  order; a vendor call never runs inside a transaction, and a page from a superseded pass writes nothing. Enforced by:
+  `core/test/flows/sources-commit.test.ts`.
+- **[R:core.history-silent]** An item older than its scope's `live_since` (its account's, when pushed) is written as
+  baseline with no change row and no event, and a resync walk is silent whatever its items' times; the live cursor is
+  taken before any history page is read. Enforced by: `core/test/flows/sources-commit.test.ts`,
+  `core/test/flows/sources-pass.test.ts`.
+- **[R:core.one-live-consumer]** Each source account has one live consumer, owned by its module, and nothing reads it
+  while its `source_accounts.live` flag is false; reconcile never writes that flag. Enforced by:
+  `core/test/flows/sources-pass.test.ts`.

@@ -1,4 +1,4 @@
-# ADR 0017: One signed write executor, the kernel's MCP client and the tool catalog
+# ADR 0019: One signed write executor, the kernel's MCP client and the tool catalog
 
 Status: accepted (2026-12-06)
 

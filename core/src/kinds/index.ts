@@ -32,3 +32,6 @@ export type Refusal = { kind: "refused"; code: string; why: string };
 export const refuse = (code: string, why: string): Refusal => ({ kind: "refused", code, why });
 
 export type AttemptRef = { ws: WorkspaceId; agent: AgentId; task: TaskId; attempt: AttemptId; fence: number; authority: Authority };
+
+// One source scope: the source (its `src_<source>` schema), the connection it reads with, the account and the scope.
+export type SourceKey = { source: string; connection: string; account: string; scope: string };

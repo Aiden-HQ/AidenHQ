@@ -23,4 +23,5 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0014](0014-module-host-and-sandbox.md) The module host, its workers as kernel children, and the bwrap sandbox
 - [0015](0015-model-providers-and-context.md) Model providers behind one interface, and a context persisted per work item
 - [0016](0016-agent-loop.md) One owned loop for agents and owner chat
-- [0017](0017-signed-write-executor.md) One signed write executor, the kernel's MCP client and the tool catalog
+- [0017](0017-sources-runner.md) One kernel-owned source runner, one transaction per page
+- [0019](0019-signed-write-executor.md) One signed write executor, the kernel's MCP client and the tool catalog
