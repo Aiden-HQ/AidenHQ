@@ -36,6 +36,8 @@ type WorldOpts = {
   sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
   http?: { port: number };
   board?: Omit<BoardOpts, "ws">;
+  sandbox?: Parameters<typeof startCore>[1]["sandbox"];
+  trueUp?: (gen: string) => Promise<number | undefined>;
 };
 export async function world(o: WorldOpts = {}) {
   const db = await withDb();
@@ -75,6 +77,8 @@ export async function world(o: WorldOpts = {}) {
     ...(o.sources ? { sources: { ...o.sources, ws } } : {}),
     ...(o.http ? { http: o.http } : {}),
     ...(o.board ? { board: { ...o.board, ws } } : {}),
+    ...(o.sandbox ? { sandbox: o.sandbox } : {}),
+    ...(o.trueUp ? { trueUp: o.trueUp } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
     core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(Date.now() + clock.offsetMs), attests: o.attests ?? ((c) => c === "attesting") }));

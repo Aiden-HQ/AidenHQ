@@ -83,21 +83,23 @@ export function controlServer(cfg: Config, runtime: string) {
     return out;
   };
 
-  // A relaunch that resumes this run's own checkpoint gets it as /aidenhq-in/checkpoint, copied from the latest earlier generation.
-  async function stageCheckpoint(id: string, gen: number, n: number) {
-    const root = outRoot(cfg.state, id);
+  // A resumed session gets the checkpoint as /aidenhq-in/checkpoint: a relaunch from its own latest earlier generation, a
+  // `continue` from the session it continues (any generation; the kernel authorized it before asking).
+  async function stageCheckpoint(id: string, gen: number, from: string, n: number) {
+    const root = outRoot(cfg.state, from);
     const prev = listConfined(root, "")
-      .flatMap((x) => (/^g\d+$/.test(x) && Number(x.slice(1)) < gen ? [Number(x.slice(1))] : []))
+      .flatMap((x) => (/^g\d+$/.test(x) && (from !== id || Number(x.slice(1)) < gen) ? [Number(x.slice(1))] : []))
       .sort((a, b) => b - a)
       .find((g) => listConfined(root, `g${g}/checkpoint/${n}`).length > 0);
-    if (prev === undefined) throw new Problem(409, "resume_missing", `run ${id} has no checkpoint ${n} to resume`);
+    if (prev === undefined) throw new Problem(409, "resume_missing", `run ${from} has no checkpoint ${n} to resume`);
     const stage = join(runDir(cfg.state, id), `ckpt-${randomBytes(6).toString("hex")}`);
-    mkdirSync(stage);
+    mkdirSync(stage, { recursive: true });
     try {
       for (const name of listConfined(root, `g${prev}/checkpoint/${n}`).filter((x) => CKPT_FILES.includes(x))) {
         const fd = openConfined(root, `g${prev}/checkpoint/${n}/${name}`);
         await pipeline(createReadStream("", { fd }), createWriteStream(join(stage, name)));
       }
+      mkdirSync(inDir(cfg.state, id), { recursive: true });
       rmSync(join(inDir(cfg.state, id), "checkpoint"), { recursive: true, force: true });
       renameSync(stage, join(inDir(cfg.state, id), "checkpoint"));
     } finally {
@@ -117,7 +119,7 @@ export function controlServer(cfg: Config, runtime: string) {
       const out = freshOut(id, gen, spec.kind);
       if (spec.kind === "session") {
         const resume = spec.sessionJson.resumeFrom;
-        if (resume?.sandbox === id) await stageCheckpoint(id, gen, resume.checkpoint);
+        if (resume) await stageCheckpoint(id, gen, resume.sandbox, resume.checkpoint);
         writeFileSync(join(out, "session.json"), JSON.stringify(spec.sessionJson));
       }
       const envFile = spec.kind === "session" ? join(cfg.state, "env", `${id}-g${gen}.env`) : undefined;
@@ -237,17 +239,24 @@ export function controlServer(cfg: Config, runtime: string) {
     if (m === "PUT" && sub === "context") return await putContext(id, req), json(res, 200, { ok: true });
     if (m === "DELETE" && !sub) {
       const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
-      return json(res, 200, await serial(id, () => stop(id, gen, url.searchParams.get("purge") === "1")));
+      const mode = url.searchParams.get("purge") === "1" ? "purge" : url.searchParams.get("remove") === "1" ? "remove" : "stop";
+      return json(res, 200, await serial(id, () => stop(id, gen, mode)));
     }
     if (m !== "GET" || !sub) throw new Problem(404, "not_found");
     const b = latest(await boxes(id));
-    if (!b) throw new Problem(404, "not_found");
-    if (sub === "result") return json(res, 200, await resultOf(b));
-    if (sub === "progress") return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
+    // A removed run's files stay readable from its newest folder until it is purged (a collected session's checkpoint).
+    const folder = b ? dir(b) : newestOut(id);
+    if (!folder) throw new Problem(404, "not_found");
+    // With no container left, a run's latest checkpoint still answers, so a relaunch resumes from it.
+    if (sub === "result") return json(res, 200, b ? await resultOf(b) : { result: null, checkpoint: checkpoint(folder) });
+    if (sub === "progress") {
+      if (!b) throw new Problem(404, "not_found");
+      return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
+    }
     const rel = sub.slice(6);
     let fd: number;
     try {
-      fd = openConfined(dir(b), rel.split("/").map(decodeURIComponent).join("/"));
+      fd = openConfined(folder, rel.split("/").map(decodeURIComponent).join("/"));
     } catch (e) {
       throw e instanceof Missing || e instanceof URIError ? new Problem(404, "not_found") : e;
     }
@@ -255,16 +264,22 @@ export function controlServer(cfg: Config, runtime: string) {
     createReadStream("", { fd }).on("error", () => res.destroy()).pipe(res);
   }
 
-  // Stop keeps the exited containers and the folder, so the result is still there to collect; purge removes them.
-  async function stop(id: string, gen: number, purge: boolean) {
+  // Stop keeps the exited containers and the folder, so the result is still there to collect; remove takes the containers
+  // and keeps the folder (a collected session's checkpoint and files); purge takes both.
+  async function stop(id: string, gen: number, mode: "stop" | "remove" | "purge") {
     const some = (await boxes(id)).filter((b) => b.gen <= gen);
     for (const b of some) await docker(["stop", "-t", "10", b.name], { timeoutMs: 30_000 });
-    if (!purge) return { stopped: some.map((b) => b.name) };
+    if (mode === "stop") return { stopped: some.map((b) => b.name) };
     for (const b of some) await removeBox(b.name);
     // The folder goes only when no container of the run remains.
-    if ((await boxes(id)).length === 0) rmSync(runDir(cfg.state, id), { recursive: true, force: true });
+    if (mode === "purge" && (await boxes(id)).length === 0) rmSync(runDir(cfg.state, id), { recursive: true, force: true });
     return { removed: some.map((b) => b.name) };
   }
+
+  const newestOut = (id: string) => {
+    const g = Math.max(...listConfined(outRoot(cfg.state, id), "").flatMap((x) => (/^g\d+$/.test(x) ? [Number(x.slice(1))] : [])));
+    return Number.isFinite(g) ? outDir(cfg.state, id, g) : undefined;
+  };
 
   const server = http.createServer((req, res) => {
     route(req, res).catch((e: unknown) => {

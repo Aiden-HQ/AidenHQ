@@ -1,14 +1,16 @@
+import { totalmem } from "node:os";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import { boardListen } from "../board/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
-import type { HostPorts } from "../loop/index.ts";
-import type { AttemptRef, Refusal, WorkspaceId } from "../kinds/index.ts";
+import { resultText, type HostPorts } from "../loop/index.ts";
+import { WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
 import { mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { applySchema, connectAccount, disconnectAccount, dueSources, reconcileAll, reconcileScopes, resync, sourceHandler, sourcesRetention, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Vault } from "../sources/index.ts";
+import { codeSession, gitCache, installCodeTools, launcherClient, readTools, sandboxRetention, sandboxRoutes, startReconciler, stopSandbox, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type WorkDeps } from "../work/index.ts";
@@ -18,10 +20,32 @@ export type { BoardOpts } from "./board.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
+// The coding computers: the launcher, the code host the install has, and legacy's repo scope. The box routes mount on the
+// kernel listener (`http`), and the reconciler starts with the engine.
+type SandboxOpts = {
+  launcher: { url: string; key(): string; boxUrl: string };
+  codeHost: CodeHost;
+  // The kernel's git cache lives here.
+  dataDir: string;
+  // The repos sessions may reach (the agents orgs, the product repo, the Maintainer's and Ship's listed repos, `local/*`;
+  // never the instance repo) and the agents orgs. Default deny.
+  scope: { listed(repo: string): boolean; agentsOrgs(): string[] };
+  price: GatewayDeps["price"];
+  openrouterKey(): string | undefined;
+  image(): string;
+  skillDir?(id: string): string | undefined;
+  harness?(agent: { models: unknown }): SessionHarness;
+  // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory in GB / 1.5 within 4..64.
+  computersMax?(ws: WorkspaceId): number;
+  // Phase 7's reopen gate; absent, open at once.
+  whenOpen?(): Promise<void>;
+  upstream?: string;
+  backstopMs?: number;
+};
 type CoreDeps = {
   // A scripted body (tests), or `loop`, which builds the body and its siblings once the store exists.
   body?: AttemptBody;
-  loop?(x: { store: Store; billing: Billing; host?: HostPorts }): LoopParts;
+  loop?(x: { store: Store; billing: Billing; host?: HostPorts; code?: CodeSession }): LoopParts;
   secret(name: string): string;
   now?(): Date;
   attests?(connection: string): boolean;
@@ -58,6 +82,7 @@ type CoreDeps = {
   // runs their `scopes`, `start` and `fetch`, and what decides bulk-off streams (default: bulk off, every loaded
   // module enabled, no app sources). Absent, no source runs.
   sources?: { ws: WorkspaceId; loaded: { module: string; connection: string; decl: unknown }[]; calls: SourceCalls; vault: Vault; needs?: SourceNeeds };
+  sandbox?: SandboxOpts;
   // Seconds.
   decisionExpiry?: number;
   deliveryExpiry?: number;
@@ -89,7 +114,21 @@ export type Billing = {
 export async function startCore(
   cfg: Config,
   deps: CoreDeps,
-): Promise<{ store: Store; identity: Identity; engine: Engine; writes: Writes; billing: Billing; settings: Settings; view: SettingsView; modules?: ModuleHost; http?: Http; sources?: SourcesApi; pass(): Promise<void>; close(): Promise<void> }> {
+): Promise<{
+  store: Store;
+  identity: Identity;
+  engine: Engine;
+  writes: Writes;
+  billing: Billing;
+  settings: Settings;
+  view: SettingsView;
+  modules?: ModuleHost;
+  http?: Http;
+  sources?: SourcesApi;
+  sandbox?: { code: CodeSession; stop: typeof stopSandbox; pass(): Promise<void>; wake(): void };
+  pass(): Promise<void>;
+  close(): Promise<void>;
+}> {
   const owner = openStore(cfg, { role: "owner" });
   try {
     await migrate(owner, migrations);
@@ -123,7 +162,19 @@ export async function startCore(
         verify: identity.verifyCapToken,
       })
     : undefined;
-  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills } } : {}) });
+  const sb = deps.sandbox;
+  const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
+  const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
+  const now = deps.now ?? (() => new Date());
+  const code =
+    sb && git && launcher
+      ? codeSession({ store, codeHost: sb.codeHost, git, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, limits, launcher, boxUrl: sb.launcher.boxUrl, now, ...(sb.harness ? { harness: sb.harness } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) })
+      : undefined;
+  if (sb) {
+    const { rows } = await store.pool.query("select id from core.workspaces");
+    for (const r of rows) await store.tx((tx) => installCodeTools(tx, WorkspaceId.parse(r.id)));
+  }
+  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills } } : {}), ...(code ? { code } : {}) });
   const body = loop?.body ?? deps.body;
   if (!body) throw new Error("runtime: startCore needs a body or a loop");
   // A hook the caller supplies wins; otherwise the loop's own one decides.
@@ -213,14 +264,59 @@ export async function startCore(
           });
       }
     },
-    ...(sd ? { due: () => dueSources(sd), retain: () => sourcesRetention(sd) } : {}),
+    ...(sd ? { due: () => dueSources(sd) } : {}),
+    ...(sd || launcher
+      ? {
+          retain: async () => {
+            if (sd) await sourcesRetention(sd);
+            if (launcher) await sandboxRetention(store, launcher, base.now());
+          },
+        }
+      : {}),
   });
+  let open = !sb?.whenOpen;
+  const reconciler =
+    sb && launcher
+      ? startReconciler(
+          store,
+          {
+            launcher,
+            engine: started.engine,
+            mint: identity.mintSandboxToken,
+            skillDir: sb.skillDir ?? (() => undefined),
+            image: sb.image,
+            computersMax: sb.computersMax ?? ((ws) => computersMaxOf(view.get(ws, "computers_max"))),
+            now,
+            whenOpen: async () => {
+              await sb.whenOpen?.();
+              open = true;
+            },
+            ...(deps.trueUp ? { trueUp: deps.trueUp } : {}),
+          },
+          { backstopMs: sb.backstopMs ?? 5000 },
+        )
+      : undefined;
   const consumer = startConsumer(store, work);
   const hostApply = startHostApply(store, ports, deps.updater, { now: base.now });
   const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
   const http = listen ? startHttp(listen) : undefined;
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session });
   const board = http && deps.board ? startBoard(http, { store, identity, settings, view, writes, secret: deps.secret }, deps.board) : undefined;
+  if (http && sb && git && reconciler) {
+    const routes = sandboxRoutes(store, {
+      launcherKey: sb.launcher.key,
+      read: identity.readSandboxToken,
+      codeHost: sb.codeHost,
+      git,
+      listed: sb.scope.listed,
+      tools: readTools(store, tools, limits),
+      render: resultText,
+      gateway: { limits, price: sb.price, openrouterKey: sb.openrouterKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) },
+      wake: reconciler.wake,
+    });
+    // Behind the reopen gate: nothing bills spend from a kernel that is not open yet, and the harness retries a 503.
+    for (const r of routes) http.route(r.method, r.pattern, (req, params) => (open ? r.handler(req, params) : new Response("the kernel is not open yet", { status: 503 })), { ...(r.maxBody ? { maxBody: r.maxBody } : {}), ...(r.stream ? { stream: true } : {}) });
+  }
   return {
     store,
     identity,
@@ -232,6 +328,7 @@ export async function startCore(
     ...(host ? { modules: host } : {}),
     ...(sd ? { sources: sourcesApi(sd) } : {}),
     ...(http ? { http } : {}),
+    ...(code && reconciler ? { sandbox: { code, stop: stopSandbox, pass: reconciler.pass, wake: reconciler.wake } } : {}),
     async pass() {
       await consumer.pass();
       await scheduler.pass();
@@ -239,6 +336,7 @@ export async function startCore(
     async close() {
       await http?.stop();
       await board?.close();
+      await reconciler?.close();
       await hostApply.close();
       await view.close();
       await consumer.close();
@@ -262,4 +360,10 @@ function sourcesApi(d: SourcesDeps) {
     resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(d, ws, source, account, scope),
     due: () => dueSources(d),
   };
+}
+
+// `computers_max` as set, else the host's memory in GB divided by 1.5, within 4 to 64 (the setting's documented default).
+function computersMaxOf(v: unknown): number {
+  if (typeof v === "number" && Number.isInteger(v) && v >= 1) return Math.min(64, v);
+  return Math.max(4, Math.min(64, Math.floor(totalmem() / 1024 ** 3 / 1.5)));
 }

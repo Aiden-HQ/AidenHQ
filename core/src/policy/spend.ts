@@ -397,9 +397,16 @@ export async function settleChild(store: Store, c: SpendRef, r: { costUsd?: numb
 // charge either lands before the scan or finds the envelope closed.
 export async function closeEnvelope(tx: Tx, env: SpendRef, o: { trueUp?: TrueUp } = {}): Promise<void> {
   await tx.query("select 1 from core.spend where workspace_id = $1 and id = $2 for update", [env.ws, env.id]);
+  await interruptChildren(tx, env, o);
+  await tx.query("update core.spend set status = 'settled', cost_usd = 0 where workspace_id = $1 and id = $2 and parent_id is null and status = 'reserved'", [env.ws, env.id]);
+}
+
+// An envelope's open children settle as interrupted (trued up by their generation) or estimated; `before`: only those
+// reserved before then (a kernel that started since cannot be streaming them), and the envelope stays open.
+export async function interruptChildren(tx: Tx, env: SpendRef, o: { trueUp?: TrueUp; before?: Date } = {}): Promise<void> {
   const { rows } = await tx.query(
-    "select workspace_id, id, reserved_usd, generation_id from core.spend where workspace_id = $1 and parent_id = $2 and status = 'reserved' for update",
-    [env.ws, env.id],
+    "select workspace_id, id, reserved_usd, generation_id from core.spend where workspace_id = $1 and parent_id = $2 and status = 'reserved' and ($3::timestamptz is null or at < $3) for update",
+    [env.ws, env.id, o.before ?? null],
   );
   for (const r of rows.map((x) => Reserved.parse(x))) {
     const cost = r.generation_id && o.trueUp ? await o.trueUp(r.generation_id) : undefined;
@@ -410,5 +417,4 @@ export async function closeEnvelope(tx: Tx, env: SpendRef, o: { trueUp?: TrueUp 
       cost ?? r.reserved_usd,
     ]);
   }
-  await tx.query("update core.spend set status = 'settled', cost_usd = 0 where workspace_id = $1 and id = $2 and parent_id is null and status = 'reserved'", [env.ws, env.id]);
 }

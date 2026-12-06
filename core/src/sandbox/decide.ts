@@ -132,7 +132,8 @@ export function desiredRun(row: DesiredRow, owner: ItemOwner | null, now: Date):
   }
 }
 
-export type CodeStatus = "done" | "checks_failed" | "unverified" | "uncommitted" | "no_changes" | "timed_out" | "failed" | "stopped" | "lost";
+export const CODE_STATUSES = ["done", "checks_failed", "unverified", "uncommitted", "no_changes", "timed_out", "failed", "stopped", "lost"] as const;
+export type CodeStatus = (typeof CODE_STATUSES)[number];
 
 // Done means every declared check passed at the final head on a clean tree [R:core.evidence-bound].
 export function codeStatus(r: SessionResult | Synthesized, declared: EvidenceName[]): CodeStatus {

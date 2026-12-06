@@ -11,6 +11,10 @@ export type GitCache = {
   // their own refs; without the objects `have` already holds. The caller removes the file once sent.
   bundle(repo: string, refs: string[], o?: { have?: string; extra?: string[] }): Promise<{ file: string; done(): void }>;
   has(repo: string, ref: string): Promise<boolean>;
+  // The commit a ref names, or undefined.
+  resolve(repo: string, ref: string): Promise<string | undefined>;
+  // Whether a commit is on one of the repo's own branches: a commit fetched only by its sha (a fork's PR head) is not.
+  reachable(repo: string, sha: string): Promise<boolean>;
   readFile(repo: string, sha: string, path: string): Promise<Buffer | undefined>;
 };
 
@@ -96,6 +100,16 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         return { head: await ok(repo, ["rev-parse", "HEAD"]), defaultBranch };
       }),
     has: (repo, ref) => has(repo, ref),
+    async resolve(repo, ref) {
+      const r = await git(repo, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
+      const sha = r.out.toString("utf8").trim();
+      return r.code === 0 && SHA.test(sha) ? sha : undefined;
+    },
+    async reachable(repo, sha) {
+      if (!SHA.test(sha)) return false;
+      const r = await git(repo, ["for-each-ref", "--count=1", "--contains", sha, "--format=%(refname)", "refs/heads/"]);
+      return r.code === 0 && r.out.toString("utf8").trim() !== "";
+    },
     bundle: (repo, refs, o = {}) =>
       serial(repo, async () => {
         const extra = (o.extra ?? []).filter((s) => SHA.test(s));
