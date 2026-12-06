@@ -94,7 +94,7 @@ contributes:
 connections:
   google_workspace:
     setup: "Follow the steps at #/setup/google on the board (one OAuth client per Workspace: a Web application for your own, the organisation's Desktop app otherwise), then press Connect Google. Your own Web client returns to the board by itself; the organisation's Desktop client signs in from the board's loopback address (http://127.0.0.1:3121) or you paste the redirected address back."
-    guide: "Google Drive, Docs, Sheets, Calendar and Gmail directly: a document's full current text, a spreadsheet's tabs and cell ranges, events, threads; and, when granted, calendar changes, Gmail drafts, sends and labels, marking a thread read or unread, archive and trash (including a permanent delete), and untrash (restore a trashed thread to the Inbox), uploads of a file's bytes to Drive (converted by Google to a Doc or kept as they are), Docs, Sheets and Slides edits as the owner, and shares of files the app created. Glean finds Drive documents faster; read them here when you need the exact current text."
+    guide: "Google Drive, Docs, Sheets, Calendar and Gmail directly: a document's full current text, a spreadsheet's tabs and cell ranges, events, threads; and, when granted, calendar changes, Gmail drafts, sends and labels, marking a thread read or unread, archive and trash (including a permanent delete), untrash (restore a trashed thread to the Inbox), restore-to-Inbox (put an archived thread back in the Inbox), uploads of a file's bytes to Drive (converted by Google to a Doc or kept as they are), Docs, Sheets and Slides edits as the owner, and shares of files the app created. Glean finds Drive documents faster; read them here when you need the exact current text."
     url: http://google-workspace-mcp:8081/mcp
     auth: google_service_key
     tools:
@@ -102,8 +102,8 @@ connections:
       write: []
       # Writes act as the owner on one account (`account`, default the primary): destructive, so only a grant naming one reaches it and every call is a record the AI reviewer decides first (floor 1),
       # except gmail_label (upkeep of the owner's own existing labels, checked in code) and gmail_mark_read (read/unread is flipped back in one call, on exactly the reviewed message ids): each runs at once (Tier 0).
-      # gmail_trash's mode permanent permanently deletes only the reviewed message ids; mode trash moves the whole thread to Trash, recoverable for 30 days; gmail_untrash restores a trashed thread to the Inbox (removes TRASH, adds INBOX), leaving its other labels as they are. Rules for agents: skills calendar-changes, gmail-writes, docs-writes.
-      destructive: [ calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond, gmail_draft, gmail_send, gmail_label, gmail_mark_read, gmail_archive, gmail_trash, gmail_untrash, docs_write, drive_create_file, sheets_write, slides_write, sheets_share ]
+      # gmail_trash's mode permanent permanently deletes only the reviewed message ids; mode trash moves the whole thread to Trash, recoverable for 30 days; gmail_untrash restores a trashed thread to the Inbox (removes TRASH, adds INBOX), leaving its other labels as they are; gmail_restore_to_inbox puts an archived thread back in the Inbox (adds INBOX), and fails if Gmail did not. Rules for agents: skills calendar-changes, gmail-writes, docs-writes.
+      destructive: [ calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond, gmail_draft, gmail_send, gmail_label, gmail_mark_read, gmail_archive, gmail_restore_to_inbox, gmail_trash, gmail_untrash, docs_write, drive_create_file, sheets_write, slides_write, sheets_share ]
       unreviewed: [ gmail_label, gmail_mark_read ]
       # An agent's gmail_send ends with its signature (setting agent_signature), appended by the kernel before review; a draft is the owner's to finish, unsigned.
       signed: { gmail_send: body }

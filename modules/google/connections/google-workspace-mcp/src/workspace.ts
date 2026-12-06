@@ -881,6 +881,19 @@ export class Workspace {
   }
 
   /**
+   * Puts an archived thread back in the Inbox (the inverse of gmailArchive): adds INBOX only, leaving TRASH, its unread state and
+   * every other label as they are. `messageIds` binds the action as gmailArchive's does. Gmail answers a threads.modify that changed
+   * nothing with 200, so the thread's labels are read back: INBOX absent throws rather than report a restore that never happened.
+   */
+  async gmailRestoreToInbox(threadId: string, messageIds: string[]): Promise<{ thread_id: string; restored: true }> {
+    await this.assertSameMessages(threadId, messageIds);
+    await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/modify`, {}, { addLabelIds: ["INBOX"] });
+    const { labelIds = [] } = await this.g.get<{ labelIds?: string[] }>(`${GMAIL}/threads/${encodeURIComponent(threadId)}`, { format: "minimal" });
+    if (!labelIds.includes("INBOX")) throw new Error("Gmail did not put the thread back in the Inbox");
+    return { thread_id: threadId, restored: true };
+  }
+
+  /**
    * Before a permanent delete: every message the thread holds now must be one the caller read, and every id the caller names
    * must be this thread's (or already deleted, which is how a retry after a partial failure sees its own work). Nothing outside
    * the reviewed thread and ids can be reached, even by a mistyped `messageIds`.
