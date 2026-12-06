@@ -168,7 +168,8 @@ export function createApi(d: ApiDeps): (method: string, path: string, body: stri
         }
         const windowOpen = () => inWindow(m.quiet_start, m.quiet_end, new Date(), d.timeZone());
         const out = await runPatch(c, m, { mode, fingerprint: pin.fingerprint, ...(q.hash ? { hash: q.hash } : {}), ...(q.windowed && mode === "security" ? { windowOpen } : {}) });
-        const pending = out.ok && out.reboot_needed ? pendingId(await readRebootState(c)) : undefined;
+        // A failed read of the reboot state is a note on a patch that did install, not a failed patch.
+        const pending = out.ok && out.reboot_needed ? await readRebootState(c).then(pendingId, () => undefined) : undefined;
         return {
           ok: out.ok, action: "patch" as const, machine: m.name, text: patchText(out), fingerprint: out.fingerprint, installed: out.installed.map(word),
           stopped: out.stopped, reboot_needed: out.reboot_needed, ...(pending ? { pending_id: pending } : {}), ...(out.refused ? { refused: out.refused } : {}),

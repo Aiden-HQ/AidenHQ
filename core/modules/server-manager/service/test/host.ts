@@ -30,7 +30,7 @@ export const REBOOT_STATE = {
 };
 
 /** A stand-in ssh over the recorded fixture, with the answers the write path asks for (the exact-list simulation, dpkg, units). */
-export function fakeHost(i: { simulate?: string; estimate?: string; audit?: string; auditCode?: number; auditErr?: string; bootId?: string; units?: string; ua?: string; uaCode?: number; uaErr?: string; disk?: string; rebootPkgs?: string; installed?: string; lockBusy?: boolean; rebootLockBusy?: boolean; aptLock?: boolean; installedSeq?: string[]; fixture?: string; noBootDisk?: boolean; dropAfterOpen?: boolean } = {}) {
+export function fakeHost(i: { simulate?: string; estimate?: string; audit?: string; auditCode?: number; auditErr?: string; bootId?: string; units?: string; ua?: string; uaCode?: number; uaErr?: string; disk?: string; rebootPkgs?: string; installed?: string; lockBusy?: boolean; rebootLockBusy?: boolean; aptLock?: boolean; installedSeq?: string[]; fixture?: string; noBootDisk?: boolean; dropAfterOpen?: boolean; unitsFailAfterInstall?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), "sm-exec-"));
   mkdirSync(join(root, "tmp"));
   mkdirSync(join(root, "state"), { recursive: true });
@@ -76,6 +76,8 @@ export function fakeHost(i: { simulate?: string; estimate?: string; audit?: stri
     // The dpkg lock guard is stripped for the lookup only, so every expected command below is the same words it was.
     'const cmd = raw.split("flock -w 600 -x /var/lib/dpkg/lock-frontend ").join("").split("sudo -n flock --verbose -n -x /var/lib/dpkg/lock-frontend ").join("");',
     `fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ cmd: raw, key: args.includes("-i") }) + "\\n");`,
+    // The install has run once the calls log holds its command: a read of the units after that fails, as a dropped connection would.
+    `if (${JSON.stringify(i.unitsFailAfterInstall ?? false)} && cmd.startsWith("systemctl list-units") && fs.readFileSync(${JSON.stringify(calls)}, "utf8").includes("apt-get install")) { process.stderr.write("Connection reset by peer" + String.fromCharCode(10)); process.exit(255); }`,
     `if (${JSON.stringify(i.noBootDisk ?? false)} && cmd === "df -Pk /boot") { process.stderr.write("df: /boot: No such file or directory" + String.fromCharCode(10)); process.exit(1); }`,
     `if (${JSON.stringify(i.dropAfterOpen ?? false)} && cmd !== "true" && !cmd.includes("os-release")) { process.stderr.write("Connection reset by peer" + String.fromCharCode(10)); process.exit(255); }`,
     `if (${JSON.stringify(i.lockBusy ?? false)} && raw.startsWith("sudo -n flock --verbose -n -x /var/lib/dpkg/lock-frontend ")) { process.stderr.write("flock: failed to get lock" + String.fromCharCode(10)); process.exit(1); }`,

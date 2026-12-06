@@ -162,15 +162,20 @@ export async function runPatch(c: Connection, machine: Machine, req: PatchReques
     const beforeUnits = readout.services;
     const beforeStarts = await startTimes(c, beforeUnits);
     await c.exec(installCommand(rec.packages), TIMEOUTS.install);
-    const unitsAfter = parseUnits((await c.exec([...READ.units])).stdout);
-    const bootAfter = (await c.exec([...READ.bootId])).stdout.trim();
-    const rebootAfter = await c.probe([...READ.rebootFlag]);
-    const change = serviceChange({ units: beforeUnits, starts: beforeStarts }, { units: unitsAfter, starts: await startTimes(c, unitsAfter) });
-    return {
-      ...base, ok: true, installed: list, held: readout.holds, after: unitsAfter,
-      stopped: change.stopped, restarted: change.restarted, boot_id_after: bootAfter, reboot_needed: rebootAfter.code === 0,
-      detail: describe({ installed: list, held: readout.holds, stopped: change.stopped, restarted: change.restarted, unattended_upgrades: readout.unattended_upgrades }),
-    };
+    // From here the packages are installed: a read that fails afterwards is a note on a successful install, never a refusal that says nothing ran.
+    Object.assign(base, { ok: true, installed: list, held: readout.holds, detail: describe({ installed: list, held: readout.holds, stopped: [], restarted: [], unattended_upgrades: readout.unattended_upgrades }) });
+    try {
+      const unitsAfter = parseUnits((await c.exec([...READ.units])).stdout);
+      const bootAfter = (await c.exec([...READ.bootId])).stdout.trim();
+      const rebootAfter = await c.probe([...READ.rebootFlag]);
+      const change = serviceChange({ units: beforeUnits, starts: beforeStarts }, { units: unitsAfter, starts: await startTimes(c, unitsAfter) });
+      return {
+        ...base, after: unitsAfter, stopped: change.stopped, restarted: change.restarted, boot_id_after: bootAfter, reboot_needed: rebootAfter.code === 0,
+        detail: describe({ installed: list, held: readout.holds, stopped: change.stopped, restarted: change.restarted, unattended_upgrades: readout.unattended_upgrades }),
+      };
+    } catch (e) {
+      return { ...base, detail: `${base.detail}; the host's state could not be read afterwards (${stateOfError(e).detail}), so check it for a pending reboot` };
+    }
   } catch (e) {
     // A set that moved is not a failed patch: it is rethrown as itself, never flattened into a refusal.
     if (e instanceof StalePatch) throw e;

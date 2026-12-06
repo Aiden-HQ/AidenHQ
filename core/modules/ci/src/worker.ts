@@ -32,7 +32,9 @@ const CI_KEYS = ["ci_runners", "ci_runner_repos", "ci_org_runner_group", "github
 
 /**
  * A CI setting changed: a fresh registration request for every org that needs a runner (a token lasts an hour, so the row
- * is the desired state and never proof of a usable registration), a removal for each org that no longer does. The fleet
+ * is the desired state and never proof of a usable registration), and a `removed` row for each org that no longer does. A removal is the
+ * org leaving the set `ci_runners` reports: the updater stops placing runners for it, and each placed runner is ephemeral (it takes one
+ * job and deregisters itself), so no deregistration call exists or is needed. The fleet
  * org's runners join its Default group; another org's runners register only into the restricted group the owner named, and
  * wait (listed under `waiting`) until it is set, as the legacy runner refused to start without one.
  */

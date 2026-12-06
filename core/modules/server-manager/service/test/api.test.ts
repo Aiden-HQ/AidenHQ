@@ -138,6 +138,17 @@ test("a patch run installs exactly the named set, the simulation first, and says
   assert.ok(firstStart >= 0 && firstStart < inst, "every unit's start time is read before the install, so a maintainer script's restart is named");
 });
 
+test("a read that fails after the install is a note on a patch that ran, never a refusal that says nothing was installed", async () => {
+  const h = fakeHost({ unitsFailAfterInstall: true });
+  const s = service(h);
+  const check = (await s.call("POST", "/check", { name: "vm-one" })).body;
+  const out = (await s.run({ action: "patch", mode: "security", hash: check.plan.security.hash, fingerprint: PIN })).outcome;
+  assert.equal(out.ok, true, out.text);
+  assert.deepEqual(out.installed, ["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4", "tzdata=2024b-1ubuntu1.1"]);
+  assert.match(out.text, /could not be read afterwards/);
+  assert.equal(realInstalls(h).length, 1);
+});
+
 test("a run is idempotent by its id: asking again returns the record and runs nothing twice", async () => {
   const h = fakeHost();
   const s = service(h);
