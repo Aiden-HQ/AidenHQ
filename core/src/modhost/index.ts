@@ -20,6 +20,7 @@ import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, ty
 
 export type { Credential, CredentialStore } from "./credentials.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
+export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { publishModule, type LoadedModule, type ModuleDirs, type Registry } from "./registry.ts";

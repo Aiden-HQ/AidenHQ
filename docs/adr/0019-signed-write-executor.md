@@ -18,9 +18,12 @@ with no attempt). Phase 3a fills them from the module host.
   between intent and send (it becomes a live setting), so the recorded signature, not today's template, is the one
   checked. An owner's own action carries the owner's words and is not signed.
 - **Transports.**
-  - `mcp`: the kernel's own Streamable HTTP client (`mcp.ts`), one session per (connection, account), through the net
-    policy with the kernel-held credential. A session the server ended (404) is re-created and the request sent once;
-    a lost read is retried once on a new session; a lost write is never sent again.
+  - `mcp`: the MCP SDK's `Client` over its Streamable HTTP transport (`mcp.ts`), one session per (connection, account).
+    Its `fetch` is the net policy with the kernel-held credential, and it keeps each call's wire record (did the request
+    reach a socket, the reply, the status, the size), so the outcome comes from the wire, not the SDK's errors: a write
+    tells `not_sent` from `lost`. The SDK's server stream (GET) and redirects are refused. A session the server ended
+    (404) is re-created and the request sent once; a lost read is retried once on a new session; a lost write is never
+    sent again.
   - `worker`: the module's own write tool, invoked with the write's attempt, binding and effect key. The answer is
     recorded with a kernel receipt in `core.module_receipts`, which module logins cannot write; `status` proves the
     write from it after a restart, and a receipt already there is the result.
