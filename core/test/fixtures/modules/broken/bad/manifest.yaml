@@ -1,0 +1,8 @@
+protocol: 2
+name: bad
+title: Bad
+description: A module whose write tool declares no send.
+connections:
+  bad:
+    transport: { kind: worker }
+    tools: { write: [post] }

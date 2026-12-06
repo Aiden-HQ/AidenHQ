@@ -14,6 +14,8 @@ import type { SkillIndex } from "./skills.ts";
 // bytes. [R:core.context-per-item]
 
 export const THREAD_MAX = 40;
+// The core tools a recipe run keeps whatever its scope names: how it reports and ends.
+export const OUTCOME_TOOLS: ReadonlySet<string> = new Set(["report", "task_close"]);
 export const CHAT_HISTORY = 20;
 const CHAT_WINDOW_MS = 86_400_000;
 
@@ -21,7 +23,7 @@ export type ContextDeps = {
   prompts: Prompts;
   skills(): SkillIndex;
   facts(): Facts;
-  // The names of the loaded modules, for prompts' `modules` selector; phase 3a binds it to its module rows.
+  // The names of the loaded modules, for prompts' `modules` selector: the module host's `loaded()`.
   modules(): string[];
   // The core tools (connection `core`), always offered unless a recipe scope leaves them out.
   coreTools(): ToolView[];
@@ -39,6 +41,7 @@ const AgentRow = z.object({
   enabled: z.boolean(),
   settler: z.boolean(),
   max_parallel: z.number(),
+  module: z.string().nullable(),
   handbook: z.string(),
   skills: z.array(z.string()),
   chat_task: z.string().nullable(),
@@ -75,7 +78,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   const agent = AgentRow.parse(
     (
       await tx.query(
-        "select key, name, model, effort, enabled, settler, max_parallel, handbook, skills, chat_task from core.agents where workspace_id = $1 and id = $2",
+        "select key, name, model, effort, enabled, settler, max_parallel, module, handbook, skills, chat_task from core.agents where workspace_id = $1 and id = $2",
         [ref.ws, ref.agent],
       )
     ).rows[0],
@@ -94,7 +97,11 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     return toolView(t.connection, t.tool, { description: t.description, parameters: t.input_schema, access: t.access, fenced: t.fenced });
   });
   const scope = await scopeOf(tx, ref.ws, item.work_item);
-  const tools = [...granted, ...d.coreTools()].filter((t) => scope === null || scope.includes(`${t.connection}.${t.tool}`));
+  // A recipe run is offered what its scope names plus its outcome tools; owner chat is never offered a destructive tool
+  // (that work goes to a self-task, so the chat never waits on a decision). [R:core.no-chat-suspension]
+  const tools = [...granted, ...d.coreTools()].filter(
+    (t) => (scope === null || scope.includes(`${t.connection}.${t.tool}`) || (t.connection === "core" && OUTCOME_TOOLS.has(t.tool))) && !(chat && t.access === "destructive"),
+  );
   const names = new Set<string>();
   for (const t of tools) {
     if (names.has(t.name)) throw new Error(`two tools are offered as ${t.name}`);
@@ -197,7 +204,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     return s ? [{ id, summary: s.summary }] : [];
   });
   // Every agent on this loop is a crew agent (Engineers run through the coding harness), so `profile` is `crew`.
-  const fields = { profile: "crew", key: agent.key, name: agent.name, model: agent.model, effort: agent.effort, enabled: agent.enabled, settler: agent.settler, max_parallel: agent.max_parallel };
+  const fields = { profile: "crew", key: agent.key, name: agent.name, model: agent.model, effort: agent.effort, enabled: agent.enabled, settler: agent.settler, max_parallel: agent.max_parallel, module: agent.module };
   return {
     chat,
     context: {

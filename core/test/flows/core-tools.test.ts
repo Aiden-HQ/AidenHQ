@@ -1,0 +1,246 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AgentId, TaskId } from "../../src/kinds/index.ts";
+import { loadSkills } from "../../src/loop/index.ts";
+import { forget, note } from "../../src/memory/index.ts";
+import { comment, createTask, enqueue } from "../../src/work/index.ts";
+import { external } from "../fixture.ts";
+import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { until } from "../until.ts";
+
+// The core tools on the loop: tasks, reports, reminders, memory, skills, the advisor, fan-out and recipe scope.
+
+let w: LoopWorld | undefined;
+afterEach(async () => {
+  await w?.close();
+  w = undefined;
+});
+
+const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
+const outputs = (body: Record<string, unknown> | undefined) => inputOf(body).filter((i) => i["type"] === "function_call_output").map((i) => String(i["output"]));
+const childrenOf = async (l: LoopWorld, parent: TaskId) => l.q("select id, number, tools, status, assignee_agent_id, assignee_user_id from core.tasks where parent_id = $1 order by number", [parent]);
+
+// An agent with a chat task: created, its first run silent, then named its chat.
+async function chatAgent(l: LoopWorld, key: string): Promise<{ agent: AgentId; chat: TaskId }> {
+  const agent = await l.agent(key);
+  l.replyAs(agent, { events: answer("NO_REPLY") });
+  const chat = await l.task(agent, { title: "chat" });
+  await l.settled(chat);
+  await l.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
+  return { agent, chat };
+}
+const say = (l: LoopWorld, task: TaskId, body: string) => {
+  const by = l.owner;
+  return l.tx((x) => comment(x, task, { body, by }));
+};
+
+test("reminder never blocks chat, and the self-task delivers once", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w, "aiden");
+  const at = new Date(Date.now() + 3_600_000);
+  w.replyAs(agent, { events: calls(call("c1", "core__remind_at", { at: at.toISOString(), note: "call the bank" })) }, { events: answer("Reminder set.") });
+  await say(w, chat, "remind me in two seconds to call the bank");
+  await w.settled(chat, 2);
+  const [reminder] = await childrenOf(w, chat);
+  const self = TaskId.parse(reminder?.id);
+  expect(Math.abs(new Date((await w.pending(agent, self))?.due_at).getTime() - at.getTime())).toBeLessThan(1_000);
+
+  // The owner keeps chatting before the reminder is due: answered at once.
+  w.replyAs(agent, { events: answer("Hi again.") });
+  await say(w, chat, "hello?");
+  await w.settled(chat, 3);
+  expect((await w.attempts(self)).length).toBe(0);
+
+  // At its time the self-task reports on the chat and closes itself, waking nobody.
+  w.replyAs(agent, { events: calls(call("r1", "core__report", { body: "Reminder: call the bank." }), call("r2", "core__task_close", { status: "done" })) }, { events: answer("NO_REPLY") });
+  w.clock.offsetMs = 3_601_000;
+  await w.core.pass();
+  await until("the reminder is posted", async () => (await w?.comments(chat))?.some((c) => c.body === "Reminder: call the bank.") || undefined);
+  await w.settled(self);
+  const posted = (await w.comments(chat)).filter((c) => c.body === "Reminder: call the bank.");
+  expect(posted.map((c) => c.kind)).toEqual(["notice"]);
+  expect((await w.q("select status from core.tasks where id = $1", [self]))[0]?.status).toBe("done");
+  expect((await w.attempts(chat)).length).toBe(3);
+  expect((await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.done'", [chat])).length).toBe(0);
+}, 20_000);
+
+test("memory refuses what today refuses", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  const ws = w.ws;
+  let n = 0;
+  const key = () => ({ attempt: `x${n}`, effectKey: `k${n++}`, item: "item" });
+  const noted = (fact: string) => w?.tx((x) => note(x.tx, ws, agent, { fact, src: "WOR-1", day: "2026-12-06" }, key()));
+  expect(await noted("x".repeat(501))).toMatchObject({ code: "bad_fact" });
+  expect(await noted("```fenced```")).toMatchObject({ code: "refused" });
+  expect(await noted("# A heading")).toMatchObject({ code: "refused" });
+  expect(await noted("The deploy token is ghp_abcdefghijklmnopqrstuvwxyz0123")).toEqual({ ok: true });
+  expect((await w.q("select fact from core.memory where agent_id = $1", [agent]))[0]?.fact).toBe("The deploy token is [secret]");
+  expect(await noted("The signed report link is https://x.test/r?sig=abc123&id=4")).toEqual({ ok: true });
+  expect((await w.q("select fact from core.memory where agent_id = $1 order by at desc limit 1", [agent]))[0]?.fact).toBe("The signed report link is https://x.test/r?sig=…&id=4");
+  expect(await w.tx((x) => note(x.tx, ws, agent, { fact: "A plain fact.", src: "somewhere", day: "2026-12-06" }, key()))).toMatchObject({ code: "bad_source" });
+  expect(await noted("The owner flies on Fridays.")).toEqual({ ok: true });
+  expect(await noted("The owner flies home on Fridays twice a month.")).toEqual({ ok: true });
+  expect(await w.tx((x) => forget(x.tx, ws, agent, "on fridays", key()))).toMatchObject({ code: "ambiguous" });
+  expect(await noted("The owner flies")).toEqual({ ok: true });
+  expect(await w.tx((x) => forget(x.tx, ws, agent, "the owner flies", key()))).toEqual({ ok: true, forgotten: 1 });
+  expect(await w.tx((x) => forget(x.tx, ws, agent, "flies on fridays", key()))).toEqual({ ok: true, forgotten: 1 });
+  expect(await noted("The owner flies on Fridays")).toMatchObject({ code: "forgotten" });
+});
+
+test("a recipe run's core tools are its uses", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("recipe");
+  const scoped = (title: string, tools: string[]) =>
+    w?.tx(async (x) => {
+      const by = w?.owner ?? external;
+      const id = await createTask(x, { title, assignee: { agent }, by, authority: "owner" });
+      await x.tx.query("update core.tasks set tools = $2 where id = $1", [id, tools]);
+      return id;
+    });
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "child", assignee: { agent: "recipe" } })) }, { events: answer("NO_REPLY") });
+  const narrow = TaskId.parse(await scoped("narrow", ["core.report"]));
+  await w.settled(narrow);
+  expect(outputs(w.bodies().at(-1))[0]).toStartWith("error: unknown_tool");
+  expect(await childrenOf(w, narrow)).toEqual([]);
+  expect(JSON.stringify(w.bodies()[0]?.["tools"])).toContain("core__task_close");
+
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "child", assignee: { agent: "recipe" } })) }, { events: answer("NO_REPLY") });
+  const wide = TaskId.parse(await scoped("wide", ["core.task_create", "slack.read"]));
+  await w.settled(wide);
+  const [child] = await childrenOf(w, wide);
+  expect(child?.tools).toEqual(["core.task_create", "slack.read"]);
+});
+
+test("recipe scope reaches work on an existing task", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("intake");
+  const reader = await w.agent("reader");
+  await w.tool(agent, "slack", "slack_history");
+  await w.tool(agent, "slack", "slack_post", { access: "write" });
+  w.replyAs(agent, { events: answer("NO_REPLY") });
+  const standing = await w.task(agent, { title: "feed" });
+  await w.settled(standing);
+  w.replyAs(reader, { events: answer("NO_REPLY") });
+  const other = await w.task(reader, { title: "other" });
+  await w.settled(other);
+  const otherNumber = Number((await w.q("select number from core.tasks where id = $1", [other]))[0]?.number);
+  w.replyAs(agent, { events: calls(call("c1", "core__task_comment", { task: otherNumber, body: "look" })) }, { events: answer("NO_REPLY") });
+  w.replyAs(reader, { events: answer("NO_REPLY") });
+  await w.tx(async (x) => {
+    await enqueue(x, { agent, task: standing, key: "ev1", input: { sender: external, authority: "external", body: { kind: "event", text: "new message" } } });
+    await x.tx.query("update core.inputs set tools = $2 where task_id = $1 and key = 'ev1'", [standing, ["slack.slack_history", "core.task_comment"]]);
+  });
+  await w.settled(standing, 2);
+  const offered = JSON.stringify(w.bodies(agent).at(-2)?.["tools"] ?? []);
+  expect(offered).toContain("slack__slack_history");
+  expect(offered).not.toContain("slack__slack_post");
+  expect(offered).not.toContain("core__task_create");
+  const woke = await w.q("select tools from core.inputs where task_id = $1 and comment_id is not null", [other]);
+  expect(woke[0]?.tools).toEqual(["slack.slack_history", "core.task_comment"]);
+});
+
+test("skill_read serves only the agent's skills", async () => {
+  const root = mkdtempSync(join(tmpdir(), "kit-"));
+  try {
+    for (const name of ["brief", "other"]) {
+      mkdirSync(join(root, "skills", name), { recursive: true });
+      writeFileSync(join(root, "skills", name, "SKILL.md"), `---\ndescription: ${name} skill\n---\n\nBODY OF ${name.toUpperCase()}\n`);
+    }
+    w = await loopWorld({ skills: loadSkills([{ module: "kit", dir: root }]) });
+    const agent = await w.agent("a");
+    await w.q("update core.agents set skills = '{kit.brief}' where id = $1", [agent]);
+    w.replyAs(agent, { events: calls(call("c1", "core__skill_read", { id: "kit.brief" }), call("c2", "core__skill_read", { id: "kit.other" })) }, { events: answer("NO_REPLY") });
+    await w.settled(await w.task(agent));
+    const [mine, theirs] = outputs(w.bodies().at(-1));
+    expect(mine).toContain("BODY OF BRIEF");
+    expect(theirs).toStartWith("error: not_your_skill");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("advisor is limited to 5 per attempt and bills the attempt", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  const asks = Array.from({ length: 6 }, (_, i) => call(`c${i}`, "core__advisor_ask", { question: `q${i}` }));
+  w.replyAs(agent, { events: calls(...asks) }, ...Array.from({ length: 5 }, (_, i) => ({ events: answer(`advice ${i}`) })), { events: answer("NO_REPLY") });
+  const task = await w.task(agent);
+  await w.settled(task);
+  const outs = outputs(w.bodies().at(-1));
+  expect(outs.slice(0, 5)).toEqual(["advice 0", "advice 1", "advice 2", "advice 3", "advice 4"]);
+  expect(outs[5]).toStartWith("error: advisor_limit");
+  const run = String((await w.attempts(task))[0]?.id);
+  expect((await w.q("select 1 from core.spend where attempt_id = $1 and step like '%:advice'", [run])).length).toBe(5);
+});
+
+test("fan-out covers each item once and marks failures", async () => {
+  w = await loopWorld({ attempts: 2 });
+  const agent = await w.agent("a");
+  w.replyAs(
+    agent,
+    { events: calls(call("c1", "core__fanout_map", { instruction: "summarise", items: ["one", "two", "three"] })) },
+    { events: answer("A") },
+    { status: 500, body: "down" },
+    { events: answer("C") },
+    // The next model call fails once: the engine reruns the attempt, which replays the fan-out from its steps.
+    { status: 500, body: "down" },
+    { events: answer("NO_REPLY") },
+  );
+  const task = await w.task(agent);
+  await w.settled(task);
+  const fanned = w.bodies().filter((b) => JSON.stringify(b["input"]).includes("summarise") && !b["tools"]);
+  expect(fanned.length).toBe(3);
+  const out = outputs(w.bodies().at(-1))[0] ?? "";
+  expect(out.match(/not_covered/g)?.length).toBe(1);
+  expect((await w.attempts(task))[0]?.state).toBe("done");
+});
+
+test("Intake files once per conversation and closes on evidence", async () => {
+  w = await loopWorld();
+  const intake = await w.agent("intake");
+  w.replyAs(intake, { events: answer("NO_REPLY") });
+  const standing = await w.task(intake, { title: "feed" });
+  await w.settled(standing);
+  await w.q("insert into core.subscriptions (workspace_id, agent_id, task_id, kinds) values ($1, $2, $3, '{message.*}')", [w.ws, intake, standing]);
+  const batch = (key: string, text: string) => w?.tx((x) => enqueue(x, { agent: intake, task: standing, key, input: { sender: external, authority: "external", body: { kind: "message", conversation: "C", text } } }));
+
+  w.replyAs(intake, { events: calls(call("c1", "core__task_create", { title: "Reply to Sam about the offsite", assignee: "owner", markers: ["source:C"] })) }, { events: answer("Filed one task.") });
+  await batch("b1", "can you confirm the offsite date?");
+  await w.settled(standing, 2);
+  const number = Number((await w.q("select t.number from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'source:C'"))[0]?.number);
+
+  w.replyAs(
+    intake,
+    { events: calls(call("c2", "core__task_search", { marker: "source:C" })) },
+    { events: calls(call("c3", "core__task_close", { task: number, status: "done", note: "Sam got the date." })) },
+    { events: answer("Closed it on evidence.") },
+  );
+  await batch("b2", "thanks, the date works");
+  await w.settled(standing, 3);
+  expect(outputs(w.bodies().at(-2)).at(-1)).toContain(`#${number}`);
+  const filed = await w.q("select t.status, t.assignee_user_id from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'source:C'");
+  expect(filed.length).toBe(1);
+  expect(filed[0]?.status).toBe("done");
+  expect(filed[0]?.assignee_user_id).toBe(w.ownerId);
+  expect((await w.q("select status from core.tasks where id = $1", [standing]))[0]?.status).toBe("open");
+  expect((await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.done'", [standing])).length).toBe(0);
+});
+
+test("a standing task only ends the turn", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w, "aiden");
+  w.replyAs(agent, { events: calls(call("c1", "core__task_close", { status: "done" })) }, { events: answer("Here you go.") });
+  await say(w, chat, "close this");
+  await w.settled(chat, 2);
+  expect(outputs(w.bodies().at(-1))[0]).toStartWith("error: standing_task");
+  expect((await w.comments(chat)).map((c) => c.body)).toContain("Here you go.");
+  expect((await w.q("select status from core.tasks where id = $1", [chat]))[0]?.status).toBe("open");
+
+  w.replyAs(agent, { events: calls(call("c1", "core__task_close", { status: "done" })) }, { events: answer("Done with it.") });
+  const ordinary = await w.task(agent, { title: "ordinary" });
+  await w.settled(ordinary);
+  expect((await w.q("select status from core.tasks where id = $1", [ordinary]))[0]?.status).toBe("done");
+});

@@ -82,11 +82,7 @@ export type Response = z.infer<typeof Response>;
 // Error codes the kernel answers a host call with; a refusal never says more than which check failed.
 export const ERR = { refused: 1, failed: 2, timeout: 3, cancelled: 4, parse: -32700, method: -32601 } as const;
 
-// A success with no value goes out as `result: null`: JSON drops an undefined field, and the peer needs `result`.
-export const encode = (msg: unknown): string => {
-  const wire = typeof msg === "object" && msg !== null && "result" in msg && msg.result === undefined ? { ...msg, result: null } : msg;
-  return `${JSON.stringify(wire)}\n`;
-};
+export const encode = (msg: unknown): string => `${JSON.stringify(msg)}\n`;
 
 // Splits a byte stream into lines; a line over MAX_LINE bytes closes the connection (the caller's `tooLong`) before it
 // is dispatched. A partial line is kept in one growable buffer, so memory follows the line's size, not its chunk count.

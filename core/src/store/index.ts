@@ -110,6 +110,24 @@ async function listenOn(conn: pg.ClientConfig, channel: string, h: Listener, clo
   };
 }
 
+// A pool that logs in as `user` on DATABASE_URL's host, database and TLS settings, and refuses to start as anyone else.
+// A `user`, `password` or `options` URL parameter that could override the login is removed. For the per-schema module
+// and source logins, which hold no other role.
+export async function loginPool(databaseUrl: string, user: string, password: string, max: number): Promise<pg.Pool> {
+  const url = new URL(databaseUrl);
+  url.username = user;
+  url.password = password;
+  for (const k of ["user", "password", "options"]) url.searchParams.delete(k);
+  const pool = new pg.Pool({ connectionString: url.toString(), max });
+  pool.on("error", (err) => console.error(`store: ${user} database connection failed`, err.message));
+  const who = await pool.query("select current_user as u");
+  if (who.rows[0]?.u !== user) {
+    await pool.end();
+    throw new Error(`the database login came up as ${String(who.rows[0]?.u)}, not ${user}`);
+  }
+  return pool;
+}
+
 const MIGRATE_LOCK = 7_204_118_001;
 
 // Forward-only: files `NNNN_name.sql` apply in order. One run holds one advisory lock and one transaction, so a second

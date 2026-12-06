@@ -1,0 +1,9 @@
+protocol: 2
+name: needsdep
+title: Needs a dependency
+description: A module that imports an npm package.
+worker: { entry: src/main.ts }
+connections:
+  needsdep:
+    transport: { kind: worker }
+    tools: { read: [pad] }
