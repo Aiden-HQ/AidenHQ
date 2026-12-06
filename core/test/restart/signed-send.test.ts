@@ -4,11 +4,11 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { endsSigned } from "@aidenhq/core-sdk";
-import { argsDigest, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer, type SendAuth } from "@aidenhq/core-sdk/adapter";
+import { argsDigest, canonicalJson, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer, type SendAuth } from "@aidenhq/core-sdk/adapter";
 import { z } from "zod";
 import { WriteId, type TaskId } from "../../src/kinds/index.ts";
 import { adapterClient, fileVault, mcpCall } from "../../src/modhost/index.ts";
-import { agentSignature, canonical, DEFAULT_SIGNATURE, signText } from "../../src/writes/index.ts";
+import { agentSignature, DEFAULT_SIGNATURE, signText } from "../../src/writes/index.ts";
 import { until } from "../until.ts";
 import { gate, type Gate } from "./kill.ts";
 
@@ -72,7 +72,7 @@ async function world() {
   const ownerWrite = async (args: unknown) => {
     const id = randomUUID();
     const effectKey = `owner:${id}`;
-    const digest = createHash("sha256").update(canonical({ connection: "t", tool: "telegram_send", account: undefined, args, rendered: undefined })).digest("hex");
+    const digest = createHash("sha256").update(canonicalJson({ connection: "t", tool: "telegram_send", account: undefined, args, rendered: undefined })).digest("hex");
     await gw.db.owner.pool.query(
       `insert into core.writes (workspace_id, id, origin, connection, tool, args, digest, effect_key, authority, state)
        values ($1, $2, $3, 't', 'telegram_send', $4, $5, $6, 'owner', 'sending')`,
