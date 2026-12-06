@@ -12,7 +12,7 @@ import type { Billing } from "../runtime/index.ts";
 import type { SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import { Turn } from "../models/index.ts";
-import { type OwnerNotice, type UpdateTarget } from "./review.ts";
+import { type OwnerNotice, type Refusals, type UpdateTarget } from "./review.ts";
 import { createUpdateReviewer, githubDiff } from "./update-reviewer.ts";
 import { createUpdateLoop, socketCall, startUpdateLoop, updaterClient, type FullClient } from "./updater-client.ts";
 
@@ -27,11 +27,21 @@ export function socketClient(path: string): FullClient | undefined {
 /** An owner notice recorded once (the event's source id is the notice id), for the owner's channels to deliver. */
 export function ownerNotice(store: Store, ws: WorkspaceId): OwnerNotice {
   return {
-    async had(id) {
-      return (await store.pool.query("select 1 from events.log where workspace_id = $1 and source = 'core' and source_id = $2", [ws, `notice:${id}`])).rowCount === 1;
-    },
+
     async once(id, text) {
       await store.tx((tx) => append(tx, ws, { source: "core", sourceId: `notice:${id}`, kind: "notice.owner", actor: { kind: "system" }, body: { text, urgency: "normal" } }));
+    },
+  };
+}
+
+/** Refusals in `core.update_refusals`, keyed by manifest digest. */
+export function updateRefusals(store: Store, ws: WorkspaceId): Refusals {
+  return {
+    async has(sha) {
+      return (await store.pool.query("select 1 from core.update_refusals where workspace_id = $1 and manifest_sha256 = $2", [ws, sha])).rowCount === 1;
+    },
+    async add(t, reason) {
+      await store.pool.query("insert into core.update_refusals (workspace_id, manifest_sha256, release, reason) values ($1, $2, $3, $4) on conflict do nothing", [ws, t.manifestSha256, t.release, reason.slice(0, 2_000)]);
     },
   };
 }
@@ -65,6 +75,7 @@ export function startUpdates(d: Deps) {
     client: d.client,
     review,
     owner: ownerNotice(d.store, d.ws),
+    refusals: updateRefusals(d.store, d.ws),
     autoUpdate: () => d.view.get(d.ws, "auto_update") !== false && d.view.get(d.ws, "auto_update") !== "off",
     timezone: () => String(d.view.get(d.ws, "timezone") ?? "UTC"),
     now: d.now ?? (() => new Date()),

@@ -180,6 +180,8 @@ test("module services arrive as identifiers only, and the updater refuses to cla
   const named = await a.push({ module_services: [{ module: "svc", service: "echo" }] } as Partial<Config>);
   expect(named.state).toBe("failed");
   expect(named.detail).toContain("module services");
+  // The same (empty) list again is not a change: unrelated settings go through.
+  expect((await a.push({ timezone: "Asia/Dubai" })).state).toBe("applied");
   const w = setup();
   const withImage = await w.call("PUT", "/config", { revision: "r1", auto_update: true, timezone: "UTC", exposure: "local", foreign_enabled: [], module_services: [{ module: "svc", service: "echo", image: "evil" }] });
   expect(withImage.status).toBe(400);

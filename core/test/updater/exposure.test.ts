@@ -112,6 +112,16 @@ test("leaving public removes the rule the updater added, and only that one", asy
   expect(theirs.calls).not.toContain("ufw delete allow 443/tcp");
 });
 
+test("a failed ufw delete keeps the marker, so the next switch tries again", async () => {
+  const w = world({ ufw: "Status: active\n22/tcp ALLOW Anywhere" });
+  await applyExposure(w.ops, modes.public!);
+  const stuck: ExposureOps = { ...w.ops, run: async (argv) => (argv[1] === "delete" ? { code: 1, out: "", err: "boom" } : argv[0] === "ufw" ? { code: 0, out: "Status: active\n443/tcp ALLOW Anywhere", err: "" } : { code: 0, out: "", err: "" }) };
+  await expect(applyExposure(stuck, modes.local!)).rejects.toThrow("removing the 443 rule");
+  expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(true);
+  await applyExposure(w.ops, modes.local!);
+  expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(false);
+});
+
 test("a host with no ufw and no tailscale reads as inactive, not as a crash", async () => {
   const { exec } = await import("../../src/updater/index.ts");
   const r = await exec(["/nonexistent/aidenhq-test-binary"]);

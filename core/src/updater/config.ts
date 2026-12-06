@@ -15,10 +15,12 @@ const Stored = z.object({
   timezone: z.string(),
   deadman_url: z.string().nullable(),
   foreign_enabled: z.array(z.string()),
+  // The module services the owner's settings last placed (identifiers): an unchanged list in a push is not a change.
+  module_services: z.array(z.object({ module: z.string(), service: z.string() })).default([]),
   revision: z.string(),
 });
 export type StoredConfig = z.infer<typeof Stored>;
-export const DEFAULTS: StoredConfig = { auto_update: true, timezone: "UTC", deadman_url: null, foreign_enabled: [], revision: "" };
+export const DEFAULTS: StoredConfig = { auto_update: true, timezone: "UTC", deadman_url: null, foreign_enabled: [], module_services: [], revision: "" };
 
 export function configStore(dir: string) {
   const file = join(dir, "config.json");
@@ -75,10 +77,13 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
     const failed = (detail: string): ConfigResult => ({ revision: c.revision, state: "failed", detail });
     const mode = typeof c.exposure === "string" ? c.exposure : "local";
     if (mode === "gateway") return failed("gateway runs on the hosted platform: it has no updater");
-    if ((c.module_services ?? []).length) return failed("module services are placed by the module host's own apply, which this updater does not run yet");
     const dead = typeof c.deadman_url === "string" && c.deadman_url ? deadmanProblem(c.deadman_url) : null;
     if (dead) return failed(dead);
     const cur = d.config.read();
+    // Placing a module's own containers is not built here: a push that changes that list is refused; the same list again (every push
+    // carries it) is not a change, so unrelated settings still apply.
+    const services = (c.module_services ?? []).map((s) => `${s.module}/${s.service}`).sort();
+    if (JSON.stringify(services) !== JSON.stringify(cur.module_services.map((s) => `${s.module}/${s.service}`).sort())) return failed("module services are placed by the module host's own apply, which this updater does not run yet");
     try {
       let next: Exposure;
       try {
@@ -89,7 +94,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       const previous = d.exposure.read();
       const enabled = [...c.foreign_enabled].sort();
       const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort());
-      const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, revision: c.revision };
+      const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, module_services: cur.module_services, revision: c.revision };
       // The exposure switch is the commit point and runs last: the settings are written first and put back if it fails, so a revision
       // that reports failed leaves neither a new route nor new settings behind.
       if (changedForeign) await d.foreign(enabled);

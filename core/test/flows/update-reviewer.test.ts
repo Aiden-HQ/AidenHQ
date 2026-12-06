@@ -58,3 +58,22 @@ test("the manifest is part of the evidence, and each bounded try is asked as its
   expect(attempts).toEqual([1, 2]);
   expect(inputs[1]).toContain("c".repeat(64));
 });
+
+test("update refusals are kept by manifest digest in the database", async () => {
+  const { withDb } = await import("../harness.ts");
+  const { updateRefusals } = await import("../../src/lifecycle/index.ts");
+  const { WorkspaceId } = await import("../../src/kinds/index.ts");
+  const db = await withDb();
+  try {
+    const ws = WorkspaceId.parse(crypto.randomUUID());
+    await db.owner.pool.query("insert into core.workspaces (id) values ($1)", [ws]);
+    const r = updateRefusals(db.store, ws);
+    expect(await r.has(target.manifestSha256)).toBe(false);
+    await r.add(target, "posts the vault");
+    await r.add(target, "again");
+    expect(await r.has(target.manifestSha256)).toBe(true);
+    expect((await db.owner.pool.query("select reason from core.update_refusals")).rows).toEqual([{ reason: "posts the vault" }]);
+  } finally {
+    await db.drop();
+  }
+});

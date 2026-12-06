@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { inNightWindow } from "../updater/index.ts";
 import type { HostConfig, HostResult, UpdaterClient } from "../settings/index.ts";
-import { refusalId, reviewUpdate, type OwnerNotice, type UpdateReviewer } from "./review.ts";
+import { reviewUpdate, type OwnerNotice, type Refusals, type UpdateReviewer } from "./review.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
 const Alert = z.object({ id: z.string(), text: z.string(), at: z.string() });
@@ -82,6 +82,7 @@ export type UpdateLoopDeps = {
   client: FullClient;
   review: UpdateReviewer;
   owner: OwnerNotice;
+  refusals: Refusals;
   autoUpdate(): boolean;
   timezone(): string;
   now(): Date;
@@ -109,11 +110,10 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     const a = s.available;
     if (!a) return "nothing available";
     if (a.upgrade === "manual") return `${a.release} needs the installer: run it again`;
-    // A refusal is remembered in memory and, across a restart, by its owner notice: a rejected release is never installed by forgetting.
-    const target = { release: a.release, manifestSha256: a.manifest_sha256 };
-    if (refused.has(a.manifest_sha256) || (await d.owner.had?.(refusalId(target)))) return `${a.release} was refused by the review`;
+    // A refusal is kept by digest in the database: a rejected release is never installed by forgetting.
+    if (refused.has(a.manifest_sha256) || (await d.refusals.has(a.manifest_sha256))) return `${a.release} was refused by the review`;
     if (!now && !(d.autoUpdate() && inNightWindow(d.now(), d.timezone()))) return "waiting for the night window";
-    const verdict = await reviewUpdate(d.review, d.owner, { release: a.release, manifestSha256: a.manifest_sha256, compareUrl: link(s.running_kernel, a.kernel), running: { release: s.running ?? "none", kernel: s.running_kernel ?? "none" }, kernel: a.kernel, manifest: a.manifest });
+    const verdict = await reviewUpdate(d.review, d.owner, { release: a.release, manifestSha256: a.manifest_sha256, compareUrl: link(s.running_kernel, a.kernel), running: { release: s.running ?? "none", kernel: s.running_kernel ?? "none" }, kernel: a.kernel, manifest: a.manifest }, d.refusals);
     if (verdict !== "approved") {
       refused.add(a.manifest_sha256);
       return `${a.release} was refused: ${verdict.refused}`;

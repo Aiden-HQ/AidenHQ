@@ -63,7 +63,8 @@ function loop(p: ReturnType<typeof pair>, o: { auto?: boolean; now?: string; ver
   const l = createUpdateLoop({
     client: p.client,
     review: async (t) => (reviewed.push(t), o.verdict === "reject" ? { decision: "reject", reason: "posts the vault" } : { decision: "approve", reason: "clean" }),
-    owner: { once: async (id, text) => void (told.push(`${id}|${text}`), seen.add(id)), had: async (id) => seen.has(id) },
+    owner: { once: async (id, text) => void told.push(`${id}|${text}`) },
+    refusals: { has: async (sha) => seen.has(sha), add: async (t) => void seen.add(t.manifestSha256) },
     autoUpdate: () => o.auto ?? true,
     timezone: () => "Asia/Dubai",
     now: () => clock.t,
