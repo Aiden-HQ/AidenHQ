@@ -28,7 +28,7 @@ const INSTRUCTIONS =
 // --- Ports for interfaces of phases that have not merged (faked in tests). Absent, the tool refuses `not_wired`. ---
 
 export type ModuleRow = { name: string; description: string; tier: "official" | "local" | "third_party"; enabled: boolean; state: "loaded" | "refused" | "off"; why?: string };
-/** A module a saved marketplace lists at its pin (the Library's listing, `GET /api/modules`' `library`). */
+/** A module a saved marketplace lists at its pin and that isn't installed (the Library's listing). */
 export type LibraryRow = { name: string; marketplace: string; title: string; description: string; sha: string };
 /** 3a's `Registry` and Task 7's catalog: the installed modules, and the saved marketplaces' modules to browse. */
 export type ModulesPort = { list(ws: WorkspaceId): Promise<ModuleRow[]>; browse?(ws: WorkspaceId): Promise<LibraryRow[]> };
@@ -75,6 +75,8 @@ const oneOf = (...list: readonly string[]): Valid => {
 };
 const re = (r: RegExp): Valid => (s) => r.test(s);
 const any = (...vs: Valid[]): Valid => (s, k) => vs.some((v) => v(s, k));
+// A text's path in a route's answer: keys and indexes joined by dots, like "handbook" or "settings.3.value".
+const PATH = /^[A-Za-z0-9_.]{1,120}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const IDENT = /^T-\d{1,12}$/;
 const uuid = re(UUID);
@@ -92,10 +94,10 @@ const VALID = new Map<string, Valid>([
   ...["agent", "assignee", "filedBy"].map((k): [string, Valid] => [k, any(agentKey, uuid)]),
   ["key", any(agentKey, uuid, settingKey)],
   ["field", oneOf(...FIELDS)],
-  ...["cut", "part"].map((k): [string, Valid] => [k, any(uuid, oneOf("description", "args", "rendered"))]),
+  ...["cut", "part"].map((k): [string, Valid] => [k, any(uuid, re(PATH))]),
   ...["link", "connect_link", "add_connection"].map((k): [string, Valid] => [k, link]),
   ["position", re(/^\d{1,18}$/)],
-  ["next_cursor", re(/^\d{1,9}$/)],
+  ["next_cursor", re(/^[sk]?\d{1,9}$/)],
   ["digest", re(/^[0-9a-f]{16,128}$/)],
   ["status", oneOf("open", "waiting_owner", "done", "cancelled", "connected", "needs_connect", "problem", "disabled")],
   ["state", oneOf(...STATES)],
@@ -212,6 +214,20 @@ const newest = <T>(all: T[], cursor: string | undefined, limit: number) => {
   return { items: all.slice(start, end), next_cursor: start > 0 ? String(all.length - start) : null };
 };
 const fail = (r: unknown): r is Refusal => isRefusal(r);
+function cutLong(v: unknown, path: string, cut: string[]): unknown {
+  if (typeof v === "string" && v.length > PREVIEW_CHARS) return (cut.push(path), v.slice(0, PREVIEW_CHARS));
+  if (Array.isArray(v)) return v.map((x, i) => cutLong(x, path ? `${path}.${i}` : String(i), cut));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cutLong(x, path ? `${path}.${k}` : k, cut)]));
+  return v;
+}
+function textAt(v: unknown, path: string): string | undefined {
+  let at: unknown = v;
+  for (const k of path.split(".")) {
+    const o = Obj.safeParse(at);
+    at = o.success && Object.hasOwn(o.data, k) ? o.data[k] : Array.isArray(at) ? at[Number(k)] : undefined;
+  }
+  return typeof at === "string" ? at : undefined;
+}
 
 // The routes' answers, read back as the contract made them (each was parsed by its route's own output schema).
 const RosterRow = z.object({ id: z.string(), key: z.string(), name: z.string(), reportsTo: z.string().nullable(), hasChat: z.boolean() });
@@ -279,8 +295,8 @@ function boardTools(): OwnerTool[] {
           } else {
             const r = await c.call("GET", "/api/agents");
             if (fail(r)) return r;
-            // The team's lead: the one agent with a chat that reports to no one. Anything else asks for a name.
-            const leads = AgentsOut.parse(r).roster.filter((x) => x.reportsTo === null && x.hasChat);
+            // The team's lead: the one agent that reports to no one (its chat is made on the first message). Anything else asks for a name.
+            const leads = AgentsOut.parse(r).roster.filter((x) => x.reportsTo === null);
             const lead = leads.length === 1 ? leads[0] : undefined;
             if (!lead) return refuse("name_an_agent", "name the agent to ask: `fleet` lists them");
             key = lead.key;
@@ -296,7 +312,16 @@ function boardTools(): OwnerTool[] {
           const t = Issue.parse(r);
           const mine = t.comments.findIndex((m) => m.id === comment);
           // An agent's notice (the "I'll follow up here" acknowledgement) is no reply: keep waiting for its comment.
-          const after = mine < 0 ? [] : t.comments.slice(mine + 1).filter((m) => m.author.kind === "agent" && m.kind === "comment");
+          const isReply = (m: z.infer<typeof Comment>) => m.author.kind === "agent" && m.kind === "comment";
+          // The owner's messages still unanswered before this one are answered first: their replies are skipped. A reply
+          // that answers several at once leaves this call waiting, never handing back another message's answer.
+          let pending = 0;
+          for (let i = mine - 1; i >= 0; i--) {
+            const m = t.comments[i];
+            if (!m || isReply(m)) break;
+            if (m.author.kind === "me" || m.author.kind === "user") pending++;
+          }
+          const after = mine < 0 ? [] : t.comments.slice(mine + 1).filter(isReply).slice(pending);
           if (after.length) return { text: `Reply in ${t.identifier}.`, data: { chat: t.identifier, replied: true, reply: after.map((m) => m.body).join("\n\n") } };
           if (Date.now() >= deadline) return { text: `${t.identifier}: still working. Read the reply later with get_task.`, data: { chat: t.identifier, replied: false, reply: null } };
           await sleep(Math.min(500, Math.max(0, deadline - Date.now())));
@@ -306,17 +331,27 @@ function boardTools(): OwnerTool[] {
     ownerTool({
       name: "tasks",
       description: "Search and list tasks. `text` searches every task by meaning and keyword; `agent` lists that agent's work; otherwise the owner's own tasks by bucket (optionally one `bucket`).",
-      input: z.object({ text: z.string().trim().min(1).max(200).optional(), agent: z.string().max(200).optional(), bucket: Bucket.optional(), ...cursorIn }),
+      input: z.object({
+        text: z.string().trim().min(1).max(200).optional(),
+        agent: z.string().max(200).optional(),
+        bucket: Bucket.optional(),
+        ...cursorIn,
+        // A search's cursor names its ranking (`s` semantic, `k` keyword), so a page is never cut from a different ranking.
+        cursor: z.string().regex(/^[sk]?\d{1,9}$/).optional().describe("next_cursor from the previous call"),
+      }),
       access: "read",
       async run(c, a) {
         if (a.text) {
           // Search ranks its best SEARCH_MAX: one more than this page shows says whether another page exists.
-          const at = Number(a.cursor ?? 0);
-          const r = at >= SEARCH_MAX ? { rows: [], semantic: true } : await c.call("GET", "/api/search", { input: { q: a.text, limit: String(Math.min(SEARCH_MAX, at + a.limit + 1)) } });
+          const mode = a.cursor?.match(/^[sk]/)?.[0];
+          const at = Number(a.cursor?.replace(/^[sk]/, "") ?? 0);
+          const r = await c.call("GET", "/api/search", { input: { q: a.text, limit: String(Math.min(SEARCH_MAX, at + a.limit + 1)) } });
           if (fail(r)) return r;
           const s = z.object({ rows: z.array(Obj), semantic: z.boolean() }).parse(r);
-          const p = page(s.rows, a.cursor, a.limit);
-          return { text: `${p.items.length} tasks${s.semantic ? "" : " (keyword results only)"}.`, data: { tasks: p.items, semantic: s.semantic, next_cursor: p.next_cursor } };
+          if (mode && mode !== (s.semantic ? "s" : "k")) return refuse("ranking_changed", "the search's ranking changed since the last page (semantic search came or went): search again without a cursor");
+          const p = page(s.rows, String(at), a.limit);
+          const next = p.next_cursor === null ? null : `${s.semantic ? "s" : "k"}${p.next_cursor}`;
+          return { text: `${p.items.length} tasks${s.semantic ? "" : " (keyword results only)"}.`, data: { tasks: p.items, semantic: s.semantic, next_cursor: next } };
         }
         const agent = a.agent ? await agentOf(c, a.agent) : undefined;
         if (fail(agent)) return agent;
@@ -515,8 +550,9 @@ function boardTools(): OwnerTool[] {
     }),
     ownerTool({
       name: "fleet",
-      description: "The agents: the roster with what needs attention (failed, idle, behind), or one agent (`agent` = key, id or name) with its profile, handbook, rules, grants, settings and recent activity.",
-      input: z.object({ agent: z.string().max(200).optional() }),
+      description:
+        "The agents: the roster with what needs attention (failed, idle, behind), or one agent (`agent` = key, id or name) with its profile, handbook, rules, grants, settings and recent activity. A long text listed in `cut` (its path, like \"handbook\") reads whole with `part` and `offset`.",
+      input: z.object({ agent: z.string().max(200).optional(), part: z.string().regex(PATH).optional(), offset: z.number().int().min(0).default(0) }),
       access: "read",
       async run(c, a) {
         if (!a.agent) {
@@ -526,23 +562,28 @@ function boardTools(): OwnerTool[] {
         const g = await agentOf(c, a.agent);
         if (fail(g)) return g;
         const r = await c.call("GET", "/api/agents/:key", { params: { key: g.key } });
-        return fail(r) ? r : { text: `Agent ${g.key}.`, data: Obj.parse(r) };
+        if (fail(r)) return r;
+        if (a.part !== undefined) {
+          const text = textAt(r, a.part);
+          return text === undefined ? refuse("not_found", "no such text in this agent's profile") : partOf(a.part, text, a.offset);
+        }
+        // Long texts (the handbook, a long setting) come as previews, read whole by path.
+        const cut: string[] = [];
+        const shown = Obj.parse(cutLong(r, "", cut));
+        return { text: `Agent ${g.key}.`, data: { ...shown, ...(cut.length ? { cut } : {}) } };
       },
     }),
     ownerTool({
       name: "modules",
-      description: "Installed modules (name, description, tier, on or off). With `browse` (search text, may be empty): the modules the saved marketplaces offer, each with its marketplace and whether it is installed. With `name`: that module's row and its settings, each with its declaration, current value and revision (what change_settings takes as `base`); `name: \"core\"` reads the instance's own settings.",
+      description: "Installed modules (name, description, tier, on or off). With `browse` (search text, may be empty): the modules the saved marketplaces offer that aren't installed, each with its marketplace. With `name`: that module's row and its settings, each with its declaration, current value and revision (what change_settings takes as `base`); `name: \"core\"` reads the instance's own settings.",
       input: z.object({ name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}(?:@[a-z0-9_-]{1,63})?$/).optional(), browse: z.string().max(100).optional(), ...cursorIn }),
       access: "read",
       async run(c, a) {
         if (a.browse !== undefined) {
           const port = c.ports.modules;
           if (!port?.browse) return unwired("the marketplace listing");
-          const installed = new Set((await port.list(c.ws)).map((m) => m.name));
           const text = a.browse.trim().toLowerCase();
-          const all = (await port.browse(c.ws))
-            .filter((m) => !text || `${m.name} ${m.title} ${m.description}`.toLowerCase().includes(text))
-            .map((m) => ({ ...m, installed: installed.has(m.name) }));
+          const all = (await port.browse(c.ws)).filter((m) => !text || `${m.name} ${m.title} ${m.description}`.toLowerCase().includes(text));
           const p = page(all, a.cursor, a.limit);
           return { text: `${p.items.length} of ${all.length} marketplace modules.`, data: { modules: p.items, next_cursor: p.next_cursor } };
         }

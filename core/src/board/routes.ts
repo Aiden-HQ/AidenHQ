@@ -433,12 +433,20 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: ChatMessage,
       output: Posted,
-      // A message to a teammate is the owner's comment on that agent's chat task: the thread is the history.
+      // A message to a teammate is the owner's comment on that agent's chat task: the thread is the history. The first
+      // message makes the chat (its creation input held, so the message's input starts the one run).
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
-          const { rows } = await tx.query("select chat_task from core.agents where workspace_id = $1 and key = $2", [ctx.ws, ctx.params.key ?? ""]);
+          const { rows } = await tx.query("select id, name, chat_task from core.agents where workspace_id = $1 and key = $2 for update", [ctx.ws, ctx.params.key ?? ""]);
           if (!rows[0]) return notFound("agent");
-          const chat = TaskId.safeParse(rows[0].chat_task);
+          let chat = TaskId.safeParse(rows[0].chat_task);
+          if (!chat.success) {
+            const x = w(tx, ctx.ws);
+            const agent = AgentId.parse(rows[0].id);
+            const made = await createTask(x, { title: `Chat with ${String(rows[0].name)}`, assignee: { agent }, by: o.by, authority: await authorityFor(x, o.by), hold: true });
+            await tx.query("update core.agents set chat_task = $3 where workspace_id = $1 and id = $2", [ctx.ws, agent, made]);
+            chat = TaskId.safeParse(made);
+          }
           if (!chat.success) return refuse("no_chat", "this teammate has no chat yet");
           const t = await taskIn(tx, ctx.ws, chat.data);
           return t ? { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by }) } : notFound("chat");
