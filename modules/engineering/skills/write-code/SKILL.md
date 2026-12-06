@@ -20,7 +20,7 @@ description: "Sets how code is changed in any repository: starting the branch, P
 
 ## Build
 
-- Meet the rules before writing code: read `references/conventions-code.md` (the `engineering-standards` skill holds the same text, for agents that don't write code).
+- Meet the rules before writing code: read `references/conventions-code.md`, and `references/conventions-design.md` before a design decision or when a `design` rule id is cited to you (the `engineering-standards` skill holds the same text, for agents that don't write code).
 - Before building anything beyond a small fix, ask the advisor (`aidenhq advise`, when it is available) for the simplest design that
   meets the need: give it your plan, the facts you gathered and what the live system already records. Check its answer against
   the request and the evidence, then build the simplest design that meets the need (`[R:design.simplest]`), and ask again before
