@@ -1,0 +1,392 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { isRefusal, moduleRoutes, refusalBody, statusOf, type LibraryPort, type Route } from "../../src/board/index.ts";
+import { fetchLocal, fetchThirdParty, libraryListings, loadModules, marketplacesOf, pinnedRoots, writeHome, type FetchOpts, type ModuleDirs, type Registry, type Run } from "../../src/modhost/index.ts";
+import { installCoreTools, type ModuleFacts, type SettingsPorts } from "../../src/settings/index.ts";
+import type { ToolResult } from "../../src/writes/index.ts";
+import { world } from "../fixture.ts";
+import { until } from "../until.ts";
+
+const cleanups: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+  for (const c of cleanups.splice(0).reverse()) await c();
+});
+const temp = (prefix: string) => {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  cleanups.push(() => rmSync(d, { recursive: true, force: true }));
+  return d;
+};
+
+function sh(cwd: string, ...argv: string[]): string {
+  const r = Bun.spawnSync(argv, { cwd, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x.test", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x.test" }, stdin: "ignore" });
+  if (r.exitCode !== 0) throw new Error(`${argv.join(" ")}: ${r.stderr.toString()}`);
+  return r.stdout.toString().trim();
+}
+// A git repository the test commits files into; each commit returns its sha.
+function fakeRepo() {
+  const dir = temp("ahq-repo-");
+  sh(dir, "git", "init", "-q", "-b", "main");
+  return {
+    dir,
+    commit(files: Record<string, string>): string {
+      for (const [p, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(dir, p)), { recursive: true });
+        writeFileSync(join(dir, p), text);
+      }
+      sh(dir, "git", "add", "-A");
+      sh(dir, "git", "commit", "-q", "-m", "c");
+      return sh(dir, "git", "rev-parse", "HEAD");
+    },
+  };
+}
+const manifest = (name: string, extra = "") => `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A test module.\n${extra}`;
+
+// The core with a stand-in registry binding: the settings ports see the modules the last load found, as the runtime binds them.
+async function modulesWorld() {
+  let registry: Registry | undefined;
+  const facts = (): ModuleFacts[] =>
+    [...(registry?.modules.values() ?? [])].map((m) => ({ name: m.name, tier: m.tier, requires: [], settings: {}, writeTools: [], safeguard: false, foreign: false, validates: false, secrets: {} }));
+  const ports: SettingsPorts = { modules: () => facts(), ceilingOf: async (_tx, _ws, _agent, tools) => tools };
+  // The AI reviewer approves everything: only the rating decides whether the owner is asked.
+  const w = await world({ settings: ports, review: async () => ({ decision: "approve", reason: "looks fine" }) });
+  cleanups.push(() => w.close());
+  const root = temp("ahq-data-modules-");
+  const fetch: FetchOpts = { cacheDir: temp("ahq-cache-"), credentialHelper: "!false" };
+  const official = temp("ahq-official-");
+  const run = temp("ahq-run-");
+  let marketplaces: unknown = [];
+  const port: LibraryPort = { registry: () => registry, marketplaces: async () => marketplaces };
+  const routes = moduleRoutes({ store: w.core.store, settings: w.core.settings, modules: port, fetch, root });
+  const call = async (method: "GET" | "POST", path: string, input: unknown = {}, params: Record<string, string> = {}) => {
+    const r: Route | undefined = routes.find((x) => x.method === method && x.path === path);
+    if (!r) throw new Error(`no route ${method} ${path}`);
+    const out = await r.handle({ ws: w.ws, user: w.ownerId, via: "board", input, params, req: new Request("http://board.test/") });
+    if (isRefusal(out)) return { status: statusOf(out.code), body: refusalBody(out) };
+    return { status: 200, body: r.output.parse(JSON.parse(JSON.stringify(out))) };
+  };
+  const load = async (dirs: Partial<ModuleDirs> = {}) => {
+    registry = await loadModules(w.core.store, w.ws, { official, ...dirs }, { settings: { get: () => undefined }, bundles: { lib: run, out: join(run, "bundles"), sdk: join(run, "sdk.js"), builder: join(run, "bundle.ts") }, sandbox: { unavailable: "these modules run no worker" }, decl: { seed: writeHome, timezone: "UTC", now: () => new Date() } });
+    return registry;
+  };
+  // What the host does on `module.changed`: fetch every pinned source, then load.
+  const reload = async (instance?: { url: string }) => load({ pinned: await pinnedRoots(w.core.store, w.ws, { root, fetch, marketplaces: [], ...(instance ? { instance } : {}) }) });
+  const pin = async (name: string, value: unknown) => {
+    const cur = (await w.core.settings.read(w.ws, [{ kind: "module", module: name }]))[0];
+    return w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "module", module: name }, value, base: cur?.rev ?? 0 }], "board");
+  };
+  const tools = async (connection: string) => (await w.q("select tool from core.tools where workspace_id = $1 and connection = $2", [w.ws, connection])).map((r) => r.tool);
+  const row = async (name: string) => (await w.q("select tier, state, why, enabled, source from core.modules where workspace_id = $1 and name = $2", [w.ws, name]))[0];
+  return { ...w, root, fetch, call, load, reload, pin, row, tools, setMarketplaces: (m: unknown) => (marketplaces = m) };
+}
+
+const kitFiles = (handbook: string) => ({
+  "modules/kit/manifest.yaml": manifest(
+    "kit",
+    "agents:\n  kit-bot: { name: Kit Bot }\npages:\n  - { id: kit, title: Kit, view: 'ui://kit/page' }\nconnections:\n  kit:\n    transport: { kind: http, base: 'https://kit.test/api', auth: none }\n    tools: { read: [items] }\n",
+  ),
+  "modules/kit/agents/kit-bot/AGENTS.md": handbook,
+  "agents/kit-bot.md": "Instance rules for Kit Bot.",
+  "agents/someone-else.md": "Not kit's.",
+});
+
+test("a local module loads from the instance sha", async () => {
+  const w = await modulesWorld();
+  const repo = fakeRepo();
+  const instance = { url: repo.dir };
+  const c1 = repo.commit(kitFiles("Handbook one."));
+  const first = await fetchLocal(w.fetch, w.root, instance, "kit", c1);
+  if ("refused" in first) throw new Error(first.refused);
+  // The module and the rules its agents use, nothing else from the instance repo.
+  expect(readFileSync(join(first.dir, "..", "rules", "kit-bot.md"), "utf8")).toBe("Instance rules for Kit Bot.");
+  expect(existsSync(join(first.dir, "..", "rules", "someone-else.md"))).toBe(false);
+  expect(first.dir).toBe(join(w.root, "local", "kit", first.digest.slice("sha256:".length), "module"));
+
+  let reg = await w.load({ pinned: [{ name: "kit", tier: "local", dir: first.dir }] });
+  const kit = reg.modules.get("kit");
+  expect(kit?.tier).toBe("local");
+  expect(Object.keys(kit?.manifest.agents ?? {})).toEqual(["kit-bot"]);
+  expect(kit?.later.pages).toBeDefined();
+
+  expect(await w.pin("kit", { on: true, source: { repo: "acme/instance", path: "modules/kit", sha: c1, digest: first.digest } })).toMatchObject({ revision: expect.any(String) });
+  reg = await w.reload(instance);
+  expect(reg.modules.get("kit")?.dir).toBe(first.dir);
+  expect(await w.tools("kit")).toEqual(["items"]);
+
+  // Off, it isn't started and nothing still recorded reaches it; on again, it is back at its pin.
+  expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "kit" })).status).toBe(200);
+  reg = await w.reload(instance);
+  expect(reg.modules.has("kit")).toBe(false);
+  expect(await w.tools("kit")).toEqual([]);
+  expect((await w.call("POST", "/api/modules/:name", { on: true }, { name: "kit" })).status).toBe(200);
+  reg = await w.reload(instance);
+  expect(reg.modules.get("kit")?.dir).toBe(first.dir);
+  expect(await w.tools("kit")).toEqual(["items"]);
+
+  // A second commit changing the handbook is a `source` change; once saved, the new handbook loads.
+  const c2 = repo.commit({ "modules/kit/agents/kit-bot/AGENTS.md": "Handbook two." });
+  const second = await fetchLocal(w.fetch, w.root, instance, "kit", c2);
+  if ("refused" in second) throw new Error(second.refused);
+  expect(second.digest).not.toBe(first.digest);
+  reg = await w.reload(instance);
+  expect(reg.modules.get("kit")?.dir).toBe(first.dir);
+  expect(await w.pin("kit", { on: true, source: { repo: "acme/instance", path: "modules/kit", sha: c2, digest: second.digest } })).toMatchObject({ revision: expect.any(String) });
+  reg = await w.reload(instance);
+  const dir = reg.modules.get("kit")?.dir ?? "";
+  expect(dir).toBe(second.dir);
+  expect(readFileSync(join(dir, "agents", "kit-bot", "AGENTS.md"), "utf8")).toBe("Handbook two.");
+
+  // A missing folder is fetched again from the instance sha; one whose files changed since approval is refused, and kit stays off.
+  rmSync(join(second.dir, ".."), { recursive: true });
+  expect((await w.reload(instance)).modules.get("kit")?.dir).toBe(second.dir);
+  writeFileSync(join(second.dir, "agents", "kit-bot", "AGENTS.md"), "Tampered.");
+  reg = await w.reload(instance);
+  expect(reg.modules.has("kit")).toBe(false);
+  expect(await w.row("kit")).toMatchObject({ state: "refused", why: expect.stringContaining("differ from the approved digest") });
+  expect(await w.tools("kit")).toEqual([]);
+});
+
+test("a pin claims its name before an unpinned folder, and a module turned off keeps no agent", async () => {
+  const w = await modulesWorld();
+  const repo = fakeRepo();
+  const instance = { url: repo.dir };
+  const c1 = repo.commit(kitFiles("Pinned handbook."));
+  const pinned = await fetchLocal(w.fetch, w.root, instance, "kit", c1);
+  if ("refused" in pinned) throw new Error(pinned.refused);
+  // A checkout of the same module, not the approved revision.
+  const local = temp("ahq-local-");
+  mkdirSync(join(local, "kit", "agents", "kit-bot"), { recursive: true });
+  writeFileSync(join(local, "kit", "manifest.yaml"), kitFiles("")["modules/kit/manifest.yaml"]);
+  writeFileSync(join(local, "kit", "agents", "kit-bot", "AGENTS.md"), "Checkout handbook.");
+  await w.load({ local, pinned: [{ name: "kit", tier: "local", dir: pinned.dir }] });
+  await w.pin("kit", { on: true, source: { repo: "acme/instance", path: "modules/kit", sha: c1, digest: pinned.digest } });
+  const reg = await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance }) });
+  expect(reg.modules.get("kit")?.dir).toBe(pinned.dir);
+  const enabled = async () => (await w.q("select enabled from core.agents where workspace_id = $1 and key = 'kit-bot'", [w.ws]))[0]?.enabled;
+  expect(await enabled()).toBe(true);
+
+  expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "kit" })).status).toBe(200);
+  const off = await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance }) });
+  expect(off.modules.has("kit")).toBe(false);
+  expect(await enabled()).toBe(false);
+  expect(await w.tools("kit")).toEqual([]);
+  // On again: the pinned revision's agent and tools come back.
+  expect((await w.call("POST", "/api/modules/:name", { on: true }, { name: "kit" })).status).toBe(200);
+  await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance }) });
+  expect(await enabled()).toBe(true);
+  expect(await w.tools("kit")).toEqual(["items"]);
+});
+
+test("approving one module leaves another on its pin", async () => {
+  const w = await modulesWorld();
+  const repo = fakeRepo();
+  const instance = { url: repo.dir };
+  const c1 = repo.commit({ "modules/alpha/manifest.yaml": manifest("alpha"), "modules/alpha/notes.md": "a1", "modules/beta/manifest.yaml": manifest("beta"), "modules/beta/notes.md": "b1" });
+  const pins: Record<string, { dir: string; digest: string }> = {};
+  for (const name of ["alpha", "beta"]) {
+    const got = await fetchLocal(w.fetch, w.root, instance, name, c1);
+    if ("refused" in got) throw new Error(got.refused);
+    pins[name] = got;
+  }
+  await w.load({ pinned: Object.entries(pins).map(([name, p]) => ({ name, tier: "local" as const, dir: p.dir })) });
+  for (const [name, p] of Object.entries(pins)) await w.pin(name, { on: true, source: { repo: "acme/instance", path: `modules/${name}`, sha: c1, digest: p.digest } });
+
+  const c2 = repo.commit({ "modules/alpha/notes.md": "a2", "modules/beta/notes.md": "b2" });
+  const alpha2 = await fetchLocal(w.fetch, w.root, instance, "alpha", c2);
+  if ("refused" in alpha2) throw new Error(alpha2.refused);
+  await w.pin("alpha", { on: true, source: { repo: "acme/instance", path: "modules/alpha", sha: c2, digest: alpha2.digest } });
+
+  const reg = await w.reload(instance);
+  expect(readFileSync(join(reg.modules.get("alpha")?.dir ?? "", "notes.md"), "utf8")).toBe("a2");
+  expect(reg.modules.get("beta")?.dir).toBe(pins.beta?.dir);
+  expect(readFileSync(join(reg.modules.get("beta")?.dir ?? "", "notes.md"), "utf8")).toBe("b1");
+});
+
+// A marketplace repository with one good module, entries that must be refused, and a module whose tree holds a `..`
+// entry (git stores one if asked; `git archive` would write it outside the folder).
+function fakeMarketplace(): { url: string; sha: string } {
+  const repo = fakeRepo();
+  const sha = repo.commit({
+    "marketplace.json": JSON.stringify({
+      plugins: [
+        { name: "gadget", source: "./gadget" },
+        { name: "branchy", source: { source: "git-subdir", url: "https://github.com/acme/mods.git", path: "branchy", sha: "main" } },
+        { name: "shorty", source: { source: "git-subdir", url: "https://github.com/acme/mods.git", path: "shorty", sha: "abc1234" } },
+        { name: "climber", source: "./../gadget" },
+        { name: "elsewhere", source: { source: "git-subdir", url: "https://evil.example/mods.git", path: "x", sha: "a".repeat(40) } },
+        { name: "nearby", source: { source: "url", url: repo.dir, sha: "a".repeat(40) } },
+        { name: "sneaky", source: "./sneaky" },
+        { name: "linky", source: "./linky" },
+        { name: "subby", source: "./subby" },
+        { name: "imposter", source: "./gadget" },
+        { name: "packaged", source: { source: "npm", package: "gadget" } },
+        { name: "Not A Name", source: "./gadget" },
+      ],
+    }),
+    "gadget/manifest.yaml": manifest("gadget"),
+  });
+  const git = (...a: string[]) => sh(repo.dir, "git", ...a);
+  const blob = (text: string) => {
+    const f = join(repo.dir, ".blob");
+    writeFileSync(f, text);
+    return git("hash-object", "-w", f);
+  };
+  const mktree = (lines: string[]) => {
+    writeFileSync(join(repo.dir, ".tree"), `${lines.join("\n")}\n`);
+    return sh(repo.dir, "sh", "-c", "git mktree < .tree");
+  };
+  const up = mktree([`100644 blob ${blob("escaped")}\tevil`]);
+  const sneaky = mktree([`100644 blob ${blob(manifest("sneaky"))}\tmanifest.yaml`, `040000 tree ${up}\t..`]);
+  const linky = mktree([`100644 blob ${blob(manifest("linky"))}\tmanifest.yaml`, `120000 blob ${blob("/etc/passwd")}\tpasswd`]);
+  const subby = mktree([`100644 blob ${blob(manifest("subby"))}\tmanifest.yaml`, `160000 commit ${sha}\tvendored`]);
+  const rootLines = git("ls-tree", sha).split("\n");
+  const tree = mktree([...rootLines, `040000 tree ${sneaky}\tsneaky`, `040000 tree ${linky}\tlinky`, `040000 tree ${subby}\tsubby`]);
+  const crafted = git("commit-tree", tree, "-p", sha, "-m", "crafted");
+  return { url: repo.dir, sha: crafted };
+}
+
+test("a pinned module installs from its sha", async () => {
+  const w = await modulesWorld();
+  const mkt = fakeMarketplace();
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: mkt.sha }]);
+
+  const listed = await w.call("GET", "/api/modules");
+  expect(listed.status).toBe(200);
+  expect(listed.body).toMatchObject({ library: [{ name: "gadget", marketplace: "acme" }] });
+
+  const installed = await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget" });
+  expect(installed).toMatchObject({ status: 200, body: { revision: expect.any(String) } });
+  const row = await w.row("gadget");
+  expect(row).toMatchObject({ tier: "third-party", enabled: true, source: { marketplace: "acme" } });
+  const sha = String(row?.source?.sha);
+  expect(sha).toMatch(/^[0-9a-f]{40}$/);
+  expect(existsSync(join(w.root, "third-party", "gadget", sha, "manifest.yaml"))).toBe(true);
+  const reg = await w.load({ pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [] }) });
+  expect(reg.modules.get("gadget")?.tier).toBe("third-party");
+  expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", on: true, running: true, tier: "third-party" }], library: [] } });
+
+  // Turning it off and on keeps its pinned source.
+  expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "gadget" })).status).toBe(200);
+  expect(await w.row("gadget")).toMatchObject({ enabled: false, source: { marketplace: "acme", sha } });
+  expect((await w.call("POST", "/api/modules/:name", { on: true }, { name: "gadget" })).status).toBe(200);
+  expect(await w.row("gadget")).toMatchObject({ enabled: true, source: { marketplace: "acme", sha } });
+
+  const refusals: [string, string][] = [
+    ["branchy", "40-character sha"],
+    ["shorty", "40-character sha"],
+    ["climber", "relative path inside the repository"],
+    ["elsewhere", "https on github.com"],
+    ["nearby", "https on github.com"],
+    ["sneaky", "leave the folder"],
+    ["linky", "symlinks and submodules are refused"],
+    ["subby", "symlinks and submodules are refused"],
+    ["imposter", "its manifest names gadget, not imposter"],
+    ["packaged", "is not supported"],
+  ];
+  for (const [name, why] of refusals) {
+    const r = await w.call("POST", "/api/library/install", { marketplace: "acme", name });
+    expect(r).toMatchObject({ status: 422, body: { code: "fetch_refused", why: expect.stringContaining(why) } });
+    expect(await w.row(name)).toBeUndefined();
+    expect(existsSync(join(w.root, "third-party", name))).toBe(false);
+  }
+  expect(existsSync(join(w.root, "..", "evil"))).toBe(false);
+  const after = await w.load({ pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [] }) });
+  expect([...after.modules.keys()]).toEqual(["gadget"]);
+
+  // A missing folder is fetched again at the pinned sha through its marketplace; with no marketplace it stays off.
+  const acme = marketplacesOf([{ name: "acme", source: { source: "url", url: mkt.url }, sha: mkt.sha }]);
+  rmSync(join(w.root, "third-party", "gadget"), { recursive: true });
+  expect((await w.load({ pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: acme }) })).modules.has("gadget")).toBe(true);
+  expect(existsSync(join(w.root, "third-party", "gadget", sha, "manifest.yaml"))).toBe(true);
+  rmSync(join(w.root, "third-party", "gadget"), { recursive: true });
+  expect((await w.load({ pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [] }) })).modules.has("gadget")).toBe(false);
+  expect(await w.row("gadget")).toMatchObject({ state: "refused", why: expect.stringContaining("no marketplace acme") });
+
+  // A marketplace pinned at a branch name is refused whole: nothing is listed or installed from it.
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: "main" }]);
+  expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { library: [], problems: [expect.stringContaining("40-character sha")] } });
+  expect(await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget" })).toMatchObject({ status: 422, body: { why: expect.stringContaining("40-character sha") } });
+}, 30_000);
+
+test("a saved marketplace at its sha lists its modules", async () => {
+  const w = await modulesWorld();
+  const mkt = fakeMarketplace();
+  const url = "https://github.com/acme/market";
+  await w.q("insert into core.marketplaces (workspace_id, name, url, sha) values ($1, 'acme', $2, $3)", [w.ws, url, mkt.sha]);
+  // The saved https address is served from the local repository: nothing leaves the machine.
+  const local: Run = async (argv, o) => {
+    const p = Bun.spawnSync(argv.map((a) => (a === url ? mkt.url : a)), { env: o.env, stdin: "ignore" });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    return Buffer.from(p.stdout);
+  };
+  const got = await libraryListings(w.core.store, w.ws, { ...w.fetch, run: local });
+  expect(got.listings).toEqual([{ name: "gadget", marketplace: "acme", title: "gadget", description: "A test module.", sha: mkt.sha }]);
+  expect(got.problems.length).toBeGreaterThan(0);
+}, 30_000);
+
+test("the credential helper and local paths reach only a repository the owner named", async () => {
+  const w = await modulesWorld();
+  const repo = fakeRepo();
+  const sha = repo.commit({ "manifest.yaml": manifest("probe") });
+  const seen: string[][] = [];
+  // Records every git command; a network fetch fails here instead of leaving the machine.
+  const recording: Run = async (argv, o) => {
+    seen.push(argv);
+    if (argv.includes("fetch") && argv.some((a) => a.startsWith("https://"))) throw new Error("offline");
+    const p = Bun.spawnSync(argv, { env: o.env, stdin: "ignore" });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    return Buffer.from(p.stdout);
+  };
+  const f: FetchOpts = { ...w.fetch, credentialHelper: "!owner-helper", run: recording };
+  const fetches = () => seen.filter((a) => a.includes("fetch"));
+
+  expect(await fetchThirdParty(f, w.root, "probe", { url: repo.dir, path: "", sha, owned: true })).toEqual({ dir: join(w.root, "third-party", "probe", sha) });
+  for (const a of fetches()) {
+    expect(a).toContain("credential.helper=!owner-helper");
+    expect(a).toContain("protocol.file.allow=always");
+  }
+
+  seen.length = 0;
+  expect(await fetchThirdParty(f, w.root, "remote", { url: "https://github.com/acme/remote.git", path: "", sha: "b".repeat(40) })).toMatchObject({ refused: expect.any(String) });
+  expect(fetches().length).toBeGreaterThan(0);
+  for (const a of fetches()) {
+    expect(a).toContain("credential.helper=");
+    expect(a.some((x) => x.includes("owner-helper"))).toBe(false);
+    expect(a).toContain("protocol.file.allow=never");
+    expect(a).toContain("protocol.allow=never");
+    expect(a).toContain("--no-recurse-submodules");
+  }
+
+  // A well-formed sha the repository doesn't hold is refused.
+  expect(await fetchThirdParty(f, w.root, "probe", { url: repo.dir, path: "", sha: "c".repeat(40), owned: true })).toMatchObject({ refused: expect.stringContaining("has no commit") });
+  expect(existsSync(join(w.root, "third-party", "probe", "c".repeat(40)))).toBe(false);
+
+  // A local path not named by the owner is not readable at all.
+  seen.length = 0;
+  const other = fakeRepo();
+  const otherSha = other.commit({ "manifest.yaml": manifest("other") });
+  expect(await fetchThirdParty(f, w.root, "other", { url: other.dir, path: "", sha: otherSha })).toMatchObject({ refused: expect.any(String) });
+  expect(existsSync(join(w.root, "third-party", "other"))).toBe(false);
+});
+
+test("an agent turning on an installed third-party module waits for the owner, before the host has loaded it", async () => {
+  const w = await modulesWorld();
+  const mkt = fakeMarketplace();
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: mkt.sha }]);
+  expect((await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget" })).status).toBe(200);
+  const sha = String((await w.row("gadget"))?.source?.sha);
+  expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "gadget" })).status).toBe(200);
+
+  await w.core.store.tx((tx) => installCoreTools(tx, w.ws));
+  const agent = await w.agent("aiden");
+  for (const t of ["change_settings", "change_authority"]) await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', $3)", [w.ws, agent, t]);
+  const results: ToolResult[] = [];
+  const rev = (await w.core.settings.read(w.ws, [{ kind: "module", module: "gadget" }]))[0]?.rev ?? 0;
+  const args = { changes: [{ subject: { kind: "module", module: "gadget" }, value: { on: true, source: { marketplace: "acme", sha } }, base: rev }] };
+  w.bodies.set(agent, async (ctx) => (results.push(await ctx.tool("change", { connection: "core", tool: "change_authority", args })), {}));
+  const task = await w.task(agent);
+  // The registry knows nothing of gadget yet; its row says third-party, so the reviewer's approve goes to the owner.
+  await until("an owner decision", async () => (await w.q("select 1 from core.decisions where state = 'pending' and write_id in (select id from core.writes where task_id = $1)", [task])).length > 0);
+  expect(await w.row("gadget")).toMatchObject({ enabled: false });
+});
