@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { HomeView } from "../src/Home";
+import { dayOf } from "../src/own-tasks";
 import { clearCache, load } from "../src/cache";
 import { QUERIES } from "../src/queries";
 import type { Home } from "../src/kernel-home";
@@ -47,7 +48,7 @@ const settle = async (n = 6) => {
 const key = async (k: string) => (await act(async () => void document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }))), await settle(3));
 
 /** Mounts Home against a stub kernel; `route` answers first (return undefined to fall through). */
-async function mount(route: (path: string, method: string, body: unknown) => unknown = () => undefined, home: () => Home = () => base) {
+async function mount(route: (path: string, method: string, body: unknown) => unknown = () => undefined, home: () => Home = () => base, extra: Record<string, unknown> = {}) {
   const sent: Sent[] = [];
   stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
@@ -68,7 +69,7 @@ async function mount(route: (path: string, method: string, body: unknown) => unk
   const el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
-  await act(async () => root!.render(createElement(HomeView, { name: "Alex", onSignIn: () => {}, toast: (t, a) => (toasts.push(t), a && toastActions.push(a)), mobile: false, timezone: "UTC", front: true })));
+  await act(async () => root!.render(createElement(HomeView, { name: "Alex", onSignIn: () => {}, toast: (t, a) => (toasts.push(t), a && toastActions.push(a)), mobile: false, timezone: "UTC", front: true, ...extra })));
   await settle();
   return { el, sent, toasts, toastActions };
 }
@@ -258,5 +259,103 @@ describe("Home", () => {
     expect(el.querySelector(".gs-count")?.textContent).toBe("0 of 3 done");
     await act(async () => [...el.querySelectorAll<HTMLButtonElement>(".gs-card button")].find((b) => b.textContent === "Finish setup")!.click());
     expect(post(sent, "/api/get-started")).toHaveLength(1);
+  });
+
+  it("shows Today beside Since with its events and Prep ready on the ones with prep", async () => {
+    const today = { timezone: "UTC", events: [{ id: "e1", start: "2026-12-07T10:00:00Z", title: "Leadership sync", all_day: false, prep: "WOR-70" }, { id: "e2", start: "2026-12-07T14:00:00Z", title: "1:1 Priya", all_day: false }] };
+    (window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM.setURL("http://localhost/");
+    const { el } = await mount(undefined, () => ({ ...base, today }));
+    const card = [...el.querySelectorAll(".ui-sc")].find((c) => c.querySelector("h2")?.textContent === "Today")!;
+    expect(card.textContent).toContain("2 events");
+    expect(card.textContent).toContain("Leadership sync");
+    expect(card.textContent).toContain("1:1 Priya");
+    const prep = [...card.querySelectorAll("a")].filter((a) => a.textContent === "Prep ready");
+    expect(prep.map((a) => a.getAttribute("href"))).toEqual(["#/t/WOR-70"]);
+    expect(card.closest(".home-pair")?.textContent).toContain("Since you last looked");
+  });
+
+  it("groups Since by teammate with +N more, and All N opens every item and Fewer closes it", async () => {
+    const at = (m: number) => `2026-12-07T07:${String(m).padStart(2, "0")}:00Z`;
+    const item = (m: number, a: typeof agent | null, text: string) => ({ text: { text, untrusted: false }, at: at(m), task: task(m, text), agent: a, kind: "fyi" as const });
+    const rhea = { key: "rhea", name: "Rhea" };
+    const items = [item(50, agent, "Shipped export"), item(40, agent, "Fixed timeout"), item(30, rhea, "Sent digest")];
+    const { el } = await mount(undefined, () => ({ ...base, since: { ...base.since, total: 3, items } }));
+    const rows = [...el.querySelectorAll(".home-since-all, .ui-sc")].find((c) => c.querySelector("h2")?.textContent === "Since you last looked")!;
+    expect(rows.querySelectorAll(".ui-digest-row")).toHaveLength(2);
+    expect(rows.textContent).toContain("+1 more");
+    const toggle = () => [...rows.querySelectorAll<HTMLButtonElement>("button")].find((b) => /^(All 3|Fewer)/.test(b.textContent ?? ""))!;
+    await act(async () => toggle().click());
+    expect(rows.querySelectorAll(".ui-digest-row")).toHaveLength(3);
+    expect(toggle().textContent).toBe("Fewer");
+    await act(async () => toggle().click());
+    expect(rows.querySelectorAll(".ui-digest-row")).toHaveLength(2);
+  });
+
+  it("shows a project tag and the Carried marker on Your day rows", async () => {
+    const card = (id: string, projectId: string | null, carried?: number) => ({ id, identifier: `WOR-${id}`, title: `Task ${id}`, status: "todo", priority: "none", labels: [], assignee: "me", assigneeName: "Alex", filedBy: null, unread: false, createdAt: "2026-12-01T00:00:00Z", activityAt: "2026-12-01T00:00:00Z", carried, projectId, parent: null });
+    const board = { buckets: { today: [card("1", "p1", 2), card("2", null)], triage: [], upcoming: [], tomorrow: [], later: [], backlog: [] }, projects: [{ id: "p1", name: "Launch" }] };
+    const { el } = await mount(undefined, undefined, { day: { ...dayOf(board as never), open: () => {} }, onDone: () => {} });
+    const rows = [...el.querySelectorAll(".home-day-row")];
+    expect(rows[0]!.querySelector(".home-day-chip")?.textContent).toBe("Launch");
+    expect(rows[0]!.querySelector(".home-day-when")?.textContent).toBe("Carried 2d");
+    expect(rows[1]!.querySelector(".home-day-chip")).toBeNull();
+  });
+
+  describe("Select", () => {
+    const second = { ...decisionRow, id: "w2", decision: { id: "d2", state: "pending" as const, digest: "sha256:aaaa", expiresAt: "2026-12-09T00:00:00Z" }, tool: "delete_thread", connection: "gmail" };
+    const two = (): Home => ({ ...base, needs: { total: 3, rows: [...base.needs.rows, { kind: "approval", id: "d2", since: "2026-12-07T05:00:00Z", task: null, agent, decision: second }] } });
+    const whole = (path: string, method: string) => {
+      const m = /^\/api\/writes\/(w\d)\?full=true$/.exec(path);
+      if (!m || method !== "GET") return undefined;
+      const digest = m[1] === "w1" ? "sha256:9f2c" : "sha256:aaaa";
+      return answer({ id: m[1], sentence: "Do it", decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "x", tool: "t", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: false }, digest, outcome: null });
+    };
+    const button = (el: ParentNode, label: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.startsWith(label))!;
+    const pickBoth = async (el: HTMLElement) => {
+      await act(async () => button(el, "Select").click());
+      const boxes = [...el.querySelectorAll<HTMLInputElement>(".home-pick")];
+      expect(boxes).toHaveLength(2);
+      for (const b of boxes) await act(async () => b.click());
+    };
+
+    it("rejects the ticked cards, one decision each", async () => {
+      const { el, sent } = await mount(whole, two);
+      await pickBoth(el);
+      await act(async () => button(el, "Reject").click());
+      await settle();
+      expect(post(sent, "/api/decisions/d1/decide")[0]?.body).toEqual({ digest: "sha256:9f2c", decision: "reject" });
+      expect(post(sent, "/api/decisions/d2/decide")[0]?.body).toEqual({ digest: "sha256:aaaa", decision: "reject" });
+    });
+
+    it("approves all only after every whole request has loaded with its digest", async () => {
+      let hold: ((v: unknown) => void) | undefined;
+      const gate = (path: string, method: string) => (path === "/api/writes/w2?full=true" && method === "GET" ? new Promise((r) => (hold = r)).then(() => whole(path, method)) : whole(path, method));
+      const { el, sent } = await mount(gate, two);
+      await pickBoth(el);
+      await act(async () => button(el, "Review 2").click());
+      await settle();
+      const dialog = document.querySelector("dialog")!;
+      expect(button(dialog, "Approve all").disabled).toBe(true);
+      await act(async () => hold!(undefined));
+      await settle();
+      expect(button(dialog, "Approve all").disabled).toBe(false);
+      await act(async () => button(dialog, "Approve all").click());
+      await settle();
+      expect(post(sent, "/api/decisions/d1/decide")[0]?.body).toEqual({ digest: "sha256:9f2c", decision: "approve" });
+      expect(post(sent, "/api/decisions/d2/decide")[0]?.body).toEqual({ digest: "sha256:aaaa", decision: "approve" });
+    });
+
+    it("keeps Approve all off when a request is partial", async () => {
+      const partial = (path: string, method: string) => {
+        const r = whole(path, method) as { text: () => Promise<string> } | undefined;
+        if (!r || !path.startsWith("/api/writes/w2")) return r;
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ...JSON.parse(await r.text()), request: { connection: "x", tool: "t", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: true } }) };
+      };
+      const { el } = await mount(partial, two);
+      await pickBoth(el);
+      await act(async () => button(el, "Review 2").click());
+      await settle();
+      expect(button(document.querySelector("dialog")!, "Approve all").disabled).toBe(true);
+    });
   });
 });

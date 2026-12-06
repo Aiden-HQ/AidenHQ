@@ -125,3 +125,10 @@
 .home-needs .need-out { overflow: hidden; animation: need-out 250ms var(--ease-out) forwards; }
 @keyframes need-out { from { max-height: 64px; opacity: 1; } to { max-height: 0; opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .home-needs .need-out { animation-duration: 1ms; } }
+.home-pick { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.home-batch-bar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--border); background: var(--surface); font-size: var(--text-sm); color: var(--muted); }
+.home-batch-bar > span { margin-right: auto; }
+.home-batch-list { display: grid; gap: 16px; max-height: 60dvh; overflow-y: auto; }
+.home-batch-item { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+.home-batch-item:first-child { padding-top: 0; border-top: 0; }
+.home-batch-item h3 { margin: 0; font-size: var(--text-md); font-weight: 600; }
