@@ -27,6 +27,11 @@ type CoreDeps = {
   modules?: ModuleHostOpts;
   // The kernel's HTTP listener (sign-in routes and callbacks); absent, none is started.
   http?: { port: number; hostname?: string };
+  // The reopen gate: a kernel on a release that has not reopened is held, so the claim loop, the scheduler, the subscription
+  // consumer and every ingress door wait for `whenOpen()`. Absent, the core is open from the start.
+  reopen?: { whenOpen(): Promise<void>; isOpen(): boolean };
+  // The migrations directory (default: the package's own); the lifecycle's `migrate` entry may add a test-only one.
+  migrations?: URL;
   // Tool ports for a build without the module host; absent, no tools are wired.
   tools?: ToolPorts;
   // The vendor side of every write; absent, the module host's executor, else a write fails as unwired.
@@ -54,7 +59,7 @@ type CoreDeps = {
 
 // One retry path: a transient model failure fails its step and the engine retries it, backing off 1 s, 2 s, 4 s, 8 s.
 const ATTEMPT_RETRY = { attempts: 5, baseSeconds: 1 };
-const migrations = new URL("../../migrations/", import.meta.url);
+const packagedMigrations = new URL("../../migrations/", import.meta.url);
 const DAY = 86_400;
 const SOURCES_RECONCILE_MS = 3_600_000;
 const loadedModules: SourceNeeds = {
@@ -78,10 +83,10 @@ export type Billing = {
 export async function startCore(
   cfg: Config,
   deps: CoreDeps,
-): Promise<{ store: Store; engine: Engine; writes: Writes; billing: Billing; modules?: ModuleHost; http?: Http; sources?: SourcesApi; pass(): Promise<void>; close(): Promise<void> }> {
+): Promise<{ store: Store; engine: Engine; writes: Writes; billing: Billing; modules?: ModuleHost; http?: Http; sources?: SourcesApi; pass(): Promise<void>; pause(): void; close(): Promise<void> }> {
   const owner = openStore(cfg, { role: "owner" });
   try {
-    await migrate(owner, migrations);
+    await migrate(owner, deps.migrations ?? packagedMigrations);
   } finally {
     await owner.close();
   }
@@ -123,6 +128,7 @@ export async function startCore(
   }
   let sourcesDeps: SourcesDeps | undefined;
   let writes: Writes | undefined;
+  const opened = deps.reopen ? deps.reopen.whenOpen() : Promise.resolve();
   const started = await startEngine(
     store,
     (engine) => {
@@ -160,7 +166,7 @@ export async function startCore(
       sourcesDeps = s;
       return { attempt, source: sourceHandler(s) };
     },
-    { leaseSeconds: deps.leaseSeconds ?? 120, retry: deps.retry ?? ATTEMPT_RETRY },
+    { leaseSeconds: deps.leaseSeconds ?? 120, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
   );
   if (!writes) throw new Error("runtime: the engine started without building its handlers");
   const work: WorkDeps = { ...base, engine: started.engine };
@@ -168,24 +174,31 @@ export async function startCore(
   const sd = sourcesDeps;
   let lastSourcesReconcile = 0;
   let sourcesReconciling: Promise<void> | undefined;
-  const scheduler = startScheduler(store, work, {
-    reconcile: async () => {
-      await reconcileSpend(store, deps.trueUp);
-      await w.reconcileSends();
-      // Vendor listings run on their own, so a slow vendor never holds up spend and send recovery.
-      if (sd && !sourcesReconciling && Date.now() - lastSourcesReconcile >= SOURCES_RECONCILE_MS) {
-        lastSourcesReconcile = Date.now();
-        sourcesReconciling = reconcileAll(sd)
-          .catch((err: unknown) => console.error("sources: reconcile failed", err))
-          .finally(() => {
-            sourcesReconciling = undefined;
-          });
-      }
-    },
-    ...(sd ? { due: () => dueSources(sd), retain: () => sourcesRetention(sd) } : {}),
-  });
-  const consumer = startConsumer(store, work);
-  const http = deps.http ? startHttp(deps.http) : undefined;
+  const startWriters = () => {
+    const scheduler = startScheduler(store, work, {
+      reconcile: async () => {
+        await reconcileSpend(store, deps.trueUp);
+        await w.reconcileSends();
+        // Vendor listings run on their own, so a slow vendor never holds up spend and send recovery.
+        if (sd && !sourcesReconciling && Date.now() - lastSourcesReconcile >= SOURCES_RECONCILE_MS) {
+          lastSourcesReconcile = Date.now();
+          sourcesReconciling = reconcileAll(sd)
+            .catch((err: unknown) => console.error("sources: reconcile failed", err))
+            .finally(() => {
+              sourcesReconciling = undefined;
+            });
+        }
+      },
+      ...(sd ? { due: () => dueSources(sd), retain: () => sourcesRetention(sd) } : {}),
+    });
+    return { scheduler, consumer: startConsumer(store, work) };
+  };
+  // Held: no scheduler pass, no reconcile (it settles sends) and no subscription position moves until the reopen row exists.
+  let writers: ReturnType<typeof startWriters> | undefined;
+  let closing = false;
+  if (deps.reopen) void opened.then(() => void (!closing && (writers = startWriters())), (err: unknown) => console.error("runtime: waiting for the reopen failed", err));
+  else writers = startWriters();
+  const http = deps.http ? startHttp({ ...deps.http, ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}) }) : undefined;
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session });
   return {
     store,
@@ -196,13 +209,18 @@ export async function startCore(
     ...(sd ? { sources: sourcesApi(sd) } : {}),
     ...(http ? { http } : {}),
     async pass() {
-      await consumer.pass();
-      await scheduler.pass();
+      await writers?.consumer.pass();
+      await writers?.scheduler.pass();
+    },
+    // No more claims (a drain); `close` still waits for what is running.
+    pause() {
+      started.pause();
     },
     async close() {
+      closing = true;
       await http?.stop();
-      await consumer.close();
-      await scheduler.close();
+      await writers?.consumer.close();
+      await writers?.scheduler.close();
       await sourcesReconciling;
       await started.close();
       await host?.stop();

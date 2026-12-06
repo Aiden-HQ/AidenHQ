@@ -6,6 +6,7 @@ import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { adapterClient, fileVault } from "../../src/modhost/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
 import type { AttemptBody } from "../../src/work/index.ts";
+import { createLifecycle, drain, migrationsDir, mountLifecycle } from "../../src/lifecycle/index.ts";
 import { createReviewer, loadPrompts, PROMPTS_DIR } from "../../src/loop/index.ts";
 import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { openStore } from "../../src/store/index.ts";
@@ -30,6 +31,11 @@ const env = z
     VAULT_DIR: z.string().default(""),
     WS: z.string().default(""),
     OPENROUTER_URL: z.string().default(""),
+    // Set, the core starts as a kernel of this release: held until `aidenhq open --release` records its row, with the
+    // lifecycle routes and a webhook door on HTTP_PORT.
+    AIDENHQ_RELEASE: z.string().default(""),
+    HTTP_PORT: z.coerce.number().default(0),
+    DRAIN_MS: z.coerce.number().default(20_000),
   })
   .parse(process.env);
 const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 4 });
@@ -164,6 +170,7 @@ const reviewer: ReviewHook = (r) => {
 };
 
 const stopPing = pingParent();
+const lifecycle = env.AIDENHQ_RELEASE ? createLifecycle(openStore(loadConfig({ DATABASE_URL: env.DATABASE_URL })), env.AIDENHQ_RELEASE, { backstopMs: 200 }) : undefined;
 const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
   body,
   secret: () => "test-secret-0123456789-0123456789-0123456789",
@@ -191,10 +198,18 @@ const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
   tools,
   decisionExpiry: env.DECISION_EXPIRY,
   deliveryExpiry: env.DELIVERY_EXPIRY,
+  ...(lifecycle ? { reopen: lifecycle, http: { port: env.HTTP_PORT }, migrations: migrationsDir(process.env) } : {}),
 });
+if (lifecycle && core.http) {
+  mountLifecycle(core.http, lifecycle);
+  core.http.route("POST", "/webhook", () => Response.json({ ok: true }));
+  lifecycle.markPrepared();
+}
 process.on("SIGTERM", () => {
   stopPing();
   models?.close();
-  void core.close().then(() => pool.end()).then(() => process.exit(0));
+  // A drain leaves a step held at a latch where it is: it resumes from the journal, so the pool is not awaited.
+  if (lifecycle) void drain(core, env.DRAIN_MS).then(() => lifecycle.close()).then(() => process.exit(0));
+  else void core.close().then(() => pool.end()).then(() => process.exit(0));
 });
 await pool.query("insert into public.test_markers (name) values ($1)", [`ready:${env.WORKER}:${process.pid}`]);

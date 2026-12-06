@@ -28,7 +28,11 @@ function match(parts: string[], path: string): Record<string, string> | undefine
   return params;
 }
 
-export function startHttp(o: { port: number; hostname?: string }): Http {
+// While `held()` is true (a kernel started on a release that has not reopened) every path but these answers 503: no ingress
+// door reaches a writer before the reopen row exists.
+const ALWAYS_UP = new Set(["/live", "/ready"]);
+
+export function startHttp(o: { port: number; hostname?: string; held?: () => boolean }): Http {
   const routes: Route[] = [];
   const server = Bun.serve({
     hostname: o.hostname ?? "127.0.0.1",
@@ -36,6 +40,7 @@ export function startHttp(o: { port: number; hostname?: string }): Http {
     maxRequestBodySize: MAX_BODY,
     async fetch(req) {
       const path = new URL(req.url).pathname;
+      if (o.held?.() && !ALWAYS_UP.has(path)) return new Response("aidenhq-held", { status: 503 });
       for (const r of routes) {
         if (r.method !== req.method) continue;
         let params;

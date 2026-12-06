@@ -1,0 +1,67 @@
+// `aidenhq`, the release image's entry point (ENTRYPOINT in core/Dockerfile). The updater runs these entries beside or instead of
+// the kernel; the kernel itself is `aidenhq kernel`.
+//   kernel                      the kernel: held until its release's reopen row exists, drains on SIGTERM
+//   migrate                     apply the packaged migrations in one transaction (and make the install's workspace row)
+//   schema --packaged           print the highest migration id in this image (no database)
+//   prepared                    exit 0 when the held kernel passed its gate (asks the listener)
+//   open --release <r>          insert core_meta.reopened for <r> (idempotent) and wake the held kernel
+//   ready                       exit 0 when the kernel is open and ready
+//   sandbox-args official [-- <cmd...>]   print, as JSON, the bwrap argv the bundled worker's sandbox builds for <cmd>
+//   launcher                    the sandbox launcher (the compose service `launcher`)
+import { loadConfig } from "../src/config/index.ts";
+import { migrationsDir, packagedSchema, probeReady, recordOpen, runKernel, runMigrate } from "../src/lifecycle/index.ts";
+import { bwrapSandbox } from "../src/modhost/index.ts";
+import { openStore } from "../src/store/index.ts";
+
+const [cmd, ...args] = process.argv.slice(2);
+const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | sandbox-args official [-- <cmd...>] | launcher";
+const flag = (name: string) => {
+  const at = args.indexOf(name);
+  return at >= 0 ? args[at + 1] : undefined;
+};
+const listener = () => `http://127.0.0.1:${process.env.AIDENHQ_PORT ?? "3000"}`;
+
+switch (cmd) {
+  case "kernel":
+    await runKernel(process.env);
+    break;
+  case "migrate": {
+    const applied = await runMigrate(process.env);
+    console.log(applied.length ? `applied ${applied.join(", ")}` : "no migrations to apply");
+    break;
+  }
+  case "schema":
+    if (!args.includes("--packaged")) throw new Error(usage);
+    console.log(packagedSchema(migrationsDir(process.env)));
+    break;
+  case "prepared":
+  case "ready":
+    process.exit((await probeReady(listener(), cmd)) ? 0 : 1);
+    break;
+  case "open": {
+    const release = flag("--release");
+    if (!release) throw new Error(usage);
+    const owner = openStore(loadConfig(process.env), { role: "owner" });
+    try {
+      await recordOpen(owner, release);
+    } finally {
+      await owner.close();
+    }
+    console.log(`opened ${release}`);
+    break;
+  }
+  case "sandbox-args": {
+    if (args[0] !== "official") throw new Error(usage);
+    const rest = args.slice(args.indexOf("--") + 1);
+    const run = args.includes("--") ? rest : ["/bun", "--version"];
+    const bun = { from: process.execPath, to: "/bun" };
+    console.log(JSON.stringify(bwrapSandbox().spawnArgs({ env: {}, argv: run, ro: [bun], rw: [], memoryBytes: 2 * 1024 ** 3 }).argv));
+    break;
+  }
+  case "launcher":
+    await import("../launcher/main.ts");
+    break;
+  default:
+    console.error(usage);
+    process.exit(2);
+}
