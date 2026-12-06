@@ -95,9 +95,9 @@ test("first run is mounted on the Board's listener: a setup link makes the owner
   expect((await post("account", { email: owner.email, name: owner.name, password: owner.password })).status).toBe(200);
   const t = (await (await post("totp", { password: owner.password })).json()) as { uri: string };
   const totp = await createOTP(base32.decode(new URL(t.uri).searchParams.get("secret") ?? "")).totp();
-  const done = await post("finish", { password: owner.password, totp_code: totp, openrouter_key: "sk-or-test-key-0123456789" });
+  const done = await post("finish", { password: owner.password, totp_code: totp, openrouter_key: "fake-openrouter-key" });
   expect(done.status).toBe(200);
-  expect(vault.get("openrouter_key")).toBe("sk-or-test-key-0123456789");
+  expect(vault.get("openrouter_key")).toBe("fake-openrouter-key");
   const cookie = done.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
   expect((await fetch(`${http.url}/api/session`, { headers: { cookie } })).status).toBe(200);
 });

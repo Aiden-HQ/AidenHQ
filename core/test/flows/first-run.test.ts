@@ -11,7 +11,7 @@ import { withDb } from "../harness.ts";
 
 const EMAIL = "owner@example.com";
 const PASSWORD = "correct horse battery";
-const KEY = "sk-or-test-key-0123456789";
+const KEY = "fake-openrouter-key";
 const code = async (uri: string) => createOTP(base32.decode(new URL(uri).searchParams.get("secret") ?? "")).totp();
 
 type World = Awaited<ReturnType<typeof setup>>;
@@ -294,11 +294,11 @@ test("aidenhq setup-link starts over for an owner who never enrolled, and leaves
 }, 90_000);
 
 test("a key OpenRouter rejects keeps setup open and spends no code; a recovery keeps the key already stored", async () => {
-  w = await setup({ verifyKey: async (k) => k !== "sk-or-revoked-0123456789" });
+  w = await setup({ verifyKey: async (k) => k !== "fake-revoked-key-xx" });
   const token = await w.link();
   await w.account(token);
   const t = await w.totp(token);
-  const bad = await w.finish(token, await code(String(t.body.uri)), { openrouter_key: "sk-or-revoked-0123456789" });
+  const bad = await w.finish(token, await code(String(t.body.uri)), { openrouter_key: "fake-revoked-key-xx" });
   expect([bad.status, bad.body.code, bad.cookie]).toEqual([422, "key_rejected", null]);
   expect(w.puts).toEqual([]);
   // Nothing stored and none sent: a first run needs a key.

@@ -67,7 +67,7 @@ it("walks the account, the authenticator and the model key, with one primary but
   await type("6-digit code", "123456");
   await submit();
   expect(el.textContent).toContain("Step 3 of 4 · A model key");
-  await type("OpenRouter key", "sk-or-test-key-0123456789");
+  await type("OpenRouter key", "fake-openrouter-key");
   expect(el.querySelector(".btn.primary")?.textContent).toBe("Say hello to Aiden");
   expect(el.textContent).not.toContain("sk-or-test-key");
   let landed = "";
@@ -78,7 +78,7 @@ it("walks the account, the authenticator and the model key, with one primary but
   } finally {
     Object.defineProperty(location, "assign", { configurable: true, value: original });
   }
-  expect(calls.at(-1)).toMatchObject({ path: "/v1/firstrun/finish", body: { password: "correct horse battery", totp_code: "123456", openrouter_key: "sk-or-test-key-0123456789" } });
+  expect(calls.at(-1)).toMatchObject({ path: "/v1/firstrun/finish", body: { password: "correct horse battery", totp_code: "123456", openrouter_key: "fake-openrouter-key" } });
   expect(landed).toBe("/#/");
 });
 
@@ -125,7 +125,7 @@ it("a wrong code keeps the finish step with an empty code field and the reason, 
   await submit();
   await type("6-digit code", "000000");
   await submit();
-  await type("OpenRouter key", "sk-or-test-key-0123456789");
+  await type("OpenRouter key", "fake-openrouter-key");
   await submit();
   expect(el.textContent).toContain("Step 3 of 4");
   expect(el.textContent).toContain("That code or password was not right");
