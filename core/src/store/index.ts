@@ -45,6 +45,8 @@ export async function migrate(store: Store, dir: URL): Promise<{ applied: string
     const rows = await tx.query<{ id: number; sha256: string }>("select id, sha256 from core_meta.migrations");
     const done = new Map(rows.rows.map((r) => [r.id, r.sha256]));
     const highest = Math.max(0, ...done.keys());
+    const ids = new Set(files.map((f) => Number(f.slice(0, 4))));
+    for (const id of done.keys()) if (!ids.has(id)) throw new Error(`applied migration ${String(id).padStart(4, "0")} has no file`);
     const pending: { id: number; name: string; sql: string; sha256: string }[] = [];
     for (const name of files) {
       const id = Number(name.slice(0, 4));
