@@ -5,6 +5,9 @@
 # Pins: every FROM by digest; every download checksummed; every package at least 7 days old (versions as of 2026-11-30).
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
 RUN npm install -g npm@12.2.3 && npm --version | grep -qx 12.2.3
+# syft and grype at the pins legacy's SBOM timer and scanner used: a check run's inventory (bin/aidenhq-sbom) and its CVE match.
+FROM anchore/syft:v1.57.1@sha256:03215d0e98b661d0ecbc8575dbc14d65be1743b5de5df6410aecb7e80f95b060 AS syft
+FROM anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c AS grype
 
 FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
 LABEL aidenhq.keep=true
@@ -87,6 +90,8 @@ RUN case "$(dpkg --print-architecture)" in \
  && chmod +x /tmp/rustup-init && CARGO_HOME=/opt/rust/cargo /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.91.0 && rm /tmp/rustup-init \
  && chmod -R a+rX /opt/rust && /opt/rust/cargo/bin/rustc --version
 ENV PATH=/opt/rust/cargo/bin:$PATH
+COPY --from=syft /syft /usr/local/bin/syft
+COPY --from=grype /grype /usr/local/bin/grype
 # gitleaks 8.30.1, built with the image's Go from the module with its vulnerable dependencies lifted (core/image/gitleaks/go.mod); a check run's secret scan. Non-zero on a finding, zero on a clean tree.
 COPY core/image/gitleaks/go.mod core/image/gitleaks/go.sum /opt/gitleaks/
 RUN cd /opt/gitleaks \
@@ -152,6 +157,8 @@ RUN cd /opt/aidenhq && bun install --frozen-lockfile --ignore-scripts && bun pm 
 # ---- The files that change often ----
 COPY services/computer/image/ui-review /opt/aidenhq/ui-review
 COPY --chmod=755 core/image/bin/sleep core/image/bin/aidenhq-browse /opt/aidenhq/bin/
+# On the image's own PATH: a check's entrypoint resolves there, not through a login shell.
+COPY --chmod=755 core/image/bin/aidenhq-sbom /usr/local/bin/aidenhq-sbom
 COPY core/launcher/protocol.ts /opt/aidenhq/launcher/protocol.ts
 COPY core/image/runner /opt/aidenhq/image/runner
 COPY core/image/preamble.md /opt/aidenhq/image/preamble.md
@@ -169,7 +176,7 @@ COPY core/image/home/pnpm-config.yaml /etc/aidenhq/home/.config/pnpm/config.yaml
 COPY core/image/home/pnpm-rc /etc/aidenhq/home/.config/pnpm/rc
 RUN chmod -R a+rX /etc/aidenhq /etc/uv /etc/pip.conf /opt/aidenhq
 # The checks, writing nothing: the tools exist and Chrome launches.
-RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sqlite3 curl ffmpeg convert shellcheck xxd node bun pnpm python3 uv go cargo make tmux ttyd gitleaks codex claude agent-browser chromium ui-review initdb; do \
+RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sqlite3 curl ffmpeg convert shellcheck xxd node bun pnpm python3 uv go cargo make tmux ttyd gitleaks syft grype aidenhq-sbom codex claude agent-browser chromium ui-review initdb; do \
       command -v "$c" >/dev/null || { echo "$c isn't installed" >&2; exit 1; }; \
     done \
  && node -e 'require("/opt/aidenhq/ui-review/node_modules/playwright-core").chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH }).then((b) => b.close())' \

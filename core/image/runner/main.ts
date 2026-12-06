@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { SessionResult, SessionSpec } from "../../launcher/protocol.ts";
+import { SessionResult, SessionSpec, setupDecl } from "../../launcher/protocol.ts";
 import { checkpointer, restore } from "./checkpoint.ts";
 import { gatherEvidence } from "./evidence.ts";
 import { CONTINUE, installSkills, isHarness, loadSession, runHarness, type Harness, type HarnessResult } from "./harness.ts";
@@ -97,7 +97,7 @@ async function setup(spec: SessionSpec) {
   if (!cmd) return;
   const head = await git(REPO, ["rev-parse", "HEAD"]);
   const keys = spec.computer.cache_key;
-  const decl = createHash("sha1").update(JSON.stringify([cmd, keys ?? null])).digest("hex");
+  const decl = setupDecl(spec.computer);
   const [marked = "", markedDecl = ""] = existsSync(MARKER) ? readFileSync(MARKER, "utf8").trim().split(" ") : [];
   let needed = marked === "" || markedDecl !== decl;
   if (!needed) {

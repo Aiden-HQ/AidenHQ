@@ -8,13 +8,16 @@ export type LauncherClient = {
   runs(): Promise<RunView[]>;
   // `busy`: the launcher refused for now (503); `refused`: it never will for this spec (a 4xx), with its reason.
   put(id: string, body: PutRun): Promise<RunView | { busy: true } | { refused: string }>;
-  context(id: string, tar: Uint8Array<ArrayBuffer>): Promise<void>;
+  // A file (a `Blob`) is streamed, never read whole.
+  context(id: string, tar: Uint8Array<ArrayBuffer> | Blob): Promise<void>;
   // `stop` keeps the containers and the folder, `remove` keeps the folder, `purge` takes both.
   stop(id: string, gen: number, mode: "stop" | "remove" | "purge"): Promise<void>;
   // `gen`: a session generation whose result is read from its folder if its container is gone.
   result(id: string, gen?: number): Promise<RunResult | undefined>;
   // At most `max` bytes: a larger file reads as absent, and is never buffered whole.
   file(id: string, path: string, max: number): Promise<Uint8Array | undefined>;
+  // Removes a tagged image; false when Docker keeps it because a container still uses it.
+  removeImage(ref: string): Promise<boolean>;
 };
 
 const TIMEOUT_MS = 60_000;
@@ -66,6 +69,12 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
       if (res.status === 404) return undefined;
       if (!res.ok) return fail(`GET /runs/${id}/result`, res);
       return RunResult.parse(await res.json());
+    },
+    async removeImage(ref) {
+      const res = await call("DELETE", `/images/${encodeURIComponent(ref)}`);
+      if (res.ok) return true;
+      if (res.status === 409) return false;
+      return fail(`DELETE /images/${ref}`, res);
     },
     async file(id, rel, max) {
       const res = await call("GET", `${path(id)}/files/${rel.split("/").map(encodeURIComponent).join("/")}`);

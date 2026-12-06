@@ -1,4 +1,5 @@
 export {
+  checkVerdict,
   CODE_STATUSES,
   codeStatus,
   desiredRun,
@@ -6,6 +7,7 @@ export {
   queuedExpiryMs,
   sandboxStep,
   stopGraceMs,
+  type CheckVerdict,
   type CodeStatus,
   type Completion,
   type DesiredRow,
@@ -28,3 +30,6 @@ export { sandboxRoutes, type SandboxDeps, type SandboxRoute } from "./listener.t
 export { launcherClient, type LauncherClient } from "./client.ts";
 export { CODE, CodeResult, CodeSessionArgs, codeSession, installCodeTools, markUntrusted, openRouterHarness, sandboxIdOf, stopSandbox, type CodeSession, type SessionDeps, type SessionHarness } from "./session.ts";
 export { sandboxRetention, SESSION_LIMITS, startReconciler, type ReconcileDeps } from "./reconcile.ts";
+export { checkResult, CheckSpec, runCheck, type CheckRequest, type CheckView } from "./check.ts";
+export { Receipt, resultHash, signReceipt, verifyReceipt, type Binding } from "./receipts.ts";
+export { buildDockerfile, repoImageTag, startPrebuilder, type PrebuildDeps } from "./prebuild.ts";

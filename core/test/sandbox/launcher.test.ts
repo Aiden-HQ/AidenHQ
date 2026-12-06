@@ -355,13 +355,21 @@ test("a check writes its verdict", async () => {
   expect((await put(id, check(["sh", "-c", script], { readOnly: true }))).status).toBe(200);
   expect(await exited(id)).toMatchObject({ exitCode: 0, hasResult: true });
   const r = await resultOf(id);
-  expect(r.result).toMatchObject({ exitCode: 0, timedOut: false, verdict: { pass: true } });
+  expect(r.result).toMatchObject({ exitCode: 0, timedOut: false, verdict: '{"pass":true}' });
   expect(await (await file(id, "verdict.json")).json()).toEqual({ pass: true });
   rmSync(ctx, { recursive: true, force: true });
 });
 
 test("a check past its time limit is killed, and a context with a link is refused", async () => {
   const id = `${RUN}k`;
+  // A check runs only on a snapshot it was sent: without one it is refused, never run on an empty tree.
+  const bare = await api(`/runs/${RUN}n`, { method: "PUT", body: JSON.stringify(check(["true"], { readOnly: true })) });
+  expect(bare.status).toBe(409);
+  // An empty snapshot here.
+  const snap = mkdtempSync(join(tmpdir(), "ahq-snap-"));
+  mkdirSync(join(snap, "ws"));
+  expect((await api(`/runs/${id}/context`, { method: "PUT", body: tarOf(snap) })).status).toBe(200);
+  rmSync(snap, { recursive: true, force: true });
   await put(id, check(["sleep", "600"], { readOnly: true, timeoutMs: 1000 }));
   await exited(id);
   expect((await resultOf(id)).result).toMatchObject({ timedOut: true, exitCode: null });

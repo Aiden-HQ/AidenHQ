@@ -1,0 +1,42 @@
+#!/bin/bash
+# aidenhq-sbom [command...]: a check run's inventory. Writes an SBOM batch in the shape legacy ops/security-sbom.sh wrote and
+# the security scan recipe reads, then runs the command with SBOM_DIR naming it. Targets:
+#   repo:<AIDENHQ_REPO>  the check's workspace, inventoried here (its commit column is AIDENHQ_HEAD)
+#   image:<ref>          each image the launcher inventoried for a check with `images` (/aidenhq-images: its SBOMs, never layers)
+# targets.tsv (target, file, error, commit, out-of-scope reason) gets one line per target: its syft-json file, or `-` and the
+# error, never a silent gap. It is written last, so its mtime is the batch's time. images.complete marks a batch whose image
+# list Docker answered in full (the launcher's `complete`).
+set -uo pipefail
+export SYFT_CHECK_FOR_APP_UPDATE=false
+out=/aidenhq-out/sbom
+mkdir -p "$out"
+index="$out/.targets.tsv"
+: > "$index"
+n=0
+clean() { printf '%s' "${1:-failed}" | tr '\t\n' '  ' | tail -c 300; }
+next() { n=$((n + 1)); f="$(printf '%03d.json' "$n")"; }
+if [ -n "${AIDENHQ_REPO:-}" ]; then
+  next
+  # From a folder of ours with an empty config of ours: the repo's own .syft.yaml never shapes its inventory.
+  cfg="$(mktemp -d)/syft.yaml"
+  printf '{}\n' > "$cfg"
+  if err="$(cd / && syft scan dir:/workspace --config "$cfg" --source-name "repo:$AIDENHQ_REPO" -q -o "syft-json=$out/$f" 2>&1 >/dev/null)"; then
+    printf 'repo:%s\t%s\t\t%s\n' "$AIDENHQ_REPO" "$f" "${AIDENHQ_HEAD:-}" >> "$index"
+  else
+    rm -f "$out/$f"
+    printf 'repo:%s\t-\t%s\t%s\n' "$AIDENHQ_REPO" "$(clean "$err")" "${AIDENHQ_HEAD:-}" >> "$index"
+  fi
+fi
+if [ -f /aidenhq-images/index.tsv ]; then
+  while IFS=$'\t' read -r file ref err; do
+    [ -n "$ref" ] || continue
+    if [ "$file" = "-" ]; then printf 'image:%s\t-\t%s\t\n' "$ref" "$(clean "$err")" >> "$index"; continue; fi
+    next
+    if cp "/aidenhq-images/$file" "$out/$f"; then printf 'image:%s\t%s\t\t\n' "$ref" "$f" >> "$index"
+    else printf 'image:%s\t-\t%s\t\n' "$ref" "its SBOM could not be read" >> "$index"; fi
+  done < /aidenhq-images/index.tsv
+  if [ -f /aidenhq-images/complete ]; then : > "$out/images.complete"; fi
+fi
+mv "$index" "$out/targets.tsv"
+export SBOM_DIR="$out"
+if [ $# -gt 0 ]; then exec "$@"; fi
