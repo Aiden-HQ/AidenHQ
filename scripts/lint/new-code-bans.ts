@@ -19,7 +19,9 @@ const git = (...args: string[]) => {
 };
 // oxlint's own rules carry no id in their text.
 const RULE_OF: Record<string, string> = { "typescript(no-explicit-any)": "code.no-any", "typescript(ban-ts-comment)": "code.no-suppressions" };
-const source = (f: string) => /\.tsx?$/.test(f) && !/(^|\/)(node_modules|vendor|dist)\//.test(f);
+// core/web is the Board web copied once from services/board/web (core/web/PORTED.txt): it has its own lint config and is exempt here
+// until phase 5 ports it onto the Board contract (its last PR removes this line).
+const source = (f: string) => /\.tsx?$/.test(f) && !/(^|\/)(node_modules|vendor|dist)\//.test(f) && !f.startsWith("core/web/");
 const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f);
 
 // Fixed prefixes and no external diff or colour: the user's git config must not change the format parsed below.

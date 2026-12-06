@@ -1,0 +1,143 @@
+import DOMPurify from "dompurify";
+import { marked } from "marked";
+import { useEffect, useMemo, useRef } from "react";
+import { slackAppLink } from "./slack";
+import type { ShownState } from "./types";
+import { stateWords } from "./ui/TaskState";
+
+let slackTeams: Record<string, string> = {};
+/** Slack host → ID, from the board: links to those hosts open the Slack app, without a tab. */
+export function setSlackTeams(teams: Record<string, string>) {
+  if (JSON.stringify(teams) !== JSON.stringify(slackTeams)) rendered.clear();
+  slackTeams = teams;
+}
+
+/**
+ * Rendered HTML by prefix and text, shared by every view: reopening a chat, or a row React mounts again, skips parsing and
+ * sanitising. Bounded; the oldest entries go first.
+ */
+const rendered = new Map<string, string>();
+const RENDERED_MAX = 1_500;
+
+// Task text comes from Slack, email and meetings: untrusted. Render Markdown, then sanitise; no
+// images (tracking pixels), forms or styles. Links open in a new tab without a referrer.
+// Table parts keep their roles. A plain table (body rows, no spanning cells, no links in its header) also labels each cell
+// with its column's header and gets md-stack, so a phone shows it as one block per row.
+const TABLE_ROLES: Record<string, string> = { TABLE: "table", THEAD: "rowgroup", TBODY: "rowgroup", TR: "row", TH: "columnheader", TD: "cell" };
+DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+  const role = TABLE_ROLES[node.tagName];
+  if (role) {
+    node.setAttribute("role", role);
+    if (node.tagName === "TABLE") {
+      const heads = [...node.querySelectorAll("thead th")].map((th) => th.textContent?.trim() ?? "");
+      const plain = heads.length > 0 && !node.querySelector("thead a, [colspan], [rowspan]") && node.querySelector("tbody td");
+      if (plain) {
+        node.classList.add("md-stack");
+        for (const td of node.querySelectorAll<HTMLTableCellElement>("tbody td")) {
+          const head = heads[td.cellIndex];
+          if (head) td.setAttribute("data-label", head);
+        }
+      }
+    }
+    return;
+  }
+  if (node.tagName === "A") {
+    const href = node.getAttribute("href") ?? "";
+    if (href.startsWith("#/")) return; // a task reference inside the board
+    const app = slackAppLink(href, slackTeams);
+    if (app) {
+      node.setAttribute("href", app);
+      node.setAttribute("title", href);
+      return;
+    }
+    node.setAttribute("target", "_blank");
+    node.setAttribute("rel", "noopener noreferrer");
+  }
+});
+
+// Fenced blocks (opened at a line start, closed by the same fence) and inline code spans (a span never crosses a blank line): their text stays exactly as written.
+const CODE = /(?<![^\n]) {0,3}(`{3,}|~{3,})[\s\S]*?(?:\n {0,3}\1|$)|(`+)(?:(?!\n\n)[\s\S])*?\2/g;
+
+/** "PEN-12" in text → a link that opens that task on the board; never inside a URL, a link's destination or code. */
+export function linkTasks(md: string, prefix: string): string {
+  if (!prefix) return md;
+  const re = new RegExp(`(^|[^\\w\\[/#-])(${prefix}-\\d+)\\b(?!\\])`, "g");
+  const link = (text: string) => text.replace(re, (match: string, pre: string, ref: string, offset: number) => (inDestination(text, offset + pre.length) ? match : `${pre}[${ref}](#/t/${ref})`));
+  let out = "";
+  let last = 0;
+  for (const m of md.matchAll(CODE)) {
+    out += link(md.slice(last, m.index)) + m[0];
+    last = m.index + m[0].length;
+  }
+  return out + link(md.slice(last));
+}
+
+/** The character at `at` sits in a URL (…/PEN-12) or a Markdown link's destination ([text](PEN-12)): leave it as written. */
+function inDestination(md: string, at: number): boolean {
+  let start = at;
+  while (start > 0 && !/\s/.test(md[start - 1]!)) start--;
+  const word = md.slice(start, at);
+  if (/^(?:[a-z][a-z0-9+.-]*:\/\/|www\.)/i.test(word) || word.includes("://")) return true;
+  return md.lastIndexOf("](", at) > md.lastIndexOf(")", at);
+}
+
+function renderMarkdown(md: string, prefix: string): string {
+  const html = marked.parse(linkTasks(md, prefix), { gfm: true, breaks: true, async: false }) as string;
+  return DOMPurify.sanitize(html, { FORBID_TAGS: ["img", "style", "form", "input", "button", "iframe", "video", "audio", "svg"], FORBID_ATTR: ["style"] });
+}
+
+// ------------------------------------------------------------ task references show their status
+
+type Ref = { state: ShownState | null; title: string };
+const refs = new Map<string, { at: number; ref: Ref | null }>();
+
+/** Status and title for task identifiers, from a short client cache or one /api/refs call. */
+async function lookup(ids: string[]): Promise<void> {
+  const missing = ids.filter((id) => {
+    const hit = refs.get(id);
+    return !hit || Date.now() - hit.at > 30_000;
+  });
+  if (!missing.length) return;
+  const res = await fetch(`/api/refs?ids=${encodeURIComponent(missing.join(","))}`);
+  if (!res.ok) return;
+  const found = (await res.json()) as Record<string, Ref>;
+  for (const id of missing) refs.set(id, { at: Date.now(), ref: found[id] ?? null });
+}
+
+function decorate(root: HTMLElement) {
+  for (const a of root.querySelectorAll<HTMLAnchorElement>('a[href^="#/t/"]')) {
+    const ref = refs.get(a.getAttribute("href")!.slice(4))?.ref;
+    if (!ref) continue;
+    const w = ref.state && stateWords(ref.state);
+    if (ref.state) a.dataset.status = ref.state.reason === "cancelled" ? "cancelled" : ref.state.kind;
+    a.title = `${w ? `${[w.word, w.detail].filter(Boolean).join(" · ")} · ` : ""}${ref.title}`;
+  }
+}
+
+export function Markdown({ text, prefix, className = "" }: { text: string; prefix: string; className?: string }) {
+  const html = useMemo(() => {
+    const key = `${prefix}\u0000${text}`;
+    let out = rendered.get(key);
+    if (out === undefined) {
+      out = renderMarkdown(text, prefix);
+      if (rendered.size >= RENDERED_MAX) rendered.delete(rendered.keys().next().value!);
+      rendered.set(key, out);
+    }
+    return out;
+  }, [text, prefix]);
+  const el = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const root = el.current;
+    if (!root) return;
+    const ids = [...new Set([...root.querySelectorAll('a[href^="#/t/"]')].map((a) => a.getAttribute("href")!.slice(4)))];
+    if (!ids.length) return;
+    decorate(root);
+    let live = true;
+    lookup(ids).then(() => live && decorate(root), () => {});
+    return () => {
+      live = false;
+    };
+  }, [html]);
+  if (!text.trim()) return null;
+  return <div ref={el} className={`md ${className}`} dangerouslySetInnerHTML={{ __html: html }} />;
+}
