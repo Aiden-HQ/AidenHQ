@@ -46,7 +46,7 @@ const jira: ConnectionDecl = { name: "jira", module: "jira", title: "Jira", kind
 
 async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w: Awaited<ReturnType<typeof world>>) => ProviderSignin } = {}) {
   const w = await world();
-  const status: StatusPort = connectionStatusPort(w.core.store);
+  const status: StatusPort = connectionStatusPort(w.core.store, w.core.settings);
   const saved: { module: string; secret: string; value: string }[] = [];
   const signin = fakeSignin();
   const names = new Set(decls.map((d) => d.module).concat("models"));
