@@ -35,6 +35,9 @@ export default { tools: { google_workspace: {
       return { file: file("doc-rev", ${JSON.stringify(DOC_TITLE)}), revision: "r" + revReads, text, truncated: false };
     }
     if (a.id === "doc-notes") return { file: file("doc-notes", "Launch review (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "Notes: the beta ships on Monday. Sam Owner sends the budget to finance by Friday.", truncated: false };
+    if (a.id === "doc-empty-notes") return { file: file("doc-empty-notes", "Launch review (2026-12-07 10:00 GMT+04:00) - Notes by Gemini"), revision: "r1", text: "", truncated: false };
+    // A running notes document whose title still names last week's occurrence, edited this week.
+    if (a.id === "doc-weekly") return { file: { ...file("doc-weekly", "Launch review (2026-11-30 10:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T06:50:00Z" }, revision: "r1", text: "This week: the beta ships on Monday.", truncated: false };
     if (a.id === "doc-empty") return { file: file("doc-empty", "Untitled - Notes by Gemini"), revision: "r1", text: "", truncated: false };
     throw new Error("no such file");
   },

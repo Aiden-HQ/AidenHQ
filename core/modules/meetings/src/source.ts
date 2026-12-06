@@ -6,6 +6,8 @@ import type { HostApi, SourceDecl } from "@aidenhq/core-sdk";
 import { isMap, meetingOf } from "./store.ts";
 
 const PAGE = 200;
+// Well under the worker protocol's 16 MiB frame: a page stops once its rows reach this many serialized characters.
+const PAGE_CHARS = 4_000_000;
 const NOTE_CAP = 200_000;
 
 export const decl: SourceDecl = {
@@ -80,35 +82,47 @@ async function fetch(input: unknown, ctx: HostApi): Promise<unknown> {
   const from = isMap(input) && isMap(input.from) ? input.from : {};
   const token = typeof from.token === "string" && /^\d+$/.test(from.token) ? from.token : "0";
   const { rows } = await ctx.db.query(`select * from meetings where published_at is not null and rev > $1 order by rev limit ${PAGE}`, [token]);
-  const items = rows.map((r) => {
-    const m = meetingOf(r);
-    const note = m.note ?? "";
-    const row = {
-      meeting_id: m.id,
-      // An off-calendar meeting has no event.
-      calendar_event_id: m.id.startsWith("unscheduled:") ? null : m.id,
-      title: m.title,
-      start_at: m.start_at,
-      end_at: m.end_at,
-      timezone: m.timezone ?? null,
-      attendee_emails: m.attendees.flatMap((a) => (a.email ? [a.email] : [])),
-      attendee_names: m.attendees.flatMap((a) => (a.name ? [a.name] : [])),
-      summary: m.extraction?.summary ?? null,
-      actions: m.extraction?.actions ?? [],
-      note: note.slice(0, NOTE_CAP),
-      note_bytes: Buffer.byteLength(note),
-      note_truncated: note.length > NOTE_CAP,
-      note_hash: m.note_hash ?? null,
-      calendar_link: m.html_link ?? null,
-      deleted: m.deleted,
-    };
-    if (m.deleted) return { at: m.start_at, table: "meeting", row, tombstone: true };
-    // One event per note revision: a re-publish that changed nothing has the same id and announces nothing new.
-    const event = { id: `${m.id}:${m.note_hash ?? ""}`, kind: "meeting_published", resource: m.id, object: m.id, revision: m.note_hash ?? "", text: m.title, ...(m.html_link ? { url: m.html_link } : {}) };
-    return { at: m.start_at, table: "meeting", row, events: [event] };
-  });
-  const last = rows.at(-1);
-  return { page: { items, next: { kind: "token", token: last ? String(last.rev) : token }, done: rows.length < PAGE } };
+  const items: unknown[] = [];
+  let size = 0;
+  let last: string | undefined;
+  for (const r of rows) {
+    const item = itemOf(r);
+    size += JSON.stringify(item).length;
+    if (items.length && size > PAGE_CHARS) break;
+    items.push(item);
+    last = String(r.rev);
+  }
+  // A page cut by its size is not the last.
+  return { page: { items, next: { kind: "token", token: last ?? token }, done: rows.length < PAGE && items.length === rows.length } };
+}
+
+function itemOf(r: Record<string, unknown>): unknown {
+  const m = meetingOf(r);
+  const note = m.note ?? "";
+  const row = {
+    meeting_id: m.id,
+    // An off-calendar meeting has no event.
+    calendar_event_id: m.id.startsWith("unscheduled:") ? null : m.id,
+    title: m.title,
+    start_at: m.start_at,
+    end_at: m.end_at,
+    timezone: m.timezone ?? null,
+    attendee_emails: m.attendees.flatMap((a) => (a.email ? [a.email] : [])),
+    attendee_names: m.attendees.flatMap((a) => (a.name ? [a.name] : [])),
+    summary: m.extraction?.summary ?? null,
+    actions: m.extraction?.actions ?? [],
+    note: note.slice(0, NOTE_CAP),
+    note_bytes: Buffer.byteLength(note),
+    note_truncated: note.length > NOTE_CAP,
+    note_hash: m.note_hash ?? null,
+    calendar_link: m.html_link ?? null,
+    deleted: m.deleted,
+  };
+  // Stamped with when the revision moved, so a note published or corrected after the source went live is news.
+  if (m.deleted) return { at: m.changed_at, table: "meeting", row, tombstone: true };
+  // One event per note revision: a re-publish that changed nothing has the same id and announces nothing new.
+  const event = { id: `${m.id}:${m.note_hash ?? ""}`, kind: "meeting_published", resource: m.id, object: m.id, revision: m.note_hash ?? "", text: m.title, ...(m.html_link ? { url: m.html_link } : {}) };
+  return { at: m.changed_at, table: "meeting", row, events: [event] };
 }
 
 export const sourceOps = { source };

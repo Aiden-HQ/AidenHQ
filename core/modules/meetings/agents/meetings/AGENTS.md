@@ -22,4 +22,5 @@ owner's tasks yourself.
 
 ## Done
 
-Each run is done when its skill's steps are complete and `core__task_close` carries its one-line count summary.
+Each run is done when its skill's steps are complete and its one-line count summary is written: as your closing turn on a
+routine's standing event task (it stays open for the next events), with `core__task_close` on a scan or review task.

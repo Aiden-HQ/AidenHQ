@@ -32,7 +32,8 @@ why in your closing note.
    `source_id`, which writes a "no content captured" stub note. A document you cannot extract: `source_mark_failed` with why.
 5. **Publish:** `meeting_publish` with `source_id` and `extraction`. An `unscheduled` item also passes a short `title`, names
    spelled as in the owner's note.
-6. `core__task_close` with counts (new, matched, needing the owner, published, failed); no transcript content.
+6. Finish with counts (new, matched, needing the owner, published, failed); no transcript content. A Meet document run
+   is the routine's standing task: end your turn with the counts. The scan's task: `core__task_close` with them.
 
 ## Asking the owner
 

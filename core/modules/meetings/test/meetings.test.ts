@@ -266,3 +266,25 @@ test("a transcript and Gemini notes of one meeting both land on it, and a correc
   expect(String(after?.note)).toContain('The beta ships on Tuesday "early".');
   expect((after?.extraction as { actions: { key: string }[] }).actions[0]?.key).toBe(key);
 }, 60_000);
+
+test("a running notes document keeping last week's title never overwrites last week's meeting, and an empty companion keeps the note", async () => {
+  h = await meetingsWorld();
+  const lastWeek = { ...EVENT, id: "evt-w1", start: "2026-11-30T06:00:00Z", end: "2026-11-30T06:45:00Z" };
+  const [w] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-weekly" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(w?.source_id), calendar_status: "ok", events: [lastWeek, EVENT] } }]);
+  expect(m?.event_id).not.toBe("evt-w1");
+  expect(((m?.candidates ?? []) as Dict[]).map((c) => c.event_id)).not.toContain("evt-w1");
+
+  const [t, e] = await run(h, [
+    { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
+    { tool: "source_register_drive_document", args: { file_id: "doc-empty-notes" } },
+  ]);
+  const [, , m2, p2] = await run(h, [
+    { tool: "meeting_match", args: { source_id: String(t?.source_id), calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: String(t?.source_id), extraction: EXTRACTION } },
+    { tool: "meeting_match", args: { source_id: String(e?.source_id), calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: String(e?.source_id) } },
+  ]);
+  expect(m2).toMatchObject({ status: "matched", event_id: "evt-1" });
+  expect(p2).toMatchObject({ meeting_id: "evt-1", actions: 2 });
+}, 60_000);

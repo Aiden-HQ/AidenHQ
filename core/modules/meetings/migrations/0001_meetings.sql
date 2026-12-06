@@ -55,7 +55,9 @@ create table meetings (
   -- A published meeting that lost its last source (matched elsewhere, or ignored): its src_meetings row becomes a tombstone.
   deleted boolean not null default false,
   -- Bumped on every change: the `meetings` source reads rows past the last revision it committed.
-  rev bigint not null default nextval('meetings_rev')
+  rev bigint not null default nextval('meetings_rev'),
+  -- When `rev` last moved: the source stamps each row with it, so a note published or corrected now is news.
+  changed_at timestamptz not null default now()
 );
 create index meetings_rev_idx on meetings (rev);
 

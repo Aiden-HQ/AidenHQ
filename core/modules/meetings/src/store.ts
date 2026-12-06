@@ -44,6 +44,7 @@ export type Meeting = {
   published_at?: string;
   deleted: boolean;
   rev: number;
+  changed_at: string;
 };
 
 const STATUSES: readonly Status[] = ["pending", "matched", "needs_review", "unmatched", "processed", "failed", "superseded", "ignored"];
@@ -97,6 +98,7 @@ export function meetingOf(r: Dict): Meeting {
     ...(r.published_at ? { published_at: iso(r.published_at) } : {}),
     deleted: r.deleted === true,
     rev: Number(r.rev),
+    changed_at: iso(r.changed_at),
   };
 }
 
@@ -167,7 +169,7 @@ export async function lockRevs(q: Query): Promise<void> {
 async function orphan(q: Query, meetingId: string): Promise<void> {
   const left = await q("select 1 from meeting_sources where meeting_id = $1 limit 1", [meetingId]);
   if (!left.rowCount) await lockRevs(q);
-  if (!left.rowCount) await q("update meetings set deleted = true, rev = nextval('meetings_rev') where id = $1 and published_at is not null and not deleted", [meetingId]);
+  if (!left.rowCount) await q("update meetings set deleted = true, rev = nextval('meetings_rev'), changed_at = now() where id = $1 and published_at is not null and not deleted", [meetingId]);
 }
 
 /** The meeting row for a calendar occurrence, created or refreshed from the event (a published meeting comes back). */
@@ -179,7 +181,7 @@ export async function upsertMeeting(q: Query, e: CalendarEvent, unscheduled?: { 
   await q(
     `insert into meetings (id, series_id, title, start_at, end_at, timezone, attendees, html_link) values ($1, $2, $3, $4, $5, $6, $7, $8)
      on conflict (id) do update set series_id = excluded.series_id, title = excluded.title, start_at = excluded.start_at, end_at = excluded.end_at,
-       timezone = excluded.timezone, attendees = excluded.attendees, html_link = excluded.html_link, deleted = false, rev = nextval('meetings_rev')`,
+       timezone = excluded.timezone, attendees = excluded.attendees, html_link = excluded.html_link, deleted = false, rev = nextval('meetings_rev'), changed_at = now()`,
     [m.id, m.series_id, m.title, m.start, m.end, m.timezone, JSON.stringify(m.attendees), m.html_link],
   );
   return m.id;

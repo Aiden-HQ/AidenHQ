@@ -3,14 +3,14 @@
 // on the meeting, and the owner's action items are filed once each. Code makes every matching and dedupe decision; Nora
 // supplies the calendar events and the extraction.
 import { createHash } from "node:crypto";
-import type { HostApi } from "@aidenhq/core-sdk";
+import { canonicalJson, type HostApi } from "@aidenhq/core-sdk";
 import { type Action, type Extraction, hasUsableText, inline, keyedActions, stubExtraction, withoutKeys } from "./extraction.ts";
 import { renderNote } from "./note.ts";
 import { parseMeetDocTitle } from "./parse.ts";
-import { decide, MATCHING, type MatchConfig, scoreCandidates } from "./score.ts";
+import { dateRulesOut, decide, fitsWindow, MATCHING, type MatchConfig, scoreCandidates } from "./score.ts";
 import { decision, isMap, link, lockRevs, meeting, meetingOfSource, type Meeting, type Query, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
 import { localParts, MINUTE, toIso } from "./time.ts";
-import type { CalendarEvent, MatchHints, SourceEvidence } from "./types.ts";
+import type { CalendarEvent, MatchHints, ScoredCandidate, SourceEvidence } from "./types.ts";
 
 type Dict = Record<string, unknown>;
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -161,8 +161,14 @@ async function readDrive(ctx: HostApi, fileId: string, account?: string): Promis
         refuse(`drive_read_file answered text that is not JSON for ${fileId}`);
       }
     }
+    // With several accounts connected and none named, every account answers: read on as the one that found the file.
+    if (!acct && isMap(body) && Array.isArray(body.accounts)) {
+      const found = body.accounts.find((e) => isMap(e) && typeof e.account === "string" && !("error" in e));
+      if (!isMap(found) || typeof found.account !== "string") refuse(`Drive: no connected account can read ${fileId}`);
+      return page(offset, found.account);
+    }
     if (!isMap(body) || typeof body.revision !== "string" || typeof body.text !== "string") refuse(`drive_read_file answered an unexpected shape for ${fileId}`);
-    return body;
+    return { ...body, ...(acct && !str(body.account) ? { account: acct } : {}) };
   };
   for (let attempt = 1; attempt <= 3; attempt++) {
     const first = await page(0, account);
@@ -272,7 +278,7 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
       peopleHints: hints.people,
     };
     const events = new Map(a.events.map((e) => [e.id, e]));
-    const scored = scoreCandidates(ev, a.events, cfg);
+    const scored = await editOccurrences(q, s, scoreCandidates(ev, a.events, cfg), events, ev, cfg);
     const d = decide(scored, cfg);
     const candidates: StoredCandidate[] = scored.slice(0, 8).flatMap((c) => {
       const e = events.get(c.event_id);
@@ -301,6 +307,53 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
       next_step: d.status === "matched" ? "read the source and call meeting_publish" : d.status === "needs_review" ? "ask the owner which meeting this is (your skill), then call meeting_resolve" : "none (write nothing for this source)",
     };
   });
+}
+
+/**
+ * The legacy edit-time guard (service.ts scoreEditOccurrences). A running document's title can keep an earlier
+ * occurrence's date while its edit belongs to the next one: when the title's date and the edit's date differ, only the
+ * occurrences the edit time fits stay candidates (a file attached to the event, written within the first-write lag,
+ * too), so last week's note is never overwritten by this week's notes. A first write saved a day late keeps its title's
+ * occurrence while no revision of the file was ever matched and no other file holds that occurrence.
+ */
+async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[], events: Map<string, CalendarEvent>, ev: SourceEvidence, cfg: MatchConfig): Promise<ScoredCandidate[]> {
+  if (ev.startMs === undefined || ev.endMs === undefined) return candidates;
+  const startMs = ev.startMs;
+  const editMs = ev.endMs;
+  const fits = (e: CalendarEvent | undefined, at: number, titleDate = true) => {
+    if (!e) return false;
+    const st = Date.parse(e.start);
+    const en = Date.parse(e.end);
+    if (Number.isNaN(st) || Number.isNaN(en)) return false;
+    return !(titleDate && dateRulesOut(ev.dateHint, st, cfg.timezone)) && fitsWindow(at, st, en, cfg);
+  };
+  const otherSource = async (id: string) =>
+    Boolean((await q("select 1 from meeting_sources l join sources o on o.id = l.source_id where l.meeting_id = $1 and o.file_id <> $2 limit 1", [id, s.file_id])).rowCount);
+  const lagFits = (e: CalendarEvent | undefined) => !!e && editMs - Date.parse(e.end) <= FIRST_WRITE_MAX_LAG_MS;
+  const titled = new Set(candidates.filter((c) => fits(events.get(c.event_id), startMs)).map((c) => c.event_id));
+  // The date hint comes from the stale title itself, so it is no evidence against the edit time.
+  const edited = new Set(candidates.filter((c) => fits(events.get(c.event_id), editMs, false)).map((c) => c.event_id));
+  const explicit = candidates.filter((c) => c.explicit_link);
+  const sole = explicit.length === 1 ? explicit[0] : undefined;
+  const attached = new Set<string>();
+  if (sole) {
+    const e = events.get(sole.event_id);
+    const start = e ? Date.parse(e.start) : 0;
+    const later = candidates.some((c) => c.event_id !== sole.event_id && Date.parse(c.start) > start && c.components.title + c.components.attendees >= 10);
+    if (e && e.series_id === undefined && lagFits(e) && !later && !(await otherSource(sole.event_id))) attached.add(sole.event_id);
+  }
+  const keep = (c: ScoredCandidate) => edited.has(c.event_id) || attached.has(c.event_id);
+  if (ev.dateHint !== undefined && ev.dateHint !== localParts(editMs, cfg.timezone).date) {
+    const byEdit = candidates.filter(keep);
+    if (byEdit.length) return byEdit;
+    const everMatched = Boolean((await q("select 1 from sources o join decisions d on d.source_id = o.id where o.file_id = $1 and o.id <> $2 and d.status = 'matched' limit 1", [s.file_id, s.id])).rowCount);
+    if (everMatched) return [];
+    const out: ScoredCandidate[] = [];
+    for (const c of candidates) if (titled.has(c.event_id) && lagFits(events.get(c.event_id)) && !(await otherSource(c.event_id))) out.push(c);
+    return out;
+  }
+  const contradicts = edited.size > 0 && [...edited].every((id) => !titled.has(id) && !attached.has(id));
+  return contradicts ? candidates.filter(keep) : candidates;
 }
 
 const OFF_CALENDAR = /^(unscheduled|off[-_ ]?calendar|not[-_ ]on[-_ ](?:the[-_ ])?calendar)$/i;
@@ -352,17 +405,24 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
     const m = await meetingOfSource(q, s.id);
     if (!d || d.status !== "matched" || !m) refuse("this source is not matched to a meeting: nothing may be written");
     if (s.status === "superseded" || s.status === "ignored") refuse(`this source revision is ${s.status}`);
+    // A newer revision of the same file wins, whichever run gets here first.
+    const newer = await q("select 1 from sources where file_id = $1 and seq > $2 and status not in ('superseded', 'ignored') limit 1", [s.file_id, s.seq]);
+    if (newer.rowCount) {
+      await setStatus(q, s.id, "superseded", "a newer revision of the document exists");
+      refuse("a newer revision of this document exists: publish that one");
+    }
     let x: Extraction;
     if (a.extraction) x = a.extraction;
-    else if (!hasUsableText(s.content)) x = stubExtraction();
+    // A meeting already published keeps its extraction: an empty companion document never replaces it with a stub.
     else if (m.extraction) x = m.extraction;
+    else if (!hasUsableText(s.content)) x = stubExtraction();
     else refuse("an extraction is required for the first publish");
     // Keys are the meeting's for life: a re-extraction that rewords an action keeps its key, so a filed action is never filed again.
     x = { ...x, actions: keyedActions(withoutKeys(x).actions, m.extraction?.actions ?? []) };
     const title = m.id.startsWith(UNSCHEDULED) && a.title ? inline(a.title).slice(0, 120) : m.title;
     await setStatus(q, s.id, "processed");
     // The file's earlier published revisions are now this one.
-    await q("update sources set status = 'superseded' where file_id = $1 and id <> $2 and status in ('matched', 'processed')", [s.file_id, s.id]);
+    await q("update sources set status = 'superseded' where file_id = $1 and seq < $2 and status in ('matched', 'processed')", [s.file_id, s.seq]);
     const changed = await saveNote(q, m, title, x, cfg.timezone);
     return { source_id: s.id, meeting_id: m.id, title, actions: x.actions.length, state: changed ? "published" : "unchanged" };
   });
@@ -380,10 +440,11 @@ async function saveNote(q: Query, m: Meeting, title: string, x: Extraction, time
     rows.map((r) => ({ label: String(r.title), link: typeof r.web_link === "string" ? r.web_link : null })),
   );
   const hash = sha256(note);
-  if (hash === m.note_hash && m.published_at) return false;
+  // The extraction carries what the note leaves out (each action's quote): a change to it is a change too.
+  if (hash === m.note_hash && m.published_at && canonicalJson(x) === canonicalJson(m.extraction ?? null) && title === m.title) return false;
   await lockRevs(q);
   await q(
-    "update meetings set title = $2, extraction = $3, note = $4, note_hash = $5, published_at = coalesce(published_at, now()), deleted = false, rev = nextval('meetings_rev') where id = $1",
+    "update meetings set title = $2, extraction = $3, note = $4, note_hash = $5, published_at = coalesce(published_at, now()), deleted = false, rev = nextval('meetings_rev'), changed_at = now() where id = $1",
     [m.id, title, JSON.stringify(x), note, hash],
   );
   return true;
@@ -452,22 +513,24 @@ async function noteRead(input: unknown, ctx: HostApi): Promise<Dict> {
 
 /** One published meeting's actions, each with its key and whether it was already filed as a task. */
 async function actions(input: unknown, ctx: HostApi): Promise<Dict> {
-  const a = checked<{ meeting_id: string }>(input);
+  const a = checked<{ meeting_id: string; offset?: number }>(input);
   const q = ctx.db.query;
   const m = await meeting(q, a.meeting_id);
   if (!m?.published_at) refuse(`meeting ${a.meeting_id} is not published`);
   const { rows } = await q("select key, task from actions_filed where meeting_id = $1", [m.id]);
   const filed = new Map(rows.map((r) => [String(r.key), String(r.task)]));
   const { name } = await owner(ctx);
-  return {
-    meeting_id: m.id,
-    title: m.title,
-    start_at: m.start_at,
-    deleted: m.deleted,
-    ...(name ? { owner_name: name } : {}),
-    notice: UNTRUSTED,
-    actions: (m.extraction?.actions ?? []).map((x: Action) => ({ key: x.key, marker: `meeting:${m.id}:${x.key ?? ""}`, owner: x.owner, action: fence(x.action, "action"), deadline: x.deadline, ...(x.source_quote ? { source_quote: fence(x.source_quote, "quote") } : {}), ...(x.key && filed.has(x.key) ? { filed: filed.get(x.key) } : {}) })),
-  };
+  const all = (m.extraction?.actions ?? []).map((x: Action) => ({ key: x.key, marker: `meeting:${m.id}:${x.key ?? ""}`, owner: x.owner, action: fence(x.action, "action"), deadline: x.deadline, ...(x.source_quote ? { source_quote: fence(x.source_quote, "quote") } : {}), ...(x.key && filed.has(x.key) ? { filed: filed.get(x.key) } : {}) }));
+  const head = { meeting_id: m.id, title: m.title, start_at: m.start_at, deleted: m.deleted, ...(name ? { owner_name: name } : {}), notice: UNTRUSTED };
+  // Paged to the reply budget, so no action falls past what the model is shown.
+  const start = a.offset ?? 0;
+  const page: typeof all = [];
+  for (const x of all.slice(start)) {
+    if (page.length && JSON.stringify({ ...head, actions: [...page, x] }).length > PAGE_BUDGET) break;
+    page.push(x);
+  }
+  const next = start + page.length;
+  return { ...head, actions: page, ...(next < all.length ? { next_offset: next } : {}) };
 }
 
 async function filed(input: unknown, ctx: HostApi): Promise<Dict> {
