@@ -11,7 +11,7 @@ import { appSources, mountAppCalls, mountSignin, startModuleHost, type ModuleHos
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
-import { applySchema, connectAccount, disconnectAccount, dueSources, syncAccounts, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
+import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, syncAccounts, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
 import { codeSession, gitCache, installCodeTools, launcherClient, readTools, sandboxRoutes, startReconciler, stopSandbox, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -256,6 +256,8 @@ export async function startCore(
   const summonCheck: SourceCalls["summonCheck"] = runSources ? (...a) => runSources.calls.summonCheck(...a) : async () => {
     throw new Error("no source runs in this build");
   };
+  // The accounts signed in to a connection, for the sources on it; undefined when it signs nobody in.
+  const signedIn: SignedIn = async (c) => (host?.credentials.signsIn(c) ? (await host.credentials.accounts(c)).map((a) => a.account) : undefined);
   const opened = deps.reopen ? deps.reopen.whenOpen() : Promise.resolve();
   const started = await startEngine(
     store,
@@ -294,7 +296,7 @@ export async function startCore(
       if (!runSources) return { attempt, summon };
       const s: SourcesDeps = { store, engine, calls: runSources.calls, needs: deps.sources?.needs ?? loadedModules, now: base.now, attests, source: (n) => sourceList.get(n), loaded: () => [...sourceList.values()] };
       sourcesDeps = s;
-      return { attempt, summon, source: sourceHandler(s) };
+      return { attempt, summon, source: sourceHandler(s), accounts: accountsHandler(s, signedIn) };
     },
     { leaseSeconds: deps.leaseSeconds ?? 120, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
   );
@@ -306,7 +308,6 @@ export async function startCore(
   let lastAppsReconcile = Date.now();
   let modulesSeen: string | undefined;
   let accountsSyncing: Promise<void> | undefined;
-  const connectRetries = new Map<string, number>();
   let sourcesReconciling: Promise<void> | undefined;
   const reconciler =
     sb && launcher
@@ -335,11 +336,25 @@ export async function startCore(
         )
       : undefined;
   if (host) await syncSubscribers(store, host.registry.ws, host);
-  const router = startRouter({ ...work, store, summonOf, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE) });
+  const router = startRouter({
+    ...work,
+    store,
+    summonOf,
+    signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
+    ...(sd ? { accountsChanged: async (tx: Tx, ws: WorkspaceId, connection: string, position: bigint) => void (await spawnAccountsSync(started.engine, tx, ws, connection, position)) } : {}),
+  });
   // The lease keeper starts a source's `listen`, which takes vendor traffic: a held kernel starts none (it opens with the writers).
   const gatedListeners = sd ? gateListeners(sd) : undefined;
   const startWriters = () => {
     gatedListeners?.open();
+    // Once at start, every source's accounts against the sign-ins: a sign-in saved or removed while no kernel ran.
+    if (sd && host) {
+      accountsSyncing = syncAccounts(sd, host.registry.ws, signedIn)
+        .catch((err: unknown) => console.error("sources: the start-up account sync failed", err))
+        .finally(() => {
+          accountsSyncing = undefined;
+        });
+    }
     const scheduler = startScheduler(store, work, {
       reconcile: async () => {
         await reconcileSpend(store, deps.trueUp);
@@ -374,18 +389,7 @@ export async function startCore(
       },
       ...(sd
         ? {
-            due: async () => {
-              // A completed sign-in connects its account to every source on that connection, a removed one disconnects it.
-              // Connecting lists the vendor's scopes, so it runs beside the pass, one sync at a time.
-              if (host && !accountsSyncing) {
-                accountsSyncing = syncAccounts(sd, host.registry.ws, async (c) => (host.credentials.signsIn(c) ? (await host.credentials.accounts(c)).map((a) => a.account) : undefined), connectRetries)
-                  .catch((err: unknown) => console.error("sources: account sync failed", err))
-                  .finally(() => {
-                    accountsSyncing = undefined;
-                  });
-              }
-              await dueSources(sd);
-            },
+            due: () => dueSources(sd),
           }
         : {}),
       ...(sd || reconciler

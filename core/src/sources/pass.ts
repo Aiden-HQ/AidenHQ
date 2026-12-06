@@ -387,27 +387,23 @@ export async function reconcileAll(deps: SourcesDeps): Promise<void> {
 }
 
 // The accounts a source reads follow its connection's sign-ins: a signed-in account the source has not connected is
-// connected (its live cursor starts from now), a connected one whose sign-in was removed is disconnected. `signedIn` is
-// undefined for a connection that signs nobody in (no credentials), whose accounts come from `connect`. A connect that
-// fails is undone and tried again a minute later (`retries`, the caller's, holds when).
-const CONNECT_RETRY_MS = 60_000;
-export async function syncAccounts(deps: SourcesDeps, ws: WorkspaceId, signedIn: (connection: string) => Promise<string[] | undefined>, retries: Map<string, number>): Promise<void> {
-  for (const src of deps.loaded()) {
+// connected (its live cursor starts from now), a connected one whose sign-in was removed is disconnected. Run for one
+// connection on its `connection.account` event (`accountsHandler`) and for every source once at kernel start.
+// `signedIn` is undefined for a connection that signs nobody in (no credentials), whose accounts come from `connect`.
+// A connect that fails is undone and the sync throws, so the run that asked for it is retried.
+export type SignedIn = (connection: string) => Promise<string[] | undefined>;
+export async function syncAccounts(deps: SourcesDeps, ws: WorkspaceId, signedIn: SignedIn, only?: string): Promise<void> {
+  const failed: string[] = [];
+  for (const src of deps.loaded().filter((l) => only === undefined || l.connection === only)) {
     const source = src.decl.name;
     const want = await signedIn(src.connection);
     if (!want) continue;
     const { rows } = await deps.store.pool.query("select account from core.source_accounts where workspace_id = $1 and source = $2 and disconnected_at is null", [ws, source]);
     const have = new Set(rows.map((r) => String(r.account)));
     for (const account of want.filter((a) => !have.has(a))) {
-      const key = `${ws}/${source}/${account}`;
-      if ((retries.get(key) ?? 0) > deps.now().getTime()) continue;
       const r = await connectAccount(deps, ws, source, account).catch((err: unknown) => refuse("failed", errText(err)));
-      if (!r) {
-        retries.delete(key);
-        continue;
-      }
-      console.error(`sources: connecting ${source}/${account} failed, retried in a minute: ${r.why}`);
-      retries.set(key, deps.now().getTime() + CONNECT_RETRY_MS);
+      if (!r) continue;
+      failed.push(`${source}/${account}: ${r.why}`);
       await deps.store.pool.query("update core.source_accounts set disconnected_at = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account, deps.now()]);
     }
     const gone = [...have].filter((a) => !want.includes(a));
@@ -415,9 +411,29 @@ export async function syncAccounts(deps: SourcesDeps, ws: WorkspaceId, signedIn:
     const current = gone.length ? await signedIn(src.connection) : undefined;
     for (const account of gone.filter((a) => !current?.includes(a))) {
       const r = await disconnectAccount(deps, ws, source, account).catch((err: unknown) => refuse("failed", errText(err)));
-      if (r) console.error(`sources: disconnecting ${source}/${account} failed: ${r.why}`);
+      if (r) failed.push(`${source}/${account}: ${r.why}`);
     }
   }
+  if (failed.length) throw new Error(`sources: account sync failed for ${failed.join("; ")}`);
+}
+
+const AccountsInput = z.object({ ws: WorkspaceId, connection: z.string() });
+export const spawnAccountsSync = (engine: Engine, tx: Tx, ws: WorkspaceId, connection: string, position: bigint) =>
+  engine.spawn(tx, { kind: "accounts", key: `accounts:${ws}:${position}`, input: { ws, connection }, contract: 1 });
+
+// One connection's account sync, retried by the engine when a connect fails.
+export function accountsHandler(deps: SourcesDeps, signedIn: SignedIn) {
+  return handler({
+    contract: 1,
+    input: AccountsInput,
+    async run(input, ctx) {
+      await ctx.step("sync", async () => {
+        await syncAccounts(deps, input.ws, signedIn, input.connection);
+        return true;
+      });
+      return { synced: input.connection };
+    },
+  });
 }
 
 // Connecting an account turns it live (fresh installs work at once); a reconnect restarts its `live_since`, so the

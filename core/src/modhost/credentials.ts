@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { canonicalJson, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
+import { append } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Credentials } from "./host-api.ts";
@@ -60,6 +61,13 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   const borrowers = (connection: string): string[] => {
     const all = d.registry.ownerOf(connection)?.manifest.connections ?? {};
     return [connection, ...Object.keys(all).filter((n) => n !== connection && lender(n) === connection)];
+  };
+
+  // A sign-in saved or removed, logged for each connection that signs with it: the source runner connects or disconnects
+  // that account's sources from it (the status event fires only when the status changes, so a second account's
+  // sign-in, or removing one of several, would go unseen).
+  const accountEvent = async (tx: Tx, connection: string, account: string, signedIn: boolean) => {
+    for (const c of borrowers(connection)) await append(tx, d.ws, { source: "connections", sourceId: `${c}:account:${randomUUID()}`, kind: "connection.account", actor: { kind: "system" }, body: { connection: c, account, signedIn } });
   };
 
   const read = (connection: string, account: string): StoredToken | undefined => {
@@ -219,6 +227,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         if (c.accounts === "one") for (const r of all) if (r.account !== account) {
           await tx.query("delete from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, r.account]);
           d.vault.remove(tokenPath(connection, r.account));
+          await accountEvent(tx, connection, r.account, false);
         }
         const isDefault = c.accounts === "one" || !all.some((r) => r.is_default && r.account !== account);
         await tx.query(
@@ -227,6 +236,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           [d.ws, connection, account, isDefault],
         );
         await setStatus(connection, "connected", tx);
+        await accountEvent(tx, connection, account, true);
         // The file last, so a refused row leaves no token behind.
         d.vault.put(tokenPath(connection, account), JSON.stringify({ ...token, ...binding(connection) }));
         return true;
@@ -250,6 +260,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         await lock(tx, lockKey(d.ws, connection, account));
         await tx.query("delete from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, account]);
         d.vault.remove(tokenPath(connection, account));
+        await accountEvent(tx, connection, account, false);
         const left = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
         // The owner disconnected the last account: the connection reads as never connected.
         if (!left.rowCount) await setStatus(connection, "needs_connect", tx, { forget: true });
