@@ -212,7 +212,7 @@ const LocalPin = z.strictObject({
 /** A marketplace the owner saved: its repository and the commit its listings are read at; null removes it. */
 export const MarketplaceValue = z
   .strictObject({
-    url: z.string().superRefine((u, c) => {
+    url: z.string().max(300).regex(/^https:\/\/\S/, "an address starting https://").superRefine((u, c) => {
       const bad = urlProblem(u);
       if (bad) c.addIssue({ code: "custom", message: bad });
     }),
