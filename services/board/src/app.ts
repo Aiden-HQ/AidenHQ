@@ -1915,7 +1915,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       const key = status?.client_id ?? status?.accounts?.find((a) => a.primary)?.client_id ?? "";
       if (!key) return { key: "", signedBefore: states.includes(status?.state ?? ""), existing: true };
       const grant = status?.accounts?.find((a) => a.client_id === key);
-      return { key, signedBefore: states.includes(grant?.state ?? ""), existing: Boolean(grant) };
+      // A sign-in with no accounts list (Microsoft) names the client of its one grant in `client_id`, and says "missing" once the app is replaced.
+      const only = !status?.accounts?.length && states.includes(status?.state ?? "");
+      return { key, signedBefore: states.includes(grant?.state ?? "") || only, existing: Boolean(grant) || only };
     }
     // "existing": this account is one the proxy already reports. A brand-new app is not, so no earlier landing may stand in for it.
     return { key: which.client_id ?? account?.client_id ?? `account:${which.account}`, signedBefore: states.includes(account?.state ?? ""), existing: Boolean(account) };
@@ -3623,7 +3625,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       // The setup steps must show a redirect the client's list holds even where no start is possible from this host (a
       // sign-in finished at the board's sign-in name, opened over the tunnel): then it is the one it landed with.
       const origin = route.origin ?? redirectMemory(s, targetOf(status, {}), status) ?? httpsBoard?.origin ?? SIGNIN_LOOPBACK;
-      return `${origin}${s.callback}`;
+      return { url: `${origin}${s.callback}`, via: route.via === "callback" ? "callback" as const : "loopback" as const };
     },
     // A connect-path flow (Google) that isn't a board.signins entry: the steps show a Web client the board's own callback to
     // register (or the loopback address on a bare board), shown even while an organisation's Desktop app is applied and the owner
