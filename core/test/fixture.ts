@@ -32,6 +32,7 @@ type WorldOpts = {
   modules?: Omit<ModuleHostOpts, "ws">;
   sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
   http?: { port: number };
+  consumer?: Parameters<typeof startCore>[1]["consumer"];
 };
 export async function world(o: WorldOpts = {}) {
   const db = await withDb();
@@ -67,6 +68,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.modules ? { modules: { ...o.modules, ws } } : {}),
     ...(o.sources ? { sources: { ...o.sources, ws } } : {}),
     ...(o.http ? { http: o.http } : {}),
+    ...(o.consumer ? { consumer: o.consumer } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
     core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(Date.now() + clock.offsetMs), attests: o.attests ?? ((c) => c === "attesting") }));

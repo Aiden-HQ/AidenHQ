@@ -7,13 +7,16 @@ import { applyEffects, CHUNK, commitPage, disposition, loadScope, subjectOf, tra
 import { fetchFrom, repairSince, required, walkOf, type ScopeEvent, type Walk } from "./decide.ts";
 
 // A source as the kernel holds it after load: its module, the one connection it reads with, and its declaration.
-export type LoadedSource = { module: string; connection: string; decl: ParsedSourceDecl };
+// `reads`: the connection's read tools that let an agent see the source's events; `summon`: its manifest reaction.
+export type LoadedSource = { module: string; connection: string; decl: ParsedSourceDecl; reads: string[]; summon?: { react: string } };
 
 // The port runtime implements with module workers: every call is bounded by its deadline.
 export type SourceCalls = {
   scopes(src: LoadedSource, account: string, deadlineMs: number): Promise<unknown>;
   start(src: LoadedSource, account: string, scope: string, since: Date | "now", deadlineMs: number): Promise<unknown>;
   fetch(src: LoadedSource, account: string, scope: string, from: FetchFrom, mode: Walk, state: Record<string, unknown>, deadlineMs: number): Promise<unknown>;
+  // Routing's settle run: whether the source excludes the summoned conversation (`ok` or `excluded`).
+  summonCheck(src: LoadedSource, account: string, input: { conversation: string; message: string }, deadlineMs: number): Promise<unknown>;
 };
 
 // What decides which streams bulk-off keeps: the connection's `bulk_ingest` setting (phase 5 binds it), the enabled

@@ -244,7 +244,8 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
           sourceId: e.revision === undefined ? e.id : `${e.id}:${e.revision}`,
           kind: e.kind,
           actor: { kind: "connector", connection: key.connection, externalId: e.author ?? "", attestedOwner: e.from_owner === true && ctx.attests },
-          body: { ...e, connection: key.connection },
+          // The account is host-bound like the connection: the summons it opens is settled as that account.
+          body: { ...e, connection: key.connection, account: key.account },
         });
         if ("position" in res) appended++;
       }

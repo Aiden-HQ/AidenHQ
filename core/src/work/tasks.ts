@@ -141,10 +141,13 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
 }
 
 // P1: records independent input (owed once per key) and spawns the attempt in this transaction when the row is eligible.
-export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Date; key?: string; input: Input; comment?: string }): Promise<{ revision: bigint; spawn?: string }> {
+// `tools`: a recipe scope the input carries (an event routine's), intersected with the sender's own run scope.
+export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Date; key?: string; input: Input; comment?: string; tools?: string[] }): Promise<{ revision: bigint; spawn?: string }> {
   const p = await loadPending(w, b.agent, b.task);
   // Work a scoped run starts (a comment, `child.done`, a question, an assignment) wakes its reader inside the same scope.
-  const tools = await scopeOfActor(w, b.input.sender);
+  const actorScope = await scopeOfActor(w, b.input.sender);
+  const given = b.tools;
+  const tools = given && actorScope ? given.filter((t) => actorScope.includes(t)) : (given ?? actorScope);
   const ins = await w.tx.query(
     `insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, comment_id, tools) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      on conflict (workspace_id, agent_id, task_id, key) do nothing`,

@@ -1,50 +1,476 @@
 import { z } from "zod";
-import { read } from "../events/index.ts";
-import { AgentId, TaskId, WorkspaceId } from "../kinds/index.ts";
-import type { Store } from "../store/index.ts";
+import { append, read, type Logged } from "../events/index.ts";
+import { Actor, AgentId, Authority, refuse, TaskId, WorkspaceId, type Refusal } from "../kinds/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
-import { authorityFor, emit, enqueue, type W, type WorkDeps } from "./tasks.ts";
+import { matches, Selector, type SelectedEvent } from "./selector.ts";
+import { authorityFor, comment, createTask, emit, enqueue, type W, type WorkDeps } from "./tasks.ts";
 
-const Sub = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_id: TaskId, kinds: z.array(z.string()), sources: z.array(z.string()), position: z.coerce.bigint() });
+// An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
+// pending event (a summoned conversation's) is flagged for module subscribers, which still see it.
+export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: Actor; body: unknown; route?: "held" | "pending" };
+
+// The ports runtime binds: module subscriber code in workers, a module's own write as its `calls.as` agent, the module's
+// `calls` list, and each source connection's designated read tools (absent: not a source connection).
+export type SubscriberCalls = { handle(module: string, handler: string, events: Delivered[], deadlineMs: number): Promise<unknown> };
+export type ModuleCall = (ws: WorkspaceId, c: { module: string; agent: string; connection: string; tool: string; args: unknown; authority: Authority; key: string }) => Promise<ToolResult>;
+export type ConsumerPorts = {
+  subscribers?: SubscriberCalls;
+  moduleCall?: ModuleCall;
+  callsOf?(module: string): { as?: string; tools: Record<string, string[]> } | undefined;
+  readsOf?(connection: string): readonly string[] | undefined;
+};
+
+// What a module subscriber may return: a closed union, every member bound to the position of the event that caused it,
+// whose sender and authority the kernel takes from the log, never from the module.
+const position = z.string().regex(/^\d+$/);
+export const Effect = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("enqueue"), position, agent: z.string().min(1), task: TaskId, body: z.unknown() }),
+  z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional() }),
+  z.strictObject({ kind: z.literal("comment"), position, task: TaskId, body: z.string().min(1).max(100_000) }),
+  z.strictObject({ kind: z.literal("emit"), position, event: z.string().min(1).max(200), body: z.unknown() }),
+  z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown() }),
+]);
+export type Effect = z.infer<typeof Effect>;
+
+const AgentSub = z.object({
+  workspace_id: WorkspaceId,
+  id: z.uuid(),
+  agent_id: AgentId,
+  task_id: TaskId,
+  kinds: z.array(z.string()),
+  sources: z.array(z.string()),
+  position: z.coerce.bigint(),
+  filter: Selector.nullable(),
+  state: z.enum(["active", "behind"]),
+  tools: z.array(z.string()).nullable(),
+  due_at: z.date().nullable(),
+});
+const ModuleSub = z.object({
+  workspace_id: WorkspaceId,
+  id: z.uuid(),
+  module: z.string(),
+  handler: z.string(),
+  position: z.coerce.bigint(),
+  filter: Selector,
+  state: z.enum(["active", "behind"]),
+  tries: z.number(),
+});
 const BATCH = 100;
+const MODULE_BATCH = 50;
+const HANDLE_MS = 30_000;
+const POISON_TRIES = 3;
+const RELEASE = "release:";
+const OWNER_FIELDS = ["from_owner", "to_agent", "entry"] as const;
+const Body = z.looseObject({ resource: z.string().optional(), kind: z.string().optional(), author: z.string().optional(), labels: z.array(z.string()).optional(), text: z.string().optional(), bot: z.boolean().optional(), data: z.record(z.string(), z.unknown()).optional() });
 
-// Each subscription turns new log events into owed input on its standing task, keyed by position so each is owed once,
-// and advances its checkpoint in the same transaction.
-export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: number } = {}) {
-  const pass = async () => {
-    const subs = await store.pool.query("select workspace_id, id, agent_id, task_id, kinds, sources, position from core.subscriptions where task_id is not null and owner_kind = 'agent'");
-    for (const s of subs.rows.map((r) => Sub.parse(r))) {
-      await store.tx(async (tx) => {
-        const w: W = { ...deps, tx, ws: s.workspace_id };
-        const locked = await tx.query("select position from core.subscriptions where workspace_id = $1 and id = $2 for update skip locked", [s.workspace_id, s.id]);
-        if (!locked.rowCount) return;
-        const after = z.coerce.bigint().parse(locked.rows[0]?.position);
-        // Delivery waits while the standing task belongs to another agent: nothing is queued for a former assignee and the
-        // checkpoint stays put. The share lock orders this against a concurrent reassignment.
-        const target = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for share", [s.workspace_id, s.task_id, s.agent_id]);
-        if (!target.rowCount) return;
-        const { rows, gap, prunedThrough } = await read(tx, s.workspace_id, after, { ...(s.kinds.length ? { kinds: s.kinds } : {}), ...(s.sources.length ? { sources: s.sources } : {}), limit: BATCH });
-        // Retention removed events the subscription never saw: say so before the checkpoint moves past them.
-        if (gap) await emit(w, "subscription.gap", { task: s.task_id, body: { subscription: s.id, from: after.toString(), through: prunedThrough.toString() }, sourceId: `subscription.gap:${s.id}:${prunedThrough}` });
-        for (const e of rows) {
-          // Attempt and work bookkeeping reaches only a subscription that names it, or two wildcard subscribers wake each other forever.
-          if ((e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.")))) continue;
-          const body = { kind: "event", position: e.position.toString(), source: e.source, event: e.kind, body: e.body };
-          await enqueue(w, { agent: s.agent_id, task: s.task_id, key: `event:${e.position}`, input: { sender: e.actor, authority: await authorityFor(w, e.actor), body } });
+// The connection an event came from: a connector's own, or the one a released copy hands back.
+export function connectionOf(e: Pick<Logged, "source" | "actor">): string | undefined {
+  if (e.source.startsWith(RELEASE)) return e.source.slice(RELEASE.length);
+  return e.actor.kind === "connector" ? e.source : undefined;
+}
+
+// Owner fields are honoured only from a connection that attests; anywhere else a reader never sees them.
+function strip(body: unknown, attests: boolean): unknown {
+  if (attests || typeof body !== "object" || body === null || Array.isArray(body)) return body;
+  const out: Record<string, unknown> = { ...body };
+  for (const f of OWNER_FIELDS) delete out[f];
+  return out;
+}
+
+function selected(e: Logged, connection: string): SelectedEvent {
+  const b = Body.safeParse(e.body);
+  const d = b.success ? b.data : {};
+  return {
+    connection,
+    resource: d.resource ?? "",
+    kind: e.kind,
+    ...(d.author === undefined ? {} : { author: d.author }),
+    ...(d.labels === undefined ? {} : { labels: d.labels }),
+    ...(d.text === undefined ? {} : { text: d.text }),
+    ...(d.bot === undefined ? {} : { bot: d.bot }),
+    ...(d.data === undefined ? {} : { data: d.data }),
+  };
+}
+
+// Subscribers read only what the router has routed: no router row means nothing is delivered, never unrouted delivery.
+async function ceiling(tx: Tx, ws: WorkspaceId): Promise<bigint | undefined> {
+  const { rows } = await tx.query("select position from core.subscriptions where workspace_id = $1 and owner_kind = 'router'", [ws]);
+  return rows[0] ? z.coerce.bigint().parse(rows[0].position) : undefined;
+}
+
+async function routesOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map<bigint, string>> {
+  if (!rows.length) return new Map();
+  const { rows: r } = await tx.query("select position, route from core.event_routes where workspace_id = $1 and position = any($2::bigint[])", [ws, rows.map((e) => e.position.toString())]);
+  return new Map(r.map((x) => [z.coerce.bigint().parse(x.position), z.string().parse(x.route)]));
+}
+
+// A released copy reaches a reader as its original's sender, with the authority that sender has.
+async function originalsOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map<bigint, Actor>> {
+  const copies = rows.filter((e) => e.source.startsWith(RELEASE));
+  if (!copies.length) return new Map();
+  const { rows: r } = await tx.query(
+    `select r.copy_position, l.actor from core.summon_releases r join events.log l on l.workspace_id = r.workspace_id and l.position = r.original_position
+     where r.workspace_id = $1 and r.copy_position = any($2::bigint[])`,
+    [ws, copies.map((e) => e.position.toString())],
+  );
+  return new Map(r.map((x) => [z.coerce.bigint().parse(x.copy_position), Actor.parse(x.actor)]));
+}
+
+export async function subscriptionDisposition(tx: Tx, ws: WorkspaceId, sub: string, d: { outcome: string; why: string; position?: bigint; sourceId?: string; detail?: Record<string, unknown> }) {
+  await tx.query("insert into core.dispositions (workspace_id, subject_kind, subject, position, source_id, outcome, why, detail) values ($1, 'subscription', $2, $3, $4, $5, $6, $7)", [
+    ws, `subscription:${sub}`, d.position?.toString() ?? null, d.sourceId ?? null, d.outcome, d.why, JSON.stringify({ subscription: sub, ...d.detail }),
+  ]);
+}
+
+// Retention removed events a subscription never saw: it stops and says so until the owner resyncs it (Q4).
+async function behind(tx: Tx, ws: WorkspaceId, sub: string, from: bigint, through: bigint) {
+  await tx.query("update core.subscriptions set state = 'behind' where workspace_id = $1 and id = $2", [ws, sub]);
+  await subscriptionDisposition(tx, ws, sub, { outcome: "window_expired", why: "retention removed events this subscription had not read", position: from, detail: { from: from.toString(), to: through.toString() } });
+}
+
+// Each subscription turns new log events into owed input on its standing task (agents) or into its handler's effects
+// (modules), keyed by position so each is owed once, and advances its checkpoint in the same transaction.
+// `route` is the router's pass, run first on every kick so subscribers read what it has just routed.
+export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: number; ports?: ConsumerPorts; route?: () => Promise<void> } = {}) {
+  const ports = o.ports ?? {};
+  // A source connection's events reach an agent only while it holds one of that source's designated read tools (and,
+  // for a recipe's routine, only through the recipe's own tools).
+  const readable = async (tx: Tx, ws: WorkspaceId, agent: AgentId, connection: string, scope: string[] | null): Promise<boolean> => {
+    const reads = ports.readsOf?.(connection);
+    if (reads === undefined) return true;
+    const allowed = scope ? reads.filter((t) => scope.includes(`${connection}.${t}`)) : [...reads];
+    if (!allowed.length) return false;
+    const { rowCount } = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = any($4)", [ws, agent, connection, allowed]);
+    return (rowCount ?? 0) > 0;
+  };
+
+  const agentPass = async (s: z.infer<typeof AgentSub>) => {
+    await store.tx(async (tx) => {
+      const w: W = { ...deps, tx, ws: s.workspace_id };
+      const locked = await tx.query("select position, state, paused from core.subscriptions where workspace_id = $1 and id = $2 for update skip locked", [s.workspace_id, s.id]);
+      if (!locked.rowCount || locked.rows[0]?.state !== "active" || locked.rows[0]?.paused === true) return;
+      const after = z.coerce.bigint().parse(locked.rows[0]?.position);
+      // Delivery waits while the standing task belongs to another agent: nothing is queued for a former assignee and the
+      // checkpoint stays put. The share lock orders this against a concurrent reassignment.
+      const target = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for share", [s.workspace_id, s.task_id, s.agent_id]);
+      if (!target.rowCount) return;
+      const through = await ceiling(tx, s.workspace_id);
+      if (through === undefined || through <= after) return;
+      const sources = s.sources.length ? [...s.sources, ...s.sources.map((x) => `${RELEASE}${x}`)] : undefined;
+      const { rows, gap, prunedThrough } = await read(tx, s.workspace_id, after, { ...(s.kinds.length ? { kinds: s.kinds } : {}), ...(sources ? { sources } : {}), limit: BATCH, through });
+      if (gap) return void (await behind(tx, s.workspace_id, s.id, after, prunedThrough));
+      const routes = await routesOf(tx, s.workspace_id, rows);
+      const originals = await originalsOf(tx, s.workspace_id, rows);
+      const canRead = new Map<string, boolean>();
+      for (const e of rows) {
+        // Attempt and work bookkeeping reaches only a subscription that names it, or two wildcard subscribers wake each other forever.
+        if ((e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.")))) continue;
+        const route = routes.get(e.position);
+        // A summoned conversation's messages are its task's: routines never see them, only the hand-back.
+        if (route === "held" || route === "pending") continue;
+        const connection = connectionOf(e);
+        if (s.filter && !matches(s.filter, selected(e, connection ?? e.source))) continue;
+        if (connection !== undefined) {
+          if (!canRead.has(connection)) canRead.set(connection, await readable(tx, s.workspace_id, s.agent_id, connection, s.tools));
+          if (!canRead.get(connection)) continue;
         }
-        const last = rows.at(-1);
-        const to = last && last.position > prunedThrough ? last.position : gap ? prunedThrough : last?.position;
-        if (to !== undefined) await tx.query("update core.subscriptions set position = $3 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, to.toString()]);
+        const copy = e.source.startsWith(RELEASE);
+        const sender: Actor = copy ? (originals.get(e.position) ?? { kind: "system" }) : e.actor;
+        const body = { kind: "event", position: e.position.toString(), source: connection ?? e.source, event: e.kind, body: strip(e.body, connection !== undefined && deps.attests(connection)), ...(copy ? { released: true } : {}) };
+        await enqueue(w, {
+          agent: s.agent_id,
+          task: s.task_id,
+          key: `event:${e.position}`,
+          input: { sender, authority: await authorityFor(w, sender), body },
+          ...(s.due_at ? { due: s.due_at } : {}),
+          ...(s.tools ? { tools: s.tools } : {}),
+        });
+      }
+      const last = rows.at(-1);
+      if (last) await tx.query("update core.subscriptions set position = $3 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, last.position.toString()]);
+    });
+  };
+
+  // Q2-Q3: the batch runs in the module's worker outside any transaction; its effects and the checkpoint then commit
+  // together. A failure shrinks the batch to its first event, and a third failure on one event records it as poison and
+  // moves past it, so a subscription never stalls.
+  const modulePass = async (s: z.infer<typeof ModuleSub>) => {
+    const calls = ports.subscribers;
+    if (!calls) return;
+    const batch = await store.tx(async (tx) => {
+      const through = await ceiling(tx, s.workspace_id);
+      if (through === undefined || through <= s.position) return undefined;
+      const { rows, gap, prunedThrough } = await read(tx, s.workspace_id, s.position, { limit: s.tries > 0 ? 1 : MODULE_BATCH, through });
+      if (gap) {
+        const locked = await tx.query("select 1 from core.subscriptions where workspace_id = $1 and id = $2 and position = $3 and state = 'active' for update skip locked", [s.workspace_id, s.id, s.position.toString()]);
+        if (locked.rowCount) await behind(tx, s.workspace_id, s.id, s.position, prunedThrough);
+        return undefined;
+      }
+      const routes = await routesOf(tx, s.workspace_id, rows);
+      const events: Delivered[] = [];
+      for (const e of rows) {
+        // Code readers saw the held original, flagged; its hand-back would be a second copy.
+        if (e.source.startsWith(RELEASE)) continue;
+        const connection = connectionOf(e);
+        if (connection === undefined || !matches(s.filter, selected(e, connection))) continue;
+        const route = routes.get(e.position);
+        events.push({
+          position: e.position.toString(),
+          source: e.source,
+          connection,
+          kind: e.kind,
+          actor: e.actor,
+          body: strip(e.body, deps.attests(connection)),
+          ...(route === "held" || route === "pending" ? { route } : {}),
+        });
+      }
+      return { rows, events };
+    });
+    if (!batch) return;
+    const last = batch.rows.at(-1);
+    if (!last) return;
+    const advance = (tx: Tx) => tx.query("update core.subscriptions set position = $3, tries = 0 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, last.position.toString()]);
+    if (!batch.events.length) {
+      await store.tx(async (tx) => {
+        if (await stillAt(tx, s)) await advance(tx);
       });
+      return;
     }
+    const done = await runHandler(s, batch.events, calls);
+    if ("error" in done) {
+      await store.tx(async (tx) => {
+        if (!(await stillAt(tx, s))) return;
+        const tries = s.tries + 1;
+        const first = batch.rows[0];
+        if (tries >= POISON_TRIES && batch.rows.length === 1 && first) {
+          await subscriptionDisposition(tx, s.workspace_id, s.id, { outcome: "poison", why: `${s.module}.${s.handler} failed ${tries} times: ${done.error}`, position: first.position, sourceId: first.sourceId, detail: { module: s.module, handler: s.handler } });
+          await tx.query("update core.subscriptions set position = $3, tries = 0 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, first.position.toString()]);
+        } else await tx.query("update core.subscriptions set tries = $3 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, tries]);
+      });
+      return;
+    }
+    await store.tx(async (tx) => {
+      if (!(await stillAt(tx, s))) return;
+      await applyEffects({ ...deps, tx, ws: s.workspace_id }, s, done.effects, batch.events, (p, n) => `sub:${s.id}:${p}:${n}`);
+      await advance(tx);
+    });
+  };
+
+  // The handler's answer, checked whole before anything is applied; its calls are filed under their effect keys before the
+  // checkpoint commits, so a re-run batch files each once.
+  const runHandler = async (s: Pick<z.infer<typeof ModuleSub>, "id" | "workspace_id" | "module" | "handler">, events: Delivered[], calls: SubscriberCalls, keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:${n}`): Promise<{ effects: Keyed[] } | { error: string }> => {
+    let raw: unknown;
+    try {
+      raw = await calls.handle(s.module, s.handler, events, HANDLE_MS);
+    } catch (err) {
+      return { error: err instanceof Error ? err.message.slice(0, 500) : String(err) };
+    }
+    const parsed = z.array(Effect).max(500).safeParse(raw);
+    if (!parsed.success) return { error: `the handler answered something that is not a list of effects: ${parsed.error.issues[0]?.message ?? "invalid"}` };
+    const inBatch = new Set(events.map((e) => e.position));
+    const allowed = ports.callsOf?.(s.module);
+    for (const e of parsed.data) {
+      if (!inBatch.has(e.position)) return { error: `an effect names position ${e.position}, which is not in its batch` };
+      if (e.kind === "call" && !allowed?.tools[e.connection]?.includes(e.tool)) return { error: `${e.connection} ${e.tool} is not in module ${s.module}'s calls` };
+    }
+    const keyed: Keyed[] = parsed.data.map((e, n) => ({ effect: e, n }));
+    for (const k of keyed) {
+      if (k.effect.kind !== "call") continue;
+      const ev = events.find((x) => x.position === k.effect.position);
+      if (!ev) continue;
+      k.result = await fileCall(s, k.effect, ev, keyOf(k.effect.position, k.n));
+    }
+    return { effects: keyed };
+  };
+
+  const fileCall = async (s: Pick<z.infer<typeof ModuleSub>, "workspace_id" | "module">, e: Extract<Effect, { kind: "call" }>, ev: Delivered, key: string): Promise<ToolResult> => {
+    const as = ports.callsOf?.(s.module)?.as;
+    if (!ports.moduleCall || !as) return refusedResult(refuse("no_identity", `module ${s.module} declares no calls.as agent`));
+    const authority = await store.tx((tx) => authorityFor({ ...deps, tx, ws: s.workspace_id }, ev.actor));
+    return ports.moduleCall(s.workspace_id, { module: s.module, agent: as, connection: e.connection, tool: e.tool, args: e.args, authority, key });
+  };
+
+  const pass = async () => {
+    if (o.route) await o.route();
+    const agents = await store.pool.query(
+      `select s.workspace_id, s.id, s.agent_id, s.task_id, s.kinds, s.sources, s.position, s.filter, s.state, s.tools, sc.next_at as due_at
+       from core.subscriptions s left join core.schedules sc on sc.workspace_id = s.workspace_id and sc.id = s.schedule_id
+       where s.task_id is not null and s.owner_kind = 'agent' and s.state = 'active' and not s.paused`,
+    );
+    for (const s of agents.rows.map((r) => AgentSub.parse(r))) await agentPass(s);
+    const modules = await store.pool.query("select workspace_id, id, module, handler, position, filter, state, tries from core.subscriptions where owner_kind = 'module' and state = 'active'");
+    for (const s of modules.rows.map((r) => ModuleSub.parse(r))) await modulePass(s);
   };
   const loop = serialPass("consumer", pass, o.backstopMs ?? 1000);
   const listening = store.listen("events", { notify: loop.kick, reconnected: loop.kick });
   return {
     pass: loop.run,
+    // Q6 for a module subscription: its handler runs again on one event, under fresh keys.
+    replayModule: async (ws: WorkspaceId, sub: string, at: bigint, k: number): Promise<void | Refusal> => {
+      const calls = ports.subscribers;
+      if (!calls) return refuse("not_wired", "no module subscribers in this build");
+      const row = await store.pool.query("select workspace_id, id, module, handler, position, filter, state, tries from core.subscriptions where workspace_id = $1 and id = $2 and owner_kind = 'module'", [ws, sub]);
+      const s = ModuleSub.parse(row.rows[0]);
+      const ev = await store.tx((tx) => read(tx, ws, at - 1n, { limit: 1 }));
+      const e = ev.rows[0];
+      if (!e || e.position !== at) return refuse("pruned", "the event is no longer in the log");
+      const connection = connectionOf(e);
+      const delivered: Delivered = { position: e.position.toString(), source: e.source, kind: e.kind, actor: e.actor, body: strip(e.body, connection !== undefined && deps.attests(connection)), ...(connection ? { connection } : {}) };
+      const keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:r${k}:${n}`;
+      const done = await runHandler(s, [delivered], calls, keyOf);
+      if ("error" in done) return refuse("handler_failed", done.error);
+      await store.tx((tx) => applyEffects({ ...deps, tx, ws }, s, done.effects, [delivered], keyOf));
+    },
     async close() {
       await (await listening).close();
       await loop.close();
     },
   };
+}
+
+type Keyed = { effect: Effect; n: number; result?: ToolResult };
+type KeyOf = (position: string, n: number) => string;
+const refusedResult = (r: Refusal): ToolResult => ({ kind: "refused", code: r.code, why: r.why });
+
+async function stillAt(tx: Tx, s: { workspace_id: WorkspaceId; id: string; position: bigint }): Promise<boolean> {
+  const { rowCount } = await tx.query("select 1 from core.subscriptions where workspace_id = $1 and id = $2 and position = $3 and state = 'active' for update", [s.workspace_id, s.id, s.position.toString()]);
+  return rowCount === 1;
+}
+
+// Every effect acts with the authority of the event it names; a module adds no authority of its own.
+async function applyEffects(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf) {
+  for (const { effect: e, n, result } of effects) {
+    const ev = events.find((x) => x.position === e.position);
+    if (!ev) continue;
+    const k = keyOf(e.position, n);
+    const item = `sub:${s.id}`;
+    switch (e.kind) {
+      case "enqueue": {
+        const agent = await agentByKey(w, e.agent);
+        const task = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3", [w.ws, e.task, agent]);
+        if (!agent || !task.rowCount) {
+          await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: no task ${e.task} assigned to ${e.agent}`, position: BigInt(e.position) });
+          break;
+        }
+        await enqueue(w, { agent, task: e.task, key: k, input: { sender: ev.actor, authority: await authorityFor(w, ev.actor), body: { kind: "subscriber", module: s.module, position: e.position, body: e.body } } });
+        break;
+      }
+      case "create_task": {
+        const agent = await agentByKey(w, e.agent);
+        if (!agent) {
+          await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: no agent ${e.agent}`, position: BigInt(e.position) });
+          break;
+        }
+        await createTask(w, {
+          title: e.title,
+          ...(e.body === undefined ? {} : { body: e.body }),
+          assignee: { agent },
+          ...(e.markers ? { markers: e.markers } : {}),
+          by: { kind: "system" },
+          authority: await authorityFor(w, ev.actor),
+          effect: { key: k, item },
+          input: { key: k, body: { kind: "subscriber", module: s.module, position: e.position } },
+        });
+        break;
+      }
+      case "comment":
+        await comment(w, e.task, { body: e.body, by: { kind: "system" }, effect: { key: k, item } });
+        break;
+      case "emit":
+        await append(w.tx, w.ws, { source: s.module, sourceId: k, kind: e.event, actor: { kind: "system" }, body: e.body ?? null });
+        break;
+      case "call":
+        if (result && result.kind !== "ok") await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: ${e.connection} ${e.tool} ${result.kind === "refused" ? `refused (${result.code}): ${result.why}` : result.kind === "failed" ? `failed: ${result.error}` : "delivery unknown"}`, position: BigInt(e.position) });
+        break;
+      default: {
+        const never: never = e;
+        return never;
+      }
+    }
+  }
+}
+
+async function agentByKey(w: W, key: string): Promise<AgentId | undefined> {
+  const { rows } = await w.tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [w.ws, key]);
+  return rows[0] ? AgentId.parse(rows[0].id) : undefined;
+}
+
+const SubRow = z.object({ owner_kind: z.enum(["agent", "module", "router"]), agent_id: AgentId.nullable(), task_id: TaskId.nullable(), position: z.coerce.bigint() });
+
+// Q5: an owner's resync moves a behind subscription to the retention watermark; an agent's gets one input naming the
+// range it missed, so it can read the warehouse for it.
+export async function resync(w: W, sub: string, by: Actor): Promise<void | Refusal> {
+  const { rows } = await w.tx.query("select owner_kind, agent_id, task_id, position from core.subscriptions where workspace_id = $1 and id = $2 and state = 'behind' for update", [w.ws, sub]);
+  if (!rows[0]) return refuse("not_behind", "the subscription is not behind");
+  const s = SubRow.parse(rows[0]);
+  const head = await w.tx.query("select coalesce((select pruned_through from events.heads where workspace_id = $1), 0) as p", [w.ws]);
+  const through = z.coerce.bigint().parse(head.rows[0]?.p);
+  await w.tx.query("update core.subscriptions set position = greatest(position, $3), state = 'active', tries = 0 where workspace_id = $1 and id = $2", [w.ws, sub, through.toString()]);
+  await w.tx.query(
+    "update core.dispositions set resolved_at = now() where workspace_id = $1 and subject = $2 and outcome = 'window_expired' and resolved_at is null",
+    [w.ws, `subscription:${sub}`],
+  );
+  await subscriptionDisposition(w.tx, w.ws, sub, { outcome: "resynced", why: "the owner resynced the subscription past the removed events", detail: { from: s.position.toString(), to: through.toString() } });
+  if (s.owner_kind === "agent" && s.agent_id && s.task_id) {
+    const body = { kind: "subscription.missed", from: s.position.toString(), to: through.toString() };
+    await enqueue(w, { agent: s.agent_id, task: s.task_id, key: `missed:${sub}:${through}`, input: { sender: by, authority: await authorityFor(w, by), body } });
+  }
+  await emit(w, "subscription.resynced", { actor: by, body: { subscription: sub, from: s.position.toString(), to: through.toString() } });
+}
+
+// Q6 for an agent subscription: one poisoned or skipped event delivered again, once, under a fresh key. A module
+// subscription's replay runs its handler (the consumer's `replayModule`). Returns the replay's number.
+export async function replay(w: W, sub: string, at: bigint, by: Actor): Promise<{ k: number; module: boolean } | Refusal> {
+  const { rows } = await w.tx.query("select owner_kind, agent_id, task_id, position from core.subscriptions where workspace_id = $1 and id = $2 for update", [w.ws, sub]);
+  if (!rows[0]) return refuse("unknown_subscription", "no such subscription");
+  const s = SubRow.parse(rows[0]);
+  if (at > s.position) return refuse("not_reached", "the subscription has not reached that event yet");
+  const prior = await w.tx.query("select count(*)::int as n from core.dispositions where workspace_id = $1 and subject = $2 and outcome = 'replayed' and position = $3", [w.ws, `subscription:${sub}`, at.toString()]);
+  const k = z.number().parse(prior.rows[0]?.n) + 1;
+  if (s.owner_kind === "agent" && s.agent_id && s.task_id) {
+    const ev = await read(w.tx, w.ws, at - 1n, { limit: 1 });
+    const e = ev.rows[0];
+    if (!e || e.position !== at) return refuse("pruned", "the event is no longer in the log");
+    const connection = connectionOf(e);
+    const body = { kind: "event", position: e.position.toString(), source: connection ?? e.source, event: e.kind, body: strip(e.body, connection !== undefined && w.attests(connection)), replayed: true };
+    await enqueue(w, { agent: s.agent_id, task: s.task_id, key: `sub:${sub}:${at}:r${k}`, input: { sender: e.actor, authority: await authorityFor(w, e.actor), body } });
+  }
+  await subscriptionDisposition(w.tx, w.ws, sub, { outcome: "replayed", why: `replayed by ${by.kind}`, position: at });
+  return { k, module: s.owner_kind === "module" };
+}
+
+// A module's `subscribes:` entries become its subscription rows at enable, starting at the head so a new subscriber
+// starts with news; handlers it no longer declares are removed.
+export async function syncModuleSubscriptions(tx: Tx, ws: WorkspaceId, module: string, entries: { handler: string; filter: Selector }[]): Promise<void> {
+  const names = entries.map((e) => e.handler);
+  await tx.query("delete from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 and not (handler = any($3))", [ws, module, names]);
+  for (const e of entries) {
+    await tx.query(
+      `insert into core.subscriptions (workspace_id, owner_kind, module, handler, filter, position)
+       values ($1, 'module', $2, $3, $4, coalesce((select position from events.heads where workspace_id = $1), 0))
+       on conflict (workspace_id, module, handler) where owner_kind = 'module' do update set filter = excluded.filter`,
+      [ws, module, e.handler, JSON.stringify(Selector.parse(e.filter))],
+    );
+  }
+}
+
+// An event routine (any tier) is its agent's subscription on the routine's standing task. A paused one (a third-party
+// routine before its install resumes it) delivers nothing, and resuming starts it at the head. With a schedule its
+// inputs are due at the schedule's next slot; a recipe's carries the recipe's tools as its scope.
+export async function syncRoutineSubscription(
+  tx: Tx,
+  ws: WorkspaceId,
+  r: { routine: string; agent: AgentId; task: TaskId; filter: Selector; paused: boolean; schedule?: string; tools?: string[] },
+): Promise<void> {
+  const head = "coalesce((select position from events.heads where workspace_id = $1), 0)";
+  await tx.query(
+    `insert into core.subscriptions (workspace_id, owner_kind, agent_id, task_id, routine, filter, paused, schedule_id, tools, position)
+     values ($1, 'agent', $2, $3, $4, $5, $6, $7, $8, ${head})
+     on conflict (workspace_id, routine) where routine is not null do update set agent_id = excluded.agent_id, task_id = excluded.task_id,
+       filter = excluded.filter, schedule_id = excluded.schedule_id, tools = excluded.tools, paused = excluded.paused,
+       position = case when core.subscriptions.paused and not excluded.paused then ${head} else core.subscriptions.position end`,
+    [ws, r.agent, r.task, r.routine, JSON.stringify(Selector.parse(r.filter)), r.paused, r.schedule ?? null, r.tools ?? null],
+  );
 }

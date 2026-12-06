@@ -237,3 +237,65 @@ const dropPage = (c: Cursor): Cursor => {
   return rest;
 };
 const maxDate = (a: Date | null, b: Date | null) => (a && b ? (a > b ? a : b) : (a ?? b));
+
+// Routing (Task 5): what the router does with one logged event, in this order (rule 0 first). The shell loads the inputs.
+export type Teammate = { id: string; key: string; name: string };
+export type OpenClaim = { id: string; agent: string; state: "pending" | "filed"; message: string; taskOpen: boolean };
+export type RouteInput = {
+  // A copy the settle run appended (its `summon_releases` row exists): a host fact, never a worker field.
+  released: boolean;
+  attests: boolean;
+  // The event's source declares a summon reaction and the event is a person's message.
+  summonable: boolean;
+  // The agent's own reply coming back (a sent message's id, or the owner's text ending with the signature).
+  echo: boolean;
+  fields: { from_owner?: unknown; to_agent?: unknown; entry?: unknown; text?: string };
+  claims: OpenClaim[];
+  roster: Teammate[];
+};
+export type Route =
+  | { route: "released" }
+  | { route: "deliver"; strip: boolean; close: string[] }
+  | { route: "echo"; strip: boolean }
+  | { route: "pending"; strip: boolean; attach: string[]; open: Teammate[]; close: string[] }
+  | { route: "held"; strip: boolean; claim: string; close: string[] };
+
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// The teammates a message summons, by key: `cc <Name>`, `cc: <Name>`, `@<Name>` (each optionally `@AidenHQ` after the
+// name) or a bare `<Name>@AidenHQ`, case-insensitive and word-bounded. A plain mention of a name never summons.
+export function matchSummons(text: string, roster: readonly Pick<Teammate, "key" | "name">[]): string[] {
+  const out: string[] = [];
+  for (const t of roster) {
+    const names = [...new Set([t.name.trim(), t.name.replace(/\s+/g, "")])].filter(Boolean).map((n) => esc(n).replace(/ +/g, "\\s+"));
+    if (!names.length) continue;
+    const n = `(?:${names.join("|")})`;
+    const end = "(?![\\w@-]|\\.\\w)";
+    const re = new RegExp(`(?:^|[^\\w@.])(?:cc(?:\\s*:\\s*|\\s+)@?${n}(?:@aidenhq)?|@${n}(?:@aidenhq)?|${n}@aidenhq)${end}`, "iu");
+    if (re.test(text) && !out.includes(t.key)) out.push(t.key);
+  }
+  return out;
+}
+
+export function route(i: RouteInput): Route {
+  if (i.released) return { route: "released" };
+  const f = i.fields;
+  // Owner fields from a connection that does not attest are dropped (and recorded); routing goes on without them.
+  const strip = !i.attests && (f.from_owner !== undefined || f.to_agent !== undefined || f.entry !== undefined);
+  const owner = i.attests && f.from_owner === true;
+  const reach = i.attests && typeof f.to_agent === "string" && f.to_agent ? f.to_agent : undefined;
+  if (i.echo) return { route: "echo", strip };
+  if (!i.summonable) return { route: "deliver", strip, close: [] };
+  // A filed claim whose task closed no longer holds its conversation.
+  const close = i.claims.filter((c) => c.state === "filed" && !c.taskOpen).map((c) => c.id);
+  const open = i.claims.filter((c) => !close.includes(c.id));
+  const busy = new Set(open.map((c) => c.agent));
+  const named = owner && !reach ? matchSummons(f.text ?? "", i.roster) : reach === "*" ? matchSummons(f.text ?? "", i.roster) : [];
+  const keys = reach && reach !== "*" ? [reach] : named;
+  const opens = i.roster.filter((t) => keys.includes(t.key) && !busy.has(t.id));
+  const pending = open.filter((c) => c.state === "pending").map((c) => c.id);
+  if (opens.length || pending.length) return { route: "pending", strip, attach: pending, open: opens, close };
+  const filed = open.find((c) => c.state === "filed");
+  if (filed) return { route: "held", strip, claim: filed.id, close };
+  return { route: "deliver", strip, close };
+}

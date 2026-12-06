@@ -20,3 +20,14 @@ export const signText = (template: string, agent: string, text: string) => {
   const t = text.trimEnd();
   return footer(t, sig) ? t : `${t}\n\n${sig}`;
 };
+
+// Text as a person reads it: markdown and Slack links down to their labels, whitespace folded (an echo comes back in the
+// source's own markup).
+const plain = (s: string) => s.replace(/\[([^\]]*)\]\([^)\s]*\)/g, "$1").replace(/<[^|>\s]+\|([^>]*)>/g, "$1").replace(/\s+/g, " ").trim();
+
+/** Whether `text` ends with the signature of one of `names` as its own footer (markup stripped), never a quoted copy. */
+export const endsSigned = (template: string, text: string, names: string[]) =>
+  names.some((n) => {
+    if (!n) return false;
+    return plain(text).endsWith(plain(signatureOf(template, n))) && !/^\s*>/.test(lastLine(text.trimEnd())) && !openQuote(text);
+  });

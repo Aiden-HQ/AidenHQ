@@ -32,6 +32,9 @@ export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pag
     return { got, done: off + got.length >= list.length, nextPage: String(off + got.length) };
   };
   const calls: SourceCalls = {
+    async summonCheck() {
+      return "ok";
+    },
     async scopes() {
       v.log.push("scopes");
       return v.scopes;
