@@ -32,3 +32,7 @@ export type Refusal = { kind: "refused"; code: string; why: string };
 export const refuse = (code: string, why: string): Refusal => ({ kind: "refused", code, why });
 
 export type AttemptRef = { ws: WorkspaceId; agent: AgentId; task: TaskId; attempt: AttemptId; fence: number; authority: Authority };
+
+// A sandbox's id: the launcher names and labels its containers by it, and every restart finds the sandbox by it.
+export const SandboxId = z.string().regex(/^[a-z0-9_-]{1,64}$/).brand<"SandboxId">();
+export type SandboxId = z.infer<typeof SandboxId>;

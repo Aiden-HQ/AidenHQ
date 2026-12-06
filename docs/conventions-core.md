@@ -87,3 +87,7 @@ cite them) for any change under `core/`.
   a labelled `fence` block: an agent's comment (whatever authority it carries), a notice, connector input, a fenced
   tool's result, and the task and parent text (hidden comments stripped, at most 12,000 characters). Enforced by:
   `core/test/flows/context.test.ts`.
+- **[R:core.sandbox-one-record]** A sandbox's state lives only in `core.sandboxes`. The launcher keeps none: container
+  names and labels (sandbox id and generation) are its only memory, and its run folders hold runner output only. After
+  any restart a sandbox is found by its id, never by a remembered process. Enforced by: `core/test/flows/sandbox-decide.test.ts`,
+  `.dependency-cruiser.mjs` (`launcher-standalone`, `sandbox-launcher-protocol-only`).

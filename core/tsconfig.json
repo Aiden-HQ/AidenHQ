@@ -17,6 +17,8 @@
   },
   "include": [
     "src",
+    "launcher",
+    "image",
     "test",
     "sdk/src",
     "sdk/test"
