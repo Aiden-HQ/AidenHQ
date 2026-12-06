@@ -38,10 +38,12 @@ export type WorldOpts = {
   probeKey?: string;
   consumer?: Parameters<typeof startCore>[1]["consumer"];
   board?: Omit<BoardOpts, "ws">;
+  // A restart: the core starts again on an earlier world's database and workspace (after that world's `stop()`).
+  restart?: { db: Awaited<ReturnType<typeof withDb>>; ws: WorkspaceId; ownerId: UserId };
 };
 export async function world(o: WorldOpts = {}) {
-  const db = await withDb();
-  const ws = WorkspaceId.parse(randomUUID());
+  const db = o.restart?.db ?? (await withDb());
+  const ws = o.restart?.ws ?? WorkspaceId.parse(randomUUID());
   const clock = { offsetMs: 0 };
   const bodies = new Map<string, AttemptBody>();
   const calls = new Map<string, number>();
@@ -50,10 +52,12 @@ export async function world(o: WorldOpts = {}) {
     const b = bodies.get(a.agent);
     return b ? b(a) : {};
   };
-  await db.owner.tx(async (tx) => {
-    await tx.query("insert into core.workspaces (id) values ($1)", [ws]);
-    await tx.query("create table public.marks (name text primary key, n int not null); grant all on public.marks to aidenhq_app");
-  });
+  if (!o.restart) {
+    await db.owner.tx(async (tx) => {
+      await tx.query("insert into core.workspaces (id) values ($1)", [ws]);
+      await tx.query("create table public.marks (name text primary key, n int not null); grant all on public.marks to aidenhq_app");
+    });
+  }
   const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
     body,
     secret: () => "test-secret-0123456789-0123456789-0123456789",
@@ -83,7 +87,7 @@ export async function world(o: WorldOpts = {}) {
   const tx = <T>(fn: (w: W) => Promise<T>) =>
     core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(Date.now() + clock.offsetMs), attests: o.attests ?? ((c) => c === "attesting") }));
   const q = async (sql: string, params: unknown[] = []) => (await core.store.pool.query(sql, params)).rows;
-  const user: UserId = (await db.owner.tx((t) => t.query("insert into core.users (workspace_id, email, name, role) values ($1, 'o@x.test', 'Owner', 'owner') returning id", [ws]))).rows[0].id;
+  const user: UserId = o.restart?.ownerId ?? (await db.owner.tx((t) => t.query("insert into core.users (workspace_id, email, name, role) values ($1, 'o@x.test', 'Owner', 'owner') returning id", [ws]))).rows[0].id;
   return {
     ws,
     db,
@@ -108,6 +112,8 @@ export async function world(o: WorldOpts = {}) {
       return (await q("select checkpoint_name from absurd.c_runs where task_id = $1 order by updated_at", [run])).map((r) => r.checkpoint_name);
     },
     settled: (task: TaskId, n = 1) => until(`${n} finished attempt(s)`, async () => (await q("select 1 from core.attempts where task_id = $1 and state <> 'running'", [task])).length >= n && true),
+    // Stops the core and keeps the database, for a `restart`.
+    stop: () => core.close(),
     async close() {
       await core.close();
       await db.drop();
