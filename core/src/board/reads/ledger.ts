@@ -21,7 +21,8 @@ export async function costLedger(tx: Tx, ws: WorkspaceId, o: { now: Date; days: 
   // policy cuts them, so the total and its cap agree and a zone change re-buckets past spend.
   const zone = o.limits ? o.limits.timezone : validZone(o.tz) ? o.tz : "UTC";
   if (zone) await tx.query("select set_config('timezone', $1, true)", [zone]);
-  const today = z.string().parse((await tx.query("select current_date::text as d")).rows[0]?.d);
+  // The same clock as the read's other windows, in that zone.
+  const today = z.string().parse((await tx.query("select ($1::timestamptz)::date::text as d", [o.now])).rows[0]?.d);
   const base = "from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id left join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where s.workspace_id = $1 and s.at >= $2 and s.status <> 'reserved'";
   const one = async (sql: string, p: unknown[]) => (await tx.query(sql, p)).rows;
   const totals = M.parse((await one(`select ${METRICS} ${base}`, [ws, from]))[0]);
