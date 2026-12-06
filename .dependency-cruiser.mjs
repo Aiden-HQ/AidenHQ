@@ -30,9 +30,9 @@ export default {
     {
       name: "pure-loop",
       severity: "error",
-      comment: "The loop's render, parse and decide are pure: move the I/O to the loop's shell and pass its result in. [R:core.functional-core]",
-      from: { path: "^core/src/loop/(?:render|parse|decide)\\.ts$" },
-      to: { pathNot: ["^core/src/kinds/index\\.ts$", "^core/src/loop/(?:render|parse|decide)\\.ts$", "node_modules/zod/", "^zod$"] },
+      comment: "The loop's render, parse, decide and fence are pure: move the I/O to the loop's shell and pass its result in. [R:core.functional-core]",
+      from: { path: "^core/src/loop/(?:render|parse|decide|fence)\\.ts$" },
+      to: { pathNot: ["^core/src/kinds/index\\.ts$", "^core/src/loop/(?:render|parse|decide|fence)\\.ts$", "node_modules/zod/", "^zod$"] },
     },
     {
       name: "core-standalone",
