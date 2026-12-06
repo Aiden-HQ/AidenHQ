@@ -212,7 +212,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
         // Recorded only while this pass still owns the scope.
         await deps.store.tx(async (tx) => {
           const cur = await loadScope(tx, ws, key, { lock: true });
-          if (cur?.liveRun === ctx.runId) await disposition(tx, ws, subjectOf(key), { outcome: "too_large", why: "the scope's module state would exceed 8 MiB", detail: {} });
+          if (cur?.liveRun === ctx.runId) await disposition(tx, ws, subjectOf(key), { outcome: "too_large", why: "the scope's module state would exceed 8 MiB", detail: {} }, { key });
         });
         return fail("the scope's module state would exceed 8 MiB");
       }
@@ -232,7 +232,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
       });
       if ("kind" in out) {
         if (out.code === "too_large") {
-          await deps.store.tx((tx) => disposition(tx, ws, subjectOf(key), { outcome: "too_large", why: out.why, detail: {} }));
+          await deps.store.tx((tx) => disposition(tx, ws, subjectOf(key), { outcome: "too_large", why: out.why, detail: {} }, { key }));
           return fail(out.why);
         }
         return stop;
@@ -414,8 +414,8 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
   if (!s) return refuse("unknown_scope", "no such scope");
   const open = await deps.store.pool.query(
-    "select detail from core.dispositions where workspace_id = $1 and subject = $2 and outcome = 'window_expired' and resolved_at is null order by at desc limit 1",
-    [ws, subjectOf(key)],
+    "select detail from core.dispositions where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'window_expired' and resolved_at is null order by at desc limit 1",
+    [ws, key.source, key.account, key.scope],
   );
   const range = z.object({ from: z.string(), to: z.string() }).safeParse(open.rows[0]?.detail);
   if (!range.success) return refuse("nothing_to_resync", "the scope has no uncovered range");

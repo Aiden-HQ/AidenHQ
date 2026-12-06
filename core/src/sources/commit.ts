@@ -102,7 +102,7 @@ export async function saveScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "sou
 export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effects: ScopeEffect[], ctx: Pick<CommitCtx, "decl" | "now" | "startedAt"> & { rows?: number; measured?: Page["measured"] }) {
   const subject = subjectOf(k);
   for (const e of effects) {
-    if (e.kind === "disposition") await disposition(tx, ws, subject, e.d);
+    if (e.kind === "disposition") await disposition(tx, ws, subject, e.d, { key: k });
     else if (e.kind === "event") {
       const id = `${e.event}:${subject}:${String(e.body.from ?? "")}:${String(e.body.to ?? "")}`;
       await append(tx, ws, { source: "core", sourceId: id, kind: e.event, actor: { kind: "system" }, body: { source: k.source, account: k.account, scope: k.scope, ...e.body } });
@@ -119,22 +119,22 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
       const schema = schemaOf(k.source);
       for (const t of ctx.decl.tables) if (t.scope) await tx.query(`delete from ${ident(schema)}.${ident(t.name)} where workspace_id = $1 and ${ident(t.scope)} = $2`, [ws, k.scope]);
       await tx.query(`delete from ${ident(schema)}.change where workspace_id = $1 and scope = $2`, [ws, k.scope]);
-      await tx.query(`delete from ${ident(schema)}.scope where workspace_id = $1 and scope = $2`, [ws, k.scope]);
       // Done once: a purged scope owes nothing more (a later declaration sets its retire rule again).
       await tx.query("update core.source_scopes set retire = 'keep' where workspace_id = $1 and source = $2 and account = $3 and scope = $4", [ws, k.source, k.account, k.scope]);
     } else if (e.kind === "resolve_window") {
       await tx.query(
-        `update core.dispositions set resolved_at = $5 where workspace_id = $1 and subject = $2 and outcome = 'window_expired' and resolved_at is null
-           and (detail->>'from')::timestamptz >= $3::timestamptz and (detail->>'to')::timestamptz <= $4::timestamptz`,
-        [ws, subject, e.from, e.to, ctx.now],
+        `update core.dispositions set resolved_at = $7 where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'window_expired' and resolved_at is null
+           and (detail->>'from')::timestamptz >= $5::timestamptz and (detail->>'to')::timestamptz <= $6::timestamptz`,
+        [ws, k.source, k.account, k.scope, e.from, e.to, ctx.now],
       );
     }
   }
 }
 
-export async function disposition(tx: Tx, ws: WorkspaceId, subject: string, d: Disposition | { outcome: "too_large" | "invalid_item" | "refused"; why: string; detail: Record<string, Json> }, o: { sourceId?: string; kind?: "source" | "event" } = {}) {
-  await tx.query("insert into core.dispositions (workspace_id, subject_kind, subject, source_id, outcome, why, detail) values ($1, $2, $3, $4, $5, $6, $7)", [
-    ws, o.kind ?? "source", subject, o.sourceId ?? null, d.outcome, d.why, JSON.stringify(d.detail),
+// `key`, when the disposition is about one scope: recovery and Board find it by that key, never by its subject text.
+export async function disposition(tx: Tx, ws: WorkspaceId, subject: string, d: Disposition | { outcome: "too_large" | "invalid_item" | "refused"; why: string; detail: Record<string, Json> }, o: { sourceId?: string; kind?: "source" | "event"; key?: Pick<SourceKey, "source" | "account" | "scope"> } = {}) {
+  await tx.query("insert into core.dispositions (workspace_id, subject_kind, subject, source_id, outcome, why, detail, source, account, scope) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", [
+    ws, o.kind ?? "source", subject, o.sourceId ?? null, d.outcome, d.why, JSON.stringify(d.detail), o.key?.source ?? null, o.key?.account ?? null, o.key?.scope ?? null,
   ]);
 }
 
@@ -191,7 +191,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
   let rows = 0;
   let events = 0;
   let high: Date | null = null;
-  const bad = (why: string, detail: Record<string, Json>) => disposition(tx, ws, subject, { outcome: "invalid_item", why, detail }, { kind: "source" });
+  const bad = (why: string, detail: Record<string, Json>) => disposition(tx, ws, subject, { outcome: "invalid_item", why, detail }, { kind: "source", key });
   for (const raw of page.items) {
     const parsed = Item.safeParse(raw);
     if (!parsed.success) {
@@ -237,7 +237,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
         const { text: _text, data: _data, ...scrubbed } = parsed;
         const e = item.tombstone && item.events ? scrubbed : parsed;
         if (e.connection !== undefined && e.connection !== key.connection) {
-          await disposition(tx, ws, subject, { outcome: "invalid_item", why: "connection mismatch", detail: { claimed: e.connection, connection: key.connection } }, { sourceId: e.id, kind: "event" });
+          await disposition(tx, ws, subject, { outcome: "invalid_item", why: "connection mismatch", detail: { claimed: e.connection, connection: key.connection } }, { sourceId: e.id, kind: "event", key });
           continue;
         }
         const bare = e.revision === undefined ? e.id : `${e.id}:${e.revision}`;
@@ -266,11 +266,6 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     const r = await transition(tx, ws, key, scope, { kind: "committed", run: guard.run, walk: guard.walk, next: page.next, done: page.done, high: guard.walk === "live" ? high : null, fetchedAt: ctx.fetchedAt ?? ctx.now, repairing: guard.readCursor?.kind === "token" && guard.readCursor.repair !== undefined, ...(page.lost ? { lost: page.lost } : {}) }, { ...ctx, ...(moduleState ? { moduleState } : {}) });
     // The guard held under the row lock, so a refusal here is a bug: throw, so the rows roll back with it.
     if ("kind" in r) throw new Error(`the page committed but its scope refused the move: ${r.why}`);
-    await tx.query(
-      `insert into ${ident(schemaOf(key.source))}.scope (workspace_id, scope, cursor, baselined_at, updated_at) values ($1, $2, $3, case when $4 then $5::timestamptz end, $5)
-       on conflict (workspace_id, scope) do update set cursor = excluded.cursor, baselined_at = coalesce(${ident(schemaOf(key.source))}.scope.baselined_at, excluded.baselined_at), updated_at = excluded.updated_at`,
-      [ws, key.scope, j(r.live), r.state === "live", ctx.now],
-    );
   } else if (page.position !== undefined) {
     await tx.query("update core.source_accounts set position = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, key.source, key.account, page.position]);
   }

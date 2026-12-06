@@ -87,14 +87,6 @@ export function tableDdl(schema: string, t: Table): string[] {
 function commonDdl(schema: string): string[] {
   const s = ident(schema);
   return [
-    `CREATE TABLE IF NOT EXISTS ${s}.scope (
-  workspace_id uuid NOT NULL,
-  scope text NOT NULL,
-  baselined_at timestamptz,
-  cursor text,
-  updated_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (workspace_id, scope)
-)`,
     `CREATE TABLE IF NOT EXISTS ${s}.change (
   seq bigint PRIMARY KEY DEFAULT nextval('src_meta.seq'),
   workspace_id uuid NOT NULL,
