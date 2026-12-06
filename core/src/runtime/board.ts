@@ -1,11 +1,13 @@
-import { connectionRoutes, moduleRoutes, mountBoard, PROVIDER_CONNECTIONS, sseRoutes, startHub, type ConnectionDecl, type ProviderInfo, type ProviderSignin, type StreamBus } from "../board/index.ts";
+import { boardRoutes, connectionRoutes, connectionStatusPort, moduleRoutes, mountBoard, PROVIDER_CONNECTIONS, sseRoutes, startHub, startSearchIndexer, type ConnectionDecl, type ProviderInfo, type ProviderSignin, type SearchPorts, type SourcesPort, type StreamBus } from "../board/index.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
 import { resolveRoute, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { EMBEDDING_MODEL } from "../models/index.ts";
 import type { Settings, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
+import { runAfterSetup, type WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 
 export type BoardOpts = {
@@ -22,6 +24,8 @@ export type BoardOpts = {
   provider?: ProviderSignin;
   // Agents › Modules and the Library: where fetched modules land and how git fetches them.
   library?: { root: string; fetch: FetchOpts };
+  // Task search's embeddings (`models.embed`); absent, search is keyword-only.
+  search?: { model?: string; embed?: SearchPorts["embed"] };
   pingMs?: number;
 };
 
@@ -31,8 +35,11 @@ type Parts = {
   settings: Settings;
   view: SettingsView;
   writes: Writes;
+  billing: SearchPorts["billing"];
+  work: WorkDeps;
   secret(name: string): string;
   modules?: ModuleHost;
+  sources?: Pick<SourcesPort, "resync">;
 };
 
 // The model providers' connections belong to the kernel: their rows hang off a module row with no folder.
@@ -57,14 +64,32 @@ function declsOf(registry: Registry, board: URL | undefined): ConnectionDecl[] {
   );
 }
 
-/** The Board on the kernel's listener: sign-in, sessions, the owner MCP's OAuth server, the live streams, Connections and Modules. */
+/** The Board on the kernel's listener: its routes, sign-in, sessions, the owner MCP's OAuth server, the live streams, Connections and Modules. */
 export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ close(): Promise<void> }> {
   const { store, settings } = p;
   const origin = o.origin ?? http.url;
   const https = origin.startsWith("https:") ? new URL(origin) : undefined;
   const hub = startHub(store, o.pingMs === undefined ? {} : { pingMs: o.pingMs });
+  const search: SearchPorts = { model: o.search?.model ?? EMBEDDING_MODEL, ...(o.search?.embed ? { embed: o.search.embed } : {}), billing: p.billing };
+  const indexer = startSearchIndexer(store, search);
   const m = p.modules;
   const routes = [
+    ...boardRoutes({
+      store,
+      settings,
+      writes: p.writes,
+      work: p.work,
+      ports: {
+        search,
+        status: connectionStatusPort(store),
+        afterSetup: {
+          async runAfterSetup(tx, ws) {
+            await runAfterSetup({ ...p.work, tx, ws });
+          },
+        },
+        ...(p.sources ? { sources: { resync: p.sources.resync } } : {}),
+      },
+    }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
     ...connectionRoutes({
       store,
@@ -80,6 +105,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   return {
     async close() {
       await hub.close();
+      await indexer.close();
     },
   };
 }

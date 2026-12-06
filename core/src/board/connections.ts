@@ -10,6 +10,7 @@ import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
 import { Connections, ConnectInput, ConnectStarted, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTestInput, ConnectionTested, IngestInput, Ok, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
+import type { StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, route, type Ctx, type Route } from "./route.ts";
 
 export const PROVIDER_CONNECTIONS: readonly ProviderId[] = ["openrouter", "chatgpt", "claude"];
@@ -49,9 +50,6 @@ export type ProviderSignin = {
   disconnect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<{ ok: true } | Refusal>;
 };
 export type ProviderInfo = { id: ProviderId; label: string; terms: string };
-/** What Home's Get started card shows of connections: the model key, the reach channels and the sources that are connected. */
-export type StatusFacts = { model: { ready: boolean; state: "ready" | "quota" | "auth" }; reach: { set: boolean; transports: string[] }; connected: string[] };
-export type StatusPort = { facts(ws: WorkspaceId): Promise<StatusFacts> };
 
 export type StatusRow = { status: Status; problem: string | null; lastOkAt: Date | null };
 type ViewDecl = Partial<Pick<ConnectionDecl, "module" | "signin" | "setup" | "builtin" | "why">>;

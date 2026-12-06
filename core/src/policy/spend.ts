@@ -48,6 +48,8 @@ const heldOf = (s: string) => `case when ${s}.status <> 'reserved' then ${s}.cos
   else greatest(0, ${s}.reserved_usd - coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c
     where c.workspace_id = ${s}.workspace_id and c.parent_id = ${s}.id), 0)) end`;
 const HELD = heldOf("s");
+/** Whether a spend row (alias `s`) is a sandbox's envelope: a reservation for its harness calls, never a call itself. */
+export const isEnvelope = (s: string) => `(${s}.parent_id is null and ${s}.component is not distinct from 'sandbox' and ${s}.effect_key not like '%:call')`;
 
 // The day and month windows follow the owner's zone for the rest of the transaction; they are cut from each row's `at`,
 // so a timezone change re-buckets past spend instead of leaving it in its old day.
@@ -240,7 +242,7 @@ export async function settleKeyed(tx: Tx, ws: WorkspaceId, key: string, r: Recei
 export async function reconcileSpend(store: Store, trueUp?: TrueUp): Promise<void> {
   const { rows } = await store.tx((tx) =>
     tx.query(
-      `select s.workspace_id, s.id, s.reserved_usd, s.generation_id, (s.parent_id is null and s.component = 'sandbox' and s.effect_key not like '%:call') as envelope from core.spend s
+      `select s.workspace_id, s.id, s.reserved_usd, s.generation_id, ${isEnvelope("s")} as envelope from core.spend s
        left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
        where s.status = 'reserved'
          and ((s.attempt_id is not null and a.state is distinct from 'running') or (s.attempt_id is null and s.at < now() - interval '${KEYED_ABANDONED}'))
