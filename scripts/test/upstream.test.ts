@@ -188,3 +188,18 @@ test("a local module's upstream turns the connector on and mounts its key there;
   const moved = authorityDiff("acme", conn("https://mcp.acme.example/mcp"), conn("https://mcp2.acme.example/mcp"), false).changes;
   assert.ok(moved.some((c) => !c.owner && /upstream moves to mcp2\.acme\.example/.test(c.what)), JSON.stringify(moved));
 });
+
+test("Notion and Linear compile to connector-served connections at fixed addresses, with no address secret", () => {
+  mkdirSync(join(tmp, "agents"), { recursive: true });
+  writeFileSync(join(tmp, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: [...bundle, "notion", "linear"], settings: owner }));
+  const r = compile(product, tmp);
+  for (const [name, url, tool, destructive] of [["notion", "https://mcp.notion.com/mcp", "notion-search", "notion-delete-pages"], ["linear", "https://mcp.linear.app/mcp", "list_issues", "delete_issue"]] as const) {
+    const c = r.connections[name];
+    assert.equal(c.url, `http://connector:8080/c/${name}/mcp`);
+    assert.deepEqual({ kind: c.remote.kind, url: c.remote.url, auth: c.remote.auth }, { kind: "mcp", url, auth: { mode: "oauth" } });
+    assert.ok(c.tools.read.includes(tool) && c.tools.destructive.includes(destructive) && c.tools.write.length === 0);
+    const signin = r.points.board.signins.find((x: { id: string }) => x.id === name);
+    assert.deepEqual([signin.connection, signin.redirect, signin.callback], [name, "register", `/${name}/callback`]);
+    assert.equal(r.jobcaps[`${name}-read`].connection, name);
+  }
+});
