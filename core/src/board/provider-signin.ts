@@ -1,0 +1,324 @@
+// Plan sign-in for the model providers (ChatGPT through Codex's device-code flow, Claude through `claude auth login` in the
+// claude box), over phase 2's ports. A new login is checked with a real call before it replaces the saved one, and every
+// outcome is a `reportStatus` on the provider's connection, so the Settings screen and the banner read one record.
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { z } from "zod";
+import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import {
+  CHATGPT_CLIENT_ID,
+  CHATGPT_TOKENS,
+  ChatgptTokenSet,
+  chatgptTokenSet,
+  chatgptUsable,
+  createChatGPT,
+  createClaude,
+  readChatgptTokens,
+  type ModelErrorKind,
+  type Provider,
+  type ProviderId,
+  type SaveSecretPort,
+} from "../models/index.ts";
+import type { Store } from "../store/index.ts";
+import { reportStatus, type ProviderSignin, type StatusReport } from "./connections.ts";
+import type { ConnectionTested, ConnectStarted } from "./contract.ts";
+
+const ISSUER = "https://auth.openai.com";
+const DEVICE_MS = 15 * 60_000;
+export const CLAUDE_ACCOUNT = "claude_account";
+const PENDING_MS = 600_000;
+const DEVICE_HELP = "Turn on device code sign-in in ChatGPT's settings (Settings → Security); on a Business workspace, ask an admin to grant Workspace permissions.";
+const SEAT = "This Claude account's seat doesn't include Claude Code. On a Team or Enterprise plan, ask your admin for a seat with Claude Code, or choose another provider.";
+
+type Connected = { state: "connected"; account: string };
+
+export type ProviderSigninDeps = {
+  store: Store;
+  /** The vault: `chatgpt_tokens` (the plan login) and `claude_account` (only the account's address). */
+  credentials: SaveSecretPort;
+  now(): number;
+  log(msg: string, fields?: Record<string, unknown>): void;
+  fetch?: typeof fetch;
+  issuer?: string;
+  apiBase?: string;
+  /** Phase 2's claude box ports: `spawn` runs argv in the box, `startBox` starts it when it is down. */
+  claude?: { spawn(argv: string[], env: Record<string, string>): ChildProcessWithoutNullStreams; startBox(): Promise<void>; urlWaitMs?: number; exitWaitMs?: number };
+  /** The OpenRouter key's live check. */
+  openrouter?: { check(): Promise<true | { kind: ModelErrorKind; message: string }> };
+};
+
+const Usercode = z.looseObject({ user_code: z.string().optional(), usercode: z.string().optional(), device_auth_id: z.string().optional(), interval: z.union([z.string(), z.number()]).optional() });
+const Approved = z.looseObject({ authorization_code: z.string(), code_verifier: z.string() });
+const plain = (s: string) => s.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+const said = (out: string) => {
+  const lines = plain(out).replace(/Paste code here if prompted >/g, " ").split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const line = [...lines].reverse().find((l) => /(couldn'?t|can'?t|cannot|unable|wasn'?t accepted|not accepted|invalid|expired|denied|refused|error|failed)/i.test(l)) ?? lines[lines.length - 1] ?? "";
+  return line.slice(0, 300);
+};
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** A real call on the provider: its model list loaded and one short answer streamed to the end. */
+async function probe(p: Provider, model: string): Promise<true | { kind: ModelErrorKind; message: string }> {
+  const res = await p.send({ model, input: [{ role: "user", content: [{ type: "input_text", text: "Reply with: ok" }] }], stream: true }, { signal: AbortSignal.timeout(90_000), affinity: "signin" });
+  const text = await res.text();
+  if (!res.ok) {
+    const c = p.classify(res.status, text);
+    return { kind: c.kind, message: c.message };
+  }
+  return /response\.completed/.test(text) ? true : { kind: "transient", message: "the test call didn't finish" };
+}
+
+export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
+  const issuer = d.issuer ?? ISSUER;
+  const f = d.fetch ?? fetch;
+  const report = (ws: WorkspaceId, id: string, s: StatusReport) => d.store.tx((tx) => reportStatus(tx, ws, id, { ...s, at: new Date(d.now()) }));
+
+  // --- ChatGPT: Codex's device-code flow ---
+  const pending = new Map<WorkspaceId, { id: string; code: string; interval: number; next: number; expiresAt: number }>();
+  const post = (path: string, body: Record<string, string>, form = false) =>
+    f(`${issuer}${path}`, {
+      method: "POST",
+      headers: { "content-type": form ? "application/x-www-form-urlencoded" : "application/json", accept: "application/json" },
+      body: form ? new URLSearchParams(body) : JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
+    });
+  // Moves on with each sign-in that reached its check, so only the newest one saves.
+  let generation = 0;
+
+  // A login that lists the account's models and answers a test call. A new login is checked in memory and saved only then;
+  // the saved one is checked through the vault, so a refresh it runs is saved where every caller reads it.
+  async function chatgptCheck(ws: WorkspaceId, fresh: ChatgptTokenSet | undefined, current: () => boolean): Promise<Connected | Refusal> {
+    let held = fresh;
+    const store: SaveSecretPort = held
+      ? { secret: (n) => (n === CHATGPT_TOKENS ? JSON.stringify(held) : d.credentials.secret(n)), saveSecret: (n, v) => { if (n === CHATGPT_TOKENS) held = ChatgptTokenSet.parse(JSON.parse(v)); else d.credentials.saveSecret(n, v); } }
+      : d.credentials;
+    const p = createChatGPT({ store, log: d.log, now: d.now, ...(d.fetch ? { fetch: d.fetch } : {}), ...(d.issuer ? { issuer: d.issuer } : {}), ...(d.apiBase ? { apiBase: d.apiBase } : {}) });
+    const ids = await p.prices().catch((e: unknown) => e);
+    if (!Array.isArray(ids) || !ids.length) {
+      const why = ids instanceof Error ? ids.message : "its model list came back empty";
+      // A saved login whose refresh ended is signed out, not failing.
+      const ended = !fresh && !chatgptUsable(readChatgptTokens(d.credentials));
+      return failed(ws, fresh, ended ? "auth" : "transient", ended ? "The ChatGPT sign-in ended: sign in again." : `ChatGPT signed in, but ${why}. This plan may not include Codex: check it in ChatGPT, then start again.`);
+    }
+    const r = await probe(p, p.picks().default.model);
+    if (r !== true) return failed(ws, fresh, r.kind, r.kind === "quota" ? "Your ChatGPT plan's Codex limit is reached. Try again once it resets." : `ChatGPT signed in but didn't answer a test call: ${r.message}`);
+    const t = held ?? readChatgptTokens(d.credentials);
+    if (!t) return refuse("signin_failed", "Sign in to ChatGPT again.");
+    if (fresh) {
+      if (!current()) return refuse("signin_failed", "A newer sign-in started meanwhile: finish that one.");
+      // Only now: the saved login stays until this one works.
+      d.credentials.saveSecret(CHATGPT_TOKENS, JSON.stringify(t));
+      d.log("chatgpt signed in", { plan: t.plan ?? "unknown" });
+    }
+    const account = t.email ?? t.account_id;
+    await report(ws, "chatgpt", { status: "connected", account });
+    return { state: "connected", account };
+  }
+  // A saved login that fails reports the connection; a new one that fails leaves the saved login and its status alone.
+  async function failed(ws: WorkspaceId, fresh: ChatgptTokenSet | undefined, kind: ModelErrorKind, why: string): Promise<Refusal> {
+    if (!fresh) await report(ws, "chatgpt", kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: why });
+    return refuse("signin_failed", why);
+  }
+
+  async function chatgptConnect(ws: WorkspaceId): Promise<z.infer<typeof ConnectStarted> | Refusal> {
+    const r = await post("/api/accounts/deviceauth/usercode", { client_id: CHATGPT_CLIENT_ID }).catch((e: unknown) => e);
+    if (!(r instanceof Response)) return refuse("unreachable", `OpenAI couldn't be reached (${r instanceof Error ? r.message : "no answer"}). Try again.`);
+    if (r.status === 404) return refuse("device_off", `Device code sign-in is off for ChatGPT. ${DEVICE_HELP}`);
+    if (r.status === 429) return refuse("rate_limited", "OpenAI is rate-limiting sign-ins. Try again in a minute.");
+    const j = Usercode.safeParse(await r.json().catch(() => ({})));
+    const code = j.success ? (j.data.user_code ?? j.data.usercode ?? "") : "";
+    const id = j.success ? (j.data.device_auth_id ?? "") : "";
+    if (!r.ok || !code || !id) return refuse("signin_failed", `OpenAI answered ${r.status}. Try again.`);
+    const every = Number.parseInt(String(j.success ? (j.data.interval ?? "5") : "5"), 10);
+    // At least 3 s between polls, as Hermes does.
+    const interval = Math.max(3, Number.isFinite(every) ? every : 5) * 1000;
+    const expiresAt = d.now() + DEVICE_MS;
+    pending.set(ws, { id, code, interval, next: 0, expiresAt });
+    return { device: { code, verifyUrl: `${issuer}/codex/device`, expiresAt } };
+  }
+
+  async function chatgptTest(ws: WorkspaceId): Promise<z.infer<typeof ConnectionTested> | Refusal> {
+    const p = pending.get(ws);
+    if (!p) {
+      if (!chatgptUsable(readChatgptTokens(d.credentials))) return refuse("not_connected", "Sign in to ChatGPT first.");
+      const r = await chatgptCheck(ws, undefined, () => true);
+      return "kind" in r ? r : { state: "connected", account: r.account };
+    }
+    if (d.now() > p.expiresAt) {
+      pending.delete(ws);
+      return refuse("signin_failed", "The code expired before it was approved. Start again for a new one.");
+    }
+    // The vendor's interval, however often the page asks.
+    if (d.now() < p.next) return { state: "pending" };
+    p.next = d.now() + p.interval;
+    const r = await post("/api/accounts/deviceauth/token", { device_auth_id: p.id, user_code: p.code }).catch(() => undefined);
+    // Not approved yet, or a passing fault.
+    if (!r || r.status === 403 || r.status === 404 || r.status === 429 || r.status >= 500) {
+      await r?.body?.cancel().catch(() => undefined);
+      return { state: "pending" };
+    }
+    if (!r.ok) {
+      pending.delete(ws);
+      return refuse("signin_failed", `OpenAI refused the sign-in (${r.status}). Device code sign-in may be off for your account. ${DEVICE_HELP}`);
+    }
+    const c = Approved.safeParse(await r.json().catch(() => ({})));
+    // A newer start replaced this one while its answer was in flight.
+    if (pending.get(ws) !== p) return refuse("signin_failed", "A newer sign-in replaced this one.");
+    pending.delete(ws);
+    const gen = ++generation;
+    if (!c.success) return refuse("signin_failed", "OpenAI's answer was incomplete. Start again.");
+    const x = await post("/oauth/token", { grant_type: "authorization_code", code: c.data.authorization_code, redirect_uri: `${issuer}/deviceauth/callback`, client_id: CHATGPT_CLIENT_ID, code_verifier: c.data.code_verifier }, true).catch(() => undefined);
+    const t = x?.ok ? chatgptTokenSet(await x.json().catch(() => ({})), d.now()) : undefined;
+    if (!t) return refuse("signin_failed", x ? `OpenAI didn't accept the sign-in (${x.status}). Start again.` : "OpenAI couldn't be reached. Start again.");
+    const out = await chatgptCheck(ws, t, () => generation === gen && !pending.has(ws));
+    return "kind" in out ? out : { state: "connected", account: out.account };
+  }
+
+  // --- Claude: the unmodified `claude` binary logs in inside the box; only the account's address is kept here ---
+  type Login = { child: ChildProcessWithoutNullStreams; out: string; at: number; exited: boolean; code: number | null; finish?: Promise<Connected | Refusal> };
+  const logins = new Map<WorkspaceId, Login>();
+  const box = () => d.claude;
+  const command = (argv: string[]) =>
+    new Promise<{ code: number | null; out: string }>((ok) => {
+      const c = box()?.spawn(argv, {});
+      if (!c) return ok({ code: 1, out: "" });
+      let out = "";
+      c.stdout.on("data", (x: Buffer) => { out += x.toString(); });
+      c.stderr.on("data", (x: Buffer) => { out += x.toString(); });
+      c.on("error", () => ok({ code: 1, out }));
+      c.on("close", (code) => ok({ code, out }));
+      c.stdin.end();
+    });
+
+  async function claudeConnect(ws: WorkspaceId): Promise<z.infer<typeof ConnectStarted> | Refusal> {
+    const b = box();
+    if (!b) return refuse("not_wired", "the Claude box isn't available on this install");
+    await b.startBox().catch((e: unknown) => e);
+    const prior = logins.get(ws);
+    prior?.child.kill("SIGKILL");
+    logins.delete(ws);
+    const child = b.spawn(["claude", "auth", "login", "--claudeai"], {});
+    const p: Login = { child, out: "", at: d.now(), exited: false, code: null };
+    logins.set(ws, p);
+    child.stdin.on("error", () => undefined);
+    child.stdout.on("data", (x: Buffer) => { p.out += x.toString(); });
+    child.stderr.on("data", (x: Buffer) => { p.out += x.toString(); });
+    child.on("error", () => { p.exited = true; });
+    child.on("exit", (code) => { p.exited = true; p.code = code; });
+    // A login nobody finishes ends with its 10 minutes.
+    setTimeout(() => { if (logins.get(ws) === p) { child.kill("SIGKILL"); logins.delete(ws); } }, PENDING_MS).unref();
+    const deadline = d.now() + (b.urlWaitMs ?? 30_000);
+    for (;;) {
+      const url = /https:\/\/[^\s\x07\x1b"]+/.exec(plain(p.out))?.[0];
+      if (url) return { url, paste: "code" };
+      if (p.exited || d.now() > deadline) {
+        child.kill("SIGKILL");
+        logins.delete(ws);
+        return refuse("signin_failed", `claude didn't give a sign-in address: ${plain(p.out).trim().slice(-300) || "no output"}`);
+      }
+      await sleep(50);
+    }
+  }
+
+  // The box's login, its plan, and one real call; the account's address is all that is kept.
+  async function claudeVerify(ws: WorkspaceId): Promise<Connected | Refusal> {
+    const b = box();
+    if (!b) return refuse("not_wired", "the Claude box isn't available on this install");
+    const st = await command(["claude", "auth", "status", "--json"]);
+    const j = z.looseObject({ loggedIn: z.boolean().optional(), authMethod: z.string().optional(), email: z.string().optional(), subscriptionType: z.string().optional() }).safeParse(
+      (() => {
+        try {
+          return JSON.parse(st.out.slice(st.out.indexOf("{")));
+        } catch {
+          return {};
+        }
+      })(),
+    );
+    const s = j.success ? j.data : {};
+    if (!s.loggedIn) return refuse("signin_failed", "Claude isn't signed in on this server. Sign in with Connect Claude.");
+    if (s.authMethod !== "claude.ai") return refuse("signin_failed", "Claude signed in, but not with a Claude plan. Start again and choose your Claude account.");
+    const p = createClaude({ spawn: b.spawn, startBox: b.startBox, log: d.log, now: d.now });
+    const r = await probe(p, "sonnet").finally(() => p.close?.());
+    if (r !== true) {
+      const why = /team|enterprise/i.test(s.subscriptionType ?? "") && r.kind === "auth" ? SEAT : r.kind === "quota" ? "Your Claude plan's usage limit is reached. Check again once it resets." : `Claude is signed in, but a test call failed: ${r.message}`;
+      await report(ws, "claude", r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: why });
+      return refuse("signin_failed", why);
+    }
+    const who = (s.email ?? "").slice(0, 200) || "claude";
+    d.credentials.saveSecret(CLAUDE_ACCOUNT, who);
+    await report(ws, "claude", { status: "connected", account: who });
+    return { state: "connected", account: who };
+  }
+
+  async function claudeTest(ws: WorkspaceId, pasted: string): Promise<z.infer<typeof ConnectionTested> | Refusal> {
+    const b = box();
+    if (!b) return refuse("not_wired", "the Claude box isn't available on this install");
+    const done = (r: Connected | Refusal) => ("kind" in r ? r : { state: "connected" as const, account: r.account });
+    // Nothing pasted: check the login the box already holds (a reconnect after a lost sign-in or a plan limit).
+    if (!pasted.trim()) {
+      await b.startBox().catch(() => undefined);
+      return done(await claudeVerify(ws));
+    }
+    const p = logins.get(ws);
+    const ended = refuse("signin_failed", "That sign-in has ended. Start again with Connect Claude.");
+    if (!p || d.now() - p.at > PENDING_MS) {
+      p?.child.kill("SIGKILL");
+      logins.delete(ws);
+      return ended;
+    }
+    // A paste already with the process: the same answer, not a second write to its stdin.
+    if (p.finish) return done(await p.finish);
+    const refused = (q: Login) => {
+      d.log("claude: sign-in refused", { why: said(q.out).slice(0, 200) });
+      return refuse("signin_failed", `${(said(q.out) || "no answer").replace(/[.\s]+$/, "")}. Start again with Connect Claude.`);
+    };
+    if (p.exited) {
+      if (p.code !== 0) return refused(p);
+      logins.delete(ws);
+      return done(await claudeVerify(ws));
+    }
+    const code = pasted.trim();
+    if (!/^[A-Za-z0-9_.~#-]{8,2048}$/.test(code)) return refuse("signin_failed", "That doesn't look like the code claude.ai showed after you signed in. Copy it with its button and paste it whole.");
+    p.finish = (async () => {
+      try {
+        p.child.stdin.end(`${code}\n`);
+        if (!p.exited) await new Promise<void>((ok) => { p.child.once("exit", () => ok()); setTimeout(ok, b.exitWaitMs ?? 90_000).unref(); });
+        if (!p.exited) { p.child.kill("SIGKILL"); p.exited = true; }
+        if (p.code !== 0) return refused(p);
+        if (logins.get(ws) === p) logins.delete(ws);
+        return await claudeVerify(ws);
+      } finally {
+        delete p.finish;
+      }
+    })();
+    return done(await p.finish);
+  }
+
+  async function openrouterTest(ws: WorkspaceId): Promise<z.infer<typeof ConnectionTested> | Refusal> {
+    if (!d.openrouter) return refuse("not_wired", "the OpenRouter check isn't available on this install");
+    const r = await d.openrouter.check();
+    if (r === true) {
+      await report(ws, "openrouter", { status: "connected" });
+      return { state: "connected" };
+    }
+    await report(ws, "openrouter", r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: r.message });
+    return refuse("signin_failed", r.message);
+  }
+
+  return {
+    connect: (ws, id) => (id === "chatgpt" ? chatgptConnect(ws) : claudeConnect(ws)),
+    test: (ws, id, code) => (id === "chatgpt" ? chatgptTest(ws) : id === "claude" ? claudeTest(ws, code ?? "") : openrouterTest(ws)),
+    async disconnect(ws, id) {
+      if (id === "chatgpt") {
+        pending.delete(ws);
+        d.credentials.saveSecret(CHATGPT_TOKENS, "");
+      } else {
+        logins.get(ws)?.child.kill("SIGKILL");
+        logins.delete(ws);
+        await command(["claude", "auth", "logout"]);
+        d.credentials.saveSecret(CLAUDE_ACCOUNT, "");
+      }
+      await report(ws, id, { status: "needs_connect", account: null, forget: true });
+      return { ok: true };
+    },
+  };
+}

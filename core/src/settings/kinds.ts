@@ -52,6 +52,12 @@ const setting: SubjectKind = {
     const row = await one(tx, "select value from core.settings where workspace_id = $1 and key = $2", [ws, s.key]);
     return row ? { value: row.value } : { value: ctx.catalog.decl(s.key)?.decl.default ?? null };
   },
+  // A plan provider that isn't signed in can't run the agents: choosing it is refused.
+  async check(tx, ws, s, after) {
+    if (s.kind !== "setting" || s.key !== "model_provider" || (after !== "chatgpt" && after !== "claude")) return undefined;
+    const row = await one(tx, "select status from core.connections where workspace_id = $1 and name = $2", [ws, after]);
+    return row?.status === "connected" ? undefined : refuse("not_connected", `sign in to ${after === "chatgpt" ? "ChatGPT" : "Claude"} first: it isn't connected`);
+  },
   async write(tx, ws, s, v) {
     if (s.kind !== "setting") return;
     if (v === null) await tx.query("delete from core.settings where workspace_id = $1 and key = $2", [ws, s.key]);

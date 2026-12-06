@@ -455,6 +455,60 @@ export const Revisions = z.object({ revisions: z.array(RevisionRow) });
 
 // --- Connections (Task 9) ---
 
+const ConnState = z.enum(["connected", "not_connected", "needs_reconnect", "problem", "needs_setup", "disabled"]);
+const ConnectionAction = z.object({ kind: z.enum(["connect", "reconnect", "setup", "link"]), label: z.string(), href: z.string().optional() });
+/** What a connection means for the owner, derived once on the server (`connectionView`). */
+export const ConnectionStateView = z.object({ state: ConnState, label: z.string(), why: z.string().optional(), action: ConnectionAction.optional(), since: z.string().optional() });
+export type ConnectionStateView = z.infer<typeof ConnectionStateView>;
+const ConnLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional() });
+const ConnAccount = z.object({ id: z.string(), label: z.string(), detail: z.string().optional(), state: z.enum(["ok", "expired", "unknown"]), primary: z.boolean().optional() });
+export const ConnectionTile = z.object({
+  name: z.string(),
+  module: z.string(),
+  title: z.string(),
+  kind: z.enum(["connection", "service"]),
+  view: ConnectionStateView,
+  account: z.string().nullable(),
+  lines: z.array(ConnLine).nullable(),
+  accounts: z.array(ConnAccount).nullable(),
+  connectedAt: z.string().nullable(),
+  lastOkAt: z.string().nullable(),
+  signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean() }).nullable(),
+  setup: z.object({ flow: z.string(), done: z.boolean() }).nullable(),
+  /** The "Ingest everything" toggle (phase 4 reads it). */
+  bulkIngest: z.boolean(),
+});
+export type ConnectionTile = z.infer<typeof ConnectionTile>;
+const ProviderTile = z.object({ id: z.enum(["openrouter", "chatgpt", "claude"]), label: z.string(), terms: z.string(), connection: z.string(), view: ConnectionStateView, account: z.string().nullable() });
+export const Connections = z.object({
+  tiles: z.array(ConnectionTile),
+  /** Connections the owner added themself. */
+  added: z.array(ConnectionTile),
+  organisations: z.array(z.object({ id: z.string(), name: z.string() })),
+  model: z.object({ active: z.string(), providers: z.array(ProviderTile) }),
+});
+export const ConnectInput = z.object({ account: z.string().max(200).optional(), returnTo: z.string().max(500).default("/") });
+export const ConnectStarted = z.union([
+  z.object({ url: z.string(), paste: z.literal("code").optional() }),
+  z.object({ device: z.object({ code: z.string(), verifyUrl: z.string(), expiresAt: z.number().optional() }) }),
+  z.object({ qr: z.string() }),
+]);
+/** `code`: what the vendor showed after sign-in (Claude's paste-back). */
+export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional() });
+export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
+export const ConnectionSetupFlows = z.object({
+  module: z.string(),
+  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), secret: z.string().optional(), values: z.array(z.string()).optional() })) })),
+});
+export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}) });
+export const ConnectionSetupDone = z.object({ result: z.unknown() });
+export const SecretSave = z.object({ module: z.string().max(80), secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/), value: z.string().min(1).max(65536) });
+export const ReconnectBanner = z.object({ rows: z.array(z.object({ connection: z.string(), name: z.string() })) });
+export const IngestInput = z.object({ on: z.boolean() });
+export const SigninRoutes = z.object({
+  routes: z.array(z.object({ id: z.string(), connection: z.string(), label: z.string(), callback_path: z.string(), route: z.object({ via: z.enum(["callback", "loopback", "none"]), origin: z.string().optional(), why: z.string() }) })),
+});
+
 // --- Module pages (Task 10) ---
 
 // `request`: the client's id for one press, so a retried write applies once.
