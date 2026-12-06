@@ -1,0 +1,111 @@
+import { z } from "zod";
+import { EVENT_RELEASES, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
+import { openSqlite, readOnlyPg, sqliteFiles, type LegacySources, type Sqlite } from "./legacy.ts";
+
+export type Unclassified = { store: string; table: string };
+export type Owed = { store: string; state: string; count: number };
+export type Census = { unclassified: Unclassified[]; obligations: Owed[] };
+
+const Count = z.object({ n: z.number() });
+const Name = z.object({ name: z.string() });
+
+// Every owed state the plan's state table names, counted where it lives, so verification can compare the totals with
+// what the import stages carried.
+const OWED: { store: string; state: string; sql: string }[] = [
+  ...["review", "owner", "approved", "claimed", "unknown"].map((s) => ({ store: "data/kernel/kernel.db", state: `records.${s}`, sql: `select count(*) n from records where state = '${s}'` })),
+  { store: "data/kernel/kernel.db", state: "wakes.open", sql: "select count(*) n from wakes where state = 'open'" },
+  { store: "data/kernel/kernel.db", state: "wakes.claimed", sql: "select count(*) n from wakes where state = 'claimed'" },
+  { store: "data/kernel/kernel.db", state: "wait_parks", sql: "select count(*) n from wait_parks" },
+  { store: "data/kernel/kernel.db", state: "wait_holds", sql: "select count(*) n from wait_holds" },
+  { store: "data/kernel/kernel.db", state: "owner_notify.unsent", sql: "select count(*) n from owner_notify where taken is null" },
+  { store: "data/kernel/kernel.db", state: "summons.claimed", sql: "select count(*) n from summons where state = 'claimed'" },
+  { store: "data/kernel/kernel.db", state: "summon_lines.pending", sql: "select count(*) n from summon_lines where state = 'pending'" },
+  { store: "data/board/board.sqlite", state: "scheduled_moves", sql: "select count(*) n from scheduled_moves" },
+  // A lane wake not yet done is owed (legacy re-fires a fired, unfinished one on start); the owner channel's older lane
+  // has no `done_at`, so there it is owed until it fires.
+  { store: "data/modules/chat-lane/lane/lane.sqlite", state: "lane_owed.open", sql: "select count(*) n from lane_owed where done_at is null" },
+  { store: "data/modules/chat-lane/lane/lane.sqlite", state: "lane_wakes.open", sql: "select count(*) n from lane_wakes where done_at is null" },
+  { store: "data/modules/owner-channel/slack-live/lane.sqlite", state: "lane_owed.open", sql: "select count(*) n from lane_owed where done_at is null" },
+  { store: "data/modules/owner-channel/slack-live/lane.sqlite", state: "lane_wakes.open", sql: "select count(*) n from lane_wakes where fired_at is null" },
+  { store: "data/modules/intake/intake/intake.db", state: "pending.queued", sql: "select count(*) n from pending where state = 'queued'" },
+  { store: "data/modules/intake/intake/intake.db", state: "pending.offered", sql: "select count(*) n from pending where state = 'offered'" },
+  { store: "data/modules/intake/intake/intake.db", state: "outbox", sql: "select count(*) n from outbox" },
+];
+
+/** Whether the map names this store, and the fate of each table it holds. */
+function fatesOf(store: string) {
+  const tables = STORES[store];
+  if (tables) return { tables };
+  const whole = STORE_PREFIXES.find((p) => store.startsWith(p.prefix));
+  return whole ? { whole: whole.fate } : undefined;
+}
+
+function sqliteCensus(db: Sqlite): Unclassified[] {
+  const fates = fatesOf(db.path);
+  if (!fates) return [{ store: db.path, table: "*" }];
+  if ("whole" in fates) return [];
+  return db.tables().filter((t) => !(t in fates.tables)).map((table) => ({ store: db.path, table }));
+}
+
+// Values inside stores that the import branches on: an unknown one is a schema drift the map must name first.
+function valueCensus(dbs: Map<string, Sqlite>): Unclassified[] {
+  const out: Unclassified[] = [];
+  const kernel = dbs.get("data/kernel/kernel.db");
+  if (kernel) {
+    const kinds = kernel.rows(z.object({ kind: z.string().nullable() }), "select distinct json_extract(requester, '$.kind') kind from records");
+    for (const { kind } of kinds) if (!REQUESTER_KINDS.some((k) => k === kind)) out.push({ store: kernel.path, table: `records.requester:${kind ?? "null"}` });
+  }
+  const events = dbs.get("data/kernel/events.db");
+  if (events) {
+    for (const { release } of events.rows(z.object({ release: z.string() }), "select distinct release from events"))
+      if (!EVENT_RELEASES.some((r) => r === release)) out.push({ store: events.path, table: `events.release:${release}` });
+    for (const { reader } of events.rows(z.object({ reader: z.string() }), "select reader from readers"))
+      if (!READER.test(reader)) out.push({ store: events.path, table: `readers:${reader}` });
+  }
+  return out;
+}
+
+function owedCounts(dbs: Map<string, Sqlite>): Owed[] {
+  return OWED.flatMap((o) => {
+    const db = dbs.get(o.store);
+    return db ? [{ store: o.store, state: o.state, count: db.rows(Count, o.sql)[0]?.n ?? 0 }] : [];
+  });
+}
+
+async function warehouseCensus(url: string): Promise<Unclassified[]> {
+  const wh = readOnlyPg(url);
+  try {
+    const schemas = await wh.rows(Name, "select nspname as name from pg_namespace where nspname not like 'pg\\_%' and nspname <> 'information_schema'");
+    const out: Unclassified[] = schemas
+      .filter((s) => !WAREHOUSE_SCHEMAS.test(s.name) && !WAREHOUSE_IGNORED.some((i) => i === s.name))
+      .map((s) => ({ store: "warehouse", table: `schema:${s.name}` }));
+    // The reconciliation is keyed by primary key, so a copied table without one cannot be carried.
+    const keyless = await wh.rows(
+      Name,
+      `select n.nspname || '.' || c.relname as name from pg_class c join pg_namespace n on n.oid = c.relnamespace
+       where c.relkind in ('r', 'p') and n.nspname ~ $1 and not exists (select 1 from pg_constraint k where k.conrelid = c.oid and k.contype = 'p')`,
+      [WAREHOUSE_SCHEMAS.source],
+    );
+    return [...out, ...keyless.map((k) => ({ store: "warehouse", table: `no-primary-key:${k.name}` }))];
+  } finally {
+    await wh.end();
+  }
+}
+
+/**
+ * Lists every table of every legacy SQLite store, every event reader and release value, every record requester kind and
+ * every warehouse schema, and diffs them against the map; and counts every owed state, for verification to compare.
+ */
+export async function census(src: LegacySources): Promise<Census> {
+  const dbs = new Map<string, Sqlite>();
+  try {
+    for (const rel of sqliteFiles(src.root)) {
+      const db = openSqlite(src.root, rel);
+      if (db) dbs.set(rel, db);
+    }
+    const unclassified = [...[...dbs.values()].flatMap(sqliteCensus), ...valueCensus(dbs), ...(await warehouseCensus(src.warehouseUrl))];
+    return { unclassified, obligations: owedCounts(dbs) };
+  } finally {
+    for (const db of dbs.values()) db.close();
+  }
+}
