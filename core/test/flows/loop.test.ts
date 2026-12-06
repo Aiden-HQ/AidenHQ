@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { TaskId } from "../../src/kinds/index.ts";
+import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { assign, retry } from "../../src/work/index.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -235,6 +236,6 @@ test("a destructive write is reviewed by the loop's own reviewer", async () => {
   await w.settled(task);
   expect(vendor).toBe(1);
   expect((await w.q("select status from core.spend where step like 'review:%'")).map((r) => r.status)).toEqual(["settled"]);
-  expect(String(w.bodies(agent)[1]?.["instructions"])).toContain("security reviewer");
+  expect(w.bodies(agent)[1]?.["model"]).toBe(OPENROUTER_PICKS.checker.model);
   expect((await w.comments(task)).map((c) => c.body)).toEqual(["Dropped the old mail."]);
 });
