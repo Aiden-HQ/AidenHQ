@@ -147,23 +147,21 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
      */
     async reconcile(): Promise<void> {
       const admin = o.admin();
-      // One reconcile at a time per workspace, reading the declarations under the lock: a pass that read an older
-      // declaration can never apply it after a newer pass revoked it.
-      const lock = await admin.pool.connect();
       try {
-        await lock.query("select pg_advisory_lock(hashtext('core.apps.reconcile:' || $1))", [o.ws]);
-        const loaded = new Set((await lock.query("select name from core.modules where workspace_id = $1 and state = 'loaded' and enabled", [o.ws])).rows.map((r) => String(r.name)));
-        const apps = (await lock.query("select name, module, owner, decl, enabled from core.apps where workspace_id = $1", [o.ws])).rows.map((r) => AppRow.parse(r));
-        // Every app that ever had a login: one whose app dropped `database` or `sources` loses its grants too.
-        for (const a of apps) {
-          const role = await loginOf(a.name);
-          const exists = await lock.query("select 1 from pg_roles where rolname = $1", [role]);
-          if (!exists.rowCount) continue;
-          await grantSourceReads(admin, o.ws, role, a.enabled && loaded.has(a.module) ? sourcesOf(a.decl) : []);
-        }
+        // One reconcile at a time per workspace, reading the declarations under the lock and granting in its transaction:
+        // a pass that read an older declaration never applies it after a newer pass revoked it.
+        await admin.tx(async (tx) => {
+          await tx.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [o.ws]);
+          const loaded = new Set((await o.store.pool.query("select name from core.modules where workspace_id = $1 and state = 'loaded' and enabled", [o.ws])).rows.map((r) => String(r.name)));
+          // Every app that ever had a login: one whose app dropped `database` or `sources` loses its grants too.
+          for (const a of await rows("", [])) {
+            const role = await loginOf(a.name);
+            const exists = await tx.query("select 1 from pg_roles where rolname = $1", [role]);
+            if (!exists.rowCount) continue;
+            await grantSourceReads(tx, o.ws, role, a.enabled && loaded.has(a.module) ? sourcesOf(a.decl) : []);
+          }
+        });
       } finally {
-        await lock.query("select pg_advisory_unlock(hashtext('core.apps.reconcile:' || $1))", [o.ws]).catch(() => undefined);
-        lock.release();
         await admin.close();
       }
     },
