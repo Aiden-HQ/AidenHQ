@@ -60,12 +60,13 @@ async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: 
   return id;
 }
 
-// A routine's run is active while its task is open and its agent holds a live attempt or has input it has not yet answered
+// A routine's run (from any of its schedule lines: `<module>.<routine>` and `#2`, `#3`...) is active while its task is open and its agent holds a live attempt or has input it has not yet answered
 // (a failed revision is answered). A task waiting on the owner still counts while its attempt is parked.
 async function active(w: W, schedule: string): Promise<boolean> {
   const { rowCount } = await w.tx.query(
-    `select 1 from core.tasks t join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
-     where t.workspace_id = $1 and t.schedule_id = $2 and t.status in ('open', 'waiting_owner')
+    `select 1 from core.schedules s join core.schedules me on me.workspace_id = s.workspace_id and me.module = s.module and split_part(me.key, '#', 1) = split_part(s.key, '#', 1)
+       join core.tasks t on t.workspace_id = s.workspace_id and t.schedule_id = s.id join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
+     where me.workspace_id = $1 and me.id = $2 and t.status in ('open', 'waiting_owner')
        and (p.live_run is not null or (p.revision > p.acked and (p.failed_rev is null or p.revision > p.failed_rev))) limit 1`,
     [w.ws, schedule],
   );

@@ -459,27 +459,31 @@ test("skip_if_active: an overlapping slot is skipped and recorded, a slot after 
     return {};
   });
   const minute = Math.floor(Date.now() / 60_000) * 60_000;
-  await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, '{\"title\": \"daily\", \"concurrency\": \"skip_if_active\"}', '* * * * *', 'UTC', $3)", [w.ws, a, new Date(minute - 60_000)]);
+  // A routine's cron lines are separate schedule rows (`#2`): a run from one line holds back the others.
+  for (const [key, from] of [["t.daily", minute - 60_000], ["t.daily#2", minute]] as const) {
+    await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values ($1, $2, '{\"title\": \"daily\", \"concurrency\": \"skip_if_active\"}', '* * * * *', 'UTC', $3, 't', $4)", [w.ws, a, new Date(from), key]);
+  }
   let at = new Date(minute);
   const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
   await s.pass();
   const titles = async () => (await w.q("select id from core.tasks where title = 'daily'")).map((r) => r.id as TaskId);
-  // Two slots were due: the first filed, the second found it running.
+  // Three slots were due: the first filed, the others found it running.
   expect(await titles()).toHaveLength(1);
-  expect(await w.events("schedule.skipped")).toHaveLength(1);
+  expect(await w.events("schedule.skipped")).toHaveLength(2);
   await until("the run to start", async () => (await w.q("select 1 from core.pending where live_run is not null")).length === 1);
   at = new Date(minute + 60_000);
   await s.pass();
   expect(await titles()).toHaveLength(1);
-  expect(await w.events("schedule.skipped")).toHaveLength(2);
+  expect(await w.events("schedule.skipped")).toHaveLength(4);
   gate.resolve();
   const [first] = await titles();
   await w.settled(first as TaskId);
   at = new Date(minute + 120_000);
   await s.pass();
   await s.close();
+  // Both lines are due again: one files, the other sees it running.
   expect(await titles()).toHaveLength(2);
-  expect(await w.events("schedule.skipped")).toHaveLength(2);
+  expect(await w.events("schedule.skipped")).toHaveLength(5);
 });
 
 test("retention prunes metadata, never domain rows", async () => {

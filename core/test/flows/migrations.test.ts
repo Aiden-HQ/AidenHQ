@@ -17,10 +17,11 @@ test("no two migrations share a number", () => {
 
 // The migrator refuses a migration numbered below the newest one applied, and lanes merge in parallel: a PR that adds a
 // number at or below main's newest passes its own CI and then fails every install. CI's checkout is the PR's merge commit
-// (its first parent is main's tip); locally the base is the merge base with origin/main.
+// (its first parent is main's tip), a merge train's is origin/main; locally the base is the merge base with origin/main.
 test("a new migration is numbered above every migration on main", () => {
   const git = (...args: string[]) => execFileSync("git", args, { cwd: new URL("../../", import.meta.url), encoding: "utf8" }).trim();
-  const base = process.env.GITHUB_ACTIONS ? "HEAD^1" : git("merge-base", "origin/main", "HEAD");
+  const train = (process.env.GITHUB_REF ?? "").startsWith("refs/heads/merge-train/");
+  const base = train ? "origin/main" : process.env.GITHUB_ACTIONS ? "HEAD^1" : git("merge-base", "origin/main", "HEAD");
   const onMain = git("ls-tree", "--name-only", base, "--", "migrations/").split("\n").map((f) => f.replace("migrations/", "")).filter((f) => f.endsWith(".sql"));
   const added = readdirSync(new URL("../../migrations/", import.meta.url)).filter((f) => f.endsWith(".sql") && !onMain.includes(f));
   const newest = Math.max(...onMain.map((f) => Number(f.slice(0, 4))));
