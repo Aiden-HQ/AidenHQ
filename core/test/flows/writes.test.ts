@@ -128,6 +128,7 @@ test("an unknown delivery is resolved only by the owner", async () => {
   expect(await w.tx((x) => w.core.writes.resolveUnknown(x.tx, x.ws, row.id, "delivered", { user: w.ownerId }))).toEqual({ id: row.id });
   await until("the dependent step", async () => (await w.marks("after-send")) === 1);
   expect(v.calls).toHaveLength(1);
+  expect((await writes(task))[0].outcome).toEqual({ resolvedBy: "owner" });
 });
 
 test("an executor's unknown is recorded, never retried", async () => {

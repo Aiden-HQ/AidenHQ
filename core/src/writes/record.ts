@@ -524,7 +524,8 @@ export function createWrites(d: WriteDeps) {
     const task = TaskId.nullable().parse(rows[0].task_id);
     const origKey = z.string().nullable().parse(rows[0].origin_key);
     const actor: Actor = { kind: "user", user };
-    await move(tx, ws, { id, state: "unknown", task_id: task }, { kind: "resolved", outcome }, actor);
+    // The owner's word replaces the lost send's reason, so the run never reads that reason as the vendor's result.
+    await move(tx, ws, { id, state: "unknown", task_id: task }, { kind: "resolved", outcome }, actor, outcome === "delivered" ? { resolvedBy: "owner" } : "the owner says it was not delivered");
     // A write with no attempt has no run waiting on it; an attempt's run has two waits naming this write.
     if (task && origKey) {
       await d.taskWaits.resumed(tx, ws, task, `${origKey}:delivery:${id}`, { outcome });
