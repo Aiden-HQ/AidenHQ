@@ -9,7 +9,7 @@ import { createModels, createOpenRouter, ROLES, type Models, type Provider } fro
 import { action } from "./tool-map.ts";
 import { AGENTS, buildCases, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
-import { closedOnEvidence, CORRECTION_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
+import { closedOnEvidence, CORRECTION_DAYS, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
 import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type CaseRun, type OpenTask } from "./tape.ts";
 
 // The recorded-task eval: `bun run eval --workload intake|aiden --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
@@ -36,6 +36,8 @@ type EvalOptions = {
   upstream?: string;
   cacheDir: string;
   skills?: SkillIndex;
+  // Runs below the minimum of mature days (the flow test's tiny store); the verdict still says `insufficient`.
+  allowSmall?: boolean;
   log?: (msg: string, fields?: Record<string, unknown>) => void;
 };
 
@@ -61,11 +63,15 @@ function cachedProvider(p: Provider, dir: string, ns: string): Provider {
       const res = await p.send(body, x);
       if (!res.ok || !res.body) return res;
       const [mine, theirs] = res.body.tee();
-      void new Response(mine).text().then((text) => {
-        if (!text.includes("response.completed")) return;
-        mkdirSync(dirname(file), { recursive: true });
-        writeFileSync(file, text, { mode: 0o600 });
-      });
+      // The cache's own copy: a dropped stream or a failed write only skips caching, the loop handles the turn.
+      void new Response(mine)
+        .text()
+        .then((text) => {
+          if (!text.includes("response.completed")) return;
+          mkdirSync(dirname(file), { recursive: true });
+          writeFileSync(file, text, { mode: 0o600 });
+        })
+        .catch(() => undefined);
       return new Response(theirs, { status: res.status, headers: res.headers });
     },
   };
@@ -125,6 +131,8 @@ const parseJSON = (s: string): unknown => {
 const outcomeText = (final: string | undefined, did: readonly string[], asked?: readonly string[]) =>
   [`Said: ${final ?? "(nothing)"}`, `Did: ${did.join("; ") || "(nothing)"}`, ...(asked ? [`Asked for (each may have been refused or failed): ${asked.join("; ") || "(nothing)"}`] : [])].join("\n");
 
+const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+
 function defaultFiles(dir: string, from: string, to: string): { day: string; path: string }[] {
   const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
   // The day before the window holds the open-task markers it starts from; 8 days after it, the correction windows.
@@ -157,8 +165,15 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const files = o.files ?? defaultFiles(STORE_DIR, o.from, o.to);
   const store = await readStore(files);
   const built = buildCases(store, o.workload, o.from, o.to);
-  const cases = o.limit ? built.cases.slice(0, o.limit) : built.cases;
-  const eligible = built.cases.length + built.uncovered.length;
+  // Only days whose correction window has closed in the store are run, and too few of them stop the run before any spend.
+  const lastDay = store.days.at(-1) ?? "";
+  const mature = (day: string) => addDays(day, CORRECTION_DAYS) <= lastDay;
+  const ripe = built.cases.filter((c) => mature(c.day));
+  const ripeDays = new Set(ripe.map((c) => c.day)).size;
+  if (ripeDays < MIN_DAYS && !o.allowSmall) throw new Error(`only ${ripeDays} day(s) in the window have a closed ${CORRECTION_DAYS}-day correction window; ${MIN_DAYS} are needed`);
+  const cases = o.limit ? ripe.slice(0, o.limit) : ripe;
+  const uncovered = built.uncovered.filter((u) => mature(u.day));
+  const eligible = cases.length + uncovered.length;
   const skills = o.skills ?? loadSkills(readdirSync(SKILL_ROOTS).filter((m) => existsSync(join(SKILL_ROOTS, m, "skills"))).map((m) => ({ module: m, dir: join(SKILL_ROOTS, m) })));
   const databases = evalDatabases(o.adminUrl);
   const agent = AGENTS[o.workload];
@@ -180,8 +195,8 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             eligible,
             covered,
             rate: eligible ? covered / eligible : 0,
-            uncovered: count(built.uncovered.map((u) => u.why)),
-            unmapped: count(built.uncovered.flatMap((u) => u.unmapped ?? [])),
+            uncovered: count(uncovered.map((u) => u.why)),
+            unmapped: count(uncovered.flatMap((u) => u.unmapped ?? [])),
             tape_miss: miss,
             unscored,
           };
@@ -257,7 +272,8 @@ if (import.meta.main) {
   });
   for (const r of reports) {
     if (!textFree(r)) throw new Error("the report carries text: refusing to print it");
-    const out = join(STORE_DIR, "reports", `${new Date().toISOString().slice(0, 10)}-${r.workload}-${r.model.replace(/[^a-z0-9.-]/gi, "_")}.json`);
+    const name = [new Date().toISOString().slice(0, 10), r.workload, r.window.from, r.window.to, r.model, r.effort || "none"].join("-").replace(/[^a-z0-9.-]/gi, "_");
+    const out = join(STORE_DIR, "reports", `${name}.json`);
     mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, `${JSON.stringify(r, null, 2)}\n`, { mode: 0o600 });
     console.log(JSON.stringify(r));

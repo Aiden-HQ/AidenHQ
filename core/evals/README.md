@@ -12,7 +12,8 @@ bun run eval --workload intake --from 2026-12-05 --to 2026-12-09
 bun run eval --workload aiden --from 2026-12-05 --to 2026-12-09 --model role:default,~z-ai/glm-flash-latest,~openai/gpt-luna-latest
 ```
 
-`--model` takes model ids or roles, comma-separated, and runs them in parallel. `--limit n` caps the cases. Aiden cases
+Only days whose 7-day correction window has closed in the store are run (and count in coverage); with fewer than 5 such
+days it stops before any model call. `--model` takes model ids or roles, comma-separated, and runs them in parallel. `--limit n` caps the cases. Aiden cases
 replay in parallel (`--concurrency`, default 4); Intake replays its window in order, and runs its noise pass in parallel.
 
 ## What it reads and what leaves the Mac

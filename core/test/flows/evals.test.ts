@@ -141,16 +141,16 @@ const models = { data: Object.values(OPENROUTER_PICKS).map((p) => ({ id: p.model
 test("recorded tasks replay on the new loop and score with counts only", async () => {
   const or = fakeServer({ models, route: (_h, body) => script(body) });
   try {
-    const base = { from: "2030-01-01", to: "2030-01-05", files, adminUrl, key: "eval-key", upstream: or.url, cacheDir: cache, skills: new Map(), concurrency: 2 };
+    const base = { from: "2030-01-01", to: "2030-01-05", files, adminUrl, key: "eval-key", upstream: or.url, cacheDir: cache, skills: new Map(), concurrency: 2, allowSmall: true };
     const [intake] = await runEval({ ...base, workload: "intake" });
     const [aiden] = await runEval({ ...base, workload: "aiden" });
     if (!intake || !aiden) throw new Error("no report");
 
-    // Every Intake run made only recorded calls: full coverage; run-3's item waits on its correction window.
-    expect(intake.coverage).toMatchObject({ eligible: 3, covered: 3, rate: 1, tape_miss: 0, open_window: 1 });
+    // Every Intake run made only recorded calls: full coverage. run-3's day has no closed correction window, so it is not run.
+    expect(intake.coverage).toMatchObject({ eligible: 2, covered: 2, rate: 1, tape_miss: 0, open_window: 0 });
     const s = intake.score;
     if (!("noise" in s)) throw new Error("not an Intake score");
-    // itm-three is scored against the owner's rule six days later; itm-four's window is open, so it is not scored.
+    // itm-three is scored against the owner's rule six days later.
     expect(s).toMatchObject({ items: 4, corrected: 1, agree: 4, noise: 0, duplicates: 0, owner_misassigned: 0 });
     expect(s.today_accuracy).toBe(0.75);
     expect(s.new_accuracy).toBe(1);

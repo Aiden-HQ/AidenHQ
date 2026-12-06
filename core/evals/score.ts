@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { EvalCase, Store } from "./cases.ts";
+import { agentKey, type EvalCase, type Store } from "./cases.ts";
 import type { AidenReplay, CaseRun, IntakeReplay, TaskState } from "./tape.ts";
 
 // References, scores and verdicts. Pure. The thresholds are fixed before any run: change one only in a reviewed PR that
@@ -11,7 +11,7 @@ const AIDEN_SHARE_MIN = 0.5;
 const DELEGATION_MIN = 0.9;
 const MIN_INTAKE_ITEMS = 300;
 const MIN_AIDEN_RUNS = 100;
-const MIN_DAYS = 5;
+export const MIN_DAYS = 5;
 export const CORRECTION_DAYS = 7;
 const CANCEL_MS = 48 * 3_600_000;
 
@@ -264,7 +264,8 @@ export function scoreAiden(o: { cases: readonly EvalCase[]; runs: readonly Aiden
   });
   const matched = delegating.filter((r) => {
     const ref = byId.get(r.id)?.reference;
-    return ref?.kind === "aiden" && ref.delegated.every((k) => r.delegated.includes(k));
+    const got = new Set(r.delegated.map(agentKey));
+    return ref?.kind === "aiden" && ref.delegated.every((k) => got.has(agentKey(k)));
   }).length;
   const rate = delegating.length ? matched / delegating.length : 1;
   const failed = [...(share < AIDEN_SHARE_MIN ? ["judge_share"] : []), ...(rate < DELEGATION_MIN ? ["delegation"] : []), ...(o.coverage < COVERAGE_MIN ? ["coverage"] : [])];

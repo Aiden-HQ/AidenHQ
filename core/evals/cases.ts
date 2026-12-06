@@ -144,6 +144,8 @@ const HEADINGS = [
   /^Instructions from .+ \(authoritative\)$/,
   /^Your reply$/,
 ];
+// The sections that say why a run started when no one wrote: kept as the case's input, so the replay knows what to check.
+const WAKES = [/^A notice on this task /, /^A task a module filed /, /^This task is idle /, /^Your wait is over /, /^Your armed wait ended /, /^This task is parked /, /^A Fleet Steward's hold /, /^Pick this task back up /, /^A scheduled run /];
 const unfence = (s: string) => {
   const m = /^<<<([A-Z_]+)\n([\s\S]*)\n\1>>>$/.exec(s.trim());
   return m ? (m[2] ?? "") : s.trim();
@@ -151,7 +153,8 @@ const unfence = (s: string) => {
 // The paragraph that introduces a section's content, when the section has one.
 const afterPreface = (s: string) => s.replace(/^[^\n]*\n\n/, "").trim();
 
-export type Parsed = { ownerName: string; title: string; body: string; thread: Line[]; owner: string[]; agent: string[] };
+// `parent`: the task this one is part of; `wake`: why a run without new words started (a due wait, a notice, a resume).
+export type Parsed = { ownerName: string; title: string; body: string; parent?: string; thread: Line[]; owner: string[]; agent: string[]; wake: string[] };
 
 // The spans of legacy data blocks (`<<<NAME … NAME>>>`): a heading inside one is data, never structure.
 const fenced = (text: string) => [...text.matchAll(/<<<([A-Z_]+)\n[\s\S]*?\n\1>>>/g)].map((m) => [m.index ?? 0, (m.index ?? 0) + m[0].length] as const);
@@ -182,11 +185,15 @@ export function parsePrompt(prompt: string): Parsed {
   }
   const owner = find(/^Instructions from /);
   const agent = find(/^Request from an agent /);
+  const parent = find(/^The task this is part of /);
+  const wake = sections.filter((x) => WAKES.some((h) => h.test(x.head))).map((x) => `${x.head}\n\n${x.text}`);
   return {
     ownerName,
     title,
     body,
+    ...(parent ? { parent: unfence(afterPreface(parent)) } : {}),
     thread,
+    wake,
     owner: owner ? [owner.startsWith("Their newest comment") ? afterPreface(owner) : owner] : [],
     agent: agent ? [afterPreface(agent)] : [],
   };
@@ -204,6 +211,8 @@ function baseline(e: z.infer<typeof JobRec>["expected"]): EvalCase["baseline"] {
   return { calls: rows.length, usd: rows.reduce((n, r) => n + (r[8] ?? 0), 0), cachedShare: input + cached > 0 ? cached / (input + cached) : 0 };
 }
 
+/** An agent named by key or by display name, as the canonical key form (`Research Desk` → `research-desk`). */
+export const agentKey = (s: string) => s.trim().toLowerCase().replace(/[\s_]+/g, "-");
 const DELEGATING = new Set(["paperclip_tasks.task_create", "paperclip_tasks.task_delegate"]);
 const assigneeOf = (args: unknown): string | undefined => {
   const a = z.looseObject({ agent: z.string().optional(), assignee: z.unknown().optional() }).safeParse(args);
@@ -214,36 +223,36 @@ const assigneeOf = (args: unknown): string | undefined => {
 };
 
 /** One case per eligible job in [from, to] for the workload; every other eligible job is listed with why it is uncovered. */
-export function buildCases(s: Store, workload: Workload, from: string, to: string): { cases: EvalCase[]; uncovered: { id: string; why: Uncovered; unmapped?: string[] }[] } {
+export function buildCases(s: Store, workload: Workload, from: string, to: string): { cases: EvalCase[]; uncovered: { id: string; day: string; why: Uncovered; unmapped?: string[] }[] } {
   const agent = AGENTS[workload];
   const cases: EvalCase[] = [];
-  const uncovered: { id: string; why: Uncovered; unmapped?: string[] }[] = [];
+  const uncovered: { id: string; day: string; why: Uncovered; unmapped?: string[] }[] = [];
   for (const { day, rec } of s.jobs) {
     if (day < from || day > to || rec.input.agent !== agent || (workload === "intake") !== (rec.flow === "intake")) continue;
     const id = rec.source_key;
     const e = rec.expected;
     if (!e.tape) {
-      uncovered.push({ id, why: "no_tape" });
+      uncovered.push({ id, day, why: "no_tape" });
       continue;
     }
     if (e.tape_check?.unpaired_ids?.length) {
-      uncovered.push({ id, why: "tape_unpaired" });
+      uncovered.push({ id, day, why: "tape_unpaired" });
       continue;
     }
     const cov = coverage(e.tape);
     if (!cov.complete) {
-      uncovered.push({ id, why: "tape_incomplete", unmapped: cov.unmapped });
+      uncovered.push({ id, day, why: "tape_incomplete", unmapped: cov.unmapped });
       continue;
     }
     const handbook = s.handbooks.get(`${agent}:${day}`);
     if (!handbook) {
-      uncovered.push({ id, why: "no_handbook" });
+      uncovered.push({ id, day, why: "no_handbook" });
       continue;
     }
     const p = parsePrompt(rec.input.prompt);
     // A resumed job's prompt holds only what is new; its task and earlier thread were in the old session.
     if (workload === "aiden" && !p.title) {
-      uncovered.push({ id, why: "no_task_context" });
+      uncovered.push({ id, day, why: "no_task_context" });
       continue;
     }
     const reference: Reference =
@@ -257,7 +266,7 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
             asked: e.tape.filter((c) => c.error).map((c) => action(c.tool, c.args)),
             // Only a teammate assignment is a delegation: a legacy task for the owner names no assignee.
             delegated: e.tape.flatMap((c) => {
-              const to = DELEGATING.has(c.tool) && !c.error ? assigneeOf(c.args)?.trim().toLowerCase() : undefined;
+              const to = DELEGATING.has(c.tool) && !c.error ? agentKey(assigneeOf(c.args) ?? "") : undefined;
               return to && to !== "owner" ? [to] : [];
             }),
             ...(e.next_owner_comment ? { nextOwnerComment: e.next_owner_comment.body } : {}),
@@ -269,11 +278,11 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
       at: rec.at,
       agent,
       ownerName: p.ownerName,
-      task: { title: p.title, body: p.body, comments: p.thread },
+      task: { title: p.title, body: p.parent ? `${p.body}\n\nThis task is part of:\n${p.parent}` : p.body, comments: p.thread },
       inputs:
         workload === "intake"
           ? [{ kind: "batch", items: rec.input.batch ?? [] }]
-          : [...p.owner.map((text) => ({ kind: "owner" as const, text })), ...p.agent.map((text) => ({ kind: "agent" as const, text }))],
+          : [...p.wake.map((text) => ({ kind: "agent" as const, text })), ...p.owner.map((text) => ({ kind: "owner" as const, text })), ...p.agent.map((text) => ({ kind: "agent" as const, text }))],
       memory: s.memory.get(`${agent}:${day}`) ?? [],
       handbook,
       tape: e.tape,
