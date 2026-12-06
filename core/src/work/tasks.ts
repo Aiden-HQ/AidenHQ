@@ -36,7 +36,7 @@ const PendingRow = z.object({
 });
 export const RequesterRow = z.discriminatedUnion("kind", [z.object({ kind: z.literal("agent"), agent: AgentId, task: TaskId }), z.object({ kind: z.literal("owner") })]);
 const WaitOnRow = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("reply"), run: z.string(), wait: z.string(), requester: RequesterRow }),
+  z.object({ kind: z.literal("reply"), run: z.string().optional(), wait: z.string(), requester: RequesterRow }),
   z.object({ kind: z.literal("decision"), run: z.string().optional(), wait: z.string(), decision: z.string(), write: WriteId.optional() }),
   z.object({ kind: z.literal("delivery"), run: z.string().optional(), wait: z.string(), write: WriteId }),
 ]);
@@ -448,14 +448,90 @@ const Ended = z.object({ outcome: z.enum(["delivered", "failed"]).optional(), de
 export const retry = (w: W, agent: AgentId, task: TaskId, by: Actor) => applyPending(w, { agent, task }, { kind: "retry", now: w.now() }, { actor: by });
 
 // `module`: the module whose agent this is, given only by the kernel installing that module's agents (its `calls.as`).
-export async function createAgent(w: W, b: { key: string; name: string; model: string; reportsTo?: AgentId; settler?: boolean; module?: string }): Promise<AgentId> {
+// `enabled: false` creates an agent that never runs: the importer's retired legacy agent, kept so its history keeps its assignee.
+export async function createAgent(w: Pick<W, "tx" | "ws">, b: { key: string; name: string; model: string; reportsTo?: AgentId; settler?: boolean; module?: string; enabled?: boolean }): Promise<AgentId> {
   const { rows } = await w.tx.query(
-    "insert into core.agents (workspace_id, key, name, model, reports_to, settler, module) values ($1, $2, $3, $4, $5, $6, $7) returning id",
-    [w.ws, b.key, b.name, b.model, b.reportsTo ?? null, b.settler ?? false, b.module ?? null],
+    "insert into core.agents (workspace_id, key, name, model, reports_to, settler, module, enabled) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id",
+    [w.ws, b.key, b.name, b.model, b.reportsTo ?? null, b.settler ?? false, b.module ?? null, b.enabled ?? true],
   );
   return AgentId.parse(rows[0]?.id);
 }
 
 export async function grant(w: W, agent: AgentId, connection: string, tool: string) {
   await w.tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, agent, connection, tool]);
+}
+
+export type HistoricalAttachment = { ref: string; name: string; mime: string; bytes: Uint8Array; sha256: string };
+export type HistoricalComment = { ref: string; body: string; by: Actor; authority: Authority; at: Date; attachments?: HistoricalAttachment[] };
+/** One finished or standing legacy task as history (E8-5). A legacy owner wait arrives as `waiting_owner` with its question. */
+export type HistoricalTask = {
+  number: number;
+  title: string;
+  body: string;
+  parent?: TaskId;
+  project?: string;
+  assignee: Assignee;
+  createdBy: Actor;
+  createdAuthority: Authority;
+  createdAt: Date;
+  updatedAt: Date;
+  comments: HistoricalComment[];
+  attachments?: HistoricalAttachment[];
+} & ({ status: "open" | "done" | "cancelled" } | { status: "waiting_owner"; waitingOn: { kind: "reply"; requester: Actor; question: string; at: Date } });
+
+/**
+ * Inserts a legacy task with its number, status, author, times, thread and attachments, as history: no event, input,
+ * pending row or spawn, and no task transition, so nothing here wakes an agent, reopens a task or supersedes a run. A
+ * legacy owner wait becomes a run-less reply wait on the owner (E8-6) and its question the asker's comment, as a live ask
+ * posts it. Returns the new ids of the task and of every comment and attachment by the caller's `ref`.
+ */
+export async function importHistory(tx: Tx, ws: WorkspaceId, h: HistoricalTask): Promise<{ task: TaskId; refs: Record<string, string> }> {
+  const waiting: WaitOn | null = h.status === "waiting_owner" ? { kind: "reply", wait: `import:reply:${h.number}`, requester: { kind: "owner" } } : null;
+  await tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [ws]);
+  const { rows } = await tx.query(
+    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, created_at, updated_at)
+     values ($1, $2, $3, $4, (select id from core.projects where workspace_id = $1 and name = $5), $6, $7, $8, $9, $10, $11, $12, $13, $14)
+     returning id`,
+    [
+      ws,
+      h.number,
+      h.title,
+      h.body,
+      h.project ?? null,
+      h.parent ?? null,
+      "agent" in h.assignee ? h.assignee.agent : null,
+      "user" in h.assignee ? h.assignee.user : null,
+      JSON.stringify(h.createdBy),
+      h.createdAuthority,
+      h.status,
+      waiting ? JSON.stringify(waiting) : null,
+      h.createdAt,
+      h.updatedAt,
+    ],
+  );
+  const task = TaskId.parse(rows[0]?.id);
+  const refs: Record<string, string> = {};
+  const attach = async (a: HistoricalAttachment, comment: string | null) => {
+    const { rows } = await tx.query(
+      "insert into core.attachments (workspace_id, task_id, comment_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, $6, $7) returning id",
+      [ws, task, comment, a.name, a.mime, Buffer.from(a.bytes), a.sha256],
+    );
+    refs[a.ref] = z.string().parse(rows[0]?.id);
+  };
+  for (const a of h.attachments ?? []) await attach(a, null);
+  const question: HistoricalComment[] = h.status === "waiting_owner" ? [{ ref: `question:${h.number}`, body: h.waitingOn.question, by: h.waitingOn.requester, authority: "external", at: h.waitingOn.at }] : [];
+  for (const c of [...h.comments, ...question]) {
+    const { rows } = await tx.query("insert into core.comments (workspace_id, task_id, author, authority, body, at) values ($1, $2, $3, $4, $5, $6) returning id", [
+      ws,
+      task,
+      JSON.stringify(c.by),
+      c.authority,
+      c.body,
+      c.at,
+    ]);
+    const id = z.string().parse(rows[0]?.id);
+    refs[c.ref] = id;
+    for (const a of c.attachments ?? []) await attach(a, id);
+  }
+  return { task, refs };
 }

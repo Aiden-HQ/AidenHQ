@@ -2,11 +2,13 @@ import { z } from "zod";
 import { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { LegacySources } from "./legacy.ts";
+import { TASK_STEPS } from "./tasks.ts";
 
 export { census, type Census, type Owed, type Unclassified } from "./census.ts";
 export { checkRelease, taskStatus } from "./decide.ts";
 export { LEGACY_RELEASE, STORES, TOOL_RENAMES, type Fate } from "./map.ts";
 export type { LegacySources } from "./legacy.ts";
+export { TASK_STEPS } from "./tasks.ts";
 
 export type Stage = "pre" | "final" | "tail";
 export type Counts = { legacy: number; imported: number; dropped: Record<string, number> };
@@ -18,7 +20,7 @@ export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promis
 
 // The import steps, in order within each stage: identity and agents before the tasks that name them, history before
 // the obligations that act on it.
-const STEPS: ImportStep[] = [];
+const STEPS: ImportStep[] = [...TASK_STEPS];
 
 const Workspace = z.object({ id: WorkspaceId });
 const Listed = z.object({ kind: z.string(), ref: z.string(), why: z.string() });
