@@ -1,0 +1,10 @@
+{
+  "name": "server-manager-ssh",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "description": "Server Manager's SSH service: a fixed HTTP API over the SSH transport, the apt adapter and the host-key pins. No dependencies."
+}
