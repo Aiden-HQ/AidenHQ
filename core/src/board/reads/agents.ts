@@ -73,7 +73,7 @@ export async function roster(tx: Tx, ws: WorkspaceId, only?: string): Promise<Ro
 const Ref = z.object({ id: z.string(), number: Num, title: z.string(), key: z.string(), name: z.string() });
 const taskRef = (r: z.infer<typeof Ref>) => ({ id: r.id, identifier: identifier(r.number), title: r.title });
 
-export async function behindRows(tx: Tx, ws: WorkspaceId, agent?: string): Promise<BehindRow[]> {
+async function behindRows(tx: Tx, ws: WorkspaceId, agent?: string): Promise<BehindRow[]> {
   const { rows } = await tx.query(
     `select s.id, s.kinds, s.sources, s.position, g.key, g.name from core.subscriptions s
        join core.agents g on g.workspace_id = s.workspace_id and g.id = s.agent_id

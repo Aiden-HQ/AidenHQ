@@ -82,7 +82,6 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       auth: "session",
       input: SettingsSave,
       output: SettingsSaved,
-      tool: "change_settings",
       async handle(ctx): Promise<unknown> {
         if (!owner(ctx.user)) return noOwner;
         const changes: Change[] = [];

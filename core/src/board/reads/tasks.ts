@@ -113,7 +113,7 @@ const workCard = (r: Row, c: Ctx): WorkCard => ({
   closedAt: r.status === "done" || r.status === "cancelled" ? iso(r.updated_at) : null,
 });
 
-export async function labelColors(tx: Tx, ws: WorkspaceId): Promise<Label[]> {
+async function labelColors(tx: Tx, ws: WorkspaceId): Promise<Label[]> {
   const { rows } = await tx.query("select name, color from core.labels where workspace_id = $1 order by name", [ws]);
   return rows.map((r) => z.object({ name: z.string(), color: z.string() }).parse(r));
 }

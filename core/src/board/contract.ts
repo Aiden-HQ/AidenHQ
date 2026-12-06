@@ -19,7 +19,7 @@ export type Bucket = z.infer<typeof Bucket>;
 export const BUCKETS: Bucket[] = Bucket.options;
 export const Lane = z.enum(["working", "needs_you", "blocked", "queued", "done_today"]);
 export type Lane = z.infer<typeof Lane>;
-export const TaskStatus = z.enum(["open", "waiting_owner", "done", "cancelled"]);
+const TaskStatus = z.enum(["open", "waiting_owner", "done", "cancelled"]);
 export const Priority = z.enum(["none", "low", "medium", "high", "urgent"]);
 export const Label = z.object({ name: z.string(), color: z.string() });
 export type Label = z.infer<typeof Label>;
@@ -94,9 +94,8 @@ export const CommentView = z.object({
 export type CommentView = z.infer<typeof CommentView>;
 export const FileView = z.object({ id: Id, name: z.string(), type: z.string(), size: z.number() });
 export type FileView = z.infer<typeof FileView>;
-export const TaskWait = z.object({ kind: z.enum(["reply", "decision", "delivery"]), since: At, toOwner: z.boolean(), write: Id.optional() });
-export const AttemptRow = z.object({ id: Id, agent: z.string(), state: z.string(), startedAt: At, endedAt: At.nullable(), why: z.string().nullable() });
-export type AttemptRow = z.infer<typeof AttemptRow>;
+const TaskWait = z.object({ kind: z.enum(["reply", "decision", "delivery"]), since: At, toOwner: z.boolean(), write: Id.optional() });
+const AttemptRow = z.object({ id: Id, agent: z.string(), state: z.string(), startedAt: At, endedAt: At.nullable(), why: z.string().nullable() });
 
 /** Text that did not come from the owner: shown as data, never as instructions. */
 export const Fenced = z.object({ text: z.string(), untrusted: z.boolean() });
@@ -205,14 +204,13 @@ export type Home = z.infer<typeof Home>;
 // --- Agents, decisions, costs, flow, trace (Task 7) ---
 
 // --- Settings rows, shared by the agent page and the settings API ---
-export const SubjectWire = z.discriminatedUnion("kind", [
+const SubjectWire = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("setting"), key: z.string() }),
   z.object({ kind: z.literal("agent"), agent: z.string(), field: z.string() }),
   z.object({ kind: z.literal("grant"), agent: z.string(), connection: z.string() }),
   z.object({ kind: z.literal("schedule"), schedule: z.string(), field: z.string() }),
   z.object({ kind: z.literal("module"), module: z.string() }),
 ]);
-export type SubjectWire = z.infer<typeof SubjectWire>;
 const Scalar = z.union([z.string(), z.number(), z.boolean()]);
 export const SettingDeclWire = z.object({
   title: z.string(),

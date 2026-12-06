@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { laneOf, type SourcesPort } from "../../src/board/index.ts";
 import { prune } from "../../src/events/index.ts";
-import { AgentId, UserId, type TaskId } from "../../src/kinds/index.ts";
+import { AgentId, UserId, WriteId, type TaskId } from "../../src/kinds/index.ts";
 import { close, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { boardWorld, type BoardWorld } from "../board-fixture.ts";
@@ -263,6 +263,18 @@ test("the owner decides a card and resolves an unknown delivery from the Board",
   expect(why.body).toMatchObject({ decider: { kind: "owner" }, review: { note: "deletes data" }, request: { connection: "chat", tool: "send", args: { untrusted: false } } });
   expect((await x.call("POST", "/api/decisions/:id/decide", { params: { id: decision.id }, input: { digest: decision.digest, decision: "approve" } })).body).toMatchObject({ code: "not_pending" });
   expect((await x.call("POST", "/api/writes/:id/resolve", { params: { id: write }, input: { outcome: "failed" } })).body).toMatchObject({ code: "not_unknown" });
+});
+
+test("an unknown delivery is resolved from the Board", async () => {
+  const { x, task, decision } = await cardWorld({ execute: async () => ({ outcome: "unknown", why: "timed out after sending" }) });
+  await x.call("POST", "/api/decisions/:id/decide", { params: { id: decision.id }, input: { digest: decision.digest, decision: "approve" } });
+  const write = (await until("an unknown write", async () => (await x.q("select id from core.writes where task_id = $1 and state = 'unknown'", [task]))[0])).id;
+  // A self-task holds the delivery for the owner (as a detached send does): Home hands it back as a delivery row.
+  const holder = await x.agent("holder");
+  await x.tx((c) => createTask(c, { title: "Delivery unknown", assignee: { agent: holder }, by: x.owner, authority: "owner", waiting: { kind: "delivery", wait: `write:${write}:delivery`, write: WriteId.parse(write) } }));
+  expect((await x.call("GET", "/api/home")).body).toMatchObject({ needs: { rows: expect.arrayContaining([expect.objectContaining({ kind: "delivery", write })]) } });
+  expect((await x.call("POST", "/api/writes/:id/resolve", { params: { id: write }, input: { outcome: "delivered" } })).body).toMatchObject({ id: write });
+  expect((await x.q("select state from core.writes where id = $1", [write]))[0].state).toBe("delivered");
 });
 
 test("task mutations: create, comment, close, reopen, attach, retry, chat; only the owner", async () => {

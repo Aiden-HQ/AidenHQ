@@ -122,7 +122,7 @@ async function getStarted(tx: Tx, ws: WorkspaceId, f: StatusFacts): Promise<GetS
   return { phase: steps.every((s) => s.state === "done") ? "done" : "open", steps, model: f.model, teammate: t.success ? { key: t.data.key, name: t.data.name } : null, reach: f.reach };
 }
 
-export type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined };
+type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined };
 export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
   const n = await needs(tx, i.ws, i.user, i.now);
   const team = (await roster(tx, i.ws)).filter((a) => a.state !== "paused").map((a) => ({ agent: { key: a.key, name: a.name }, state: a.state }));
