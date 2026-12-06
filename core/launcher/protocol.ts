@@ -63,7 +63,11 @@ export const SessionSpec = z
     resumeFrom: z.object({ sandbox: RunId, checkpoint: z.number().int().nonnegative() }).strict().optional(),
     kernelUrl: z.url(),
   })
-  .strict();
+  .strict()
+  .refine((s) => [...s.declared].sort().join() === declaredEvidence(s.computer).sort().join(), {
+    message: "declared must be every evidence name computer.yaml declares",
+    path: ["declared"],
+  });
 export type SessionSpec = z.infer<typeof SessionSpec>;
 
 export const LaunchSpec = z.discriminatedUnion("kind", [

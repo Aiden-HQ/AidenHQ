@@ -72,7 +72,8 @@ const Snapshot = z.object({ inputs: z.array(Input), authority: Authority, item: 
 const Result = z.union([z.object({ body: z.string(), authority: Authority }), z.object({ expired: z.literal(true) })]);
 const Asked = z.object({ expiresAt: z.string().nullable() });
 const AskRecord = z.object({ requester: z.unknown(), expiresAt: z.string() });
-const Waited = z.union([z.object({ expired: z.literal(true) }), z.object({ payload: z.unknown() })]);
+const EXPIRED = { expired: true };
+const Expired = z.object({ expired: z.literal(true) }).strict();
 const SNAPSHOT = `select n.sender, n.authority, n.body, wi.to_rev from core.work_items wi
   join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev`;
 
@@ -252,15 +253,19 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               w.tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2", [w.ws, ref.attempt, JSON.stringify({ kind: o.kind, name: wait, expires_at: o.expiresAt })]),
             );
             if ((await tx(stored)) === undefined) await ctx.waitFor(name, { kind: o.kind, expiresAt: o.expiresAt, schema: z.unknown() });
-            // Journaled, so the first observation (a result or the expiry) is final for every replay.
-            const got = Waited.parse(
-              await local(`wait:${o.kind}:${name}:resumed`, async (w) => {
-                const payload = await stored(w);
-                await w.tx.query("update core.attempts set waiting = null where workspace_id = $1 and id = $2", [w.ws, ref.attempt]);
-                return payload === undefined ? { expired: true } : { payload };
-              }),
-            );
-            return "expired" in got ? "expired" : o.schema.parse(got.payload);
+            // An expiry is stored under the item's wait key like a result: whichever lands first wins, for every retry and
+            // successor of the item.
+            const got = await local(`wait:${o.kind}:${name}:resumed`, async (w) => {
+              let payload = await stored(w);
+              if (payload === undefined) {
+                payload = EXPIRED;
+                await w.tx.query("insert into core.wait_results (workspace_id, wait, payload) values ($1, $2, $3) on conflict do nothing", [w.ws, wait, JSON.stringify(payload)]);
+                payload = await stored(w);
+              }
+              await w.tx.query("update core.attempts set waiting = null where workspace_id = $1 and id = $2", [w.ws, ref.attempt]);
+              return payload;
+            });
+            return Expired.safeParse(got).success ? "expired" : o.schema.parse(got);
           },
           async sleepUntil(name, when) {
             await local(`sleep:${name}`, (w) =>

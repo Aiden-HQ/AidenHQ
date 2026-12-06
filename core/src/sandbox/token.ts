@@ -26,15 +26,15 @@ const Row = z.object({
   untrusted: z.boolean(),
 });
 
-// A box's token is valid only while its row is at the token's generation and launching or running, and, for a session,
-// while its work item is live [R:core.box-token]. It is bound to the sandbox, not to an attempt or its fence.
+// [R:core.box-token]. Provenance is read from the work item's own task, so a session row can never name a cleaner one.
 export async function verifySandboxToken(tx: Tx, token: string, read: Identity["readSandboxToken"]): Promise<SandboxCaller | undefined> {
   const claim = read(token);
   if (!claim) return undefined;
   const { rows } = await tx.query(
     `select s.workspace_id as ws, s.gen, s.kind, s.work_item, s.envelope::text as envelope,
-            (s.untrusted or exists (select 1 from core.code_untrusted u where u.workspace_id = s.workspace_id and u.task_id = s.task_id)) as untrusted
-     from core.sandboxes s where s.id = $1 and s.state in ('launching', 'running')`,
+            (s.untrusted or exists (select 1 from core.code_untrusted u where u.workspace_id = s.workspace_id and u.task_id = coalesce(wi.task_id, s.task_id))) as untrusted
+     from core.sandboxes s left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item
+     where s.id = $1 and s.state in ('launching', 'running')`,
     [claim.id],
   );
   if (rows.length !== 1) return undefined;

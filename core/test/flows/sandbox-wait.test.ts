@@ -81,3 +81,19 @@ test("an unanswered sandbox wait expires", async () => {
   expect(got).toEqual(["expired"]);
   expect((await w.q("select waiting from core.attempts where task_id = $1", [task]))[0].waiting).toBeNull();
 });
+
+test("a sandbox wait's expiry is the item's result", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  let origKey = "";
+  w.bodies.set(a, async (ctx) => {
+    if (!assigned(ctx)) return {};
+    origKey = ctx.origKey;
+    await ctx.waitOn("sbx_e", { kind: "sandbox", expiresAt: new Date(Date.now() + 300), schema: Exit });
+    return {};
+  });
+  const task = await w.task(a);
+  await w.settled(task);
+  // A late exit finds the expiry already stored: a retry or successor sees what its predecessor acted on.
+  expect(await w.tx((x) => resumeWait(x, `${origKey}:sandbox:sbx_e`, { exit: "done" }))).toBe("already");
+});

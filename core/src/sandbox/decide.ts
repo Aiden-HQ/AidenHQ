@@ -65,7 +65,9 @@ export function sandboxStep(s: SandboxState, e: SandboxEvent): Step {
     case "desired":
       return e.run ? none(s) : stopping(s, e.why ?? "stopped");
     case "observed":
-      return observed(s, e.view && e.view.gen === s.gen ? e.view : undefined, e.result ?? null, e.checkpoint ?? null);
+      // Another generation's view, and whatever result came with it, says nothing about this one; neither does "missing".
+      if (e.view && (e.view.gen !== s.gen || e.view.state === "missing")) return observed(s, undefined, null, e.view.gen === s.gen ? (e.checkpoint ?? null) : null);
+      return observed(s, e.view, e.result ?? null, e.checkpoint ?? null);
   }
 }
 

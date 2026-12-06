@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { refuse, WorkspaceId, type AttemptRef, type Refusal, type TaskId } from "../kinds/index.ts";
+import { refuse, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { holds } from "./held.ts";
+import { held, holds } from "./held.ts";
 import type { PolicyInput } from "./decide.ts";
 
 // `taskUsd` is the per-task cap (settings.task_usd); absent, today's default.
@@ -237,7 +237,7 @@ export async function reconcileSpend(store: Store, trueUp?: TrueUp): Promise<voi
   // An envelope only reserved room for its children, so it settles at nothing once they are settled.
   const envelopes = rows.filter((r) => r.envelope === true);
   await close(store, rows.filter((r) => r.envelope !== true).map((r) => Reserved.parse(r)), trueUp);
-  for (const e of envelopes) await store.tx((tx) => closeEnvelope(tx, z.string().parse(e.id), trueUp ? { trueUp } : {}));
+  for (const e of envelopes) await store.tx((tx) => closeEnvelope(tx, { ws: WorkspaceId.parse(e.workspace_id), id: z.string().parse(e.id) }, trueUp ? { trueUp } : {}));
 }
 
 // Spend envelopes: a sandbox's harness calls bill as child rows of one reservation that belongs to the session's work
@@ -245,10 +245,10 @@ export async function reconcileSpend(store: Store, trueUp?: TrueUp): Promise<voi
 // the install's day or month limit, or the task's cap, refuses.
 export const envelopeUsd = 5;
 export const envelopeStepUsd = 5;
-export type EnvelopeOwner = { workItem: string; task: TaskId; attempt: AttemptRef } | { ws: WorkspaceId; check: string };
+export type EnvelopeOwner = { workItem: string; attempt: AttemptRef } | { ws: WorkspaceId; check: string };
+// A spend row, always named with its workspace.
+export type SpendRef = { ws: WorkspaceId; id: string };
 const Envelope = z.object({
-  workspace_id: WorkspaceId,
-  id: z.string(),
   attempt_id: z.string().nullable(),
   effect_key: z.string(),
   step: z.string(),
@@ -258,17 +258,40 @@ const Envelope = z.object({
   task_id: z.string().nullable(),
 });
 
+// Rolls a charge back when its result breaks a limit: the check runs on the state after the change, so a call only
+// passes when the ledger it leaves fits, whatever day the envelope was reserved on.
+class OverLimit extends Error {
+  readonly refusal: Refusal;
+  constructor(refusal: Refusal) {
+    super(refusal.why);
+    this.refusal = refusal;
+  }
+}
+async function fitsNow(tx: Tx, limits: Limits): Promise<boolean> {
+  const { rows } = await tx.query(
+    `select coalesce(sum(${HELD}) filter (where day = current_date), 0) <= $1::numeric and coalesce(sum(${HELD}), 0) <= $2::numeric as fits
+     from core.spend s where day >= date_trunc('month', current_date)`,
+    [limits.dayUsd, limits.monthUsd],
+  );
+  return rows[0]?.fits === true;
+}
+
 // Inside the caller's transaction, so a refusal later in it rolls the hold back too. Idempotent per (owner, step): keyed
-// by the work item, so a retry or contract successor finds the same envelope.
+// by the work item, so a retry or contract successor finds the same envelope. A session's caller must still hold its
+// task at its fence, on this work item.
 export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string, usd: number, limits: Limits): Promise<{ id: string } | Refusal> {
   const ws = "check" in owner ? owner.ws : owner.attempt.ws;
+  if (!("check" in owner)) {
+    const h = await held(tx, owner.attempt);
+    if (!h || !(await holds(tx, owner.attempt)) || h.work_item !== owner.workItem) return refuse("stale_authority", "this attempt no longer holds the task");
+  }
   const key = "check" in owner ? `envelope:check:${owner.check}:${step}` : `envelope:${owner.workItem}:${step}`;
   const fits = await fitsInstall(tx, usd, limits);
   const { rows: had } = await tx.query("select id from core.spend where workspace_id = $1 and effect_key = $2 and parent_id is null", [ws, key]);
   if (had[0]) return { id: z.string().parse(had[0].id) };
   if (!fits) return refuse("spend_limit", "the install's spend limit would be exceeded by this session's spend envelope");
   if (!("check" in owner)) {
-    const over = await taskOver(tx, ws, owner.task, usd, limits);
+    const over = await taskOver(tx, ws, owner.attempt.task, usd, limits);
     if (over) return over;
   }
   const { rows } = await tx.query(
@@ -278,66 +301,79 @@ export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string
   return { id: z.string().parse(rows[0]?.id) };
 }
 
-// A harness call's reservation under its envelope. Past the envelope it raises the envelope by at least a step, under the
-// same limits as any reservation.
-export async function chargeChild(store: Store, envelope: string, estimateUsd: number, model: string, limits: Limits): Promise<{ id: string } | Refusal> {
+// A harness call's reservation under its envelope. Past the envelope it raises the envelope by at least a step. The
+// day, month and task limits are checked on the ledger the charge leaves, under the one spend lock.
+export async function chargeChild(store: Store, env: SpendRef, estimateUsd: number, model: string, limits: Limits): Promise<{ id: string } | Refusal> {
   if (!Number.isFinite(estimateUsd) || estimateUsd < 0) throw new Error(`a model call's estimate must be a cost in dollars, got ${estimateUsd}`);
-  return store.tx(async (tx) => {
-    await tx.query(SPEND_LOCK);
-    const { rows } = await tx.query(
-      `select e.workspace_id, e.id, e.attempt_id, e.effect_key, e.step, e.status, e.reserved_usd, a.task_id,
-              coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c where c.workspace_id = e.workspace_id and c.parent_id = e.id), 0) as used
-       from core.spend e left join core.attempts a on a.workspace_id = e.workspace_id and a.id = e.attempt_id
-       where e.id = $1 and e.parent_id is null for update of e`,
-      [envelope],
-    );
-    if (!rows[0]) return refuse("envelope_closed", "this session's spend envelope does not exist");
-    const e = Envelope.parse(rows[0]);
-    if (e.status !== "reserved") return refuse("envelope_closed", "this session's spend envelope is closed");
-    const raise = e.used + estimateUsd > e.reserved_usd ? Math.max(envelopeStepUsd, e.used + estimateUsd - e.reserved_usd) : 0;
-    if (raise > 0) {
-      if (!(await fitsInstall(tx, raise, limits))) return refuse("spend_limit", "the install's spend limit would be exceeded by this model call");
-      if (e.task_id) {
-        const over = await taskOver(tx, e.workspace_id, e.task_id, raise, limits);
-        if (over) return over;
+  try {
+    return await store.tx(async (tx) => {
+      await tx.query(SPEND_LOCK);
+      const { rows } = await tx.query(
+        `select e.attempt_id, e.effect_key, e.step, e.status, e.reserved_usd, a.task_id,
+                coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c where c.workspace_id = e.workspace_id and c.parent_id = e.id), 0) as used
+         from core.spend e left join core.attempts a on a.workspace_id = e.workspace_id and a.id = e.attempt_id
+         where e.workspace_id = $1 and e.id = $2 and e.parent_id is null for update of e`,
+        [env.ws, env.id],
+      );
+      if (!rows[0]) return refuse("envelope_closed", "this session's spend envelope does not exist");
+      const e = Envelope.parse(rows[0]);
+      if (e.status !== "reserved") return refuse("envelope_closed", "this session's spend envelope is closed");
+      if (e.used + estimateUsd > e.reserved_usd) {
+        const raise = Math.max(envelopeStepUsd, e.used + estimateUsd - e.reserved_usd);
+        await tx.query("update core.spend set reserved_usd = reserved_usd + $3 where workspace_id = $1 and id = $2", [env.ws, env.id, raise]);
       }
-      await tx.query("update core.spend set reserved_usd = reserved_usd + $3 where workspace_id = $1 and id = $2", [e.workspace_id, e.id, raise]);
-    }
-    const { rows: child } = await tx.query(
-      `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, model, parent_id, component)
-       values ($1, $2, $3, $4, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $5), 'reserved', $6, $7, $5, 'sandbox') returning id`,
-      [e.workspace_id, e.attempt_id, `${e.effect_key}:call`, e.step, e.id, estimateUsd, model],
-    );
-    return { id: z.string().parse(child[0]?.id) };
-  });
+      const { rows: child } = await tx.query(
+        `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, model, parent_id, component)
+         values ($1, $2, $3, $4, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $5), 'reserved', $6, $7, $5, 'sandbox') returning id`,
+        [env.ws, e.attempt_id, `${e.effect_key}:call`, e.step, env.id, estimateUsd, model],
+      );
+      if (!(await fitsNow(tx, limits))) throw new OverLimit(refuse("spend_limit", "the install's spend limit would be exceeded by this model call"));
+      const over = e.task_id ? await taskOver(tx, env.ws, e.task_id, 0, limits) : undefined;
+      if (over) throw new OverLimit(over);
+      return { id: z.string().parse(child[0]?.id) };
+    });
+  } catch (err) {
+    if (err instanceof OverLimit) return err.refusal;
+    throw err;
+  }
 }
 
 // Phase 2's stampGeneration rule for a child: named as soon as the stream shows it, so a cut-off call is trued up.
-export async function stampChild(store: Store, id: string, generationId: string): Promise<void> {
-  await store.tx((tx) => tx.query("update core.spend set generation_id = $2 where id = $1 and parent_id is not null and status = 'reserved'", [id, generationId]));
-}
-
-// Phase 2's releaseUnstarted rule for a child: refused or unreachable before any generation started, it cost nothing.
-export async function releaseChild(store: Store, id: string): Promise<void> {
+export async function stampChild(store: Store, c: SpendRef, generationId: string): Promise<void> {
   await store.tx((tx) =>
-    tx.query("update core.spend set status = 'settled', cost_usd = 0, tokens = '{}' where id = $1 and parent_id is not null and status in ('reserved', 'estimated') and generation_id is null", [id]),
+    tx.query("update core.spend set generation_id = $3 where workspace_id = $1 and id = $2 and parent_id is not null and status = 'reserved'", [c.ws, c.id, generationId]),
   );
 }
 
-export async function settleChild(store: Store, id: string, r: { costUsd?: number; generationId?: string; tokens: object }): Promise<void> {
+// Phase 2's releaseUnstarted rule for a child: refused or unreachable before any generation started, it cost nothing.
+export async function releaseChild(store: Store, c: SpendRef): Promise<void> {
   await store.tx((tx) =>
     tx.query(
-      `update core.spend set status = 'settled', cost_usd = coalesce($2, reserved_usd), generation_id = coalesce($3, generation_id), tokens = $4
-       where id = $1 and parent_id is not null and status in ('reserved', 'estimated')`,
-      [id, r.costUsd ?? null, r.generationId ?? null, JSON.stringify(r.tokens)],
+      "update core.spend set status = 'settled', cost_usd = 0, tokens = '{}' where workspace_id = $1 and id = $2 and parent_id is not null and status in ('reserved', 'estimated') and generation_id is null",
+      [c.ws, c.id],
+    ),
+  );
+}
+
+export async function settleChild(store: Store, c: SpendRef, r: { costUsd?: number; generationId?: string; tokens: object }): Promise<void> {
+  await store.tx((tx) =>
+    tx.query(
+      `update core.spend set status = 'settled', cost_usd = coalesce($3, reserved_usd), generation_id = coalesce($4, generation_id), tokens = $5
+       where workspace_id = $1 and id = $2 and parent_id is not null and status in ('reserved', 'estimated')`,
+      [c.ws, c.id, r.costUsd ?? null, r.generationId ?? null, JSON.stringify(r.tokens)],
     ),
   );
 }
 
 // Settles a finished sandbox's spend: open children at the provider's cost when it can tell (interrupted), else at their
-// estimate; the envelope itself at nothing, since only its children were spent.
-export async function closeEnvelope(tx: Tx, envelope: string, o: { trueUp?: TrueUp } = {}): Promise<void> {
-  const { rows } = await tx.query("select workspace_id, id, reserved_usd, generation_id from core.spend where parent_id = $1 and status = 'reserved' for update", [envelope]);
+// estimate; the envelope itself at nothing, since only its children were spent. The envelope is locked first, so a
+// charge either lands before the scan or finds the envelope closed.
+export async function closeEnvelope(tx: Tx, env: SpendRef, o: { trueUp?: TrueUp } = {}): Promise<void> {
+  await tx.query("select 1 from core.spend where workspace_id = $1 and id = $2 for update", [env.ws, env.id]);
+  const { rows } = await tx.query(
+    "select workspace_id, id, reserved_usd, generation_id from core.spend where workspace_id = $1 and parent_id = $2 and status = 'reserved' for update",
+    [env.ws, env.id],
+  );
   for (const r of rows.map((x) => Reserved.parse(x))) {
     const cost = r.generation_id && o.trueUp ? await o.trueUp(r.generation_id) : undefined;
     await tx.query("update core.spend set status = $3, cost_usd = $4 where workspace_id = $1 and id = $2 and status = 'reserved'", [
@@ -347,5 +383,5 @@ export async function closeEnvelope(tx: Tx, envelope: string, o: { trueUp?: True
       cost ?? r.reserved_usd,
     ]);
   }
-  await tx.query("update core.spend set status = 'settled', cost_usd = 0 where id = $1 and parent_id is null and status = 'reserved'", [envelope]);
+  await tx.query("update core.spend set status = 'settled', cost_usd = 0 where workspace_id = $1 and id = $2 and parent_id is null and status = 'reserved'", [env.ws, env.id]);
 }

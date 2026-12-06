@@ -22,6 +22,7 @@ export {
   type BilledOpts,
   type BillingDeps,
   type EnvelopeOwner,
+  type SpendRef,
   type KeyedStatus,
   type Limits,
   type ModelAttempt,

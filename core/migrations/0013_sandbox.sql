@@ -3,7 +3,8 @@
 -- follows its work item.
 create table core.sandboxes (
   workspace_id uuid not null references core.workspaces,
-  id text not null,
+  -- Unique install-wide: the token and the launcher's container names carry no workspace.
+  id text not null unique,
   kind text not null check (kind in ('session', 'check', 'build', 'claude')),
   work_item text,
   launched_by text,

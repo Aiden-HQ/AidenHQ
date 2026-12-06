@@ -96,3 +96,9 @@ cite them) for any change under `core/`.
   or running, and, for a session, while its work item is live. It never names an attempt, so it survives lease
   reclaims, retries and contract successors and dies with a relaunch. No vendor credential ever enters a box. Enforced
   by: `core/test/flows/identity.test.ts`.
+- **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own
+  `.aidenhq/computer.yaml`, read at launch from the default-branch head; the core assumes no repo, toolchain or host.
+  Enforced by: `core/test/flows/sandbox-decide.test.ts`.
+- **[R:core.evidence-bound]** A coding session is `done` only when every check its repo declares ran at the final head
+  on a clean tree and passed; missing evidence never passes, and the caller cannot narrow the declared set. Enforced by:
+  `core/test/flows/sandbox-decide.test.ts`.

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ComputerYaml, declaredEvidence, type Evidence, type RunView, type SessionResult } from "../../launcher/protocol.ts";
+import { ComputerYaml, declaredEvidence, SessionSpec, type Evidence, type RunView, type SessionResult } from "../../launcher/protocol.ts";
 import { codeStatus, desiredRun, sandboxIdOf, sandboxStep, type ItemOwner, type SandboxEvent, type SandboxState } from "../../src/sandbox/index.ts";
 
 const HEAD = "b".repeat(40);
@@ -161,4 +161,40 @@ test("computer.yaml rejects unknown keys", () => {
   const top = ComputerYaml.safeParse({ setupp: "x" });
   expect(JSON.stringify(top.error?.issues)).toContain("setupp");
   expect(declaredEvidence(ComputerYaml.parse({ evidence: { test: "bun test", app: { start: "s", url: "http://x", pages: ["/"] } } }))).toEqual(["test", "screenshots"]);
+});
+
+test("an explicit missing view on launch asks for a launch, never a relaunch", () => {
+  const r = run(row({ state: "launching" }), [{ kind: "observed", view: view(1, "missing") }]);
+  expect(r.effects).toEqual([{ kind: "ensure", gen: 1 }]);
+  const c = run(row({ kind: "check", state: "launching" }), [{ kind: "observed", view: view(1, "missing") }]);
+  expect(c.effects).toEqual([{ kind: "ensure", gen: 1 }]);
+});
+
+test("a stale generation's result is never this generation's", () => {
+  const r = run(row({ state: "stopping", gen: 2, relaunches: 1 }), [{ kind: "observed", view: view(1, "exited", { hasResult: true }), result: result() }]);
+  expect(r.effects).toContainEqual({ kind: "exited", result: { exit: "stopped", checkpoint: null } });
+});
+
+test("a session spec declares every check its computer.yaml has", () => {
+  const spec = {
+    sandbox: "sbx_x",
+    repo: "o/r",
+    branch: "b",
+    base: HEAD,
+    also: [],
+    prompt: "p",
+    preamble: "",
+    harness: "codex",
+    model: "m",
+    effort: "high",
+    models: ["m"],
+    skills: [],
+    computer: { evidence: { test: "bun test", typecheck: "tsc" } },
+    computerFrom: HEAD,
+    declared: ["test"],
+    deadlineAt: "2026-12-06T12:00:00Z",
+    kernelUrl: "http://10.231.2.1:8200",
+  };
+  expect(SessionSpec.safeParse(spec).success).toBe(false);
+  expect(SessionSpec.safeParse({ ...spec, declared: ["typecheck", "test"] }).success).toBe(true);
 });
