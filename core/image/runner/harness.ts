@@ -26,12 +26,19 @@ export const loadSession = (stateDir: string): string | null => (existsSync(join
 
 export const isHarness = (x: unknown): x is Harness => typeof x === "object" && x !== null && "run" in x && typeof x.run === "function" && "name" in x;
 
+const KILL_GRACE_MS = 10_000;
+
 // A child process for an adapter: its own process group, killed at the deadline or on abort. Output lines go to `onLine`.
 export function startProcess(argv: string[], o: HarnessOpts & { cwd: string; env: NodeJS.ProcessEnv; onLine(line: string): void }) {
   const [cmd = "", ...args] = argv;
   const child: ChildProcess = spawn(cmd, args, { cwd: o.cwd, env: o.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
   let timedOut = false;
-  const stop = () => killGroup(child.pid, "SIGTERM");
+  let killer: ReturnType<typeof setTimeout> | undefined;
+  // SIGTERM, then SIGKILL to the group after a grace: a harness that ignores the first still ends.
+  const stop = () => {
+    killGroup(child.pid, "SIGTERM");
+    killer ??= setTimeout(() => killGroup(child.pid, "SIGKILL"), KILL_GRACE_MS);
+  };
   const timer = setTimeout(() => ((timedOut = true), stop()), Math.max(0, o.deadline.getTime() - Date.now()));
   o.abort.addEventListener("abort", stop, { once: true });
   let buf = "";
@@ -50,6 +57,7 @@ export function startProcess(argv: string[], o: HarnessOpts & { cwd: string; env
     child.on("error", () => resolve(null));
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearTimeout(killer);
       resolve(code);
     });
   });

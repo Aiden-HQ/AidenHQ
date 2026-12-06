@@ -1,7 +1,7 @@
 // The fake Harness the runner tests use in place of a model: it runs the script at the end of the prompt. A resumed session ignores
 // the script and dumps what it was restored to.
 import { spawnSync } from "node:child_process";
-import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { loadSession, saveSession, type Harness } from "../../../image/runner/harness.ts";
@@ -13,6 +13,7 @@ const Step = z.discriminatedUnion("do", [
   z.object({ do: z.literal("delete"), file: z.string() }),
   z.object({ do: z.literal("state"), content: z.string() }),
   z.object({ do: z.literal("ready") }),
+  z.object({ do: z.literal("lock") }),
   z.object({ do: z.literal("sleep"), ms: z.number() }),
   z.object({ do: z.literal("say"), text: z.string() }),
 ]);
@@ -51,7 +52,11 @@ const harness: Harness = {
         git(o.workdir, "add", s.file);
       } else if (s.do === "delete") rmSync(join(o.workdir, s.file));
       else if (s.do === "state") writeFileSync(join(o.stateDir, "note.txt"), s.content);
-      else if (s.do === "ready") writeFileSync(join(OUT, "ready"), "1");
+      else if (s.do === "lock") {
+        // Checkpoints can no longer be written: the final one fails.
+        mkdirSync(join(OUT, "checkpoint"), { recursive: true });
+        chmodSync(join(OUT, "checkpoint"), 0o555);
+      } else if (s.do === "ready") writeFileSync(join(OUT, "ready"), "1");
       else if (s.do === "say") final = s.text;
       else {
         await new Promise((r) => setTimeout(r, Math.min(s.ms, Math.max(0, o.deadline.getTime() - Date.now()))));

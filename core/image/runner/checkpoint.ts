@@ -86,7 +86,11 @@ export async function restore(o: { repo: string; from: string; stateDir: string 
   // HEAD itself is not fetched: a bundle leaves out a tip its prerequisite already covers (HEAD still at base). Both commits below have it as parent.
   await git(o.repo, ["fetch", "-q", bundle, `+${INDEX}:${INDEX}`, `+${WORKTREE}:${WORKTREE}`]);
   await git(o.repo, ["reset", "-q", "--hard", manifest.head]);
-  await git(o.repo, ["read-tree", "-u", "--reset", WORKTREE]);
+  // Not `read-tree -u`: it leaves a tracked file that .gitignore covers as it is. Check the worktree tree out file by file, then
+  // remove what it no longer has.
+  await git(o.repo, ["read-tree", "--reset", WORKTREE]);
+  await git(o.repo, ["checkout-index", "-a", "-f"]);
+  for (const gone of (await git(o.repo, ["diff-tree", "-r", "--name-only", "--no-renames", "--diff-filter=D", manifest.head, WORKTREE])).split("\n").filter(Boolean)) rmSync(join(o.repo, gone), { force: true });
   await git(o.repo, ["read-tree", INDEX]);
   const tar = join(o.from, "harness.tar");
   if (existsSync(tar)) {

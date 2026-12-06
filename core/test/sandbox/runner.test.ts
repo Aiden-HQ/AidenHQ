@@ -284,3 +284,29 @@ test("an app-server that exits fails the turn instead of hanging it", async () =
     process.env.PATH = path;
   }
 }, 60_000);
+
+test("a failed final checkpoint fails the completion", async () => {
+  const { result } = await run({ script: [{ do: "lock" }, { do: "write", file: "late.txt", content: "late\n" }] });
+  expect(result.exit).toBe("harness_failed");
+  expect(result.why).toContain("final checkpoint");
+}, 120_000);
+
+test("a tracked file that is ignored survives a checkpoint restore", async () => {
+  const first = start({
+    script: [
+      { do: "commit", file: "ign.txt", content: "a\n" },
+      { do: "commit", file: ".gitignore", content: "ign.txt\n" },
+      { do: "write", file: "ign.txt", content: "b\n" },
+      { do: "ready" },
+      { do: "sleep", ms: 300_000 },
+    ],
+  });
+  await killAfterCheckpoint(first);
+  expect(status(first)).toEqual([" M ign.txt"]);
+  const second = resume(first, "agent/t1");
+  await wait(second.name);
+  expect(resultOf(second)).toMatchObject({ exit: "done" });
+  const resumed = JSON.parse(readFileSync(join(second.out, "resumed.json"), "utf8"));
+  expect(resumed.status.split("\n").filter(Boolean)).toEqual([" M ign.txt"]);
+  expect(readFileSync(join(repoOf(second), "ign.txt"), "utf8")).toBe("b\n");
+}, 240_000);

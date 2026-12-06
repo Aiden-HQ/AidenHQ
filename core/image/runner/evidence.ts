@@ -81,6 +81,7 @@ export async function gatherEvidence(o: { spec: SessionSpec; repo: string; head:
         if (spec.computer.setup) {
           const s = await run(["bash", "-lc", spec.computer.setup], { cwd, env, timeoutMs: left(o.deadline) });
           if (s.code !== 0) return done(command, s.timedOut ? 124 : (s.code ?? 1), `setup in a clean checkout of ${o.head} failed: ${s.out.slice(-2000)}`);
+          if (!(await bound(cwd, o.head))) return done(command, 1, `setup changed the clean checkout: the check is not bound to ${o.head}`);
         }
       }
       let r: { code: number; output: string; files: string[] };
