@@ -64,7 +64,11 @@ const Schemas = {
   team: z.object({}),
   notify: z.object({ kind: z.enum(["alert", "info"]), text: z.string().min(1).max(4_000) }),
   task_assign: z.object({ task: Num, to: z.string().min(1) }),
-  ask: z.object({ question: z.string().min(1).max(4_000) }),
+  // `questions`: choices the owner can answer with one tap (recommended option first); they may always answer in their own words.
+  ask: z.object({
+    question: z.string().min(1).max(4_000),
+    questions: z.array(z.object({ question: z.string().min(1).max(300), options: z.array(z.string().min(1).max(100)).min(1).max(5), multi: z.boolean().optional() })).min(1).max(4).optional(),
+  }),
   task_list: z.object({ mine: z.boolean().optional(), due: z.boolean().optional() }),
   task_get: z.object({ task: Num }),
   task_search: z.object({ marker: z.string().min(1).max(300) }),
@@ -87,7 +91,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   team: { access: "read", fenced: true, text: "The enabled agents, by key and name, each with what it does (as its module describes it)." },
   notify: { access: "write", fenced: false, text: "Tell the owner directly: `alert` for something that needs them now, `info` otherwise." },
   task_assign: { access: "write", fenced: false, text: "Reassign this task, or a task under it, to another agent by key." },
-  ask: { access: "write", fenced: false, text: "Ask whoever decides this task a question, and wait for the answer." },
+  ask: { access: "write", fenced: false, text: "Ask whoever decides this task a question, and wait for the answer. Offer `questions` with options (recommended first) when the answer is a choice: the owner taps one." },
   task_list: { access: "read", fenced: true, text: "Open tasks: `mine` for those assigned to you, `due` for your own reminders and checks still to come." },
   task_get: { access: "read", fenced: true, text: "A task by number: its title, status, body and latest comments." },
   task_search: { access: "read", fenced: true, text: "Open tasks carrying a marker (such as source:<conversation>), whoever filed them." },
@@ -251,7 +255,9 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     }
     case "ask": {
       const p = Schemas.ask.parse(raw);
-      const r = await a.ask(name, p.question);
+      // The choices ride on the question as the Board's form marker, kept to one line and unable to close the comment early.
+      const form = p.questions ? `\n<!-- aidenhq-questions:${JSON.stringify(p.questions).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->` : "";
+      const r = await a.ask(name, `${p.question}${form}`);
       return ok(r === "expired" ? "No answer came before the question expired." : `The answer:\n${fence(r.reply, "answer")}`);
     }
     case "task_list": {
