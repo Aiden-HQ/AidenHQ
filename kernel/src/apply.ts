@@ -171,7 +171,7 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
     try {
       u = await unit(row.unit!);
     } catch (e) {
-      log("apply: its unit couldn't be read, trying again", { unit: row.unit, err: String((e as Error).message).slice(0, 200) });
+      log("apply: its unit couldn't be read, trying again", { unit: row.unit, err: (e instanceof Error ? e.message : String(e)).slice(0, 200) });
       return "unread";
     }
     // Loaded and not ended: queued behind another apply or running. (An apply launched before ops/aidenhq-apply ends
