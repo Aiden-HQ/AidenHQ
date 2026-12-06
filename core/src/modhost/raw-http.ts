@@ -2,9 +2,12 @@ import type { Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { ToolResult } from "../writes/index.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { targetOf, type Plan } from "./render-check.ts";
+import { targetOf, type Plan, type PlanRequest } from "./render-check.ts";
 
-// An http connection with no code of its own (an owner-added API) serves two built-in tools: `get` reads a path under
+/** The kernel-owned module that serves the connections the owner adds from the Board (added.ts). */
+export const ADDED_MODULE = "connections";
+
+// An owner-added HTTP API serves two built-in tools: `get` reads a path under
 // its base, and `request` sends any method there as a reviewed write. The kernel renders and sends both; nothing leaves
 // for a host that is not the connection's.
 
@@ -20,12 +23,25 @@ export const RAW_TOOLS = [
 ];
 export const RAW_TOOL_NAMES = RAW_TOOLS.map((t) => t.name);
 
+// Under the address the owner gave, never elsewhere on its host: same origin, and the base's path as a whole prefix.
+function underBase(c: Connection, req: PlanRequest, allowHttp: boolean): URL | string {
+  if (c.transport.kind !== "http") return "not an http connection";
+  const url = targetOf(c, req, { allowHttp });
+  if (typeof url === "string") return url;
+  const base = new URL(c.transport.base);
+  const prefix = base.pathname.replace(/\/+$/, "");
+  const inside = url.origin === base.origin && (prefix === "" || url.pathname === prefix || url.pathname.startsWith(`${prefix}/`));
+  return inside ? url : `${url.origin}${url.pathname} is outside ${base.origin}${prefix || "/"}`;
+}
+
 /** The one request `request` sends: the args as the agent gave them, so what is reviewed is what goes out. */
-export function rawPlan(tool: string, args: unknown): Plan | string {
+export function rawPlan(c: Connection, tool: string, args: unknown, allowHttp: boolean): Plan | string {
   if (tool !== "request") return `${tool} is not a built-in write`;
   const a = RequestArgs.safeParse(args);
   if (!a.success) return `request takes { method, path, query?, body? }: ${a.error.issues[0]?.message ?? "bad arguments"}`;
-  return { requests: [{ method: a.data.method, path: a.data.path, ...(a.data.query ? { query: a.data.query } : {}), ...(a.data.body !== undefined ? { body: a.data.body } : {}) }] };
+  const req: PlanRequest = { method: a.data.method, path: a.data.path, ...(a.data.query ? { query: a.data.query } : {}), ...(a.data.body !== undefined ? { body: a.data.body } : {}) };
+  const url = underBase(c, req, allowHttp);
+  return typeof url === "string" ? url : { requests: [req] };
 }
 
 const MAX_READ = 2 * 1024 * 1024;
@@ -34,7 +50,7 @@ const MAX_READ = 2 * 1024 * 1024;
 export async function rawGet(c: Connection, args: unknown, o: { net: NetPolicy; headers?: Record<string, string>; timeoutMs: number; signal?: AbortSignal }): Promise<ToolResult> {
   const a = GetArgs.safeParse(args);
   if (!a.success) return { kind: "refused", code: "bad_args", why: `get takes { path, query? }: ${a.error.issues[0]?.message ?? "bad arguments"}` };
-  const url = targetOf(c, { method: "GET", path: a.data.path, ...(a.data.query ? { query: a.data.query } : {}) }, { allowHttp: o.net.allowHttp });
+  const url = underBase(c, { method: "GET", path: a.data.path, ...(a.data.query ? { query: a.data.query } : {}) }, o.net.allowHttp);
   if (typeof url === "string") return { kind: "refused", code: "bad_args", why: url };
   let res;
   try {
@@ -42,7 +58,8 @@ export async function rawGet(c: Connection, args: unknown, o: { net: NetPolicy; 
   } catch (err) {
     return { kind: "failed", error: `the API didn't answer: ${err instanceof Error ? err.message : String(err)}` };
   }
-  const text = res.body.toString("utf8");
+  // An API that echoes its request (a debug endpoint, an error page) never hands the credential back.
+  const text = Object.values(o.headers ?? {}).filter((v) => v.length >= 8).reduce((t, v) => t.split(v).join("[redacted]"), res.body.toString("utf8"));
   if (res.status < 200 || res.status > 299) return { kind: "failed", error: `the API answered ${res.status}: ${text.slice(0, 500)}` };
   let body: unknown = text;
   if ((res.headers["content-type"] ?? "").includes("json")) {

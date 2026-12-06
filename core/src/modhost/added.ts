@@ -9,14 +9,16 @@ import type { Credentials } from "./host-api.ts";
 import { createMcp } from "./mcp.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { RAW_TOOL_NAMES, RAW_TOOLS, rawGet } from "./raw-http.ts";
+import { ADDED_MODULE, RAW_TOOL_NAMES, RAW_TOOLS, rawGet } from "./raw-http.ts";
+import { reportStatus } from "./status.ts";
+import { listAll } from "./tools.ts";
 import { KERNEL_DIGEST, type LoadedModule } from "./registry.ts";
 
 // Connections the owner adds from the Board (an MCP server or an HTTP API): rows in `core.added_connections`, served as
 // one kernel-owned module whose manifest is built from them and checked by the same schema as any module's. Publishing
 // it is the loader's own publish, so tools, drift, grants, sign-in and status work as they do for a shipped connection.
 
-export const ADDED_MODULE = "connections";
+export { ADDED_MODULE } from "./raw-http.ts";
 /** The one path every owner-added sign-in returns to: the single-use state names the connection. */
 export const ADDED_CALLBACK = "/connection/callback";
 export const ADDED_NAME = /^[a-z][a-z0-9_]{1,30}$/;
@@ -127,7 +129,12 @@ type Deps = {
   creds: CredentialStore;
   runDir: string;
   publish(m: LoadedModule): Promise<{ ok: true } | { refused: string }>;
-  refreshTools(): Promise<void>;
+  /** One connection's tool list asked for again. */
+  refreshTools(connection: string): Promise<void>;
+  /** Ends every open MCP session, so none outlives the address or sign-in it was opened for. */
+  resetSessions(): void;
+  /** Why the module's name can't be the kernel's (a module already holds it); then nothing here is served. */
+  unavailable?: string;
 };
 
 export function addedConnections(d: Deps): Added {
@@ -145,7 +152,26 @@ export function addedConnections(d: Deps): Added {
     const m = addedModule(await rows(), dir);
     if ("kind" in m) return m;
     const r = await d.publish(m);
+    d.resetSessions();
     return "ok" in r ? r : refuse("refused", r.refused);
+  };
+  // Saves and removals run one at a time, each with its publish and credential writes, so one never stamps another's.
+  let chain: Promise<unknown> = Promise.resolve();
+  const serial = <T>(f: () => Promise<T>): Promise<T> => {
+    const run = chain.then(f);
+    chain = run.catch(() => undefined);
+    return run;
+  };
+  // A name already in use elsewhere (another module's connection, a provider, the kernel's own tools) is never taken.
+  const takenBy = async (name: string): Promise<string | undefined> => {
+    const { rows: got } = await d.store.pool.query(
+      `select module as owner from core.connections where workspace_id = $1 and name = $2 and module <> $3
+       union all select 'the kernel' from core.tools t where t.workspace_id = $1 and t.connection = $2
+         and not exists (select 1 from core.connections c where c.workspace_id = t.workspace_id and c.name = t.connection)
+       limit 1`,
+      [d.ws, name, ADDED_MODULE],
+    );
+    return got[0] ? String(got[0].owner) : undefined;
   };
   const vaultSecret = (secret: string) => `secrets/${ADDED_MODULE}/${secret}`;
 
@@ -163,60 +189,69 @@ export function addedConnections(d: Deps): Added {
 
   return {
     list: rows,
-    async save(name, def, secrets, revision) {
-      if (!ADDED_NAME.test(name)) return refuse("invalid", "a name is 2 to 31 lowercase letters, digits and underscores, starting with a letter");
-      if (def.kind === "http" && def.auth.mode === "oauth") return refuse("invalid", "an HTTP API signs in with a key header or nothing");
-      const bad = badUrl(def.url, d.net.allowHttp);
-      if (bad) return refuse("invalid", bad);
-      const before = (await rows()).find((r) => r.name === name);
-      if (revision === undefined ? before : before?.revision !== revision) return refuse("conflict", before ? `${name} changed since it was read: reload it and save again` : `no connection ${name} to replace`);
-      // Checked as a module before anything is written: a definition the schema refuses changes nothing.
-      const next = addedModule([...(await rows()).filter((r) => r.name !== name), { ...def, name, revision: (before?.revision ?? 0) + 1 }], dir);
-      if ("kind" in next) return next;
-      const saved = await d.store.tx(async (tx) => {
-        const r = await tx.query(
-          `insert into core.added_connections (workspace_id, name, def, revision) values ($1, $2, $3, 1)
-           on conflict (workspace_id, name) do update set def = excluded.def, revision = core.added_connections.revision + 1, updated_at = now()
-           where core.added_connections.revision = $4 returning revision`,
-          [d.ws, name, JSON.stringify(def), revision ?? 0],
-        );
-        return r.rows[0] ? z.number().parse(r.rows[0].revision) : undefined;
-      });
-      if (saved === undefined) return refuse("conflict", `${name} changed since it was read: reload it and save again`);
-      // A different way in leaves nothing of the old one behind.
-      if (before && JSON.stringify({ k: before.kind, u: before.url, a: before.auth }) !== JSON.stringify({ k: def.kind, u: def.url, a: def.auth })) await forget(name);
-      if (def.auth.mode === "oauth" && def.auth.client) {
-        if (secrets.clientId) d.vault.put(vaultSecret(clientId(name)), secrets.clientId);
-        if (secrets.clientSecret) d.vault.put(vaultSecret(clientSecret(name)), secrets.clientSecret);
-      }
-      const pub = await publishAll();
-      if ("kind" in pub) {
-        // Another module's connection, or a provider's, holds the name: the row goes back to what it was.
-        await d.store.tx(async (tx) => {
-          if (before) await tx.query("update core.added_connections set def = $3, revision = $4 where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(stripRow(before)), before.revision]);
-          else await tx.query("delete from core.added_connections where workspace_id = $1 and name = $2", [d.ws, name]);
+    save: (name, def, secrets, revision) =>
+      serial(async () => {
+        if (d.unavailable) return refuse("not_wired", d.unavailable);
+        if (!ADDED_NAME.test(name)) return refuse("invalid", "a name is 2 to 31 lowercase letters, digits and underscores, starting with a letter");
+        if (def.kind === "http" && def.auth.mode === "oauth") return refuse("invalid", "an HTTP API signs in with a key header or nothing");
+        const bad = badUrl(def.url, d.net.allowHttp);
+        if (bad) return refuse("invalid", bad);
+        const owner = await takenBy(name);
+        if (owner) return refuse("taken", `${name} is already a connection of ${owner}: pick another name`);
+        const all = await rows();
+        const before = all.find((r) => r.name === name);
+        if (revision === undefined ? before : before?.revision !== revision) return refuse("conflict", before ? `${name} changed since it was read: reload it and save again` : `no connection ${name} to replace`);
+        // Checked as a module before anything is written: a definition the schema refuses changes nothing.
+        const next = addedModule([...all.filter((r) => r.name !== name), { ...def, name, revision: (before?.revision ?? 0) + 1 }], dir);
+        if ("kind" in next) return next;
+        const saved = await d.store.tx(async (tx) => {
+          const r = revision === undefined
+            ? await tx.query("insert into core.added_connections (workspace_id, name, def) values ($1, $2, $3) on conflict do nothing returning revision", [d.ws, name, JSON.stringify(def)])
+            : await tx.query("update core.added_connections set def = $3, revision = revision + 1, updated_at = now() where workspace_id = $1 and name = $2 and revision = $4 returning revision", [d.ws, name, JSON.stringify(def), revision]);
+          return r.rows[0] ? z.number().parse(r.rows[0].revision) : undefined;
         });
-        if (!before) await forget(name);
-        return pub;
-      }
-      // A pasted key is the connection's credential, bound to its address like any sign-in.
-      if (def.auth.mode === "header" && secrets.value) await d.creds.put(name, "default", { access_token: secrets.value });
-      return { revision: saved };
-    },
-    async remove(name, revision) {
-      const gone = await d.store.tx(async (tx) => {
-        const r = await tx.query("delete from core.added_connections where workspace_id = $1 and name = $2 and revision = $3 returning name", [d.ws, name, revision]);
-        if (!r.rowCount) return false;
-        // Its grants go with it, so an agent holds nothing on a name another connection may take later.
-        await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [d.ws, name]);
-        await tx.query("delete from core.grant_seeds where workspace_id = $1 and connection = $2", [d.ws, name]);
-        return true;
-      });
-      if (!gone) return refuse("conflict", `no connection ${name} at revision ${revision}: reload it`);
-      await forget(name);
-      const pub = await publishAll();
-      return "kind" in pub ? pub : { ok: true };
-    },
+        if (saved === undefined) return refuse("conflict", `${name} changed since it was read: reload it and save again`);
+        // A different way in leaves nothing of the old one behind.
+        const moved = before !== undefined && JSON.stringify({ k: before.kind, u: before.url, a: before.auth }) !== JSON.stringify({ k: def.kind, u: def.url, a: def.auth });
+        if (moved) await forget(name);
+        if (def.auth.mode === "oauth" && def.auth.client) {
+          if (secrets.clientId) d.vault.put(vaultSecret(clientId(name)), secrets.clientId);
+          if (secrets.clientSecret) d.vault.put(vaultSecret(clientSecret(name)), secrets.clientSecret);
+        }
+        const pub = await publishAll();
+        if ("kind" in pub) {
+          // The schema or the loader refused the module: the row goes back to what it was.
+          await d.store.tx(async (tx) => {
+            if (before) await tx.query("update core.added_connections set def = $3, revision = $4 where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(stripRow(before)), before.revision]);
+            else await tx.query("delete from core.added_connections where workspace_id = $1 and name = $2", [d.ws, name]);
+          });
+          if (!before) for (const x of [clientId(name), clientSecret(name)]) d.vault.remove(vaultSecret(x));
+          return pub;
+        }
+        // A pasted key is the connection's credential, bound to its address like any sign-in.
+        if (def.auth.mode === "header" && secrets.value) await d.creds.put(name, "default", { access_token: secrets.value });
+        // Moved to an address that needs no sign-in: it is connected as a new one would be, not waiting on a sign-in.
+        else if (moved && def.auth.mode === "none") await d.store.tx((tx) => reportStatus(tx, d.ws, name, { status: "connected" }));
+        // Its tools' descriptions, schemas and drift before anyone uses them.
+        await d.refreshTools(name);
+        return { revision: saved };
+      }),
+    remove: (name, revision) =>
+      serial(async () => {
+        if (d.unavailable) return refuse("not_wired", d.unavailable);
+        const gone = await d.store.tx(async (tx) => {
+          const r = await tx.query("delete from core.added_connections where workspace_id = $1 and name = $2 and revision = $3 returning name", [d.ws, name, revision]);
+          if (!r.rowCount) return false;
+          // Its grants go with it, so an agent holds nothing on a name another connection may take later.
+          await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [d.ws, name]);
+          await tx.query("delete from core.grant_seeds where workspace_id = $1 and connection = $2", [d.ws, name]);
+          return true;
+        });
+        if (!gone) return refuse("conflict", `no connection ${name} at revision ${revision}: reload it`);
+        await forget(name);
+        const pub = await publishAll();
+        return "kind" in pub ? pub : { ok: true as const };
+      }),
     async test(draft) {
       const bad = badUrl(draft.url, d.net.allowHttp);
       if (bad) return { ok: false, error: bad };
@@ -232,11 +267,9 @@ export function addedConnections(d: Deps): Added {
       const creds: Credentials = { headers: async () => headers };
       const mcp = createMcp({ net: d.net, credentials: creds, target: () => ({ url: draft.url, headers: {}, credential: Object.keys(headers).length > 0, timeoutMs }) });
       try {
-        const r = await mcp.request("draft", "default", "tools/list", {}, { write: false, timeoutMs });
-        if (r.kind !== "ok") return { ok: false, error: r.kind === "http" ? `the server answered ${r.status}` : r.kind === "rpc_error" ? r.message : "why" in r ? r.why : r.kind };
-        const tools = ListedTools.safeParse(r.result);
-        if (!tools.success) return { ok: false, error: "the server's tool list can't be read" };
-        return { ok: true, tools: tools.data.tools.map((t) => ({ name: t.name, description: (t.description ?? "").slice(0, 600), proposed: propose(t) })) };
+        const tools = await listAll(mcp, "draft");
+        if (!tools) return { ok: false, error: "the server didn't answer with a complete tool list" };
+        return { ok: true, tools: tools.map((t) => ({ name: t.name, description: (t.description ?? "").slice(0, 600), proposed: propose(t) })) };
       } finally {
         mcp.reset();
       }
@@ -244,10 +277,14 @@ export function addedConnections(d: Deps): Added {
     async refresh(name) {
       const row = (await rows()).find((r) => r.name === name);
       if (!row) return refuse("unknown_connection", `no connection ${name}`);
-      await d.refreshTools();
-      const { rows: got } = await d.store.pool.query("select tools_seen, checked_at from core.connections where workspace_id = $1 and name = $2", [d.ws, name]);
-      const seen = row.kind === "http" ? RAW_TOOLS : ListedTools.shape.tools.catch([]).parse(got[0]?.tools_seen);
-      if (row.kind === "mcp" && !got[0]?.checked_at) return refuse("not_connected", "it didn't answer: connect it, then refresh");
+      const checked = async () => (await d.store.pool.query("select tools_seen, checked_at from core.connections where workspace_id = $1 and name = $2", [d.ws, name])).rows[0];
+      const was = await checked();
+      await d.refreshTools(name);
+      const got = await checked();
+      // Only a list read now counts: an old one is not passed off as the vendor's current tools.
+      const at = (r: Record<string, unknown> | undefined) => (r?.checked_at instanceof Date ? r.checked_at.getTime() : undefined);
+      if (row.kind === "mcp" && (at(got) === undefined || at(got) === at(was))) return refuse("not_connected", "it didn't answer: connect it, then refresh");
+      const seen = row.kind === "http" ? RAW_TOOLS : ListedTools.shape.tools.catch([]).parse(got?.tools_seen);
       const on = new Set(row.tools.filter((t) => t.on).map((t) => t.name));
       return { ok: true, revision: row.revision, tools: seen.map((t) => ({ name: t.name, description: (t.description ?? "").slice(0, 600), proposed: row.kind === "http" ? httpClass(t.name) : propose(t), known: on.has(t.name) })) };
     },

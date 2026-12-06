@@ -47,6 +47,7 @@ export type SetupPort = {
   run(ws: WorkspaceId, module: string, flow: string, step: string, input: Record<string, unknown>): Promise<{ ok: true; value: unknown } | Refusal>;
 };
 /** A module's declared secret, written through 3a's credential store; a stored value is never read back. */
+/** An empty `value` clears the secret. */
 export type SecretSavePort = { save(ws: WorkspaceId, module: string, secret: string, value: string): Promise<{ ok: true } | Refusal> };
 export type ProviderSignin = {
   connect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<z.infer<typeof ConnectStarted> | Refusal>;
@@ -445,9 +446,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  // Choosing an organisation writes its shared apps' public client values through the module-secret writer, each checked
-  // as any owner's secret save, and records the choice; `null` returns to the owner's own apps (pasted on a setup page).
-  // Only the catalog's values reach the vault, never anything from the request but the organisation's id.
+  // Choosing an organisation makes its shared apps the sign-in clients: the previous organisation's client values it
+  // doesn't replace are cleared, then its own are written through the module-secret writer, and the choice is recorded
+  // once every write landed. `null` clears the chosen organisation's values, so the owner's own apps (pasted on a setup
+  // page) are what sign-in uses. Only the catalogue's values reach the vault, never anything from the request but the id.
   const organisation = route({
     method: "POST",
     path: "/api/connections/organisation",
@@ -457,27 +459,23 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     async handle(ctx) {
       if (!(await owner(ctx)) || !ctx.user) return noOwner;
       const { id } = ctx.input;
-      const org = id === null ? undefined : d.connections.organisations?.(ctx.ws).find((o) => o.id === id);
+      const orgs = d.connections.organisations?.(ctx.ws) ?? [];
+      const org = id === null ? undefined : orgs.find((o) => o.id === id);
       if (id !== null && !org) return refuse("unknown_organisation", `no organisation ${id}`);
-      const clients = org?.clients ?? [];
-      const secrets = d.secrets;
-      if (clients.length && !secrets) return notWired("secret storage");
-      // Every value is checked before any is written, so a refused one leaves the owner's apps as they were.
-      const checked = await Promise.all(clients.map(async (c) => ({ c, bad: await d.settings.checkSecret(ctx.ws, { module: c.module, name: c.secret, op: "set", value: c.value }) })));
-      const refused = checked.filter((x) => x.bad);
-      const results: { module: string; secret: string; ok: boolean; why?: string }[] = refused.length
-        ? checked.map(({ c, bad }) => ({ module: c.module, secret: c.secret, ok: false, why: bad?.why ?? "not written: another of its values was refused" }))
-        : [];
-      if (!refused.length && secrets) {
-        for (const c of clients) {
-          const r = await secrets.save(ctx.ws, c.module, c.secret, c.value);
-          results.push({ module: c.module, secret: c.secret, ok: !("kind" in r), ...("kind" in r ? { why: r.why } : {}) });
-        }
+      const [cur] = await d.settings.read(ctx.ws, [ORGANISATION]);
+      const prev = orgs.find((o) => o.id === cur?.value && o.id !== id);
+      const replaced = (c: Organisation["clients"][number]) => (org?.clients ?? []).some((n) => n.module === c.module && n.secret === c.secret);
+      const writes = [...(prev?.clients ?? []).filter((c) => !replaced(c)).map((c) => ({ ...c, value: "" })), ...(org?.clients ?? [])];
+      if (writes.length && !d.secrets) return notWired("secret storage");
+      const results: { module: string; secret: string; ok: boolean; why?: string }[] = [];
+      for (const c of writes) {
+        // An empty value clears the secret.
+        const r = d.secrets ? await d.secrets.save(ctx.ws, c.module, c.secret, c.value) : notWired("secret storage");
+        results.push({ module: c.module, secret: c.secret, ok: !("kind" in r), ...("kind" in r ? { why: r.why } : {}) });
       }
       const ok = results.every((r) => r.ok);
       // A partly written organisation is not the one in use.
       if (ok) {
-        const [cur] = await d.settings.read(ctx.ws, [ORGANISATION]);
         const saved = await d.settings.ownerSave(ctx.ws, ctx.user, [{ subject: ORGANISATION, value: id ?? "", base: cur?.rev ?? 0 }], "board");
         if ("kind" in saved) return saved;
       }

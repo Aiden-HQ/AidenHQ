@@ -67,8 +67,8 @@ test("an owner-added MCP server: try, save its tools, serve them, refresh, and r
   expect(list.added[0]).toMatchObject({ name: "notes", module: "connections", title: "Notes", def: { label: "Notes", kind: "mcp", url: vendor.url, auth: { mode: "none" }, tools, guide: "Search first.", reviewAll: false, revision: 1 } });
   expect(list.tiles.find((t) => t.name === "notes")).toBeUndefined();
 
-  // Served like any connection: an agent's read reaches the vendor.
-  await w.host.refresh();
+  // Served like any connection, its schemas read at save: an agent's read reaches the vendor.
+  expect((await w.q("select input_schema from core.tools where connection = 'notes' and tool = 'search'"))[0]?.input_schema).toEqual({ type: "object" });
   expect(await w.host.tools.read(ref, { connection: "notes", tool: "search", args: { q: "x" } })).toMatchObject({ kind: "ok" });
   expect(vendor.calls.map((c) => c.name)).toEqual(["search"]);
   const refreshed = await call("POST", "/api/connections/added/:name/refresh", { params: { name: "notes" } });
@@ -98,11 +98,22 @@ test("a name another connection holds is refused and leaves nothing behind; the 
   const { w, call } = await setup([`127.0.0.1:${vendor.port}`]);
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'models', 'official', 'kernel', 'loaded') on conflict do nothing", [w.ws]);
   await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'openrouter', 'models', '{\"kind\":\"kernel\"}', 'needs_connect') on conflict do nothing", [w.ws]);
+  // The incumbent's sign-in is untouched by the refused add.
+  await w.vault.put(`connections/${w.ws}/openrouter/default.json`, JSON.stringify({ access_token: "incumbent" }));
   const taken = await call("POST", "/api/connections/added", { input: { name: "openrouter", kind: "mcp", url: vendor.url, auth: { mode: "none" }, tools: [] } });
-  expect(taken.body).toMatchObject({ code: "refused", why: expect.stringContaining("belongs to module models") });
+  expect(taken.body).toMatchObject({ code: "taken", why: expect.stringContaining("models") });
   expect(await w.q("select 1 from core.added_connections where name = 'openrouter'")).toEqual([]);
   expect((await w.q("select module from core.connections where name = 'openrouter'"))[0]).toEqual({ module: "models" });
+  expect(w.vault.vault.get(`connections/${w.ws}/openrouter/default.json`)).toContain("incumbent");
+  // The kernel's own tools' namespace is never an added connection's.
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'kernelns', 'x', 'read')", [w.ws]);
+  expect((await call("POST", "/api/connections/added", { input: { name: "kernelns", kind: "mcp", url: vendor.url, auth: { mode: "none" }, tools: [] } })).body).toMatchObject({ code: "taken", why: expect.stringContaining("the kernel") });
 
+  expect((await call("POST", "/api/connections/added", { input: { name: "notes", kind: "mcp", url: vendor.url, auth: { mode: "none" }, tools: [{ name: "search", class: "read", on: true }] } })).body).toEqual({ revision: 1 });
+  // A stale edit of a connection removed meanwhile is a conflict, never a re-creation.
+  expect((await call("POST", "/api/connections/added/:name/remove", { params: { name: "notes" }, input: { revision: 1 } })).body).toEqual({ ok: true });
+  expect((await call("POST", "/api/connections/added", { input: { name: "notes", kind: "mcp", url: vendor.url, auth: { mode: "none" }, tools: [], revision: 1 } })).body).toMatchObject({ code: "conflict" });
+  expect(await w.q("select 1 from core.added_connections where name = 'notes'")).toEqual([]);
   expect((await call("POST", "/api/connections/added", { input: { name: "notes", kind: "mcp", url: vendor.url, auth: { mode: "none" }, tools: [{ name: "search", class: "read", on: true }] } })).body).toEqual({ revision: 1 });
   const again = await h!.restart();
   try {
@@ -137,10 +148,18 @@ test("an owner-added HTTP API: a pasted key, the built-in get under its address,
   expect(got).toMatchObject({ kind: "ok", result: { status: 200, body: { path: "/v1/items?a=1" } } });
   expect(api.seen.at(-1)?.headers["x-api-key"]).toBe("from-the-store");
   expect(await w.host.tools.read(ref, { connection: "api", tool: "get", args: { path: "https://evil.example.test/x" } })).toMatchObject({ kind: "refused", why: expect.stringContaining("is not one of") });
+  // Only under the address the owner gave, not elsewhere on its host.
+  expect(await w.host.tools.read(ref, { connection: "api", tool: "get", args: { path: `${api.url}/admin` } })).toMatchObject({ kind: "refused", why: expect.stringContaining("is outside") });
+  expect(await w.host.tools.read(ref, { connection: "api", tool: "get", args: { path: "/../admin" } })).toMatchObject({ kind: "refused" });
+  // An API that echoes the request never hands the credential back.
+  api.state.answer = (r) => ({ status: 200, body: { echoed: r.headers["x-api-key"] } });
+  expect(JSON.stringify(await w.host.tools.read(ref, { connection: "api", tool: "get", args: { path: "/echo" } }))).not.toContain("from-the-store");
+  api.state.answer = (r) => ({ status: 200, body: { path: r.path } });
 
   const rendered = await render({ connection: "api", tool: "request", args: { method: "POST", path: "/notes", body: { text: "hi" } } });
   expect(rendered).toEqual({ rendered: { requests: [{ method: "POST", path: `${api.url}/v1/notes`, body: { text: "hi" } }] } });
-  expect(await render({ connection: "api", tool: "request", args: { method: "POST", path: "https://evil.example.test/x", body: {} } })).toMatchObject({ kind: "refused", code: "render_mismatch" });
+  expect(await render({ connection: "api", tool: "request", args: { method: "POST", path: "https://evil.example.test/x", body: {} } })).toMatchObject({ kind: "refused" });
+  expect(await render({ connection: "api", tool: "request", args: { method: "DELETE", path: `${api.url}/admin` } })).toMatchObject({ kind: "refused", why: expect.stringContaining("is outside") });
 
   // Every call reviewed: the unreviewed read is no longer offered; a reviewed GET goes through `request`.
   expect((await call("POST", "/api/connections/added", { input: { name: "api", kind: "http", url: `${api.url}/v1`, auth: { mode: "header", header: "X-Api-Key" }, tools, reviewAll: true, revision: 1 } })).body).toEqual({ revision: 2 });

@@ -7,7 +7,7 @@ import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
+import { ADDED_MODULE, RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { normaliseToolSchema } from "./tool-schema.ts";
@@ -34,7 +34,8 @@ type ToolHost = {
   readFor(ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall): Promise<ToolResult>;
   // Every connection's tool list into the catalog, with the drift rule. `live: false` reads the lists stored last time
   // instead of asking vendors, so a start applies a known drift before it serves anything.
-  refresh(o?: { live: boolean }): Promise<void>;
+  // `only`: one connection's list, not every connection's.
+  refresh(o?: { live: boolean; only?: string }): Promise<void>;
   stop(): Promise<void>;
 };
 type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number };
@@ -51,9 +52,9 @@ const Listed = z.object({
   name: z.string(),
   description: z.string().optional(),
   inputSchema: z.unknown().optional(),
-  annotations: z.object({ readOnlyHint: z.boolean().optional() }).loose().optional(),
+  annotations: z.object({ readOnlyHint: z.boolean().optional(), destructiveHint: z.boolean().optional() }).loose().optional(),
 });
-type Listed = z.infer<typeof Listed>;
+export type Listed = z.infer<typeof Listed>;
 const ListPage = z.object({ tools: z.array(z.unknown()), nextCursor: z.string().optional() });
 const Declared = z.record(z.string(), z.record(z.string(), z.object({ description: z.string().optional(), input_schema: z.unknown().optional() })));
 
@@ -142,6 +143,27 @@ const isSelector = (schema: unknown) => isMap(schema) && isMap(schema.properties
 // A deadline and a signal for one call and every stage of it: a module's own call bounds a read it makes, and ending
 // that call ends the read at whatever stage it is in.
 type Bounds = { deadline: number; signal: AbortSignal };
+
+/** An MCP server's complete tools/list, page by page (at most 50); undefined when it can't be had whole, so a partial
+ *  list never counts as the vendor's. */
+export async function listAll(mcp: Pick<Mcp, "request">, connection: string): Promise<Listed[] | undefined> {
+  const tools: Listed[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; ; page++) {
+    if (page >= 50) return undefined;
+    const r = await mcp.request(connection, "default", "tools/list", cursor ? { cursor } : {}, { write: false });
+    const p = r.kind === "ok" ? ListPage.safeParse(r.result) : undefined;
+    if (!p?.success) return undefined;
+    // One unreadable entry makes the whole list unusable, never a shorter one.
+    for (const t of p.data.tools) {
+      const l = Listed.safeParse(t);
+      if (!l.success) return undefined;
+      tools.push(l.data);
+    }
+    cursor = p.data.nextCursor;
+    if (!cursor) return tools;
+  }
+}
 
 export function createToolHost(d: Deps): ToolHost {
   const owner = (connection: string): { m: LoadedModule; c: Connection } | undefined => {
@@ -253,8 +275,8 @@ export function createToolHost(d: Deps): ToolHost {
     let out: ToolResult;
     switch (o.c.transport.kind) {
       case "http":
-        if (!o.m.bundle) {
-          // No code of its own: the built-in `get`, with the connection's credential.
+        if (o.m.name === ADDED_MODULE) {
+          // An owner-added API: the built-in `get`, with the connection's credential.
           if (c.tool !== "get") return refuse("unknown_tool", `${c.connection}.${c.tool} is not a read`);
           const auth = o.c.transport.auth;
           const headers = auth === "none" ? {} : await d.credentials.headers(bound).catch(() => undefined);
@@ -262,7 +284,7 @@ export function createToolHost(d: Deps): ToolHost {
           out = await rawGet(o.c, p.args, { net: d.net, headers, timeoutMs: left(b, c.connection), ...signal });
           break;
         }
-      // falls through: an http connection with code reads through its worker
+      // falls through: a module's http connection reads through its worker
       case "worker": {
         const r = await d.workers.invoke(o.m.name, `tool:${c.connection}.${c.tool}`, p.args, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...signal });
         out = "ok" in r ? { kind: "ok", result: r.value } : invokeFailure(r);
@@ -307,9 +329,9 @@ export function createToolHost(d: Deps): ToolHost {
     const tool = RenderRow.safeParse(rows[0]);
     if (!tool.success) return refuse("unknown_tool", `${c.connection}.${c.tool} is not offered`);
     let planned: unknown;
-    if (!o.m.bundle) {
-      // No code of its own: the built-in `request` renders the agent's own args.
-      const raw = rawPlan(c.tool, c.args);
+    if (o.m.name === ADDED_MODULE) {
+      // An owner-added API: the built-in `request` renders the agent's own args.
+      const raw = rawPlan(o.c, c.tool, c.args, d.net.allowHttp);
       if (typeof raw === "string") return refuse("plan_failed", raw);
       planned = raw;
     } else {
@@ -349,26 +371,12 @@ export function createToolHost(d: Deps): ToolHost {
   // connections. Undefined when it can't be had whole, so a partial list never counts as the vendor's.
   async function listOf(name: string, m: LoadedModule, c: Connection): Promise<Listed[] | undefined> {
     if (c.transport.kind === "mcp") {
-      const tools: Listed[] = [];
-      let cursor: string | undefined;
-      for (let page = 0; ; page++) {
-        if (page >= 50) return undefined;
-        const r = await d.mcp.request(name, "default", "tools/list", cursor ? { cursor } : {}, { write: false });
-        const p = r.kind === "ok" ? ListPage.safeParse(r.result) : undefined;
-        if (!p?.success) return undefined;
-        // One unreadable entry makes the whole list unusable, never a shorter one.
-        for (const t of p.data.tools) {
-          const l = Listed.safeParse(t);
-          if (!l.success) return undefined;
-          tools.push(l.data);
-        }
-        cursor = p.data.nextCursor;
-        if (!cursor) break;
-      }
+      const tools = await listAll(d.mcp, name);
+      if (!tools) return undefined;
       const deny = c.deny ? new RegExp(c.deny) : undefined;
       return tools.filter((t) => !deny?.test(t.name));
     }
-    if (c.transport.kind === "http" && !m.bundle) return RAW_TOOLS;
+    if (c.transport.kind === "http" && m.name === ADDED_MODULE) return RAW_TOOLS;
     if (!m.bundle || c.transport.kind === "adapter") return undefined;
     const r = await d.workers.invoke(m.name, "hook:tools", {}, d.timeoutOf(name), {});
     const declared = "ok" in r ? Declared.safeParse(r.value) : undefined;
@@ -427,13 +435,14 @@ export function createToolHost(d: Deps): ToolHost {
   // One pass at a time; `stop` waits for the one running.
   let running: Promise<void> = Promise.resolve();
   let stopped = false;
-  const refresh = (o = { live: true }): Promise<void> => {
-    running = running.then(() => (stopped ? undefined : pass(o.live))).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
+  const refresh = (o: { live: boolean; only?: string } = { live: true }): Promise<void> => {
+    running = running.then(() => (stopped ? undefined : pass(o.live, o.only))).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
     return running;
   };
-  async function pass(live: boolean): Promise<void> {
+  async function pass(live: boolean, only?: string): Promise<void> {
     for (const m of d.registry.modules.values()) {
       for (const [name, c] of Object.entries(m.manifest.connections ?? {})) {
+        if (only !== undefined && name !== only) continue;
         try {
           await refreshOne(name, m, c, live);
         } catch (err) {

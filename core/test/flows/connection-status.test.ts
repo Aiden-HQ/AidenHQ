@@ -69,7 +69,7 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
       { id: "chatgpt", label: "ChatGPT", terms: "Runs under your own plan's terms." },
       { id: "claude", label: "Claude", terms: "Runs under your own plan's terms." },
     ],
-    secrets: { save: async (_ws, module, secret, value) => (saved.push({ module, secret, value }), { ok: true }) },
+    secrets: { save: async (_ws, module, secret, value) => (value === "refused" ? { kind: "refused", code: "invalid", why: `${secret} is not a client id` } : (saved.push({ module, secret, value }), { ok: true })) },
     setup: { flows: (_ws, module) => (module === "glean" ? [{ id: "app", label: "App", steps: [{ id: "id", kind: "paste", secret: "client_id" }] }] : undefined), run: async () => ({ ok: true, value: { done: true } }) },
     ...(o.provider ? { provider: o.provider(w) } : {}),
   });
@@ -183,17 +183,20 @@ test("choosing an organisation writes its apps' client values, records the choic
   expect((await listed_(c)).organisation).toEqual({ chosen: null, suggested: "acme" });
 
   const choose = (id: string | null) => c.call("POST", "/api/connections/organisation", { input: { id } });
-  // One refused value writes nothing and changes no choice.
+  // A value the writer refuses leaves the choice as it was.
   const broken = await choose("broken");
-  expect(broken.body).toMatchObject({ ok: false, results: [{ module: "glean", ok: false }, { module: "jira", ok: false, why: "jira_client_id is not a client id" }] });
-  expect(c.saved).toEqual([]);
+  expect(broken.body).toMatchObject({ ok: false, results: [{ module: "glean", ok: true }, { module: "jira", ok: false, why: "jira_client_id is not a client id" }] });
   expect((await listed_(c)).organisation.chosen).toBeNull();
+  c.saved.length = 0;
 
   expect((await choose("acme")).body).toEqual({ ok: true, results: [{ module: "glean", secret: "glean_client_id", ok: true }, { module: "jira", secret: "jira_client_id", ok: true }] });
   expect(c.saved).toEqual([{ module: "glean", secret: "glean_client_id", value: "acme-glean-public-id" }, { module: "jira", secret: "jira_client_id", value: "acme-jira-public-id" }]);
   expect((await listed_(c)).organisation.chosen).toBe("acme");
 
-  expect((await choose(null)).body).toEqual({ ok: true, results: [] });
+  // Back to your own apps: the organisation's values are cleared, so sign-in uses what you paste.
+  c.saved.length = 0;
+  expect((await choose(null)).body).toMatchObject({ ok: true });
+  expect(c.saved).toEqual([{ module: "glean", secret: "glean_client_id", value: "" }, { module: "jira", secret: "jira_client_id", value: "" }]);
   expect((await listed_(c)).organisation.chosen).toBeNull();
   expect((await choose("nobody")).body).toMatchObject({ code: "unknown_organisation" });
   expect((await c.call("POST", "/api/connections/organisation", { input: { id: "acme" }, user: null })).status).toBe(403);
@@ -530,9 +533,9 @@ describe("model provider sign-in", () => {
 
   test("a pasted provider key is saved where the provider reads it, checked, and never echoed", async () => {
     const p = await providers();
-    // The check reads the key the way the provider does: from its vault secret.
+    // The candidate is checked on its own, before it is saved.
     const verdict = (k: string | undefined): true | { kind: "auth" | "quota"; message: string } => (k === "sk-good" ? true : k === "sk-broke" ? { kind: "quota", message: "the key has no credit" } : { kind: "auth", message: "rejected" });
-    const c = await setup([glean], { provider: (w) => p.signin(w, { keys: { openrouter: { secret: "openrouter_key", check: async () => verdict(p.creds.v.get("openrouter_key")) } } }) });
+    const c = await setup([glean], { provider: (w) => p.signin(w, { keys: { openrouter: { secret: "openrouter_key", check: async (key) => verdict(key) } } }) });
     const put = (key: string, id = "openrouter") => c.call("POST", "/api/models/providers/:id/key", { params: { id }, input: { key } });
     expect(await providerView(c, "openrouter")).toMatchObject({ key: true });
     expect(await providerView(c, "chatgpt")).toMatchObject({ key: false });

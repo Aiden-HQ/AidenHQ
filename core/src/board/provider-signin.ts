@@ -44,7 +44,7 @@ export type ProviderSigninDeps = {
   /** Phase 2's claude box ports: `spawn` runs argv in the box, `startBox` starts it when it is down. */
   claude?: { spawn(argv: string[], env: Record<string, string>): ChildProcessWithoutNullStreams; startBox(): Promise<void>; urlWaitMs?: number; exitWaitMs?: number };
   /** The providers that take a pasted key (`Provider.key`): the vault secret it lives in and its live check. */
-  keys?: Partial<Record<ProviderId, { secret: string; check(): Promise<true | { kind: ModelErrorKind; message: string }> }>>;
+  keys?: Partial<Record<ProviderId, { secret: string; check(key: string): Promise<true | { kind: ModelErrorKind; message: string }> }>>;
 };
 
 const Usercode = z.looseObject({ user_code: z.string().optional(), usercode: z.string().optional(), device_auth_id: z.string().optional(), interval: z.union([z.string(), z.number()]).optional() });
@@ -317,7 +317,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
   async function keyTest(ws: WorkspaceId, id: ProviderId): Promise<z.infer<typeof ConnectionTested> | Refusal> {
     const k = d.keys?.[id];
     if (!k) return refuse("not_wired", `${id}'s check isn't available on this install`);
-    const r = await k.check();
+    const r = await k.check(d.credentials.secret(k.secret) ?? "");
     if (r === true) {
       await report(ws, id, { status: "connected" });
       return { state: "connected" };
@@ -326,24 +326,29 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     return refuse("signin_failed", r.message);
   }
 
-  // A new key is checked where every caller reads it. A key the provider refuses is never kept, and a working key stays
-  // until its replacement works; a key that fails for another reason (no credit) is kept, so the next check needs no paste.
-  async function setKey(ws: WorkspaceId, id: ProviderId, key: string): Promise<z.infer<typeof ConnectionTested> | Refusal> {
+  // A new key is checked on its own before it is saved, so no call ever runs on an unchecked key. A key the provider
+  // refuses is never kept, and a working key stays until its replacement works; a key that fails for another reason (no
+  // credit) is kept, so the next check needs no paste. Saves of one provider's key run one at a time.
+  const keySaves = new Map<ProviderId, Promise<unknown>>();
+  function setKey(ws: WorkspaceId, id: ProviderId, key: string): Promise<z.infer<typeof ConnectionTested> | Refusal> {
+    const run = (keySaves.get(id) ?? Promise.resolve()).then(() => saveKey(ws, id, key));
+    keySaves.set(id, run.catch(() => undefined));
+    return run;
+  }
+  async function saveKey(ws: WorkspaceId, id: ProviderId, key: string): Promise<z.infer<typeof ConnectionTested> | Refusal> {
     const k = d.keys?.[id];
     if (!k) return refuse("no_key", `${id} takes no pasted key`);
-    const before = d.credentials.secret(k.secret) ?? "";
     const { rows } = await d.store.pool.query("select status from core.connections where workspace_id = $1 and name = $2", [ws, id]);
-    const working = rows[0]?.status === "connected" && before !== "";
-    d.credentials.saveSecret(k.secret, key);
-    const r = await k.check();
+    const working = rows[0]?.status === "connected" && Boolean(d.credentials.secret(k.secret));
+    const r = await k.check(key);
     if (r === true) {
+      d.credentials.saveSecret(k.secret, key);
       await report(ws, id, { status: "connected" });
       return { state: "connected" };
     }
-    if (r.kind === "auth" || working) {
-      d.credentials.saveSecret(k.secret, before);
-      return refuse("signin_failed", r.kind === "auth" ? "The provider didn't accept that key. Check it and paste it again." : `That key didn't work, so the current one stays: ${r.message}`);
-    }
+    if (r.kind === "auth") return refuse("signin_failed", "The provider didn't accept that key. Check it and paste it again.");
+    if (working) return refuse("signin_failed", `That key didn't work, so the current one stays: ${r.message}`);
+    d.credentials.saveSecret(k.secret, key);
     await report(ws, id, { status: "problem", problem: r.message });
     return refuse("signin_failed", r.message);
   }

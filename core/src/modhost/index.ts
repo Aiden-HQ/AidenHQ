@@ -226,8 +226,13 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         tier: r.tier === "local" ? ("local" as const) : ("third-party" as const),
         refused: "its pinned source can't be fetched: this install has no module fetch configured",
       }));
-  // The owner's connections' module name is the kernel's: no folder may take it.
-  await seedKernelModule(store, o.ws, ADDED_MODULE, []);
+  // The owner's connections' module name is the kernel's: no folder may take it. A module recorded under that name
+  // before keeps it, and owner-added connections are then not served (said once, loudly).
+  const addedTaken = await seedKernelModule(store, o.ws, ADDED_MODULE, []).then(
+    () => undefined,
+    (err: unknown) => `a module named ${ADDED_MODULE} holds the name the owner's connections use: ${err instanceof Error ? err.message : String(err)}`,
+  );
+  if (addedTaken) console.error(`modhost: ${addedTaken}`);
   const registry = await loadModules(store, o.ws, { ...o.dirs, pinned: [...pinned, ...(o.dirs.pinned ?? [])] }, {
     settings: o.settings ?? declared,
     bundles: { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname },
@@ -424,8 +429,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   await toolHost.refresh({ live: false });
   void toolHost.refresh();
 
-  const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: () => toolHost.refresh() });
-  const mine = await added.module();
+  const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (only) => toolHost.refresh({ live: true, only }), resetSessions: () => mcp.reset(), ...(addedTaken ? { unavailable: addedTaken } : {}) });
+  const mine = addedTaken ? undefined : await added.module();
   if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);
   else if (mine) {
     const r = await publish(mine);
