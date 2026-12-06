@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { laneOf, type SourcesPort } from "../../src/board/index.ts";
+import { indexTask, laneOf, type SourcesPort } from "../../src/board/index.ts";
 import { prune } from "../../src/events/index.ts";
-import { AgentId, UserId, WriteId, type TaskId } from "../../src/kinds/index.ts";
+import { AgentId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
 import { close, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { boardWorld, type BoardWorld } from "../board-fixture.ts";
@@ -435,6 +435,7 @@ test("every route's output parses with its contract", async () => {
     ["/api/why", { input: { q: "x" } }],
     ["/api/settings", { input: { scope: "core" } }],
     ["/api/settings/revisions", {}],
+    ["/api/search", { input: { q: "note" } }],
   ];
   const gets = x.json.filter((r) => r.method === "GET").map((r) => r.path);
   expect(new Set(table.map(([p]) => p))).toEqual(new Set(gets));
@@ -448,4 +449,50 @@ test("every route's output parses with its contract", async () => {
   expect((await x.call("GET", "/api/attempts/:id", { params: { id: attempt } })).body).toMatchObject({ agent: { key: "mailer" }, usd: 0.25, writes: [{ connection: "chat", tool: "send" }] });
   expect((await x.call("GET", "/api/flow")).body).toMatchObject({ journeys: [{ task: { id: task }, attempts: 1 }] });
   expect((await x.call("GET", "/api/agents/:key", { params: { key: "mailer" } })).body).toMatchObject({ profile: { key: "mailer", state: "waiting" }, grants: [{ id: "chat", tools: [{ name: "send", granted: true }] }] });
+});
+
+test("plan, merge, read, snooze, seen and search from the Board", async () => {
+  const x = await open();
+  const made = async (title: string) => z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title, assignee: "me", bucket: "triage" } })).body).id;
+  const a = await made("Draft the venue note");
+  const b = await made("Offsite plan");
+  const row = async (id: string) => (await x.q("select bucket, priority, labels, merged_into, status from core.tasks where id = $1", [id]))[0];
+
+  // Plan answers what it replaced, and planning with that is Undo, back to the day it entered its bucket.
+  await x.q("update core.tasks set bucket_since = '2026-12-01' where id = $1", [a]);
+  const planned = await x.call("POST", "/api/tasks/:id/plan", { params: { id: a }, input: { bucket: "today", priority: "high", labels: ["ops"] } });
+  expect(planned).toMatchObject({ status: 200, body: { undo: { bucket: "triage", priority: "none", labels: [] } } });
+  expect(await row(a)).toMatchObject({ bucket: "today", priority: "high", labels: ["ops"] });
+  const undo = z.object({ undo: z.object({ bucket: z.string(), priority: z.string(), labels: z.array(z.string()), planOn: z.string().nullable(), rank: z.number().nullable(), since: z.string().nullable() }) }).parse(planned.body).undo;
+  expect((await x.call("POST", "/api/tasks/:id/plan", { params: { id: a }, input: undo })).status).toBe(200);
+  expect(await row(a)).toMatchObject({ bucket: "triage", priority: "none", labels: [] });
+  expect((await x.q("select bucket_since::text as since from core.tasks where id = $1", [a]))[0].since).toBe("2026-12-01");
+  expect((await x.call("POST", "/api/tasks/:id/plan", { params: { id: randomUUID() }, input: { bucket: "today" } })).status).toBe(404);
+
+  // Merge moves the thread and closes the from task as merged.
+  await x.call("POST", "/api/tasks/:id/comments", { params: { id: a }, input: { body: "Venue shortlist attached" } });
+  expect((await x.call("POST", "/api/tasks/:id/merge", { params: { id: a }, input: { into: b } })).status).toBe(200);
+  expect(await row(a)).toMatchObject({ merged_into: b, status: "cancelled" });
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: b } })).body).toMatchObject({ comments: expect.arrayContaining([expect.objectContaining({ body: "Venue shortlist attached" })]) });
+  expect((await x.call("POST", "/api/tasks/:id/merge", { params: { id: b }, input: { into: b } })).body).toMatchObject({ code: "self_merge" });
+
+  // Read, snooze and seen are the owner's own rows.
+  expect((await x.call("POST", "/api/tasks/:id/read", { params: { id: b } })).status).toBe(200);
+  expect(await x.q("select task_id from core.task_reads where user_id = $1", [x.ownerId])).toEqual([{ task_id: b }]);
+  const until = new Date(Date.now() + 86_400_000).toISOString();
+  expect((await x.call("POST", "/api/home/snooze", { input: { ref: `task:${b}`, until } })).status).toBe(200);
+  expect(await x.q("select ref from core.snoozes")).toEqual([{ ref: `task:${b}` }]);
+  expect((await x.call("POST", "/api/home/snooze", { input: { ref: `task:${b}`, until: null } })).status).toBe(200);
+  expect(await x.q("select ref from core.snoozes")).toEqual([]);
+  expect((await x.call("POST", "/api/home/snooze", { input: { ref: "nonsense", until } })).body).toMatchObject({ code: "bad_ref" });
+  expect((await x.call("POST", "/api/home/seen", { input: { position: "42" } })).status).toBe(200);
+  expect((await x.call("POST", "/api/home/seen", { input: { position: "7" } })).status).toBe(200);
+  expect(await x.q("select position::int as p from core.user_seen")).toEqual([{ p: 42 }]);
+
+  // Without an embedder, search answers by keyword and says so.
+  await x.core.store.tx((tx) => indexTask(tx, x.ws, TaskId.parse(b), "m"));
+  expect((await x.call("GET", "/api/search", { input: { q: "venue shortlist" } })).body).toEqual({ rows: [expect.objectContaining({ id: b, title: "Offsite plan" })], semantic: false });
+
+  // Only the owner.
+  expect((await x.call("POST", "/api/home/seen", { input: { position: "1" }, user: null })).body).toMatchObject({ code: "not_owner" });
 });

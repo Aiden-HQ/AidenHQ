@@ -120,7 +120,8 @@ async function getStarted(tx: Tx, ws: WorkspaceId, f: StatusFacts): Promise<GetS
     { id: "teammate" as const, state: t.success && t.data.ran ? ("done" as const) : ("todo" as const) },
     { id: "reach" as const, state: f.reach.set ? ("done" as const) : ("todo" as const) },
   ];
-  return { phase: steps.every((s) => s.state === "done") ? "done" : "open", steps, model: f.model, teammate: t.success ? { key: t.data.key, name: t.data.name } : null, reach: f.reach };
+  const finished = (await tx.query("select onboarded_at is not null as done from core.workspaces where id = $1", [ws])).rows[0]?.done === true;
+  return { phase: finished || steps.every((s) => s.state === "done") ? "done" : "open", steps, model: f.model, teammate: t.success ? { key: t.data.key, name: t.data.name } : null, reach: f.reach };
 }
 
 type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined };

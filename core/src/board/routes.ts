@@ -1,10 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
-import { assign, attach, authorityFor, close, comment, createTask, plan, recur, reopen, retry, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, close, comment, createTask, markRead, merge, plan, recur, reopen, retry, seen, snooze, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Board, ChatMessage, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  Agents, AgentPage as AgentPageOut, Board, ChatMessage, HomeSeen, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
 } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
@@ -16,6 +17,7 @@ import { flow } from "./reads/flow.ts";
 import { homeRead } from "./reads/home.ts";
 import { boardRead, issueRead, type BoardIn } from "./reads/tasks.ts";
 import { trace } from "./reads/trace.ts";
+import { search, searchTasks } from "./search.ts";
 import { NoInput, route, type AnyRoute, type Ctx } from "./route.ts";
 import { settingsRoutes } from "./settings-routes.ts";
 
@@ -24,7 +26,7 @@ const notFound = (what: string) => refuse("not_found", `no such ${what}`);
 
 /**
  * The Board's JSON routes over the core's entries: each read is SQL over the model, each mutation one thin call into the
- * entry that owns the change. The work entries of Task 5 (plan, merge, read, snooze, seen) and search are added by the composer.
+ * entry that owns the change.
  */
 export function boardRoutes(d: BoardDeps): AnyRoute[] {
   const { store, settings, writes, ports } = d;
@@ -189,6 +191,54 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           const x = w(tx, ctx.ws);
           await reopen(x, t.id, { by: o.by, authority: await authorityFor(x, o.by) });
           return { ok: true as const };
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/plan",
+      auth: "session",
+      input: TaskPlan,
+      output: Planned,
+      // Answers what it replaced, so the web's Undo is one more plan with those values.
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          const i = ctx.input;
+          const b: Plan = {
+            ...(i.bucket !== undefined ? { bucket: i.bucket } : {}),
+            ...(i.planOn !== undefined ? { planOn: i.planOn } : {}),
+            ...(i.rank !== undefined ? { rank: i.rank } : {}),
+            ...(i.labels ? { labels: i.labels } : {}),
+            ...(i.priority ? { priority: i.priority } : {}),
+            ...(i.since !== undefined ? { since: i.since } : {}),
+          };
+          return plan(w(tx, ctx.ws), t.id, b, o.by);
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/merge",
+      auth: "session",
+      input: TaskMerge,
+      output: Ok,
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          return merge(w(tx, ctx.ws), t.id, TaskId.parse(ctx.input.into), o.by);
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/read",
+      auth: "session",
+      input: NoInput,
+      output: Ok,
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          return t ? markRead(w(tx, ctx.ws), o.user, t.id) : notFound("task");
         }),
     }),
     route({
@@ -415,6 +465,52 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           await tx.query("set transaction isolation level repeatable read read only");
           return homeRead(tx, { ws: ctx.ws, user: i.user, now: i.now, status, today });
         });
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/home/snooze",
+      auth: "session",
+      input: HomeSnooze,
+      output: Ok,
+      handle: (ctx) => asOwner(ctx, (tx, o) => snooze(w(tx, ctx.ws), o.user, ctx.input.ref, ctx.input.until === null ? null : new Date(ctx.input.until))),
+    }),
+    route({
+      method: "POST",
+      path: "/api/home/seen",
+      auth: "session",
+      input: HomeSeen,
+      output: Ok,
+      handle: (ctx) => asOwner(ctx, (tx, o) => seen(w(tx, ctx.ws), o.user, BigInt(ctx.input.position))),
+    }),
+    route({
+      method: "POST",
+      path: "/api/get-started",
+      auth: "session",
+      input: NoInput,
+      output: Ok,
+      // The workspace row's lock orders concurrent finishes: the first enqueues the after_setup runs, the rest find it done.
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const { rows } = await tx.query("select onboarded_at from core.workspaces where id = $1 for update", [ctx.ws]);
+          if (rows[0]?.onboarded_at) return { ok: true as const };
+          await ports?.afterSetup?.runAfterSetup(tx, ctx.ws, o.by);
+          await tx.query("update core.workspaces set onboarded_at = $2 where id = $1", [ctx.ws, d.work.now()]);
+          return { ok: true as const };
+        }),
+    }),
+    route({
+      method: "GET",
+      path: "/api/search",
+      auth: "session",
+      input: SearchQuery,
+      output: SearchResult,
+      // Each call bills its query embedding under its own request id; without an embedder the answer is keyword-only.
+      async handle(ctx) {
+        if (!ctx.user) return noOwner;
+        const p = ports?.search;
+        const { q, limit } = ctx.input;
+        return p ? searchTasks(store, p, ctx.ws, q, { limit, requestId: randomUUID() }) : store.tx((tx) => search(tx, ctx.ws, q, { limit, vector: null, model: "" }));
       },
     }),
     route({
