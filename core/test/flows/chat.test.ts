@@ -113,8 +113,9 @@ test("destructive work from chat goes to a self-task", async () => {
   await w.tool(agent, "mail", "delete_all", { access: "destructive" });
   await w.tool(agent, "mail", "read");
   w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "delete the old mail", assignee: { agent: "aiden" } })) }, { events: answer("Started on it.") });
-  // The filed task's own run asks for the destructive write and waits on the owner there.
-  w.replyAs(agent, { events: calls(call("d1", "mail__delete_all", {})) });
+  // The filed task's own run asks for the destructive write; the reviewer sends it to the owner, and it waits there.
+  const escalate = JSON.stringify({ decision: "escalate", reason_code: "private_disclosure", reason: "the owner should see this", findings: [] });
+  w.replyAs(agent, { events: calls(call("d1", "mail__delete_all", {})) }, { events: answer(escalate) });
   await say(w, chat, "delete all my old mail");
   await w.settled(chat, 2);
   const tools = JSON.stringify(w.bodies().find((b) => JSON.stringify(b["input"]).includes("delete all my old mail"))?.["tools"]);
