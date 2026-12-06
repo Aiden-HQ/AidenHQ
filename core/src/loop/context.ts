@@ -1,13 +1,13 @@
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { Actor, Input, type AttemptRef, type UserId } from "../kinds/index.ts";
+import { Actor, Input, modelToolName, TOOL_NAME, toolUnavailable, type AttemptRef, type UserId } from "../kinds/index.ts";
 import { view as memoryView } from "../memory/index.ts";
 import { isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";
-import { PromptApplies, render, TOOL_NAME, ToolView, type Context, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
+import { PromptApplies, render, ToolView, type Context, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
 import type { SkillIndex } from "./skills.ts";
 
 // The context shell: one read transaction loads what a work item's first attempt renders, and the rendered text is
@@ -93,9 +93,11 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
        where g.workspace_id = $1 and g.agent_id = $2 and t.drift is null order by t.connection, t.tool`,
       [ref.ws, ref.agent],
     )
-  ).rows.map((r) => {
+  ).rows.flatMap((r) => {
     const t = ToolRow.parse(r);
-    return toolView(t.connection, t.tool, { description: t.description, parameters: t.input_schema, access: t.access, fenced: t.fenced });
+    // The catalog marks such a tool unavailable at its refresh; one loaded before that refresh is left out here.
+    if (toolUnavailable(t.connection, t.tool, t.input_schema)) return [];
+    return [toolView(t.connection, t.tool, { description: t.description, parameters: t.input_schema, access: t.access, fenced: t.fenced })];
   });
   const scope = await scopeOf(tx, ref.ws, item.work_item);
   // A recipe run is offered what its scope names plus its outcome tools; owner chat is never offered a destructive tool or
@@ -229,7 +231,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
 
 /** A tool as offered under its model-facing name; a name the model cannot carry is refused, naming the tool. */
 export function toolView(connection: string, tool: string, o: Pick<ToolView, "description" | "parameters" | "access" | "fenced">): ToolView {
-  const name = `${connection}__${tool}`;
+  const name = modelToolName(connection, tool);
   if (!TOOL_NAME.test(name)) throw new Error(`tool ${connection}.${tool}: its model name ${name} is not 1-64 of a-z, A-Z, 0-9, _ and -`);
   return { name, connection, tool, ...o };
 }
