@@ -1,8 +1,9 @@
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
+import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity } from "../identity/index.ts";
 import type { AttemptRef, Refusal, WorkspaceId } from "../kinds/index.ts";
-import { startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type Limits, type Receipt, type TrueUp } from "../policy/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -18,6 +19,8 @@ type CoreDeps = {
   replyExpiryMs?: number;
   // The module host: loads modules, runs their workers and serves their tools; absent, `tools` (if any) serves them.
   modules?: ModuleHostOpts;
+  // The kernel's HTTP listener (sign-in routes and callbacks); absent, none is started.
+  http?: { port: number; hostname?: string };
   // Tool ports for a build without the module host; absent, no tools are wired.
   tools?: ToolPorts;
   // The vendor side of every write; absent, a write fails as unwired.
@@ -57,7 +60,7 @@ export type Billing = {
 export async function startCore(
   cfg: Config,
   deps: CoreDeps,
-): Promise<{ store: Store; engine: Engine; writes: Writes; billing: Billing; modules?: ModuleHost; pass(): Promise<void>; close(): Promise<void> }> {
+): Promise<{ store: Store; engine: Engine; writes: Writes; billing: Billing; modules?: ModuleHost; http?: Http; pass(): Promise<void>; close(): Promise<void> }> {
   const owner = openStore(cfg, { role: "owner" });
   try {
     await migrate(owner, migrations);
@@ -127,6 +130,8 @@ export async function startCore(
     },
   });
   const consumer = startConsumer(store, work);
+  const http = deps.http ? startHttp(deps.http) : undefined;
+  if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session });
   const billingDeps = { store, limits, effectKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) };
   const billing: Billing = {
     billedCall: (ref, step, o) => billedCall(ref, step, o, billingDeps),
@@ -139,11 +144,13 @@ export async function startCore(
     writes,
     billing,
     ...(host ? { modules: host } : {}),
+    ...(http ? { http } : {}),
     async pass() {
       await consumer.pass();
       await scheduler.pass();
     },
     async close() {
+      await http?.stop();
       await consumer.close();
       await scheduler.close();
       await started.close();
