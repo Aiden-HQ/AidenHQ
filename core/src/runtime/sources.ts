@@ -2,7 +2,7 @@ import { DeclResult, Envelope, opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import { applySchema, push, sourceReader, type LoadedSource, type PushDeps, type SchemaDeps, type SourceCalls, type SourceWebhook } from "../sources/index.ts";
+import { applySchema, connectAccount, push, sourceReader, type LoadedSource, type PushDeps, type SchemaDeps, type SourceCalls, type SourcesDeps, type SourceWebhook } from "../sources/index.ts";
 
 // The source runner's binding to module workers: the `source` and `subscriber` op namespaces, `SourceCalls` on
 // `Workers.invoke`, each module's declarations read through its `decl` op, and the `sources.*` host functions.
@@ -72,6 +72,22 @@ export async function hostSources(host: ModuleHost, schema: SchemaDeps, ws: Work
     }
   }
   return out;
+}
+
+// The one account of a source the module serves from its own worker connection (its product state, no vendor sign-in).
+const BUILTIN_ACCOUNT = "local";
+
+// A source whose connection is the module's own worker connection has nothing to sign in to: it is connected under
+// `local` when its module loads, once. A row already there (connected, or disconnected by the owner) is left as it is.
+export async function connectBuiltinSources(host: ModuleHost, d: SourcesDeps, ws: WorkspaceId): Promise<void> {
+  for (const src of d.loaded()) {
+    const kind = host.registry.modules.get(src.module)?.manifest.connections?.[src.connection]?.transport.kind;
+    if (kind !== "worker") continue;
+    const held = await d.store.pool.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3", [ws, src.decl.name, BUILTIN_ACCOUNT]);
+    if (held.rowCount) continue;
+    const r = await connectAccount(d, ws, src.decl.name, BUILTIN_ACCOUNT);
+    if (r) console.error(`sources: built-in source ${src.decl.name} not connected`, r.why);
+  }
 }
 
 const Read = z.strictObject({ name: z.string().min(1), params: z.array(z.unknown()).default([]) });

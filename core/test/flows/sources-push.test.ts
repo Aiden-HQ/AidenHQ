@@ -428,10 +428,8 @@ test("a module's listen pushes through the kernel, bound to its lease", async ()
   try {
     const api = h.core.sources;
     if (!api) throw new Error("the module's source did not load");
-    await h.db.owner.tx(async (tx) => {
-      await tx.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pusher'", [h.ws]);
-      await tx.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'pushed', 'acct', '2020-01-01')", [h.ws]);
-    });
+    // The fixture's connection is its own worker: the kernel connected its source under `local` when it loaded.
+    expect(await h.q("select account from core.source_accounts where source = 'pushed'")).toEqual([{ account: "local" }]);
     await api.keep();
     const rows = () => h.q("select channel_id, ts, text from src_pushed.message order by ts");
     await until("the listen's first push commits", async () => (await rows()).length === 1 && (await h.q("select 1 from core.dispositions where why = 'account'")).length === 1);

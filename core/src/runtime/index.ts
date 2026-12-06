@@ -14,7 +14,7 @@ import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
-import { bindSourceHostFns, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
+import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
 
 export type { BoardOpts } from "./board.ts";
@@ -248,6 +248,7 @@ export async function startCore(
   const work: WorkDeps = { ...base, engine: started.engine };
   const w = writes;
   const sd = sourcesDeps;
+  if (sd && host && runSources) await connectBuiltinSources(host, sd, runSources.ws);
   let lastSourcesReconcile = 0;
   let lastAppsReconcile = Date.now();
   let modulesSeen: string | undefined;
