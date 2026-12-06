@@ -127,11 +127,13 @@ function fenceOpaque(v: unknown, source: string): unknown {
   if (v && typeof v === "object") return fenceText(JSON.stringify(v), source);
   return v;
 }
-// Every string fenced where it stands, the shape kept.
+// Every string fenced where it stands, the shape kept: an identifier-like key stays bare (the page reads it), any other key
+// is fenced like a value.
+const KEY = /^[A-Za-z_$][\w$]{0,63}$/;
 function fenceStrings(v: unknown, source: string): unknown {
   if (typeof v === "string") return v ? fenceText(v, source) : v;
   if (Array.isArray(v)) return v.map((x) => fenceStrings(x, source));
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fenceStrings(x, source)]));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [KEY.test(k) ? k : fenceText(k, source), fenceStrings(x, source)]));
   return v;
 }
 const Obj = z.record(z.string(), z.unknown());
@@ -311,9 +313,8 @@ function boardTools(): OwnerTool[] {
           const r = at >= SEARCH_MAX ? { rows: [], semantic: true } : await c.call("GET", "/api/search", { input: { q: a.text, limit: String(Math.min(SEARCH_MAX, at + a.limit + 1)) } });
           if (fail(r)) return r;
           const s = z.object({ rows: z.array(Obj), semantic: z.boolean() }).parse(r);
-          const rows = s.rows.slice(at, at + a.limit);
-          const next = s.rows.length > at + a.limit ? String(at + a.limit) : null;
-          return { text: `${rows.length} tasks${s.semantic ? "" : " (keyword results only)"}.`, data: { tasks: rows, semantic: s.semantic, next_cursor: next } };
+          const p = page(s.rows, a.cursor, a.limit);
+          return { text: `${p.items.length} tasks${s.semantic ? "" : " (keyword results only)"}.`, data: { tasks: p.items, semantic: s.semantic, next_cursor: p.next_cursor } };
         }
         const agent = a.agent ? await agentOf(c, a.agent) : undefined;
         if (fail(agent)) return agent;
