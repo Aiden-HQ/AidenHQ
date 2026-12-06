@@ -163,7 +163,9 @@ describe("models: the OpenRouter provider", () => {
   });
 
   test("a refused connection releases the reservation", async () => {
-    const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "k" }, upstream: "http://127.0.0.1:1" })], active: () => undefined, log: () => undefined });
+    const refused = Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
+    const or = createOpenRouter({ secret: { secret: () => "k" } });
+    const models = createModels({ providers: [{ ...or, prices: async () => [], send: async () => Promise.reject(refused) }], active: () => undefined, log: () => undefined });
     stop.push(async () => models.close());
     const p = ports();
     expect(await errorOf(models, req("m"), p.x)).toBeInstanceOf(ModelError);

@@ -47,7 +47,17 @@ const FnCall = z.looseObject({
 type StreamResult = { turn: Turn; model: string; tokens: Tokens; costUsd?: number; usage: boolean };
 
 export const GENERATION = /^gen-[\w-]{1,190}$/;
-const GenId = /"id"\s*:\s*"(gen-[\w-]{1,190})"/;
+
+
+/** The generation id on an event's response envelope, never one nested in its output. */
+function envelopeId(data: string): string | undefined {
+  try {
+    const id = Event.safeParse(JSON.parse(data)).data?.response?.id;
+    return id && GENERATION.test(id) ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 const eventData = (raw: string) =>
   raw
@@ -99,7 +109,7 @@ export async function readStream(
     if (e.type === "response.incomplete" || r.status === "incomplete") incomplete = r.incomplete_details?.reason || "the answer was cut off";
     // A stream that sent no output_item.done events still carries the whole output here.
     if (!output.length && r.output) output.push(...r.output);
-    reported = Boolean(r.usage);
+    reported = r.usage?.input_tokens !== undefined || r.usage?.output_tokens !== undefined;
     const u = r.usage ?? {};
     const cached = u.input_tokens_details?.cached_tokens ?? 0;
     tokens.input = Math.max(0, (u.input_tokens ?? 0) - cached);
@@ -121,7 +131,7 @@ export async function readStream(
       for (const ev of events) {
         const data = eventData(ev);
         // A generation id first seen in an event is stamped before that event is handled, even a failure.
-        const id = stamped ? undefined : GenId.exec(data)?.[1];
+        const id = stamped ? undefined : envelopeId(data);
         if (id) {
           stamped = true;
           await o.generation(id);
