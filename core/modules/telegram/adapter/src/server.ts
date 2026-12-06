@@ -5,6 +5,7 @@ import { z } from "zod";
 import { AuthInputError, type Auth } from "./auth.js";
 import { fail, json, registerReads } from "./reads.js";
 import { ACTIONS, type Action, type WriteArgs, type sender } from "./send.js";
+import { TdError } from "./td.js";
 import { WRITES } from "./writes.js";
 
 type ServerDeps = { auth: Auth; guard: ReturnType<typeof adapterGuard>; send: ReturnType<typeof sender> };
@@ -17,8 +18,8 @@ function registerSignin(server: McpServer, auth: Auth): void {
       try {
         return json(await fn(a as z.infer<S>)); // as: the SDK parsed args with this very schema
       } catch (e) {
-        // Only the words made for the owner: never the request (a password).
-        return fail(e instanceof AuthInputError ? e.message : "the adapter couldn't do that; try again");
+        // Only the words made for the owner (or TDLib's): never the request, which may hold a password.
+        return fail(e instanceof AuthInputError || e instanceof TdError ? e.message : "the adapter couldn't do that; try again");
       }
     });
   const none = z.strictObject({});

@@ -51,8 +51,13 @@ test("Telegram refusing the send is failed; no confirmation in time is unknown",
   expect(never.outcome).toBe("unknown");
 });
 
-test("a TDLib 5xx (a request aborted at shutdown) may have been acted on: unknown, not failed", async () => {
+test("a TDLib 5xx (a request aborted at shutdown) may have been acted on: unknown, not failed; but an aborted check sent nothing", async () => {
   const { fake, send } = setup();
+  fake.on("getMessage", () => {
+    throw new TdError(500, "Request aborted");
+  });
+  expect((await send.dispatch("reply", { chat_id: "-1", reply_to_message_id: "7", text: "re" })).outcome).toBe("failed");
+  expect(fake.calls.some((c) => c._ === "sendMessage")).toBe(false);
   fake.on("deleteMessages", () => {
     throw new TdError(500, "Request aborted");
   });

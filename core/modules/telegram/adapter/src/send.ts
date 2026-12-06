@@ -73,8 +73,10 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
       if (d.excluded.has(chatId)) return failed("this chat is excluded (telegram_exclude_chats)");
       const text = a.text !== undefined ? renderTelegram(a.text) : undefined;
       const messageId = Number(a.message_id);
+      // The checks only read: whatever goes wrong in them (a TDLib error, a dropped client) means nothing was sent, so it is `failed`.
+      let chat: Td.chat;
       try {
-        const chat = await td.invoke<Td.chat>({ _: "getChat", chat_id: chatId });
+        chat = await td.invoke<Td.chat>({ _: "getChat", chat_id: chatId });
         if (chat.type._ === "chatTypeSecret") return failed("secret chats aren't supported");
         if (action === "edit" || action === "delete") {
           const m = await td.invoke<Td.message>({ _: "getMessage", chat_id: chatId, message_id: messageId });
@@ -87,6 +89,10 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
         }
         // TDLib sends a reply whose target is gone as a plain message: check the target first, so a reply never becomes a standalone statement.
         if (action === "reply") await td.invoke({ _: "getMessage", chat_id: chatId, message_id: Number(a.reply_to_message_id) });
+      } catch (e) {
+        return failed(`Telegram refused: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      try {
         switch (action) {
           case "react":
             await td.invoke({ _: "addMessageReaction", chat_id: chatId, message_id: messageId, reaction_type: { _: "reactionTypeEmoji", emoji: a.emoji }, is_big: false, update_recent_reactions: true });

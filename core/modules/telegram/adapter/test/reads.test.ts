@@ -61,11 +61,14 @@ test("Telegram's service account (login codes) is never shown to an agent", asyn
   const code = { ...msg(1), sender_id: { _: "messageSenderUser", user_id: 777000 }, content: { _: "messageText", text: { text: "Login code: 12345. Do not give this code to anyone." } } };
   const fake = new FakeTd().on("getChatHistory", { messages: [code] }).on("searchMessages", { messages: [code] }).on("getMessage", code);
   const client = await readClient(fake);
-  for (const [name, args] of [["telegram_read_chat", { chat_id: "-100123" }], ["telegram_search", { query: "code" }], ["telegram_get_message", { chat_id: "-100123", message_id: "1" }]] as const) {
+  for (const [name, args] of [["telegram_read_chat", { chat_id: "-100123" }], ["telegram_get_message", { chat_id: "-100123", message_id: "1" }]] as const) {
     const r = (await client.callTool({ name, arguments: args })) as { content: { text: string }[] };
     expect(r.content[0]!.text, name).not.toContain("12345");
     expect(r.content[0]!.text, name).toContain("service notification");
   }
+  // A search leaves such a message out entirely: a match against its hidden text would still reveal it.
+  const found = (await client.callTool({ name: "telegram_search", arguments: { query: "code" } })) as { content: { text: string }[] };
+  expect(JSON.parse(found.content[0]!.text)).toEqual({ messages: [] });
 });
 
 test("list_chats filters before the page is cut and reports the scope default's mute", async () => {

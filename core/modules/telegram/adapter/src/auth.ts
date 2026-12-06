@@ -153,16 +153,19 @@ export function createAuth(o: {
 
     async deviceStart() {
       if (!o.configured()) throw new AuthInputError("Paste the api_id and api_hash from my.telegram.org first.");
-      await closing;
-      // A session Telegram revoked can still read Ready until TDLib's next update: close that client so Connect opens a fresh one.
-      if (revokedReason() && client && state === READY) {
+      // A session Telegram revoked can still read Ready until TDLib's next update: close that client (once, whoever asks) so Connect opens a fresh one.
+      if (revokedReason() && client && state === READY && !closing) {
+        const old = client;
         ours = true;
         generation++;
-        await client.close().catch((err) => void log.warn({ err: String(err).slice(0, 200) }, "closing the revoked client failed"));
-        client = undefined;
-        state = link = hint = undefined;
-        ours = false;
+        closing = old.close().catch((err) => void log.warn({ err: String(err).slice(0, 200) }, "closing the revoked client failed")).finally(() => {
+          client = undefined;
+          state = link = hint = undefined;
+          ours = false;
+          closing = undefined;
+        });
       }
+      await closing;
       ensureClient();
       if (state === READY) throw new AuthInputError("Telegram is signed in already.");
       attempt = { started: now() };

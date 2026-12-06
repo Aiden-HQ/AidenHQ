@@ -27,6 +27,7 @@ const contentText = (c: Td.MessageContent): string => formatted(c)?.text ?? "";
 
 // Telegram's service account: it sends login codes. A code read by an agent would let a second session sign in as the owner outside every gate.
 const SERVICE_NOTIFICATIONS = 777000;
+const fromService = (m: Msg) => m.sender_id._ === "messageSenderUser" && m.sender_id.user_id === SERVICE_NOTIFICATIONS;
 
 async function fmtMsg(td: TdClient, message: Msg) {
   const content = await fullContent(td, message, message.content);
@@ -41,7 +42,7 @@ async function fmtMsg(td: TdClient, message: Msg) {
     outgoing: !!m.is_outgoing,
     kind: String(m.content._).replace(/^message/, "").toLowerCase(),
     ...(replyTo ? { reply_to_message_id: replyTo } : {}),
-    text: sender === SERVICE_NOTIFICATIONS ? "[Telegram service notification: not shown to agents]" : fence(contentText(content), `telegram:${m.chat_id}`),
+    text: fromService(m) ? "[Telegram service notification: not shown to agents]" : fence(contentText(content), `telegram:${m.chat_id}`),
   };
 }
 
@@ -213,7 +214,8 @@ export function registerReads(server: McpServer, d: { td: () => TdClient | undef
       const r = a.chat_id
         ? await td.invoke<{ messages: Msg[] }>({ _: "searchChatMessages", chat_id: Number(a.chat_id), query: a.query, from_message_id: 0, offset: 0, limit })
         : await td.invoke<{ messages: Msg[] }>({ _: "searchMessages", query: a.query, offset: "", limit });
-      return { messages: await Promise.all((r.messages ?? []).map((m) => fmtMsg(td, m))) };
+      // A service notification (login codes) is left out: a match against its hidden text would still reveal it.
+      return { messages: await Promise.all((r.messages ?? []).filter((m) => !fromService(m)).map((m) => fmtMsg(td, m))) };
     },
   );
 
