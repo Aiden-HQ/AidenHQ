@@ -358,7 +358,7 @@ const isRoute = (entry: string) => {
 const Prefix = z.string().refine(plainPath, "a plain absolute path prefix, like /api/agent");
 const CallerPath = z.string().refine((p) => plainPath(p) || isRoute(p), "a plain absolute path prefix, or one exact route as 'METHOD /path' with {name} for one segment");
 const Repo = z.string().regex(/^[\w.-]+\/[\w.-]+$/, "a repository as <owner>/<repo>");
-export const APP_NAME = /^[a-z][a-z0-9-]{1,30}$/;
+const APP_NAME = /^[a-z][a-z0-9-]{1,30}$/;
 const App = z
   .strictObject({
     name: z.string().regex(APP_NAME, "an app name is 2-31 lowercase letters, digits and -, starting with a letter").refine((n) => !/-pr-\d+$/.test(n), "names ending -pr-<number> are previews'"),
@@ -405,7 +405,6 @@ const App = z
     const actions = (a.actions ?? []).map((x) => x.name);
     if (new Set(actions).size !== actions.length) fail("actions", "action names are unique");
   });
-export type AppDecl = z.infer<typeof App>;
 
 // Keys a later phase owns: accepted typed-loose until its owner replaces each with a strict schema.
 const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
