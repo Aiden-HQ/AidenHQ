@@ -90,7 +90,7 @@ cite them) for any change under `core/`.
   request may have left, only a documented no-effect rejection (a 401 or 403, a JSON-RPC parameter error, the
   connection's `no_effect`) is `failed`; anything else is `unknown`, and a re-created MCP session never replays a write.
   A module's own write tool is recorded with a kernel receipt (`core.module_receipts`), which proves it after a restart.
-  Enforced by: `core/test/flows/executor.test.ts`, `core/test/restart/hung-worker.test.ts`.
+  Enforced by: `core/test/flows/executor.test.ts`, `core/test/flows/executor-http.test.ts`, `core/test/restart/hung-worker.test.ts`.
 - **[R:core.sends-declared]** Every write and destructive tool declares exactly one send: `signs` (the field the kernel
   signs), `none` or `refuse`, each with its reason. A vendor tool whose signed field, existence or read hint changes
   upstream is held off (`core.tools.drift`: never offered, refused by `authorize`) with the connection's problem naming

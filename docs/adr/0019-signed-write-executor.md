@@ -28,11 +28,20 @@ with no attempt). Phase 3a fills them from the module host.
     recorded with a kernel receipt in `core.module_receipts`, which module logins cannot write; `status` proves the
     write from it after a restart, and a receipt already there is the result.
   - `adapter`: the foreign-runtime adapters' client (Task 8), injected; absent, the write fails before sending.
-  - `http`: planned requests the kernel renders and checks at intent and sends at effect time (the second part of
-    this work).
+  - `http`: planned requests. The module's `plan:` turns the signed logical args into requests (or a `webpush`); the
+    kernel's `render-check.ts` decodes each with the tool's declared `verify.format` (json, form, MIME through
+    `postal-mime`, or the `webpush` rendering) and checks recipient, content and fixed fields against the signed args, the
+    header allow-list and the connection's hosts. A mismatch is a `Refusal` and nothing is stored. At effect time the
+    executor sends the stored requests in order with the credential, no worker involved. A `$ref` (`"<index>#<pointer>"`)
+    in a path segment or a whole body value takes an earlier response of the same write. A `path_token` connection's plan
+    writes `<token>` where the token goes (`/bot<token>/sendMessage`); the executor fills it at send time, and redacts
+    the token from every vendor error it records. A `webpush` is encrypted at intent (RFC 8291, `web-push`) for a
+    subscription in `core.push_subscriptions`, whose endpoint and keys come only from the kernel's rows; its VAPID header
+    (RFC 8292) is signed at send time from the vault's `vapid.json`, so no key is stored with a request.
 - **Delivery.** Once a request may have left, only a documented no-effect rejection is `failed`: a 401 or 403, a
   JSON-RPC `-32602` or `-32601`, or the connection's declared `no_effect` pattern. Every other error after sending is
-  `unknown`, because a vendor may act before it reports an error.
+  `unknown`, because a vendor may act before it reports an error. For `http`, the same holds for the first request;
+  once any request has left, every trouble is `unknown` and the outcome lists the sent indexes.
 - **Tool ports.** `prepare` refuses a `refuse` send, a disconnected connection (naming the fix) and arguments that fail
   the stored schema, resolves the account of an `accounts: many` connection, and runs the module's `hook:args`. `read`
   runs the transport, the module's `hook:result` and the 1 MiB cap. Results are not fenced here: the loop fences every
@@ -49,7 +58,7 @@ with no attempt). Phase 3a fills them from the module host.
 
 - Phase 2's loop lists tools from `core.tools` and fences by `fenced`; the module host adds no second listing.
 - Task 6's credential store implements `Credentials.headers`; the executor never reads a token any other way, except a
-  path token (the second part), which the executor reads from the module's secret and redacts everywhere it is stored.
+  path token, which it reads from the credential store and redacts everywhere it is stored.
 - Effects a module write returns (phase 4's closed union) and staged host functions join the worker arm later; until
   then a module's own write mutates through its host functions, and a crash between those and the receipt leaves the
   write `unknown`, never applied twice.

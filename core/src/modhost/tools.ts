@@ -5,6 +5,8 @@ import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
+import type { NetPolicy } from "./netpolicy.ts";
+import { checkPlan, Plan, renderWebpush, Verify, type Rendered } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { normaliseToolSchema } from "./tool-schema.ts";
 import type { InvokeResult, LiveCall, Workers } from "./workers.ts";
@@ -33,13 +35,15 @@ type ToolHost = {
   refresh(o?: { live: boolean }): Promise<void>;
   stop(): Promise<void>;
 };
-type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; credentials: Credentials; timeoutOf(connection: string): number };
+type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; timeoutOf(connection: string): number };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
 /** A result an agent is handed, at most MAX_RESULT bytes: over it, the notice that the call ran. */
 export const capped = (v: unknown, c: { connection: string; tool: string }): unknown => (sizeOf(v) > MAX_RESULT ? oversized(c.connection, c.tool, sizeOf(v)) : v);
 const capText = (t: string, c: { connection: string; tool: string }): string => (Buffer.byteLength(t) > MAX_RESULT ? oversized(c.connection, c.tool, Buffer.byteLength(t)) : t);
+const RenderRow = z.object({ signs: z.string().nullable(), sends: z.object({ verify: Verify.optional() }).loose().nullable() });
+const SubRow = z.object({ endpoint: z.string(), p256dh: z.string(), auth: z.string() });
 const ToolRow = z.object({ sends: z.object({ refuse: z.string().optional() }).nullable(), input_schema: z.unknown() });
 // An upstream tool as tools/list gives it, and as a worker's `hook:tools` declares its own.
 const Listed = z.object({
@@ -223,6 +227,33 @@ export function createToolHost(d: Deps): ToolHost {
     return { kind: "ok", result: capped(result, c) };
   };
 
+  // An http connection's write, after phase 1 has signed it: the worker's `plan:` turns the signed logical args into
+  // requests, and the kernel checks them against the signed args and the tool's declared `verify` before they are
+  // stored, so what is reviewed, hashed and sent is what was signed. Other transports send the signed args themselves.
+  const render = async (ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: Rendered | undefined } | Refusal> => {
+    const o = owner(c.connection);
+    if (!o || o.c.transport.kind !== "http") return { rendered: undefined };
+    const { rows } = await d.store.pool.query("select signs, sends from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, c.connection, c.tool]);
+    const tool = RenderRow.safeParse(rows[0]);
+    if (!tool.success) return refuse("unknown_tool", `${c.connection}.${c.tool} is not offered`);
+    const r = await d.workers.invoke(o.m.name, `plan:${c.connection}.${c.tool}`, c.args, d.timeoutOf(c.connection), { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: c.account ?? "default" } });
+    if (!("ok" in r)) return refuse(r.error === "no_handler" ? "no_plan" : "plan_failed", `${c.connection}.${c.tool} has no plan that renders its request: ${r.why}`);
+    const plan = Plan.safeParse(r.value);
+    if (!plan.success) return refuse("plan_invalid", `${c.connection}.${c.tool}'s plan is not a request list or a webpush: ${plan.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ").slice(0, 500)}`);
+    const { signs, sends } = tool.data;
+    const bad = await checkPlan(o.c, { tool: { ...(signs ? { signs } : {}), ...(sends?.verify ? { verify: sends.verify } : {}) }, plan: plan.data, args: c.args, allowHttp: d.net.allowHttp });
+    if (bad) return refuse("render_mismatch", `${c.connection}.${c.tool} rendered something other than what was signed: ${bad}`);
+    if ("requests" in plan.data) return { rendered: { requests: plan.data.requests } };
+    const { rows: subs } = await d.store.pool.query("select endpoint, p256dh, auth from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, plan.data.webpush.subscription]);
+    const sub = SubRow.safeParse(subs[0]);
+    if (!sub.success) return refuse("unknown_subscription", `no push subscription ${plan.data.webpush.subscription}`);
+    try {
+      return { rendered: { requests: [await renderWebpush(plan.data.webpush, sub.data)] } };
+    } catch (err) {
+      return refuse("render_failed", `the push could not be rendered: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   // A read module code makes lives within its caller's call: never started after it, ended the moment it ends.
   // With no caller (a sign-in's probe), the read runs on its own with the connection's timeout.
   const readFor = async (ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall): Promise<ToolResult> => {
@@ -341,6 +372,7 @@ export function createToolHost(d: Deps): ToolHost {
   return {
     ports: {
       prepare: (ref, c) => prepareIn(ref, c),
+      render,
       read: (ref, c) => readIn(ref, c),
     },
     readFor,

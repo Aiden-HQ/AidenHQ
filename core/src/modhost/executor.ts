@@ -4,7 +4,12 @@ import { z } from "zod";
 import { AgentId, AttemptId, Authority, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { canonical, type Executor } from "../writes/index.ts";
+import type { CredentialStore } from "./credentials.ts";
+import type { Credentials } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
+import type { Vault } from "./moddb.ts";
+import type { NetPolicy } from "./netpolicy.ts";
+import { pointerGet, Rendered, targetOf, vapidHeader, type PlanRequest } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { capped, mcpText } from "./tools.ts";
 import type { Workers } from "./workers.ts";
@@ -18,6 +23,12 @@ type Deps = {
   registry: Registry;
   workers: Workers;
   mcp: Mcp;
+  net: NetPolicy;
+  // The header credentials every vendor call signs with, and the store that holds a path token's value.
+  credentials: Credentials;
+  creds: CredentialStore;
+  // Holds the Web Push VAPID key.
+  vault: Vault;
   timeoutOf(connection: string): number;
   // Foreign-runtime adapters' client (Task 8); absent, an adapter write fails before anything is sent.
   adapter?: Executor;
@@ -42,6 +53,28 @@ const Row = z.object({
   signs: z.string().nullable(),
 });
 type Row = z.infer<typeof Row>;
+
+// A request's body as it goes on the wire, by its declared Content-Type (the one encoding the render check decodes with);
+// a text is an error that stops the request.
+function encodeBody(req: PlanRequest, headers: Record<string, string>, fill: (v: unknown) => { value: unknown } | { missing: string }): Buffer | string | undefined {
+  if (req.body_base64 !== undefined) {
+    headers["content-type"] ??= "application/octet-stream";
+    return Buffer.from(req.body_base64, "base64");
+  }
+  if (req.body === undefined) return undefined;
+  const f = fill(req.body);
+  if ("missing" in f) return `${f.missing} does not resolve to a value from an earlier response`;
+  if (typeof f.value === "string") {
+    headers["content-type"] ??= "text/plain; charset=utf-8";
+    return Buffer.from(f.value);
+  }
+  if ((headers["content-type"] ?? "").startsWith("application/x-www-form-urlencoded")) {
+    if (!isMap(f.value)) return "a form body is an object";
+    return Buffer.from(new URLSearchParams(Object.entries(f.value).map(([k, v]) => [k, String(v)])).toString());
+  }
+  headers["content-type"] ??= "application/json";
+  return Buffer.from(JSON.stringify(f.value));
+}
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const failed = (error: string): Outcome => ({ outcome: "failed", error });
@@ -96,6 +129,14 @@ function classifyMcp(c: Connection, r: McpOutcome): Outcome {
   }
 }
 
+// The most a vendor's answer to one planned request may weigh, and the placeholder a plan writes where a `path_token`
+// connection's token goes (`/bot<token>/sendMessage`): the executor fills it at send time, so it is stored nowhere.
+const MAX_HTTP_REPLY = 8 * 1024 * 1024;
+const TOKEN_SLOT = "%3Ctoken%3E";
+const REF = /^(\d+)#(\/.*)?$/;
+const Vapid = z.object({ subject: z.string().min(1), publicKey: z.string().min(1), privateKey: z.string().min(1) });
+const lower = (h: Record<string, string> | undefined) => Object.fromEntries(Object.entries(h ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
+
 export function createExecutor(d: Deps): Executor {
   const owner = (connection: string): { m: LoadedModule; c: Connection } | undefined => {
     const m = d.registry.ownerOf(connection);
@@ -146,6 +187,110 @@ export function createExecutor(d: Deps): Executor {
     return { outcome: "delivered", result: capped(rows[0]?.result ?? null, r) };
   }
 
+  // The `http` arm: the stored requests, in order, with the credential, to the connection's own hosts. No worker runs
+  // here, so what is sent is exactly what was reviewed. Nothing sent yet and a documented no-effect rejection of the first
+  // request are `failed`; once any request has left, every other trouble is `unknown` and nothing is sent again.
+  async function http(r: Row, c: Connection): Promise<Outcome> {
+    const rendered = Rendered.safeParse(r.rendered);
+    if (!rendered.success || c.transport.kind !== "http") return failed(`${r.connection} sends a rendered request, and this write has none`);
+    const auth = c.transport.auth;
+    let headers: Record<string, string> = {};
+    let token: string | undefined;
+    if (auth !== "none") {
+      const have = "path_token" in auth ? (await d.creds.get(r.connection, r.account ?? undefined).catch(() => undefined))?.value : await d.credentials.headers({ connection: r.connection, account: r.account ?? "default" }).catch(() => undefined);
+      if (!have) return failed(`${r.connection} has no credential for account ${r.account ?? "default"}: connect it in Settings → Connections`);
+      if (typeof have === "string") token = have;
+      else headers = have;
+    }
+    // A vendor's error text may echo the path it was called at.
+    const redact = (t: string) => (token ? t.split(token).join("<redacted>").split(encodeURIComponent(token)).join("<redacted>") : t);
+    const answers: unknown[] = [];
+    const sent: number[] = [];
+    const refValue = (ref: string): unknown => {
+      const m = REF.exec(ref);
+      const at = m ? Number(m[1]) : -1;
+      return at >= 0 && at < answers.length ? pointerGet(answers[at], m?.[2] ?? "") : undefined;
+    };
+    const fillBody = (v: unknown): { value: unknown } | { missing: string } => {
+      if (Array.isArray(v)) {
+        const out: unknown[] = [];
+        for (const x of v) {
+          const f = fillBody(x);
+          if ("missing" in f) return f;
+          out.push(f.value);
+        }
+        return { value: out };
+      }
+      if (isMap(v)) {
+        const keys = Object.keys(v);
+        if (keys.length === 1 && keys[0] === "$ref" && typeof v.$ref === "string") {
+          const got = refValue(v.$ref);
+          return got === undefined ? { missing: v.$ref } : { value: got };
+        }
+        const out: Record<string, unknown> = {};
+        for (const [k, x] of Object.entries(v)) {
+          const f = fillBody(x);
+          if ("missing" in f) return f;
+          out[k] = f.value;
+        }
+        return { value: out };
+      }
+      return { value: v };
+    };
+    // Trouble with request `i` before it left: nothing was sent when it is the first.
+    const stopped = (i: number, why: string): Outcome => (sent.length === 0 ? failed(redact(why)) : { outcome: "unknown", why: redact(`request ${i} was not sent: ${why}`), sent });
+    const requests = rendered.data.requests;
+    for (const [i, req] of requests.entries()) {
+      let url: URL;
+      let body: Buffer | undefined;
+      let method: string;
+      // The credential's headers win over anything a request carries.
+      const out: Record<string, string> = {};
+      if ("webpush" in req) {
+        url = new URL(req.webpush.url);
+        if (url.protocol !== "https:" && !(d.net.allowHttp && url.protocol === "http:")) return stopped(i, `${url.origin} is not https`);
+        const raw = d.vault.get("vapid.json");
+        const key = Vapid.safeParse(raw ? (() => { try { return JSON.parse(raw); } catch { return undefined; } })() : undefined);
+        if (!key.success) return stopped(i, "web push has no VAPID key in the vault");
+        method = "POST";
+        Object.assign(out, lower(req.webpush.headers), headers, { authorization: vapidHeader(url, key.data) });
+        body = Buffer.from(req.webpush.body_base64, "base64");
+      } else {
+        const t = targetOf(c, req, { allowHttp: d.net.allowHttp, ref: (ref) => { const v = refValue(ref); return typeof v === "string" || typeof v === "number" ? String(v) : undefined; } });
+        if (typeof t === "string") return stopped(i, t);
+        url = t;
+        if (token !== undefined) url.pathname = url.pathname.replace(TOKEN_SLOT, encodeURIComponent(token).replace(/%3A/gi, ":"));
+        method = req.method;
+        Object.assign(out, { accept: "application/json" }, lower(req.headers), headers);
+        const encoded = encodeBody(req, out, fillBody);
+        if (typeof encoded === "string") return stopped(i, encoded);
+        body = encoded;
+      }
+      let left = false;
+      let res: Awaited<ReturnType<NetPolicy["request"]>>;
+      try {
+        res = await d.net.request(url, { method, headers: out, ...(body ? { body } : {}), timeoutMs: d.timeoutOf(r.connection), maxBytes: MAX_HTTP_REPLY, onConnect: () => (left = true) });
+      } catch (err) {
+        const why = err instanceof Error ? err.message : String(err);
+        if (!left) return stopped(i, why);
+        sent.push(i);
+        return { outcome: "unknown", why: redact(`request ${i} may have been received, and no answer came: ${why}`), sent };
+      }
+      sent.push(i);
+      const text = res.body.toString("utf8");
+      if (res.status < 200 || res.status > 299) {
+        if (i === 0 && (res.status === 401 || res.status === 403 || noEffect(c, { status: res.status, error: text }))) return failed(redact(`the vendor refused the write: ${res.status} ${text.slice(0, 300)}`));
+        return { outcome: "unknown", why: redact(`the vendor answered ${res.status} to request ${i}: ${text.slice(0, 300)}`), sent };
+      }
+      try {
+        answers.push(JSON.parse(text));
+      } catch {
+        answers.push(text);
+      }
+    }
+    return { outcome: "delivered", result: JSON.parse(redact(JSON.stringify(capped(answers.at(-1) ?? null, r)))) };
+  }
+
   return {
     async execute(w) {
       const r = await load(w.writeId);
@@ -167,7 +312,7 @@ export function createExecutor(d: Deps): Executor {
         case "adapter":
           return d.adapter ? d.adapter.execute(call) : failed(`${r.connection} is an adapter connection, and no adapter client is wired in this build`);
         case "http":
-          return failed(`${r.connection} is an http connection, and planned http writes are not wired in this build`);
+          return http(r, o.c);
         default: {
           const never: never = o.c.transport;
           return never;
