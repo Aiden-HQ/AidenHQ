@@ -189,6 +189,9 @@ export function numberProblem(value: unknown, b: NumberBounds): string | null {
   return null;
 }
 
+// First path segments the kernel's own listener serves (the Board's API, its sign-in and OAuth, the owner MCP, the
+// first run, 3a's `/c/`): a sign-in's callback outside them can never shadow one of their routes.
+const RESERVED_SEGMENTS = new Set(["c", "api", "auth", "oauth2", "mcp", "v1"]);
 const Signin = z.strictObject({
   id: name,
   label: text,
@@ -196,11 +199,14 @@ const Signin = z.strictObject({
   // `loopback_only`: the vendor's client takes only the loopback address (a Desktop client).
   route: z.strictObject({ named_host: z.boolean().optional(), also_loopback: z.boolean().optional(), https_only: z.boolean().optional(), loopback_only: z.boolean().optional() }),
   // The path the vendor returns to, as its client registered it (default `/<id>/callback`; Glean's is `/callback`).
-  callback_path: z.string().regex(/^\/(?!c\/)[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/, "a path like /callback or /<id>/callback, outside /c/").optional(),
+  callback_path: z.string().regex(/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/, "a path like /callback or /<id>/callback").optional(),
   secrets: z.array(text).optional(),
   missing: text,
   stopped: text,
   disconnect: z.boolean().optional(),
+}).superRefine((s, ctx) => {
+  const first = (s.callback_path ?? `/${s.id}/callback`).split("/")[1] ?? "";
+  if (RESERVED_SEGMENTS.has(first)) ctx.addIssue({ code: "custom", path: [s.callback_path ? "callback_path" : "id"], message: `a callback under /${first}/ would shadow the kernel's own routes: pick another path` });
 });
 
 const SetupFlow = z.strictObject({

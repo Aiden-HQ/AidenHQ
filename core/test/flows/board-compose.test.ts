@@ -38,7 +38,8 @@ test("startCore with the board serves sign-in, the session and the live stream o
   expect(events.headers.get("content-type")).toStartWith("text/event-stream");
   const reader = events.body!.getReader();
   const first = new TextDecoder().decode((await reader.read()).value);
-  expect(first).toContain("event: ");
+  // Its first frame names where it stands (an id-only checkpoint) or is a ping.
+  expect(first).toMatch(/^(id|event): /);
   ac.abort();
   await reader.cancel().catch(() => undefined);
   // Nothing the Board doesn't serve is answered by it as a page.

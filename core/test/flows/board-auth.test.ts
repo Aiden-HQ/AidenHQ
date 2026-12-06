@@ -79,12 +79,15 @@ const cookieOf = (r: Response) => r.headers.getSetCookie().map((c) => c.split(";
 
 // Discover from /mcp's 401, register, authorize as the signed-in owner, consent, and exchange the code form-encoded:
 // no Origin anywhere but the web's consent post.
-async function mcpToken(b: Board, cookie: string): Promise<string> {
+// `beforeExchange` runs between consent and the code exchange (the exchange may then be refused).
+async function mcpToken(b: Board, cookie: string, beforeExchange?: () => Promise<void>): Promise<string> {
   const challenge = (await b.at("/mcp", { method: "POST", body: "{}" })).headers.get("www-authenticate") ?? "";
   const meta = await (await fetch(/resource_metadata="([^"]+)"/.exec(challenge)?.[1] ?? "")).json();
   expect(meta.resource).toBe(`${b.base}/mcp`);
   const as = await (await fetch(`${meta.authorization_servers[0]}/.well-known/oauth-authorization-server`)).json();
   expect(as.issuer).toBe(b.base);
+  // Discovery names only what this listener serves.
+  expect(Object.keys(as).filter((k) => k.startsWith("introspection_"))).toEqual([]);
   const redirect = "http://127.0.0.1:9/callback";
   const reg = await fetch(as.registration_endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: [redirect], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], client_name: "Claude" }) });
   expect(reg.status).toBeLessThan(300);
@@ -98,8 +101,9 @@ async function mcpToken(b: Board, cookie: string): Promise<string> {
   const ok = await b.post("/oauth2/consent", cookie, { accept: true, oauth_query: consent.hash.slice(consent.hash.indexOf("?") + 1) });
   expect(ok.status).toBe(200);
   const code = new URL(String((await ok.json()).url)).searchParams.get("code") ?? "";
+  if (beforeExchange) await beforeExchange();
   const tok = await fetch(as.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirect, client_id: clientId, code_verifier: verifier, resource: meta.resource }) });
-  expect(tok.status).toBe(200);
+  if (!beforeExchange) expect(tok.status).toBe(200);
   return String((await tok.json()).access_token);
 }
 
@@ -201,7 +205,10 @@ test("an OAuth bearer reaches /mcp only for its resource", async () => {
     );
     return token;
   };
-  await b.w.db.owner.tx((tx) => tx.query(`insert into auth.oauth_client ("clientId", "redirectUris") values ('c1', '[]')`));
+  await b.w.db.owner.tx(async (tx) => {
+    await tx.query(`insert into auth.oauth_client ("clientId", "redirectUris") values ('c1', '[]')`);
+    await tx.query(`insert into auth.oauth_consent ("clientId", "userId", scopes, "createdAt", "updatedAt") values ('c1', $1, '[]', now(), now())`, [b.user]);
+  });
   expect((await callMcp(b, await mint("https://elsewhere.test/mcp"))).status).toBe(401);
   expect((await callMcp(b, await mint(`${b.base}/mcp`))).status).toBe(200);
 });
@@ -218,6 +225,45 @@ test("a native MCP client authorizes and calls a tool", async () => {
   expect(clients).toHaveLength(1);
   expect((await b.post(`/api/mcp-clients/${clients[0].id}`, cookie, {}, "DELETE")).status).toBe(200);
   expect((await callMcp(b, token)).status).toBe(401);
+  // A code consented to before the client was revoked gets no use after it.
+  const late = await mcpToken(b, cookie, async () => {
+    const { clients: now } = await (await b.at("/api/mcp-clients", { headers: { cookie } })).json();
+    expect((await b.post(`/api/mcp-clients/${now[0].id}`, cookie, {}, "DELETE")).status).toBe(200);
+  });
+  expect((await callMcp(b, late)).status).toBe(401);
+  // A disabled client's token ends too.
+  const live = await mcpToken(b, cookie);
+  expect((await callMcp(b, live)).status).toBe(200);
+  await b.w.db.owner.tx((tx) => tx.query(`update auth.oauth_client set disabled = true`));
+  expect((await callMcp(b, live)).status).toBe(401);
+});
+
+test("a credential of another workspace opens nothing on this listener", async () => {
+  const b = await setup();
+  const ws2 = WorkspaceId.parse(crypto.randomUUID());
+  await b.w.db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws2]));
+  const other = { email: "other@example.com", name: "Other", password: "another horse battery" };
+  const user2 = await b.w.core.identity.signUpOwner(ws2, other);
+  if (typeof user2 !== "string") throw new Error(user2.why);
+  const enrolled = await b.w.core.identity.enrollTotp(other);
+  if (!("uri" in enrolled)) throw new Error(enrolled.why);
+  const signed = await b.w.core.identity.signIn({ ...other, totp: await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp() });
+  if (!("cookie" in signed)) throw new Error(signed.why);
+  expect((await b.at("/api/session", { headers: { cookie: signed.cookie } })).status).toBe(401);
+  const authorize = await b.at("/oauth2/authorize?client_id=x", { headers: { cookie: signed.cookie } });
+  expect([authorize.status, authorize.headers.get("location")?.startsWith("/#/sign-in")]).toEqual([302, true]);
+  const paired = await b.w.core.identity.pairDevice(await b.w.core.identity.pairCode({ user: user2, workspace: ws2, role: "owner" }), "phone");
+  if (!("deviceKey" in paired)) throw new Error(paired.why);
+  const decide = await b.at(`/api/decisions/${crypto.randomUUID()}`, { method: "POST", headers: { [DEVICE_HEADER]: paired.deviceKey, "content-type": "application/json" }, body: JSON.stringify({ digest: "d", decision: "approve" }) });
+  expect(decide.status).toBe(401);
+});
+
+test("password checks in flight are capped across emails", async () => {
+  const b = await setup();
+  const tries = await Promise.all(Array.from({ length: 8 }, (_, i) => b.w.core.identity.signIn({ email: `nobody${i}@example.com`, password: "a wrong password", totp: "000000" })));
+  const codes = tries.map((t) => ("code" in t ? t.code : "ok"));
+  expect(codes.filter((c) => c === "rate_limited").length).toBe(4);
+  expect(codes.filter((c) => c === "invalid_credentials").length).toBe(4);
 });
 
 test("oidc login closes the password doors", async () => {
@@ -231,6 +277,14 @@ test("oidc login closes the password doors", async () => {
     expect([path, r.status, (await r.json()).code]).toEqual([path, 403, "oidc_only"]);
   }
   expect(await (await b.at("/api/sign-in")).json()).toEqual({ login: "oidc", issuer: null });
+});
+
+test("a committed switch to OIDC closes backup codes before the view catches up", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  await b.row("login", "oidc");
+  const r = await b.post("/api/backup-codes", cookie, { password: owner.password });
+  expect([r.status, (await r.json()).code]).toEqual([403, "oidc_only"]);
 });
 
 test("an existing OIDC owner signs in", async () => {
@@ -270,7 +324,7 @@ test("an existing OIDC owner signs in", async () => {
   expect([riskOnly.r.status, session(riskOnly.r)]).toEqual([403, []]);
   // An assurance profile or a bare level beside a password-only login is no evidence of a second factor.
   issuer.next.amr = ["pwd"];
-  for (const acr of ["urn:mace:incommon:iap:silver", "urn:mace:incommon:iap:bronze", 2, "aal2"]) {
+  for (const acr of ["urn:mace:incommon:iap:silver", "urn:mace:incommon:iap:bronze", 2, "aal2", "urn:okta:loa:2fa:any:ifpossible"]) {
     issuer.next.acr = acr;
     const assured = await attempt();
     expect([acr, assured.r.status, session(assured.r)]).toEqual([acr, 403, []]);
@@ -316,6 +370,14 @@ test("an existing OIDC owner signs in", async () => {
   issuer.next.acr = "https://refeds.org/profile/mfa";
   const refeds = await attempt();
   expect([refeds.r.status, session(refeds.r).length]).toEqual([302, 1]);
+  issuer.next.acr = "urn:okta:loa:2fa:any";
+  const okta = await attempt();
+  expect([okta.r.status, session(okta.r).length]).toEqual([302, 1]);
+  // The owner stays bound to the subject first linked: another one is never adopted, even once the settings name it.
+  await b.set("oidc_owner_subject", "new-owner");
+  issuer.next.sub = "new-owner";
+  const rebound = await attempt();
+  expect([rebound.r.status, session(rebound.r)]).toEqual([403, []]);
 });
 
 test("a backup code recovers the account once", async () => {
@@ -365,7 +427,10 @@ test("an account of another workspace signs in only on its own listener", async 
 test("a sender-bound token is refused at the bearer-only door", async () => {
   const b = await setup();
   await b.signIn();
-  await b.w.db.owner.tx((tx) => tx.query(`insert into auth.oauth_client ("clientId", "redirectUris") values ('c1', '[]')`));
+  await b.w.db.owner.tx(async (tx) => {
+    await tx.query(`insert into auth.oauth_client ("clientId", "redirectUris") values ('c1', '[]')`);
+    await tx.query(`insert into auth.oauth_consent ("clientId", "userId", scopes, "createdAt", "updatedAt") values ('c1', $1, '[]', now(), now())`, [b.user]);
+  });
   const mint = async (confirmation: string | null) => {
     const token = randomBytes(24).toString("base64url");
     await b.w.db.owner.tx((tx) =>

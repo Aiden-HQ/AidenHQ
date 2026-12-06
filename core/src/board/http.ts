@@ -1,7 +1,6 @@
-import { z } from "zod";
 import type { Identity } from "../identity/index.ts";
 import type { Refusal, UserId, WorkspaceId } from "../kinds/index.ts";
-import { isRaw, isRefusal, refusalBody, statusOf, type AnyRoute, type Ctx } from "./route.ts";
+import { InputError, isRaw, isRefusal, refusalBody, statusOf, type AnyRoute, type Ctx } from "./route.ts";
 
 // The legacy board's headers; `frame-src 'self'` keeps module page frames on this origin.
 export const SECURITY_HEADERS: Record<string, string> = {
@@ -98,7 +97,8 @@ export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Pr
         return { ws: gate.ws };
       case "session": {
         const s = await gate.identity.session(req.headers.get("cookie") ?? "");
-        if (!s) return json(401, { code: "signed_out", why: "sign in" });
+        // A credential of another workspace in the same store is no credential here (this listener serves `gate.ws` only).
+        if (!s || s.workspace !== gate.ws) return json(401, { code: "signed_out", why: "sign in" });
         if (s.role !== "owner") return json(403, { code: "not_owner", why: "only the owner uses the board" });
         if (req.method !== "GET" && !sameOrigin(req, origin)) return json(403, { code: "cross_site", why: "this request didn't come from the board's own page" });
         return { ws: s.workspace, user: s.user };
@@ -106,13 +106,13 @@ export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Pr
       case "bearer": {
         const token = bearerOf(req);
         const g = token ? await gate.identity.bearer(token, `${origin}${hit.route.path}`) : undefined;
-        if (!g) return json(401, { code: "signed_out", why: "a valid bearer for this resource" }, { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"` });
+        if (!g || g.ws !== gate.ws) return json(401, { code: "signed_out", why: "a valid bearer for this resource" }, { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"` });
         return { ws: g.ws, user: g.user };
       }
       case "device": {
         const key = req.headers.get(DEVICE_HEADER);
         const d = key ? await gate.identity.device(key) : undefined;
-        if (!d) return json(401, { code: "unpaired", why: "this device isn't paired" });
+        if (!d || d.workspace !== gate.ws) return json(401, { code: "unpaired", why: "this device isn't paired" });
         return { ws: d.workspace, user: d.user, device: d.device };
       }
       default: {
@@ -141,8 +141,8 @@ export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Pr
     try {
       out = await r.handle({ ...ctx, input: input.value });
     } catch (err) {
-      if (!(err instanceof z.ZodError)) throw err;
-      return json(400, { code: "invalid_input", why: "the input doesn't match", errors: err.issues.map((i) => ({ field: i.path.join("."), message: i.message })) });
+      if (!(err instanceof InputError)) throw err;
+      return json(400, { code: "invalid_input", why: "the input doesn't match", errors: err.errors });
     }
     if (isRefusal(out)) return refused(statusOf(out.code), out);
     const parsed = r.output.safeParse(out);

@@ -55,6 +55,15 @@ type Def<S extends z.ZodType> = {
   handle(ctx: Ctx<z.infer<S>>): Promise<unknown>;
 };
 
+/** The request's input didn't match the route's schema (a handler's own parse failure stays an error). */
+export class InputError extends Error {
+  readonly errors: { field: string; message: string }[];
+  constructor(errors: { field: string; message: string }[]) {
+    super("invalid_input");
+    this.errors = errors;
+  }
+}
+
 /** One typed route: its handler sees the parsed input; the gate sees one shape for every route. */
 export function route<S extends z.ZodType>(d: Def<S>): Route {
   const input = d.input;
@@ -64,7 +73,11 @@ export function route<S extends z.ZodType>(d: Def<S>): Route {
     auth: d.auth,
     output: d.output,
     ...(d.tool ? { tool: d.tool } : {}),
-    handle: (ctx) => d.handle({ ...ctx, input: input.parse(ctx.input) }),
+    handle: (ctx) => {
+      const parsed = input.safeParse(ctx.input);
+      if (!parsed.success) throw new InputError(parsed.error.issues.map((i) => ({ field: i.path.join("."), message: i.message })));
+      return d.handle({ ...ctx, input: parsed.data });
+    },
   };
 }
 

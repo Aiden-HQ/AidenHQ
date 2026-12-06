@@ -56,8 +56,8 @@ const redirect = (to: string, cookies: string[] = []) => {
   for (const c of cookies) h.append("set-cookie", c);
   return new Response(null, { status: 302, headers: h });
 };
-const answer = (status: number, body: unknown, cookies: string[] = []) => {
-  const h = new Headers({ "content-type": "application/json", "cache-control": "no-store" });
+const answer = (status: number, body: unknown, cookies: string[] = [], headers: Record<string, string> = {}) => {
+  const h = new Headers({ "content-type": "application/json", "cache-control": "no-store", ...headers });
   for (const c of cookies) h.append("set-cookie", c);
   return new Response(JSON.stringify(body), { status, headers: h });
 };
@@ -120,7 +120,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         if (!b) return bad();
         // An account of another workspace answers like a wrong password: this listener signs in its own workspace only.
         const r = await d.identity.signIn(b, async (own) => (own !== ws ? refuse("invalid_credentials", "the email, password or code is wrong") : (await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined));
-        if ("kind" in r) return answer(r.code === OIDC_ONLY.code ? OIDC_ONLY.status : 401, { code: r.code, why: r.why });
+        if ("kind" in r) return answer(r.code === OIDC_ONLY.code ? OIDC_ONLY.status : r.code === "rate_limited" ? 429 : 401, { code: r.code, why: r.why }, [], r.code === "rate_limited" ? { "retry-after": "1" } : {});
         return answer(200, { ok: true }, setCookies(r.cookie));
       },
     },
@@ -184,7 +184,8 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       auth: "session",
       input: BackupCodesInput,
       output: BackupCodes,
-      handle: async ({ req, input }) => d.identity.backupCodes(req.headers.get("cookie") ?? "", input.password),
+      // The committed policy, not only the view `closed` read: a switch to OIDC closes this at once.
+      handle: async ({ ws, req, input }) => ((await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : d.identity.backupCodes(req.headers.get("cookie") ?? "", input.password)),
     }),
     route({
       method: "POST",
@@ -201,7 +202,18 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
     }),
 
     // The owner MCP's OAuth server. Client endpoints carry the client's own credentials and Better Auth's checks.
-    passthrough("GET", "/.well-known/oauth-authorization-server"),
+    {
+      // Better Auth's metadata names introspection, which this listener doesn't serve: those fields are dropped.
+      method: "GET",
+      path: "/.well-known/oauth-authorization-server",
+      auth: "none",
+      raw: async (req) => {
+        const res = await oauth(req, "/.well-known/oauth-authorization-server");
+        if (!res.ok) return res;
+        const meta = z.record(z.string(), z.unknown()).parse(await res.json());
+        return Response.json(Object.fromEntries(Object.entries(meta).filter(([k]) => !k.startsWith("introspection_"))), { headers: { "cache-control": "no-store" } });
+      },
+    },
     passthrough("POST", "/oauth2/register"),
     passthrough("POST", "/oauth2/token"),
     passthrough("POST", "/oauth2/revoke"),
@@ -215,7 +227,8 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       raw: async (req) => {
         const url = new URL(req.url);
         const here = url.pathname + url.search;
-        const s = await d.identity.session(req.headers.get("cookie") ?? "");
+        const found = await d.identity.session(req.headers.get("cookie") ?? "");
+        const s = found?.workspace === d.ws ? found : undefined;
         if (!s) {
           // Opened from another site, so the SameSite=Strict cookie wasn't sent: one same-site hop brings it.
           if (req.headers.get("sec-fetch-site") === "cross-site") {

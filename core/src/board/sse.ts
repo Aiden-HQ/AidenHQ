@@ -40,6 +40,11 @@ type Room = { head: bigint | undefined; sinks: Set<Sink>; chain: Promise<void>; 
 
 const PAGE = 500;
 const enc = new TextEncoder();
+// An id with no data moves the browser's Last-Event-ID without dispatching an event: a stream that joins, or skips a
+// pruned gap, names its position at once, so a reconnect during a quiet spell resumes there instead of at a newer head.
+const checkpoint = (id: bigint) => `id: ${id}\n\n`;
+// A client this far behind (bytes queued unread) is cut; it reconnects with its Last-Event-ID.
+const MAX_QUEUED = 8 * 1024 * 1024;
 const frame = (event: string, data: unknown, id?: bigint) => `${id === undefined ? "" : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 const HEADERS = { "content-type": "text/event-stream", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" };
 const Pos = z.coerce.bigint();
@@ -60,7 +65,12 @@ function sse(req: Request, open: (sink: Sink) => (() => void) | Promise<() => vo
   const sink: Sink = {
     send(chunk) {
       if (done) return;
-      try { ctl?.enqueue(enc.encode(chunk)); } catch { finish(); }
+      try {
+        ctl?.enqueue(enc.encode(chunk));
+        if ((ctl?.desiredSize ?? 0) < -MAX_QUEUED) finish();
+      } catch {
+        finish();
+      }
     },
     end: finish,
   };
@@ -88,7 +98,7 @@ function sse(req: Request, open: (sink: Sink) => (() => void) | Promise<() => vo
       }
     },
     cancel: finish,
-  });
+  }, new ByteLengthQueuingStrategy({ highWaterMark: 64 * 1024 }));
   return new Response(body, { headers: HEADERS });
 }
 
@@ -129,7 +139,7 @@ export function startHub(store: Store, o: { pingMs?: number } = {}): Hub {
       const r = await batch(ws, room.head);
       const last = r.rows.at(-1);
       const text = frames(r.rows, r.chatTasks).join("");
-      if (r.gap) for (const s of room.sinks) s.send(frame("reset", {}));
+      if (r.gap) for (const s of room.sinks) s.send(frame("reset", {}) + (last ? "" : checkpoint(r.prunedThrough)));
       if (text) for (const s of room.sinks) s.send(text);
       room.head = last ? last.position : r.gap ? r.prunedThrough : room.head;
       if (r.rows.length < PAGE) return room.head;
@@ -178,6 +188,8 @@ export function startHub(store: Store, o: { pingMs?: number } = {}): Hub {
             }
           }
         }
+        // Where this stream now stands (its replay's last frame already said so, unless it replayed nothing).
+        sink.send(checkpoint(head));
         r.sinks.add(sink);
       });
     } finally {

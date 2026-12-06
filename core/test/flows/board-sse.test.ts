@@ -25,7 +25,7 @@ function tap(res: Response) {
       text += dec.decode(value);
     }
   })();
-  const frames = () => text.split("\n\n").filter((f) => f && !f.startsWith("event: ping")).map((f) => Object.fromEntries(f.split("\n").map((l) => [l.slice(0, l.indexOf(": ")), l.slice(l.indexOf(": ") + 2)])));
+  const frames = () => text.split("\n\n").filter((f) => f.includes("event: ") && !f.startsWith("event: ping")).map((f) => Object.fromEntries(f.split("\n").map((l) => [l.slice(0, l.indexOf(": ")), l.slice(l.indexOf(": ") + 2)])));
   return { frames, raw: () => text, stop: () => void reader.cancel() };
 }
 
@@ -239,6 +239,32 @@ test("a stream joining while the last one leaves still gets live events", async 
     await until("b got the live event", async () => (sb.frames().some((f) => f.event === "fleet") ? true : undefined));
     sb.stop();
     b.abort();
+  } finally {
+    await hub.close();
+    await db.drop();
+  }
+});
+
+test("a fresh stream names its position at once, so a reconnect in a quiet spell misses nothing", async () => {
+  const { db, ws, emit } = await setup();
+  const hub = startHub(db.store);
+  try {
+    await emit("attempt.started", "a1");
+    await emit("attempt.done", "a2");
+    const first = req();
+    const s1 = tap(hub.stream(first.r, ws, yes));
+    // An id with no event: the browser keeps it as its Last-Event-ID and dispatches nothing.
+    await until("checkpoint", async () => (s1.raw().includes("id: 2\n\n") ? true : undefined));
+    expect(s1.frames()).toEqual([]);
+    s1.stop();
+    first.abort();
+    await emit("attempt.done", "a3");
+    const second = req();
+    const s2 = tap(hub.stream(second.r, ws, yes, 2n));
+    const got = await until("missed", async () => (s2.frames().some((f) => f.id) ? s2.frames() : undefined));
+    expect(got.map((f) => [f.event, f.id])).toEqual([["tasks", undefined], ["home", undefined], ["fleet", "3"]]);
+    s2.stop();
+    second.abort();
   } finally {
     await hub.close();
     await db.drop();

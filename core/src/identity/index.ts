@@ -99,6 +99,42 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     return { cookie: cookiesOf(r.headers), enrolled: SignIn.parse(r.response).twoFactorRedirect === true };
   };
 
+  // Password checks in flight across every email: each costs a password hash, so a flood of addresses can't take the core.
+  const MAX_CHECKS = 4;
+  let checking = 0;
+  const signInOnce = async (key: string, b: SignInBody, admit: (ws: WorkspaceId) => Promise<Refusal | undefined>): Promise<{ cookie: string } | Refusal> => {
+    if (!(await begin(key, b.password))) return bad();
+    const p = await password(b.email, b.password);
+    if (!p) return bad();
+    // A backup code recovers an enrolled account only; an unenrolled one's cookie is a full session, never kept.
+    if ("backupCode" in b && !p.enrolled) {
+      await signOut(p.cookie);
+      return bad();
+    }
+    // Enrolled: the cookie is the two-factor challenge. Not yet: it is a session that exists only to confirm enrolment.
+    const headers = new Headers({ cookie: p.cookie });
+    const r = await ("backupCode" in b
+      ? auth.api.verifyBackupCode({ body: { code: b.backupCode }, headers, returnHeaders: true })
+      : auth.api.verifyTOTP({ body: { code: b.totp }, headers, returnHeaders: true })
+    ).catch(refused);
+    if (!p.enrolled) await signOut(p.cookie);
+    if (!r) return bad();
+    const cookie = cookiesOf(r.headers);
+    const u = SignIn.parse(r.response).user;
+    const row = u ? await userRow(u.id) : undefined;
+    if (!u || !row?.live || ("totp" in b && !(await spend(u.id, b.totp)))) {
+      await signOut(cookie);
+      return bad();
+    }
+    const no = await admit(row.workspace);
+    if (no) {
+      await signOut(cookie);
+      return no;
+    }
+    fails.delete(key);
+    return { cookie };
+  };
+
   const oauths = new Map<string, Oauth>();
   // One authorization server per board origin (its issuer and the /mcp resource are that origin's).
   const oauthFor = (origin: string): Oauth => {
@@ -149,37 +185,15 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     // and before it is handed out, with the account's workspace: a refusal there signs it out (the account is another
     // workspace's, or the login policy changed since the request was routed).
     signIn: (b: SignInBody, admit: (ws: WorkspaceId) => Promise<Refusal | undefined> = async () => undefined): Promise<{ cookie: string } | Refusal> => serial(b.email, bad(), async (key) => {
-      if (!(await begin(key, b.password))) return bad();
-      const p = await password(b.email, b.password);
-      if (!p) return bad();
-      // A backup code recovers an enrolled account only; an unenrolled one's cookie is a full session, never kept.
-      if ("backupCode" in b && !p.enrolled) {
-        await signOut(p.cookie);
-        return bad();
+      if (checking >= MAX_CHECKS) return refuse("rate_limited", "too many sign-ins at once; try again in a moment");
+      checking++;
+      try {
+        return await signInOnce(key, b, admit);
+      } finally {
+        checking--;
       }
-      // Enrolled: the cookie is the two-factor challenge. Not yet: it is a session that exists only to confirm enrolment.
-      const headers = new Headers({ cookie: p.cookie });
-      const r = await ("backupCode" in b
-        ? auth.api.verifyBackupCode({ body: { code: b.backupCode }, headers, returnHeaders: true })
-        : auth.api.verifyTOTP({ body: { code: b.totp }, headers, returnHeaders: true })
-      ).catch(refused);
-      if (!p.enrolled) await signOut(p.cookie);
-      if (!r) return bad();
-      const cookie = cookiesOf(r.headers);
-      const u = SignIn.parse(r.response).user;
-      const row = u ? await userRow(u.id) : undefined;
-      if (!u || !row?.live || ("totp" in b && !(await spend(u.id, b.totp)))) {
-        await signOut(cookie);
-        return bad();
-      }
-      const no = await admit(row.workspace);
-      if (no) {
-        await signOut(cookie);
-        return no;
-      }
-      fails.delete(key);
-      return { cookie };
     }),
+
 
     async session(cookie: string): Promise<Session | undefined> {
       const s = await auth.api.getSession({ headers: new Headers({ cookie }) }).catch(refused);
@@ -223,6 +237,9 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
         const { rows } = await tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null for update", [ws]);
         if (!rows[0] || !(await admit(tx))) return undefined;
         const id = UserId.parse(rows[0].id);
+        // The owner is bound to one issuer and subject; another pair is never adopted onto the same account.
+        const other = await tx.query(`select 1 from auth.account where "userId" = $1 and "providerId" like 'oidc:%' and ("providerId" <> $3 or "accountId" <> $2)`, [id, who.subject, `oidc:${who.issuer}`]);
+        if (other.rowCount) return undefined;
         await tx.query(
           `insert into auth.account ("accountId", "providerId", "userId", "updatedAt")
            select $2, $3, $1, now() where not exists (select 1 from auth.account where "userId" = $1 and "providerId" = $3 and "accountId" = $2)`,
@@ -261,12 +278,15 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     },
 
     // An opaque access token (stored as Better Auth's sha256 base64url hash) for exactly this resource, unrevoked,
-    // unexpired, whose user is still a live owner. A sender-bound token (DPoP) needs a proof this bearer-only door can't check.
+    // unexpired, of an enabled client the owner still allows (a revoked client's code redeemed later gets no use), whose
+    // user is still a live owner. A sender-bound token (DPoP) needs a proof this bearer-only door can't check.
     async bearer(token: string, resource: string): Promise<{ user: UserId; ws: WorkspaceId; client: string } | undefined> {
       const { rows } = await store.pool.query(
         `select t."userId" as user, u.workspace_id as workspace, t."clientId" as client from auth.oauth_access_token t join core.users u on u.id = t."userId"
+           join auth.oauth_client c on c."clientId" = t."clientId"
          where t.token = $1 and t.revoked is null and t."expiresAt" > now() and t.resources @> jsonb_build_array($2::text) and u.role = 'owner'
-           and (t.confirmation is null or t.confirmation = 'null'::jsonb)`,
+           and (t.confirmation is null or t.confirmation = 'null'::jsonb) and c.disabled is not true
+           and exists (select 1 from auth.oauth_consent g where g."userId" = t."userId" and g."clientId" = t."clientId")`,
         [sha256url(token), resource],
       );
       if (!rows[0]) return undefined;

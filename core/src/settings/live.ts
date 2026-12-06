@@ -135,9 +135,12 @@ export function moduleScope(module: string, modules: ModuleFacts[], catalog: Cat
 export type LoginPolicy = { oidc: boolean; issuer: string | undefined; ownerSubject: string | undefined; requireMfa: boolean };
 /** The board's sign-in policy from its rows, read in the transaction that issues a session. */
 export async function loginIn(tx: Tx, ws: WorkspaceId, catalog: Catalog): Promise<LoginPolicy> {
-  const str = async (key: string) => z.string().min(1).optional().catch(undefined).parse(await valueIn(tx, ws, key, catalog));
-  const oidc = (await valueIn(tx, ws, "login", catalog)) === "oidc";
-  return { oidc, issuer: await str("oidc_issuer"), ownerSubject: await str("oidc_owner_subject"), requireMfa: (await valueIn(tx, ws, "oidc_require_mfa", catalog)) !== false };
+  // One statement, so the policy comes from one snapshot.
+  const { rows } = await tx.query("select key, value from core.settings where workspace_id = $1 and key = any($2)", [ws, ["login", "oidc_issuer", "oidc_owner_subject", "oidc_require_mfa"]]);
+  const saved = new Map(rows.map((r) => [z.string().parse(r.key), r.value as unknown]));
+  const value = (key: string): unknown => (saved.has(key) ? saved.get(key) : catalog.decl(key)?.decl.default);
+  const str = (key: string) => z.string().min(1).optional().catch(undefined).parse(value(key));
+  return { oidc: value("login") === "oidc", issuer: str("oidc_issuer"), ownerSubject: str("oidc_owner_subject"), requireMfa: value("oidc_require_mfa") !== false };
 }
 
 /** The agent signature template, live. */
