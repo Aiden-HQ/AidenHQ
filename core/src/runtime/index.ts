@@ -2,7 +2,7 @@ import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity } from "../identity/index.ts";
-import type { ContextDeps, SkillIndex } from "../loop/index.ts";
+import type { HostPorts } from "../loop/index.ts";
 import type { AttemptRef, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type Limits, type Receipt, type TrueUp } from "../policy/index.ts";
@@ -10,12 +10,12 @@ import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type WorkDeps } from "../work/index.ts";
 
-// What the loop's context reads from the module host (empty without one): the loaded modules and their skills.
-type ContextPorts = Pick<ContextDeps, "modules" | "skills" | "attests">;
-
+// The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
+type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
 type CoreDeps = {
-  // The loop, built with the context ports bound to this core's module host.
-  body(ports: ContextPorts): AttemptBody;
+  // A scripted body (tests), or `loop`, which builds the body and its siblings once the store exists.
+  body?: AttemptBody;
+  loop?(x: { store: Store; billing: Billing; host?: HostPorts }): LoopParts;
   secret(name: string): string;
   now?(): Date;
   attests?(connection: string): boolean;
@@ -75,6 +75,12 @@ export async function startCore(
   const store = openStore(cfg);
   const identity = createIdentity(store, deps.secret);
   const { limits } = deps;
+  const billingDeps = { store, limits, effectKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) };
+  const billing: Billing = {
+    billedCall: (ref, step, o) => billedCall(ref, step, o, billingDeps),
+    reserveKeyed: (tx, ws, o) => reserveKeyed(tx, ws, o, limits()),
+    settleKeyed,
+  };
   const host = deps.modules
     ? await startModuleHost(store, {
         ...deps.modules,
@@ -85,11 +91,14 @@ export async function startCore(
         verify: identity.verifyCapToken,
       })
     : undefined;
+  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills } } : {}) });
+  const body = loop?.body ?? deps.body;
+  if (!body) throw new Error("runtime: startCore needs a body or a loop");
+  const review = loop?.review ?? deps.review ?? escalate;
+  const failedReply = loop?.failedReply ?? deps.failedReply;
   const tools = host?.tools ?? deps.tools;
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
-  const base = { now: deps.now ?? (() => new Date()), attests, ...(deps.failedReply ? { failedReply: deps.failedReply } : {}) };
-  const noSkills: SkillIndex = new Map();
-  const body = deps.body({ modules: () => host?.loaded() ?? [], skills: () => host?.skills() ?? noSkills, attests });
+  const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}) };
   let writes: Writes | undefined;
   const started = await startEngine(
     store,
@@ -100,7 +109,7 @@ export async function startCore(
         engine,
         taskWaits: taskWaits(work),
         executor: deps.executor ?? unwired,
-        review: host ? host.review(deps.review ?? escalate) : (deps.review ?? escalate),
+        review: host ? host.review(review) : review,
         ...(deps.gate ? { gate: deps.gate } : {}),
         ...(tools ? { ports: tools } : {}),
         ...(deps.systemTools ? { systemTools: deps.systemTools } : {}),
@@ -139,12 +148,6 @@ export async function startCore(
   const consumer = startConsumer(store, work);
   const http = deps.http ? startHttp(deps.http) : undefined;
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session });
-  const billingDeps = { store, limits, effectKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) };
-  const billing: Billing = {
-    billedCall: (ref, step, o) => billedCall(ref, step, o, billingDeps),
-    reserveKeyed: (tx, ws, o) => reserveKeyed(tx, ws, o, limits()),
-    settleKeyed,
-  };
   return {
     store,
     engine: started.engine,

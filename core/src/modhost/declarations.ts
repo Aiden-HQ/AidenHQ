@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { isScheduleRefusal, minGapOf, parseSchedule, scheduleRefusalText, toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
+import { toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sdk";
+import { isRefusal, minGapOf, parseSchedule, refusalText } from "./schedule.ts";
 import { Cron } from "croner";
 import { z } from "zod";
 import { AgentId, type WorkspaceId } from "../kinds/index.ts";
@@ -301,7 +302,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     const lines: { cron: string | null; tz: string | null }[] = [];
     for (const s of r.schedules ?? []) {
       const p = parseSchedule(s.schedule, "24h");
-      if (isScheduleRefusal(p)) return refuse(`${at}: ${scheduleRefusalText(p)}`);
+      if (isRefusal(p)) return refuse(`${at}: ${refusalText(p)}`);
       const tz = zoneOf(s.timezone, o, at);
       for (const cron of p.crons) {
         try {

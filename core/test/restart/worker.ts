@@ -136,7 +136,7 @@ const reviewer: ReviewHook = (r) => {
 
 const stopPing = pingParent();
 const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
-  body: () => body,
+  body,
   secret: () => "test-secret-0123456789-0123456789-0123456789",
   leaseSeconds: env.LEASE_SECONDS,
   retry: { attempts: 20, baseSeconds: 0 },

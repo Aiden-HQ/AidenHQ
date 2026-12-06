@@ -24,7 +24,7 @@ const fileRun = (w: W, s: { id: string; agent_id: AgentId; task_template: z.infe
     assignee: { agent: s.agent_id },
     by: { kind: "schedule", schedule: s.id },
     authority: "owner",
-    tools: s.task_template.tools ?? null,
+    ...(s.task_template.tools ? { tools: s.task_template.tools } : {}),
     input,
     ...(markers ? { markers } : {}),
   });
