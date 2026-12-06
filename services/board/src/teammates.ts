@@ -124,8 +124,7 @@ export function createTeammates(d: TeammatesDeps) {
         module: m.name, id, ref: `${id}:${t.key}`, marketplace: from(m), browse: Boolean(m.browse), onTeam: onTeam(compiled, m, t.key), pending: Boolean(d.store.meta(`${PENDING}${id}:${t.key}`)) && !d.store.meta(`${STARTED}${id}:${t.key}`),
         face: faceOf(t.key, t.face, Boolean(m.browse)), requires: m.requires ?? [],
         connections: closureOf(catalog, m).map((x) => x.name).filter((n) => open.has(n)),
-        // A required module that is off has no live flow yet, so what the teammate reads isn't known: none counts as ready.
-        sources: closureOf(catalog, m).slice(1).every((x) => x.enabled) ? closureOf(catalog, m).map((x) => x.name).filter((n) => withFlow.has(n)) : [],
+        sources: closureOf(catalog, m).map((x) => x.name).filter((n) => withFlow.has(n)),
         ...(t.first ? { first: t.first } : {}),
       } as HireRow & { first?: number };
     }));
