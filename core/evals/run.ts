@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { fence, loadPrompts, loadSkills, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
 import { createModels, createOpenRouter, ROLES, type Models, type Provider } from "../src/models/index.ts";
+import { action } from "./tool-map.ts";
 import { AGENTS, buildCases, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, CORRECTION_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
@@ -120,7 +121,9 @@ const parseJSON = (s: string): unknown => {
   }
 };
 
-const outcomeText = (final: string | undefined, actions: readonly string[]) => `Said: ${final ?? "(nothing)"}\nDid: ${actions.join(", ") || "(nothing)"}`;
+// "Did" holds only what took effect (recorded writes, delegated tasks; today's tape); "Asked" the calls as requested.
+const outcomeText = (final: string | undefined, did: readonly string[], asked?: readonly string[]) =>
+  [`Said: ${final ?? "(nothing)"}`, `Did: ${did.join("; ") || "(nothing)"}`, ...(asked ? [`Asked for (each may have been refused or failed): ${asked.join("; ") || "(nothing)"}`] : [])].join("\n");
 
 function defaultFiles(dir: string, from: string, to: string): { day: string; path: string }[] {
   const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
@@ -169,9 +172,10 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
       try {
         const pick = m1.resolve(choice);
         const model = choice === "role:default" ? undefined : pick;
-        const coverageOf = (missed: readonly CaseRun[]) => {
+        // A case with a tape miss, or one the judge never gave a valid verdict, is not covered.
+        const coverageOf = (missed: readonly CaseRun[], unscored = 0) => {
           const miss = missed.filter((r) => r.misses.length).length;
-          const covered = cases.length - miss;
+          const covered = cases.length - miss - unscored;
           return {
             eligible,
             covered,
@@ -179,6 +183,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             uncovered: count(built.uncovered.map((u) => u.why)),
             unmapped: count(built.uncovered.flatMap((u) => u.unmapped ?? [])),
             tape_miss: miss,
+            unscored,
           };
         };
         const base = { workload: o.workload, model: pick.model, effort: pick.effort, prompts, baseline: baselineOf(cases) };
@@ -214,13 +219,13 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             const c = byId.get(r.id);
             if (c?.reference.kind !== "aiden") return;
             const work = [`Task: ${c.task.title}\n${c.task.body}`, ...c.task.comments.map((l) => `${l.label}: ${l.text}`), ...c.inputs.map((n) => `${n.kind === "owner" ? c.ownerName : "Request"}: ${n.text ?? ""}`)].join("\n\n");
-            const now = outcomeText(r.final, [...r.actions, ...r.delegated.map((k) => `delegated to ${k}`)]);
+            const now = outcomeText(r.final, [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.delegated.map((k) => `delegated to ${k}`)], r.actions);
             const today = outcomeText(c.reference.final, [...c.reference.actions, ...c.reference.delegated.map((k) => `delegated to ${k}`)]);
             const v = await judge(m1, { id: r.id, work, today, now, hint: c.reference.nextOwnerComment });
             if (v) verdicts.set(r.id, v);
           },
         );
-        const coverage = { ...coverageOf(runs), open_window: 0 };
+        const coverage = { ...coverageOf(runs, runs.filter((r) => !r.misses.length && !verdicts.has(r.id)).length), open_window: 0 };
         const days = new Set(cases.filter((c) => verdicts.has(c.id)).map((c) => c.day)).size;
         return { ...base, window: { from: o.from, to: o.to, days }, coverage, cost: costOf(runs), score: scoreAiden({ cases, runs, verdicts, coverage: coverage.rate, days }) };
       } finally {

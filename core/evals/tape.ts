@@ -165,12 +165,13 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     heartbeatMs: 20_000,
     ackAfterMs: 3_600_000,
   });
-  // Only the replayed agent runs the loop: a teammate handed work ends at once, so nothing outside a case spends or acts.
-  const replayed = { id: "" };
+  // Only the replayed agent runs the loop, and only inside a case: a teammate handed work, or a wake while the world is
+  // set up, ends at once, so nothing outside a case spends or acts.
+  const replayed = { id: "", armed: false };
   const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
     loop: (x) => {
       const built = loop.build(x);
-      return { ...built, body: (a) => (a.agent === replayed.id ? built.body(a) : Promise.resolve({})) };
+      return { ...built, body: (a) => (a.agent === replayed.id && replayed.armed ? built.body(a) : Promise.resolve({})) };
     },
     secret: () => randomBytes(24).toString("hex"),
     limits: () => ({ dayUsd: 1_000, monthUsd: 10_000, taskUsd: 1_000 }),
@@ -221,6 +222,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       current.writes = [];
       current.misses = [];
       o.clock.at = c.at;
+      replayed.armed = true;
       const before = new Set((await q("select id from core.attempts where task_id = $1", [task])).map((r) => String(r.id)));
       await fn();
       await quiet(task);
@@ -283,7 +285,9 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
   const w = await world(d, first.agent, { ownerName: first.ownerName, clock });
   try {
     const ownerActor: Actor = { kind: "user", user: w.user };
-    const standing = await w.tx((x) => createTask(x, { title: "Intake feed", assignee: { user: w.user }, by: ownerActor, authority: "owner" }));
+    // The feed is the agent's from the start; its creation wake runs unarmed and ends at once.
+    const standing = await w.tx((x) => createTask(x, { title: "Intake feed", assignee: { agent: w.agent }, by: ownerActor, authority: "owner" }));
+    await w.quiet(standing);
     await w.q("insert into core.subscriptions (workspace_id, agent_id, task_id, kinds) values ($1, $2, $3, '{intake.*}')", [w.ws, w.agent, standing]);
     for (const t of seed) {
       const to = t.assignee === "owner" ? { user: w.user } : { agent: AgentId.parse((await w.q("select id from core.agents where key = $1", [t.assignee]))[0]?.id) };
@@ -308,7 +312,6 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
     };
     const after: Record<string, TaskState[]> = {};
     const alerts: { run: string; n: number }[] = [];
-    let assigned = false;
     for (const c of cases) {
       // Each batch runs on its own day's handbook, skills and memory.
       await seedAgent(w, c, d.skills, d.model);
@@ -317,9 +320,6 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
       runs.push(
         await w.run(c, standing, () =>
           w.tx(async (x) => {
-            // The feed's assignment and its first batch are one work item, so no run happens outside a case.
-            if (!assigned) await assign(x, standing, { to: { agent: w.agent }, by: ownerActor, authority: "owner" });
-            assigned = true;
             await enqueue(x, {
               agent: w.agent,
               task: standing,
