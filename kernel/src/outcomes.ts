@@ -33,6 +33,8 @@ export class OutcomeError extends Error {
   constructor(status: number, code: string, message: string) { super(message); this.status = status; this.code = code; }
 }
 export interface Outcome { comment: string | null; status: string | null; again?: boolean }
+/** The plugin's answer data (`refused`, or what it wrote); a 5xx carries `error` beside it. */
+interface PluginPostData { comment: string | null; child: string | null; found: boolean; status: string | null; refused?: string; details?: unknown }
 interface PostRequest { kind: string; body: string; status?: string; blockedBy?: string[]; /** A run's finished turn (its text's id): one reply per turn, where a job otherwise has one per kind. */ turn?: string; /** When that turn began (epoch ms), and the owner's comments it read: the relay routes its reply where those words came from. */ turnStart?: number; turnReads?: string[]; child?: { title: string; description?: string; assigneeAgentId?: string }; scope?: "listed" }
 
 /**
@@ -71,7 +73,7 @@ export function createPluginPost({ controlUrl, agentKey, postKey, timeoutMs = 30
     /** The agent's company is read again (its key changed). */
     forget: (agent: string) => void companies.delete(agent),
     /** `params` (no ts, no sig) signed and posted as `agent`: the plugin's status and data (`refused`, or what it wrote). */
-    async post(agent: string, params: Record<string, unknown>): Promise<{ status: number; data: any }> {
+    async post(agent: string, params: Record<string, unknown>): Promise<{ status: number; data: PluginPostData | undefined; error?: string }> {
       const companyId = await company(agent);
       const signKey = postKey();
       if (!signKey) throw new OutcomeError(503, "no-post-key", "the kernel has no paperclip_post_key (setup generates it)");
@@ -79,7 +81,10 @@ export function createPluginPost({ controlUrl, agentKey, postKey, timeoutMs = 30
       // A write outside the shared readers (cplimit.ts): reads after it never share an answer begun before it.
       wrote();
       const r = await call(keyOf(agent), "POST", `/api/plugins/${PLUGIN}/actions/post`, { companyId, params: { ...p, sig: signature(signKey, companyId, agent, p) } }).finally(wrote);
-      return { status: r.status, data: r.json?.data };
+      // A 5xx's body names the plugin's own failure; keep it so the caller's 502 can carry it (outcomes/cp).
+      const error = typeof r.json?.error === "string" ? r.json.error : r.json?.code ? String(r.json.code) : undefined;
+      const data: PluginPostData | undefined = r.json?.data;
+      return { status: r.status, data, ...(error ? { error } : {}) };
     },
   };
 }
@@ -163,7 +168,11 @@ export function createOutcomes({ db, latency, plugin, once: shared, delegates, s
       const params = { issueId: job.task, tag: key, ...(wordless ? {} : { body }), ...(req.scope ? { scope: req.scope } : {}), ...(retry ? { again: true } : {}), ...(status ? { status } : {}), ...(status === "blocked" ? { blockedBy: req.blockedBy ?? [] } : {}), ...(status === "done" ? { gated: true } : {}), ...(req.child ? { child: req.child, delegateTo: await delegates(job.agent) } : {}) };
       const r = await plugin.post(job.agent, params);
       // A 5xx (502: the plugin is down, or it threw) leaves the key pending: whether it wrote is unknown, and the retry looks.
-      if (r.status >= 500) throw new OutcomeError(502, "unknown", `the post action answered ${r.status}`);
+      if (r.status >= 500) {
+        const detail = r.error ? `: ${r.error.slice(0, 200)}` : "";
+        log("post action failed", { job: job.id, kind: req.kind, task: job.task, status: r.status, err: r.error ?? null });
+        throw new OutcomeError(502, "unknown", `the post action answered ${r.status}${detail}`);
+      }
       const data = r.data;
       // A 4xx is final and keeps its status (dispatch's permanent(): acknowledged, never retried forever). A 401 or 403 is a
       // key Paperclip no longer takes: the agent's company is checked again with the key the vault holds next time.
