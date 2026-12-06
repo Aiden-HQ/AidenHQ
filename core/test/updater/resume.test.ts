@@ -1,0 +1,253 @@
+// The upgrade shell against a recording Host and an in-memory Fs: every phase resumes to a defined state, migrate never
+// runs twice, the dump is restored at most once, and from `reopening` on nothing rolls back (the plan's Review Focus 2 and 4).
+import { afterAll, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Busy, Refused, Restart, archKey, fileStore, replaceBinary, resume, runUpgrade, withLock, type UpdaterState } from "../../src/updater/index.ts";
+import { Killed, PREVIOUS, TARGET, fakeHost, h, manifest, memFs, sha256, source, state, world } from "./world.ts";
+
+const DIR = "/var/lib/aidenhq/updater";
+// Running PREVIOUS (settled) unless a test records another state, or none (null).
+const RUNNING = state("good", { to: PREVIOUS, from: null, settled: true });
+function setup(at: UpdaterState | null = RUNNING, o: { installed?: number } = {}) {
+  const log: string[] = [];
+  const fs = memFs(log);
+  const store = fileStore(DIR, fs, () => new Date("2026-12-06T00:00:00Z"));
+  if (at) fs.files.set(`${DIR}/state.json`, JSON.stringify(at));
+  const host = fakeHost(log, o);
+  const hostCalls = () => log.filter((l) => !/^(write|rename|fsyncDir) /.test(l));
+  const alertIds = async () => (await store.alerts()).map((a) => a.id);
+  return { log, fs, store, host, hostCalls, alertIds };
+}
+const opts = { origin: "kernel" as const, manifestSha256: h("9") };
+const UPGRADE = ["selfDigest", "installedSchema", "disk", "missingImageBytes", "dbBytes", "pull", "stop", "dump", "migrate", `up ${TARGET.release}`, "prepared", `open ${TARGET.release}`, "ready", "verifyRoute", "prune"];
+const BACK = [`up ${PREVIOUS.release}`, "ready"];
+
+describe("runUpgrade", () => {
+  test("a two-release schema upgrade (17 to 19) dumps, migrates once and reopens", async () => {
+    const w = setup();
+    const s = await runUpgrade(w.host, w.store, TARGET, opts);
+    expect(s).toMatchObject({ phase: "good", settled: true, dumped: true, from: { release: PREVIOUS.release } });
+    expect(w.hostCalls()).toEqual(UPGRADE);
+    expect(await w.alertIds()).toEqual([`${TARGET.release}:good`]);
+  });
+
+  test("no migration in the target: no dump", async () => {
+    const w = setup();
+    const s = await runUpgrade(w.host, w.store, manifest({ release: "core-2026.12.20", schema: 17 }), opts);
+    expect(s).toMatchObject({ phase: "good", dumped: false });
+    expect(w.hostCalls()).not.toContain("dump");
+    expect(w.hostCalls()).not.toContain("dbBytes");
+  });
+
+  test("reopening is written and its directory fsynced before open is called", async () => {
+    const w = setup();
+    await runUpgrade(w.host, w.store, TARGET, opts);
+    const at = w.log.indexOf("write state.json.tmp reopening");
+    expect(at).toBeGreaterThan(-1);
+    expect(w.log.slice(at, at + 4)).toEqual(["write state.json.tmp reopening", "rename state.json", `fsyncDir ${DIR}`, `open ${TARGET.release}`]);
+  });
+
+  test("preflight refuses before anything stops, with the numbers", async () => {
+    const w = setup();
+    w.host.disk = async () => ({ free: 1e9, total: 100e9 });
+    const s = await runUpgrade(w.host, w.store, TARGET, opts);
+    expect(s).toMatchObject({ phase: "failed" });
+    expect(s.why).toMatch(/not enough disk: 1000000000 bytes free/);
+    expect(w.hostCalls()).not.toContain("stop");
+    expect(w.hostCalls()).not.toContain("pull");
+  });
+
+  test("rollback after migrate: the dump is restored, the previous release starts, one alert", async () => {
+    const w = setup();
+    w.host.fail.prepared = "not prepared within 180 s";
+    const s = await runUpgrade(w.host, w.store, TARGET, opts);
+    expect(s).toMatchObject({ phase: "failed", why: "prepared: not prepared within 180 s" });
+    expect(w.hostCalls().slice(UPGRADE.indexOf("prepared"))).toEqual(["prepared", "stop", "restoreDump", ...BACK]);
+    expect(await w.alertIds()).toEqual([`${TARGET.release}:failed`]);
+  });
+
+  test("prepared failure with no dump rolls back without a restore (the held kernel sent nothing)", async () => {
+    const w = setup();
+    w.host.fail.prepared = "handshake never answered";
+    const s = await runUpgrade(w.host, w.store, manifest({ release: "core-2026.12.20", schema: 17 }), opts);
+    expect(s.phase).toBe("failed");
+    expect(w.hostCalls().slice(-4)).toEqual(["prepared", "stop", ...BACK]);
+  });
+
+  test("a route failure after reopen keeps the release, moves to local and alerts once; nothing is restored", async () => {
+    const w = setup();
+    w.host.route = { ok: false, hop: "public: 203.0.113.7:443 not reachable from this host" };
+    const s = await runUpgrade(w.host, w.store, TARGET, opts);
+    expect(s).toMatchObject({ phase: "good", settled: true });
+    expect(w.hostCalls()).toContain("exposeLocal");
+    expect(w.hostCalls()).not.toContain("restoreDump");
+    expect(await w.alertIds()).toEqual([`${TARGET.release}:route`, `${TARGET.release}:good`]);
+  });
+
+  test("a force run onto the running release never rolls back", async () => {
+    const w = setup();
+    w.host.fail.prepared = "not prepared";
+    const s = await runUpgrade(w.host, w.store, PREVIOUS, { ...opts, origin: "cli", force: true });
+    expect(s).toMatchObject({ phase: "failed", force: true });
+    expect(w.hostCalls()).not.toContain("restoreDump");
+    expect(w.hostCalls().at(-1)).toBe("prepared");
+  });
+
+  test("refuses an unfinished run, a manual release, a release not newer, and a force onto another release", async () => {
+    const busy = setup(state("migrated"));
+    await expect(runUpgrade(busy.host, busy.store, TARGET, opts)).rejects.toBeInstanceOf(Busy);
+    const w = setup();
+    await expect(runUpgrade(w.host, w.store, manifest({ release: "core-2026.12.27", upgrade: "manual" }), opts)).rejects.toThrow(/run the installer/);
+    await expect(runUpgrade(w.host, w.store, PREVIOUS, opts)).rejects.toThrow(/not newer/);
+    await expect(runUpgrade(w.host, w.store, TARGET, { ...opts, force: true })).rejects.toBeInstanceOf(Refused);
+    expect(w.hostCalls()).toEqual([]);
+  });
+
+  test("a failed release can be retried by hand: the previous release is still the one running", async () => {
+    const w = setup({ ...state("failed"), why: "prepared: x" });
+    const s = await runUpgrade(w.host, w.store, TARGET, opts);
+    expect(s).toMatchObject({ phase: "good", from: { release: PREVIOUS.release } });
+  });
+
+  test("self-update: replace, exit for restart, then the new binary carries the same run on", async () => {
+    const w = setup();
+    w.host.digest = `sha256:${h("0")}`;
+    await expect(runUpgrade(w.host, w.store, TARGET, opts)).rejects.toBeInstanceOf(Restart);
+    expect(await w.store.read()).toMatchObject({ phase: "verified", replaced: true });
+    expect(w.hostCalls()).toEqual(["selfDigest", "selfReplace"]);
+    w.host.digest = TARGET.updater[archKey()];
+    expect(await resume(w.host, w.store)).toMatchObject({ phase: "good", settled: true });
+  });
+
+  test("self-update that still mismatches after the restart fails instead of looping", async () => {
+    const w = setup(state("verified", { replaced: true }));
+    w.host.digest = `sha256:${h("0")}`;
+    expect(await resume(w.host, w.store)).toMatchObject({ phase: "failed" });
+    expect(w.hostCalls()).toEqual(["selfDigest"]);
+  });
+});
+
+describe("resume", () => {
+  // Each recorded phase, resumed with a Host where everything succeeds: where it ends and exactly what it calls.
+  const fromPhase: [UpdaterState, UpdaterState["phase"], string[]][] = [
+    [state("verified"), "good", UPGRADE],
+    [state("preflight"), "good", UPGRADE.slice(1)],
+    [state("pulled", { dumpDue: true }), "good", UPGRADE.slice(5)],
+    [state("stopped", { dumpDue: true }), "failed", BACK],
+    [state("dumped", { dumpDue: true }), "failed", BACK],
+    [state("migrated", { dumpDue: true, dumped: true }), "good", ["installedSchema", ...UPGRADE.slice(9)]],
+    [state("started", { dumped: true }), "good", UPGRADE.slice(9)],
+    [state("prepared", { dumped: true }), "good", UPGRADE.slice(10)],
+    [state("reopening", { dumped: true }), "good", UPGRADE.slice(11)],
+    [state("good", { dumped: true }), "good", ["verifyRoute", "prune"]],
+    [state("rollback", { dumped: true, why: "prepared: x" }), "failed", ["stop", "restoreDump", ...BACK]],
+    [state("restored", { dumped: true, why: "prepared: x" }), "failed", BACK],
+    [state("reverting", { why: "stopped: x" }), "failed", BACK],
+  ];
+  for (const [at, end, calls] of fromPhase) {
+    test(`from ${at.phase}: ends ${end}`, async () => {
+      // The database is at the target's schema once the migration ran, at the previous one before.
+      const w = setup(at, { installed: at.phase === "verified" || at.phase === "preflight" ? 17 : 19 });
+      expect((await resume(w.host, w.store))?.phase).toBe(end);
+      expect(w.hostCalls()).toEqual(calls);
+      expect(w.hostCalls().filter((c) => c === "migrate").length).toBeLessThanOrEqual(1);
+    });
+  }
+
+  test("migrated with the schema still at 17: the migration did not apply, so the old release restarts", async () => {
+    const w = setup(state("migrated", { dumpDue: true, dumped: true }), { installed: 17 });
+    expect((await resume(w.host, w.store))?.phase).toBe("failed");
+    expect(w.hostCalls()).toEqual(["installedSchema", ...BACK]);
+  });
+
+  test("killed at migrated after the migration applied: resumes to started, migrate ran once", async () => {
+    const w = setup();
+    w.host.installed = 17;
+    w.fs.killOn = (p, t) => p.endsWith("state.json.tmp") && JSON.parse(t).phase === "started";
+    await expect(runUpgrade(w.host, w.store, TARGET, opts)).rejects.toBeInstanceOf(Killed);
+    expect(await w.store.read()).toMatchObject({ phase: "migrated" });
+    w.fs.killOn = undefined;
+    w.host.installed = 19;
+    expect(await resume(w.host, w.store)).toMatchObject({ phase: "good" });
+    expect(w.hostCalls().filter((c) => c === "migrate")).toEqual(["migrate"]);
+  });
+
+  test("reopening never rolls back: a kernel down after its first send is waited for, then failed_forward with one alert", async () => {
+    const w = setup(state("reopening", { dumped: true }));
+    w.host.fail.ready = "/ready did not answer within 180 s";
+    expect(await resume(w.host, w.store)).toMatchObject({ phase: "failed_forward" });
+    expect(w.hostCalls()).toEqual([`open ${TARGET.release}`, "ready"]);
+    expect(await w.alertIds()).toEqual([`${TARGET.release}:failed_forward`]);
+    // A later start leaves a settled run alone.
+    expect(await resume(w.host, w.store)).toMatchObject({ phase: "failed_forward" });
+    expect(w.hostCalls()).toHaveLength(2);
+  });
+
+  test("rollback never restores twice: killed after the previous release started, resume only starts it again", async () => {
+    const w = setup();
+    w.host.fail.prepared = "not prepared";
+    w.fs.killOn = (p, t) => p.endsWith("state.json.tmp") && JSON.parse(t).phase === "failed";
+    await expect(runUpgrade(w.host, w.store, TARGET, opts)).rejects.toBeInstanceOf(Killed);
+    expect(await w.store.read()).toMatchObject({ phase: "restored", dumped: true });
+    w.fs.killOn = undefined;
+    expect(await resume(w.host, w.store)).toMatchObject({ phase: "failed" });
+    expect(w.hostCalls().filter((c) => c === "restoreDump")).toHaveLength(1);
+    expect(w.hostCalls().slice(-2)).toEqual(BACK);
+  });
+
+  test("an alert already recorded is not added again when a step is resumed", async () => {
+    const w = setup();
+    await w.store.alert("core-2026.12.20:failed", "first");
+    await w.store.alert("core-2026.12.20:failed", "second");
+    expect((await w.store.alerts()).map((a) => a.text)).toEqual(["first"]);
+  });
+
+  test("no state, or a settled one, resumes to nothing", async () => {
+    const none = setup(null);
+    expect(await resume(none.host, none.store)).toBeNull();
+    const w = setup(state("good", { settled: true }));
+    await resume(w.host, w.store);
+    expect(w.hostCalls()).toEqual([]);
+  });
+});
+
+describe("files on disk", () => {
+  const dir = mkdtempSync(join(tmpdir(), "updater-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  test("state.json round-trips through the real file store and refuses a corrupt file loudly", async () => {
+    const store = fileStore(dir);
+    await store.write(state("dumped"));
+    expect(await store.read()).toEqual(state("dumped"));
+    writeFileSync(join(dir, "state.json"), JSON.stringify({ phase: "dumped" }));
+    await expect(store.read()).rejects.toThrow(/not a valid updater file/);
+    rmSync(join(dir, "state.json"));
+  });
+
+  test("one lock: a second holder is Busy until the first lets go", async () => {
+    let inner: unknown = null;
+    await withLock(dir, async () => {
+      inner = await withLock(dir, async () => "ran").catch((e: unknown) => e);
+    });
+    expect(inner).toBeInstanceOf(Busy);
+    expect(await withLock(dir, async () => "ran")).toBe("ran");
+  });
+
+  test("replaceBinary: checked, self-tested, old kept as .prev; a wrong digest or a failing selftest changes nothing", async () => {
+    const bin = join(dir, "aidenhq-updater");
+    writeFileSync(bin, "#!/bin/sh\necho old\n");
+    chmodSync(bin, 0o755);
+    const good = new TextEncoder().encode("#!/bin/sh\n[ \"$1\" = selftest ] && echo new\n");
+    const bad = new TextEncoder().encode("#!/bin/sh\nexit 3\n");
+    const file = `aidenhq-updater-${archKey()}`;
+    await expect(replaceBinary({ source: source(world(), { [file]: good }), release: "core-2026.12.20", sha256: `sha256:${h("0")}`, bin, stateDir: dir })).rejects.toThrow(/not sha256:0000/);
+    await expect(replaceBinary({ source: source(world(), { [file]: bad }), release: "core-2026.12.20", sha256: `sha256:${sha256(bad)}`, bin, stateDir: dir })).rejects.toThrow(/selftest/);
+    expect(readFileSync(bin, "utf8")).toContain("echo old");
+    expect(existsSync(`${bin}.new`)).toBe(false);
+    await replaceBinary({ source: source(world(), { [file]: good }), release: "core-2026.12.20", sha256: `sha256:${sha256(good)}`, bin, stateDir: dir });
+    expect(readFileSync(bin, "utf8")).toContain("echo new");
+    expect(readFileSync(`${bin}.prev`, "utf8")).toContain("echo old");
+  });
+});

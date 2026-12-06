@@ -1,0 +1,179 @@
+// Release verification (plan p7 "Release manifest"), after the legacy kernel/src/updates.ts `verify`. The sources are fixed:
+// the official distro and product repositories on GitHub. A failed check throws Refused (never installed, told once); any
+// other error is the network's, and the caller retries it.
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
+import { CORE_NAME, CoreManifest, FORMAT, UpdaterDigests, untrustedImage } from "./decide.ts";
+
+const DISTRO = "Aiden-HQ/aidenhq-distro";
+const PRODUCT = "Aiden-HQ/AidenHQ";
+const WORKFLOW = ".github/workflows/release-core.yml";
+const RUN_URL = /^https:\/\/github\.com\/Aiden-HQ\/aidenhq-distro\/actions\/runs\/(\d{1,20})$/;
+
+export class Refused extends Error {}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const short = (sha: string) => sha.slice(0, 12);
+
+export type ReleaseRun = { path: string; head_sha: string; head_branch: string | null; event: string; status: string; conclusion: string | null };
+
+/** What verification reads from GitHub; `github()` is the real one. */
+export interface ReleaseSource {
+  /** The commit a distro tag names (an annotated tag peeled), or null when the tag does not exist. */
+  tagCommit(name: string): Promise<string | null>;
+  /** `sha` is on the repository's main. */
+  onMain(repo: "distro" | "product", sha: string): Promise<boolean>;
+  /** Product commit `to` is `from` or descends from it. */
+  descends(from: string, to: string): Promise<boolean>;
+  /** A distro file at a commit, or null. */
+  fileAt(commit: string, path: string): Promise<string | null>;
+  release(name: string): Promise<{ draft: boolean; prerelease: boolean }>;
+  run(id: string): Promise<ReleaseRun>;
+  /** The product's ci-required check completed green on `sha`. */
+  ciGreen(sha: string): Promise<boolean>;
+  /** A release asset's bytes. */
+  asset(release: string, file: string): Promise<Uint8Array>;
+}
+
+export type VerifyCtx = {
+  source: ReleaseSource;
+  /** sha256 hex of the published asset's bytes, the ones `raw` was parsed from. */
+  assetSha256: string;
+  /** The kernel running now; null on a fresh install. */
+  runningKernel: string | null;
+  /** An explicitly named release (Update to it, the release train): a verified pre-release is allowed. */
+  explicit: boolean;
+  /** kernel: its reviewed POST /update, which must carry the review; cli and install: the owner's own authority. */
+  origin: "kernel" | "cli" | "install";
+  review: { manifestSha256: string } | null;
+};
+
+/** A release in a format newer than this binary reads: the updater replaces itself from it first, then verifies it again. */
+export type NeedsSelfUpdate = { needsSelfUpdate: true; release: string; updater: CoreManifest["updater"] };
+const SelfUpdatePart = z.object({ updater: UpdaterDigests });
+
+/** The published manifest asset of `release`: parsed, and the sha256 of its bytes (what the update review names). */
+export async function fetchPublished(source: ReleaseSource, release: string): Promise<{ raw: unknown; sha256: string }> {
+  if (!CORE_NAME.test(release)) throw new Refused(`${JSON.stringify(release.slice(0, 60))} is not a core release name`);
+  const bytes = await source.asset(release, `${release}.json`);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new Refused(`${release}'s published manifest is not JSON`);
+  }
+  return { raw, sha256: createHash("sha256").update(bytes).digest("hex") };
+}
+
+/** The checks every release passes before anything is pulled, in the order cheapest first. */
+export async function verifyManifest(raw: unknown, ctx: VerifyCtx): Promise<CoreManifest | NeedsSelfUpdate> {
+  if (!isRecord(raw)) throw new Refused("the published manifest is not a JSON object");
+  const name = raw.release;
+  if (typeof name !== "string" || !CORE_NAME.test(name)) throw new Refused("the published manifest does not name a core release");
+  if (ctx.origin === "kernel") {
+    if (!ctx.review) throw new Refused(`${name} has no update review`);
+    if (ctx.review.manifestSha256 !== ctx.assetSha256) throw new Refused(`the update review names another manifest than ${name}'s published one`);
+  }
+  const src = ctx.source;
+  const commit = await src.tagCommit(name);
+  if (!commit) throw new Refused(`${name} has no tag in ${DISTRO}`);
+  if (!(await src.onMain("distro", commit))) throw new Refused(`${name}'s tag commit ${short(commit)} is not on ${DISTRO} main`);
+  const text = await src.fileAt(commit, `core/releases/${name}.json`);
+  let file: unknown = null;
+  try {
+    file = text === null ? null : JSON.parse(text);
+  } catch {
+    file = null;
+  }
+  if (file === null) throw new Refused(`${name} has no readable core/releases/${name}.json at its tag`);
+  // Compared raw, before any parse could drop a key: the asset is the file at the tag plus the tag run's `tested` stamp.
+  const { tested, ...rest } = raw;
+  if (!isDeepStrictEqual(rest, file)) throw new Refused(`${name}'s published manifest is not the file at its tag`);
+  const runId = typeof tested === "string" ? RUN_URL.exec(tested)?.[1] : undefined;
+  if (!runId) throw new Refused(`${name} has no tested stamp from the release workflow`);
+  const run = await src.run(runId);
+  // The tag run stamps the asset while it is still going: checked again next time.
+  if (run.status !== "completed") throw new Error(`${name}'s release run is still running`);
+  const onTag = run.event === "push" || (run.event === "workflow_dispatch" && run.head_branch === name);
+  if (run.path !== WORKFLOW || run.head_sha !== commit || !onTag || run.conclusion !== "success") throw new Refused(`${name}'s tested stamp does not name a successful release-core run on its tag`);
+  const rel = await src.release(name);
+  if (rel.draft) throw new Refused(`${name} is not a published release`);
+  if (rel.prerelease && !ctx.explicit) throw new Refused(`${name} is a pre-release: it has not graduated`);
+  if (typeof raw.format === "number" && Number.isInteger(raw.format) && raw.format > FORMAT) {
+    const part = SelfUpdatePart.safeParse(raw);
+    if (!part.success) throw new Refused(`${name} is format ${raw.format} and names no updater binaries`);
+    return { needsSelfUpdate: true, release: name, updater: part.data.updater };
+  }
+  const parsed = CoreManifest.safeParse(raw);
+  if (!parsed.success) throw new Refused(`${name}'s manifest is invalid: ${parsed.error.issues[0]?.message ?? "unknown shape"}`);
+  const m = parsed.data;
+  const outside = untrustedImage(m);
+  if (outside) throw new Refused(`${name}'s ${outside} is outside ghcr.io/aiden-hq/ and is not a pinned upstream image`);
+  if (!(await src.onMain("product", m.kernel))) throw new Refused(`${name}'s kernel ${short(m.kernel)} is not on ${PRODUCT} main`);
+  if (!(await src.ciGreen(m.kernel))) throw new Refused(`ci-required on ${name}'s kernel ${short(m.kernel)} is not green`);
+  if (ctx.runningKernel && !(await src.descends(ctx.runningKernel, m.kernel))) throw new Refused(`${name}'s kernel ${short(m.kernel)} does not descend from the running kernel ${short(ctx.runningKernel)}: downgrades are refused`);
+  return m;
+}
+
+/** The ReleaseSource over GitHub's API and release downloads (unauthenticated: about ten calls per verification). */
+export function github(get: typeof fetch = fetch): ReleaseSource {
+  const call = async (url: string, accept: string): Promise<Response | null> => {
+    const r = await get(url, { headers: { accept, "user-agent": "aidenhq-updater" }, signal: AbortSignal.timeout(30_000) });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(`GET ${url}: ${r.status}`);
+    return r;
+  };
+  const json = async (path: string): Promise<Record<string, unknown> | null> => {
+    const r = await call(`https://api.github.com/${path}`, "application/vnd.github+json");
+    if (!r) return null;
+    const v: unknown = await r.json();
+    if (!isRecord(v)) throw new Error(`GET ${path}: not a JSON object`);
+    return v;
+  };
+  const found = async (path: string) => {
+    const v = await json(path);
+    if (!v) throw new Error(`GET ${path}: 404`);
+    return v;
+  };
+  const ahead = async (repo: string, base: string, head: string) => {
+    const c = await json(`repos/${repo}/compare/${base}...${head}`);
+    return c?.status === "ahead" || c?.status === "identical";
+  };
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  return {
+    async tagCommit(name) {
+      const ref = await json(`repos/${DISTRO}/git/ref/tags/${name}`);
+      const obj = ref && isRecord(ref.object) ? ref.object : null;
+      if (!obj || typeof obj.sha !== "string") return null;
+      if (obj.type !== "tag") return obj.sha;
+      const tag = await found(`repos/${DISTRO}/git/tags/${obj.sha}`);
+      return isRecord(tag.object) && typeof tag.object.sha === "string" ? tag.object.sha : null;
+    },
+    onMain: (repo, sha) => ahead(repo === "distro" ? DISTRO : PRODUCT, sha, "main"),
+    descends: (from, to) => ahead(PRODUCT, from, to),
+    async fileAt(commit, path) {
+      const r = await call(`https://api.github.com/repos/${DISTRO}/contents/${path}?ref=${commit}`, "application/vnd.github.raw+json");
+      return r ? r.text() : null;
+    },
+    async release(name) {
+      const r = await found(`repos/${DISTRO}/releases/tags/${name}`);
+      return { draft: r.draft !== false, prerelease: r.prerelease !== false };
+    },
+    async run(id) {
+      const r = await found(`repos/${DISTRO}/actions/runs/${id}`);
+      return { path: str(r.path), head_sha: str(r.head_sha), head_branch: typeof r.head_branch === "string" ? r.head_branch : null, event: str(r.event), status: str(r.status), conclusion: typeof r.conclusion === "string" ? r.conclusion : null };
+    },
+    async ciGreen(sha) {
+      const r = await found(`repos/${PRODUCT}/commits/${sha}/check-runs?check_name=ci-required&per_page=20`);
+      const runs = (Array.isArray(r.check_runs) ? r.check_runs : []).filter(isRecord);
+      const latest = runs.sort((a, b) => str(b.started_at).localeCompare(str(a.started_at)))[0];
+      return latest?.status === "completed" && latest.conclusion === "success";
+    },
+    async asset(release, file) {
+      const r = await call(`https://github.com/${DISTRO}/releases/download/${release}/${file}`, "application/octet-stream");
+      if (!r) throw new Error(`${release} has no asset ${file}`);
+      return new Uint8Array(await r.arrayBuffer());
+    },
+  };
+}

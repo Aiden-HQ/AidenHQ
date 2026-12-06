@@ -1,0 +1,110 @@
+// The updater's durable files in /var/lib/aidenhq/updater: state.json (the truth of the upgrade run), alerts.json (what the
+// owner is told, once per id) and the lock every entry holds. Each write is atomic and survives a power loss.
+import { dlopen, FFIType } from "bun:ffi";
+import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { z } from "zod";
+import { UpdaterState } from "./decide.ts";
+
+export const STATE_DIR = "/var/lib/aidenhq/updater";
+
+/** The file operations the store makes, so a test can see their order. */
+export interface Fs {
+  read(path: string): string | null;
+  /** Write and fsync a file. */
+  write(path: string, text: string): void;
+  rename(from: string, to: string): void;
+  fsyncDir(dir: string): void;
+}
+
+export const nodeFs: Fs = {
+  read(path) {
+    try {
+      return readFileSync(path, "utf8");
+    } catch (e) {
+      if (e instanceof Error && "code" in e && e.code === "ENOENT") return null;
+      throw e;
+    }
+  },
+  write(path, text) {
+    const fd = openSync(path, "w", 0o600);
+    try {
+      writeSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  },
+  rename: renameSync,
+  fsyncDir(dir) {
+    const fd = openSync(dir, "r");
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  },
+};
+
+/** Temp file, fsync, rename, then fsync of the parent directory so the rename itself is durable. */
+function writeAtomic(fs: Fs, path: string, text: string) {
+  fs.write(`${path}.tmp`, text);
+  fs.rename(`${path}.tmp`, path);
+  fs.fsyncDir(dirname(path));
+}
+
+const Alert = z.object({ id: z.string(), text: z.string(), at: z.string() });
+export type Alert = z.infer<typeof Alert>;
+const Alerts = z.array(Alert);
+
+export interface StateStore {
+  read(): Promise<UpdaterState | null>;
+  write(s: UpdaterState): Promise<void>;
+  alerts(): Promise<Alert[]>;
+  /** Records an alert for the owner; an id already recorded is not added again, so a resumed step never tells twice. */
+  alert(id: string, text: string): Promise<void>;
+}
+
+export function fileStore(dir: string, fs: Fs = nodeFs, now: () => Date = () => new Date()): StateStore {
+  const statePath = join(dir, "state.json");
+  const alertsPath = join(dir, "alerts.json");
+  const parse = <T>(schema: z.ZodType<T>, path: string): T | null => {
+    const text = fs.read(path);
+    if (text === null) return null;
+    const p = schema.safeParse(JSON.parse(text));
+    if (!p.success) throw new Error(`${path} is not a valid updater file: ${p.error.issues[0]?.message ?? "unknown shape"}`);
+    return p.data;
+  };
+  const alerts = async () => parse(Alerts, alertsPath) ?? [];
+  return {
+    read: async () => parse(UpdaterState, statePath),
+    write: async (s) => writeAtomic(fs, statePath, `${JSON.stringify(s, null, 2)}\n`),
+    alerts,
+    async alert(id, text) {
+      const list = await alerts();
+      if (list.some((a) => a.id === id)) return;
+      list.push({ id, text, at: now().toISOString() });
+      writeAtomic(fs, alertsPath, `${JSON.stringify(list, null, 2)}\n`);
+    },
+  };
+}
+
+/** Another holder has the lock: an update or another updater command is running. */
+export class Busy extends Error {}
+
+const LOCK_EX = 2;
+const LOCK_NB = 4;
+const openLibc = () => dlopen(process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
+let libc: ReturnType<typeof openLibc> | null = null;
+
+/** Runs `fn` holding the one updater lock (flock(2) on `<dir>/lock`, released when the process dies), or throws Busy. */
+export async function withLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  libc ??= openLibc();
+  const fd = openSync(join(dir, "lock"), "a", 0o600);
+  try {
+    if (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) !== 0) throw new Busy("an update or another updater command is running");
+    return await fn();
+  } finally {
+    closeSync(fd);
+  }
+}

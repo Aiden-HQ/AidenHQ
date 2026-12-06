@@ -1,0 +1,202 @@
+// The upgrade shell (plan p7 "Updater state machine"): records each phase in state.json before its step, asks the Host to do
+// it, and feeds the result to the reducer. The rollback rule: before `reopening` a failure goes back to the previous release;
+// from `reopening` on it only recovers forward. Callers hold the updater lock (withLock) around runUpgrade and resume.
+import { createHash } from "node:crypto";
+import { copyFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { type CoreManifest, type Phase, type StepResult, type UpdaterState, compareCore, dumpDue, next, preflight, resumeAction, runningOf, settled } from "./decide.ts";
+import { Refused, type ReleaseSource } from "./manifest.ts";
+import { Busy, type StateStore, nodeFs } from "./state.ts";
+
+/** What the updater does to the host. Each method throws on failure; the step's result carries the message. */
+export interface Host {
+  pull(images: string[]): Promise<void>;
+  /** Stop `kernel` and `launcher` (SIGTERM, 30 s grace). */
+  stop(): Promise<void>;
+  /** The one pre-upgrade dump: written to a .partial, checked, renamed; a failure deletes the .partial and keeps the old dump. */
+  dump(): Promise<void>;
+  /** Drop and recreate the database, then restore the dump into it. */
+  restoreDump(): Promise<void>;
+  /** The target image's `migrate`, run beside the stopped kernel. */
+  migrate(image: string): Promise<void>;
+  /** The highest id in core_meta.migrations (0 when the table is absent). */
+  installedSchema(): Promise<number>;
+  /** Render compose with this release's digests and start it. */
+  up(release: CoreManifest): Promise<void>;
+  /** The held kernel passed its gate (`aidenhq prepared`) within the time. */
+  prepared(timeoutMs: number): Promise<void>;
+  /** `aidenhq open --release <r>` on the target image: inserts its reopen row (idempotent). */
+  open(release: string): Promise<void>;
+  /** /ready answered 200 within the time. */
+  ready(timeoutMs: number): Promise<void>;
+  verifyRoute(): Promise<{ ok: true } | { ok: false; hop: string }>;
+  /** Switch the exposure to `local` after its route failed. */
+  exposeLocal(): Promise<void>;
+  disk(): Promise<{ free: number; total: number }>;
+  dbBytes(): Promise<number>;
+  missingImageBytes(images: string[]): Promise<number>;
+  /** Remove unused images outside these releases. */
+  prune(keep: CoreManifest[]): Promise<void>;
+  /** `sha256:<hex>` of the running updater binary. */
+  selfDigest(): Promise<string>;
+  /** Replace the updater binary with the release's (replaceBinary). */
+  selfReplace(release: string, sha256: string): Promise<void>;
+}
+
+/** The updater replaced its binary: the process exits with EXIT_RESTART and systemd starts the new one, which resumes. */
+export class Restart extends Error {}
+export const EXIT_RESTART = 75;
+const GATE_MS = 180_000;
+
+export const archKey = (): "linux-amd64" | "linux-arm64" => (process.arch === "arm64" ? "linux-arm64" : "linux-amd64");
+const images = (m: CoreManifest) => Object.values(m.images);
+const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+async function settle(host: Host, store: StateStore, s: UpdaterState) {
+  try {
+    const route = await host.verifyRoute();
+    if (!route.ok) {
+      await host.exposeLocal();
+      await store.alert(`${s.to.release}:route`, `${s.to.release} is installed, but its route failed (${route.hop}): the board is now on local only.`);
+    }
+  } catch (e) {
+    await store.alert(`${s.to.release}:route`, `${s.to.release} is installed, but its route could not be checked: ${why(e)}`);
+  }
+  try {
+    await host.prune(s.from ? [s.to, s.from] : [s.to]);
+  } catch (e) {
+    await store.alert(`${s.to.release}:prune`, `Pruning old images after ${s.to.release} failed: ${why(e)}`);
+  }
+  await store.alert(`${s.to.release}:good`, `AidenHQ is updated to ${s.to.release}.`);
+}
+
+async function step(host: Host, store: StateStore, s: UpdaterState): Promise<StepResult> {
+  try {
+    switch (s.phase) {
+      case "verified": {
+        const want = s.to.updater[archKey()];
+        if ((await host.selfDigest()) === want) return { ok: true };
+        if (s.replaced) return { ok: false, why: `the updater replaced itself but is still not ${s.to.release}'s binary` };
+        await host.selfReplace(s.to.release, want);
+        return { ok: true, restart: true };
+      }
+      case "preflight": {
+        const due = dumpDue(s.to, await host.installedSchema());
+        const disk = await host.disk();
+        const sizes = { ...disk, missingImages: await host.missingImageBytes(images(s.to)), dbBytes: due ? await host.dbBytes() : 0, dumpDue: due };
+        const pf = preflight(sizes);
+        return pf.ok ? { ok: true, dumpDue: due } : pf;
+      }
+      case "pulled":
+        await host.pull(images(s.to));
+        break;
+      case "stopped":
+        await host.stop();
+        break;
+      case "dumped":
+        await host.dump();
+        break;
+      case "migrated":
+        await host.migrate(s.to.images.aidenhq ?? "");
+        break;
+      case "started":
+        await host.up(s.to);
+        break;
+      case "prepared":
+        await host.prepared(GATE_MS);
+        break;
+      case "reopening":
+        await host.open(s.to.release);
+        await host.ready(GATE_MS);
+        break;
+      case "good":
+        await settle(host, store, s);
+        break;
+      case "rollback":
+        await host.stop();
+        if (s.dumped) await host.restoreDump();
+        break;
+      // The previous release (its reopen row is in its database) opens by itself.
+      case "restored":
+      case "reverting":
+        if (s.from) {
+          await host.up(s.from);
+          await host.ready(GATE_MS);
+        }
+        break;
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, why: why(e) };
+  }
+}
+
+function tell(store: StateStore, s: UpdaterState) {
+  const running = s.from?.release ?? "nothing";
+  if (s.phase === "failed") return store.alert(`${s.to.release}:failed`, `The update to ${s.to.release} failed and will not be retried automatically (${s.why}). ${running} keeps running.`);
+  if (s.phase === "failed_forward") return store.alert(`${s.to.release}:failed_forward`, `${s.to.release} is installed but did not become ready (${s.why}). It stays installed: the fix goes forward.`);
+  if (s.phase === "failed_hard") return store.alert(`${s.to.release}:failed_hard`, `The update to ${s.to.release} failed and ${running} could not be started again (${s.why}). Run the installer again to repair.`);
+  return Promise.resolve();
+}
+
+async function drive(host: Host, store: StateStore, from: UpdaterState, now: () => Date): Promise<UpdaterState> {
+  let s = from;
+  for (;;) {
+    s = { ...s, at: now().toISOString() };
+    await store.write(s);
+    if (settled(s)) {
+      await tell(store, s);
+      return s;
+    }
+    const r = await step(host, store, s);
+    s = next(s, r);
+    if (r.ok && r.restart) {
+      await store.write(s);
+      throw new Restart(`the updater replaced itself for ${s.to.release}`);
+    }
+  }
+}
+
+export type RunOpts = { origin: UpdaterState["origin"]; manifestSha256: string; force?: boolean; now?: () => Date };
+
+/** Starts an upgrade to a verified release and runs it to a settled state. */
+export async function runUpgrade(host: Host, store: StateStore, target: CoreManifest, o: RunOpts): Promise<UpdaterState> {
+  const cur = await store.read();
+  if (cur && !settled(cur)) throw new Busy(`the update to ${cur.to.release} is unfinished (${cur.phase}): it resumes first`);
+  const from = cur ? runningOf(cur) : null;
+  const force = o.force === true;
+  if (target.upgrade === "manual" && o.origin !== "install") throw new Refused(`${target.release} is a manual upgrade: run the installer to perform it`);
+  if (force && from?.release !== target.release) throw new Refused(`force re-runs only the running release, not ${target.release}`);
+  if (!force && from && compareCore(target.release, from.release) <= 0) throw new Refused(`${target.release} is not newer than the running ${from.release}`);
+  const start: UpdaterState = { phase: "verified", to: target, from, origin: o.origin, manifestSha256: o.manifestSha256, force, dumpDue: false, dumped: false, replaced: false, why: null, at: "" };
+  return drive(host, store, start, o.now ?? (() => new Date()));
+}
+
+/** At updater start (a reboot, a kill, the restart after a self-update): carry an unfinished run on from its recorded phase. */
+export async function resume(host: Host, store: StateStore, now: () => Date = () => new Date()): Promise<UpdaterState | null> {
+  const s = await store.read();
+  if (!s || settled(s)) return s;
+  if (s.phase === "good") return drive(host, store, s, now);
+  const p: Phase = resumeAction(s, s.phase === "migrated" ? await host.installedSchema() : 0);
+  // resumeAction maps an in-flight phase to an in-flight phase; the guard only narrows the type.
+  if (p === "good" || p === "failed" || p === "failed_forward" || p === "failed_hard") return s;
+  return drive(host, store, { ...s, phase: p }, now);
+}
+
+/** The self-update: download the release's updater binary, check its sha256, run its selftest, keep the old one as .prev and
+ * rename the new one over it. The caller exits with EXIT_RESTART. */
+export async function replaceBinary(o: { source: ReleaseSource; release: string; sha256: string; bin: string; stateDir: string }): Promise<void> {
+  const bytes = await o.source.asset(o.release, `aidenhq-updater-${archKey()}`);
+  const got = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  if (got !== o.sha256) throw new Error(`the downloaded updater is ${got}, not ${o.sha256}`);
+  const fresh = `${o.bin}.new`;
+  writeFileSync(fresh, bytes, { mode: 0o755 });
+  const test = Bun.spawnSync([fresh, "selftest", "--dir", o.stateDir], { timeout: 30_000, stdout: "pipe", stderr: "pipe" });
+  if (test.exitCode !== 0) {
+    rmSync(fresh, { force: true });
+    throw new Error(`the new updater failed its selftest: ${test.stderr.toString().trim().slice(0, 300)}`);
+  }
+  copyFileSync(o.bin, `${o.bin}.prev`);
+  nodeFs.rename(fresh, o.bin);
+  nodeFs.fsyncDir(dirname(o.bin));
+}
