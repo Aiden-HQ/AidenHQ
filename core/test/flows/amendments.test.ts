@@ -129,12 +129,22 @@ test("keyed reservation bills once", async () => {
   const limits = { dayUsd: 1, monthUsd: 100 };
   const keyed = (key: string, usd: number) => db.store.tx((tx) => reserveKeyed(tx, f.ws, { key, component: "search", estimateUsd: usd }, limits));
   expect(await keyed("embed:big", 1.5)).toMatchObject({ kind: "refused", code: "spend_limit" });
-  const first = await keyed("embed:q:1", 0.1);
-  expect(await keyed("embed:q:1", 0.1)).toEqual(first);
+  // Only the fresh claimant calls the provider; a racing or later caller gets the recorded row.
+  let provider = 0;
+  const embed = async (key: string) => {
+    const r = await keyed(key, 0.1);
+    if ("fresh" in r && r.fresh) provider += 1;
+    return r;
+  };
+  const go = latch();
+  const [first, second] = await Promise.all([go.promise.then(() => embed("embed:q:1")), go.promise.then(() => embed("embed:q:1")), go.resolve()]);
+  expect(provider).toBe(1);
+  expect(second && "id" in second && first && "id" in first && second.id === first.id).toBe(true);
   await db.store.tx((tx) => settleKeyed(tx, f.ws, "embed:q:1", { model: "e", costUsd: 0.05, tokens: {} }));
   await db.store.tx((tx) => settleKeyed(tx, f.ws, "embed:q:1", { model: "e", costUsd: 0.07, tokens: {} }));
   expect(await settledRows(db.store, f.ws)).toEqual([{ status: "settled", usd: 0.05, attempt_id: null }]);
-  expect(await keyed("embed:q:1", 0.1)).toEqual(first);
+  expect(await embed("embed:q:1")).toMatchObject({ fresh: false, status: "settled" });
+  expect(provider).toBe(1);
   // The keyed path and a model call race for the last room: exactly one gets through.
   await db.store.tx((tx) => tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 0.75)", [f.ws]));
   let calls = 0;
@@ -145,7 +155,7 @@ test("keyed reservation bills once", async () => {
   ]);
   gate.resolve();
   const [k, m] = await both;
-  const keyedWon = k?.status === "fulfilled" && "id" in k.value;
+  const keyedWon = k?.status === "fulfilled" && "fresh" in k.value && k.value.fresh;
   expect([keyedWon, m?.status === "fulfilled"].filter(Boolean)).toHaveLength(1);
   expect(calls).toBe(keyedWon ? 0 : 1);
 });
@@ -513,7 +523,6 @@ test("max_parallel holds spawns", async () => {
   const tasks = await Promise.all(filed);
   await passes;
   await until("two runs", async () => release.size === 2);
-  await Bun.sleep(300);
   await x.core.pass();
   const live = await x.q("select task_id from core.pending where agent_id = $1 and live_run is not null", [a]);
   expect(live).toHaveLength(2);
@@ -581,4 +590,85 @@ test("retention keeps a write whose delivery is unknown", async () => {
   expect((await x.q("select state from core.writes where id = $1", [write.id]))[0]?.state).toBe("unknown");
   expect(await x.q("select 1 from core.attempts where id = $1", [write.attempt_id])).toHaveLength(1);
   expect(await x.tx((t) => x.core.writes.resolveUnknown(t.tx, t.ws, write.id, "failed", { user: x.ownerId }))).toEqual({ id: write.id });
+});
+
+test("an own-task close waits while newer input is owed", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const x = w;
+  const gate = latch();
+  const seen: number[] = [];
+  w.bodies.set(a, async (ctx) => {
+    seen.push(ctx.inputs.length);
+    if (seen.length === 1) await gate.promise;
+    return { close: "done" };
+  });
+  const task = await x.task(a);
+  await until("the first run", async () => seen.length === 1);
+  await x.tx((t) => comment(t, task, { body: "one more thing", by: x.owner }));
+  gate.resolve();
+  await x.settled(task, 2);
+  // The first run's close gave way to the comment; the second run, which read it, closed the task.
+  expect(seen).toEqual([1, 1]);
+  expect((await x.q("select status from core.tasks where id = $1", [task]))[0].status).toBe("done");
+  expect((await x.attempts(task)).map((r) => r.state)).toEqual(["done", "done"]);
+});
+
+test("a held decision: its self-task sends after approval, it outlives the parent's run, and it expires on its own", async () => {
+  const gate: SendGate = async () => "escalate";
+  const { agent, calls, world: x } = await writer({ access: "write", gate });
+  const results = new Map<string, ToolResult>();
+  x.bodies.set(agent, async (ctx) => {
+    const made = ctx.inputs.flatMap((n) => {
+      const d = z.object({ kind: z.literal("decision.made"), write: z.string(), decision: z.string() }).safeParse(n.body);
+      return d.success ? [d.data] : [];
+    })[0];
+    if (made) {
+      if (made.decision === "approve") results.set(`resume:${made.write}`, await ctx.tool("resume", { resume: z.uuid().brand<"WriteId">().parse(made.write) }));
+      return {};
+    }
+    const title = (await x.q("select title from core.tasks where id = $1", [ctx.task]))[0].title;
+    results.set(title, await ctx.tool("w", { connection: "chat", tool: "send", args: { text: title }, detachDelivery: true }));
+    return {};
+  });
+  const other = await x.agent("other");
+  const chat = await x.task(agent, { title: "chat" });
+  await x.settled(chat);
+  const [write] = await x.q("select * from core.writes where task_id = $1", [chat]);
+  const [dec] = await x.q("select * from core.decisions where write_id = $1", [write.id]);
+  expect(dec.task_id).toBe(write.wait_task);
+  // Reassigning the chat task does not cancel the decision its self-task holds.
+  await x.tx((t) => assign(t, chat, { to: { agent: other }, by: x.owner, authority: "owner" }));
+  expect((await x.q("select state from core.decisions where id = $1", [dec.id]))[0].state).toBe("pending");
+  await x.tx((t) => x.core.writes.decide(t.tx, t.ws, dec.id, { digest: dec.digest, decision: "approve", by: { user: x.ownerId }, via: "board" }));
+  await until("the self-task sends", async () => results.get(`resume:${write.id}`));
+  expect(results.get(`resume:${write.id}`)).toEqual({ kind: "ok", result: { id: "m1" } });
+  expect(calls).toEqual([{ text: "chat" }]);
+  expect((await x.q("select state, effect_key from core.writes where id = $1", [write.id]))[0]).toEqual({ state: "delivered", effect_key: write.effect_key });
+
+  // With no owner action, the next held decision expires at its deadline and its self-task hears so.
+  const second = await x.task(agent, { title: "second" });
+  await x.settled(second);
+  const [w2] = await x.q("select * from core.writes where task_id = $1", [second]);
+  await x.q("update core.decisions set expires_at = now() - interval '1 second' where write_id = $1", [w2.id]);
+  await x.core.writes.reconcileSends();
+  expect((await x.q("select state from core.decisions where write_id = $1", [w2.id]))[0].state).toBe("expired");
+  await x.settled(w2.wait_task);
+  expect((await x.q("select body from core.inputs where task_id = $1", [w2.wait_task])).map((r) => r.body)).toEqual([{ kind: "decision.made", write: w2.id, decision: "expired" }]);
+  expect(calls).toHaveLength(1);
+});
+
+test("a destructive chat write the reviewer escalates is held, never parks the chat", async () => {
+  const { agent, calls, world: x } = await writer({ access: "write", review: async () => ({ decision: "escalate", reason: "deletes data" }) });
+  const results: ToolResult[] = [];
+  x.bodies.set(agent, async (ctx) => (results.push(await ctx.tool("drop", { connection: "chat", tool: "drop", args: {}, detachDelivery: true })), {}));
+  const task = await x.task(agent);
+  await x.settled(task);
+  expect((await x.attempts(task))[0]?.state).toBe("done");
+  const [write] = await x.q("select * from core.writes where task_id = $1", [task]);
+  const [held] = await x.q("select number, status from core.tasks where id = $1", [write.wait_task]);
+  expect(results).toEqual([{ kind: "failed", error: `awaiting_owner: chat.drop; followed up on task ${held.number}` }]);
+  expect(held.status).toBe("waiting_owner");
+  expect((await x.q("select status from core.tasks where id = $1", [task]))[0].status).toBe("open");
+  expect(calls).toHaveLength(0);
 });

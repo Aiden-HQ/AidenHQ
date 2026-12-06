@@ -13,6 +13,7 @@ export {
   TASK_USD,
   type BilledOpts,
   type BillingDeps,
+  type KeyedStatus,
   type Limits,
   type ModelAttempt,
   type ModelStep,

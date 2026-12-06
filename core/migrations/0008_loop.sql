@@ -71,6 +71,7 @@ create table core.contexts (
   tail jsonb not null,
   at timestamptz not null default now(),
   primary key (workspace_id, work_item),
+  foreign key (workspace_id, work_item) references core.work_items (workspace_id, id),
   foreign key (workspace_id, prefix_rev) references core.context_prefixes (workspace_id, rev)
 );
 

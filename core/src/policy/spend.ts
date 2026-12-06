@@ -164,27 +164,35 @@ export async function stampGeneration(tx: Tx, ws: WorkspaceId, reservationId: st
   await tx.query("update core.spend set generation_id = $3 where workspace_id = $1 and id = $2 and status = 'reserved'", [ws, reservationId, generationId]);
 }
 
-// A call refused before any generation started (402, 401, 4xx, connect error, 5xx with no generation id) cost nothing.
+// A call refused before any generation started (402, 401, 4xx, connect error, 5xx with no generation id) cost nothing,
+// even when a retry or the reconciler already closed its reservation at the estimate.
 export async function releaseUnstarted(tx: Tx, ws: WorkspaceId, reservationId: string): Promise<void> {
   await tx.query(
-    "update core.spend set status = 'settled', cost_usd = 0, tokens = '{}' where workspace_id = $1 and id = $2 and status = 'reserved' and generation_id is null",
+    "update core.spend set status = 'settled', cost_usd = 0, tokens = '{}' where workspace_id = $1 and id = $2 and status in ('reserved', 'estimated') and generation_id is null",
     [ws, reservationId],
   );
 }
 
-// A workspace reservation with no attempt (search embeddings): the install's day and month limits, no task cap. A key
-// already reserved or settled returns its row, so a retry never bills twice.
-export async function reserveKeyed(tx: Tx, ws: WorkspaceId, o: { key: string; component: string; estimateUsd: number }, limits: Limits): Promise<{ id: string } | Refusal> {
+export type KeyedStatus = "reserved" | "settled" | "interrupted" | "estimated";
+// A workspace reservation with no attempt (search embeddings): the install's day and month limits, no task cap. Only a
+// `fresh` reservation may call the provider; a key already held returns its recorded row and status, so a retry or a
+// racing caller never pays twice.
+export async function reserveKeyed(
+  tx: Tx,
+  ws: WorkspaceId,
+  o: { key: string; component: string; estimateUsd: number },
+  limits: Limits,
+): Promise<{ id: string; fresh: boolean; status: KeyedStatus } | Refusal> {
   const fits = await fitsInstall(tx, o.estimateUsd, limits);
   // Read after the lock, so a racing reservation of the same key is seen.
-  const { rows: had } = await tx.query("select id from core.spend where workspace_id = $1 and effect_key = $2 and attempt_id is null", [ws, o.key]);
-  if (had[0]) return { id: z.string().parse(had[0].id) };
+  const { rows: had } = await tx.query("select id, status from core.spend where workspace_id = $1 and effect_key = $2 and attempt_id is null", [ws, o.key]);
+  if (had[0]) return { id: z.string().parse(had[0].id), fresh: false, status: z.enum(["reserved", "settled", "interrupted", "estimated"]).parse(had[0].status) };
   if (!fits) return refuse("spend_limit", "the install's spend limit would be exceeded by this call");
   const { rows } = await tx.query(
     "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, component) values ($1, $2, $3, 1, 'reserved', $4, $3) returning id",
     [ws, o.key, o.component, o.estimateUsd],
   );
-  return { id: z.string().parse(rows[0]?.id) };
+  return { id: z.string().parse(rows[0]?.id), fresh: true, status: "reserved" };
 }
 
 export async function settleKeyed(tx: Tx, ws: WorkspaceId, key: string, r: Receipt): Promise<void> {

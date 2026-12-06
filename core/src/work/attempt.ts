@@ -17,6 +17,7 @@ import {
   createTask,
   emit,
   enqueue,
+  lockQuestions,
   notice,
   recordEffect,
   RequesterRow,
@@ -298,6 +299,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         return await ctx.step("finish", () =>
           tx(async (w): Promise<Outcome> => {
             await lockTask(w.tx, ref);
+            if (out.close) await lockQuestions(w, i.task);
             const done = await w.tx.query(
               `update core.attempts a set state = 'done', outcome = '{"kind":"done"}', waiting = null, ended_at = $4
                from core.tasks t, core.agents g
@@ -308,15 +310,16 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             );
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: "stale_authority", actor });
             if (out.reply) await comment(w, i.task, { body: out.reply, by: actor, effect: key("finish:reply") });
-            await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
+            const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
             // The requesting agent hears the answer in this same transaction; a child ending NO_REPLY tells nobody.
             const requester = out.reply ? await requesterOf(w, i.task) : undefined;
             if (out.reply && requester?.kind === "agent") {
               const body = { kind: "child.done", child: i.task, reply: out.reply };
               await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, input: { sender: actor, authority: ref.authority, body } });
             }
-            // After P3, so the close supersedes only a run P3 spawned, never this one.
-            if (out.close) await close(w, i.task, out.close, actor);
+            // After P3, and only when nothing newer is owed: input that arrived during the run is the next item's, and closing
+            // now would ack it unread.
+            if (out.close && next.revision <= next.acked) await close(w, i.task, out.close, actor);
             await emit(w, "attempt.done", { actor, task: i.task, sourceId: `attempt.done:${ref.attempt}` });
             return { kind: "done" };
           }),

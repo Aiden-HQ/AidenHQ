@@ -16,7 +16,8 @@ export type ToolCall = { connection: string; tool: string; args: unknown };
 export type ToolResult = { kind: "ok"; result: unknown } | { kind: "refused"; code: string; why: string } | { kind: "failed"; error: string } | { kind: "unknown" };
 // `detachDelivery` (owner chat): a delivery that lands `unknown`, or a send the gate escalates, is held by a self-task
 // and the call returns at once, so the calling task never waits on the owner.
-export type ToolStep = (name: string, call: ToolCall & { detachDelivery?: boolean }) => Promise<ToolResult>;
+// `resume`: the self-task holding a detached decision sends that write after the owner approved it.
+export type ToolStep = (name: string, call: (ToolCall & { detachDelivery?: boolean }) | { resume: WriteId }) => Promise<ToolResult>;
 export type WaitOn = { kind: "decision"; run: string; wait: string; decision: string } | { kind: "delivery"; run: string; wait: string; write: WriteId };
 // A wait a self-task holds for a write made on another task: no run waits on it.
 export type DetachedWait = { kind: "decision"; wait: string; decision: string; write: WriteId } | { kind: "delivery"; wait: string; write: WriteId };
@@ -26,6 +27,8 @@ export type TaskWaits = {
   // Ends the task's wait only when it is this exact wait, so resolving an older write never releases a newer one. `by`
   // is whoever ended it; a detached wait's end becomes that actor's input to the self-task's agent.
   resumed(tx: Tx, ws: WorkspaceId, task: TaskId, wait: string, payload: unknown, by?: Actor): Promise<void>;
+  // The running attempt's own task holds a detached wait (an unknown delivery of a write it resumed).
+  hold(tx: Tx, ws: WorkspaceId, task: TaskId, wait: DetachedWait): Promise<void>;
   detach(
     tx: Tx,
     ws: WorkspaceId,

@@ -2,7 +2,7 @@ import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import { createIdentity } from "../identity/index.ts";
 import type { AttemptRef, Refusal, WorkspaceId } from "../kinds/index.ts";
-import { authorize, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type Limits, type Receipt, type TrueUp } from "../policy/index.ts";
+import { authorize, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type Limits, type Receipt, type TrueUp } from "../policy/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type WorkDeps } from "../work/index.ts";
@@ -46,7 +46,7 @@ const escalate: ReviewHook = async () => ({ decision: "escalate", reason: "no re
 // Policy's paid-call paths bound to this install's store, limits and true-up.
 export type Billing = {
   billedCall<T>(ref: AttemptRef, step: string, o: BilledOpts<T>): Promise<T>;
-  reserveKeyed(tx: Tx, ws: WorkspaceId, o: { key: string; component: string; estimateUsd: number }): Promise<{ id: string } | Refusal>;
+  reserveKeyed(tx: Tx, ws: WorkspaceId, o: { key: string; component: string; estimateUsd: number }): Promise<{ id: string; fresh: boolean; status: KeyedStatus } | Refusal>;
   settleKeyed(tx: Tx, ws: WorkspaceId, key: string, receipt: Receipt): Promise<void>;
 };
 

@@ -180,15 +180,20 @@ export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor)
   return state;
 }
 
-// A child's question waits for the requester who was asked; once that task is reassigned or closed nobody can answer it
-// as asked, so the child's wait ends as expired and its attempt decides what to do next.
-async function expireQuestions(w: W, parent: TaskId) {
-  const { rows } = await w.tx.query(
+// Locks the children waiting on a question to `parent`: a transaction that may close `parent` takes these before the
+// event head, the order a child's own transitions use.
+export const lockQuestions = (w: W, parent: TaskId) =>
+  w.tx.query(
     `select id, waiting_on->>'wait' as wait from core.tasks
      where workspace_id = $1 and parent_id = $2::uuid and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'task' = $2::uuid::text
      order by id for no key update`,
     [w.ws, parent],
   );
+
+// A child's question waits for the requester who was asked; once that task is reassigned or closed nobody can answer it
+// as asked, so the child's wait ends as expired and its attempt decides what to do next.
+async function expireQuestions(w: W, parent: TaskId) {
+  const { rows } = await lockQuestions(w, parent);
   for (const r of rows) {
     const wait = z.string().parse(r.wait);
     const payload = JSON.stringify({ expired: true });
@@ -235,10 +240,11 @@ async function supersede(w: W, run: string) {
   await w.tx.query("update core.attempts set state = 'superseded', waiting = null, ended_at = $3, why = 'reassigned or closed' where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, run, w.now()]);
   await w.engine.cancel(w.tx, run);
   await w.tx.query(
-    "update core.decisions d set state = 'cancelled' from core.writes x where d.workspace_id = $1 and x.workspace_id = $1 and x.id = d.write_id and x.attempt_id = $2 and d.state = 'pending'",
+    "update core.decisions d set state = 'cancelled' from core.writes x where d.workspace_id = $1 and x.workspace_id = $1 and x.id = d.write_id and x.attempt_id = $2 and d.state = 'pending' and x.wait_task is null",
     [w.ws, run],
   );
-  await w.tx.query("update core.writes set state = 'cancelled', updated_at = now() where workspace_id = $1 and attempt_id = $2 and state = 'awaiting_decision'", [w.ws, run]);
+  // A decision a self-task holds outlives the run that made the write: the owner still decides it there.
+  await w.tx.query("update core.writes set state = 'cancelled', updated_at = now() where workspace_id = $1 and attempt_id = $2 and state = 'awaiting_decision' and wait_task is null", [w.ws, run]);
 }
 
 // `due` delays the assignee's first input (a reminder); `markers` let a source conversation find the task later.
@@ -379,6 +385,9 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
       const body = on.kind === "delivery" ? { kind: "delivery.resolved", write: on.write, outcome: ended.outcome } : { kind: "decision.made", write: on.write, decision: ended.decision };
       const detached = on.run === undefined && by ? { sender: by, authority: await authorityFor(w, by), body } : undefined;
       await applyTask(w, task, { kind: on.kind === "decision" ? "decided" : "delivery_resolved", payload, ...(detached ? { detached } : {}) }, by);
+    },
+    async hold(tx, ws, task, wait) {
+      await waitOn(at(tx, ws), task, wait);
     },
     // A self-task under `parent`, already waiting on the owner for a write made elsewhere; once per effect key.
     async detach(tx, ws, o) {
