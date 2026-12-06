@@ -7,7 +7,7 @@ import { catalogOf } from "./catalog.ts";
 import { gateOf } from "./decide.ts";
 import { coreTools } from "./executor.ts";
 import type { SettingsPorts } from "./kinds.ts";
-import { autonomyIn, limitsIn } from "./live.ts";
+import { autonomyIn, limitsIn, loginIn } from "./live.ts";
 import { ctxOf, read, revisions, save, undo, type Change, type SaveInput, type Via } from "./revisions.ts";
 
 export { reviewWrapper } from "./authority.ts";
@@ -17,7 +17,7 @@ export { classify, gateOf, numberProblem, SettingDecl, shapeProblem, Subject, su
 export { CORE_CONNECTION, installCoreTools } from "./executor.ts";
 export { startHostApply, type HostConfig, type HostResult, type UpdaterClient } from "./host-apply.ts";
 export type { SettingsPorts } from "./kinds.ts";
-export { moduleScope, signatureOf, startSettingsView, type SettingsView } from "./live.ts";
+export { moduleScope, signatureOf, startSettingsView, type LoginPolicy, type SettingsView } from "./live.ts";
 export { seedDefault, type Change, type SaveRefusal, type Via } from "./revisions.ts";
 
 /** No modules loaded and no ceilings: the core alone, until phase 3a's registry is bound. */
@@ -72,6 +72,8 @@ export function createSettings(store: Store, ports: SettingsPorts, now: () => Da
       store.tx(async (tx) => (await tx.query("set transaction isolation level repeatable read"), read(tx, ws, subjects, ctx(ws)))),
     revisions: (ws: WorkspaceId, o: { subject?: string; limit: number }) => store.tx((tx) => revisions(tx, ws, o)),
     limits: (tx: Tx, ws: WorkspaceId) => limitsIn(tx, ws, catalog(ws)),
+    // The sign-in policy, read where a session is issued: a committed switch binds the next sign-in.
+    login: (tx: Tx, ws: WorkspaceId) => loginIn(tx, ws, catalog(ws)),
     gate,
     route,
     tools: core.ports,
