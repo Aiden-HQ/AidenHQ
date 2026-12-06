@@ -13,6 +13,7 @@ import { maskSecrets } from "./mask.ts";
 
 export type TapeMode = { record: string } | { replay: string };
 export type Tape = {
+  // `key` is the seam's own, already free of secrets (`requestKey` masks the URL structurally): it is written as given.
   // Records `live()`'s answer under `key`, or (replaying) answers with the next one recorded under it.
   // `keep`, when given, is what of the live answer is written (the caller still gets the whole live answer).
   call(key: string, req: Json, live: () => Promise<Json>, keep?: (res: Json) => Json): Promise<Json>;
@@ -67,7 +68,7 @@ export function openTape(mode: TapeMode): Tape {
     return {
       async call(key, req, live, keep) {
         const res = await live();
-        lines.push(JSON.stringify({ key: maskSecrets(key), req: scrub(req), res: scrub(keep ? keep(res) : res) }));
+        lines.push(JSON.stringify({ key, req: scrub(req), res: scrub(keep ? keep(res) : res) }));
         return res;
       },
       unused: () => [],
@@ -82,9 +83,8 @@ export function openTape(mode: TapeMode): Tape {
   for (const l of readTape(mode.replay)) queue.set(l.key, [...(queue.get(l.key) ?? []), l.res]);
   return {
     async call(key) {
-      const k = maskSecrets(key);
-      const next = queue.get(k)?.shift();
-      if (next === undefined) throw new Error(`the tape has no recorded answer for ${k}`);
+      const next = queue.get(key)?.shift();
+      if (next === undefined) throw new Error(`the tape has no recorded answer for ${key}`);
       return next;
     },
     unused: () => [...queue].flatMap(([k, rest]) => rest.map(() => k)),

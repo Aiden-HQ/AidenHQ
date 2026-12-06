@@ -84,7 +84,8 @@ test("a tape keys what changes the answer and redacts what names a credential", 
   };
   const request: Req = async (url, o) => {
     const a = answers[o.headers["If-None-Match"] ?? ""] ?? { status: 500, body: "" };
-    return { status: a.status, headers: { "set-cookie": `page=${url.searchParams.get("page") ?? ""}` }, body: Buffer.from(a.body) };
+    const page = url.searchParams.get("page") ?? "";
+    return { status: a.status, headers: { "set-cookie": `page=${page}` }, body: Buffer.from(a.status === 200 ? `${a.body.slice(0, -1)},"page":${page}}` : a.body) };
   };
   const rec = openTape({ record: path });
   const taped = withTape(request, rec);
@@ -99,10 +100,11 @@ test("a tape keys what changes the answer and redacts what names a credential", 
   for (const leak of ["opaque-value", "abcdefghijklmnopqrstuvwxyz0123", "set-cookie", '"x"']) expect(text).not.toContain(leak);
 
   const play = withTape(request, openTape({ replay: path }));
-  // Distinct pages stay distinct after masking, and a conditional request gets its own answer.
-  expect((await play(u(2), { method: "GET", headers: {} })).status).toBe(200);
+  // Distinct pages stay distinct after masking (asked in reverse order), and a conditional request gets its own answer.
+  const pageOf = (b: Buffer) => z.object({ page: z.number() }).parse(JSON.parse(b.toString("utf8"))).page;
+  expect(pageOf((await play(u(2), { method: "GET", headers: {} })).body)).toBe(2);
   expect((await play(u(1), { method: "GET", headers: { "If-None-Match": '"e1"' } })).status).toBe(304);
-  expect((await play(u(1), { method: "GET", headers: {} })).status).toBe(200);
+  expect(pageOf((await play(u(1), { method: "GET", headers: {} })).body)).toBe(1);
 });
 
 test("one tape serves the legacy fetch and the kernel's request alike", async () => {
