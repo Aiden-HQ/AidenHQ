@@ -191,6 +191,7 @@ connections:
     guide: "A product bug as a one-click new-issue link on the product repo, for the owner to submit, when GitHub isn't connected."
     tools:
       read: [github_issue_link]
+      named: [github_issue_link]
   github_official:
     transport:
       kind: mcp

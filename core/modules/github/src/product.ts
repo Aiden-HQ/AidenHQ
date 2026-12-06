@@ -118,14 +118,17 @@ const TRIM_NOTE = "\n\n[trimmed to fit a link]";
 function issueLink(repo: string, a: Report, terms: string[]): { url: string; trimmed: boolean } {
   if (a.comments_on) throw new Refused("comments_on needs GitHub connected: a prefilled link can only open a new issue, never comment on an existing one; with GitHub connected, github_product_issue files it there");
   const title = scrubText(a.title, terms);
-  const full = scrubText(`${reportBody(a)}\n\nFingerprint: ${a.fingerprint}`, terms);
+  const marker = `\n\nFingerprint: ${a.fingerprint}`;
+  const report = scrubText(reportBody(a), terms);
+  const full = report + marker;
   const hits = scrubProblems(`${title}\n${full}`, terms);
   if (hits.length) throw new Refused(`owner data can't go into a public issue; redact these and try again: ${hits.join("; ")}`);
   const link = (body: string) => `https://github.com/${repo}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
   if (link(full).length <= MAX_LINK) return { url: link(full), trimmed: false };
-  const cut = (n: number) => full.slice(0, n).replace(/[\ud800-\udbff]$/, "") + TRIM_NOTE;
+  // A cut shortens the report, never the fingerprint marker that closes it (a later report dedupes on it).
+  const cut = (n: number) => report.slice(0, n).replace(/[\ud800-\udbff]$/, "") + TRIM_NOTE + marker;
   let lo = 0;
-  for (let hi = full.length; lo < hi; ) {
+  for (let hi = report.length; lo < hi; ) {
     const mid = Math.ceil((lo + hi) / 2);
     if (link(cut(mid)).length <= MAX_LINK) lo = mid;
     else hi = mid - 1;

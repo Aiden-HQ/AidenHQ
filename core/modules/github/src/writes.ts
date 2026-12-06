@@ -17,7 +17,7 @@ export const MUTATIONS = {
   resolve: "mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }",
 } as const;
 
-type Issue = { number: number; html_url: string; state: string; body?: string | null; labels: (string | { name: string })[]; pull_request?: unknown };
+type Issue = { number: number; html_url: string; state: string; body?: string | null; user?: { login: string }; labels: (string | { name: string })[]; pull_request?: unknown };
 
 /** "🔍  Triage" and "triage" are the same status. */
 const statusKey = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -171,7 +171,9 @@ export const writes: Record<string, Write> = {
       if (a.body !== undefined && issue.pull_request) throw new Refused("a pull request's text isn't replaced from here");
       // A refresh never overwrites someone else's issue: only an AidenHQ-signed one opening with the new body's marker line.
       const marker = a.body === undefined ? undefined : /^<!-- [^\n]+ -->$/.exec((a.body.split("\n")[0] ?? "").trim())?.[0];
-      if (a.body !== undefined && !(marker && signedByUs(issue.body ?? "") && (issue.body ?? "").split("\n")[0]?.trim() === marker)) throw new Refused(`#${r.number} isn't an AidenHQ issue holding the marker line that opens the new body (an HTML comment); its text isn't replaced`);
+      // Opened by this connection's own account (anyone can type a signature), signed and opening with the marker.
+      const mine = a.body === undefined || (issue.user?.login !== undefined && issue.user.login.toLowerCase() === (await gh.get<{ login: string }>("/user")).login.toLowerCase());
+      if (a.body !== undefined && !(mine && marker && signedByUs(issue.body ?? "") && (issue.body ?? "").split("\n")[0]?.trim() === marker)) throw new Refused(`#${r.number} isn't an AidenHQ issue holding the marker line that opens the new body (an HTML comment); its text isn't replaced`);
       const current = labelNames(issue);
       const remove = (a.remove_labels ?? []).map((l) => current.find((c) => c.toLowerCase() === l.trim().toLowerCase())).filter((l): l is string => Boolean(l));
       const stateChange = a.state && a.state !== issue.state ? { state: a.state, ...(a.state === "closed" ? { state_reason: a.reason ?? "completed" } : {}) } : {};

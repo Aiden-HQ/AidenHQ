@@ -97,7 +97,8 @@ test("an issue's body is replaced only on an AidenHQ issue with its marker; labe
   g.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/repos/acme/api/labels") return { status: 200, body: [{ name: "stale" }] };
-    if (r.method === "GET") return { status: 200, body: { number: 3, html_url: "u", state: "open", body, labels: [] } };
+    if (p === "/user") return { status: 200, body: { login: "aiden-bot" } };
+    if (r.method === "GET") return { status: 200, body: { number: 3, html_url: "u", state: "open", body, user: { login: "aiden-bot" }, labels: [] } };
     return { status: 200, body: {} };
   };
   expect(await g.call("github_issue_update", { url: "acme/api#3", body: "<!-- digest -->\nnew text" })).toMatchObject({ kind: "refused" });
@@ -120,6 +121,7 @@ test("a product bug refuses owner data before anything is sent, and a known fing
     return { status: 201, body: { id: 77, html_url: "u" } };
   };
   expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Seen on acme-internal.example after update.", evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("owner data") });
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "The box at fe80::1c2 restarts.", evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("IPv6") });
   expect(g.vendor.seen).toHaveLength(0);
   expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "The kernel restarts in a loop after update.", evidence })).toMatchObject({ kind: "ok" });
   const [comment] = writes(g);
