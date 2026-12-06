@@ -227,16 +227,16 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
       // the state; an owner's `disabled` stays.
       const state = transportStatus(m, c);
       const up = await tx.query(
-        `insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, $4, $5)
+        `insert into core.connections (workspace_id, name, module, transport, status, problem) values ($1, $2, $3, $4, $5, $6)
          on conflict (workspace_id, name) do update set transport = excluded.transport
          where core.connections.module = excluded.module
          returning (xmax = 0) as created, status`,
-        [ws, name, m.name, JSON.stringify(c.transport), state.status],
+        [ws, name, m.name, JSON.stringify(c.transport), state.status, state.problem],
       );
       if (!up.rowCount) throw new Taken(name);
       // A problem the loader set (a refusal, hanging) clears with this revision's own status; one this revision has
       // reports it, and an owner's `disabled` stays (reportStatus keeps it).
-      if (up.rows[0]?.status === "problem") await reportStatus(tx, ws, name, state.status === "problem" ? { status: "problem", problem: state.problem ?? "it failed its last check" } : { status: state.status });
+      if (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true)) await reportStatus(tx, ws, name, state.status === "problem" ? { status: "problem", problem: state.problem ?? "it failed its last check" } : { status: state.status });
       // A connection (re)created here starts ungranted: grants left from a module that gave the name up never carry over.
       if (up.rows[0]?.created === true) {
         await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [ws, name]);
