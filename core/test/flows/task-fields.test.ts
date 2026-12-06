@@ -35,6 +35,23 @@ test("a move within the same bucket keeps its day and carried-over start", async
   expect(await row(t)).toMatchObject({ bucket: "today", bucket_rank: 5, bucket_since: "2026-12-01" });
 });
 
+test("a move starts its bucket on the owner's day, and Undo from an aged bucket restores its start", async () => {
+  w = await world();
+  const dayIn = (tz: string) => new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const utc = new Date().toISOString().slice(0, 10);
+  // A zone whose date differs from UTC's right now.
+  const tz = dayIn("Pacific/Kiritimati") !== utc ? "Pacific/Kiritimati" : "Pacific/Pago_Pago";
+  await w.db.owner.tx((tx) => tx.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', $2)", [w.ws, JSON.stringify(tz)]));
+  const t = await mine("t");
+  await w.tx((x) => plan(x, t, { bucket: "today" }, w.owner));
+  expect((await row(t)).bucket_since).toBe(dayIn(tz));
+  await w.q("update core.tasks set bucket_since = '2026-12-01' where id = $1", [t]);
+  const out = await w.tx((x) => plan(x, t, { bucket: "later" }, w.owner));
+  if (!("undo" in out)) throw new Error("refused");
+  await w.tx((x) => plan(x, t, out.undo, w.owner));
+  expect(await row(t)).toMatchObject({ bucket: "today", bucket_since: "2026-12-01" });
+});
+
 test("bucket only on owner tasks", async () => {
   w = await world();
   const agent = await w.agent("a");
