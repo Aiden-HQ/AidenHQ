@@ -52,7 +52,7 @@ const mount = async () => {
     if (path === "/api/settings") return json(settings);
     if (path === "/api/pages") return json({ pages: [] });
     if (path === "/api/modules") return json({ modules: [], advisories: [] });
-    if (path === "/api/home") return json({ as_of: "2026-11-27T00:00:00Z", greeting: {}, needs: [], team: [] });
+    if (path === "/api/home") return json({ as_of: "2026-11-27T00:00:00Z", greeting: {}, needs: { total: 0, rows: [] }, team: [] });
     if (path === "/api/lane") return json({ agents: [] });
     if (path.startsWith("/api/chats")) return json({ chats: [], agents: [], more: false });
     if (path.startsWith("/api/agents/by-key/")) return json({ entries: [] });

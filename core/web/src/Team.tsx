@@ -41,7 +41,7 @@ export function TeamView({ go, onSignIn }: { go: (h: string) => void; onSignIn: 
   const mates = teammatesOf(roster);
   const building = openBuilds(mates.map((a) => ({ name: a.key! })), hires.data?.builds ?? []).sort((x, y) => Number(!!needsYou(y)) - Number(!!needsYou(x)) || y.updated_at - x.updated_at);
   const names = new Map(roster.map((a) => [a.key, a.name]));
-  const needs = (key: string) => home?.needs.filter((n) => n.teammate.key === key).length ?? 0;
+  const needs = (key: string) => home?.needs.rows.filter((n) => n.agent?.key === key).length ?? 0;
   return (
     <Page className="team" label="Team">
       <PageHeader title="Your team" sub="Each teammate owns one part of your work. Talk to them by name; the agents behind them do the rest." />

@@ -30,3 +30,4 @@ export const homeApi = {
   retry: (task: string) => kernel.post(path`/api/tasks/${task}/retry`),
   task: (task: string) => kernel.get<IssueView>(path`/api/tasks/${task}`),
 };
+export type Fenced = Of<typeof C.Fenced>;

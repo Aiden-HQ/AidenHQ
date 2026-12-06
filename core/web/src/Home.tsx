@@ -43,7 +43,7 @@ export type Day = { today: { id: string; identifier: string; title: string; chip
 /** The since window of this visit: the first read's items, kept while the owner reads, plus what arrives after (a read marks
  * Home seen, so a later read lists only the new items). Leaving Home ends the visit. */
 type Visit = { items: SinceItem[]; position: string; clamped: boolean; total: number | null };
-const itemKey = (i: SinceItem) => `${i.at}|${i.kind}|${i.task?.id ?? ""}|${i.text}`;
+const itemKey = (i: SinceItem) => `${i.at}|${i.kind}|${i.task?.id ?? ""}|${i.text.text}`;
 function useVisitSince(data: Home | undefined, fresh: boolean): Visit | null {
   const [visit, setVisit] = useState<Visit | null>(null);
   useEffect(() => {
@@ -399,7 +399,7 @@ function DayRow({ task, onDone }: { task: Day["today"][number]; onDone: (id: str
 }
 
 /** What Since says of an item: the task, with how it ended. */
-const sinceText = (i: SinceItem) => (i.kind === "done" ? `Done: ${i.text}` : i.kind === "closed" ? `Closed: ${i.text}` : i.text);
+const sinceText = (i: SinceItem) => (i.kind === "done" ? `Done: ${i.text.text}` : i.kind === "closed" ? `Closed: ${i.text.text}` : i.text.text);
 const groupsOf = (items: SinceItem[]) => {
   const by = new Map<string, SinceItem[]>();
   for (const i of items) by.set(i.agent?.key ?? "", [...(by.get(i.agent?.key ?? "") ?? []), i]);
@@ -425,7 +425,7 @@ function SinceCard({ visit }: { visit: Visit }) {
           {groups.map((g) => (
             <section key={g[0]!.agent?.key ?? "none"}>
               {g[0]!.agent && <b className="home-since-who">{g[0]!.agent.name}</b>}
-              <DigestList items={g.map((i, k) => ({ id: `${i.at}-${k}`, text: sinceText(i), title: i.text, meta: ago(i.at), open: i.task ? `#/t/${i.task.identifier}` : undefined }))} limit={g.length} />
+              <DigestList items={g.map((i, k) => ({ id: `${i.at}-${k}`, text: sinceText(i), title: i.text.text, meta: ago(i.at), open: i.task ? `#/t/${i.task.identifier}` : undefined }))} limit={g.length} />
             </section>
           ))}
         </div>
