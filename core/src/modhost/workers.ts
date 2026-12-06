@@ -274,10 +274,18 @@ export function startWorkers(d: WorkersDeps): Workers {
     workers.set(w.id, w);
     for (const m of w.modules) byModule.set(m.name, w);
   };
+  const retiring = new Set<Worker>();
   const retire = async (w: Worker) => {
+    retiring.delete(w);
     await w.sup?.stop();
     down(w, "it was replaced");
     await new Promise<void>((r) => w.server.close(() => r()));
+  };
+  // A replaced worker gets no new calls; its calls in flight (every call has a deadline) end before it stops.
+  const drain = async (w: Worker) => {
+    retiring.add(w);
+    while (retiring.has(w) && [...live.values()].some((c) => c.worker === w.key)) await Bun.sleep(200);
+    if (retiring.has(w)) await retire(w);
   };
   const slotOf = (m: LoadedModule) => (m.tier === "third-party" ? `tp:${m.name}` : "official");
   // A worker is ready for a module once it answers for it: a module whose code failed to load answers why, any other
@@ -298,7 +306,7 @@ export function startWorkers(d: WorkersDeps): Workers {
 
   // Liveness: a ping from the kernel each half interval; an answer marks the worker alive, silence gets it killed.
   const pinger = setInterval(() => {
-    for (const w of workers.values()) {
+    for (const w of [...workers.values(), ...retiring]) {
       if (!w.conn) continue;
       void request(w, "ping").then((r) => {
         if ("result" in r && r.result === "pong") w.sup?.alive();
@@ -424,7 +432,7 @@ export function startWorkers(d: WorkersDeps): Workers {
         commit() {
           if (prev && prev !== slot) drop();
           route(next);
-          if (slot) void retire(slot);
+          if (slot) void drain(slot);
         },
         abort: () => retire(next),
       };
@@ -432,6 +440,7 @@ export function startWorkers(d: WorkersDeps): Workers {
     async stop() {
       clearInterval(pinger);
       for (const c of [...live.values()]) end(c.id, { error: "worker_restarted", why: "the module host stopped" });
+      await Promise.all([...retiring].map(retire));
       await Promise.all([...workers.values()].map(async (w) => {
         await w.sup?.stop();
         w.conn?.destroy();

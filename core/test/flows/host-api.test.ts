@@ -285,11 +285,11 @@ test("a module's notice is recorded once under its key and handed to delivery un
   const w = h;
   const agent = await w.agent("notifier");
   await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'run')", [w.ws, agent]);
-  // The same notice twice, as a retry would make it, then another one.
+  // The same notice twice, as a retry would make it (its text changed), then another one: delivery gets what was recorded.
   const notify = (key: string, text: string) => ({ fn: "notify", args: { key, text } });
   let done = false;
   w.bodies.set(agent, async (a) => {
-    await a.tool("probe", { connection: "probe", tool: "run", args: { steps: [notify("k1", "Disk is full."), notify("k1", "Disk is full."), notify("k2", "Fixed.")] } });
+    await a.tool("probe", { connection: "probe", tool: "run", args: { steps: [notify("k1", "Disk is full."), notify("k1", "Disk is nearly full."), notify("k2", "Fixed.")] } });
     done = true;
     return {};
   });

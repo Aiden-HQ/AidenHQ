@@ -14,7 +14,7 @@ import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
-import { loadModules, publishModule, type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
+import { codeRefused, loadModules, publishModule, type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
 import { signins, type Signin } from "./signin.ts";
@@ -183,16 +183,22 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   let publishing: Promise<unknown> = Promise.resolve();
   const publish = (m: LoadedModule) => {
     const run = publishing.then(async (): Promise<{ ok: true } | { refused: string }> => {
+      const refused = m.bundle ? codeRefused(m.tier, sandbox) : undefined;
+      if (refused) return { refused };
       const code = await workers.stage(m);
       if ("refused" in code) return code;
-      const r = await publishModule(store, o.ws, m, { ...decl, all: registry.modules, admitted: registry.modules, settled: true });
-      if (!("ok" in r)) {
-        await code.abort();
-        return r;
+      let r: Awaited<ReturnType<typeof publishModule>> | undefined;
+      try {
+        r = await publishModule(store, o.ws, m, { ...decl, all: registry.modules, admitted: registry.modules, settled: true });
+      } finally {
+        if (!r || !("ok" in r)) await code.abort();
       }
+      if (!("ok" in r)) return r;
       code.commit();
       registry.modules.set(m.name, m);
       skills = skillIndex();
+      // The revision's code declares its own tools: the catalog reads them before the publish answers.
+      await toolHost.refresh({ live: true, module: m.name });
       return r;
     });
     publishing = run.catch(() => undefined);
@@ -230,13 +236,13 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const notify = async (ref: AttemptRef, n: { key: string; notice: OwnerNotice; module: string }) => {
     // Recorded only while the attempt still holds its task, under the module's key on that task, so a retry records
     // nothing new; handed to delivery after the commit, a retry included, so a crash between the two loses nothing.
-    const id = await store.tx(async (tx) =>
+    const recorded = await store.tx(async (tx) =>
       (await holds(tx, ref))
         ? recordNotice(tx, ref.ws, { source: n.module, key: `notice:${ref.task}:${n.key}`, actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, task: ref.task, notice: n.notice })
         : undefined,
     );
-    if (id === undefined) throw new HostRefused("this attempt no longer holds its task");
-    await o.deliver?.(ref.ws, { id, task: ref.task, ...n.notice });
+    if (recorded === undefined) throw new HostRefused("this attempt no longer holds its task");
+    await o.deliver?.(ref.ws, { id: recorded.id, task: ref.task, ...recorded.notice });
   };
 
   const net = o.net ?? netPolicy();

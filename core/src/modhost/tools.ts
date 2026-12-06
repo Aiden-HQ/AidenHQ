@@ -33,7 +33,8 @@ type ToolHost = {
   readFor(ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall): Promise<ToolResult>;
   // Every connection's tool list into the catalog, with the drift rule. `live: false` reads the lists stored last time
   // instead of asking vendors, so a start applies a known drift before it serves anything.
-  refresh(o?: { live: boolean }): Promise<void>;
+  // `module`: only that module's connections (its revision just went live).
+  refresh(o?: { live: boolean; module?: string }): Promise<void>;
   stop(): Promise<void>;
 };
 type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number };
@@ -353,12 +354,13 @@ export function createToolHost(d: Deps): ToolHost {
   // One pass at a time; `stop` waits for the one running.
   let running: Promise<void> = Promise.resolve();
   let stopped = false;
-  const refresh = (o = { live: true }): Promise<void> => {
-    running = running.then(() => (stopped ? undefined : pass(o.live))).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
+  const refresh = (o: { live: boolean; module?: string } = { live: true }): Promise<void> => {
+    running = running.then(() => (stopped ? undefined : pass(o.live, o.module))).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
     return running;
   };
-  async function pass(live: boolean): Promise<void> {
+  async function pass(live: boolean, only?: string): Promise<void> {
     for (const m of d.registry.modules.values()) {
+      if (only !== undefined && m.name !== only) continue;
       for (const [name, c] of Object.entries(m.manifest.connections ?? {})) {
         try {
           await refreshOne(name, m, c, live);

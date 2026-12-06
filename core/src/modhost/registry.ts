@@ -83,9 +83,16 @@ function graphqlOf(dir: string, m: Manifest): Map<string, string> | Refused {
 // Official and local code is built in the kernel; third-party code is built inside its own sandbox (no network, its
 // source read-only, one writable staging folder), so a build-time macro reaches nothing. A bundle is cached under the
 // module's digest and the SDK and builder it was built with; only the kernel writes the cache.
+/** Why module code of this tier may not run under this sandbox, if it may not: the loader's and a live publish's one rule. */
+export function codeRefused(tier: Tier, sandbox: Sandbox | { unavailable: string }): string | undefined {
+  if ("unavailable" in sandbox) return `sandbox unavailable: ${sandbox.unavailable}`;
+  if (tier === "third-party" && !sandbox.untrustedOk) return "third-party module code runs only in the Linux sandbox";
+  return undefined;
+}
+
 async function bundleOf(m: { name: string; tier: Tier; dir: string; digest: string; entry: string }, b: Bundles, sandbox: Sandbox | { unavailable: string }): Promise<string | Refused> {
-  if ("unavailable" in sandbox) return { refused: `sandbox unavailable: ${sandbox.unavailable}` };
-  if (m.tier === "third-party" && !sandbox.untrustedOk) return { refused: "third-party module code runs only in the Linux sandbox" };
+  const refused = codeRefused(m.tier, sandbox);
+  if (refused || "unavailable" in sandbox) return { refused: refused ?? "sandbox unavailable" };
   const key = createHash("sha256").update(m.digest).update(readFileSync(b.sdk)).update(readFileSync(b.builder)).digest("hex").slice(0, 24);
   const out = join(b.out, `${m.name}-${key}.js`);
   if (existsSync(out)) return out;
