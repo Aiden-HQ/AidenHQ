@@ -65,6 +65,8 @@ export type EngineOpts = {
   retry?: { attempts: number; baseSeconds: number };
   concurrency?: number;
   backstopMs?: number;
+  // The claim loop starts only when this resolves (the reopen gate); closing before then abandons it. Absent: it starts now.
+  open?: Promise<void>;
 };
 
 // Handlers are built from the engine, since a run spawns and signals through it.
@@ -115,12 +117,31 @@ export async function startEngine(store: Store, handlersFor: (engine: Engine) =>
       return h.run(spec.input, stepCtx(tctx, claim, origKey), spec);
     });
   }
-  const stop = await wakeLoop(store, absurd, {
-    lease: o.leaseSeconds,
-    concurrency: o.concurrency ?? 16,
-    backstopMs: o.backstopMs ?? 1000,
-  });
-  return { engine, close: stop };
+  let wake: Awaited<ReturnType<typeof wakeLoop>> | undefined;
+  let abandoned = false;
+  let abandon!: () => void;
+  const abandoning = new Promise<void>((resolve) => (abandon = resolve));
+  const begin = async () => {
+    wake = await wakeLoop(store, absurd, { lease: o.leaseSeconds, concurrency: o.concurrency ?? 16, backstopMs: o.backstopMs ?? 1000 });
+    if (abandoned) await wake.stop();
+  };
+  const started = o.open ? Promise.race([o.open, abandoning]).then(() => (abandoned ? undefined : begin())) : begin();
+  if (!o.open) await started;
+  return {
+    engine,
+    // No more claims; steps already running go on.
+    pause() {
+      abandoned = true;
+      abandon();
+      wake?.pause();
+    },
+    async close() {
+      abandoned = true;
+      abandon();
+      await started;
+      await wake?.stop();
+    },
+  };
 }
 
 function stepCtx(t: TaskContext, claim: ClaimedTask, origKey: string): StepCtx {

@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { CallId } from "@aidenhq/core-sdk";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -186,6 +187,25 @@ sandboxed("third-party worker has no network and no vault", async () => {
   expect(String(out.fetch)).toStartWith("error:");
   expect(String(out.pg)).not.toBe("connected");
   expect(String(out.undeclared)).toContain("is not a declared host");
+}, 60_000);
+
+sandboxed("official worker cannot reach the updater socket or read kernel.env", async () => {
+  expect(detectSandbox()).toHaveProperty("sandbox");
+  h = await hostWorld();
+  // The updater's socket directory and kernel.env as the release image lays them out, beside the vault.
+  const dir = mkdtempSync(join(tmpdir(), "ahq-updater-"));
+  const socket = join(dir, "updater.sock");
+  const server = createServer((c) => c.end("hello")).listen(socket);
+  const env = join(dir, "kernel.env");
+  writeFileSync(env, "DATABASE_URL=postgres://owner:secret@postgres/aidenhq\n");
+  try {
+    const r = await h.host.workers.invoke("thief", "tool:thief.steal", { files: [env], sockets: [socket], pgHost: pg.hostname, pgPort: Number(pg.port || 5432) }, 20_000);
+    const out = "ok" in r && typeof r.value === "object" && r.value !== null ? Object.fromEntries(Object.entries(r.value)) : {};
+    expect([env, String(out[env])]).toEqual([env, expect.stringMatching(/^error:/)]);
+    expect([socket, String(out[socket])]).toEqual([socket, expect.stringMatching(/^error:/)]);
+  } finally {
+    server.close();
+  }
 }, 60_000);
 
 sandboxed("official worker cannot read the vault", async () => {
