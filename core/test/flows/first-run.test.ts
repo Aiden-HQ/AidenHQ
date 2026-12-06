@@ -288,6 +288,9 @@ test("aidenhq setup-link starts over for an owner who never enrolled, and leaves
   const done = await w.account(t3);
   expect(done.status).toBe(200);
   expect((await cli(w.db, ["reset", "nobody@example.com"])).code).not.toBe(0);
+  // A member is never reset into a first-run link: only the workspace's owner has that path back in.
+  await w.db.owner.pool.query("insert into core.users (workspace_id, email, name, role) values ($1, 'member@example.com', 'Member', 'member')", [w.ws]);
+  expect((await cli(w.db, ["reset", "member@example.com"])).code).not.toBe(0);
 }, 90_000);
 
 test("a key OpenRouter rejects keeps setup open and spends no code; a recovery keeps the key already stored", async () => {
