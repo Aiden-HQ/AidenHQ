@@ -20,7 +20,6 @@ import { billingPorts, refOf, runCore, sideCall, type BilledCall, type Status, t
 // the reply, the requester's notice and the own-task close are committed by `finish`. [R:core.loop-steps]
 
 export const TOOL_RESULT_MAX = 16_000;
-const HELD = /^(delivery_unknown|awaiting_owner): /;
 export const PAUSE_MS = 5 * 60_000;
 
 type BodyDeps = ContextDeps & {
@@ -68,8 +67,8 @@ export function resultText(r: ToolResult, tool: Pick<ToolView, "connection" | "t
     case "refused":
       return `error: ${r.code}: ${r.why}`;
     case "failed":
-      // The write record's own dispositions are code text; a vendor's failure text is the vendor's, fenced like its result.
-      return tool.fenced && !HELD.test(r.error) ? `error: failed:\n${fence(cap(r.error, 2_000), `${tool.connection}.${tool.tool}`)}` : `error: ${cap(r.error, 2_000)}`;
+      // A vendor's failure text is the vendor's, fenced like its result.
+      return tool.fenced ? `error: failed:\n${fence(cap(r.error, 2_000), `${tool.connection}.${tool.tool}`)}` : `error: failed: ${cap(r.error, 2_000)}`;
     case "unknown":
       return "error: delivery_unknown: the vendor may or may not have acted; it is not retried";
     default: {
@@ -128,7 +127,7 @@ export function createBody(d: BodyDeps): AttemptBody {
         const made = DecisionMade.safeParse(n.body);
         if (!made.success) continue;
         const r = await beating(a, d.heartbeatMs, d.log, () => a.tool(`resume:${made.data.write}`, { resume: made.data.write }));
-        if (r.kind === "failed" && r.error.startsWith("delivery_unknown: ")) return {};
+        if (r.kind === "refused" && r.code === "delivery_unknown") return {};
         input.push(user(`The owner approved the held write ${made.data.write}. Its result:\n${fence(resultText(r, { connection: "write", tool: "result", fenced: false }), "write result")}`));
       }
 
@@ -248,7 +247,8 @@ export function createBody(d: BodyDeps): AttemptBody {
             return close ? { close, ...(closeNote ? { reply: closeNote } : {}) } : {};
           case "correct":
             state.malformedInARow++;
-            if (turn.kind !== "incomplete") input.push(...turn.output);
+            // A cut-off turn or one with clashing call ids is never sent back: its calls could not be answered one to one.
+            if (turn.kind === "final") input.push(...turn.output);
             input.push(user(action.turn));
             label = `fix${++fixes}`;
             break;

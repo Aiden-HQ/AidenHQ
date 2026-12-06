@@ -9,7 +9,7 @@ export type Parsed<C extends { kind: "run" | "reject" }> =
   | { kind: "tools"; calls: C[] }
   | { kind: "final"; text: string }
   | { kind: "no_reply" }
-  | { kind: "malformed"; why: "markup_in_final" | "empty_final" | "incomplete"; detail: string };
+  | { kind: "malformed"; why: "markup_in_final" | "empty_final" | "incomplete" | "bad_call_ids"; detail: string };
 
 export type LoopState = { modelCalls: number; malformedInARow: number; maxModelCalls: number };
 export type Action<C> =
@@ -22,6 +22,7 @@ export type Action<C> =
 const CORRECTION = {
   markup_in_final: "Your previous answer held tool-call markup as text. Call the tool through the tool interface, or answer in plain words.",
   empty_final: "Your previous answer was empty. Answer in plain words, or end with exactly NO_REPLY when nothing needs saying.",
+  bad_call_ids: "Your previous tool calls repeated or left out a call id, so none of them ran. Make the calls again, each with its own id.",
 } as const;
 
 export function next<C extends { kind: "run" | "reject" }>(s: LoopState, p: Parsed<C>): Action<C> {

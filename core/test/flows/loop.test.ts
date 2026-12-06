@@ -115,6 +115,19 @@ test("malformed output is corrected or fails visibly with a settled receipt", as
   expect(after.every((s) => s === "settled")).toBe(true);
 });
 
+test("calls that share an id run none of them", async () => {
+  let ran = 0;
+  w = await loopWorld({ reads: () => (ran++, { kind: "ok", result: "x" }) });
+  const agent = await w.agent("a");
+  await w.tool(agent, "slack", "read");
+  w.or.reply({ events: calls(fnCall("c1", "slack__read", "{}"), fnCall("c1", "slack__read", "{}")) }, { events: answer("ok") });
+  const task = await w.task(agent);
+  await w.settled(task);
+  expect(ran).toBe(0);
+  expect(await w.steps(await runOf(w, task))).toContain("fix1");
+  expect(inputOf(w.bodies()[1]).some((i) => i["type"] === "function_call")).toBe(false);
+});
+
 test("unknown tool name is refused, not run", async () => {
   let ran = 0;
   w = await loopWorld({ reads: () => (ran++, { kind: "ok", result: "x" }) });

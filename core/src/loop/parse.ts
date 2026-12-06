@@ -82,6 +82,9 @@ export function parse(t: ParseTurn, tools: readonly ToolView[]): Parsed {
     case "incomplete":
       return { kind: "malformed", why: "incomplete", detail: t.reason };
     case "calls": {
+      // Every call needs its own id, since each result is matched to its call by id: a turn that breaks that runs nothing.
+      const ids = t.calls.map((c) => c.id);
+      if (ids.some((id) => !id) || new Set(ids).size !== ids.length) return { kind: "malformed", why: "bad_call_ids", detail: "repeated or missing call ids" };
       const byName = new Map(tools.map((x) => [x.name, x]));
       return { kind: "tools", calls: t.calls.map((c) => plan(c, byName)) };
     }

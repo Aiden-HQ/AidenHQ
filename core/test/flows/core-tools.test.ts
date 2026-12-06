@@ -130,7 +130,7 @@ test("recipe scope reaches work on an existing task", async () => {
     await x.tx.query("update core.inputs set tools = $2 where task_id = $1 and key = 'ev1'", [standing, ["slack.slack_history", "core.task_comment"]]);
   });
   await w.settled(standing, 2);
-  const offered = JSON.stringify(w.bodies().at(-2)?.["tools"] ?? []);
+  const offered = JSON.stringify(w.bodies(agent).at(-2)?.["tools"] ?? []);
   expect(offered).toContain("slack__slack_history");
   expect(offered).not.toContain("slack__slack_post");
   expect(offered).not.toContain("core__task_create");

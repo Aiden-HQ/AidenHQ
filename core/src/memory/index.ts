@@ -101,7 +101,8 @@ async function check(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: string;
   if (!fact || fact.length > FACT_MAX) return refuse("bad_fact", `a fact is one statement of at most ${FACT_MAX} characters`);
   if (!src || src.length > SOURCE_MAX) return refuse("bad_source", `a source is required, at most ${SOURCE_MAX} characters`);
   if (!SOURCE.test(src)) return refuse("bad_source", "a source is a task (#12) or an https: link");
-  const why = refusal(fact) ?? refusal(src);
+  // A task-number source is not a heading.
+  const why = refusal(fact) ?? (/^#\d+$/.test(src) ? undefined : refusal(src));
   if (why) return refuse("refused", `${why}. Memory holds facts and lessons as plain statements; a standing rule goes in your handbook.`);
   const gone = await tx.query("select 1 from core.memory_tombstones where workspace_id = $1 and agent_id = $2 and mark = $3", [ws, agent, mark(fact)]);
   if (gone.rowCount) return refuse("forgotten", "that fact was forgotten and stays forgotten");

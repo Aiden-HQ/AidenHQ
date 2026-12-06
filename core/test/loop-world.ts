@@ -17,8 +17,8 @@ export type LoopWorld = World & {
   /** Inserts a tool row and grants it to the agent. */
   tool(agent: AgentId, connection: string, tool: string, o?: { access?: "read" | "write" | "destructive"; fenced?: boolean; schema?: Record<string, unknown> }): Promise<void>;
   comments(task: TaskId): Promise<{ body: string; kind: string; author: { kind: string } }[]>;
-  /** The request bodies the fake received, as sent. */
-  bodies(): Record<string, unknown>[];
+  /** The request bodies the fake received, as sent; with an agent, only that agent's. */
+  bodies(agent?: AgentId): Record<string, unknown>[];
 };
 
 export async function loopWorld(
@@ -87,7 +87,7 @@ export async function loopWorld(
       await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, agent, connection, tool]);
     },
     comments: async (task: TaskId) => z.array(CommentRow).parse(await w.q("select body, kind, author from core.comments where task_id = $1 order by at, id", [task])),
-    bodies: () => or.requests.filter((r) => r.path === "/responses").map((r) => r.body),
+    bodies: (agent?: AgentId) => or.requests.filter((r) => r.path === "/responses" && (!agent || r.headers.get("x-session-id") === `aidenhq:${agent}`)).map((r) => r.body),
     async close() {
       models.close();
       await close();
