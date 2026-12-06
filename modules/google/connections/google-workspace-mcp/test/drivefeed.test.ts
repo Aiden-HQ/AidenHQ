@@ -90,6 +90,27 @@ it("nothing is posted for an account the kernel's scope doesn't cover yet, and t
   expect([posted.length, state.driveToken("me@x.com")]).toEqual([1, "t1"]);
 });
 
+it("keeps the Drive token when the warehouse sink wrote nothing, so the same change is read again once it lands", async () => {
+  const { feed, state, posted, passes } = setup({ "me@x.com": { t0: { changes: [{ fileId: "a", file: file("a", "Doc") }, { fileId: "t", file: file("t", "Gone", { trashed: true }) }], newStartPageToken: "t1" } } });
+  const sunk: string[][] = [];
+  let up = false;
+  (feed as unknown as { o: { docs: unknown } }).o.docs = () => ({
+    sync: async (f: DriveFile[]) => (sunk.push(f.map((x) => x.id)), up), // false while the warehouse is unreachable: nothing landed
+    cursor: async () => null,
+  });
+  state.setDriveToken("me@x.com", "t0");
+  await feed.poll();
+  expect(sunk).toEqual([["a", "t"]]);
+  expect(state.driveToken("me@x.com")).toBe("t0"); // the page is replayed, not skipped
+  expect(passes).toEqual([]); // and no health pass row was written past it
+  up = true;
+  await feed.poll();
+  expect(sunk).toHaveLength(2);
+  expect(state.driveToken("me@x.com")).toBe("t1");
+  expect(passes).toHaveLength(1);
+  expect(posted.map((e) => e.id)).toEqual(["drive:me@x.com:a:7", "drive:me@x.com:a:7"]); // a replayed page is the same event ids
+});
+
 it("a rejected token writes a drive_feed gap and no pass; the next successful poll writes the drive_feed clearing row after the post, the docs sync and the token save", async () => {
   const { feed, state, posted, gaps, passes, order } = setup({ "me@x.com": { t0: { changes: [{ fileId: "a", file: file("a", "Doc") }], newStartPageToken: "t1" } } });
   const sunk: string[] = [];

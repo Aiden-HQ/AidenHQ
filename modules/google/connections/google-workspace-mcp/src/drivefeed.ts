@@ -35,7 +35,8 @@ export class DriveFeed {
     /** The warehouse writer for an account that feeds it (the primary), else undefined: the files a poll's changes carry (trashed and folders included), and whether the account was just (re)baselined. */
     /** Whether the kernel's accepted scope covers the account (the mail feed states it): a reader scans past an event outside it for good, so nothing is posted before. */
     inScope?: (account: string) => boolean;
-    docs?: (account: string) => { sync(files: DriveFile[], rebaseline: boolean): Promise<unknown>; cursor(): Promise<string | null> } | undefined }) {}
+    /** `sync` resolves `false` only when the warehouse was unreachable and nothing landed: the caller then keeps its token. */
+    docs?: (account: string) => { sync(files: DriveFile[], rebaseline: boolean): Promise<boolean | number | void>; cursor(): Promise<string | null> } | undefined }) {}
 
   start(everyMs = 60_000) {
     const run = () => void this.poll().catch((err) => this.o.log.warn({ err: String((err as Error).message).slice(0, 200) }, "drive feed poll failed; retried next poll"));
@@ -82,7 +83,9 @@ export class DriveFeed {
     }
     if (events.length && this.o.inScope && !this.o.inScope(account)) return void (await docs?.sync(files, false)); // the token stays: the same changes are read again once the scope has the account
     if (events.length) await this.o.post(events);
-    await docs?.sync(files, false);
+    // The warehouse sink reports `false` when it wrote nothing (it is unreachable): the page is not lost, so its token stays and
+    // the next poll reads the same page again (the events are the same ids, which the outbox and the kernel deduplicate).
+    if ((await docs?.sync(files, false)) === false) return;
     if (next) this.o.state.setDriveToken(account, next);
     // A normal pass row per successful poll (after the events, the warehouse and the token all landed): the source's health stays
     // fresh, and any gap marker (a rejected token) is cleared by the first pass after it.
