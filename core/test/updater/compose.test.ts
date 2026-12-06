@@ -99,7 +99,7 @@ test("a foreign-runtime module's service is added only when enabled, and only un
 
 test("Postgres has one pin: the release pins, compose.dev.yaml and the rendered file agree", () => {
   const pins = JSON.parse(readFileSync(new URL("../../release-pins.json", import.meta.url), "utf8")) as { images: Record<string, string> };
-  const dev = /image: postgres:[^@\s]+@(sha256:[0-9a-f]{64})/.exec(readFileSync(new URL("../../compose.dev.yaml", import.meta.url), "utf8"))?.[1];
+  const dev = /image: [^@\s]+@(sha256:[0-9a-f]{64})/.exec(readFileSync(new URL("../../compose.dev.yaml", import.meta.url), "utf8"))?.[1];
   expect(dev).toBeDefined();
   expect(pins.images.postgres?.endsWith(`@${dev}`)).toBe(true);
   for (const k of ["postgres", "caddy", "cloudflared"]) expect(pins.images[k]).toMatch(/^docker\.io\/[a-z0-9/-]+@sha256:[0-9a-f]{64}$/);
