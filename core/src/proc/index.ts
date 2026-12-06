@@ -72,8 +72,11 @@ export function supervise(spec: SuperviseSpec): Supervised {
         stdio: spec.ipc === "node" ? ["ignore", "inherit", "inherit", "ipc"] : ["ignore", "inherit", "inherit"],
       });
     } catch (err) {
-      // A launch that fails before a process exists (its argv or env could not be made) is retried like a crash.
-      emit("down", `could not start: ${err instanceof Error ? err.message : String(err)}`);
+      // A launch that fails before a process exists (its argv or env could not be made) is retried like a crash; the
+      // first start runs before anyone subscribes, so `down` goes out on the next tick.
+      const why = `could not start: ${err instanceof Error ? err.message : String(err)}`;
+      console.error(`proc ${spec.name}: ${why}`);
+      queueMicrotask(() => emit("down", why));
       again(startedAt);
       return;
     }

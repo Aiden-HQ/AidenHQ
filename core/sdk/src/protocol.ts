@@ -107,6 +107,8 @@ export function lineReader(onLine: (line: string) => void, tooLong: () => void):
       keep(buf.subarray(0, nl));
       const line = acc.toString("utf8", 0, size);
       size = 0;
+      // A large line's buffer is let go once decoded; small ones reuse it.
+      if (acc.length > 65_536) acc = Buffer.alloc(0);
       buf = buf.subarray(nl + 1);
       if (line.trim()) onLine(line);
       nl = buf.indexOf(10);

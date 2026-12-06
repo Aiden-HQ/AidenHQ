@@ -66,8 +66,11 @@ test("a child that cannot start is retried and stops cleanly", async () => {
 
 test("a launch that throws is retried, and concurrent stops all return", async () => {
   let tries = 0;
+  const downs: string[] = [];
   sup = supervise({ name: "t", argv: () => { tries++; throw new Error("no token yet"); }, env: {}, cwd: process.cwd(), livenessMs: 1000, backoff: { firstMs: 50, maxMs: 100 }, ipc: "socket" });
+  sup.on("down", (why) => downs.push(why));
   await until("a retry", async () => tries >= 2, 3_000);
+  expect(downs[0]).toBe("could not start: no token yet");
   const live = start({});
   await until("the child", async () => live.pid() !== undefined);
   await Promise.all([live.stop(), live.stop()]);
