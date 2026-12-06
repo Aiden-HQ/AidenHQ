@@ -95,14 +95,36 @@ describe("Home", () => {
     expect(el.querySelector("#need-open-t1")?.textContent).toContain("Marked done");
   });
 
-  it("approves the card on J, J, J, E with the decision's digest, and the receipt carries no Undo", async () => {
+  it("opens a card's drawer on J, J, J, E instead of approving; Approve there sends the digest and the receipt carries no Undo", async () => {
     const { el, sent } = await mount();
     for (const k of ["j", "j", "j"]) await key(k);
     await key("e");
+    await settle();
+    expect(post(sent, "/api/decisions/d1/decide")).toEqual([]);
+    expect(sent.some((s) => s.path === "/api/writes/w1?full=true")).toBe(true);
+    const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
+    await act(async () => [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Approve")!.click());
+    await settle();
     expect(post(sent, "/api/decisions/d1/decide")[0]?.body).toEqual({ digest: "sha256:9f2c", decision: "approve" });
     const row = el.querySelector("#need-approval-d1")!;
     expect(row.textContent).toContain("Approved");
     expect(row.textContent).not.toContain("Undo");
+  });
+
+  it("offers a card's row only Review, and keeps Approve off while the request shown is partial or another digest's", async () => {
+    for (const request of [{ partial: true, digest: "sha256:9f2c" }, { partial: false, digest: "sha256:other" }]) {
+      const { el } = await mount((path, method) => (path.startsWith("/api/writes/") && method === "GET" ? answer({ id: "w1", sentence: "Merge the PR", decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "github", tool: "merge_pull_request", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: request.partial }, digest: request.digest, outcome: null }) : undefined));
+      const row = el.querySelector<HTMLElement>("#need-approval-d1")!;
+      expect([...row.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Approve");
+      await act(async () => [...row.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Review")!.click());
+      await settle();
+      const approve = [...el.querySelectorAll<HTMLButtonElement>(".home-drawer button")].find((b) => b.textContent === "Approve")!;
+      expect(approve.disabled).toBe(true);
+      act(() => root?.unmount());
+      root = undefined;
+      document.body.innerHTML = "";
+      clearCache();
+    }
   });
 
   it("puts a row off on S until 08:00 tomorrow, and Undo in the toast brings it back", async () => {

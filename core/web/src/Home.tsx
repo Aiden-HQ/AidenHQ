@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { homeApi, type FaceRef, type Home, type NeedRow, type SinceItem, type Waiting } from "./kernel-home";
-import { Decide, asks } from "./ApprovalCard";
+import { asks } from "./ApprovalCard";
 import { useLive } from "./events";
 import { CardAlone, RowDetail, WaitingDetail, type Acts, type Receipt } from "./HomeDrawer";
 import { LaterMenu, localInstant } from "./LaterMenu";
@@ -170,10 +170,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
       if (receipts.has(needKey(row))) return;
       const act = doneAction(row);
       if (!act) return setPane({ kind: "row", key: needKey(row) });
-      if (act === "approve" && row.kind === "approval" && row.decision.decision) {
-        const d = row.decision.decision;
-        await attempt("approve", () => homeApi.decide(d.id, d.digest, "approve")).then(() => acts.decided(row, "approve"));
-      } else if (act === "done" && row.kind === "open") await attempt("do that", () => homeApi.close(row.task.id, "done")).then(() => receipt(row, { text: "Marked done" }));
+      if (act === "done" && row.kind === "open") await attempt("do that", () => homeApi.close(row.task.id, "done")).then(() => receipt(row, { text: "Marked done" }));
       else if (act === "retry") await acts.retry(row);
     },
     dismiss: async (row) => {
@@ -269,7 +266,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
                     const k = needKey(r);
                     return (
                       <div key={k} id={needDom(r)} className={leaving.has(k) ? "need-out" : undefined} onAnimationEnd={leaving.has(k) ? () => setGone((g) => new Set(g).add(k)) : undefined} role="option" aria-selected={keys.at === k} onClick={() => keys.setAt(k)}>
-                        <NeedLine row={r} i={i} active={keys.at === k || (pane?.kind === "row" && pane.key === k)} receipt={receipts.get(k) ?? null} onOpen={() => (keys.setAt(k), setPane({ kind: "row", key: k }))} timezone={timezone} acts={acts} onSignIn={onSignIn} />
+                        <NeedLine row={r} i={i} active={keys.at === k || (pane?.kind === "row" && pane.key === k)} receipt={receipts.get(k) ?? null} onOpen={() => (keys.setAt(k), setPane({ kind: "row", key: k }))} timezone={timezone} acts={acts} />
                       </div>
                     );
                   })}
@@ -293,7 +290,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
 }
 
 /** One Needs you row: who asks and what, its age, and its buttons (shown on hover or focus). */
-function NeedLine({ row, i, active, receipt, onOpen, timezone, acts, onSignIn }: { row: NeedRow; i: number; active: boolean; receipt: Receipt | null; onOpen: () => void; timezone: string; acts: Acts; onSignIn: () => void }) {
+function NeedLine({ row, i, active, receipt, onOpen, timezone, acts }: { row: NeedRow; i: number; active: boolean; receipt: Receipt | null; onOpen: () => void; timezone: string; acts: Acts }) {
   const who = row.kind === "open" ? row.task.title : (row.agent?.name ?? "An agent");
   const text =
     row.kind === "open" ? "Waiting for your reply"
@@ -314,23 +311,24 @@ function NeedLine({ row, i, active, receipt, onOpen, timezone, acts, onSignIn }:
         active,
         onOpen,
         receipt: receipt ? { text: receipt.text, ...(receipt.onUndo ? { onUndo: receipt.onUndo } : {}) } : null,
-        actions: <RowActions row={row} timezone={timezone} acts={acts} onOpen={onOpen} onSignIn={onSignIn} />,
+        actions: <RowActions row={row} timezone={timezone} acts={acts} onOpen={onOpen} />,
       }}
     />
   );
 }
 
-/** A row's buttons: Approve and Reject, Done and Dismiss for a person waiting, Retry for failed work; Later hides it. Anything else is answered in the drawer the row opens. */
-function RowActions({ row, timezone, acts, onOpen, onSignIn }: { row: NeedRow; timezone: string; acts: Acts; onOpen: () => void; onSignIn: () => void }) {
+/** A row's buttons: Review for a card (decided in its drawer), Done and Dismiss for a person waiting, Retry for failed work; Later hides it. Anything else is answered in the drawer the row opens. */
+function RowActions({ row, timezone, acts, onOpen }: { row: NeedRow; timezone: string; acts: Acts; onOpen: () => void }) {
   const [busy, setBusy] = useState(false);
   // A failed action was already said (a toast); the buttons come back for another try.
   // ignore: a failed action was already said (a toast)
   const run = (f: () => Promise<void>) => async () => (setBusy(true), await f().catch(() => {}), setBusy(false));
   const later = <LaterMenu timezone={timezone} className="btn quiet sm press" disabled={busy} onPick={(d) => run(() => acts.later(row, d))()} />;
+  // A card is decided in its drawer, where the whole request it covers shows.
   if (row.kind === "approval")
     return (
       <>
-        <Decide d={row.decision} size="sm" hold={busy} onBusy={setBusy} onDecided={(d) => acts.decided(row, d)} onSignIn={onSignIn} />
+        <Button size="sm" variant="primary" className="press" disabled={busy} onClick={onOpen}>Review</Button>
         {later}
       </>
     );

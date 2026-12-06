@@ -92,6 +92,8 @@ const useBusy = () => {
 /** A Needs row in the drawer. */
 export function RowDetail({ row, timezone, onClose, onSignIn, receipt, acts }: { row: NeedRow; timezone: string; onClose: () => void; onSignIn: () => void; receipt?: Receipt; acts: Acts }) {
   const { busy, setBusy, run } = useBusy();
+  // The digest of the full request the explanation shows: Approve waits for it.
+  const [shown, setShown] = useState<string | null>(null);
   const task = useTask(row.task?.id ?? "", onSignIn);
   const later = <LaterMenu timezone={timezone} className="btn quiet" disabled={busy} onPick={(d) => run(() => acts.later(row, d))()} />;
   const age = agoLabel(row.since);
@@ -114,7 +116,7 @@ export function RowDetail({ row, timezone, onClose, onSignIn, receipt, acts }: {
     </div>
   ) : row.kind === "approval" ? (
     <>
-      <Decide d={row.decision} hold={busy} onBusy={setBusy} onDecided={(d) => acts.decided(row, d)} onSignIn={onSignIn} />
+      <Decide d={row.decision} shown={shown} hold={busy} onBusy={setBusy} onDecided={(d) => acts.decided(row, d)} onSignIn={onSignIn} />
       {later}
     </>
   ) : row.kind === "open" ? (
@@ -142,7 +144,7 @@ export function RowDetail({ row, timezone, onClose, onSignIn, receipt, acts }: {
         {row.kind === "answer" && row.question.text && <div className="home-detail-part"><h4 className="home-detail-h">The question</h4><FencedText f={row.question} /></div>}
         {row.kind === "failed" && row.why && <div className="home-detail-part"><h4 className="home-detail-h">What went wrong</h4><FencedText f={row.why} /></div>}
         {row.kind === "delivery" && <p className="home-muted">It was sent on your behalf and nobody has confirmed it arrived.</p>}
-        {row.kind === "approval" && <ExplainPanel write={row.decision.id} onSignIn={onSignIn} />}
+        {row.kind === "approval" && <ExplainPanel write={row.decision.id} onSignIn={onSignIn} onShown={setShown} />}
         {row.kind !== "approval" && <TaskText task={task} />}
       </DetailBody>
     </RowDrawer>

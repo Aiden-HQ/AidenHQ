@@ -11,12 +11,10 @@ export const needDom = (r: NeedRow) => `need-${r.kind}-${r.id}`;
 /** The row's Later reference: a card is put off by its decision, every other kind by its task. */
 export const laterRef = (r: NeedRow) => (r.kind === "approval" ? `decision:${r.id}` : `task:${r.task.id}`);
 
-export type Action = "approve" | "done" | "retry" | "dismiss";
-
-/** What E does to a row: approve a card, mark an open task done, retry failed work; null opens the drawer (an answer is
- * words, and a delivery is the owner's check). */
-export function doneAction(row: NeedRow): Action | null {
-  return row.kind === "approval" ? (row.decision.decision?.state === "pending" ? "approve" : null) : row.kind === "open" ? "done" : row.kind === "failed" ? "retry" : null;
+/** What E does to a row: mark an open task done, retry failed work; null opens the drawer (a card is approved only where its
+ * whole request shows, an answer is words, and a delivery is the owner's check). */
+export function doneAction(row: NeedRow): "done" | "retry" | null {
+  return row.kind === "open" ? "done" : row.kind === "failed" ? "retry" : null;
 }
 /** X closes an open task as cancelled. */
 const dismissable = (row: NeedRow) => row.kind === "open";

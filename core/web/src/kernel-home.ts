@@ -22,7 +22,8 @@ export const homeApi = {
   finishGetStarted: () => kernel.post("/api/get-started"),
   decide: (decision: string, digest: string, as: "approve" | "reject", reason?: string) =>
     kernel.post(path`/api/decisions/${decision}/decide`, { digest, decision: as, ...(reason ? { reason } : {}) }),
-  explain: (write: string) => kernel.get<Explanation>(path`/api/writes/${write}`),
+  /** The whole request (`full`), never the preview: Approve is offered only once what the digest covers shows. */
+  explain: (write: string) => kernel.get<Explanation>(path`/api/writes/${write}`, { full: "true" }),
   /** Delivery rows: whether the write that was sent arrived. */
   resolve: (write: string, outcome: "delivered" | "failed") => kernel.post(path`/api/writes/${write}/resolve`, { outcome }),
   comment: (task: string, body: string) => kernel.post(path`/api/tasks/${task}/comments`, { body }),

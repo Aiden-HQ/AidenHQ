@@ -31,11 +31,11 @@ const outcomeOf = (d: DecisionRow) => (d.decision?.state === "rejected" ? REJECT
 const bad = (d: DecisionRow) => d.state === "failed" || d.state === "unknown" || d.state === "refused";
 
 /**
- * A pending card's Approve and Reject (a reason is optional with a reject: the agent is told). The kernel decides against the
- * digest this card shows, so a card that changed meanwhile fails alone and says so. A decision sent stays sent: the buttons come
- * back only if it failed.
+ * A pending card's Approve and Reject (a reason is optional with a reject: the agent is told). Approve waits until the whole
+ * request the digest covers is on screen (`shown`, from ExplainPanel). The kernel decides against that digest, so a card that
+ * changed meanwhile fails alone and says so. A decision sent stays sent: the buttons come back only if it failed.
  */
-export function Decide({ d, hold, size, onDecided, onBusy, onSignIn }: { d: DecisionRow; hold?: boolean; size?: "sm"; onSignIn?: () => void; /** Called once the decision is in (Home collapses the row to a receipt). */ onDecided?: (as: "approve" | "reject") => void; /** A decision is in flight (Home holds its other buttons meanwhile). */ onBusy?: (on: boolean) => void }) {
+export function Decide({ d, shown, hold, size, onDecided, onBusy, onSignIn }: { d: DecisionRow; /** The digest of the full request shown beside it. */ shown: string | null; hold?: boolean; size?: "sm"; onSignIn?: () => void; /** Called once the decision is in (Home collapses the row to a receipt). */ onDecided?: (as: "approve" | "reject") => void; /** A decision is in flight (Home holds its other buttons meanwhile). */ onBusy?: (on: boolean) => void }) {
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
@@ -68,7 +68,7 @@ export function Decide({ d, hold, size, onDecided, onBusy, onSignIn }: { d: Deci
         </form>
       ) : (
         <div className="approval-actions">
-          <Button size={size} variant="primary" className="approve" onClick={() => void decide("approve")} disabled={off}>{busy === "approve" ? "Approving…" : "Approve"}</Button>
+          <Button size={size} variant="primary" className="approve" onClick={() => void decide("approve")} disabled={off || shown !== pending.digest} title={shown === pending.digest ? undefined : "Approve once the whole request shows"}>{busy === "approve" ? "Approving…" : "Approve"}</Button>
           <Button size={size} onClick={() => setRejecting(true)} disabled={off}>Reject…</Button>
         </div>
       )}
@@ -78,17 +78,21 @@ export function Decide({ d, hold, size, onDecided, onBusy, onSignIn }: { d: Deci
 }
 
 /** Who decides, why, and the exact request: read on demand. Another party's words (the request, the reviewer's note) are plain text. */
-export function ExplainPanel({ write, onSignIn }: { write: string; onSignIn?: () => void }) {
+export function ExplainPanel({ write, onSignIn, onShown }: { write: string; onSignIn?: () => void; /** Called with the digest once the whole request shows. */ onShown?: (digest: string) => void }) {
   const [x, setX] = useState<Explanation | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     let live = true;
     homeApi.explain(write).then(
-      (r) => live && setX(r),
+      (r) => {
+        if (!live) return;
+        setX(r);
+        if (!r.request.partial) onShown?.(r.digest);
+      },
       (e) => (e instanceof SignInRequired ? onSignIn?.() : live && setError((e as Error).message)),
     );
     return () => void (live = false);
-  }, [write, onSignIn]);
+  }, [write, onSignIn, onShown]);
   if (error) return <p className="home-muted">Couldn't explain this: {error}</p>;
   if (!x) return <Bone h={96} />;
   const req = x.request;
@@ -121,7 +125,9 @@ export function ExplainPanel({ write, onSignIn }: { write: string; onSignIn?: ()
  */
 export function ApprovalCard({ d, open, inline, unfold, hold }: { d: DecisionRow; /** Opens the card's task. */ open: (task: string) => void; inline?: boolean; unfold?: boolean; /** The card is an earlier visit's cached copy: it can't be decided until the fresh one lands. */ hold?: boolean }) {
   const [shown, setShown] = useState(Boolean(unfold));
-  const [explained, setExplained] = useState(false);
+  // A pending card opens on its request: Approve needs it shown.
+  const [explained, setExplained] = useState(forOwner(d));
+  const [request, setRequest] = useState<string | null>(null);
   // One decided while on screen stays open; one already decided when it arrived folds in a chat.
   const [seenPending] = useState(forOwner(d));
   const who = d.agent?.name ?? "An agent";
@@ -160,8 +166,8 @@ export function ApprovalCard({ d, open, inline, unfold, hold }: { d: DecisionRow
       <button type="button" className="link-btn small approval-explain" onClick={() => setExplained(!explained)} aria-expanded={explained}>
         {explained ? "Hide the explanation" : forOwner(d) ? "Explain: who decides this, and why" : "Explain this decision"}
       </button>
-      {explained && <ExplainPanel write={d.id} />}
-      <Decide d={d} hold={hold} />
+      {explained && <ExplainPanel write={d.id} onShown={setRequest} />}
+      <Decide d={d} shown={explained ? request : null} hold={hold} />
     </li>
   );
 }
