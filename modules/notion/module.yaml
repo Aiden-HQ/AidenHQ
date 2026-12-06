@@ -65,6 +65,7 @@ services:
   run:
     notion-sync:
       build: ./connections/notion-sync
+      egress: true # the kernel's listener is a host address, reached only through an egress network
       tmp: 16m
       data: ["notion-sync:/data"]
       env:
