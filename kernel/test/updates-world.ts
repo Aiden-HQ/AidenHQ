@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import YAML from "yaml";
-import { check, createUpdates, verifyMain } from "../src/updates.ts";
+import { check, createUpdates, filingRefused, verifyMain } from "../src/updates.ts";
 import { testGit as git } from "./git.ts";
 // The owner's own git config (signing, hooks) never reaches the fixtures or the updater's commits.
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
@@ -100,17 +100,37 @@ settings:
 
 
 /** The kernel's side over a world: the check runs in-process at `now`; filing and records are fakes the test reads and sets. */
-export function kernelSide(w, { lines = [], filed = [], closed = [], now = DAY, failFile = 0 } = {}) {
+export function kernelSide(w, { lines = [], filed = [], closed = [], now = DAY, failFile = 0, failStatus } = {}) {
   w.records = {};
   let n = 0, due = false, later = 0;
+  // The kernel's file wrapper (main.ts) over the fake control plane: the task is filed first and keyed by its source, as
+  // moduleTasks.file's idempotency key hands back the same one on a retry; on a failed apply the task is closed cancelled only
+  // when filing refused, exactly as the kernel does, so this harness reads the production predicate in both places.
+  const tasks = new Map<string, string>(), attempts: string[] = [];
+  const file = async (r) => {
+    const source = `release:${r.release}:${r.sha}`;
+    if (!tasks.has(source)) tasks.set(source, `task-${tasks.size + 1}`);
+    const task = tasks.get(source)!;
+    attempts.push(task);
+    try {
+      if (failFile-- > 0) throw Object.assign(new Error("fetch failed"), failStatus === undefined ? {} : { status: failStatus });
+      const record = `rec-${++n}`;
+      filed.push({ ...r, record });
+      w.records[record] = { state: "review" };
+      return { record, task };
+    } catch (e) {
+      if (filingRefused(e)) closed.push({ task, body: `Not filed: ${(e as Error).message.slice(0, 500)}`, status: "cancelled" });
+      throw e;
+    }
+  };
   const u = createUpdates({
     db: new DatabaseSync(":memory:"), dir: w.d.dir, board: w.d.board, inst: w.d.inst, generations: w.d.generations, ownerLine: (t, kind) => lines.push({ text: t, kind }),
     check: async (asked) => void (await check({ ...w.d, now: () => now }, asked)),
     main: async (to) => { const m = await verifyMain(w.d, git(w.d.inst, "show", "origin/main:instance.yaml"), to); return { sha: m.sha, compare: m.compare }; },
-    file: async (r) => { if (failFile-- > 0) throw new Error("fetch failed"); const record = `rec-${++n}`; filed.push({ ...r, record }); w.records[record] = { state: "review" }; return { record, task: `task-${n}` }; },
+    file,
     record: (id) => w.records[id], close: async (task, body, status) => { closed.push({ task, body, status }); },
     // A pass checks only when an hour has gone by (or Update now): the test moves the clock on with checkNow().
     now: () => (due ? (due = false, Date.now() + 10 * 3_600_000 * ++n) : Date.now() + later),
   });
-  return Object.assign(u, { checkNow: () => { due = true; }, wait: (ms) => { later += ms; } });
+  return Object.assign(u, { checkNow: () => { due = true; }, wait: (ms) => { later += ms; }, tasks, attempts });
 }

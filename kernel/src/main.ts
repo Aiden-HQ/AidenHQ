@@ -129,7 +129,7 @@ import { createWork } from "./work.ts";
 import { ensureStateDirs, readEngines } from "./sandbox.ts";
 import { sandboxConfig } from "./sandbox-config.ts";
 import { createCertWatch } from "./front-door.ts";
-import { createUpdates, runCheck, runMain, runVerify, updateTask } from "./updates.ts";
+import { createUpdates, filingRefused, runCheck, runMain, runVerify, updateTask } from "./updates.ts";
 import { BOX_EXEC_WRAP, CLAUDE_BOX } from "../../services/computer/lib.ts";
 import { TYPED, jsonApi as asApi, limitIssueLists, markCode, shareReads } from "./cplimit.ts";
 import { createHosted, hostedRuntime } from "./kube/hosted.ts";
@@ -502,6 +502,9 @@ const updates = createUpdates({
     try {
       return { record: (await writes.fileKernel("kernel.apply", { args: { repo: repos().instance, branch: r.branch, sha: r.sha, ...(r.reapply ? { reapply: true } : {}) }, task: task.id, requester: UPDATER })).id, task: task.id };
     } catch (e) {
+      // A refusal is final: close the task, and the message carries the "Not filed:" body. Anything else (the planner's 503 for a
+      // release it couldn't verify, the control plane restarting) is tried again by the updater, so the task stays open for that retry.
+      if (!filingRefused(e)) { log("release task left open: filing failed on the way", { task: task.id, err: errText(e) }); throw e; }
       // ignore: closing the task is best effort; the original error is rethrown
       await moduleTasks.close("kernel", task.id, { status: "cancelled", body: `Not filed: ${(e as Error).message.slice(0, 500)}` }).catch(() => {});
       throw e;
