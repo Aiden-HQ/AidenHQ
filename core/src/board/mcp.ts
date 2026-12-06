@@ -542,7 +542,11 @@ function boardTools(): OwnerTool[] {
       async run(c, a) {
         const outcomes: Record<string, unknown>[] = [];
         for (const d of a.decisions) {
-          const r = await c.call("POST", "/api/decisions/:id/decide", { params: { id: d.id }, input: { digest: d.digest, decision: d.decision, ...(d.reason ? { reason: d.reason } : {}), ...(d.stale ? { stale: true } : {}) } });
+          // One decision that throws fails alone: the others still go through and every outcome comes back.
+          const r = await c.call("POST", "/api/decisions/:id/decide", { params: { id: d.id }, input: { digest: d.digest, decision: d.decision, ...(d.reason ? { reason: d.reason } : {}), ...(d.stale ? { stale: true } : {}) } }).catch((err: unknown) => {
+            console.error("owner MCP: a decision failed", d.id, err);
+            return refuse("internal", err instanceof Error ? err.message : String(err));
+          });
           outcomes.push(fail(r) ? { id: d.id, ok: false, code: r.code, error: `${r.why}; call approvals again to read it as it is now` } : { id: d.id, ok: true, state: z.object({ state: z.string() }).parse(r).state });
         }
         return { text: `${outcomes.filter((o) => o.ok).length} of ${outcomes.length} decided.`, data: { outcomes } };

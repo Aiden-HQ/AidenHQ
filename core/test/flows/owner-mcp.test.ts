@@ -24,7 +24,7 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
-type Setup = { ports?: McpPorts; board?: BoardPorts; executor?: Executor; review?: ReviewHook };
+type Setup = { ports?: McpPorts; board?: BoardPorts; executor?: Executor; review?: ReviewHook; routes?: (r: Route[]) => Route[] };
 
 // A running core with the Board's routes and the owner MCP on one real listener, and an owner who signs in for real.
 async function setup(o: Setup = {}) {
@@ -37,7 +37,8 @@ async function setup(o: Setup = {}) {
   const enrolled = await w.core.identity.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
   const now = () => new Date(Date.now() + w.clock.offsetMs);
-  const routes = boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work: { engine: w.core.engine, now, attests: () => false }, ...(o.board ? { ports: o.board } : {}) });
+  const built = boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work: { engine: w.core.engine, now, attests: () => false }, ...(o.board ? { ports: o.board } : {}) });
+  const routes = o.routes ? [...built.filter(isRaw), ...o.routes(built.filter((r): r is Route => !isRaw(r)))] : built;
   let base = "";
   const mcp = ownerMcp({ store: w.core.store, routes, settings: w.core.settings, origin: () => base, ...(o.ports ? { ports: o.ports } : {}) });
   const http = boardHttp({ store: w.core.store, identity: w.core.identity, writes: w.core.writes, ws: w.ws, settingOf: (ws, k) => w.core.view.get(ws, k), login: (tx, ws) => w.core.settings.login(tx, ws), secret: vault, routes: [...routes, ...mcp.routes], listen: { port: 0, hostname: "127.0.0.1" } });
@@ -268,6 +269,9 @@ test("decide through the owner MCP decides the card as the route does", async ()
   // The card reads back as stale and no one's call: not "you rejected it".
   const cleared = z.object({ approvals: z.array(z.object({ decision: z.object({ id: z.string(), stale: z.boolean() }).nullable(), decidedBy: z.unknown() }).loose()) }).parse(unfence((await x.tool("approvals", { state: "recent" })).structuredContent));
   expect(cleared.approvals.find((r) => r.decision?.id === d2.id)).toMatchObject({ decision: { stale: true }, decidedBy: null });
+  const w2 = (await x.w.q("select write_id from core.decisions where id = $1", [d2.id]))[0]?.write_id;
+  const why = z.object({ explanation: z.object({ path: z.array(z.string()) }) }).parse(unfence((await x.tool("approvals", { id: w2 })).structuredContent)).explanation.path.join(" | ");
+  expect([why.includes("cleared as a stale or duplicate card"), why.includes("You rejected")]).toEqual([true, false]);
   // A long request is previewed, marked partial, and reads whole in parts.
   const write = pending.approvals[0]?.id ?? "";
   const long = "y".repeat(9000);
@@ -363,6 +367,18 @@ test("ask reaches a teammate before it has a chat", async () => {
   const first = z.object({ chat: z.string(), replied: z.boolean(), reply: z.string().nullable() }).parse(unfence(await x.data("ask", { agent: "solo", text: "First?", wait_seconds: 20 })));
   expect(first).toMatchObject({ replied: true, reply: "answer 1" });
   expect((await x.w.q("select chat_task from core.agents where id = $1", [solo]))[0]?.chat_task).toEqual(expect.any(String));
+});
+
+test("decide: a decision that throws fails alone and every outcome comes back", async () => {
+  const boom = "00000000-0000-4000-8000-00000000b00b";
+  const x = await setup({
+    routes: (rs) => rs.map((r) => (r.method === "POST" && r.path === "/api/decisions/:id/decide" ? { ...r, handle: (ctx) => (ctx.params.id === boom ? Promise.reject(new Error("kaput")) : r.handle(ctx)) } : r)),
+  });
+  const other = "00000000-0000-4000-8000-000000000001";
+  const out = z.object({ outcomes: z.array(z.object({ id: z.string(), ok: z.boolean(), code: z.string().optional() }).loose()) }).parse(
+    unfence((await x.tool("decide", { decisions: [{ id: boom, digest: "d".repeat(16), decision: "approve" }, { id: other, digest: "d".repeat(16), decision: "reject" }] })).structuredContent),
+  );
+  expect(out.outcomes).toMatchObject([{ id: boom, ok: false, code: "internal" }, { id: other, ok: false, code: "not_found" }]);
 });
 
 test("a long list pages by size as well as count", async () => {

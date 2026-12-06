@@ -113,7 +113,8 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false)
   const refusedWhy = r.state === "refused" && !r.d_state ? z.string().optional().catch(undefined).parse(r.outcome) : undefined;
   if (r.state === "refused" && !r.d_state) path.push("It was refused before it ran");
   if (r.d_state === "pending") path.push("It waits for you");
-  if (r.d_state === "approved" || r.d_state === "rejected") path.push(`You ${r.d_state === "approved" ? "approved" : "rejected"} it${r.d_via ? ` (${r.d_via})` : ""}`);
+  if (r.d_stale) path.push(`It was cleared as a stale or duplicate card, not refused${r.d_via ? ` (${r.d_via})` : ""}`);
+  else if (r.d_state === "approved" || r.d_state === "rejected") path.push(`You ${r.d_state === "approved" ? "approved" : "rejected"} it${r.d_via ? ` (${r.d_via})` : ""}`);
   if (row.outcome) path.push(row.outcome);
   const text = z.object({ body: z.string(), created_authority: z.string(), by_kind: z.string() }).safeParse(asked?.rows[0]);
   const untrusted = r.origin?.kind !== "owner";
