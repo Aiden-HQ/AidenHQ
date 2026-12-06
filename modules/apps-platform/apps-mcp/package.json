@@ -25,8 +25,8 @@
     "cross-spawn": "7.1.1"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "0.6.0",
-    "@types/node": "24.19.2",
+    "@electric-sql/pglite": "0.6.1",
+    "@types/node": "26.6.11",
     "@types/pg": "8.23.1",
     "bun-types": "1.4.5",
     "typescript": "7.0.2"
