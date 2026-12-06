@@ -127,13 +127,17 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   const revokeAtVendor = async (connection: string, held: StoredToken): Promise<boolean | undefined> => {
     const t = target(connection);
     if ("kind" in t) return undefined;
+    // One end-to-end deadline, under the listener's 10 s idle timeout: discovery and the revoke share it.
+    const until = Date.now() + 7000;
     const declared = t.oauth.endpoints?.revoke;
-    const found = declared ?? (await Promise.race([discoverFor(t).then((e) => e.revoke), new Promise<undefined>((r) => void setTimeout(r, 8000))]).catch(() => undefined));
-    // A discovered endpoint must be on the issuer the token came from; a declared one is the manifest's own.
+    // A declared endpoint serves only a grant issued under the manifest's current token endpoint; a discovered one must be on
+    // the issuer the token came from. A grant from another provider's configuration is never sent anywhere.
+    if (declared && held.token_endpoint !== t.oauth.endpoints?.token) return undefined;
+    const found = declared ?? (await Promise.race([discoverFor(t).then((e) => e.revoke), new Promise<undefined>((r) => void setTimeout(r, 7000))]).catch(() => undefined));
     if (!found || (!declared && (!held.issuer || !URL.canParse(held.issuer) || new URL(found).origin !== new URL(held.issuer).origin))) return undefined;
     const { client_secret: secret, ...bare } = held;
     const sendSecret = secret !== undefined && (declared !== undefined || secretMayGo(t, { id: held.client_id ?? "", secret }, found));
-    return revoke(net, sendSecret ? held : bare, found);
+    return revoke(net, sendSecret ? held : bare, found, Math.max(1000, until - Date.now()));
   };
   const scopesOf = (t: Target, groups?: string[]) => {
     const optional = t.oauth.scopes.optional ?? {};
