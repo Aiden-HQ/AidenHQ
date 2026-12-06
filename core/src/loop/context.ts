@@ -165,21 +165,22 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   ).rows
     .map((r): Line => {
       const c = CommentRow.parse(r);
-      // Its own reply on this task is the agent's history; its words from another task are data like anyone's.
-      const self = c.kind === "comment" && c.author.kind === "agent" && c.author.agent === ref.agent && c.from_task === ref.task;
+      // Its own reply on this task is the agent's history; its words from another task are data like anyone's. A reply
+      // whose attempt retention pruned (past 62 days) counts as its own.
+      const self = c.kind === "comment" && c.author.kind === "agent" && c.author.agent === ref.agent && (c.from_task === null || c.from_task === ref.task);
       return { from: owned(c.author) ? "owner" : self ? "self" : "other", ...sender(c.author), text: c.body };
     })
     .reverse();
 
   const inputs = (
     await tx.query(
-      `select n.sender, n.authority, n.body from core.inputs n where n.workspace_id = $1 and n.agent_id = $2 and n.task_id = $3
+      `select n.sender, n.authority, n.body, n.comment_id from core.inputs n where n.workspace_id = $1 and n.agent_id = $2 and n.task_id = $3
        and n.revision > $4 and n.revision <= $5 order by n.revision`,
       [ref.ws, ref.agent, ref.task, item.from_rev.toString(), item.to_rev.toString()],
     )
   ).rows.map((r): Line => {
     const n = Input.parse(r);
-    // Only the owner's own comment is a user turn; any other envelope (an event, an assignment, a decision) is data,
+    // Only the owner's own posted comment is a user turn; any other envelope (an event, an assignment, a decision) is data,
     // whoever it is attributed to.
     const said = Said.safeParse(n.body);
     return { from: said.success && owned(n.sender) ? "owner" : "other", ...sender(n.sender), text: said.success ? said.data.body : JSON.stringify(n.body) };

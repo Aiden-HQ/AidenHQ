@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { cap, fence, stripHidden } from "./fence.ts";
+import { cap, fence, head, stripHidden } from "./fence.ts";
 
 // Pure: context → request. Everything stable per (agent, prompts, handbook, module prompts, skills, tools) goes in the
 // prefix, in a fixed order with byte-order sorts, so the provider's prompt cache holds across work items; everything
@@ -67,7 +67,7 @@ export type Context = {
 };
 
 // A sender's label is outside the fence, so it stays one short line that cannot open a turn of its own.
-const label = (s: string) => s.replace(/[\u0000-\u001f\u007f[\]]+/g, " ").trim().slice(0, 80);
+const label = (s: string) => head(s.replace(/[\u0000-\u001f\u007f[\]]+/g, " ").trim(), 80);
 const byteOrder = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const user = (content: string): Item => ({ role: "user", content });
 
