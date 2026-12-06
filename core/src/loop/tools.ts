@@ -92,7 +92,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   task_get: { access: "read", fenced: true, text: "A task by number: its title, status, body and latest comments." },
   task_search: { access: "read", fenced: true, text: "Open tasks carrying a marker (such as source:<conversation>), whoever filed them." },
   task_close: { access: "write", fenced: false, text: "Close a task (by number) as done or cancelled, with an optional note. Without a task it closes this one when your run ends; in a standing chat, your reply ends the turn instead." },
-  remind_at: { access: "write", fenced: false, text: "Set a reminder: at the given UTC instant a run of yours posts the note on this task. The chat stays free meanwhile." },
+  remind_at: { access: "write", fenced: false, text: "Set a reminder: at the given UTC instant you run again on this task, with the note as your input. The chat stays free meanwhile." },
   memory_note: { access: "write", fenced: false, text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link)." },
   memory_forget: { access: "write", fenced: false, text: "Forget every remembered fact containing this text, for good." },
   skill_read: { access: "read", fenced: false, text: "Load one of your skills by id (or one of its references) and follow it." },
@@ -259,11 +259,12 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       const rows = await read(async (tx) => {
         const due = p.due === true;
         const { rows } = await tx.query(
-          `select t.number, t.title, t.status, pe.due_at from core.tasks t
+          `select t.number, t.title, t.status, least(case when pe.due_at > $5 and pe.revision > pe.acked then pe.due_at end, k.due_at) as due_at from core.tasks t
            left join core.pending pe on pe.workspace_id = t.workspace_id and pe.task_id = t.id and pe.agent_id = t.assignee_agent_id
+           left join lateral (select min(due_at) as due_at from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.agent_id = $3 and k.agent_id = t.assignee_agent_id and k.due_at > $5) k on true
            where t.workspace_id = $1 and t.status not in ('done', 'cancelled')
              and ($2::boolean is not true or t.assignee_agent_id = $3)
-             and ($4::boolean is not true or (t.assignee_agent_id = $3 and pe.due_at > $5 and pe.revision > pe.acked))
+             and ($4::boolean is not true or (t.assignee_agent_id = $3 and ((pe.due_at > $5 and pe.revision > pe.acked) or k.due_at is not null)))
            order by t.number desc limit ${LIST_MAX}`,
           [ws, p.mine === true || due, a.agent, due, e.now()],
         );
@@ -315,8 +316,8 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     }
     case "remind_at": {
       const p = Schemas.remind_at.parse(raw);
-      const id = await a.remind(name, { due: new Date(p.at), note: p.note });
-      return ok(`reminder set for ${new Date(p.at).toISOString()} (task #${await numberOf(store, ws, id)})`);
+      await a.wake(name, { due: new Date(p.at), note: p.note });
+      return ok(`reminder set for ${new Date(p.at).toISOString()}: you run again on this task then, with the note`);
     }
     case "memory_note": {
       const p = Schemas.memory_note.parse(raw);
