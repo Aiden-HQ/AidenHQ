@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import YAML from "yaml";
 import { auditorClient, auditorPass } from "./auditor.js";
-import { DDL, readSbomBatch, passMeta, scanPass, type Batch } from "./scan.js";
+import { DDL, readSbomBatch, type Batch } from "./scan.js";
+import { runSecurityPass } from "./pass.js";
 import { drainLoop, kernelEvents } from "@aidenhq/sdk/event-send";
 import { SourceStore } from "@aidenhq/sdk/source-store";
 import { serveStatus, type LastPass } from "./mcp.js";
@@ -65,32 +66,29 @@ let last: LastPass;
 
 async function pass(store: SourceStore): Promise<void> {
   const started = new Date();
-  let written = await store.run("security", "pass", () =>
-    scanPass(store, {
+  const clientId = file("AUDITOR_CF_ID_FILE");
+  const clientSecret = file("AUDITOR_CF_SECRET_FILE");
+  const auditorUrl = env("AUDITOR_URL", "");
+  const { written, failure } = await runSecurityPass(store, {
+    scan: {
       dbUpdate: async () => void (await run("grype", ["db", "update"], { env: GRYPE_ENV, timeout: 20 * 60_000, maxBuffer: 16 * 1024 * 1024 })),
       readBatch,
       grype,
       log,
-    }),
-    passMeta(),
-  );
-  const clientId = file("AUDITOR_CF_ID_FILE");
-  const clientSecret = file("AUDITOR_CF_SECRET_FILE");
-  const auditorUrl = env("AUDITOR_URL", "");
-  if (auditorUrl && clientId && clientSecret) {
+    },
     // Its own ingest_run rows; an auditor outage never fails the CVE pass.
-    written += await auditorPass(store, auditorClient({ url: auditorUrl, clientId, clientSecret }), registryApps()).catch((err) => {
-      log("app auditor pass failed", { err: String(err) });
+    auditor: () => (auditorUrl && clientId && clientSecret
+      ? auditorPass(store, auditorClient({ url: auditorUrl, clientId, clientSecret }), registryApps()).catch((err) => {
+        log("app auditor pass failed", { err: String(err) });
+        return 0;
+      })
+      : Promise.resolve(0)),
+    // Its own ingest_run row (scope zerowire); a feed outage never fails the CVE pass.
+    zerowire: () => zerowirePass(store).catch((err) => {
+      log("zero wire pass failed", { err: String(err) });
       return 0;
-    });
-  }
-  // Its own ingest_run row (scope zerowire); a feed outage never fails the CVE pass.
-  written += await zerowirePass(store).catch((err) => {
-    log("zero wire pass failed", { err: String(err) });
-    return 0;
+    }),
   });
-  await store.saveScope("pass", started.toISOString(), true);
-  log("pass done", { written });
   last = { finished_at: new Date().toISOString(), written };
   if (written > 0) wake.announce(started.toISOString());
   if (drain) drain.kick();
@@ -99,6 +97,8 @@ async function pass(store: SourceStore): Promise<void> {
     const r = await wake.flush().catch(() => ({ left: 1 }));
     if (r.left) { log("scan_done event not sent: the kernel's log is unreachable; run once again"); process.exitCode = 1; }
   }
+  if (failure) throw failure;
+  log("pass done", { written });
 }
 
 async function due(store: SourceStore): Promise<boolean> {

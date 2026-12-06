@@ -85,6 +85,8 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
   A pass also writes a start row before it runs, `status = 'running'` with no error: it is not a pass, so `/internal/sources` and
   the app-maintainer heartbeat leave it out of a scope's good pass and latest result, and a stuck source still reads stale while
   its pass runs. Neither leaves a gap row in `last_ok` either.
+  The security source is read from its CVE `pass` scope: a target's own row is that target's finding, not a failed pass, and a
+  newer success in another scope of the source (the Zero Wire feed) never reads over a failed pass.
   `SourceStore.run` ends a pass that runs past its deadline (100 minutes by default; `deadlineMs` for a writer whose longest pass
   is longer) as a failed pass naming the source, scope and elapsed time, so the writer's timer re-arms instead of stopping on a
   wedged outbound call. Work the timed-out pass still has running is fenced: its later warehouse queries and connections are
