@@ -295,6 +295,7 @@ const LineView = memo(function LineView({ l, mates, prefix }: { l: Line; mates: 
         )}
       </div>
       {long && <button className="link-btn small" onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show more"}</button>}
+      {/* TODO(board-api G): "Not right" (file a correction on this reply) goes here once the API has its route. */}
     </div>
   );
 });
@@ -337,6 +338,7 @@ function LiveRow({ state, name, since, why, streaming, retry, decisions }: { sta
         <div className="live-line">
           <span className="pulse" /> <b>{name}</b> <span className="shimmer">{streaming ? "is writing" : "is working"}</span>
           {since && <span className="live-clock">{elapsed(since)}</span>}
+          {/* TODO(board-api G): Stop goes here once the API has a route that stops a running attempt. */}
         </div>
       </div>
     );
