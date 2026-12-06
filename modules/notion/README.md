@@ -19,14 +19,16 @@ edits need a Business or Enterprise plan.
 The `notion` connection, granted to no agent until one names it.
 
 - Read: search, fetch, comments, users and teams, data-source queries, meeting notes, page versions and backlinks.
-  Connected-app search (`notion-connector-search`), personal memories, calendars, file links, Skills and Custom Agent
+  Cross-app search (`notion-ai-search`, `notion-connector-search`), personal memories, calendars, file links, Skills and Custom Agent
   sessions are `named`: only a grant naming them reaches them.
-- Destructive (reviewed, named grants only): every write, including page and database changes, comments, suggested
+- Destructive (reviewed, named grants only): every write, including page and database changes, suggested
   edits, files, calendar events and Custom Agent sessions.
 
 The tags come from Notion's tool list (developers.notion.com/guides/mcp/tools-faqs); a tool Notion adds later reaches
-nobody until it is tagged. `notion-create-comment` carries no signature argument yet (its argument name isn't documented):
-probe it on a signed-in instance and add it to `signed` before an agent is granted it.
+nobody until it is tagged. `notion-create-comment` and `notion-update-comment` are left untagged on purpose: a comment lands as yours and its text
+argument isn't documented, so it can't carry the agent signature yet. Probe them on a signed-in instance, then tag them
+with `signed`. `notion-fetch` and `notion-search` can return a connected app's results when the workspace connects one,
+within your own Notion access.
 
 ## New installs
 
