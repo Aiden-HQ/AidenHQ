@@ -9,8 +9,10 @@ import { migrate, openStore } from "../../src/store/index.ts";
 import { dockerHost, exec, Paths, type Exec, type Host } from "../../src/updater/index.ts";
 
 // Real Postgres 18 from core/compose.dev.yaml (CI job core-pg): the updater's dump and restore run inside the container.
-const devCompose = fileURLToPath(new URL("../../compose.dev.yaml", import.meta.url));
-const compose = ["docker", "compose", "-p", "core", "-f", devCompose];
+// CORE_PG_COMPOSE and CORE_PG_PROJECT point it at a private copy (its own project and port) so a local run never shares the
+// shared `core` project; CI uses the defaults.
+const devCompose = process.env.CORE_PG_COMPOSE ?? fileURLToPath(new URL("../../compose.dev.yaml", import.meta.url));
+const compose = ["docker", "compose", "-p", process.env.CORE_PG_PROJECT ?? "core", "-f", devCompose];
 const extra = fileURLToPath(new URL("../restart/migrations-extra/", import.meta.url));
 const adminUrl = process.env.DATABASE_URL ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres";
 
