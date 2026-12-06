@@ -179,7 +179,7 @@ export function createExecutor(d: Deps): Executor {
       if (w.ws !== d.ws) return "unknown";
       // A receipt proves a module's own write whatever has become of the module since.
       const done = await receipt(w.effectKey);
-      if (done) return { delivered: capped(done.result, { connection: w.connection, tool: "result" }) };
+      if (done) return { state: "delivered" as const, result: capped(done.result, { connection: w.connection, tool: "result" }) };
       const o = owner(w.connection);
       if (o?.c.transport.kind === "adapter" && d.adapter?.status) return d.adapter.status(w);
       // A vendor MCP server or an http vendor cannot prove what it received.
