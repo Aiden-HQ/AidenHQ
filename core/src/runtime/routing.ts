@@ -58,7 +58,7 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
 }
 
 // Each loaded module's subscribers, synced at start: a filter that does not parse (a setting reference not yet bound)
-// refuses that module's subscriptions loudly and leaves the rest.
+// leaves that module's subscriptions as they were, loudly, and syncs the rest.
 export async function syncSubscribers(store: Store, ws: WorkspaceId, host: ModuleHost): Promise<void> {
   const names = [...host.registry.modules.keys()];
   // A module no longer loaded keeps no subscriber.
@@ -71,8 +71,13 @@ export async function syncSubscribers(store: Store, ws: WorkspaceId, host: Modul
     // One subscription per handler: two connections naming one handler would overwrite each other's selector.
     const unique = entries !== undefined && new Set(entries.map((e) => e.handler)).size === entries.length;
     const valid = unique ? entries?.flatMap((e) => (e.filter.success ? [{ handler: e.handler, filter: e.filter.data }] : [])) : undefined;
-    if (!entries || !valid || valid.length !== entries.length) console.error(`runtime: module ${m.name}'s subscribes block does not parse (or names one handler twice); its subscribers are stopped`);
-    await store.tx((tx) => syncModuleSubscriptions(tx, ws, m.name, valid && entries && valid.length === entries.length ? valid : []));
+    // A block that does not parse (a setting not bound yet) changes nothing: its existing rows keep their checkpoints, so
+    // no event is skipped while it is fixed.
+    if (!entries || !valid || valid.length !== entries.length) {
+      console.error(`runtime: module ${m.name}'s subscribes block does not parse (or names one handler twice); its subscriptions are left as they were`);
+      continue;
+    }
+    await store.tx((tx) => syncModuleSubscriptions(tx, ws, m.name, valid));
   }
 }
 

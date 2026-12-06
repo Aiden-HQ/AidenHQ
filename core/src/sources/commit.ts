@@ -240,10 +240,16 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
           await disposition(tx, ws, subject, { outcome: "invalid_item", why: "connection mismatch", detail: { claimed: e.connection, connection: key.connection } }, { sourceId: e.id, kind: "event" });
           continue;
         }
+        const bare = e.revision === undefined ? e.id : `${e.id}:${e.revision}`;
+        // An event logged before ids carried the account (no account in its body) is the same event: never appended twice.
+        if (key.account) {
+          const legacy = await tx.query("select 1 from events.log where workspace_id = $1 and source = $2 and source_id = $3 and coalesce(body->>'account', '') in ('', $4) limit 1", [ws, key.connection, bare, key.account]);
+          if (legacy.rowCount) continue;
+        }
         const res = await append(tx, ws, {
           source: key.connection,
           // Two accounts of one connection may reuse an id: the account is part of the event's identity.
-          sourceId: `${key.account ? `${encodeURIComponent(key.account)}/` : ""}${e.revision === undefined ? e.id : `${e.id}:${e.revision}`}`,
+          sourceId: `${key.account ? `${encodeURIComponent(key.account)}/` : ""}${bare}`,
           kind: e.kind,
           actor: { kind: "connector", connection: key.connection, externalId: e.author ?? "", attestedOwner: e.from_owner === true && ctx.attests },
           // The account is host-bound like the connection: the summons it opens is settled as that account.
