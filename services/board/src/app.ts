@@ -58,7 +58,7 @@ import { callbackOrigin, resolveRoute, type Redirect } from "./signin-route.js";
 import { isIP } from "node:net";
 import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organisations.js";
 import type { checkSlackClientId } from "./slack-client.js";
-import { setupFlowRoutes, type SetupFlowPoint } from "./setup-flows.js";
+import { flowGuide, setupFlowRoutes, type SetupFlowPoint } from "./setup-flows.js";
 import type { SetupField } from "./config.js";
 import { getStartedRoutes } from "./get-started.js";
 import { MODEL_FIRST_TEXT } from "./model-first.js";
@@ -1559,6 +1559,15 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   const internal: typeof routes = [
     // Aiden's `fleet_catalog` library section reads the same rows the Library page does.
     { method: "GET", path: /^\/internal\/library$/, handle: async (_m, _b, _u, req) => (await requireAgentTool(req, "fleet_catalog"), { library: await libraryRows() }) },
+    // A module's setup steps for fleet_catalog's setup section: the page's own text (setup-flows.ts flowGuide), so chat and page never differ.
+    { method: "GET", path: /^\/internal\/setup-guide\/([a-z0-9-]{1,63})$/, handle: async (m, _b, _u, req) => {
+      await requireAgentTool(req, "fleet_catalog");
+      const flows = (opts.setupFlows?.flows ?? []).filter((f) => f.module === m[1]);
+      // Official text only is trusted: a third-party marketplace's module or a fork (tier unlisted) wrote its own steps, so the tool fences them as data (`untrusted`).
+      const entry = (readSources(settingsFiles()).catalog as unknown as { name: string; marketplace?: string; tier?: string }[]).find((c) => c.name === m[1]);
+      const from = entry?.marketplace;
+      return { flows: flows.map((f) => ({ ...flowGuide(f, Boolean(opts.organisations?.some((o) => o.clients.some((c) => c.module === m[1])))), ...((from && from !== "aidenhq") || (entry?.tier && entry.tier !== "official") ? { untrusted: true } : {}) })) };
+    } },
     // The owner's board connections for fleet_catalog: a module grants one as `name?` (scripts/modules.ts, kernel listed-connections.ts).
     // Every tool and whether it is on, plus the row's revision: an agent switching tools by name (change_settings
     // `connection_tools`) needs the disabled tools' names (to switch them on) and the revision it files `base` against.
