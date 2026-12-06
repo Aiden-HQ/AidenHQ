@@ -5,7 +5,7 @@ import { z } from "zod";
 const Env = z.object({
   LAUNCHER_LISTEN: z.string().default("127.0.0.1:8201"),
   // Boxes reach the launcher only here: the computers network's gateway address (computer-net.sh), exactly as legacy did.
-  LAUNCHER_BOX_LISTEN: z.string().default("10.231.2.1:8200"),
+  LAUNCHER_BOX_LISTEN: z.string().default("10.231.10.1:8200"),
   // What a box dials to reach LAUNCHER_BOX_LISTEN, when that differs (tests on a Docker VM).
   LAUNCHER_BOX_URL: z.url().optional(),
   // The same absolute path in the launcher and on the Docker host: the daemon resolves bind sources on the host.
@@ -16,11 +16,11 @@ const Env = z.object({
     return x.protocol === "http:" && x.pathname === "/" && !x.search && !x.hash && !x.username;
   }, "an http://host:port address with no path"),
   SANDBOX_RUNTIME: z.enum(["runc", "runsc"]).optional(),
-  LAUNCHER_NETWORK: z.string().min(1).default("aidenhq-computers"),
+  LAUNCHER_NETWORK: z.string().min(1).default("aidenhq-core-boxes"),
   // What computer-net.sh makes (its NET, BRIDGE, SUBNET, GATEWAY); the launcher refuses a network that differs.
-  LAUNCHER_NET_BRIDGE: z.string().min(1).default("ahq-computers"),
-  LAUNCHER_NET_SUBNET: z.string().min(1).default("10.231.2.0/24"),
-  LAUNCHER_NET_GATEWAY: z.string().min(1).default("10.231.2.1"),
+  LAUNCHER_NET_BRIDGE: z.string().min(1).default("ahq-core-boxes"),
+  LAUNCHER_NET_SUBNET: z.string().min(1).default("10.231.10.0/24"),
+  LAUNCHER_NET_GATEWAY: z.string().min(1).default("10.231.10.1"),
 });
 
 const addr = (v: string) => {

@@ -69,7 +69,7 @@ export function controlServer(cfg: Config, runtime: string) {
 
   const dir = (b: Box) => outDir(cfg.state, b.id, b.gen);
   const hasResult = (b: Box) => (b.kind === "session" ? has(dir(b), "result.json") : b.state === "exited");
-  const view = (b: Box): RunView => ({ id: b.id, gen: b.gen, state: b.state, exitCode: b.exitCode, oom: b.oom, hasResult: hasResult(b), startedAt: b.startedAt, finishedAt: b.finishedAt });
+  const view = (b: Box): RunView => ({ id: b.id, gen: b.gen, state: b.state === "created" ? "missing" : b.state, exitCode: b.exitCode, oom: b.oom, hasResult: hasResult(b), startedAt: b.startedAt, finishedAt: b.finishedAt });
 
   // A fresh out folder for this generation, made by the launcher alone.
   const freshOut = (id: string, gen: number, kind: string) => {
@@ -111,7 +111,8 @@ export function controlServer(cfg: Config, runtime: string) {
       const have = await boxes(id);
       if (have.some((b) => b.gen > gen)) throw new Problem(409, "stale_gen", `run ${id} is at a higher generation`);
       const same = have.find((b) => b.gen === gen);
-      if (same) return view(same);
+      // A container that never started (the launch was cut off) is removed and run again.
+      if (same && same.state !== "created") return view(same);
       for (const b of have) await removeBox(b.name);
       const out = freshOut(id, gen, spec.kind);
       if (spec.kind === "session") {

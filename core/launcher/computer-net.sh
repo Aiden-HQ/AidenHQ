@@ -8,12 +8,12 @@
 # The launcher runs with host networking and binds its box listener on GATEWAY:GATEWAY_PORT, so the input accept below is the one
 # explicit allow: it names one address and one port.
 set -euo pipefail
-NET="${NET:-aidenhq-computers}"
-BRIDGE="${BRIDGE:-ahq-computers}"
-SUBNET="${SUBNET:-10.231.2.0/24}"
-GATEWAY="${GATEWAY:-10.231.2.1}"
+NET="${NET:-aidenhq-core-boxes}"
+BRIDGE="${BRIDGE:-ahq-core-boxes}"
+SUBNET="${SUBNET:-10.231.10.0/24}"
+GATEWAY="${GATEWAY:-10.231.10.1}"
 GATEWAY_PORT="${GATEWAY_PORT:-8200}"
-TABLE="${TABLE:-aidenhq_computers}"
+TABLE="${TABLE:-aidenhq_core_boxes}"
 
 if [ "${1:-}" = "--remove" ]; then
   nft delete table inet "$TABLE" 2>/dev/null || true

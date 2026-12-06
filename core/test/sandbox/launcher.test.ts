@@ -19,11 +19,11 @@ const core = join(import.meta.dir, "../..");
 const RUN = `t${Math.random().toString(36).slice(2, 8)}`;
 const KEY = "launcher-key-0123456789-0123456789";
 const IMAGE = `aidenhq-sandbox-fake:${RUN}`;
-const NETWORK = linux ? "aidenhq-computers" : `ahq-test-${RUN}`;
+const NETWORK = linux ? "aidenhq-core-boxes" : `ahq-test-${RUN}`;
 // A Docker VM has no computer-net.sh network: make one of the same shape on a subnet of its own.
 const octet = 150 + Math.floor(Math.random() * 100);
 const NET = linux
-  ? { bridge: "ahq-computers", subnet: "10.231.2.0/24", gateway: "10.231.2.1" }
+  ? { bridge: "ahq-core-boxes", subnet: "10.231.10.0/24", gateway: "10.231.10.1" }
   : { bridge: `ahqt${RUN.slice(1, 7)}`, subnet: `10.231.${octet}.0/24`, gateway: `10.231.${octet}.1` };
 const GATEWAY = NET.gateway;
 
@@ -167,6 +167,14 @@ test("put is idempotent per generation", async () => {
   await api(`/runs/${a}?gen=2&purge=1`, { method: "DELETE" });
   expect(names()).toEqual([]);
   expect((await api(`/runs/${a}/result`)).status).toBe(404);
+});
+
+test("a container that never started is not running, and the same generation recovers it", async () => {
+  const id = `${RUN}z`;
+  sh("docker", ["create", "--name", `aidenhq-sbx-${id}-g1`, "--label", "aidenhq.sandbox=" + id, "--label", "aidenhq.gen=1", "--label", "aidenhq.kind=session", IMAGE, "true"]);
+  expect(await view(id)).toMatchObject({ state: "missing", exitCode: null });
+  expect(RunView.parse(await (await put(id, session(id, "result"))).json())).toMatchObject({ gen: 1 });
+  expect(await exited(id)).toMatchObject({ exitCode: 0, hasResult: true });
 });
 
 test("launcher restart forgets nothing it needs", async () => {
