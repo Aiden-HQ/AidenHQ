@@ -1,8 +1,8 @@
-import { Cron } from "croner";
 import { z } from "zod";
 import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
-import { assign, attach, authorityFor, close, comment, createTask, recur, reopen, retry, type W } from "../work/index.ts";
+import { scheduleProblem } from "../settings/index.ts";
+import { assign, attach, authorityFor, close, comment, createTask, plan, recur, reopen, retry, type W } from "../work/index.ts";
 import {
   Agents, AgentPage as AgentPageOut, Board, ChatMessage, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
@@ -38,11 +38,24 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     return rows[0] ? { user: ctx.user, by: { kind: "user", user: ctx.user } } : noOwner;
   }
   // The owner is checked in the same transaction as the change, which a returned refusal leaves unwritten.
+  // A refusal found after a write throws through `Rollback`, so the change is not committed with it.
+  class Rollback extends Error {
+    refusal: Refusal;
+    constructor(refusal: Refusal) {
+      super(refusal.why);
+      this.refusal = refusal;
+    }
+  }
   const asOwner = <T>(ctx: Ctx<unknown>, fn: (tx: Tx, o: { user: UserId; by: Actor }) => Promise<T>): Promise<T | Refusal> =>
-    store.tx(async (tx) => {
-      const o = await ownerOf(tx, ctx);
-      return "kind" in o ? o : fn(tx, o);
-    });
+    store
+      .tx(async (tx) => {
+        const o = await ownerOf(tx, ctx);
+        return "kind" in o ? o : fn(tx, o);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof Rollback) return err.refusal;
+        throw err;
+      });
   // A task that exists, locked as every transition locks it.
   async function taskIn(tx: Tx, ws: WorkspaceId, raw: string | undefined) {
     const id = TaskId.safeParse(raw);
@@ -106,8 +119,12 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
             ...(i.project ? { project: i.project } : {}),
             by: o.by,
             authority: await authorityFor(x, o.by),
-            fields: { ...(i.labels ? { labels: i.labels } : {}), ...(i.priority ? { priority: i.priority } : {}), ...(i.bucket ? { bucket: i.bucket } : {}), ...(i.planOn ? { planOn: i.planOn } : {}) },
           });
+          // The Board's fields (labels, priority, bucket, planned day) are `plan`'s, validated there; a task an agent holds has no bucket.
+          if (i.labels || i.priority || i.planOn || (i.bucket && !agent)) {
+            const planned = await plan(x, id, { ...(i.labels ? { labels: i.labels } : {}), ...(i.priority ? { priority: i.priority } : {}), ...(i.planOn ? { planOn: i.planOn } : {}), ...(i.bucket && !agent ? { bucket: i.bucket } : {}) }, o.by);
+            if ("kind" in planned) throw new Rollback(planned);
+          }
           const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, id]);
           return { id, identifier: identifier(Num.parse(rows[0]?.number)) };
         });
@@ -229,11 +246,9 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       output: RecurringSet,
       async handle(ctx) {
         const { cron, tz } = ctx.input;
-        try {
-          new Cron(cron, { timezone: tz }).nextRun();
-        } catch (err) {
-          return refuse("invalid", err instanceof Error ? err.message : "not a schedule");
-        }
+        // The rules a save of the schedule applies, so a new schedule is held to them too.
+        const bad = scheduleProblem("cron", cron) ?? scheduleProblem("tz", tz);
+        if (bad) return refuse("invalid", bad);
         // A task repeats once; changing its schedule later is a save of the schedule's own fields.
         const made = await asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);

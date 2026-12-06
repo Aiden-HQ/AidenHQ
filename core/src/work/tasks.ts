@@ -254,8 +254,6 @@ async function supersede(w: W, run: string) {
 
 // `due` delays the assignee's first input (a reminder); `markers` let a source conversation find the task later.
 export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[] };
-// What the Board shows on a task; an owner's task with no bucket reads as triage.
-export type TaskFields = { labels?: string[]; priority?: "none" | "low" | "medium" | "high" | "urgent"; bucket?: "triage" | "today" | "tomorrow" | "later" | "backlog"; planOn?: string; scheduleId?: string; executor?: { model?: string; effort?: string } };
 
 export async function createTask(
   w: W,
@@ -266,7 +264,6 @@ export async function createTask(
     input?: { key?: string; body: unknown };
     // Created already waiting on the owner, with no input for its assignee: nothing runs until the wait ends.
     waiting?: WaitOn;
-    fields?: TaskFields;
   },
 ): Promise<TaskId> {
   if (b.effect) {
@@ -294,13 +291,6 @@ export async function createTask(
     ],
   );
   const id = TaskId.parse(rows[0]?.id);
-  const f = b.fields ?? {};
-  await w.tx.query(
-    `update core.tasks set labels = $3, priority = $4, plan_on = $5::date, schedule_id = $6::uuid, executor = $7::jsonb,
-       bucket = case when assignee_user_id is null then null else $8::text end, bucket_since = case when assignee_user_id is null or $8::text is null then null else current_date end
-     where workspace_id = $1 and id = $2`,
-    [w.ws, id, f.labels ?? [], f.priority ?? "none", f.planOn ?? null, f.scheduleId ?? null, f.executor ? JSON.stringify(f.executor) : null, f.bucket ?? null],
-  );
   for (const m of new Set(b.markers ?? [])) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, m, id]);
   await emit(w, "task.created", { actor: b.by, task: id });
   if (b.waiting) await emit(w, "task.waiting_owner", { actor: b.by, task: id });

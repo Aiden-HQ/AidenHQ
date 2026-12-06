@@ -82,25 +82,25 @@ export async function decisionRows(tx: Tx, ws: WorkspaceId, o: { task?: string; 
   return rows.map((r) => rowOf(Row.parse(r)));
 }
 
-const fence = (text: string, authority: string) => ({ text, untrusted: authority !== "owner" });
+const fence = (text: string, untrusted: boolean) => ({ text, untrusted });
 
 /** Who decided, why, the request and its digest. Text that is not the owner's own is fenced. */
 export async function explain(tx: Tx, ws: WorkspaceId, id: string): Promise<Explanation | undefined> {
-  const { rows } = await tx.query(`${SELECT.replace("w.outcome,", "w.outcome, w.args, w.digest, w.authority,")} where w.workspace_id = $1 and w.id = $2`, [ws, id]);
+  const { rows } = await tx.query(`${SELECT.replace("w.outcome,", "w.outcome, w.args, w.digest, w.origin,")} where w.workspace_id = $1 and w.id = $2`, [ws, id]);
   if (!rows[0]) return undefined;
-  const r = Row.extend({ args: z.unknown(), digest: z.string(), authority: z.enum(["owner", "external"]) }).parse(rows[0]);
+  const r = Row.extend({ args: z.unknown(), digest: z.string(), origin: z.object({ kind: z.string() }).nullable() }).parse(rows[0]);
   const row = rowOf(r);
   const who = decider(r);
   const opened = await tx.query("select body from events.log where workspace_id = $1 and kind = 'decision.opened' and body->>'write' = $2 order by position desc limit 1", [ws, id]);
   const note = z.object({ reason: z.string().optional() }).safeParse(opened.rows[0]?.body);
-  const asked = r.task_id ? await tx.query("select body, created_authority from core.tasks where workspace_id = $1 and id = $2", [ws, r.task_id]) : undefined;
+  const asked = r.task_id ? await tx.query("select body, created_authority, created_by->>'kind' as by_kind from core.tasks where workspace_id = $1 and id = $2", [ws, r.task_id]) : undefined;
   const path = [`${r.agent_name ?? "An agent"} asked to ${r.tool} on ${r.connection}`];
   if (who === "code") path.push("It ran at once: nothing about it needs a person");
   if (who === "reviewer") path.push("The AI reviewer read it and approved it");
   if (r.d_state === "pending") path.push("It waits for you");
   if (r.d_state === "approved" || r.d_state === "rejected") path.push(`You ${r.d_state === "approved" ? "approved" : "rejected"} it${r.d_via ? ` (${r.d_via})` : ""}`);
   if (row.outcome) path.push(row.outcome);
-  const text = z.object({ body: z.string(), created_authority: z.string() }).safeParse(asked?.rows[0]);
+  const text = z.object({ body: z.string(), created_authority: z.string(), by_kind: z.string() }).safeParse(asked?.rows[0]);
   return {
     id,
     sentence: `${r.agent_name ?? "An agent"} wants to ${r.tool} on ${r.connection}`,
@@ -108,8 +108,8 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string): Promise<Expl
     path,
     review: note.success && note.data.reason ? { note: note.data.reason } : null,
     ownerReason: r.d_reason,
-    asked: text.success && text.data.body ? fence(text.data.body.slice(0, 2000), text.data.created_authority) : null,
-    request: { connection: r.connection, tool: r.tool, args: fence(JSON.stringify(r.args, null, 2)?.slice(0, 4000) ?? "null", r.authority) },
+    asked: text.success && text.data.body ? fence(text.data.body.slice(0, 2000), !(text.data.by_kind === "user" && text.data.created_authority === "owner")) : null,
+    request: { connection: r.connection, tool: r.tool, args: fence(JSON.stringify(r.args, null, 2)?.slice(0, 4000) ?? "null", r.origin?.kind !== "owner") },
     digest: r.digest,
     outcome: row.outcome ? { ok: r.state === "delivered", text: row.outcome } : null,
   };

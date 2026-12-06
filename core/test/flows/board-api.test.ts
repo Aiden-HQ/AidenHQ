@@ -193,6 +193,47 @@ test("Run now is idempotent per click", async () => {
   expect(await x.q("select 1 from core.tasks where title = 'Daily report'")).toHaveLength(3);
   expect((await run(randomUUID())).status).toBe(200);
   expect((await x.call("POST", "/api/schedules/:id/run", { params: { id: randomUUID() }, input: { request: randomUUID() } })).status).toBe(404);
+
+  // The schedule's own rules hold on create and on change: no more often than every 15 minutes, and a real zone.
+  expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "* * * * *", tz: "UTC" } })).body).toMatchObject({ code: "invalid" });
+  expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "0 9 * * *", tz: "Nowhere/Land" } })).body).toMatchObject({ code: "invalid" });
+  // A second call changes the existing schedule through its settings subjects, as any save does.
+  expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "30 7 * * 1", tz: "Asia/Dubai" } })).body).toMatchObject({ schedule });
+  expect((await x.q("select cron, tz from core.schedules where id = $1", [schedule]))[0]).toEqual({ cron: "30 7 * * 1", tz: "Asia/Dubai" });
+  expect((await x.call("GET", "/api/settings/revisions", { input: { subject: `schedule:${schedule}:cron` } })).body).toMatchObject({ revisions: [{ via: "board" }] });
+});
+
+test("a task's fields go through plan, and a refused field leaves no task behind", async () => {
+  const x = await open();
+  const before = (await x.q("select count(*)::int as n from core.tasks"))[0].n;
+  expect((await x.call("POST", "/api/tasks", { input: { title: "Blank label", assignee: "me", labels: [" "] } })).body).toMatchObject({ code: "bad_label" });
+  expect((await x.q("select count(*)::int as n from core.tasks"))[0].n).toBe(before);
+  const ok = await x.call("POST", "/api/tasks", { input: { title: "Planned", assignee: "me", bucket: "later", labels: ["ops"], priority: "urgent" } });
+  expect(ok.status).toBe(200);
+  expect((await x.q("select bucket, labels, priority from core.tasks where title = 'Planned'"))[0]).toEqual({ bucket: "later", labels: ["ops"], priority: "urgent" });
+  expect((await x.q("select name from core.labels"))).toEqual([{ name: "ops" }]);
+});
+
+test("Home with its ports: Get started and today, and a failing calendar is left out", async () => {
+  let calendar: "ok" | "down" = "ok";
+  const x = await open({
+    ports: {
+      status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: ["gmail"] }) },
+      today: { today: async () => (calendar === "down" ? Promise.reject(new Error("calendar down")) : { timezone: "Asia/Dubai", events: [{ id: "e1", start: "2026-12-06T09:00:00.000Z", title: "Standup", all_day: false }] }) },
+    },
+  });
+  await x.agent("scout");
+  const mailer = await x.agent("mailer");
+  await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'gmail', 'read')", [x.ws, mailer]);
+  const home = await x.call("GET", "/api/home");
+  expect(home.body).toMatchObject({
+    today: { timezone: "Asia/Dubai", events: [{ title: "Standup" }] },
+    getStarted: { phase: "open", steps: [{ id: "model", state: "done" }, { id: "teammate", state: "todo" }, { id: "reach", state: "todo" }], teammate: { key: "mailer" } },
+  });
+  calendar = "down";
+  const down = await x.call("GET", "/api/home");
+  expect("today" in (down.body as object)).toBe(false);
+  expect(down.status).toBe(200);
 });
 
 // A fake of phase 4's source functions: dispositions held in memory, behaving as Q5 and Q6 describe.
@@ -260,7 +301,7 @@ test("the owner decides a card and resolves an unknown delivery from the Board",
   expect(calls).toHaveLength(1);
   const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
   const why = await x.call("GET", "/api/writes/:id", { params: { id: write } });
-  expect(why.body).toMatchObject({ decider: { kind: "owner" }, review: { note: "deletes data" }, request: { connection: "chat", tool: "send", args: { untrusted: false } } });
+  expect(why.body).toMatchObject({ decider: { kind: "owner" }, review: { note: "deletes data" }, request: { connection: "chat", tool: "send", args: { untrusted: true } } });
   expect((await x.call("POST", "/api/decisions/:id/decide", { params: { id: decision.id }, input: { digest: decision.digest, decision: "approve" } })).body).toMatchObject({ code: "not_pending" });
   expect((await x.call("POST", "/api/writes/:id/resolve", { params: { id: write }, input: { outcome: "failed" } })).body).toMatchObject({ code: "not_unknown" });
 });
