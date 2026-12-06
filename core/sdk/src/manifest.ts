@@ -10,6 +10,9 @@ export type Access = "read" | "write" | "destructive";
 export const DESTRUCTIVE_NAME = /delete|trash|remove|purge/i;
 
 const name = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/, "use lowercase letters, digits, - and _");
+/** The Board's own page names under its agent paths: an agent (teammate) key can't be one. */
+const RESERVED_AGENT_KEYS = new Set(["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]);
+
 const text = z.string().min(1);
 const reason = z.string().min(10, "give a reason of at least 10 characters");
 const secretName = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_-]*$/, "a plain secret name: letters, digits, _ and -");
@@ -487,7 +490,10 @@ export const Manifest = z.strictObject({
   } else {
     for (const k of ["needs", "uses", "web_search", "group", "sample"] as const) if (m[k] !== undefined) fail([k], `${k} is a recipe's (kind: recipe)`);
   }
-  for (const [key, a] of Object.entries(m.agents ?? {})) if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
+  for (const [key, a] of Object.entries(m.agents ?? {})) {
+    if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
+    if (RESERVED_AGENT_KEYS.has(key)) fail(["agents", key], `an agent key can't be one of the board's page names (${[...RESERVED_AGENT_KEYS].join(", ")})`);
+  }
   const once = (path: string, ids: (string | undefined)[]) => {
     const seen = new Set<string>();
     for (const id of ids) {

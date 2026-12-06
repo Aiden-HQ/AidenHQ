@@ -2,8 +2,8 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import type { AttemptRef } from "../kinds/index.ts";
-import { authorize, scopeOf, type Limits } from "../policy/index.ts";
+import { modelToolName, toolUnavailable, type AttemptRef } from "../kinds/index.ts";
+import { authorize, scopeOf, type LimitsOf } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
 import type { SandboxCaller } from "./token.ts";
@@ -20,7 +20,6 @@ export type ReadTools = {
   call(ref: AttemptRef, connection: string, tool: string, args: unknown): Promise<ToolResult>;
 };
 
-const NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 // The connections a box never reaches: the agent's own core tools and the coding tool itself.
 const CORE = ["core", "code"];
 const Row = z.object({ connection: z.string(), tool: z.string(), description: z.string().nullable(), input_schema: z.unknown(), fenced: z.boolean() });
@@ -28,7 +27,7 @@ const lockTask = (tx: Tx, ref: AttemptRef) => tx.query("select 1 from core.tasks
 
 // A thin adapter over the module host's read port: listed from the grants as the loop lists them, and each call
 // authorized as the attempt that holds the work item now, before the read and again before its result is released.
-export function readTools(store: Store, ports: Pick<ToolPorts, "read">, limits: () => Limits): ReadTools {
+export function readTools(store: Store, ports: Pick<ToolPorts, "read">, limits: LimitsOf): ReadTools {
   const list = (ref: AttemptRef) =>
     store.tx(async (tx) => {
       const { rows } = await tx.query(
@@ -44,11 +43,10 @@ export function readTools(store: Store, ports: Pick<ToolPorts, "read">, limits: 
       const scope = typeof item === "string" ? await scopeOf(tx, ref.ws, item) : null;
       return rows.flatMap((r) => {
         const t = Row.parse(r);
-        const name = `${t.connection}__${t.tool}`;
-        if (!NAME.test(name) || (scope !== null && !scope.includes(`${t.connection}.${t.tool}`))) return [];
+        if (toolUnavailable(t.connection, t.tool, t.input_schema) || (scope !== null && !scope.includes(`${t.connection}.${t.tool}`))) return [];
         const schema = t.input_schema;
         const inputSchema = typeof schema === "object" && schema !== null && !Array.isArray(schema) ? Object.fromEntries(Object.entries(schema)) : { type: "object" };
-        return [{ name, connection: t.connection, tool: t.tool, description: t.description ?? "", inputSchema, fenced: t.fenced }];
+        return [{ name: modelToolName(t.connection, t.tool), connection: t.connection, tool: t.tool, description: t.description ?? "", inputSchema, fenced: t.fenced }];
       });
     });
   return {
@@ -56,12 +54,12 @@ export function readTools(store: Store, ports: Pick<ToolPorts, "read">, limits: 
     async call(ref, connection, tool, args) {
       if (!(await list(ref)).some((t) => t.connection === connection && t.tool === tool)) return { kind: "refused", code: "unknown_tool", why: `unknown tool ${connection}.${tool}` };
       const c = { connection, tool, args };
-      const before = await store.tx(async (tx) => (await lockTask(tx, ref), authorize(tx, ref, c, limits())));
+      const before = await store.tx(async (tx) => (await lockTask(tx, ref), authorize(tx, ref, c, await limits(tx, ref.ws))));
       if (before.kind === "refused") return before;
       if (before.access !== "read") return { kind: "refused", code: "unknown_tool", why: `unknown tool ${connection}.${tool}` };
       const result = await ports.read(ref, c);
       // A revocation that commits while the read runs withholds its data.
-      const after = await store.tx(async (tx) => (await lockTask(tx, ref), authorize(tx, ref, c, limits())));
+      const after = await store.tx(async (tx) => (await lockTask(tx, ref), authorize(tx, ref, c, await limits(tx, ref.ws))));
       return after.kind === "refused" ? after : result;
     },
   };
