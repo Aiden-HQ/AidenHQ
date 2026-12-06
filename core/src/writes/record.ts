@@ -44,6 +44,7 @@ const ABANDONED_MS = 15 * 60_000;
 const WriteRow = z.object({
   id: WriteId,
   task_id: TaskId.nullable(),
+  attempt_id: z.string().nullable(),
   connection: z.string(),
   tool: z.string(),
   account: z.string().nullable(),
@@ -89,7 +90,7 @@ const lockTask = (tx: Tx, ws: WorkspaceId, task: TaskId) => tx.query("select 1 f
 
 async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow> {
   const { rows } = await tx.query(
-    "select id, task_id, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at from core.writes where workspace_id = $1 and id = $2",
+    "select id, task_id, attempt_id, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at from core.writes where workspace_id = $1 and id = $2",
     [ws, id],
   );
   return WriteRow.parse(rows[0]);
@@ -208,8 +209,9 @@ export function createWrites(d: WriteDeps) {
 
   // Keyed on the row's state, not a journal: `sending` means a process died after its claim, so it never sends again.
   // `recheck` runs in the claim's transaction, so the authority it checks is the authority the claim commits under.
-  // `liveClaims`: a caller that is not the claim's own run (an unattended retry) leaves a recent claim to its sender.
-  async function send(ws: WorkspaceId, id: string, actor: Actor, recheck: (tx: Tx, w: WriteRow) => Promise<Refusal | undefined>, liveClaims = false): Promise<ToolResult> {
+  // `claimant`: the run asking. A recent claim made by anyone else (an unattended retry, another attempt of the item) is
+  // left to its sender; only the claim's own run, whose earlier process the engine fenced, settles it at once.
+  async function send(ws: WorkspaceId, id: string, actor: Actor, recheck: (tx: Tx, w: WriteRow) => Promise<Refusal | undefined>, claimant: string | null): Promise<ToolResult> {
     const w = await store.tx((tx) => loadWrite(tx, ws, id));
     if (w.state === "intent") {
       const refused = await store.tx(async (tx) => {
@@ -239,7 +241,8 @@ export function createWrites(d: WriteDeps) {
         return result(await loadWrite(tx, ws, id));
       });
     }
-    if (w.state === "sending" && liveClaims && Date.now() - w.updated_at.getTime() < ABANDONED_MS) return refuse("in_flight", "this write is being sent right now");
+    const ownClaim = claimant !== null && w.attempt_id === claimant;
+    if (w.state === "sending" && !ownClaim && Date.now() - w.updated_at.getTime() < ABANDONED_MS) return refuse("in_flight", "this write is being sent right now");
     if (w.state === "sending") {
       const status = d.executor.status ? await d.executor.status({ connection: w.connection, effectKey: w.effect_key }) : "unknown";
       return store.tx(async (tx) => {
@@ -391,7 +394,7 @@ export function createWrites(d: WriteDeps) {
           if (v.kind === "refused") return v;
           if (!sameRules(v, f)) return changed();
           return undefined;
-        }),
+        }, a.attempt),
       );
       return out.kind === "unknown" ? delivery(f.id) : out;
     };
@@ -412,7 +415,7 @@ export function createWrites(d: WriteDeps) {
     // The owner check runs again where the intent is recorded, so a session revoked meanwhile records nothing.
     const rec = await store.tx(async (tx) => (await check(tx)) ?? record(tx, ws, owner, key, r));
     if (rec.kind === "refused") return rec;
-    return send(ws, rec.id, actorOf(owner), check, true);
+    return send(ws, rec.id, actorOf(owner), check, null);
   }
 
   // A kernel-composed receipt: only tools on the runtime's allow-list; its args come from kernel code, never from a model.

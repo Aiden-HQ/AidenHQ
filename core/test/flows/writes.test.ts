@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
-import { UserId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
+import { effectKey } from "../../src/engine/index.ts";
+import { AttemptId, UserId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { comment, assign, type AttemptCtx } from "../../src/work/index.ts";
 import { createHash } from "node:crypto";
 import { canonical, type Decider, type Executor, type ReviewHook, type ToolPorts, type ToolResult } from "../../src/writes/index.ts";
@@ -214,3 +215,32 @@ test("a decision racing a reassignment never deadlocks and never sends", async (
   await Bun.sleep(300);
   expect(v.calls).toHaveLength(0);
 });
+
+test("a recent claim from another attempt of the item is left to its sender", async () => {
+  const { v, agent } = await setup({ access: "write" });
+  const task = await w.task(agent, { title: "replayed" });
+  await done(task);
+  const item = `work:${agent}:${task}:9`;
+  const [older, newer] = [crypto.randomUUID(), crypto.randomUUID()];
+  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [w.ws, item, agent, task]);
+  for (const [id, state] of [[older, "superseded"], [newer, "running"]])
+    await w.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence) values ($1, $2, $3, $4, $2, $5, 'owner', $6, 1)", [w.ws, id, agent, task, item, state]);
+  await w.q("update core.pending set live_run = $3 where agent_id = $1 and task_id = $2", [agent, task, newer]);
+  const call = { connection: "chat", tool: "send", args: { text: "once" } };
+  const digest = createHash("sha256").update(canonical({ connection: call.connection, tool: call.tool, args: call.args })).digest("hex");
+  await w.q(
+    "insert into core.writes (workspace_id, attempt_id, task_id, agent_id, connection, tool, args, digest, effect_key, authority, state) values ($1, $2, $3, $4, 'chat', 'send', $5, $6, $7, 'owner', 'sending')",
+    [w.ws, older, task, agent, JSON.stringify(call.args), digest, effectKey(item, "send")],
+  );
+  const before = v.calls.length;
+  const step = journalStep();
+  const tool = w.core.writes.toolStep({ ws: w.ws, agent, task, attempt: AttemptId.parse(newer), fence: 1, authority: "owner", item, runId: newer, origKey: item, agentName: "mailer", inputs: [], step, waitFor: async () => "expired" });
+  expect(await tool("send", call)).toMatchObject({ kind: "refused", code: "in_flight" });
+  expect((await w.q("select state from core.writes where effect_key = $1", [effectKey(item, "send")]))[0].state).toBe("sending");
+  expect(v.calls.length).toBe(before);
+});
+
+const journalStep =
+  () =>
+  async <T>(_name: string, fn: () => Promise<T>): Promise<T> =>
+    fn();
