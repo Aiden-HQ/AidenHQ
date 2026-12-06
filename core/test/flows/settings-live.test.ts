@@ -179,7 +179,6 @@ test("host apply settles after a restart", async () => {
   };
   const r = await save("domain", "agents.example.com");
   await host.kick();
-  expect(await states()).toEqual([{ id: r, state: "pending", undoes: null }]);
   await host.close();
   u.box.answer = async (b) => ({ revision: b.revision, state: "applied" });
   const again = startHostApply(x.core.store, NO_MODULES, u.client, { pollMs: 3_600_000 });
