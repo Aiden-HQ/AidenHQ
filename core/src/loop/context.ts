@@ -98,10 +98,11 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     return toolView(t.connection, t.tool, { description: t.description, parameters: t.input_schema, access: t.access, fenced: t.fenced });
   });
   const scope = await scopeOf(tx, ref.ws, item.work_item);
-  // A recipe run is offered what its scope names plus its outcome tools; owner chat is never offered a destructive tool
-  // (that work goes to a self-task, so the chat never waits on a decision). [R:core.no-chat-suspension]
+  // A recipe run is offered what its scope names plus its outcome tools; owner chat is never offered a destructive tool or
+  // the coding tool (that work goes to a self-task, so the chat never waits on a decision or a box). [R:core.no-chat-suspension]
+  const waits = (t: ToolView) => t.access === "destructive" || (t.connection === "code" && t.tool === "code_session");
   const tools = [...granted, ...d.coreTools()].filter(
-    (t) => (scope === null || scope.includes(`${t.connection}.${t.tool}`) || (t.connection === "core" && OUTCOME_TOOLS.has(t.tool))) && !(chat && t.access === "destructive"),
+    (t) => (scope === null || scope.includes(`${t.connection}.${t.tool}`) || (t.connection === "core" && OUTCOME_TOOLS.has(t.tool))) && !(chat && waits(t)),
   );
   const names = new Set<string>();
   for (const t of tools) {

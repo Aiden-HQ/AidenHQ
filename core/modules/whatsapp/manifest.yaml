@@ -21,6 +21,7 @@ connections:
         - whatsapp_get_message
         - whatsapp_chat_info
         - whatsapp_owner
+        - whatsapp_notices
       write:
         - send_notice
       destructive:

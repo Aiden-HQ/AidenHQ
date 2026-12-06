@@ -7,7 +7,7 @@ import { h, manifest } from "./world.ts";
 
 const exposures: Record<string, Exposure> = {
   local: { mode: "local", lan: false },
-  lan: { mode: "local", lan: true },
+  lan: { mode: "local", lan: true, ip: "192.168.1.20" },
   public: { mode: "public", ip: "203.0.113.7" },
   tailscale: { mode: "tailscale", name: "host.tailnet.ts.net", ip: "100.64.0.7" },
   cloudflare: { mode: "cloudflare", domain: "example.test" },
@@ -32,7 +32,7 @@ test("every image is pinned by digest and postgres binds no host port", () => {
 test("ports follow the exposure", () => {
   const ports = (e: Exposure) => render(e).services.caddy?.ports;
   expect(ports(exposures.local!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130"]);
-  expect(ports(exposures.lan!)).toEqual(["3121:3121", "127.0.0.1:3130:3130"]);
+  expect(ports(exposures.lan!)).toEqual(["127.0.0.1:3121:3121", "192.168.1.20:3121:3121", "127.0.0.1:3130:3130"]);
   expect(ports(exposures.public!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "443:443"]);
   expect(ports(exposures.tailscale!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "100.64.0.7:443:443"]);
   expect(ports(exposures.cloudflare!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130"]);
@@ -71,6 +71,24 @@ test("the kernel alone gets the sandbox's profiles, no added capability, a resta
 test("rendering twice with the same input is byte-identical, and a change of exposure changes only the ports", () => {
   for (const e of Object.values(exposures)) expect(renderCompose(m, e, { launcher: true })).toBe(renderCompose(m, e, { launcher: true }));
   expect(renderCompose(m, exposures.local!, { launcher: false })).not.toBe(renderCompose(m, exposures.public!, { launcher: false }));
+});
+
+test("the kernel is told the origin the Board is reached at in each mode", () => {
+  const env = (e: Exposure) => (render(e).services.kernel as unknown as { environment: Record<string, string> }).environment.AIDENHQ_BOARD_ORIGIN;
+  expect(env(exposures.local!)).toBe("http://localhost:3121");
+  expect(env(exposures.public!)).toBe("https://203.0.113.7");
+  expect(env(exposures.tailscale!)).toBe("https://host.tailnet.ts.net");
+  expect(env(exposures.cloudflare!)).toBe("https://board.example.test");
+  // The LAN variant is browsed at its address, which is what the Board's CSRF check compares an authenticated write's Origin with.
+  expect(env({ mode: "local", lan: true, ip: "192.168.1.20" })).toBe("http://192.168.1.20:3121");
+});
+
+test("the kernel names app doors by an origin template, none on a tailnet", () => {
+  const env = (e: Exposure) => (render(e).services.kernel as unknown as { environment: Record<string, string> }).environment.AIDENHQ_APP_ORIGIN;
+  expect(env(exposures.local!)).toBe("http://{app}.localhost:3130");
+  expect(env(exposures.public!)).toBe("https://{app}.203-0-113-7.sslip.io");
+  expect(env(exposures.cloudflare!)).toBe("https://{app}.example.test");
+  expect(env(exposures.tailscale!)).toBeUndefined();
 });
 
 test("the file names no setting: only digests, the release, paths and exposure ports", () => {

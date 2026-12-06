@@ -10,6 +10,18 @@ const Declared = z.record(z.string(), z.object({ image: z.string(), port: z.numb
 const Row = z.object({ name: z.string(), tier: z.enum(["local", "third-party"]), services: Declared });
 const DEFAULT_PIDS = 512;
 
+// A `${settings.<key>}` reference in a service's environment.
+const settingRefs = () => /\$\{settings\.([A-Za-z0-9_.-]+)\}/g;
+
+/** The settings a module's declared services read in their environment: a change to one is pushed to the updater. */
+export function serviceSettings(services: unknown): string[] {
+  const parsed = Declared.safeParse(services);
+  if (!parsed.success) return [];
+  const keys = new Set<string>();
+  for (const s of Object.values(parsed.data)) for (const v of Object.values(s.env ?? {})) for (const [, key = ""] of v.matchAll(settingRefs())) keys.add(key);
+  return [...keys].sort();
+}
+
 const megabytes = (memory: string) => Number(memory.slice(0, -1)) * (memory.endsWith("g") ? 1024 : 1);
 // A setting's value as the environment carries it: a string as is, anything else as JSON.
 const asEnv = (v: unknown) => (typeof v === "string" ? v : v === undefined || v === null ? "" : JSON.stringify(v));
@@ -25,7 +37,7 @@ export async function moduleServices(tx: Tx, ws: WorkspaceId, modules: string[],
   for (const r of rows.map((x) => Row.parse(x))) {
     for (const [service, s] of Object.entries(r.services).sort(([a], [b]) => a.localeCompare(b))) {
       // Every referenced value first, then one substitution over the template: a value's text is never read as a pattern.
-      const refs = /\$\{settings\.([A-Za-z0-9_.-]+)\}/g;
+      const refs = settingRefs();
       const values = new Map<string, string>();
       for (const v of Object.values(s.env ?? {})) for (const [, key = ""] of v.matchAll(refs)) if (!values.has(key)) values.set(key, asEnv(await setting(r.name, key)));
       const env = Object.fromEntries(Object.entries(s.env ?? {}).map(([k, v]) => [k, v.replace(refs, (_m, key: string) => values.get(key) ?? "")]));
