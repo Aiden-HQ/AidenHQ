@@ -89,12 +89,12 @@ Not moved:
   if docker volume inspect app-warehouse_backups >/dev/null 2>&1; then
     part="$dumps/.migration-warehouse.$$.part"
     dump="$dumps/migration-warehouse-$(date -u +%Y%m%dT%H%M%SZ)-$$.dump"
-    archive="$dumps/retired-volume-archive-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-    if ! mkdir -p "$dumps" || ! mkdir -m 0700 "$archive"; then
+    archive="$(mkdir -p "$dumps" && cd "$dumps" && pwd)/retired-volume-archive-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    if ! mkdir -m 0700 "$archive"; then
       echo "cannot make $archive: not removing the retired backups" >&2
-    elif docker run --rm -v app-warehouse_backups:/v:ro -v "$archive":/a \
+    elif docker run --rm --entrypoint sh -v app-warehouse_backups:/v:ro -v "$archive":/a \
         postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f \
-        sh -c 'cp -a /v/. /a/' && \
+        -c 'chmod 0700 /a && cp -a /v/. /a/ && chmod 0700 /a' && \
         ops/warehouse-dump.sh take "$part" && [ -s "$part" ] && mv -- "$part" "$dump"; then
       docker rm -f app-warehouse-backup-1
       docker volume rm app-warehouse_backups
@@ -352,6 +352,9 @@ On the old host:
    ops/warehouse-dump.sh take "$dumps/migration-warehouse-final-$(date -u +%Y%m%dT%H%M%SZ)-$$.dump"
    ```
 
+   A failed or empty dump stops the move: fix it (`ops/warehouse-dump.sh check` says whether this host can dump) and
+   take it again. A host with no warehouse deployment has nothing to dump and can go on.
+
    Stop everything:
 
    ```sh
@@ -407,8 +410,9 @@ On the new host:
    done
    ```
 
-   For a Postgres app, step 6.1 already took a logical dump as a second copy before stopping it; the dumps are in the
-   data dir's `dumps/`, which moves with the data dir (`modules/warehouse/apps/warehouse/AGENTS.md`).
+   For any other Postgres app (one with its own database, not the warehouse), also take a logical dump as a second copy
+   before stopping it in step 6.1, with `pg_dump` from the host or the app's own tooling. The warehouse's step 6.1 dump
+   is in the data dir's `dumps/`, which moves with the data dir (`modules/warehouse/apps/warehouse/AGENTS.md`).
 6. Write the host-specific files on the new host:
    - **`.env`.** Copy it from the old host, then change:
      - `DOCKER_GID`: set it to `getent group docker | cut -d: -f3`;
