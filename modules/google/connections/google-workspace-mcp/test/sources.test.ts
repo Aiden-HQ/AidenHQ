@@ -110,3 +110,19 @@ it("src_docs: the warehouse's old page token is the reader's first position, onc
   await docs.sync([], false, Date.parse("2026-11-11T00:00:00Z"));
   expect(await docs.cursor()).toBeNull();
 });
+
+it("src_docs: an unreachable warehouse writes nothing and reports the skip, so the Drive token is kept", async () => {
+  const { store } = fakeStore();
+  const down = () => Object.assign(new Error("getaddrinfo ENOTFOUND app-warehouse-postgres-1"), { code: "ENOTFOUND" });
+  // `run` rejects as the real store does for a connect-level failure; no row reaches a fake write path.
+  (store as unknown as { run: () => Promise<never> }).run = async () => { throw down(); };
+  const docs = docsSink(store, none);
+  expect(await docs.sync([file("a", "2026-11-10T00:00:00.000Z")], false, Date.parse("2026-11-11T00:00:00Z"))).toBe(false);
+  expect(await docs.cursor()).toBeNull();
+});
+
+it("src_docs: a statement failure from a reachable warehouse is not swallowed as a skip", async () => {
+  const { store } = fakeStore();
+  (store as unknown as { run: () => Promise<never> }).run = async () => { throw Object.assign(new Error("boom"), { code: "42P01" }); };
+  await expect(docsSink(store, none).sync([], true, Date.now())).rejects.toThrow(/boom/);
+});
