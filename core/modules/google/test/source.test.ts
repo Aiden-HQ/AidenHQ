@@ -1,27 +1,21 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { withTape } from "../../../src/sources/tape.ts";
-import { sourceWorld } from "../../../test/fixtures/source-world.ts";
+import { compareMappers, isEmpty, portedEvents, readGolden, tableRows, type Output } from "../../../test/fixtures/compare-mappers.ts";
+import { sourceWorld, tapedHttp } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
 import { sourcesDb } from "../../../test/sources-fixture.ts";
 import { docsDecl, docsSource, gmailSource } from "../src/source.ts";
 
 // The connect time of every synthetic tape: its mail is dated from here, and its recorded requests carry times from here.
+type World = Awaited<ReturnType<typeof sourceWorld>>;
 const EPOCH = Date.parse("2030-06-01T00:00:00Z");
 const MAIL = "owner@example.com";
-// What the legacy feed produced on the same tape (run once from the legacy code; CI never needs it): event source keys and rows.
-const legacy = (name: string): { events: string[]; rows?: Record<string, string[][]> } => JSON.parse(readFileSync(join(import.meta.dir, "tapes", `${name}.legacy.json`), "utf8"));
-const keys = async (s: { events(c: string): Promise<{ body: unknown }[]> }) => (await s.events("google_workspace")).map((e) => `google_workspace:${(e.body as { id: string }).id}`).sort();
-const tape = (name: string) =>
-  withTape(
-    async () => {
-      throw new Error("a tape test makes no live call");
-    },
-    { replay: join(import.meta.dir, "tapes", `${name}.ndjson`) },
-  );
+// What the legacy feed produced on the same tape (run once from the legacy code; CI never needs it), compared as complete sets.
+const golden = (name: string) => readGolden(join(import.meta.dir, "tapes", `${name}.legacy.json`));
+const ported = async (s: World, tables: { name: string; key: string[] }[] = []): Promise<Output> => ({ tables: await tableRows(s.w.core.store.pool, "src_docs", tables, s.w.ws), events: await portedEvents(s.w.core.store.pool, s.w.ws, "google_workspace") });
+const tape = (name: string) => tapedHttp(join(import.meta.dir, "tapes", `${name}.ndjson`));
 
-type World = Awaited<ReturnType<typeof sourceWorld>>;
 async function gmail(name: string, fn: (s: World) => Promise<void>, o: { listPages?: number } = {}) {
   const http = tape(name);
   const s = await sourceWorld({ module: "google", connection: "google_workspace", epoch: EPOCH, make: (now) => [gmailSource({ http, now, ...o })] });
@@ -73,7 +67,7 @@ test("gmail: same input, same events as legacy", () =>
   gmail("gmail-live", async (s) => {
     await s.connect("gmail", "default");
     await s.idle("gmail", "mail");
-    expect(await keys(s)).toEqual(legacy("gmail-live").events);
+    expect(compareMappers(golden("gmail-live"), await ported(s))).toEqual({ tables: {}, events: { missing: [], extra: [] } });
   }), 30_000);
 
 test("gmail: a repair listing cut short exposes only the unread range", () =>
@@ -137,9 +131,10 @@ test("drive: same input, same events and rows as legacy", () =>
       await s.connect("docs", "default");
       await s.idle("docs", "drive");
       await until("history ends", async () => (await s.scope("docs", "drive")).state === "live" && (await s.scope("docs", "drive")).live_run === null);
-      const golden = legacy("drive-live");
-      expect(await keys(s)).toEqual(golden.events);
-      expect((await s.w.q("select source, doc_id from src_docs.doc order by doc_id")).map((r) => [r.source, r.doc_id])).toEqual(golden.rows?.doc ?? []);
+      // Every vendor column of every row, and the event keys, equal to what the legacy feed wrote.
+      const diff = compareMappers(golden("drive-live"), await ported(s, [{ name: "doc", key: ["source", "doc_id"] }]));
+      expect(isEmpty(diff)).toBe(true);
+      expect(diff).toEqual({ tables: {}, events: { missing: [], extra: [] } });
     },
     { bulk: true },
   ), 30_000);
@@ -185,3 +180,12 @@ test("docs: the relations match legacy, plus workspace_id on the tables", async 
     await s.close();
   }
 }, 30_000);
+
+test("gmail and drive: a second replay of the same tape maps to the same pages", async () => {
+  const now = () => new Date(EPOCH);
+  const page = async (make: () => ReturnType<typeof gmailSource>, scope: string, from: Parameters<ReturnType<typeof gmailSource>["fetch"]>[2], mode: "live" | "history" = "live") => JSON.stringify(await make().fetch("default", scope, from, mode, {}));
+  const gmailRun = () => page(() => gmailSource({ http: tape("gmail-live"), now }), "mail", { token: "100" });
+  expect(await gmailRun()).toBe(await gmailRun());
+  const driveRun = () => page(() => docsSource({ http: tape("drive-live"), now }), "drive", { token: "10" });
+  expect(await driveRun()).toBe(await driveRun());
+});

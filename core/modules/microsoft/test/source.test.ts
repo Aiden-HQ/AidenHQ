@@ -1,21 +1,14 @@
 import type { SourceImpl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { withTape } from "../../../src/sources/tape.ts";
-import { sourceWorld } from "../../../test/fixtures/source-world.ts";
+import { compareMappers, portedEvents, readGolden } from "../../../test/fixtures/compare-mappers.ts";
+import { sourceWorld, tapedHttp } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
 import { microsoftSource } from "../src/source.ts";
 
 // The connect time of every synthetic tape: its mail is dated from here, and its recorded requests carry times from here.
 const EPOCH = Date.parse("2030-06-01T00:00:00Z");
-const tape = (name: string) =>
-  withTape(
-    async () => {
-      throw new Error("a tape test makes no live call");
-    },
-    { replay: join(import.meta.dir, "tapes", `${name}.ndjson`) },
-  );
+const tape = (name: string) => tapedHttp(join(import.meta.dir, "tapes", `${name}.ndjson`));
 const only = (s: SourceImpl, scopes: string[]): SourceImpl => ({ ...s, scopes: async (a) => (await s.scopes(a)).filter((x) => scopes.includes(x.scope)) });
 
 async function graph(name: string, scopes: string[] | undefined, fn: (s: Awaited<ReturnType<typeof sourceWorld>>) => Promise<void>, bulk = true) {
@@ -83,13 +76,13 @@ test("microsoft: same input, same events as legacy, except an agent's own send",
   graph("graph-live", undefined, async (s) => {
     await s.connect("microsoft", "default");
     for (const scope of ["mail:inbox", "mail:sentitems", "drive"]) await s.idle("microsoft", scope);
-    const golden: { events: string[] } = JSON.parse(readFileSync(join(import.meta.dir, "tapes", "graph-live.legacy.json"), "utf8"));
-    const mine = (await s.events("microsoft_365")).map((e) => `microsoft_365:${(e.body as { id: string }).id}`).sort();
+    const legacy = readGolden(join(import.meta.dir, "tapes", "graph-live.legacy.json"));
+    const mine = { tables: {}, events: await portedEvents(s.w.core.store.pool, s.w.ws, "microsoft_365") };
     // Legacy skipped an agent's send only when its own ledger knew the token; the port skips any Sent Items message that carries
     // the send header, as Gmail's source does (the router's echo rule covers the rest). S2 carries the header and no ledger.
     const echo = `microsoft_365:msg:${hash(MAIL, "S2")}`;
-    expect(golden.events).toContain(echo);
-    expect(mine).toEqual(golden.events.filter((k) => k !== echo));
+    expect(legacy.events).toContain(echo);
+    expect(compareMappers({ ...legacy, events: legacy.events.filter((k) => k !== echo) }, mine)).toEqual({ tables: {}, events: { missing: [], extra: [] } });
   }), 30_000);
 
 test("microsoft: a resync reads its window as a plain listing, page by page", async () => {
@@ -103,4 +96,9 @@ test("microsoft: a resync reads its window as a plain listing, page by page", as
   if (!("page" in second)) throw new Error("expected a page");
   expect(second.page.done).toBe(true);
   expect(second.page.items.map((i) => i.events?.[0]?.id)).toEqual([`msg:${hash(MAIL, "H2")}`]);
+});
+
+test("microsoft: a second replay of the same tape maps to the same page", async () => {
+  const run = async () => JSON.stringify(await microsoftSource({ http: tape("graph-live"), now: () => new Date(EPOCH) }).fetch("default", "mail:inbox", { token: `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$select=id&$filter=${encodeURIComponent(`receivedDateTime ge ${new Date(EPOCH).toISOString()}`)}` }, "live", {}));
+  expect(await run()).toBe(await run());
 });

@@ -1,8 +1,23 @@
-import type { Json, SourceImpl } from "@aidenhq/core-sdk";
+import type { HttpRequest, HttpResponse, Json, SourceImpl } from "@aidenhq/core-sdk";
 import { world } from "../fixture.ts";
 import { memVault } from "../sources-fixture.ts";
 import { until } from "../until.ts";
-import type { SourceCalls } from "../../src/sources/index.ts";
+import { openTape, withTape, type SourceCalls } from "../../src/sources/index.ts";
+
+// The module's `http.fetch` over a recorded tape: the kernel's request seam wrapped by the tape, so the replay keys are the
+// ones a recording makes. An unrecorded request fails, naming it; nothing leaves the process.
+export function tapedHttp(path: string): (req: HttpRequest) => Promise<HttpResponse> {
+  const net = withTape(
+    async () => {
+      throw new Error("a tape test makes no live call");
+    },
+    openTape({ replay: path }),
+  );
+  return async (req) => {
+    const r = await net(new URL(req.url), { method: req.method ?? "GET", headers: req.headers ?? {} });
+    return { status: r.status, headers: r.headers, body: r.body.toString("utf8") };
+  };
+}
 
 // `SourceCalls` over ported sources' module code, as the runtime's worker binding would route it by source name.
 export function callsOf(impls: SourceImpl[]): SourceCalls {

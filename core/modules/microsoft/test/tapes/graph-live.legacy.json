@@ -1,10 +1,11 @@
 {
-  "events": [
-    "microsoft_365:file:0023992ab92dd958ae31cde3991f83db34d48eb8",
-    "microsoft_365:file:b93233b09ff9db1bf77192103c65b64cd010236a",
-    "microsoft_365:msg:20c9d694948253550fad77ae90eef4af70da3473",
-    "microsoft_365:msg:ad2f17850b125e257b26e8e4f7e1d4055671a74e",
-    "microsoft_365:msg:b4cfb1cfb9df84d664fcb36148df2a2668af9d50",
-    "microsoft_365:msg:f4c9c87dba1340dc033534c68f0b4d584363593d"
-  ]
+ "tables": {},
+ "events": [
+  "microsoft_365:file:0023992ab92dd958ae31cde3991f83db34d48eb8",
+  "microsoft_365:file:b93233b09ff9db1bf77192103c65b64cd010236a",
+  "microsoft_365:msg:20c9d694948253550fad77ae90eef4af70da3473",
+  "microsoft_365:msg:ad2f17850b125e257b26e8e4f7e1d4055671a74e",
+  "microsoft_365:msg:b4cfb1cfb9df84d664fcb36148df2a2668af9d50",
+  "microsoft_365:msg:f4c9c87dba1340dc033534c68f0b4d584363593d"
+ ]
 }
