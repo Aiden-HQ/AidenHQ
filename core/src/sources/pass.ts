@@ -162,18 +162,20 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
       const live = await leased(ctx, () => startCursor(deps, src, key, "now", deadline()));
       if ("windowExpired" in live) return fail("the vendor refused a cursor from now");
       const history = s.historyDays > 0 ? await leased(ctx, () => startCursor(deps, src, key, new Date(liveSince.getTime() - s.historyDays * DAY), deadline())) : null;
-      const r = await apply({ kind: "started", run: ctx.runId, live, history: history && !("windowExpired" in history) ? history : null, liveSince });
-      if ("kind" in r) return stop;
-      if (history && "windowExpired" in history) {
-        // The vendor lists only from `earliest`: the range it cannot give is resynced from there.
-        await apply({ kind: "expired", run: ctx.runId, from: history.windowExpired.earliest, to: liveSince.toISOString(), why: "the vendor can no longer list the history window" });
-        return stop;
-      }
+      // The live cursor and, when the vendor lists only from `earliest`, the uncovered range commit together.
+      const expired = history && "windowExpired" in history ? history.windowExpired.earliest : undefined;
+      const r = await deps.store.tx(async (tx) => {
+        const started = await transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "started", run: ctx.runId, live, history: history && !("windowExpired" in history) ? history : null, liveSince }, { decl: src.decl, now: deps.now() });
+        if ("kind" in started || expired === undefined) return started;
+        return transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "expired", run: ctx.runId, from: expired, to: liveSince.toISOString(), why: "the vendor can no longer list the history window" }, { decl: src.decl, now: deps.now() });
+      });
+      if ("kind" in r || expired !== undefined) return stop;
       return { done: false, stop: false, rows: 0 };
     }
     const walk = walkOf(s, liveDone);
     if (!walk) return stop;
     const readCursor = walk === "live" ? s.live : s.history;
+    const fetchedAt = deps.now();
     const raw = await leased(ctx, () => deps.calls.fetch(src, key.account, key.scope, fetchFrom(s, src.decl, walk), walk, s.moduleState, deadline()));
     const res = FetchResult.safeParse(raw);
     if (!res.success) return fail(`fetch answered something that is not a page: ${res.error.issues[0]?.message ?? "invalid"}`);
@@ -194,7 +196,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
         const guardCursor = walk === "live" ? (cur?.live ?? null) : (cur?.history ?? null);
         // Only the first chunk is bound to the cursor this step read; later chunks follow the ones just committed.
         const c: Cursor | null = i === 0 ? readCursor : guardCursor;
-        return commitPage(tx, ws, key, last ? { ...page, items: chunk } : { items: chunk, done: false }, { kind: "pass", run: ctx.runId, walk, readCursor: c }, { decl: src.decl, attests: deps.attests(src.connection), writes, now: deps.now(), startedAt: began });
+        return commitPage(tx, ws, key, last ? { ...page, items: chunk } : { items: chunk, done: false }, { kind: "pass", run: ctx.runId, walk, readCursor: c }, { decl: src.decl, attests: deps.attests(src.connection), writes, now: deps.now(), startedAt: began, fetchedAt });
       });
       if ("kind" in out) {
         if (out.code === "too_large") {
@@ -228,16 +230,17 @@ async function repair(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: Loa
   }
   if (walk === "history") {
     const { page: _page, ...fresh } = s.history ?? { kind: "time" as const, high: since.toISOString() };
-    await apply({ kind: "repaired", run: ctx.runId, walk, cursor: fresh });
+    await apply({ kind: "repaired", run: ctx.runId, walk, cursor: fresh, takenAt: deps.now() });
     return { done: false, stop: false, rows: 0 };
   }
+  const takenAt = deps.now();
   const c = await leased(ctx, () => startCursor(deps, src, key, since, deadlineMs));
   if ("windowExpired" in c) {
     // Nothing since the last commit can be listed: the whole stretch to now is resynced.
     await apply({ kind: "expired", run: ctx.runId, from: since.toISOString(), to: now, why: "the cursor died after the vendor's replay window passed" });
     return stop;
   }
-  const r = await apply({ kind: "repaired", run: ctx.runId, walk, cursor: c });
+  const r = await apply({ kind: "repaired", run: ctx.runId, walk, cursor: c, takenAt });
   return "kind" in r ? stop : { done: false, stop: false, rows: 0 };
 }
 
@@ -272,7 +275,8 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
       );
       if (!locked.rowCount) return;
       const n = Number(locked.rows[0]?.runs) + 1;
-      const id = await deps.engine.spawn(tx, { kind: "source", key: `source:${r.source}:${r.account}:${r.scope}:${n}`, input: { ws: r.workspace_id, source: r.source, account: r.account, scope: r.scope }, contract: 1 });
+      const runKey = `source:${[r.workspace_id, r.source, r.account, r.scope].map(encodeURIComponent).join(":")}:${n}`;
+      const id = await deps.engine.spawn(tx, { kind: "source", key: runKey, input: { ws: r.workspace_id, source: r.source, account: r.account, scope: r.scope }, contract: 1 });
       await tx.query("update core.source_scopes set live_run = $5, runs = $6 where workspace_id = $1 and source = $2 and account = $3 and scope = $4", [r.workspace_id, r.source, r.account, r.scope, id, n]);
     });
   }
@@ -302,6 +306,10 @@ export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">)
 export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean } = {}): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) return refuse("unknown_source", `source ${source} is not loaded`);
+  if (!o.disconnect) {
+    const ok = await deps.store.pool.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 and live and disconnected_at is null", [ws, source, account]);
+    if (!ok.rowCount) return refuse("not_live", "the account is not live or was disconnected");
+  }
   const declared = o.disconnect ? [] : z.array(ScopeDecl).parse(await deps.calls.scopes(src, account, CALL_MS));
   return deps.store.tx(async (tx) => {
     // Rechecked under the account lock, so a listing that was in flight never undoes a disconnect.

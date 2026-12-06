@@ -263,7 +263,7 @@ test("connect, disconnect and reconnect run through the scheduler", () =>
     await s.api.disconnect(s.w.ws, "test", "acct");
     expect((await s.w.q("select state from core.source_scopes")).map((r) => r.state)).toEqual(["retired", "retired"]);
     // The hourly reconcile never restarts a disconnected account.
-    expect(await s.api.reconcile(s.w.ws, "test", "acct")).toMatchObject({ code: "disconnected" });
+    expect(await s.api.reconcile(s.w.ws, "test", "acct")).toMatchObject({ kind: "refused" });
     expect((await s.w.q("select state from core.source_scopes")).map((r) => r.state)).toEqual(["retired", "retired"]);
     const gone = s.now().getTime();
     v.add("c1", "while-away", gone + 1000);

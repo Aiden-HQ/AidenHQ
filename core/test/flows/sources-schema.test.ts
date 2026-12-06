@@ -38,6 +38,8 @@ test("module DDL is additive only", () =>
     await w.apply(wider);
     const retyped = testDecl({ tables: [{ ...MESSAGE, cols: { ...MESSAGE.cols, sent_at: "text" } }] });
     await expect(w.apply(retyped)).rejects.toThrow(/message column sent_at: type timestamp with time zone cannot change to text/);
+    const searched = testDecl({ tables: [{ ...MESSAGE, cols: { ...MESSAGE.cols, thread_ts: "text" }, search: ["text", "user_id"] }] });
+    await expect(w.apply(searched)).rejects.toThrow(/search \(text, user_id\) cannot change/);
     const rekeyed = testDecl({ tables: [{ ...MESSAGE, key: ["ts"] }] });
     await expect(w.apply(rekeyed)).rejects.toThrow(/message: key/);
     expect(await schemaCode(w, "src_test")).toBe(0);

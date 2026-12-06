@@ -109,9 +109,10 @@ export type ScopeEvent =
   // S2: the pass's first step took the live cursor (and the history cursor when history is wanted).
   | { kind: "started"; run: string; live: Cursor; history: Cursor | null; liveSince: Date }
   // S3 (+ S6b): a page of `walk` committed.
-  | { kind: "committed"; run: string; walk: Walk; next: Cursor | undefined; done: boolean; high: Date | null; lost?: { from: string; to: string } }
+  // `fetchedAt` is when the page's fetch began; `repairing` when the read cursor was a repair listing.
+  | { kind: "committed"; run: string; walk: Walk; next: Cursor | undefined; done: boolean; high: Date | null; fetchedAt: Date; repairing: boolean; lost?: { from: string; to: string } }
   // S4: a dead cursor was replaced (a live replacement from `start`, or a history listing restarted).
-  | { kind: "repaired"; run: string; walk: Walk; cursor: Cursor }
+  | { kind: "repaired"; run: string; walk: Walk; cursor: Cursor; takenAt: Date }
   // S5: an error, a rate limit or a deadline.
   | { kind: "failed"; run: string; error: string; retryAfterMs?: number }
   // S6: the vendor can no longer list from where we need, or a repair failed twice.
@@ -155,7 +156,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       let next = { ...s, fails: 0, lastError: null, repairedFrom: null };
       if (e.walk === "live") {
         const cursor = e.next ?? (s.live && e.done ? dropPage(s.live) : s.live);
-        next = { ...next, live: cursor, highCommitted: maxDate(s.highCommitted, e.high), ...(e.done ? { polledAt: now } : {}) };
+        next = { ...next, live: cursor, highCommitted: maxDate(s.highCommitted, e.high), ...(e.done && !e.repairing ? { polledAt: e.fetchedAt } : {}) };
       } else if (e.done) {
         if (s.resync) {
           effects.push({ kind: "event", event: "source.resynced", body: { from: s.resync.from, to: s.resync.to } }, { kind: "resolve_window", from: s.resync.from, to: s.resync.to });
@@ -178,7 +179,8 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
         { kind: "disposition", d: { outcome: "repaired", why: `the ${e.walk} cursor was refused and replaced`, detail: { walk: e.walk } } },
         { kind: "ingest_run", status: "gap", detail: `${e.walk} cursor refused; re-reading from the replacement` },
       ];
-      const patch = e.walk === "live" ? { live: e.cursor } : { history: e.cursor };
+      // A token replacement covers everything from the moment it was taken.
+      const patch = e.walk === "history" ? { history: e.cursor } : e.cursor.kind === "token" ? { live: e.cursor, polledAt: e.takenAt } : { live: e.cursor };
       return { state: { ...s, ...patch, repairedFrom: old, repairs: s.repairs + 1 }, effects };
     }
     case "failed": {

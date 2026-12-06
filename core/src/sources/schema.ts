@@ -210,7 +210,7 @@ async function asSchemaRole(databaseUrl: string, role: string, password: string,
   }
 }
 
-type Existing = { cols: Map<string, string>; keys: Map<string, string[]> };
+type Existing = { cols: Map<string, string>; keys: Map<string, string[]>; tsv: Map<string, string> };
 async function existing(run: (sql: string, v?: unknown[]) => Promise<pg.QueryResult>, schema: string): Promise<Existing> {
   const cols = await run(
     `select c.relname as table, a.attname as column, format_type(a.atttypid, a.atttypmod) as type
@@ -226,7 +226,13 @@ async function existing(run: (sql: string, v?: unknown[]) => Promise<pg.QueryRes
      where c.relnamespace = $1::regnamespace and i.indisprimary group by c.relname`,
     [schema],
   );
+  const tsv = await run(
+    `select c.relname as table, pg_get_expr(d.adbin, d.adrelid) as expr from pg_attrdef d join pg_class c on c.oid = d.adrelid
+     join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum where c.relnamespace = $1::regnamespace and a.attname = 'tsv'`,
+    [schema],
+  );
   return {
+    tsv: new Map(tsv.rows.map((r) => z.object({ table: z.string(), expr: z.string() }).parse(r)).map((r) => [r.table, r.expr])),
     cols: new Map(cols.rows.map((r) => Col.parse(r)).map((r) => [`${r.table}.${r.column}`, r.type])),
     keys: new Map(keys.rows.map((r) => Key.parse(r)).map((r) => [r.table, r.cols])),
   };
@@ -238,6 +244,11 @@ function refuseChanges(schema: string, t: Table, e: Existing) {
   if (!key) return;
   const want = ["workspace_id", ...t.key];
   if (key.join(",") !== want.join(",")) throw new Error(`source table ${schema}.${t.name}: key (${key.join(", ")}) cannot change to (${want.join(", ")})`);
+  // The search column is generated once: a changed search list is refused, never silently ignored.
+  const expr = e.tsv.get(t.name);
+  const search = t.search ?? [];
+  const covered = expr !== undefined && (expr.match(/coalesce\(/gi) ?? []).length === search.length && search.every((c) => new RegExp(`coalesce\\(${c},`, "i").test(expr));
+  if ((expr === undefined) !== (search.length === 0) || (expr !== undefined && !covered)) throw new Error(`source table ${schema}.${t.name}: search (${search.join(", ")}) cannot change on an existing table`);
   for (const [col, type] of Object.entries(t.cols)) {
     const had = e.cols.get(`${t.name}.${col}`);
     if (had !== undefined && had !== STORED[type]) throw new Error(`source table ${schema}.${t.name} column ${col}: type ${had} cannot change to ${type}`);

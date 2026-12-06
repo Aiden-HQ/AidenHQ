@@ -25,7 +25,7 @@ export type CommitInput = Pick<Page, "next" | "done" | "state" | "lost" | "measu
 
 // What the page transaction needs beyond the rows: the source's declaration (from its load), whether its connection
 // attests, which tables bulk-off keeps writing, and the injected clock.
-export type CommitCtx = { decl: ParsedSourceDecl; attests: boolean; writes(table: string): boolean; now: Date; startedAt?: Date };
+export type CommitCtx = { decl: ParsedSourceDecl; attests: boolean; writes(table: string): boolean; now: Date; startedAt?: Date; fetchedAt?: Date };
 
 export const subjectOf = (k: Pick<SourceKey, "source" | "account" | "scope">) => `${k.source}/${k.account}/${k.scope}`;
 
@@ -158,12 +158,16 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     if (!scope || scope.liveRun !== guard.run || JSON.stringify(cursor ?? null) !== JSON.stringify(guard.readCursor)) return refuse("superseded", "another pass owns this scope, or its cursor moved");
     if (!scope.liveSince) return refuse("superseded", "the scope has not started");
     liveSince = scope.liveSince;
+    // Read without a lock (reconcile locks the account before its scopes): a page fetched before a disconnect or a
+    // switch-off lands nothing.
+    const acct = await tx.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 and live and disconnected_at is null", [ws, key.source, key.account]);
+    if (!acct.rowCount) return refuse("not_live", "the account is not live or was disconnected");
   } else {
-    const { rows } = await tx.query("select live, live_since, lease_holder, lease_until from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for update", [ws, key.source, key.account]);
-    const acct = z.object({ live: z.boolean(), live_since: z.date(), lease_holder: z.string().nullable(), lease_until: z.date().nullable() }).safeParse(rows[0]);
+    const { rows } = await tx.query("select live, disconnected_at, live_since, lease_holder, lease_until from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for update", [ws, key.source, key.account]);
+    const acct = z.object({ live: z.boolean(), disconnected_at: z.date().nullable(), live_since: z.date(), lease_holder: z.string().nullable(), lease_until: z.date().nullable() }).safeParse(rows[0]);
     if (!acct.success) return refuse("unknown_account", `no account ${key.account} for source ${key.source}`);
-    // Live input is taken only while the account is live; a replay (the shadow week) runs while it is not.
-    if (guard.kind !== "replay" && !acct.data.live) return refuse("not_live", "the account is not live on this core");
+    // Live input is taken only while the account is live and connected; a replay (the shadow week) runs while it is not.
+    if (guard.kind !== "replay" && (!acct.data.live || acct.data.disconnected_at)) return refuse("not_live", "the account is not live or was disconnected");
     if (guard.kind === "push" && (acct.data.lease_holder !== guard.holder || !acct.data.lease_until || acct.data.lease_until <= ctx.now)) return refuse("superseded", "the lease is held elsewhere");
     liveSince = acct.data.live_since;
   }
@@ -202,32 +206,34 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       await bad("a replace may name only a declared table and its key columns", { table: item.replace.table });
       continue;
     }
-    let up: Up = "none";
-    if (table && item.row) {
-      const problem = rowProblem(table, item.row);
-      if (problem) {
-        await bad(problem, { table: table.name });
-        continue;
-      }
-      if (ctx.writes(table.name)) {
+    const problem = table && item.row ? rowProblem(table, item.row) : undefined;
+    if (problem) {
+      await bad(problem, { table: item.table ?? "" });
+      continue;
+    }
+    // The item's row and its replace are written together behind one savepoint.
+    const written = await isolated(tx, async () => {
+      let up: Up = "none";
+      let stored: Row | undefined;
+      if (table && item.row && ctx.writes(table.name)) {
         const { baseline } = classify(item, "new", liveSince, silent);
-        const row = item.row;
-        const written = await isolated(tx, () => upsertIn(tx, ws, schemaOf(key.source), table, row, { baseline, history, tombstone: item.tombstone === true }));
-        if ("invalid" in written) {
-          await bad(`a value does not fit its column: ${written.invalid}`, { table: table.name });
-          continue;
-        }
-        up = written.up;
-        if (up !== "same") rows++;
+        ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, history, tombstone: item.tombstone === true }));
       }
+      const r = item.replace;
+      const t = r ? tables.get(r.table) : undefined;
+      if (r && t && ctx.writes(t.name)) await replaceIn(tx, ws, schemaOf(key.source), t, r);
+      return { up, stored };
+    });
+    if ("invalid" in written) {
+      await bad(`a value does not fit its column: ${written.invalid}`, { table: item.table ?? item.replace?.table ?? "" });
+      continue;
     }
-    if (item.replace && ctx.writes(item.replace.table)) {
-      const t = tables.get(item.replace.table);
-      if (t) await replaceIn(tx, ws, schemaOf(key.source), t, item.replace);
-    }
+    const { up, stored } = written.out;
+    if (up === "new" || up === "changed") rows++;
     const { announce } = classify(item, up, liveSince, silent);
     if (!announce) continue;
-    const derived = table && item.row && up !== "none" ? deriveEvent(table, item.row, item.at, up) : undefined;
+    // Derived from the row as stored, so a tombstone's event carries no text.
+    const derived = table && stored && up !== "none" ? deriveEvent(table, stored, item.at, up) : undefined;
     for (const ev of item.events ?? (derived ? [derived] : [])) {
       const e = SourceEvent.parse(ev);
       if (e.connection !== undefined && e.connection !== key.connection) {
@@ -246,7 +252,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
   }
 
   if (guard.kind === "pass" && scope) {
-    const r = await transition(tx, ws, key, scope, { kind: "committed", run: guard.run, walk: guard.walk, next: page.next, done: page.done, high: guard.walk === "live" ? high : null, ...(page.lost ? { lost: page.lost } : {}) }, { ...ctx, ...(moduleState ? { moduleState } : {}) });
+    const r = await transition(tx, ws, key, scope, { kind: "committed", run: guard.run, walk: guard.walk, next: page.next, done: page.done, high: guard.walk === "live" ? high : null, fetchedAt: ctx.fetchedAt ?? ctx.now, repairing: guard.readCursor?.kind === "token" && guard.readCursor.repair !== undefined, ...(page.lost ? { lost: page.lost } : {}) }, { ...ctx, ...(moduleState ? { moduleState } : {}) });
     // The guard held under the row lock, so a refusal here is a bug: throw, so the rows roll back with it.
     if ("kind" in r) throw new Error(`the page committed but its scope refused the move: ${r.why}`);
     await tx.query(
@@ -263,12 +269,12 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
 // One item's write behind a savepoint: a value Postgres rejects as data (SQLSTATE class 22, such as a malformed time or
 // an out-of-range number) becomes that item's `invalid_item`, so one bad row never stalls its scope; any other error
 // still fails the page.
-async function isolated(tx: Tx, fn: () => Promise<Upserted>): Promise<{ up: Upserted } | { invalid: string }> {
+async function isolated<T>(tx: Tx, fn: () => Promise<T>): Promise<{ out: T } | { invalid: string }> {
   await tx.query("savepoint item");
   try {
-    const up = await fn();
+    const out = await fn();
     await tx.query("release savepoint item");
-    return { up };
+    return { out };
   } catch (err) {
     const code = z.object({ code: z.string() }).safeParse(err);
     if (!code.success || !code.data.code.startsWith("22")) throw err;
@@ -297,7 +303,7 @@ const asText = (v: unknown): string | null => (v == null ? null : typeof v === "
 // only when a written column differs, bumping `seq`; tracked differences are logged unless the write is a baseline. A
 // history write never revives a deleted row nor overwrites a newer edit. A tombstone logs no text and blanks the row's
 // earlier text revisions, so deleted text stays readable nowhere.
-async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; history: boolean; tombstone: boolean }): Promise<Upserted> {
+async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; history: boolean; tombstone: boolean }): Promise<{ up: Upserted; row: Row }> {
   const s = ident(schema);
   const textual = (k: string) => t.cols[k] === "text";
   // A tombstone blanks every tracked or searched text column, whether or not the module sent it.
@@ -321,20 +327,20 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
   if (!cur) {
     const names = ["workspace_id", ...cols, "baseline"].map(ident).join(", ");
     await tx.query(`INSERT INTO ${s}.${name} (${names}) VALUES ($1, ${cols.map((k, i) => `$${i + 2}::${t.cols[k]}`).join(", ")}, $${cols.length + 2})`, [ws, ...vals, o.baseline]);
-    return "new";
+    return { up: "new", row };
   }
   if (o.history) {
-    if (t.deleted && cur[`x_${t.deleted}`] === true && row[t.deleted] !== true) return "same";
+    if (t.deleted && cur[`x_${t.deleted}`] === true && row[t.deleted] !== true) return { up: "same", row };
     if (t.edited) {
       const had = cur[`x_${t.edited}`];
       const got = row[t.edited];
-      if (had instanceof Date && (typeof got !== "string" || had > new Date(got))) return "same";
+      if (had instanceof Date && (typeof got !== "string" || had > new Date(got))) return { up: "same", row };
     }
   }
   const changed = nonKey.filter((k) => cur[`d_${k}`]);
   if (!changed.length) {
     await scrub();
-    return "same";
+    return { up: "same", row };
   }
   const used = [...changed, ...t.key];
   const sets = changed.map((k, i) => `${ident(k)} = $${i + 2}::${t.cols[k]}`).join(", ");
@@ -354,7 +360,7 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
     }
   }
   await scrub();
-  return "changed";
+  return { up: "changed", row };
 }
 
 async function replaceIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, r: NonNullable<Item["replace"]>) {
