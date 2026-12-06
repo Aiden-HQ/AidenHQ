@@ -1,0 +1,11 @@
+protocol: 2
+name: pusher
+title: Pusher
+description: A test source that maps envelopes, and pushes scripted ones from its listen.
+worker: { entry: src/main.ts }
+connections:
+  pusher:
+    transport: { kind: worker }
+    tools: { read: [look] }
+sources:
+  pushed: { connection: pusher }

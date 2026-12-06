@@ -24,7 +24,7 @@ test("each local module loads and its apps read their declared sources", async (
   h = await hostWorld({
     livenessMs: 5_000,
     dirs: { local: LOCAL },
-    sources: { loaded: [{ module: "app-local", connection: "tracker", decl: testDecl() }], calls: { scopes: async () => [], start: async () => ({}), fetch: async () => ({}) }, vault: { get: () => undefined, put: () => undefined } },
+    sources: { loaded: [{ module: "app-local", connection: "tracker", decl: testDecl() }], calls: { scopes: async () => [], start: async () => ({}), fetch: async () => ({}), summonCheck: async () => "ok", webhook: async () => ({}), listen: async () => ({}) }, vault: { get: () => undefined, put: () => undefined } },
   });
   const w = h;
   expect(await w.q("select name, tier, state from core.modules where workspace_id = $1 and tier = 'local' order by name", [w.ws])).toEqual([

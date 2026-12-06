@@ -1,0 +1,10 @@
+{
+  "note": "A summoned conversation whose chat the source excludes: one summoning message and one follow-up, with legacy events.ts release values verbatim (\"\" for an original, \"reoffer\" for a hand-back).",
+  "roster": [{ "key": "ada", "name": "Ada" }],
+  "rows": [
+    { "source_key": "attesting:s1:", "id": "s1", "text": "cc Ada can you look at the contract", "owner": true },
+    { "source_key": "attesting:s2:", "id": "s2", "text": "the March one", "owner": true },
+    { "source_key": "attesting:s1:reoffer", "id": "s1", "text": "cc Ada can you look at the contract", "owner": true },
+    { "source_key": "attesting:s2:reoffer", "id": "s2", "text": "the March one", "owner": true }
+  ]
+}

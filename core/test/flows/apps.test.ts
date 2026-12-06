@@ -29,7 +29,7 @@ function vendor() {
   return { v, executor };
 }
 
-const noCalls = { scopes: async () => [], start: async () => ({}), fetch: async () => ({}) };
+const noCalls = { scopes: async () => [], start: async () => ({}), fetch: async () => ({}), summonCheck: async () => "ok", webhook: async () => ({}), listen: async () => ({}) };
 
 async function appsWorld(executor?: Executor) {
   const w = await hostWorld({
