@@ -12,6 +12,7 @@ import type { LoadedModule } from "./module.ts";
 export type { LoadedModule } from "./module.ts";
 import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, seedGrants, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
+import { servicesOf } from "./services.ts";
 
 export type Registry = {
   ws: WorkspaceId;
@@ -222,7 +223,7 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     const names = declared.map(([n]) => n);
     const taken = await tx.query("select name, module from core.connections where workspace_id = $1 and name = any($2) and module <> $3", [ws, names, m.name]);
     if (taken.rows[0]) return { refused: `connection ${String(taken.rows[0].name)} belongs to module ${String(taken.rows[0].module)}` };
-    await upsertModule(tx, ws, m.name, { tier: m.tier, digest: m.digest, why: null, later: m.later });
+    await upsertModule(tx, ws, m.name, { tier: m.tier, digest: m.digest, why: null, later: m.later, services: servicesOf(m) });
     for (const [name, c] of declared) {
       // Ownership is the upsert's own condition, so a racing publisher of the same name loses here, not silently.
       // A problem the loader set (a refusal, hanging) clears with a good revision; an owner's `disabled` stays.
@@ -264,11 +265,12 @@ async function upsertTool(tx: Tx, ws: WorkspaceId, connection: string, c: Connec
   );
 }
 
-async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Tier; digest: string; why: string | null; later: Record<string, unknown> }) {
+async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Tier; digest: string; why: string | null; later: Record<string, unknown>; services: Record<string, unknown> }) {
   await tx.query(
-    `insert into core.modules (workspace_id, name, tier, digest, state, why, later) values ($1, $2, $3, $4, $5, $6, $7)
-     on conflict (workspace_id, name) do update set tier = excluded.tier, digest = excluded.digest, state = excluded.state, why = excluded.why, later = excluded.later, loaded_at = now()`,
-    [ws, name, r.tier, r.digest, r.why === null ? "loaded" : "refused", r.why, JSON.stringify(r.later)],
+    `insert into core.modules (workspace_id, name, tier, digest, state, why, later, services) values ($1, $2, $3, $4, $5, $6, $7, $8)
+     on conflict (workspace_id, name) do update set tier = excluded.tier, digest = excluded.digest, state = excluded.state, why = excluded.why, later = excluded.later,
+       services = excluded.services, loaded_at = now()`,
+    [ws, name, r.tier, r.digest, r.why === null ? "loaded" : "refused", r.why, JSON.stringify(r.later), JSON.stringify(r.services)],
   );
 }
 
@@ -277,7 +279,7 @@ async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Ti
 // again. The others load on.
 async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: Tier, why: string, digest = "") {
   await store.tx(async (tx) => {
-    await upsertModule(tx, ws, name, { tier, digest, why, later: {} });
+    await upsertModule(tx, ws, name, { tier, digest, why, later: {}, services: {} });
     await tx.query("update core.connections set status = 'problem', problem = $3 where workspace_id = $1 and module = $2 and status <> 'disabled'", [ws, name, `module refused: ${why}`.slice(0, 2000)]);
     await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
     await retractDeclarations(tx, ws, name);

@@ -244,7 +244,8 @@ contributes:
     expect(get(m, "settings", "demo_setting", "writers", 0)).toContain(PORT_TODO);
     expect(get(m, "settings", "demo_setting", "writers", 1)).toBe("owner");
     expect(get(m, "worker", "entry")).toContain(PORT_TODO);
-    expect(get(m, "services", "engine")).toEqual({ memory: "1g", image: expect.stringContaining(PORT_TODO) });
+    // The strict services shape: an image to publish, the port and the limits (memory without cpus is half of them) are a person's.
+    expect(get(m, "services", "engine")).toEqual({ image: expect.stringContaining(PORT_TODO), port: expect.stringContaining(PORT_TODO), limits: expect.stringContaining(PORT_TODO) });
     expect(get(m, "services", "demo-svc")).toBeUndefined();
     expect(get(m, "migrations")).toBe(true);
     expect(get(m, "agents", "bot")).toEqual({ name: "Bot", effort: "high", connections: { vendor: "read" } });

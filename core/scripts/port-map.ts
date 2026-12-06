@@ -71,7 +71,6 @@ const SETTING_KEYS = new Set(["title", "type", "default", "pattern", "min", "max
 const SIGNIN_KEYS = new Set(["id", "label", "status_url", "connect_url", "callback", "redirect", "missing", "stopped", "secrets", "connection", "named_host", "mode", "disconnect", "also_loopback", "redirect_when", "phone"]);
 const FLOW_KEYS = new Set(["order", "title", "why", "effort", "steps", "signin", "choose", "secrets", "pair_url", "connect_url", "status_url", "console_scopes", "before_connect", "ways", "admin", "console_url", "pair", "when", "app", "mode", "capabilities"]);
 const SERVICE_KEYS = new Set(["build", "tmp", "port", "egress", "state", "env", "data", "when", "ui_port", "share", "read_only", "healthcheck", "links", "join", "on_demand", "user", "entrypoint", "cpus", "memory", "pids", "secrets", "points", "connector", "workspaces", "command", "host_mounts", "image"]);
-const SERVICE_KEEP = ["image", "command", "entrypoint", "env", "port", "ui_port", "tmp", "user", "read_only", "data", "egress", "cpus", "memory", "pids", "healthcheck", "on_demand", "share", "when"] as const;
 const SERVICE_DROPPED: Record<string, string> = {
   state: "a module service has no vault directory: connections go through the kernel's tools",
   secrets: "a module service holds no credentials",
@@ -144,6 +143,34 @@ function classify(src: Source, f: Findings): Map<string, Svc> {
   return out;
 }
 
+// The strict services shape (a pinned image, its port, literal or settings env, its own volume and its limits): what
+// the legacy entry has that shape cannot carry is noted, and what only a person knows is left as a step.
+const SERVICE_NOT_CARRIED: Record<string, string> = {
+  entrypoint: "a service runs its image's entrypoint: put the arguments in command", user: "the placement picks the service's user",
+  read_only: "the placement decides the root filesystem", egress: "outbound network is always allowed", tmp: "the placement gives every service a /tmp",
+  healthcheck: "the image's own healthcheck runs", on_demand: "a placed service runs while its module is on", share: "a service is reached only by its own module",
+  when: "a service runs while its module is on", ui_port: "a service is reached only by its own module through services.call",
+};
+function strictService(name: string, spec: Obj, at: (string | number)[], f: Findings): Obj {
+  for (const [k, why] of Object.entries({ ...SERVICE_DROPPED, ...SERVICE_NOT_CARRIED })) if (spec[k] !== undefined) f.note([...at, k], `${k} is dropped: ${why}`, "nothing to do unless the service needs it, then redesign that access as a kernel tool");
+  const out: Obj = {};
+  out.image = str(spec.image) ?? todo(`${name} builds from ${str(spec.build) ?? "a folder"}: publish the image and write its digest here (repo@sha256:...)`);
+  if (typeof out.image === "string" && !out.image.startsWith(PORT_TODO) && !/@sha256:[0-9a-f]{64}$/.test(out.image)) out.image = todo(`pin ${String(out.image)} by its digest (repo@sha256:...)`);
+  out.port = typeof spec.port === "number" ? spec.port : todo(`the port ${name} listens on, which its module's worker reaches through services.call`);
+  if (Array.isArray(spec.command)) out.command = strs(spec.command);
+  else if (typeof spec.command === "string") out.command = spec.command.split(/\s+/).filter(Boolean);
+  if (isObj(spec.env)) {
+    const env = Object.fromEntries(Object.entries(spec.env).filter(([k, v]) => !/(^|_)(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIALS?)(_|$)/i.test(k) && !(typeof v === "string" && /\$\{(?!settings\.)/.test(v))).map(([k, v]) => [k, String(v)]));
+    if (Object.keys(env).length !== Object.keys(spec.env).length) f.note([...at, "env"], "environment values that name a secret are dropped: a module service holds no credentials", "pass such a value through a kernel tool, or remove it");
+    if (Object.keys(env).length) out.env = env;
+  }
+  if (spec.data !== undefined) out.volume = true;
+  const memory = typeof spec.memory === "string" && /^[1-9][0-9]*[mg]$/i.test(spec.memory) ? spec.memory.toLowerCase() : undefined;
+  const cpus = typeof spec.cpus === "number" ? spec.cpus : typeof spec.cpus === "string" && Number(spec.cpus) > 0 ? Number(spec.cpus) : undefined;
+  out.limits = memory && cpus ? { memory, cpus, ...(typeof spec.pids === "number" ? { pids: spec.pids } : {}) } : todo(`${name}'s limits: { memory: <like 512m>, cpus: <number> }`);
+  return out;
+}
+
 function mapServices(services: Map<string, Svc>, conns: Obj, moduleName: string, f: Findings, out: Obj): void {
   const foreign: Obj = {};
   let node = false;
@@ -159,17 +186,8 @@ function mapServices(services: Map<string, Svc>, conns: Obj, moduleName: string,
       f.note(at, `${name} is Node code (${str(spec.build) ?? "its image"}) and becomes worker tools, hooks and plans`, "port its src into the module's src/worker.ts, then set worker.entry");
       continue;
     }
-    const kept: Obj = pick(spec, SERVICE_KEEP);
-    if (isObj(kept.env)) {
-      const env = Object.fromEntries(Object.entries(kept.env).filter(([, v]) => !(typeof v === "string" && v.includes("${secrets."))));
-      if (Object.keys(env).length !== Object.keys(kept.env).length) f.note([...at, "env"], "environment values naming a ${secrets.…} file are dropped: a module service holds no credentials", "pass such a value through a kernel tool, or remove it");
-      kept.env = env;
-    }
-    for (const [k, why] of Object.entries(SERVICE_DROPPED)) if (spec[k] !== undefined) f.note([...at, k], `${k} is dropped: ${why}`, "nothing to do unless the service needs it, then redesign that access as a kernel tool");
-    if (str(spec.image) === undefined) {
-      kept.image = todo(`${name} builds from ${str(spec.build) ?? "a folder"}: publish the image and write its digest here (repo@sha256:...)`);
-    }
-    foreign[name] = kept;
+    foreign[name] = strictService(name, spec, at, f);
+    continue;
   }
   if (Object.keys(foreign).length) out.services = foreign;
   if (node) {

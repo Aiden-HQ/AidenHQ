@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import { Actor, Authority, WorkspaceId } from "../kinds/index.ts";
+import { Actor, Authority, WorkspaceId, type ModuleServiceSpec } from "../kinds/index.ts";
+import { moduleServices } from "../modhost/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { SettingsPorts } from "./kinds.ts";
 import { ctxOf, HOST_KEYS, hostSubject, save } from "./revisions.ts";
@@ -14,7 +15,10 @@ export type HostConfig = {
   domain?: unknown;
   board_hostname?: unknown;
   deadman_url?: unknown;
+  // Official modules' foreign runtimes on (the release's `foreign`), by module name.
   foreign_enabled: string[];
+  // Local and third-party modules' own containers, placed by the updater (phase 3b Task 10).
+  module_services: ModuleServiceSpec[];
 };
 export type HostResult = { revision: string; state: "applied" | "failed"; detail?: string };
 /** Phase 7's updater client: the kernel pushes; the updater never calls the kernel. */
@@ -60,6 +64,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     // Each foreign-runtime module as of r too: its latest change at or before r, else the value before its first later
     // change, else its row now.
     const foreign: string[] = [];
+    const own: string[] = [];
     for (const m of ports.modules(ws).filter((x) => x.foreign)) {
       const key = `module:${m.name}`;
       const asOf = await tx.query(
@@ -76,11 +81,14 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       // A reset journals `after: null` and restored the manifest's seeded value.
       const seeded = asOf.rows[0] && asOf.rows[0].after === null ? (await tx.query("select seeded from core.subject_revs where workspace_id = $1 and subject_key = $2", [ws, key])).rows[0]?.seeded : undefined;
       const on = asOf.rows[0] ? On.parse(asOf.rows[0].after ?? seeded ?? {}).on : later?.rows[0] ? On.parse(later.rows[0].before ?? {}).on : now$?.rows[0]?.enabled === true;
-      if (on) foreign.push(m.name);
+      if (on) (m.tier === "official" ? foreign : own).push(m.name);
     }
     foreign.sort();
+    // A module's own service reads its settings as they are now (a stored value, else the declaration's default).
+    const values = new Map((await tx.query("select key, value from core.settings where workspace_id = $1", [ws])).rows.map((x) => [String(x.key), x.value]));
+    const services = await moduleServices(tx, ws, own, (key) => (values.has(key) ? values.get(key) : ctx.catalog.decl(key)?.decl.default));
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
-    return { revision: r.id, auto_update: out.auto_update, timezone: out.timezone, exposure: out.exposure, ...opt("domain"), ...opt("board_hostname"), ...opt("deadman_url"), foreign_enabled: foreign };
+    return { revision: r.id, auto_update: out.auto_update, timezone: out.timezone, exposure: out.exposure, ...opt("domain"), ...opt("board_hostname"), ...opt("deadman_url"), foreign_enabled: foreign, module_services: services };
   }
 
   // What the host last ran for a subject: its latest change applied before r, else its value before the first change.

@@ -1,0 +1,18 @@
+protocol: 2
+name: svc
+title: Service module
+description: A local module with its own foreign-runtime service, reached by its worker.
+connections:
+  svc:
+    transport: { kind: worker }
+    tools: { read: [svc_call] }
+settings:
+  svc_greeting: { title: Greeting, default: hello }
+services:
+  echo:
+    image: registry.example/echo@sha256:1111111111111111111111111111111111111111111111111111111111111111
+    port: 8080
+    env: { GREETING: "${settings.svc_greeting}", MODE: plain }
+    volume: true
+    limits: { memory: 256m, cpus: 0.5 }
+worker: { entry: src/main.ts }

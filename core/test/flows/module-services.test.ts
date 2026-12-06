@@ -1,0 +1,192 @@
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { cpSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseManifest } from "@aidenhq/core-sdk";
+import { placement, type ModuleServiceSpec } from "../../src/kinds/index.ts";
+import { moduleServices } from "../../src/modhost/index.ts";
+import type { HostConfig, HostResult, UpdaterClient } from "../../src/settings/index.ts";
+import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
+import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
+import { until } from "../until.ts";
+
+// Phase 3b Task 10: a module's own foreign-runtime containers. The kernel derives what the updater places (official
+// modules through foreign_enabled, others through module_services) and forwards a module's calls to its own service.
+
+const services = join(fixtures, "services");
+const voice = join(import.meta.dir, "../../modules/voice");
+const root = (mods: Record<string, string>) => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-svc-"));
+  for (const [name, from] of Object.entries(mods)) cpSync(from, join(dir, name), { recursive: true });
+  return dir;
+};
+
+// One fake container per (module, service): each answers with who it is and what it was sent.
+type Seen = { who: string; method: string; path: string; headers: Record<string, string>; body: string };
+const seen: Seen[] = [];
+const servers = new Map<string, ReturnType<typeof Bun.serve>>();
+beforeAll(() => {
+  for (const who of ["svc/echo", "peer/echo", "voice/whisper"]) {
+    servers.set(
+      who,
+      Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        async fetch(req) {
+          const url = new URL(req.url);
+          const body = Buffer.from(await req.arrayBuffer());
+          seen.push({ who, method: req.method, path: url.pathname + url.search, headers: Object.fromEntries(req.headers), body: body.toString("latin1") });
+          if (who === "voice/whisper") return Response.json({ text: body.includes(Buffer.from("OggS-fake-audio")) ? "  hello from the note " : "" });
+          if (url.pathname === "/hop") return new Response(null, { status: 302, headers: { location: servers.get("peer/echo")?.url.href ?? "/" } });
+          return Response.json({ who });
+        },
+      }),
+    );
+  }
+});
+afterAll(() => {
+  for (const s of servers.values()) void s.stop(true);
+});
+const serviceUrl = (module: string, service: string) => servers.get(`${module}/${service}`)?.url.href ?? "http://127.0.0.1:9/";
+
+let h: HostWorld | undefined;
+let sw: SettingsWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  await sw?.close();
+  h = sw = undefined;
+  seen.length = 0;
+});
+
+const pinned = "registry.example/echo@sha256:" + "a".repeat(64);
+const manifest = (service: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ protocol: 2, name: "m", title: "M", description: "A module.", services: { s: service }, ...extra });
+const errors = (raw: unknown) => {
+  const r = parseManifest(raw, "local");
+  return r.ok ? [] : r.errors;
+};
+
+test("services need a pinned image and limits", () => {
+  const limits = { memory: "256m", cpus: 1 };
+  expect(errors(manifest({ image: pinned, port: 80, limits }))).toEqual([]);
+  expect(errors(manifest({ image: "registry.example/echo:latest", port: 80, limits }))).toEqual(["services.s.image: pin the image by digest: <repository>@sha256:<64 hex digits>"]);
+  expect(errors(manifest({ image: pinned, port: 80 }))).toEqual([expect.stringContaining("give the service its limits")]);
+  expect(errors(manifest({ image: pinned, port: 80, limits: { memory: "lots", cpus: 1 } }))).toEqual([expect.stringContaining("memory is a whole number of megabytes or gigabytes")]);
+  // A service never holds a credential: no secret-looking name, no reference but the module's own settings.
+  expect(errors(manifest({ image: pinned, port: 80, limits, env: { API_TOKEN: "x" } }))).toEqual([expect.stringContaining("API_TOKEN looks like a secret")]);
+  expect(errors(manifest({ image: pinned, port: 80, limits, env: { KEY_FILE: "${secrets.vendor}" } }))).toEqual([expect.stringContaining("${secrets.vendor} is not allowed")]);
+  expect(errors(manifest({ image: pinned, port: 80, limits, env: { GREETING: "${settings.nope}" } }))).toEqual([expect.stringContaining("${settings.nope} names no setting of this module")]);
+  expect(errors(manifest({ image: pinned, port: 80, limits, env: { GREETING: "${settings.greeting}" } }, { settings: { greeting: { title: "Greeting", default: "hi" } } }))).toEqual([]);
+  expect(errors(manifest({ image: pinned, port: 80, limits, mounts: ["/var/run/docker.sock"] }))).toEqual(["services.s.mounts: unknown key: remove it"]);
+});
+
+const call = (x: HostWorld, module: "svc" | "peer", input: unknown) => x.host.workers.invoke(module, `tool:${module}.${module}_call`, input, 10_000, { bound: { connection: module, account: "default" } });
+
+test("a local module's service is placed and reached only by its module", async () => {
+  h = await hostWorld({ dirs: { local: root({ svc: join(services, "svc"), peer: join(services, "peer") }) }, serviceUrl });
+  const x = h;
+  // The placement the updater gets: closed, settings resolved, nothing but the module's own volume.
+  const specs = await x.tx((w) => moduleServices(w.tx, x.ws, ["svc", "peer"], (k) => (k === "svc_greeting" ? "hi" : undefined)));
+  expect(specs).toEqual([
+    { module: "peer", service: "echo", tier: "local", image: `registry.example/echo@sha256:${"2".repeat(64)}`, port: 8080, env: {}, volume: false, limits: { memoryMb: 128, cpus: 0.25, pids: 64 } },
+    { module: "svc", service: "echo", tier: "local", image: `registry.example/echo@sha256:${"1".repeat(64)}`, port: 8080, env: { GREETING: "hi", MODE: "plain" }, volume: true, limits: { memoryMb: 256, cpus: 0.5, pids: 512 } },
+  ]);
+  // Each module reaches its own service, by name, at the address the kernel derives from the calling module.
+  expect(await call(x, "svc", { service: "echo", path: "/ping?x=1" })).toMatchObject({ ok: true, value: { status: 200, body: JSON.stringify({ who: "svc/echo" }) } });
+  expect(await call(x, "peer", { service: "echo", path: "/ping" })).toMatchObject({ ok: true, value: { status: 200, body: JSON.stringify({ who: "peer/echo" }) } });
+  expect(seen.map((s) => [s.who, s.path])).toEqual([["svc/echo", "/ping?x=1"], ["peer/echo", "/ping"]]);
+  // Nothing of the kernel's rides along.
+  for (const s of seen) for (const k of ["authorization", "cookie", "proxy-authorization"]) expect(s.headers[k]).toBeUndefined();
+  // Another module's service, a path that leaves the address, a credential header and a redirect all stay out.
+  expect(await call(x, "svc", { service: "whisper", path: "/asr" })).toMatchObject({ why: expect.stringContaining("service whisper is not declared by module svc") });
+  expect(await call(x, "svc", { service: "echo", path: "//evil.example/x" })).not.toMatchObject({ ok: true });
+  expect(await call(x, "svc", { service: "echo", path: "http://evil.example/x" })).not.toMatchObject({ ok: true });
+  expect(await call(x, "svc", { service: "echo", path: "/x", headers: { Authorization: "Bearer k" } })).toMatchObject({ why: expect.stringContaining("header Authorization is not sent to a service") });
+  const hop = await call(x, "svc", { service: "echo", path: "/hop" });
+  expect(hop).toMatchObject({ ok: true, value: { status: 302 } });
+  expect(seen.filter((s) => s.who === "peer/echo")).toHaveLength(1);
+}, 60_000);
+
+test("voice.transcribe reaches whisper through voice's own service, and no other module reaches it", async () => {
+  h = await hostWorld({ dirs: { official: root({ voice }), local: root({ peer: join(services, "peer") }) }, serviceUrl });
+  const x = h;
+  expect(x.host.registry.refused.get("voice")).toBeUndefined();
+  const audio = Buffer.from("OggS-fake-audio").toString("base64");
+  expect(await x.host.workers.invoke("voice", "tool:voice.transcribe", { audio_base64: audio }, 10_000, { bound: { connection: "voice", account: "default" } })).toEqual({ ok: true, value: { text: "hello from the note" } });
+  expect(seen.map((s) => [s.who, s.method, s.path])).toEqual([["voice/whisper", "POST", "/asr?encode=true&task=transcribe&output=json"]]);
+  expect(seen[0]?.headers["content-type"]).toStartWith("multipart/form-data; boundary=");
+  expect(seen[0]?.body).toContain('name="audio_file"; filename="voice.ogg"');
+  // Whisper is voice's own: another module naming it is refused, and voice (official) is placed as a foreign runtime.
+  expect(await call(x, "peer", { service: "whisper", path: "/asr" })).toMatchObject({ why: expect.stringContaining("service whisper is not declared by module peer") });
+  expect(await x.tx((w) => moduleServices(w.tx, x.ws, ["voice"], () => undefined))).toEqual([]);
+}, 60_000);
+
+// A stand-in for phase 7's updater that renders each body as the host would: the runtime from `placement`.
+function fakeUpdater(host: { runsc: boolean }) {
+  const pushes: HostConfig[] = [];
+  const placed: Record<string, string>[] = [];
+  let last: HostResult | undefined;
+  const client: UpdaterClient = {
+    async config(b) {
+      pushes.push(b);
+      placed.push(Object.fromEntries(b.module_services.map((s: ModuleServiceSpec) => {
+        const p = placement(s, host);
+        return [`${s.module}.${s.service}`, "runtime" in p ? `${p.runtime} ${s.image}` : `disabled: ${p.disabled}`];
+      })));
+      last = { revision: b.revision, state: "applied" };
+      return last;
+    },
+    async status() {
+      return last ? { config: last } : {};
+    },
+  };
+  return { client, pushes, placed };
+}
+
+async function servicesWorld(host: { runsc: boolean }) {
+  const u = fakeUpdater(host);
+  const x = (sw = await settingsWorld({ updater: u.client }));
+  const declared = {
+    voice: { whisper: { image: `ghcr.io/aiden-hq/voice-whisper@sha256:${"f".repeat(64)}`, port: 9000, limits: { memory: "2g", cpus: 2 } } },
+    svc: { echo: { image: `registry.example/echo@sha256:${"1".repeat(64)}`, port: 8080, env: { GREETING: "${settings.svc_greeting}" }, volume: true, limits: { memory: "256m", cpus: 0.5 } } },
+    svc3: { worker: { image: `registry.example/tool@sha256:${"3".repeat(64)}`, port: 9000, limits: { memory: "512m", cpus: 1 } } },
+  };
+  await x.addModule(moduleFacts("voice", { foreign: true }));
+  await x.addModule(moduleFacts("svc", { tier: "local", foreign: true, settings: { svc_greeting: { title: "Greeting", default: "hello" } } }));
+  await x.addModule(moduleFacts("svc3", { tier: "third-party", foreign: true }));
+  for (const [name, s] of Object.entries(declared)) await x.q("update core.modules set services = $3 where workspace_id = $1 and name = $2", [x.ws, name, JSON.stringify(s)]);
+  const turn = async (module: string, on: boolean) => {
+    const rev = await x.rev(`module:${module}`);
+    // A third-party module runs only at a pinned marketplace source.
+    const value = module === "svc3" && on ? { on, source: { marketplace: "m", sha: "a".repeat(40) } } : { on };
+    const r = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "module", module }, value, base: rev }], "board");
+    if ("kind" in r) throw new Error(r.why);
+    const n = u.pushes.length;
+    await until(`the updater got ${module} ${on ? "on" : "off"}`, async () => u.pushes.length > n);
+  };
+  return { x, u, turn };
+}
+
+test("official services stay on foreign_enabled; enable names the image digest and disable stops the service", async () => {
+  const { u, turn } = await servicesWorld({ runsc: true });
+  await turn("voice", true);
+  expect(u.pushes.at(-1)).toMatchObject({ foreign_enabled: ["voice"], module_services: [] });
+  await turn("svc", true);
+  expect(u.pushes.at(-1)?.foreign_enabled).toEqual(["voice"]);
+  expect(u.pushes.at(-1)?.module_services).toEqual([
+    { module: "svc", service: "echo", tier: "local", image: `registry.example/echo@sha256:${"1".repeat(64)}`, port: 8080, env: { GREETING: "hello" }, volume: true, limits: { memoryMb: 256, cpus: 0.5, pids: 512 } },
+  ]);
+  expect(u.placed.at(-1)).toEqual({ "svc.echo": `runsc registry.example/echo@sha256:${"1".repeat(64)}` });
+  await turn("svc", false);
+  expect(u.pushes.at(-1)).toMatchObject({ foreign_enabled: ["voice"], module_services: [] });
+}, 60_000);
+
+test("a third-party service without runsc stays disabled with the fix, and a local service without runsc runs on runc", async () => {
+  const { u, turn } = await servicesWorld({ runsc: false });
+  await turn("svc", true);
+  await turn("svc3", true);
+  expect(u.placed.at(-1)).toEqual({
+    "svc.echo": `runc registry.example/echo@sha256:${"1".repeat(64)}`,
+    "svc3.worker": "disabled: install gVisor (runsc) to run this module's service; see the install guide",
+  });
+  expect(u.pushes.at(-1)?.module_services.map((s) => [s.module, s.tier])).toEqual([["svc", "local"], ["svc3", "third-party"]]);
+}, 60_000);

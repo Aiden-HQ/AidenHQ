@@ -39,3 +39,35 @@ export type SourceKey = { source: string; connection: string; account: string; s
 // A sandbox's id: the launcher names and labels its containers by it, and every restart finds the sandbox by it.
 export const SandboxId = z.string().regex(/^[a-z0-9_-]{1,64}$/).brand<"SandboxId">();
 export type SandboxId = z.infer<typeof SandboxId>;
+
+// A local or third-party module's foreign-runtime container, as the kernel hands it to the updater in the host-apply
+// body's `module_services` (phase 3b Task 10; official modules' containers stay the release's `foreign`). Closed on
+// purpose: it names no mount, socket, secret or network, so a renderer has nothing to widen. The updater derives the
+// container's name, network and volume path from `module` and `service` (below) and the runtime from `placement`.
+export const ModuleServiceSpec = z.strictObject({
+  module: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/),
+  service: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/),
+  tier: z.enum(["local", "third-party"]),
+  image: z.string().regex(/^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/),
+  port: z.number().int().min(1).max(65535),
+  command: z.array(z.string()).optional(),
+  env: z.record(z.string(), z.string()),
+  volume: z.boolean(),
+  limits: z.strictObject({ memoryMb: z.number().int().positive(), cpus: z.number().positive(), pids: z.number().int().positive() }),
+});
+export type ModuleServiceSpec = z.infer<typeof ModuleServiceSpec>;
+
+/** Where a module's service runs and is reached: its container (the kernel's address for it), network and data volume. */
+export const serviceName = (module: string, service: string) => `aidenhq-mod-${module}-${service}`;
+export const serviceNetwork = (module: string) => `aidenhq-mod-${module}`;
+export const serviceVolume = (module: string, service: string) => `/var/lib/aidenhq/modules/${module}/${service}`;
+
+/**
+ * The runtime a module's service gets on a host (owner decision, decisions.md 2026-12-06): a third-party service needs
+ * gVisor (runsc) and stays off without it, with the fix; a trusted local one uses runsc when the host has it, else runc.
+ */
+export function placement(spec: Pick<ModuleServiceSpec, "tier">, host: { runsc: boolean }): { runtime: "runsc" | "runc" } | { disabled: string } {
+  if (host.runsc) return { runtime: "runsc" };
+  if (spec.tier === "third-party") return { disabled: "install gVisor (runsc) to run this module's service; see the install guide" };
+  return { runtime: "runc" };
+}
