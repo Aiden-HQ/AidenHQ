@@ -7,7 +7,7 @@ import { adapterClient, fileVault } from "../../src/modhost/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
 import type { AttemptBody } from "../../src/work/index.ts";
 import { createLifecycle, drain, migrationsDir, mountLifecycle } from "../../src/lifecycle/index.ts";
-import { createReviewer, loadPrompts, PROMPTS_DIR } from "../../src/loop/index.ts";
+import { createLoop, createReviewer, createStream, loadPrompts, PROMPTS_DIR, type StreamBus } from "../../src/loop/index.ts";
 import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { openStore } from "../../src/store/index.ts";
 import { DEFAULT_SIGNATURE, type Executor, type ReviewHook, type ToolPorts } from "../../src/writes/index.ts";
@@ -36,6 +36,8 @@ const env = z
     AIDENHQ_RELEASE: z.string().default(""),
     HTTP_PORT: z.coerce.number().default(0),
     DRAIN_MS: z.coerce.number().default(20_000),
+    // Every task runs on the real agent loop against OPENROUTER_URL instead of the scripted bodies.
+    LOOP: z.enum(["", "1"]).default(""),
   })
   .parse(process.env);
 const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 4 });
@@ -169,10 +171,40 @@ const reviewer: ReviewHook = (r) => {
   return createReviewer({ store: core.store, models, prompts: loadPrompts(PROMPTS_DIR), billedCall: core.billing.billedCall, dayStart: (now) => new Date(now.toISOString().slice(0, 10)), now: () => new Date() })(r);
 };
 
+// The loop's stream bus, marking the first text delta of the worker's life: a kill after it lands mid-stream.
+const base = createStream();
+let streamed = false;
+const stream: StreamBus = {
+  ...base,
+  publish(ref, delta) {
+    base.publish(ref, delta);
+    if (streamed) return;
+    streamed = true;
+    void pool.query("insert into public.test_markers (name) values ('in:m1')");
+  },
+};
+const loop =
+  env.LOOP && models
+    ? createLoop({
+        models,
+        prompts: loadPrompts(PROMPTS_DIR),
+        skills: () => new Map(),
+        facts: () => ({ ownerName: "Owner", timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
+        modules: () => [],
+        attests: () => false,
+        now: () => new Date(),
+        log: () => undefined,
+        heartbeatMs: Math.max(200, (env.LEASE_SECONDS * 1000) / 3),
+        stream,
+      })
+    : undefined;
+
 const stopPing = pingParent();
 const lifecycle = env.AIDENHQ_RELEASE ? createLifecycle(openStore(loadConfig({ DATABASE_URL: env.DATABASE_URL })), env.AIDENHQ_RELEASE, { backstopMs: 200 }) : undefined;
 const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
   body,
+  ...(loop ? { loop: (x: Parameters<typeof loop.build>[0]) => loop.build(x) } : {}),
+  ...(models ? { trueUp: (gen: string) => models.trueUp(gen) } : {}),
   secret: () => "test-secret-0123456789-0123456789-0123456789",
   leaseSeconds: env.LEASE_SECONDS,
   retry: { attempts: 20, baseSeconds: 0 },

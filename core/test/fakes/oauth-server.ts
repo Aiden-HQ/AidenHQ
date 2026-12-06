@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 // A local OAuth 2.1 vendor for sign-in tests: an MCP endpoint that answers 401 naming its resource metadata, RFC 9728
 // and RFC 8414 discovery, dynamic client registration, PKCE codes, refresh with rotation, revocation and the device
 // flow. It records what it was asked so tests can count vendor calls.
-export function oauthServer(o: { expiresIn?: number } = {}) {
+export function oauthServer(o: { expiresIn?: number; nested?: boolean } = {}) {
   const clients = new Map<string, string[]>();
   const codes = new Map<string, { client: string; redirect: string; challenge: string; scope: string }>();
   const refreshes = new Map<string, string>();
@@ -16,7 +16,9 @@ export function oauthServer(o: { expiresIn?: number } = {}) {
     n += 1;
     const refresh = `rt-${n}-${randomBytes(4).toString("hex")}`;
     refreshes.set(refresh, client);
-    return { access_token: `at-${n}`, refresh_token: refresh, token_type: "Bearer", expires_in: cfg.expiresIn, scope: "read" };
+    const token = { access_token: `at-${n}`, refresh_token: refresh, token_type: "Bearer", expires_in: cfg.expiresIn, scope: "read" };
+    // Slack's dialect: the user's token nested under authed_user.
+    return o.nested ? { ok: true, authed_user: token } : token;
   };
   const json = (body: unknown, status = 200) => Response.json(body, { status });
   const server = Bun.serve({

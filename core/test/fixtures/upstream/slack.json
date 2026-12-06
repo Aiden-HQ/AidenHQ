@@ -1,0 +1,185 @@
+{
+  "connection": "slack",
+  "unverified": "owner: a test workspace and its own Socket Mode app",
+  "source": "built from modules/slack/module.yaml tags; replace with a real tools/list capture",
+  "tools": [
+    {
+      "name": "slack_search_public",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_search_public_and_private",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_search_channels",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_search_users",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_read_channel",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_read_thread",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_read_user_profile",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_list_user_channels",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_read_canvas",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_list_channel_members",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_read_file",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_read_list",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_search_emojis",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_get_reactions",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_send_message_draft",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_send_message",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      }
+    },
+    {
+      "name": "slack_schedule_message",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      }
+    },
+    {
+      "name": "slack_add_reaction",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_create_conversation",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_create_list",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_update_list",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_add_list_record",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_update_list_record",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_create_canvas",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_update_canvas",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_get_file_upload_url",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "slack_complete_file_upload",
+      "inputSchema": {
+        "type": "object"
+      }
+    }
+  ]
+}

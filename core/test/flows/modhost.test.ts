@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { capTokens } from "../../src/identity/index.ts";
-import { detectSandbox } from "../../src/modhost/index.ts";
+import { bwrapSandbox, detectSandbox } from "../../src/modhost/index.ts";
 import { fixtures, hostWorld, linux, probe, KEY_FILL, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
@@ -190,3 +190,24 @@ sandboxed("official worker cannot read the vault", async () => {
   // The same worker's host calls still work.
   expect(await probe(h, [{ fn: "db.query", args: { sql: "select 1 as one" } }])).toEqual({ ok: true, value: [{ ok: { rows: [{ one: 1 }], rowCount: 1 } }] });
 }, 60_000);
+
+test("the bwrap form is probed once: standard where it works, the gVisor form otherwise", () => {
+  const forms = (works: (argv: string[]) => boolean) => {
+    const probed: string[][] = [];
+    const s = bwrapSandbox({ probe: (argv) => (probed.push(argv), works(argv) ? null : "denied") });
+    const a = s.spawnArgs({ env: {}, argv: ["x"], ro: [], rw: [], memoryBytes: 1024 ** 3 }).argv;
+    s.spawnArgs({ env: {}, argv: ["x"], ro: [], rw: [], memoryBytes: 1024 ** 3 });
+    return { s, a, probes: probed.length };
+  };
+  const std = forms(() => true);
+  expect(std.a.slice(0, 2)).toEqual(["/usr/bin/bwrap", "--unshare-all"]);
+  expect(std.s.describe()).toBe("bwrap (standard)");
+  expect(std.probes).toBe(1);
+  const gv = forms((argv) => argv[0] === "/usr/bin/unshare");
+  expect(gv.a.slice(0, 3)).toEqual(["/usr/bin/unshare", "-Urn", "/usr/bin/bwrap"]);
+  expect(gv.a).not.toContain("--unshare-net");
+  expect(gv.a).not.toContain("--unshare-cgroup");
+  expect(gv.s.describe()).toBe("bwrap (gvisor)");
+  expect(gv.probes).toBe(2);
+  expect(forms(() => false).s.choice()).toEqual({ error: "standard form: denied; gVisor form: denied" });
+});

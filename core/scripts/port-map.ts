@@ -234,7 +234,9 @@ function mapConnection(name: string, c: Obj, ctx: Ctx, signinFor: Obj | undefine
   for (const k of ["named", "app"] as const) if (strs(tools[k]).length) out[k] = strs(tools[k]);
   const review: Obj = {};
   for (const t of strs(tools.unreviewed)) review[t] = "none";
+  // `owner` is a list of tools every call of which waits for the owner, or a map from a tool to a setting that decides it.
   for (const t of strs(tools.owner)) review[t] = "owner";
+  for (const [t, v] of entries(tools.owner)) review[t] = typeof v === "string" && /^\$\{settings\.[A-Za-z0-9_.-]+\}$/.test(v) ? v : "owner";
   if (Object.keys(review).length) out.review = review;
   conn.tools = out;
   const sends: Obj = {};

@@ -1,0 +1,260 @@
+import { afterEach, expect, test } from "bun:test";
+import { z } from "zod";
+import { moduleScope, NO_MODULES, startHostApply, type Change, type HostConfig, type HostResult, type UpdaterClient } from "../../src/settings/index.ts";
+import { until } from "../until.ts";
+import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
+
+let w: SettingsWorld | undefined;
+const cleanups: (() => Promise<unknown>)[] = [];
+afterEach(async () => {
+  for (const c of cleanups.splice(0).reverse()) await c();
+  await w?.close();
+  w = undefined;
+});
+const Out = z.object({ say: z.string() });
+const set = (key: string, value: unknown, base: number): Change => ({ subject: { kind: "setting", key }, value, base });
+const paid = (usd: number) => async () => ({ value: { say: "hi" }, receipt: { model: "m", costUsd: usd, tokens: {} } });
+
+// One model step of `usd` on a fresh task; resolves to the attempt's end.
+async function modelRun(x: SettingsWorld, agent: Parameters<SettingsWorld["task"]>[0], usd: number) {
+  x.bodies.set(agent, async (ctx) => (await ctx.model("m#1", { schema: Out, estimateUsd: usd, call: paid(usd) }), {}));
+  const task = await x.task(agent);
+  await x.settled(task);
+  return (await x.attempts(task))[0];
+}
+
+test("a settings change applies live with undo", async () => {
+  const x = (w = await settingsWorld());
+  const agent = await x.agent("a");
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 1, 0)], "board")).toMatchObject({ rev: { "setting:spend_day_usd": 1 } });
+  expect((await modelRun(x, agent, 0.9))?.state).toBe("done");
+  expect((await modelRun(x, agent, 0.2))?.why).toContain("spend_limit");
+  const raised = await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 2, 1)], "board");
+  expect((await modelRun(x, agent, 0.2))?.state).toBe("done");
+  if ("kind" in raised) throw new Error(raised.why);
+  await x.s.undo(x.ws, raised.revision, x.ownerId);
+  expect(await x.value("spend_day_usd")).toBe(1);
+  expect((await modelRun(x, agent, 0.2))?.why).toContain("spend_limit");
+});
+
+test("a saved limit binds the next reservation", async () => {
+  const x = (w = await settingsWorld());
+  const agent = await x.agent("a");
+  await x.s.ownerSave(x.ws, x.ownerId, [set("task_usd", 0.05, 0)], "board");
+  expect((await modelRun(x, agent, 0.06))?.why).toContain("Task spend cap reached");
+  await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 0.01, 0)], "board");
+  expect(await x.core.store.tx((tx) => x.core.billing.reserveKeyed(tx, x.ws, { key: "embed:1", component: "search", estimateUsd: 0.02 }))).toMatchObject({ code: "spend_limit" });
+});
+
+test("the day limit is install-wide", async () => {
+  const x = (w = await settingsWorld());
+  const other = crypto.randomUUID();
+  await x.db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [other]));
+  await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 0.01, 0)], "board");
+  const ws2 = z.uuid().brand<"WorkspaceId">().parse(other);
+  expect(await x.core.store.tx((tx) => x.core.billing.reserveKeyed(tx, ws2, { key: "embed:2", component: "search", estimateUsd: 0.02 }))).toMatchObject({ code: "spend_limit" });
+});
+
+test("a day of spend starts at the owner's midnight", async () => {
+  const x = (w = await settingsWorld());
+  await x.s.ownerSave(x.ws, x.ownerId, [set("timezone", "Pacific/Kiritimati", 0)], "board");
+  await x.core.store.tx((tx) => x.core.billing.reserveKeyed(tx, x.ws, { key: "embed:tz", component: "search", estimateUsd: 0.01 }));
+  const [row] = await x.q("select to_char(day, 'YYYY-MM-DD') as day from core.spend where effect_key = 'embed:tz'");
+  expect(row.day).toBe(new Intl.DateTimeFormat("en-CA", { timeZone: "Pacific/Kiritimati" }).format(new Date()));
+});
+
+test("a module worker sees its setting change without a restart", async () => {
+  const x = (w = await settingsWorld());
+  await x.addModule(moduleFacts("kit", { settings: { kit_mode: { title: "Mode", default: "a" } } }), true);
+  await x.addModule(moduleFacts("other", { settings: { other_mode: { title: "Mode", default: "a" } } }), true);
+  const mine = moduleScope("kit", x.facts, x.s.catalog(x.ws));
+  const pushed: string[][] = [];
+  const off = x.core.view.onChange((ws, keys) => {
+    const own = keys.filter(mine);
+    if (ws === x.ws && own.length) pushed.push(own);
+  });
+  cleanups.push(async () => off());
+  await x.s.ownerSave(x.ws, x.ownerId, [set("other_mode", "b", 0)], "board");
+  await x.s.ownerSave(x.ws, x.ownerId, [set("kit_mode", "b", 0)], "board");
+  await until("kit hears its key", async () => pushed.length > 0);
+  expect(pushed).toEqual([["kit_mode"]]);
+  expect(x.core.view.get(x.ws, "kit_mode")).toBe("b");
+  expect(mine("other_mode")).toBe(false);
+});
+
+test("a setting whose condition changes reads as its default and is reported", async () => {
+  const x = (w = await settingsWorld());
+  await x.addModule(moduleFacts("graf", { settings: { graf_source: { title: "Source", default: "local", values: ["local", "cloud"] }, graf_url: { title: "URL", type: "url", when: { graf_source: "cloud" } } } }), true);
+  await x.s.ownerSave(x.ws, x.ownerId, [set("graf_url", "https://graf.example.com", 0)], "board");
+  await until("the view loads", async () => x.core.view.get(x.ws, "graf_url") === undefined);
+  const heard: string[][] = [];
+  const off = x.core.view.onChange((_ws, keys) => heard.push(keys));
+  cleanups.push(async () => off());
+  await x.s.ownerSave(x.ws, x.ownerId, [set("graf_source", "cloud", 0)], "board");
+  await until("graf_url applies", async () => x.core.view.get(x.ws, "graf_url") === "https://graf.example.com");
+  expect(heard.flat()).toContain("graf_url");
+});
+
+test("the view survives a dropped listener", async () => {
+  const x = (w = await settingsWorld());
+  await x.db.owner.tx((tx) => tx.query("select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and query ilike 'listen%core_settings%'"));
+  await x.s.ownerSave(x.ws, x.ownerId, [set("summon", "off", 0)], "board");
+  await until("the view sees the save", async () => x.core.view.get(x.ws, "summon") === "off");
+});
+
+// A stand-in for phase 7's updater: `answer` decides each push; `down` makes every call fail like a closed socket.
+function fakeUpdater() {
+  const pushes: HostConfig[] = [];
+  const box: { down: boolean; answer: (b: HostConfig) => Promise<HostResult>; last?: HostResult } = { down: false, answer: async (b) => ({ revision: b.revision, state: "applied" }) };
+  const client: UpdaterClient = {
+    async config(b) {
+      if (box.down) throw new Error("updater socket closed");
+      pushes.push(b);
+      const r = await box.answer(b);
+      box.last = r;
+      return r;
+    },
+    async status() {
+      if (box.down) throw new Error("updater socket closed");
+      return box.last ? { config: box.last } : {};
+    },
+  };
+  return { client, pushes, box };
+}
+async function hostWorld() {
+  const x = (w = await settingsWorld());
+  const u = fakeUpdater();
+  const host = startHostApply(x.core.store, NO_MODULES, u.client, { pollMs: 3_600_000 });
+  cleanups.push(() => host.close());
+  const states = async () => (await x.q("select id, host_state, undoes from core.revisions order by seq")).map((r) => ({ id: r.id, state: r.host_state, undoes: r.undoes }));
+  const save = async (key: string, value: unknown) => {
+    const r = await x.s.ownerSave(x.ws, x.ownerId, [set(key, value, await x.rev(`setting:${key}`))], "board");
+    if ("kind" in r) throw new Error(r.why);
+    return r.revision;
+  };
+  return { x, u, host, states, save };
+}
+
+test("a failed host apply undoes itself", async () => {
+  const { x, u, host, states, save } = await hostWorld();
+  u.box.answer = async (b) => ({ revision: b.revision, state: b.exposure === "public" ? "failed" : "applied", detail: "no certificate" });
+  const r1 = await save("exposure", "public");
+  await host.kick();
+  await until("the undo settles", async () => (await states()).length === 2 && (await states())[1]?.state === "applied");
+  expect(await states()).toEqual([
+    { id: r1, state: "failed", undoes: null },
+    { id: expect.any(String), state: "applied", undoes: r1 },
+  ]);
+  expect(await x.q("select * from core.settings where key = 'exposure'")).toEqual([]);
+  expect((await x.events("notice.owner")).map((e) => e.body)).toEqual([{ revision: r1, detail: "no certificate", undone: true }]);
+});
+
+test("a failed rollback is never rolled back again", async () => {
+  const { x, u, host, states, save } = await hostWorld();
+  u.box.answer = async (b) => ({ revision: b.revision, state: "failed", detail: "host is broken" });
+  const r1 = await save("exposure", "public");
+  await host.kick();
+  const s = await states();
+  expect(s.map((r) => r.state)).toEqual(["failed", "failed"]);
+  expect(s[1]?.undoes).toBe(r1);
+  expect((await x.events("notice.owner")).map((e) => e.body)).toEqual([
+    { revision: r1, detail: "host is broken", undone: true },
+    { revision: s[1]?.id, detail: "host is broken", undone: false, rollback: true },
+  ]);
+});
+
+test("a failed apply rolls back to what the host last ran, never a skipped value", async () => {
+  const { x, u, host, states, save } = await hostWorld();
+  u.box.down = true;
+  const r1 = await save("exposure", "tailscale");
+  const r2 = await save("exposure", "public");
+  u.box.answer = async (b) => ({ revision: b.revision, state: b.exposure === "public" ? "failed" : "applied" });
+  u.box.down = false;
+  await host.kick();
+  const s = await states();
+  expect(s.slice(0, 2)).toEqual([
+    { id: r1, state: "superseded", undoes: null },
+    { id: r2, state: "failed", undoes: null },
+  ]);
+  expect(s[2]).toMatchObject({ undoes: r2, state: "applied" });
+  expect(await x.q("select * from core.settings where key = 'exposure'")).toEqual([]);
+  expect(u.pushes.map((p) => p.exposure)).toEqual(["public", null]);
+});
+
+test("an updater that returns alone is caught up", async () => {
+  const { u, host, states, save } = await hostWorld();
+  u.box.down = true;
+  const r = await save("deadman_url", "https://hc.example.com/ping");
+  await host.kick();
+  expect(await states()).toEqual([{ id: r, state: "pending", undoes: null }]);
+  u.box.down = false;
+  await host.kick();
+  expect(await states()).toEqual([{ id: r, state: "applied", undoes: null }]);
+  expect(u.pushes.map((p) => p.deadman_url)).toEqual(["https://hc.example.com/ping"]);
+});
+
+test("an old invalid setting never undoes an unrelated newer save", async () => {
+  const { x, u, host, states, save } = await hostWorld();
+  u.box.down = true;
+  const r1 = await save("exposure", "public");
+  const r2 = await save("auto_update", "off");
+  u.box.answer = async (b) => ({ revision: b.revision, state: b.exposure === "public" ? "failed" : "applied" });
+  u.box.down = false;
+  await host.kick();
+  const s = await states();
+  expect(s.find((r) => r.id === r1)?.state).toBe("failed");
+  expect(s.find((r) => r.id === r2)?.state).toBe("applied");
+  expect(u.pushes.find((p) => p.revision === r2)).toMatchObject({ auto_update: "off" });
+  expect(u.pushes.find((p) => p.revision === r2)?.exposure).toBeNull();
+  expect(await x.value("auto_update")).toBe("off");
+});
+
+test("a stale failure never undoes a newer save", async () => {
+  const { x, u, host, states, save } = await hostWorld();
+  let r2 = "";
+  u.box.answer = async (b) => {
+    if (b.exposure === "tailscale") {
+      // A newer save lands while the updater is still applying r1.
+      r2 = await save("exposure", "cloudflare");
+      return { revision: b.revision, state: "failed" };
+    }
+    return { revision: b.revision, state: "applied" };
+  };
+  const r1 = await save("exposure", "tailscale");
+  await host.kick();
+  await host.kick();
+  const s = await states();
+  expect(s).toEqual([
+    { id: r1, state: "failed", undoes: null },
+    { id: r2, state: "applied", undoes: null },
+  ]);
+  expect(await x.value("exposure")).toBe("cloudflare");
+  expect((await x.events("notice.owner"))[0]?.body).toMatchObject({ revision: r1, undone: false });
+});
+
+test("host apply settles after a restart", async () => {
+  const { x, u, host, states, save } = await hostWorld();
+  // The updater applied it, then the kernel died before reading the answer.
+  u.box.answer = async (b) => {
+    u.box.last = { revision: b.revision, state: "applied" };
+    throw new Error("kernel killed");
+  };
+  const r = await save("domain", "agents.example.com");
+  await host.kick();
+  await host.close();
+  u.box.answer = async (b) => ({ revision: b.revision, state: "applied" });
+  const again = startHostApply(x.core.store, NO_MODULES, u.client, { pollMs: 3_600_000 });
+  cleanups.push(() => again.close());
+  await again.kick();
+  expect(await states()).toEqual([{ id: r, state: "applied", undoes: null }]);
+  expect(u.pushes).toHaveLength(1);
+});
+
+test("no updater reads as waiting, never applying forever", async () => {
+  const x = (w = await settingsWorld());
+  const none = startHostApply(x.core.store, NO_MODULES, undefined);
+  cleanups.push(() => none.close());
+  await x.s.ownerSave(x.ws, x.ownerId, [set("timezone", "Asia/Dubai", 0)], "board");
+  await none.kick();
+  expect((await x.s.revisions(x.ws, { limit: 5 }))[0]?.host_state).toBe("pending");
+});

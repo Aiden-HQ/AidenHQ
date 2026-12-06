@@ -1,0 +1,211 @@
+import { Cron } from "croner";
+import { z } from "zod";
+import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { AgentModels } from "../models/index.ts";
+import type { Tx } from "../store/index.ts";
+import type { Catalog, ModuleFacts } from "./catalog.ts";
+import { ModuleValue, validateValue, type Subject } from "./decide.ts";
+
+/** The ports settings reads through: phase 3a's registry and its third-party grant ceiling. */
+export type SettingsPorts = {
+  modules(ws: WorkspaceId): ModuleFacts[];
+  // The tools of `tools` (`<connection>.<tool>`) the agent may hold: a third-party module's agent keeps fewer (3a `ceilingOf`).
+  ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: string[]): Promise<string[]>;
+  // The module's own check (`hook:validate`): setting values, or a secret's name and operation, never its value.
+  validate?(ws: WorkspaceId, module: string, input: { settings: Record<string, unknown> } | { secret: { name: string; key?: string; op: "set" | "clear" } }): Promise<{ ok: true } | { ok: false; errors: { field: string; message: string }[] }>;
+};
+export type KindCtx = { catalog: Catalog; ports: SettingsPorts; now: Date };
+
+/**
+ * How one subject kind stores its value. `row` kinds (settings) inherit by having no row; `home` kinds inherit while
+ * `subject_revs.overridden` is false, and a reset writes the manifest's seeded value, else `blank`.
+ */
+type SubjectKind = {
+  stored: "row" | "home";
+  schema(s: Subject, ctx: KindCtx): z.ZodType | Refusal;
+  // undefined: no such subject.
+  read(tx: Tx, ws: WorkspaceId, s: Subject, ctx: KindCtx): Promise<{ value: unknown } | undefined>;
+  // `row` kinds get null for a reset (the row goes); `home` kinds always get the value to store.
+  write(tx: Tx, ws: WorkspaceId, s: Subject, v: unknown): Promise<void>;
+  // The value a reset stores when no manifest seeded one; none means the subject has no reset.
+  blank?(s: Subject): { value: unknown } | undefined;
+  // After the locks and before any write: rules that need the database (the grant ceiling, tools that exist).
+  check?(tx: Tx, ws: WorkspaceId, s: Subject, after: unknown, ctx: KindCtx): Promise<Refusal | undefined>;
+  effect?(tx: Tx, ws: WorkspaceId, s: Subject, before: unknown, after: unknown, ctx: KindCtx): Promise<void>;
+};
+
+const one = async (tx: Tx, sql: string, params: unknown[]) => (await tx.query(sql, params)).rows[0];
+
+const setting: SubjectKind = {
+  stored: "row",
+  schema(s, ctx) {
+    if (s.kind !== "setting") throw new Error("setting kind given another subject");
+    const d = ctx.catalog.decl(s.key);
+    if (!d) return refuse("not_found", `there is no setting ${s.key}`);
+    return z.unknown().superRefine((v, c) => {
+      const bad = validateValue(s.key, d.decl, v);
+      if (bad) c.addIssue({ code: "custom", message: bad.why });
+    });
+  },
+  async read(tx, ws, s, ctx) {
+    if (s.kind !== "setting") return undefined;
+    const row = await one(tx, "select value from core.settings where workspace_id = $1 and key = $2", [ws, s.key]);
+    return row ? { value: row.value } : { value: ctx.catalog.decl(s.key)?.decl.default ?? null };
+  },
+  async write(tx, ws, s, v) {
+    if (s.kind !== "setting") return;
+    if (v === null) await tx.query("delete from core.settings where workspace_id = $1 and key = $2", [ws, s.key]);
+    else await tx.query("insert into core.settings (workspace_id, key, value) values ($1, $2, $3) on conflict (workspace_id, key) do update set value = excluded.value", [ws, s.key, JSON.stringify(v)]);
+  },
+};
+
+const AGENT_SCHEMA = {
+  name: z.string().trim().min(1).max(80),
+  models: AgentModels,
+  enabled: z.boolean(),
+  handbook: z.string().max(120_000),
+  rules: z.string().max(20_000).nullable(),
+  max_parallel: z.number().int().min(1).max(10),
+};
+const AGENT_BLANK: Partial<Record<keyof typeof AGENT_SCHEMA, { value: unknown }>> = { models: { value: {} }, handbook: { value: "" }, rules: { value: null }, max_parallel: { value: 1 } };
+// Column names are fixed here, never taken from input: the field enum above is the only way in.
+const AGENT_COLUMN: Record<keyof typeof AGENT_SCHEMA, string> = { name: "name", models: "models", enabled: "enabled", handbook: "handbook", rules: "rules", max_parallel: "max_parallel" };
+
+const agent: SubjectKind = {
+  stored: "home",
+  schema: (s) => (s.kind === "agent" ? AGENT_SCHEMA[s.field] : refuse("invalid", "not an agent field")),
+  // A field with no blank (name, enabled) has no reset unless a manifest seeded it.
+  blank: (s) => (s.kind === "agent" ? AGENT_BLANK[s.field] : undefined),
+  async read(tx, ws, s) {
+    if (s.kind !== "agent") return undefined;
+    const row = await one(tx, `select ${AGENT_COLUMN[s.field]} as v from core.agents where workspace_id = $1 and id = $2`, [ws, s.agent]);
+    return row ? { value: row.v } : undefined;
+  },
+  async write(tx, ws, s, v) {
+    if (s.kind !== "agent") return;
+    await tx.query(`update core.agents set ${AGENT_COLUMN[s.field]} = $3 where workspace_id = $1 and id = $2`, [ws, s.agent, s.field === "models" ? JSON.stringify(v) : v]);
+  },
+};
+
+const ToolList = z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/)).max(500).transform((l) => [...new Set(l)].sort());
+
+const grant: SubjectKind = {
+  stored: "home",
+  blank: () => ({ value: [] }),
+  schema: () => ToolList,
+  async read(tx, ws, s) {
+    if (s.kind !== "grant") return undefined;
+    const exists = await one(tx, "select 1 from core.agents where workspace_id = $1 and id = $2", [ws, s.agent]);
+    if (!exists) return undefined;
+    const { rows } = await tx.query("select tool from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 order by tool", [ws, s.agent, s.connection]);
+    return { value: rows.map((r) => z.string().parse(r.tool)) };
+  },
+  // Every tool exists on the connection, and the agent's ceiling keeps all of them: a third-party module's agent never
+  // gains a tool above it through a save.
+  async check(tx, ws, s, after, ctx) {
+    if (s.kind !== "grant") return undefined;
+    const tools = ToolList.parse(after);
+    if (!tools.length) return undefined;
+    const { rows } = await tx.query("select tool from core.tools where workspace_id = $1 and connection = $2 and tool = any($3)", [ws, s.connection, tools]);
+    const known = new Set(rows.map((r) => z.string().parse(r.tool)));
+    const unknown = tools.filter((t) => !known.has(t));
+    if (unknown.length) return refuse("invalid", `${s.connection} has no tool ${unknown.join(", ")}`);
+    const named = tools.map((t) => `${s.connection}.${t}`);
+    const allowed = new Set(await ctx.ports.ceilingOf(tx, ws, s.agent, named));
+    const above = named.filter((t) => !allowed.has(t));
+    if (above.length) return refuse("above_ceiling", `this agent's module may not hold ${above.join(", ")}: its ceiling keeps them out`);
+    return undefined;
+  },
+  async write(tx, ws, s, v) {
+    if (s.kind !== "grant") return;
+    const tools = ToolList.parse(v);
+    await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and not (tool = any($4))", [ws, s.agent, s.connection, tools]);
+    await tx.query(
+      "insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, $3, t from unnest($4::text[]) t on conflict do nothing",
+      [ws, s.agent, s.connection, tools],
+    );
+  },
+};
+
+const validCron = (c: string) => {
+  try {
+    new Cron(c, { paused: true });
+    return true;
+  } catch {
+    return false;
+  }
+};
+// A routine runs at most every 15 minutes, as a declared one does (schedule.ts).
+const MIN_GAP_MS = 15 * 60_000;
+const oftenEnough = (c: string) => {
+  // Thousands of upcoming runs cover month ends and midnights, where an irregular pattern bunches up.
+  const runs = new Cron(c, { paused: true }).nextRuns(3000);
+  return runs.every((r, i) => i === 0 || r.getTime() - (runs[i - 1]?.getTime() ?? 0) >= MIN_GAP_MS);
+};
+const validTz = (tz: string) => {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+};
+const SCHEDULE_SCHEMA = {
+  cron: z.string().max(200).refine(validCron, "not a cron expression").refine((c) => !validCron(c) || oftenEnough(c), "runs more often than every 15 minutes"),
+  tz: z.string().max(64).refine(validTz, "not a time zone"),
+  paused: z.boolean(),
+};
+const SCHEDULE_COLUMN: Record<keyof typeof SCHEDULE_SCHEMA, string> = { cron: "cron", tz: "tz", paused: "paused" };
+const ScheduleRow = z.object({ cron: z.string(), tz: z.string(), paused: z.boolean() });
+
+const schedule: SubjectKind = {
+  stored: "home",
+  schema: (s) => (s.kind === "schedule" ? SCHEDULE_SCHEMA[s.field] : refuse("invalid", "not a schedule field")),
+  blank: (s) => (s.kind === "schedule" && s.field === "paused" ? { value: false } : undefined),
+  async read(tx, ws, s) {
+    if (s.kind !== "schedule") return undefined;
+    const row = await one(tx, `select ${SCHEDULE_COLUMN[s.field]} as v from core.schedules where workspace_id = $1 and id = $2`, [ws, s.schedule]);
+    return row ? { value: row.v } : undefined;
+  },
+  async write(tx, ws, s, v) {
+    if (s.kind !== "schedule") return;
+    await tx.query(`update core.schedules set ${SCHEDULE_COLUMN[s.field]} = $3 where workspace_id = $1 and id = $2`, [ws, s.schedule, v]);
+  },
+  // A new cron or zone, or a resumed schedule, runs from now: the next slot is recomputed here and missed ones are not owed.
+  async effect(tx, ws, s, before, after, ctx) {
+    if (s.kind !== "schedule" || (s.field === "paused" && !(before === true && after === false))) return;
+    const r = ScheduleRow.parse(await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]));
+    const next = new Cron(r.cron, { timezone: r.tz, paused: true }).nextRun(ctx.now) ?? new Date(8.64e15);
+    await tx.query("update core.schedules set next_at = $3, last_slot = null where workspace_id = $1 and id = $2", [ws, s.schedule, next]);
+  },
+};
+
+const module: SubjectKind = {
+  stored: "home",
+  blank: () => ({ value: { on: false } }),
+  schema: () => ModuleValue,
+  async read(tx, ws, s) {
+    if (s.kind !== "module") return undefined;
+    const row = await one(tx, "select enabled, source from core.modules where workspace_id = $1 and name = $2", [ws, s.module]);
+    return row ? { value: ModuleValue.parse({ on: row.enabled, ...(row.source ? { source: row.source } : {}) }) } : undefined;
+  },
+  // The source form follows the tier: a marketplace pin for third-party code, an instance-repo pin for a local module.
+  async check(_tx, ws, s, after, ctx) {
+    if (s.kind !== "module") return undefined;
+    const v = ModuleValue.parse(after);
+    if (!v.on && !v.source) return undefined;
+    const tier = ctx.ports.modules(ws).find((m) => m.name === s.module)?.tier;
+    if (!v.source) return tier === "third-party" ? refuse("invalid", `${s.module} is third-party: it runs only at a pinned marketplace source`) : undefined;
+    const want = tier === "third-party" ? "marketplace" : tier === "local" ? "repo" : undefined;
+    if (!want || !(want in v.source)) return refuse("invalid", `${s.module} is ${tier ?? "unknown"}: its source is ${want === "marketplace" ? "{ marketplace, sha }" : want === "repo" ? "{ repo, path, sha, digest }" : "not pinned"}`);
+    return undefined;
+  },
+  async write(tx, ws, s, v) {
+    if (s.kind !== "module") return;
+    const m = ModuleValue.parse(v);
+    await tx.query("update core.modules set enabled = $3, source = $4 where workspace_id = $1 and name = $2", [ws, s.module, m.on, m.source ? JSON.stringify(m.source) : null]);
+  },
+};
+
+export const KINDS: Record<Subject["kind"], SubjectKind> = { setting, agent, grant, schedule, module };
+export const kindOf = (s: Subject): SubjectKind => KINDS[s.kind];
