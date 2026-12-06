@@ -1,7 +1,7 @@
 ---
 name: daily-brief
 description: "How to prepare the owner's daily brief: what to gather, how to classify and rank it, the parts to write, and how to publish and announce it. Use on the \"Prepare daily brief\" routine run."
-tools: [ core.task_list, core.task_create, core.task_close, core.notify ]
+tools: [ core.task_list, core.task_search, core.task_create, core.task_comment, core.task_close, core.notify ]
 ---
 
 # The daily brief
@@ -23,7 +23,7 @@ On the "Prepare daily brief" run:
    - **Next:** today's meetings (with related tasks), waiting-on (count and the overdue ones), meeting actions, and at most 3 suggestions ("PEN-15 open 12 days at low priority: still needed?").
      Render every time in the owner's timezone, converting any calendar source in another timezone; compare the first and last entries with the day's calendar before publishing.
    One line per item, no copied descriptions or transcript text.
-4. **Publish:** `task_create` titled `Daily Brief — <date>`, marker `brief:<date>`, label `daily-brief`, priority `high`; if `deduplicated: true`, `task_update` it. Close every other open `daily-brief` task ("Superseded by <identifier>").
-5. `notify` (`kind: done`, no `task`, so their reply lands in today's chat) with a two-line summary and the brief's identifier, then `task_finish` your run task with one line ("Brief PEN-31: 3 priorities, 4 meetings, 2 waiting-on").
+4. **Publish:** first `task_search` the marker `brief:<date>`: if today's brief exists, `task_comment` the update on it. Otherwise `task_create` titled `Daily Brief — <date>`, assignee `owner`, `markers: ["brief:<date>"]`. Close every other open brief, however many days back (the open `Daily Brief — …` tasks `task_list` shows): `task_close` with its `task`, status `done`, note "Superseded by #<n>".
+5. `notify` (`kind: info`) with a two-line summary and the brief's number, then close your run task with `task_close` (status `done`) and one line ("Brief #31: 3 priorities, 4 meetings, 2 waiting-on").
 
 Done when today's brief exists with every part checked, older briefs are closed and the owner has the summary.

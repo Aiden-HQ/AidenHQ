@@ -185,6 +185,34 @@ test("every recipe loads and its run is held to its uses", async () => {
   }
 }, 60_000);
 
+test("a recipe's run reads its saved settings, its defaults and the date", async () => {
+  await h.q("insert into core.settings (workspace_id, key, value) values ($1, 'calendar_guard_days_ahead', '7') on conflict (workspace_id, key) do update set value = excluded.value", [h.ws]);
+  h.clock.offsetMs = await pastSlot("calendar-guard.calendar-guard");
+  await h.core.pass();
+  const [t] = await h.q("select body from core.tasks where title = 'Calendar guard' order by created_at desc limit 1");
+  h.clock.offsetMs = 0;
+  const body = String(t?.body);
+  expect(body).toContain("for the next 7 working days");
+  expect(body).toContain("more than 6 hours of meetings");
+  expect(body).not.toMatch(/\$\{settings\.|\{\{(date|timestamp)\}\}/);
+  expect(body).toMatch(/^Today is \d{4}-\d{2}-\d{2}, now \d{4}-\d{2}-\d{2}T/);
+}, 60_000);
+
+test("a routine body never reads another module's setting", async () => {
+  await h.q("insert into core.settings (workspace_id, key, value) values ($1, 'pr_digest_repos', '\"acme/private\"') on conflict (workspace_id, key) do update set value = excluded.value", [h.ws]);
+  const guard = h.host.registry.modules.get("calendar-guard");
+  const routine = guard?.manifest.routines?.["calendar-guard"];
+  if (!guard || !routine) throw new Error("calendar-guard did not load");
+  const peek = { ...routine, description: "Theirs: ${settings.pr_digest_repos}. Mine: ${settings.calendar_guard_max_hours}." };
+  expect(await h.host.publish({ ...guard, manifest: { ...guard.manifest, routines: { "calendar-guard": peek } } })).toEqual({ ok: true });
+  h.clock.offsetMs = await pastSlot("calendar-guard.calendar-guard");
+  await h.core.pass();
+  h.clock.offsetMs = 0;
+  const [t] = await h.q("select body from core.tasks where title = 'Calendar guard' order by created_at desc limit 1");
+  expect(t?.body).toBe("Theirs: ${settings.pr_digest_repos}. Mine: 6.");
+  expect(await h.host.publish(guard)).toEqual({ ok: true });
+}, 60_000);
+
 test("board points accept their contributors", async () => {
   // Every board.reads and board.reach entry the legacy modules contribute today, as one module's contributions.
   const legacy = join(import.meta.dir, "../../../modules");

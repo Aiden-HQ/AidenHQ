@@ -10,7 +10,6 @@ needs: []
 uses:
   core:
     - notify
-    - task_close
     - task_get
     - task_list
 group: follow-ups
@@ -26,6 +25,8 @@ routines:
   overdue-tasks-nudge:
     title: Overdue tasks nudge
     agent: assistant
+    # Paused until the core can serve it: it lists tasks waiting on the owner, and task_list has no owner-attention read until phase 2 adds it.
+    status: paused
     schedules:
       - schedule: every weekday at 11:00
     description: |
@@ -35,4 +36,4 @@ routines:
 
       Message shape: the headline first in **bold** ("2 of your tasks are past their date"), then one line each (at most 4), the most overdue first: identifier, short title, the date and how late. At most 5 lines on a phone. The last line says replying on a task moves, snoozes or closes it.
       When nothing is overdue, send nothing. A failed read is named in one line.
-      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then end your run with a one-line summary, which closes this task.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then close this task with `task_close` (status `done`) and a one-line note.

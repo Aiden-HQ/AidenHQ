@@ -365,7 +365,8 @@ const CORE_TOOL: Record<string, string> = {
 };
 // Legacy built-in tools that are grant-checked core tools now (connection `core`, installed by settings): kept as grants.
 const CORE_GRANTED: Record<string, string> = { change_settings: "change_settings" };
-// Legacy tools a run needs no tool for now: the run's own task closes when the run ends.
+// Legacy tools a recipe's scope never lists now: every run is offered `task_close` for its own task, and listing it in
+// `uses.core` would let the run close other tasks.
 const CORE_IMPLIED = new Set(["task_finish"]);
 // Connections of retired modules (the roadmap's phase 9 list): nothing serves them on the new core.
 const RETIRED_CONNECTIONS: Record<string, string> = { fleet_steward: "the Fleet Steward is retired (roadmap)", chat_lane: "the chat lane is retired (phase 2)" };

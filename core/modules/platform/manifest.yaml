@@ -22,13 +22,6 @@ routines:
       - schedule: 30 6 * * *
         timezone: ${settings.timezone}
         label: daily
-prompts:
-  - id: improving
-    file: prompts/improving.md
-    order: first
-    when:
-      tools:
-        - core.task_create
 checks:
   contract:
     recipe: checks

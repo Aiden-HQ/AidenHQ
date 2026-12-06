@@ -208,7 +208,18 @@ async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]>
   return out;
 }
 
-const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), model: z.string().optional() });
+const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional() });
+
+// Each of the module's own settings a routine's description names, with its declared default (the scheduler reads the
+// saved value). A key the module does not declare is never filled in: a routine reads only its own module's settings.
+function settingDefaults(man: Manifest, body: string): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {};
+  for (const [, key = ""] of body.matchAll(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g)) {
+    const decl = man.settings && Object.hasOwn(man.settings, key) ? man.settings[key] : undefined;
+    if (decl) out[key] = "default" in decl ? decl.default : null;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
 
 function zoneOf(tz: string | undefined, o: DeclOpts, at: string): string {
   const zone = tz === undefined || tz === "${settings.timezone}" ? o.timezone : tz;
@@ -304,7 +315,8 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     if (m.tier === "third-party" && man.kind !== "recipe" && agent.rows[0]?.module !== m.name) refuse(`${at} runs as agent ${r.agent}, another module's: a third-party routine runs as its own agent, or as a recipe held to its uses`);
     const agentId = Row.parse(agent.rows[0]).id;
     const tools = await recipeTools(c, man, agentId);
-    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}) });
+    const settings = settingDefaults(man, r.description);
+    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}), ...(settings ? { settings } : {}) });
     const lines: { cron: string | null; tz: string | null }[] = [];
     for (const s of r.schedules ?? []) {
       const p = parseSchedule(s.schedule, "24h");

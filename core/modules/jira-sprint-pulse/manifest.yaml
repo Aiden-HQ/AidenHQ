@@ -16,7 +16,6 @@ uses:
     - listJiraBoardSprints
   core:
     - notify
-    - task_close
 group: code
 sample: "**2 issues are blocked, 3 are slipping.** Blocked: APP-88 (waiting on Infra, 4 days), APP-91 (no owner). Slipping: APP-77, APP-80, APP-84 are still To Do with the sprint ending Friday."
 settings:
@@ -41,4 +40,4 @@ routines:
 
       Message shape: the headline first in **bold** ("2 issues are blocked, 3 are slipping"), then Blocked (key, who it waits on, days) and Slipping (keys, the reason in a few words). At most 5 lines on a phone, the owner's own issues first.
       When nothing is blocked or slipping, send nothing. A failed read is named in one line.
-      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then end your run with a one-line summary, which closes this task.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then close this task with `task_close` (status `done`) and a one-line note.

@@ -24,7 +24,6 @@ uses:
     - slack_read_user_profile
   core:
     - notify
-    - task_close
 group: start-your-day
 sample: "Standup draft is ready. Yesterday: merged #412 (retry on webhook timeouts), reviewed #418 and #421, moved APP-88 to Done. Today: finish #425. Blocked: none. Full text to paste is below."
 settings:
@@ -52,4 +51,4 @@ routines:
       Leave out: bot and dependency-bump pull requests, chatter, anything private from a DM that does not belong in a team standup.
 
       Write the standup in Slack formatting, in the owner's plain voice, as three parts: "Yesterday" (what shipped or moved, with PR numbers and ticket keys), "Today" (open pull requests and in-progress tickets they will continue), "Blocked" (what waits on someone, or "none"). One line each. Never post it anywhere.
-      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page) whose text is the paste-ready standup itself: a first line "Standup draft:", then the Yesterday, Today and Blocked lines, at most 5 lines on a phone, tasks by identifier. If nothing is found, send nothing. Then end your run with a one-line summary, which closes this task.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page) whose text is the paste-ready standup itself: a first line "Standup draft:", then the Yesterday, Today and Blocked lines, at most 5 lines on a phone, tasks by identifier. If nothing is found, send nothing. Then close this task with `task_close` (status `done`) and a one-line note.

@@ -14,7 +14,6 @@ uses:
     - github_issue_read
   core:
     - notify
-    - task_close
 group: code
 sample: "**2 of your pull requests went quiet.** api#405 (4 days): lint is failing, fix `no-unused-vars`. web#98 (3 days): approved by Dana, ready to merge."
 settings:
@@ -51,4 +50,4 @@ routines:
 
       Message shape: the headline first in **bold** ("2 of your pull requests went quiet"), then one line each (at most 4): `repo#number`, days idle, the next step. At most 5 lines on a phone.
       When none is quiet, send nothing. A failed read is named in one line.
-      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then end your run with a one-line summary, which closes this task.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then close this task with `task_close` (status `done`) and a one-line note.

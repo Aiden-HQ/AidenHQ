@@ -302,20 +302,24 @@ export async function versions(kind: string, name: string, { source, minDays = 7
 const OSV: Record<string, string> = { npm: "npm", pypi: "PyPI", "github-action": "GitHub Actions", "github-release": "GitHub Actions" };
 const exceptionKind = (kind: string) => (kind === "apt-gvisor" ? "apt" : kind === "github-release" ? "github-action" : kind);
 
-// Known vulnerabilities in this version (OSV), and the lowest version that fixes them all: {ids, fixed} or null.
-async function osvFix(kind: string, name: string, version: string): Promise<{ ids: string[]; fixed: string | null } | null> {
+// Known vulnerabilities in this version (OSV): those a newer release fixes (`ids`), the lowest version that fixes them all,
+// and those with no released fix (`open`); null when there are none.
+async function osvFix(kind: string, name: string, version: string): Promise<{ ids: string[]; fixed: string | null; open: string[] } | null> {
   if (!OSV[kind]) return null;
   const r = await fetchRetry("https://api.osv.dev/v1/query", { method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ package: { name, ecosystem: OSV[kind] }, version: version.replace(/^v/, "") }) });
   const vulns = ((await r.json()) as { vulns?: OsvVuln[] }).vulns || [];
   if (!vulns.length) return null;
   let fixed: string | null = null;
+  const ids: string[] = [];
+  const open: string[] = [];
   for (const v of vulns) {
     const fixes = (v.affected || []).filter((a) => a.package?.name === name).flatMap((a) => (a.ranges || []).flatMap((g) => g.events || []))
       .map((e) => e.fixed).filter((f): f is string => !!f && cmpVersion(f, version) > 0).sort(cmpVersion);
+    (fixes[0] ? ids : open).push(v.id);
     if (fixes[0] && (!fixed || cmpVersion(fixes[0], fixed) > 0)) fixed = fixes[0];
   }
-  return { ids: vulns.map((v) => v.id), fixed };
+  return { ids, fixed, open };
 }
 
 /**
@@ -350,8 +354,9 @@ export async function bestVersion(kind: string, name: string, { minDays = 7, now
   const ids = (l: string[]) => l.slice(0, 5).join(", ") + (l.length > 5 ? ` and ${l.length - 5} more` : "");
   if (vuln) {
     const fix = vuln.fixed && all.filter((v) => order(v.version, vuln.fixed!) >= 0).sort((a, b) => order(a.version, b.version))[0];
-    if (fix) return finish(fix, `security fix: under ${minDays} days (${ids(vuln.ids)}); record it in .github/supply-chain-exceptions.yaml`);
-    return finish(ok[0]!, `known vulnerabilities with no released fix: ${ids(vuln.ids)}`);
+    const open = vuln.open.length ? `; still open with no released fix: ${ids(vuln.open)}` : "";
+    if (fix) return finish(fix, `security fix: under ${minDays} days (fixes ${ids(vuln.ids)})${open}; record it in .github/supply-chain-exceptions.yaml`);
+    return finish(ok[0]!, `known vulnerabilities with no released fix: ${ids([...vuln.ids, ...vuln.open])}`);
   }
   return finish(ok[0]!);
 }

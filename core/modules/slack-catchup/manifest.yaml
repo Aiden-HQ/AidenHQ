@@ -16,7 +16,6 @@ uses:
     - slack_read_channel
   core:
     - notify
-    - task_close
 group: follow-ups
 sample: "**3 Slack threads wait on you.** Priya in DM: asked about the launch date (5 h). #platform: Lee asks you to approve the migration plan (yesterday). Dana mentioned you in #ops about the invoice."
 settings:
@@ -42,4 +41,4 @@ routines:
 
       Message shape: the headline first in **bold** ("3 Slack threads wait on you"), then one line each (at most 4): who, where, the ask in a few words, how long. At most 5 lines on a phone, with "+N more" beyond that.
       When nothing waits, send nothing. A failed read is named in one line.
-      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then end your run with a one-line summary, which closes this task.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then close this task with `task_close` (status `done`) and a one-line note.

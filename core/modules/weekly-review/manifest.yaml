@@ -13,7 +13,6 @@ uses:
     - calendar_list_events
   core:
     - notify
-    - task_close
     - task_get
     - task_list
 group: week
@@ -29,6 +28,8 @@ routines:
   weekly-review:
     title: Weekly review
     agent: assistant
+    # Paused until the core can serve it: it counts the week's done tasks and open loops, and task_list has no completed-task or label read until phase 2 adds them.
+    status: paused
     schedules:
       - schedule: every Friday at 16:00
     description: |
@@ -42,4 +43,4 @@ routines:
 
       Message shape: the headline first in **bold** ("Week in review: 14 tasks done"), then Wins, Open loops, Next week. At most 5 lines on a phone, tasks by identifier.
       Send every week. A failed read is named in one line.
-      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then end your run with a one-line summary, which closes this task.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then close this task with `task_close` (status `done`) and a one-line note.

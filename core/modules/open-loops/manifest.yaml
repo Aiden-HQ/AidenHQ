@@ -58,6 +58,8 @@ routines:
   open-loops-sweep:
     title: Open loops sweep
     agent: open-loops
+    # Paused until the core can serve it: its sweep joins and closes chase tasks by label, and the core task tools have no label read or join until phase 2 adds them.
+    status: paused
     description: |
       Today is {{date}}, now {{timestamp}}. Follow your instructions: join every open waiting-on
       task, mark those with evidence of delivery as delivered for the owner to close, draft chases for overdue or quiet ones, then close

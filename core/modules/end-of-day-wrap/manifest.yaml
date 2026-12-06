@@ -17,7 +17,6 @@ uses:
     - slack_read_user_profile
   core:
     - notify
-    - task_close
     - task_get
     - task_list
     - task_search
@@ -31,6 +30,8 @@ routines:
   end-of-day-wrap:
     title: End-of-day wrap
     agent: assistant
+    # Paused until the core can serve it: it counts tasks done today, and task_list reads open tasks only until phase 2 adds a completed-task read.
+    status: paused
     schedules:
       - schedule: every weekday at 18:00
     description: |
@@ -45,4 +46,4 @@ routines:
 
       Message shape: the headline first in **bold** ("6 done, 2 slipped"), then Done (the three most notable), Slipped (identifiers), Tomorrow's top 3 (a meeting counts with its time, a task by identifier), then promises made. At most 5 lines on a phone.
       Send every day. A failed read is named in one line.
-      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then end your run with a one-line summary, which closes this task.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then close this task with `task_close` (status `done`) and a one-line note.

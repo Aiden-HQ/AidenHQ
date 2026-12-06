@@ -13,7 +13,6 @@ uses:
     - gmail_read_thread
   core:
     - notify
-    - task_close
 group: follow-ups
 sample: "**4 emails need a reply**, 11 can be archived. Reply: Dana (contract redline, asks by Friday), Lee (board deck question). Delegate: invoice from Acme to Finance. Open Gmail to archive the rest."
 settings:
@@ -25,6 +24,8 @@ routines:
   inbox-zero:
     title: Inbox zero
     agent: assistant
+    # Paused until the core can serve it: its mail comes from the event routine reads (routine_events), which phase 4 adds.
+    status: paused
     event:
       connection: google_workspace
       resource: "*"
@@ -46,4 +47,4 @@ routines:
 
       Message shape: the headline first in **bold** ("4 emails need a reply, 11 can be archived"), then one line per bucket: Reply (sender and the ask, most urgent first, at most 3), Delegate (what, to whom), Archive (a count). At most 5 lines on a phone. Nothing from a thread's text beyond a few words.
       When the inbox has nothing new, send nothing (you still `ack` what you read). Name a failed read in a one-line message and `ack` only through the last page you triaged whole: a page a read failed on is left unacknowledged, so the next run sees it again.
-      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then end your run with a one-line summary, which closes this task.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then close this task with `task_close` (status `done`) and a one-line note.

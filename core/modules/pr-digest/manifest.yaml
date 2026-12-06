@@ -14,7 +14,6 @@ uses:
     - github_issue_read
   core:
     - notify
-    - task_close
 group: code
 sample: "**3 pull requests need you.** Review requested: api#412 (2 days), web#98. Yours, failing: api#405 (lint). Waiting 5 days on your review: infra#77."
 settings:
@@ -49,4 +48,4 @@ routines:
       Message shape: the headline first in **bold** ("3 pull requests need you"), then one line per group (Review requested, Yours and failing, Stale), each pull request as `repo#number` with its age or the failing check name. At most 5 lines on a phone, the oldest or most blocked first; "+N more" beyond that.
 
       When the digest is empty, send nothing. A failed read is named in a one-line message so a gap is never read as all clear.
-      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page) carrying the message, then end your run with a one-line summary, which closes this task.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page) carrying the message, then close this task with `task_close` (status `done`) and a one-line note.
