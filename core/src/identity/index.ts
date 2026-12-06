@@ -140,6 +140,11 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       return no;
     }
     fails.delete(key);
+    // An owner imported from the legacy kernel signs in with its argon2id hash once; it becomes Better Auth's own hash
+    // here, so one format remains and a failed sign-in's cost no longer differs by account.
+    const legacyHash = await store.pool.query(`select 1 from auth.account where "userId" = $1 and "providerId" = 'credential' and password like '$argon2id$%'`, [u.id]);
+    if (legacyHash.rowCount)
+      await store.pool.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential'`, [u.id, await (await auth.$context).password.hash(b.password)]);
     return { cookie };
   };
 
