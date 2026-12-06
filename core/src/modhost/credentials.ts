@@ -69,7 +69,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const u = new URL(c.transport.url);
     const resource = typeof auth === "object" && "oauth" in auth && auth.oauth.resource !== false ? u.origin + u.pathname : undefined;
     const h = c.transport.headers;
-    const tenant = h && Object.keys(h).length ? createHash("sha256").update(canonicalJson(Object.fromEntries(Object.entries(h).map(([k, v]) => [k.toLowerCase(), v])))).digest("hex") : undefined;
+    const tenant = h && Object.keys(h).length ? createHash("sha256").update(canonicalJson(Object.entries(h).map(([k, v]) => [k.toLowerCase(), v]).sort())).digest("hex") : undefined;
     return { endpoint: c.transport.url, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}), ...(kind ? { auth: kind } : {}) };
   };
   // A token saved for another destination or auth kind reads as signed out: it never reaches an endpoint it wasn't

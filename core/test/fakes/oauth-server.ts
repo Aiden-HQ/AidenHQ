@@ -3,7 +3,8 @@ import { createHash, randomBytes } from "node:crypto";
 // A local OAuth 2.1 vendor for sign-in tests: an MCP endpoint that answers 401 naming its resource metadata, RFC 9728
 // and RFC 8414 discovery, dynamic client registration, PKCE codes, refresh with rotation, revocation and the device
 // flow. It records what it was asked so tests can count vendor calls.
-export function oauthServer(o: { expiresIn?: number } = {}) {
+// `openid`: the RFC 8414 address serves a catch-all HTML page and the metadata is only at the OpenID address.
+export function oauthServer(o: { expiresIn?: number; openid?: boolean } = {}) {
   const clients = new Map<string, string[]>();
   const codes = new Map<string, { client: string; redirect: string; challenge: string; scope: string }>();
   const refreshes = new Map<string, string>();
@@ -33,6 +34,8 @@ export function oauthServer(o: { expiresIn?: number } = {}) {
         case "/.well-known/oauth-protected-resource/mcp":
           return json({ resource: `${base}/mcp`, authorization_servers: [base], scopes_supported: ["read", "write", "offline_access"] });
         case "/.well-known/oauth-authorization-server":
+        case "/.well-known/openid-configuration":
+          if (Boolean(o.openid) !== (url.pathname === "/.well-known/openid-configuration")) return new Response("<html>app</html>", { headers: { "content-type": "text/html" } });
           return json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`, device_authorization_endpoint: `${base}/device`, scopes_supported: ["read", "write", "offline_access"], response_types_supported: ["code"] });
         case "/register": {
           stats.register += 1;

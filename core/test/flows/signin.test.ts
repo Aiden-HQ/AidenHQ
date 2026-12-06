@@ -46,7 +46,7 @@ signins:
   return root;
 }
 
-async function setup(o: { expiresIn?: number } = {}) {
+async function setup(o: { expiresIn?: number; openid?: boolean } = {}) {
   vendor = oauthServer(o);
   const v = vendor;
   h = await hostWorld({
@@ -214,6 +214,14 @@ test("a device sign-in connects without a redirect", async () => {
   s.v.approve(r.device.code);
   await until("the device sign-in lands", async () => (await s.status("sgn-device"))?.status === "connected");
   expect((await s.w.host.credentials.get("sgn-device"))?.kind).toBe("bearer");
+});
+
+test("a device endpoint found only in OpenID metadata, past a catch-all page, signs in", async () => {
+  const s = await setup({ openid: true });
+  const r: unknown = await (await s.post("/c/sgn-device/auth/start", {})).json();
+  if (typeof r !== "object" || r === null || !("device" in r) || typeof r.device !== "object" || r.device === null || !("code" in r.device) || typeof r.device.code !== "string") throw new Error(`no device code: ${JSON.stringify(r)}`);
+  s.v.approve(r.device.code);
+  await until("the device sign-in lands", async () => (await s.status("sgn-device"))?.status === "connected");
 });
 
 test("a declared callback path routes and is reported", async () => {

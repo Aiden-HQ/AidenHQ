@@ -252,8 +252,11 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     // The cap is on one event: the parser counts what it holds since the last blank line, so keepalives never add up.
     const parser = createParser({
       maxBufferSize: MAX_EVENT,
+      // The parser checks its buffer after each chunk, so an event finished in the chunk that overflowed is checked here.
       onEvent: (m) => {
-        if (m.data) call.data(m.data);
+        if (ctrl.signal.aborted) return;
+        if (m.data.length > MAX_EVENT) ctrl.abort();
+        else if (m.data) call.data(m.data);
       },
       onError: (e) => {
         if (e.type === "max-buffer-size-exceeded") ctrl.abort();

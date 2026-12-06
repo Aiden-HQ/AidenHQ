@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
-  discoverAuthorizationServerMetadata,
+  buildDiscoveryUrls,
   discoverOAuthProtectedResourceMetadata,
   exchangeAuthorization,
   extractWWWAuthenticateParams,
@@ -8,8 +8,8 @@ import {
   registerClient,
   startAuthorization,
 } from "@modelcontextprotocol/sdk/client/auth.js";
-import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
-import { OAuthTokensSchema, type AuthorizationServerMetadata, type OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
+import { OAuthError, ServerError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { OAuthMetadataSchema, OAuthTokensSchema, type AuthorizationServerMetadata, type OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { z } from "zod";
 import type { NetPolicy } from "./netpolicy.ts";
@@ -80,11 +80,18 @@ function policyFetch(net: NetPolicy, seen?: (status: number) => void): FetchLike
   };
 }
 
-// The vendor's words for a failed call: its OAuth error code and description, never a raw body.
-function vendorWords(err: unknown): string {
-  if (err instanceof OAuthError) return `${err.errorCode}${err.message ? `: ${err.message}` : ""}`.slice(0, 200);
-  if (err instanceof z.ZodError) return "its answer was not a valid OAuth answer";
+// The vendor's words for a failed call: a standard OAuth error code and its description, else only the status. The
+// SDK's `server_error` also carries an unparsed body in its message, and that never reaches the owner.
+function vendorWords(err: unknown, status: number): string {
+  if (err instanceof OAuthError && !(err instanceof ServerError)) return `${err.errorCode}${err.message ? `: ${err.message}` : ""}`.slice(0, 200);
+  if (err instanceof OAuthError || err instanceof z.ZodError) return status ? `it answered ${status}` : "its answer was not a valid OAuth answer";
   return (err instanceof Error ? err.message : String(err)).slice(0, 200);
+}
+
+// A policy fetch for one SDK call, with the status of its last answer.
+function tracked(net: NetPolicy): { fetchFn: FetchLike; status(): number } {
+  let last = 0;
+  return { fetchFn: policyFetch(net, (s) => (last = s)), status: () => last };
 }
 
 // Metadata for a token request whose endpoint is already known (the fixed one, or the one a sign-in or token saved):
@@ -139,17 +146,23 @@ export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Reco
     issuer = found.server.replace(/\/$/, "");
     resourceScopes = found.r.scopes_supported;
   }
-  let metadata: AuthorizationServerMetadata | undefined;
-  try {
-    metadata = await discoverAuthorizationServerMetadata(issuer, { fetchFn });
-  } catch (err) {
-    throw new SignInError(`couldn't read the sign-in server's metadata for ${o.mcpUrl}: ${vendorWords(err)}`);
+  // The SDK's RFC 8414 and OpenID candidates, then the origin's RFC 8414 document for a path issuer. A candidate that
+  // fails or isn't metadata (a catch-all page) is a miss; the loose schema keeps the device endpoint OpenID adds.
+  const is = new URL(issuer);
+  const candidates = [...buildDiscoveryUrls(issuer).map((c) => c.url), ...(is.pathname.replace(/\/$/, "") ? [new URL("/.well-known/oauth-authorization-server", is.origin)] : [])];
+  let metadata: z.infer<typeof OAuthMetadataSchema> | undefined;
+  for (const u of candidates) {
+    const r = await fetchFn(u, { headers: { accept: "application/json" } }).catch(() => undefined);
+    const m = r?.ok ? OAuthMetadataSchema.safeParse(await r.json().catch(() => undefined)) : undefined;
+    if (!m?.success) continue;
+    metadata = m.data;
+    break;
   }
   if (!metadata) throw new SignInError(`couldn't find the sign-in server for ${o.mcpUrl}`);
   // RFC 8414 §3.3: the metadata names the issuer it was asked for, and every endpoint is https.
   if (!sameIssuer(metadata.issuer, issuer)) throw new SignInError(`the sign-in server doesn't name its issuer ${issuer.slice(0, 100)}`);
   const registration = metadata.registration_endpoint;
-  const device = "device_authorization_endpoint" in metadata ? str(metadata.device_authorization_endpoint) : undefined;
+  const device = str(metadata.device_authorization_endpoint);
   for (const e of [metadata.authorization_endpoint, metadata.token_endpoint, ...(registration ? [registration] : []), ...(device ? [device] : [])]) if (!secureUrl(d.net, e)) throw new SignInError(`sign-in endpoints must be https (got ${e.slice(0, 100)})`);
   const offered = metadata.scopes_supported ?? [];
   return {
@@ -167,15 +180,16 @@ export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Reco
 
 export async function register(d: OAuthNet, ep: Endpoints, redirectUri: string): Promise<Client> {
   if (!ep.registration) throw new SignInError("the vendor doesn't offer client registration (ask an admin to enable its OAuth authorization server)");
+  const t = tracked(d.net);
   try {
     const c = await registerClient(ep.issuer, {
       metadata: ep.metadata,
       clientMetadata: { client_name: "AidenHQ", redirect_uris: [redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" },
-      fetchFn: policyFetch(d.net),
+      fetchFn: t.fetchFn,
     });
     return { id: c.client_id, ...(c.client_secret ? { secret: c.client_secret } : {}) };
   } catch (err) {
-    throw new SignInError(`the vendor refused to register AidenHQ (${vendorWords(err)})`);
+    throw new SignInError(`the vendor refused to register AidenHQ (${vendorWords(err, t.status())})`);
   }
 }
 
@@ -197,11 +211,12 @@ export async function authorize(ep: Endpoints, o: { client: string; redirectUri:
     });
     return { url: a.authorizationUrl.toString(), verifier: a.codeVerifier, state };
   } catch (err) {
-    throw new SignInError(vendorWords(err));
+    throw new SignInError(vendorWords(err, 0));
   }
 }
 
 export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: string; verifier: string; redirectUri: string; client: Client; resource?: string }): Promise<Pair> {
+  const tr = tracked(d.net);
   try {
     const t = await exchangeAuthorization(tokenEndpoint, {
       metadata: tokenOnly(tokenEndpoint),
@@ -211,11 +226,11 @@ export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: st
       codeVerifier: o.verifier,
       redirectUri: o.redirectUri,
       ...(o.resource ? { resource: o.resource } : {}),
-      fetchFn: policyFetch(d.net),
+      fetchFn: tr.fetchFn,
     });
     return pairOf(t);
   } catch (err) {
-    throw new SignInError(vendorWords(err));
+    throw new SignInError(vendorWords(err, tr.status()));
   }
 }
 
@@ -225,7 +240,7 @@ export async function refresh(d: OAuthNet, t: StoredToken): Promise<Pair | { ref
   if (!t.refresh_token || !t.token_endpoint || !t.client_id) return { refused: "the sign-in has no refresh token" };
   // A refresh token goes only to an https token endpoint (one saved before this check included).
   if (!secureUrl(d.net, t.token_endpoint)) return { refused: "the saved token endpoint isn't https" };
-  let status = 0;
+  const tr = tracked(d.net);
   try {
     const n = await refreshAuthorization(t.token_endpoint, {
       metadata: tokenOnly(t.token_endpoint),
@@ -233,14 +248,15 @@ export async function refresh(d: OAuthNet, t: StoredToken): Promise<Pair | { ref
       addClientAuthentication: formAuth({ id: t.client_id, ...(t.client_secret ? { secret: t.client_secret } : {}) }),
       refreshToken: t.refresh_token,
       ...(t.resource ? { resource: t.resource } : {}),
-      fetchFn: policyFetch(d.net, (s) => (status = s)),
+      fetchFn: tr.fetchFn,
     });
     const p = pairOf(n);
     return { ...p, refresh_token: p.refresh_token ?? t.refresh_token, scope: p.scope ?? t.scope };
   } catch (err) {
     // No answer, a 5xx or a rate limit may pass: none says the grant was revoked.
-    if (status === 0 || status >= 500 || status === 429) throw new SignInError(`the token endpoint failed (${status || vendorWords(err)})`);
-    return { refused: vendorWords(err) };
+    const status = tr.status();
+    if (status === 0 || status >= 500 || status === 429) throw new SignInError(`the token endpoint failed (${status || vendorWords(err, 0)})`);
+    return { refused: vendorWords(err, status) };
   }
 }
 
@@ -278,6 +294,6 @@ export async function devicePoll(d: OAuthNet, tokenEndpoint: string, deviceCode:
   if (err === "access_denied") return { kind: "ended", why: "access was denied on the vendor's page" };
   if (err) return { kind: "ended", why: `the vendor refused: ${String(r.body.error_description ?? err).slice(0, 200)}` };
   const t = OAuthTokensSchema.safeParse(r.body);
-  if (!r.ok || !t.success) return { kind: "ended", why: "the vendor's answer had no access token" };
+  if (!r.ok || !t.success || !t.data.access_token) return { kind: "ended", why: "the vendor's answer had no access token" };
   return { kind: "done", pair: pairOf(t.data) };
 }
