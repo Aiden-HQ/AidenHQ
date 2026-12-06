@@ -390,9 +390,12 @@ export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; n
 
 const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string(), tools: z.array(z.string()).nullable() });
 
-/** Each wake due by `now`, delivered once: input on its task while the task is open and still its agent's, else dropped. */
-export async function fireWakes(w: W, now: Date): Promise<void> {
-  const { rows } = await w.tx.query("delete from core.wakes where workspace_id = $1 and key in (select key from core.wakes where workspace_id = $1 and due_at <= $2 limit 100 for update skip locked) returning *", [w.ws, now]);
+/**
+ * One wake due by `now`, delivered once: input on its task while the task is open and still its agent's, else dropped.
+ * One wake per transaction, so the task lock is never taken after another task's enqueue holds the event head.
+ */
+export async function fireWake(w: W, key: string, now: Date): Promise<void> {
+  const { rows } = await w.tx.query("delete from core.wakes where workspace_id = $1 and key = $2 and due_at <= $3 returning *", [w.ws, key, now]);
   for (const r of rows.map((x) => WakeRow.parse(x))) {
     // The task lock first (the order every task transition takes), so a close or reassignment can't slip in between.
     const open = await w.tx.query("select assignee_agent_id, status from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, r.task_id]);

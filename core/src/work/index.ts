@@ -5,4 +5,4 @@ export { pendingStep, spawnKey, taskStep, type PendingEvent, type PendingState, 
 export { requesterOf } from "./requester.ts";
 export { partitionUpkeep, runAfterSetup, runTrial, startScheduler } from "./scheduler.ts";
 export { startConsumer } from "./subscribe.ts";
-export { applyPending, assign, authorityFor, close, comment, createAgent, createTask, enqueue, fireWakes, grant, remind, resumeWait, retry, taskWaits, wake, type NewTask, type W, type WorkDeps } from "./tasks.ts";
+export { applyPending, assign, authorityFor, close, comment, createAgent, createTask, enqueue, fireWake, grant, remind, resumeWait, retry, taskWaits, wake, type NewTask, type W, type WorkDeps } from "./tasks.ts";
