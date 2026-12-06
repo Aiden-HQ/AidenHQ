@@ -189,14 +189,22 @@ export const TaskRecurring = z.object({ cron: z.string().min(1).max(100), tz: z.
 export const WriteResolve = z.object({ outcome: z.enum(["delivered", "failed"]) });
 export const DecisionDecide = DeviceDecision;
 export const ScheduleRun = z.object({ request: z.uuid() });
-export const ChatMessage = z.object({ body: z.string().trim().min(1).max(20_000) });
+// `request` is made once per send and resent on a retry: a repeat returns the message already posted.
+export const ChatMessage = z.object({ body: z.string().trim().min(1).max(20_000), request: z.uuid().optional() });
+// What was not right, tied to the agent reply it corrects (a comment on the task) when the owner names one.
+export const NotRight = z.object({ text: z.string().trim().min(1).max(500), reply: z.uuid().optional() });
+export const Stopped = z.object({ stopped: z.boolean() });
 export const Posted = z.object({ task: Id, comment: Id });
 export const Resolved = z.object({ id: Id });
 export const RunStarted = z.object({ task: Id });
 export const RecurringSet = z.object({ schedule: Id });
 
+/** A multiple-choice question an agent asks (its recommended option first); the owner may always answer in their own words. */
+export const Question = z.object({ question: z.string(), options: z.array(z.string()), multi: z.boolean().optional() });
+export type Question = z.infer<typeof Question>;
 export const NeedRow = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("answer"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable(), question: Fenced }),
+  // `options` are the first question's, for one-tap answers; `questions` is the whole form (one typed question when the ask offered none).
+  z.object({ kind: z.literal("answer"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable(), question: Fenced, options: z.array(z.string()), questions: z.array(Question) }),
   z.object({ kind: z.literal("approval"), id: Id, since: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), decision: DecisionRow }),
   z.object({ kind: z.literal("open"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable() }),
   z.object({ kind: z.literal("failed"), id: Id, since: At, task: TaskRef, agent: FaceRef, why: Fenced.nullable() }),
@@ -205,7 +213,8 @@ export const NeedRow = z.discriminatedUnion("kind", [
 export type NeedRow = z.infer<typeof NeedRow>;
 export const Waiting = z.object({ id: Id, task: TaskRef, ageDays: z.number(), quietDays: z.number() });
 export type Waiting = z.infer<typeof Waiting>;
-export const SinceItem = z.object({ text: Fenced, at: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), kind: z.enum(["done", "closed", "fyi"]) });
+/** `reopen`: an agent closed one of the owner's tasks and it is still closed, so the owner may reopen it. */
+export const SinceItem = z.object({ text: Fenced, at: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), kind: z.enum(["done", "closed", "fyi"]), reopen: z.literal(true).optional() });
 export type SinceItem = z.infer<typeof SinceItem>;
 export const AgentState = z.enum(["working", "queued", "waiting", "idle", "failing", "paused"]);
 export type AgentState = z.infer<typeof AgentState>;
@@ -213,9 +222,10 @@ export const Today = z.object({ timezone: z.string(), events: z.array(z.object({
 export type Today = z.infer<typeof Today>;
 export const GetStarted = z.object({
   phase: z.enum(["open", "done"]),
-  steps: z.array(z.object({ id: z.enum(["model", "teammate", "reach"]), state: z.enum(["todo", "done"]) })),
+  steps: z.array(z.object({ id: z.enum(["model", "teammate", "reach"]), state: z.enum(["todo", "done", "skipped"]) })),
   model: z.object({ ready: z.boolean(), state: z.enum(["ready", "quota", "auth"]) }),
-  teammate: FaceRef.nullable(),
+  /** `look`: the recommended teammate's first look (its latest run). */
+  teammate: FaceRef.extend({ look: z.enum(["none", "running", "done", "failed"]) }).nullable(),
   reach: z.object({ set: z.boolean(), transports: z.array(z.string()) }),
 });
 export type GetStarted = z.infer<typeof GetStarted>;
@@ -223,6 +233,8 @@ export const Home = z.object({
   asOf: At,
   greeting: z.object({ needs: z.number() }),
   needs: z.object({ total: z.number(), rows: z.array(NeedRow) }),
+  /** Today's brief, for the brief overlay. */
+  brief: z.object({ task: Id, identifier: z.string() }).optional(),
   waiting: z.object({ total: z.number(), rows: z.array(Waiting) }),
   /** Past the retention watermark `clamped` is true and `from` is that watermark: the window began earlier than the log reaches, and `total` is null. */
   since: z.object({ position: z.string(), from: z.string(), clamped: z.boolean(), total: z.number().nullable(), items: z.array(SinceItem) }),
@@ -234,6 +246,10 @@ export const Home = z.object({
 export type Home = z.infer<typeof Home>;
 // `ref` is task:<id> or decision:<id>; `until: null` wakes it at once.
 export const HomeSnooze = z.object({ ref: z.string().max(80), until: z.iso.datetime({ offset: true }).nullable() });
+export const Needs = z.object({ total: z.number(), rows: z.array(NeedRow) });
+export const NeedsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) });
+// The model step can't be skipped: nothing runs without one.
+export const GetStartedSkip = z.object({ step: z.enum(["teammate", "reach"]), skipped: z.boolean().default(true) });
 // The newest event position the owner has seen.
 export const HomeSeen = z.object({ position: z.string().regex(/^\d{1,18}$/) });
 
