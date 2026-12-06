@@ -10,7 +10,7 @@
 // `now`: requests carry it).
 // The run covers the source's own history window. A source that holds a vendor connection (`listen`) is refused:
 // push sources replay their envelope corpora instead. DATABASE_URL names the scratch Postgres (default: the dev one).
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -25,7 +25,14 @@ if (!values.module || !values.source || !values.account || !auth) {
 }
 const now = new Date();
 const out = values.out ?? join(homedir(), "Development/Aiden/.private/core-rebuild-fixtures/tapes", values.source, `${now.toISOString().replaceAll(":", "-")}.ndjson.gz`);
+// Never over an existing file: a tape holds message text, and only a file this run creates is sure to be private (0600).
+for (const p of [out, `${out}.json`]) {
+  if (existsSync(p)) {
+    console.error(`record-source-tape: ${p} exists; name a new --out`);
+    process.exit(2);
+  }
+}
 const dir = new URL(`../modules/${values.module}`, import.meta.url).pathname;
 const r = await runPorted({ dir, source: values.source, account: values.account, tape: { record: out }, now, credential: { [values.header]: auth }, timeoutMs: 30 * 60_000 });
-writeFileSync(`${out}.json`, JSON.stringify({ module: values.module, source: values.source, account: values.account, now: now.toISOString() }), { mode: 0o600 });
+writeFileSync(`${out}.json`, JSON.stringify({ module: values.module, source: values.source, account: values.account, now: now.toISOString() }), { mode: 0o600, flag: "wx" });
 console.log(JSON.stringify({ tape: out, now: now.toISOString(), counts: counts(r.output) }));

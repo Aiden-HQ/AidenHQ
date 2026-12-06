@@ -210,6 +210,14 @@ test("a short credential under a credential-named key never reaches the tape, in
   rec.close();
   const text = readFileSync(path, "utf8");
   expect(text).not.toContain(short);
+  // Masked where it stands: the rest of the body keeps the vendor's exact text, a large id included.
+  const big = join(scratch(), "big.ndjson");
+  const exact = openTape({ record: big });
+  await withTape(async () => ({ status: 200, headers: {}, body: Buffer.from(`{"credential": "${short}", "id": 9007199254740993}`) }), exact)(new URL("https://vendor.test/big"), { method: "GET", headers: {} });
+  exact.close();
+  const saved = readFileSync(big, "utf8");
+  expect(saved).not.toContain(short);
+  expect(saved).toContain('"id\\": 9007199254740993');
 });
 
 test("two calls under one key replay in the order they were made", async () => {
