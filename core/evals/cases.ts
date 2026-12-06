@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { createGunzip } from "node:zlib";
 import { z } from "zod";
-import { coverage, toolMap } from "./tool-map.ts";
+import { action, coverage, toolMap } from "./tool-map.ts";
 
 // The private fixture store's day files → eval cases. Every case is built from one `intake` record, or one `job` record
 // of the chief of staff, with that day's `memory` and `handbook` records. Nothing here leaves the Mac.
@@ -64,7 +64,7 @@ export type EvalCase = {
   baseline: { calls: number; usd: number; cachedShare: number };
 };
 /** Why an eligible job is not a scored case; every eligible job counts in coverage's denominator. */
-type Uncovered = "no_tape" | "tape_unpaired" | "tape_incomplete" | "no_handbook";
+type Uncovered = "no_tape" | "tape_unpaired" | "tape_incomplete" | "no_handbook" | "no_task_context";
 
 export type Store = {
   days: string[];
@@ -153,10 +153,15 @@ const afterPreface = (s: string) => s.replace(/^[^\n]*\n\n/, "").trim();
 
 export type Parsed = { ownerName: string; title: string; body: string; thread: Line[]; owner: string[]; agent: string[] };
 
+// The spans of legacy data blocks (`<<<NAME … NAME>>>`): a heading inside one is data, never structure.
+const fenced = (text: string) => [...text.matchAll(/<<<([A-Z_]+)\n[\s\S]*?\n\1>>>/g)].map((m) => [m.index ?? 0, (m.index ?? 0) + m[0].length] as const);
+const outside = (spans: readonly (readonly [number, number])[], at: number) => !spans.some(([a, b]) => at > a && at < b);
+
 export function parsePrompt(prompt: string): Parsed {
   const ownerName = /working for (.+?) on task /.exec(prompt)?.[1] ?? /^(.+?) has more to say on this task/.exec(prompt)?.[1] ?? "the owner";
   const sections: { head: string; text: string }[] = [];
-  const marks = [...prompt.matchAll(/^## (.+)$/gm)].filter((m) => HEADINGS.some((h) => h.test(m[1] ?? "")));
+  const spans = fenced(prompt);
+  const marks = [...prompt.matchAll(/^## (.+)$/gm)].filter((m) => outside(spans, m.index ?? 0) && HEADINGS.some((h) => h.test(m[1] ?? "")));
   for (const [i, m] of marks.entries()) {
     const start = (m.index ?? 0) + m[0].length;
     const end = marks[i + 1]?.index ?? prompt.length;
@@ -168,7 +173,8 @@ export function parsePrompt(prompt: string): Parsed {
   const body = task.replace(/^Title: .*\n?\n?/, "");
   const conversation = find(/^(The conversation on this task|On this task since)/) ?? "";
   const thread: Line[] = [];
-  const blocks = [...conversation.matchAll(/^### (.+?) · (\S+)$/gm)];
+  const inner = fenced(conversation);
+  const blocks = [...conversation.matchAll(/^### (.+?) · (\S+)$/gm)].filter((b) => outside(inner, b.index ?? 0));
   for (const [i, b] of blocks.entries()) {
     const who = b[1] ?? "";
     const text = unfence(conversation.slice((b.index ?? 0) + b[0].length, blocks[i + 1]?.index ?? conversation.length));
@@ -235,14 +241,23 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
       continue;
     }
     const p = parsePrompt(rec.input.prompt);
+    // A resumed job's prompt holds only what is new; its task and earlier thread were in the old session.
+    if (workload === "aiden" && !p.title) {
+      uncovered.push({ id, why: "no_task_context" });
+      continue;
+    }
     const reference: Reference =
       workload === "intake"
         ? { kind: "intake", decisions: e.decisions ?? [] }
         : {
             kind: "aiden",
             final: e.final ?? "",
-            actions: e.tape.map((c) => c.tool),
-            delegated: e.tape.flatMap((c) => (DELEGATING.has(c.tool) ? [assigneeOf(c.args) ?? "?"] : [])),
+            actions: e.tape.map((c) => action(c.tool, c.args)),
+            // Only a teammate assignment is a delegation: a legacy task for the owner names no assignee.
+            delegated: e.tape.flatMap((c) => {
+              const to = DELEGATING.has(c.tool) ? assigneeOf(c.args)?.trim().toLowerCase() : undefined;
+              return to && to !== "owner" ? [to] : [];
+            }),
             ...(e.next_owner_comment ? { nextOwnerComment: e.next_owner_comment.body } : {}),
           };
     cases.push({

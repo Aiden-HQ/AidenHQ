@@ -12,7 +12,7 @@ const DELEGATION_MIN = 0.9;
 const MIN_INTAKE_ITEMS = 300;
 const MIN_AIDEN_RUNS = 100;
 const MIN_DAYS = 5;
-const CORRECTION_DAYS = 7;
+export const CORRECTION_DAYS = 7;
 const CANCEL_MS = 48 * 3_600_000;
 
 export const LABELS = ["nothing", "owner", "agent", "alert", "note"] as const;
@@ -27,6 +27,15 @@ const MarkerRec = z.looseObject({ kind: z.literal("marker"), conv: z.string(), t
 const TaskRec = z.looseObject({ kind: z.literal("task"), task: z.union([z.string(), z.number()]), created_at: z.union([z.string(), z.number()]).optional() });
 const TaskOutcome = z.looseObject({ status: z.string().optional(), last_changed_by: z.string().optional(), last_changed_at: z.union([z.string(), z.number()]).optional() });
 const ms = (v: string | number | undefined) => (typeof v === "number" ? v : v ? Date.parse(v) : Number.NaN);
+// An owner rule's action as the outcome it asks for (intake rules.ts): `leave` and `drop` file nothing.
+function ruleLabel(action: string): Label | undefined {
+  if (action === "drop" || action === "leave") return "nothing";
+  if (action === "note") return "note";
+  if (action === "route:owner") return "owner";
+  if (action.startsWith("route:")) return "agent";
+  return undefined;
+}
+
 // The owner's board account changed it; an agent's changes are `agent:<key>`.
 const byOwner = (by: string | undefined) => !!by && /^(account|user):/.test(by);
 
@@ -49,15 +58,20 @@ export function intakeReferences(cases: readonly EvalCase[], outcomes: Store["ou
         continue;
       }
       const conv = convOf.get(d.item) ?? "";
-      const window = outcomes.filter((o) => o.day > c.day && o.day <= addDays(c.day, CORRECTION_DAYS));
+      // The window by the records' own times where they carry one (a rule's `at`, a task's change), else by capture day.
+      const end = c.at + CORRECTION_DAYS * 86_400_000;
+      const inWindow = (t: number, day: string) => (Number.isFinite(t) ? t > c.at && t <= end : day >= c.day && day <= addDays(c.day, CORRECTION_DAYS));
+      const window = outcomes.filter((o) => o.day >= c.day && o.day <= addDays(c.day, CORRECTION_DAYS + 1));
       let reference: Label = d.outcome;
       let corrected = false;
       for (const o of window) {
         const rule = RuleRec.safeParse(o.o);
-        if (rule.success && rule.data.origin === "owner" && d.key && rule.data.key === d.key) {
-          const to: Label = rule.data.action === "drop" ? "nothing" : rule.data.action === "route:owner" ? "owner" : "agent";
-          corrected = to !== d.outcome || corrected;
-          reference = to;
+        if (rule.success && rule.data.origin === "owner" && d.key && rule.data.key === d.key && inWindow(ms(o.o.at), o.day)) {
+          const to = ruleLabel(rule.data.action);
+          if (to) {
+            corrected = to !== d.outcome || corrected;
+            reference = to;
+          }
         }
       }
       if (d.outcome === "owner") {
@@ -66,7 +80,7 @@ export function intakeReferences(cases: readonly EvalCase[], outcomes: Store["ou
           const t = TaskRec.safeParse(o.o);
           if (!t.success || !tasks.has(String(t.data.task))) continue;
           const e = TaskOutcome.parse(o.expected);
-          if (e.status === "cancelled" && byOwner(e.last_changed_by) && ms(e.last_changed_at) - ms(t.data.created_at) <= CANCEL_MS) {
+          if (e.status === "cancelled" && byOwner(e.last_changed_by) && inWindow(ms(e.last_changed_at), o.day) && ms(e.last_changed_at) - ms(t.data.created_at) <= CANCEL_MS) {
             reference = "nothing";
             corrected = true;
           }
@@ -117,20 +131,28 @@ function decisionsOf(run: CaseRun): Map<string, NewDecision> {
 
 const carries = (t: TaskState, conv: string) => conv !== "" && t.markers.some((m) => m.includes(conv));
 
-/** Whether a decision's effect is in the shared task state after the window: the decision plus its effect is the outcome. */
-export function effectHolds(d: NewDecision, conv: string, state: IntakeReplay, run: string, intakeAgent: string): boolean {
-  const filed = state.tasks.filter((t) => carries(t, conv));
+/**
+ * Whether a decision's effect is in the task state its own run left (the decision plus its effect is the outcome): a named
+ * task must be that conversation's, a note must add a comment in this run, and each alert decision needs its own alert.
+ */
+export function effectHolds(d: NewDecision, state: IntakeReplay, on: { conv: string; run: string; intakeAgent: string; alertsClaimed?: number }): boolean {
+  const { conv, run, intakeAgent, alertsClaimed = 1 } = on;
+  const i = state.runs.findIndex((r) => r.id === run);
+  const now = state.after[run] ?? state.tasks;
+  const prevRun = i > 0 ? state.runs[i - 1]?.id : undefined;
+  const prev = prevRun ? (state.after[prevRun] ?? []) : now.filter((t) => t.seeded);
+  const mine = now.filter((t) => carries(t, conv) && (d.task === undefined || t.number === d.task));
   switch (d.outcome) {
     case "owner":
-      return filed.some((t) => t.assignee === "owner");
+      return mine.some((t) => t.assignee === "owner");
     case "agent":
-      return filed.some((t) => t.assignee !== "owner" && t.assignee !== intakeAgent && (!d.agent || t.assignee === d.agent));
+      return mine.some((t) => t.assignee !== "owner" && t.assignee !== intakeAgent && (!d.agent || t.assignee === d.agent));
     case "note":
-      return filed.some((t) => t.comments > 0);
+      return mine.some((t) => t.comments > (prev.find((p) => p.number === t.number)?.comments ?? 0));
     case "alert":
-      return (state.alerts.find((a) => a.run === run)?.n ?? 0) > 0;
+      return (state.alerts.find((a) => a.run === run)?.n ?? 0) >= alertsClaimed;
     case "nothing":
-      return !filed.some((t) => t.run === run);
+      return !now.some((t) => carries(t, conv) && t.run === run);
     default:
       return false;
   }
@@ -141,15 +163,21 @@ export function outcomes(items: readonly ItemRef[], state: IntakeReplay, intakeA
   const byRun = new Map(state.runs.map((r) => [r.id, decisionsOf(r)]));
   const out = new Map<string, string>();
   for (const it of items) {
-    const d = byRun.get(it.run)?.get(it.item);
-    out.set(it.item, !d ? "missing" : effectHolds(d, it.conv, state, it.run, intakeAgent) ? d.outcome : "unbacked");
+    const ds = byRun.get(it.run);
+    const d = ds?.get(it.item);
+    const alerts = [...(ds?.values() ?? [])].filter((x) => x.outcome === "alert").length;
+    out.set(it.item, !d ? "missing" : effectHolds(d, state, { conv: it.conv, run: it.run, intakeAgent, alertsClaimed: alerts }) ? d.outcome : "unbacked");
   }
   return out;
 }
 
-/** Items whose new outcome differs from an uncorrected reference: the blind judge rules on these. */
+/** Items whose backed new outcome differs from an uncorrected reference: the blind judge rules on these. */
 export function toJudge(items: readonly ItemRef[], got: ReadonlyMap<string, string>): ItemRef[] {
-  return items.filter((it) => !it.corrected && got.get(it.item) !== it.reference);
+  // A missing or unbacked decision is a miss, never a judged alternative.
+  return items.filter((it) => {
+    const g = got.get(it.item) ?? "missing";
+    return !it.corrected && g !== it.reference && isLabel(g);
+  });
 }
 
 export type Verdict = { verdict: "pass" | "fail" | "insufficient"; failed: string[] };

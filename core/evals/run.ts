@@ -3,11 +3,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
+import { z } from "zod";
 import { fence, loadPrompts, loadSkills, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
 import { createModels, createOpenRouter, ROLES, type Models, type Provider } from "../src/models/index.ts";
 import { AGENTS, buildCases, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
-import { closedOnEvidence, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
+import { closedOnEvidence, CORRECTION_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
 import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type CaseRun, type OpenTask } from "./tape.ts";
 
 // The recorded-task eval: `bun run eval --workload intake|aiden --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
@@ -90,35 +91,46 @@ async function pool<T, R>(items: readonly T[], n: number, fn: (t: T) => Promise<
 }
 
 /** The blind pairwise judge on the checker role: `new` and `today` go in as A and B in an order fixed by the case id. */
-async function judge(models: Models, id: string, work: string, today: string, now: string, hint?: string): Promise<JudgeVerdict> {
+async function judge(models: Models, j: { id: string; work: string; today: string; now: string; hint?: string | undefined }): Promise<JudgeVerdict | undefined> {
+  const { id, work, today, now, hint } = j;
   const pick = models.resolve("role:checker");
   const flip = (createHash("sha256").update(id).digest()[0] ?? 0) % 2 === 1;
   const [a, b] = flip ? [now, today] : [today, now];
   const text = [`The work:\n${fence(work, "work")}`, `Outcome A:\n${fence(a, "outcome A")}`, `Outcome B:\n${fence(b, "outcome B")}`, ...(hint ? [`The owner's next comment:\n${fence(hint, "owner next")}`] : [])].join("\n\n");
-  const r = await models.turn(
-    { model: pick.model, effort: pick.effort, instructions: PAIRWISE, input: [{ role: "user", content: text }], tools: [], affinity: "eval-judge", maxOutput: 2_000 },
-    { signal: AbortSignal.timeout(300_000), effectKey: `judge:${id}`, stamp: async () => undefined, release: async () => undefined },
-  );
-  const m = /\{[\s\S]*\}/.exec(r.value.text);
-  let said: unknown;
-  try {
-    said = m ? JSON.parse(m[0]) : undefined;
-  } catch {
-    said = undefined;
+  // A malformed verdict is asked once more, then left unscored: it never counts as a tie.
+  for (const again of [false, true]) {
+    const input = [{ role: "user", content: text }, ...(again ? [{ role: "user", content: "Answer with the JSON object only." }] : [])];
+    const r = await models.turn(
+      { model: pick.model, effort: pick.effort, instructions: PAIRWISE, input, tools: [], affinity: "eval-judge", maxOutput: 2_000 },
+      { signal: AbortSignal.timeout(300_000), effectKey: `judge:${id}`, stamp: async () => undefined, release: async () => undefined },
+    );
+    const said = JudgeOut.safeParse(parseJSON(r.value.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")));
+    if (!said.success) continue;
+    const w = said.data.winner;
+    return { winner: w === "tie" ? "tie" : (w === "A") !== flip ? "today" : "new" };
   }
-  const w = said && typeof said === "object" && "winner" in said ? String(said.winner) : "tie";
-  if (w === "tie" || (w !== "A" && w !== "B")) return { winner: "tie" };
-  return { winner: (w === "A") !== flip ? "today" : "new" };
+  return undefined;
 }
+const JudgeOut = z.object({ winner: z.enum(["A", "B", "tie"]), reason: z.string() });
+const parseJSON = (s: string): unknown => {
+  try {
+    return JSON.parse(s);
+  } catch {
+    return undefined;
+  }
+};
 
 const outcomeText = (final: string | undefined, actions: readonly string[]) => `Said: ${final ?? "(nothing)"}\nDid: ${actions.join(", ") || "(nothing)"}`;
 
 function defaultFiles(dir: string, from: string, to: string): { day: string; path: string }[] {
-  const last = new Date(Date.parse(`${to}T00:00:00Z`) + 7 * 86_400_000).toISOString().slice(0, 10);
+  const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+  // The day before the window holds the open-task markers it starts from; 8 days after it, the correction windows.
+  const first = shift(from, -1);
+  const last = shift(to, CORRECTION_DAYS + 1);
   return readdirSync(dir)
     .flatMap((f) => {
       const day = /^(\d{4}-\d{2}-\d{2})\.ndjson\.gz$/.exec(f)?.[1];
-      return day && day >= from && day <= last ? [{ day, path: join(dir, f) }] : [];
+      return day && day >= first && day <= last ? [{ day, path: join(dir, f) }] : [];
     })
     .sort((a, b) => (a.day < b.day ? -1 : 1));
 }
@@ -148,7 +160,6 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const databases = evalDatabases(o.adminUrl);
   const agent = AGENTS[o.workload];
   const deps = { databases, skills, team: [...store.team].sort(), tools: vocabulary(store, agent), log };
-  const days = new Set(cases.map((c) => c.day)).size;
   const prompts = Object.fromEntries([...Object.entries(loadPrompts(PROMPTS_DIR)).map(([k, v]) => [k, v.rev]), ["pairwise", PAIRWISE_REV]]);
 
   return Promise.all(
@@ -170,7 +181,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             tape_miss: miss,
           };
         };
-        const base = { workload: o.workload, window: { from: o.from, to: o.to, days }, model: pick.model, effort: pick.effort, prompts, baseline: baselineOf(cases) };
+        const base = { workload: o.workload, model: pick.model, effort: pick.effort, prompts, baseline: baselineOf(cases) };
         if (o.workload === "intake") {
           const seed = openAtStart(store, o.from);
           const [r1, r2] = await Promise.all([replayIntake({ ...deps, models: m1, ...(model ? { model } : {}) }, cases, seed), replayIntake({ ...deps, models: m2, ...(model ? { model } : {}) }, cases, seed)]);
@@ -184,12 +195,14 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
           const refText = new Map(cases.flatMap((c) => (c.inputs[0]?.items ?? []).map((b) => [b.item, JSON.stringify(b.refs)] as const)));
           const judged = new Map<string, boolean>();
           await pool(toJudge(refs.items, got1), o.concurrency ?? 4, async (it: ItemRef) => {
-            const v = await judge(m1, it.item, `One incoming item to triage:\n${refText.get(it.item) ?? ""}`, `Decision: ${it.reference}`, `Decision: ${got1.get(it.item) ?? "missing"}`);
-            judged.set(it.item, v.winner !== "today");
+            const v = await judge(m1, { id: it.item, work: `One incoming item to triage:\n${refText.get(it.item) ?? ""}`, today: `Decision: ${it.reference}`, now: `Decision: ${got1.get(it.item) ?? "missing"}` });
+            judged.set(it.item, v !== undefined && v.winner !== "today");
           });
           const coverage = { ...coverageOf(r1.runs), open_window: refs.open };
+          // Days that contribute scored items, not days merely read.
+          const days = new Set(refs.items.map((i) => i.day)).size;
           const score = scoreIntake({ items: refs.items, run1: got1, run2: got2, judged, state: r1, closed: closedOnEvidence(store.outcomes, agent), coverage: coverage.rate, days });
-          return { ...base, coverage, cost: costOf(r1.runs), score };
+          return { ...base, window: { from: o.from, to: o.to, days }, coverage, cost: costOf(r1.runs), score };
         }
         const runs = await pool(cases, o.concurrency ?? 4, (c: EvalCase) => replayAiden({ ...deps, models: m1, ...(model ? { model } : {}) }, c));
         const verdicts = new Map<string, JudgeVerdict>();
@@ -201,13 +214,15 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             const c = byId.get(r.id);
             if (c?.reference.kind !== "aiden") return;
             const work = [`Task: ${c.task.title}\n${c.task.body}`, ...c.task.comments.map((l) => `${l.label}: ${l.text}`), ...c.inputs.map((n) => `${n.kind === "owner" ? c.ownerName : "Request"}: ${n.text ?? ""}`)].join("\n\n");
-            const now = outcomeText(r.final, [...r.writes.map((w) => `${w.connection}.${w.tool}`), ...r.delegated.map((k) => `delegated to ${k}`)]);
+            const now = outcomeText(r.final, [...r.actions, ...r.delegated.map((k) => `delegated to ${k}`)]);
             const today = outcomeText(c.reference.final, [...c.reference.actions, ...c.reference.delegated.map((k) => `delegated to ${k}`)]);
-            verdicts.set(r.id, await judge(m1, r.id, work, today, now, c.reference.nextOwnerComment));
+            const v = await judge(m1, { id: r.id, work, today, now, hint: c.reference.nextOwnerComment });
+            if (v) verdicts.set(r.id, v);
           },
         );
         const coverage = { ...coverageOf(runs), open_window: 0 };
-        return { ...base, coverage, cost: costOf(runs), score: scoreAiden({ cases, runs, verdicts, coverage: coverage.rate, days }) };
+        const days = new Set(cases.filter((c) => verdicts.has(c.id)).map((c) => c.day)).size;
+        return { ...base, window: { from: o.from, to: o.to, days }, coverage, cost: costOf(runs), score: scoreAiden({ cases, runs, verdicts, coverage: coverage.rate, days }) };
       } finally {
         m1.close();
         m2.close();

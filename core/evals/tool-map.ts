@@ -33,16 +33,26 @@ const CORE: Record<string, string> = {
 const TASKS = "paperclip_tasks";
 const READ_UTILS = new Set(["cat", "sed", "head", "tail", "ls", "echo", "printf", "cd", "for", "do", "done", "true", "wc"]);
 
-/** A shell command a core tool now covers: reading skill files (`skill_read`) or the legacy `aidenhq` CLI (core task tools). */
+// Report buckets are fixed names, never recorded text: a command or tool outside these lists counts as `other`.
+const SHELL_BUCKETS = new Set(["gh", "git", "curl", "cd", "for", "ls", "cat", "sed", "rg", "grep", "find", "date", "head", "jq", "aidenhq", "python3", "node", "bun", "docker", "ssh"]);
+const NAME = /^[a-z][a-z0-9_]{0,40}$/;
+// `aidenhq` subcommands the core's task tools replace (they need no recorded result); others have no replay yet.
+const CLI_TASKS = new Set(["task", "tasks", "routine_events"]);
+
+/** A shell command a core tool now covers: reading skill files (`skill_read`) or the legacy CLI's help and task commands. */
 function shellMap(cmd: string): Mapped {
   const words = cmd.split(/[\s;&|()]+/).filter(Boolean);
-  if (words[0] === "aidenhq") return words.length === 1 || words[1]?.startsWith("-") || words[1] === "2>&1" ? { kind: "none" } : { kind: "core", tool: "task_tools" };
+  if (words[0] === "aidenhq") {
+    const sub = words[1] ?? "";
+    if (!sub || sub.startsWith("-") || sub.startsWith("2>") || CLI_TASKS.has(sub)) return { kind: "none" };
+    return { kind: "unmapped", why: "shell:aidenhq" };
+  }
   const paths = words.filter((w) => w.includes("/"));
   const commands = cmd.split(/[;&|]+|\bdo\b|\bthen\b/).map((s) => s.trim().split(/\s+/)[0] ?? "").filter((c) => c && !c.includes("=") && !/^\d?>/.test(c));
   if (paths.length > 0 && paths.every((p) => p.includes("/skills/")) && commands.every((c) => READ_UTILS.has(c))) return { kind: "core", tool: "skill_read" };
-  // A label made only of the command's name, never its arguments: reports carry counts by label, no text.
   const first = words[0] ?? "";
-  return { kind: "unmapped", why: first.includes("=") ? "shell:env" : `shell:${first.toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 20)}` };
+  if (first.includes("=")) return { kind: "unmapped", why: "shell:env" };
+  return { kind: "unmapped", why: SHELL_BUCKETS.has(first) ? `shell:${first}` : "shell:other" };
 }
 
 export function toolMap(name: string, args: unknown): Mapped {
@@ -51,18 +61,21 @@ export function toolMap(name: string, args: unknown): Mapped {
     return shellMap(cmd);
   }
   const dot = name.indexOf(".");
-  if (dot < 0) return { kind: "unmapped", why: `bare:${name.slice(0, 40)}` };
+  if (dot < 0) return { kind: "unmapped", why: "bare" };
   const connection = name.slice(0, dot);
   const tool = name.slice(dot + 1);
   if (connection === TASKS) {
     if (tool === "routine_events") return { kind: "input" };
     if (tool === "task_current") return { kind: "none" };
     const core = CORE[tool];
-    return core ? { kind: "core", tool: core } : { kind: "unmapped", why: `${TASKS}.${tool}` };
+    return core ? { kind: "core", tool: core } : { kind: "unmapped", why: NAME.test(tool) ? `${TASKS}.${tool}` : `${TASKS}.other` };
   }
   if (tool === "notify") return { kind: "core", tool: "notify" };
   return { kind: "connection", connection, tool };
 }
+
+/** One action as the judge reads it: the tool and its arguments, capped. */
+export const action = (tool: string, args: unknown) => `${tool} ${(typeof args === "string" ? args : JSON.stringify(args ?? {})).slice(0, 300)}`;
 
 /** JSON with object keys sorted, so two calls with the same arguments match whatever their key order. */
 export function canonicalJSON(v: unknown): string {

@@ -5,13 +5,13 @@ import { z } from "zod";
 import { loadConfig } from "../src/config/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WorkspaceId, type Actor } from "../src/kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
-import type { Models } from "../src/models/index.ts";
+import { Turn, type Models } from "../src/models/index.ts";
 import { startCore } from "../src/runtime/index.ts";
 import { migrate, openStore } from "../src/store/index.ts";
 import { assign, comment, createAgent, createTask, enqueue, type W } from "../src/work/index.ts";
 import type { Executor, ToolPorts } from "../src/writes/index.ts";
 import type { EvalCase, TapeCall } from "./cases.ts";
-import { canonicalJSON, toolMap } from "./tool-map.ts";
+import { action, canonicalJSON, toolMap } from "./tool-map.ts";
 
 // Tape replay: the real loop on a disposable Postgres through `startCore`, with connection reads served from the
 // recorded tape and connection writes recorded as outcomes, never sent. Core tools run for real on the replay's tasks.
@@ -88,6 +88,7 @@ export type CaseRun = {
   writes: Recorded[];
   misses: string[];
   attempts: string[];
+  actions: string[];
   calls: number;
   usd: number;
   input: number;
@@ -120,13 +121,18 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const user = UserId.parse((await owner.pool.query("insert into core.users (workspace_id, email, name, role) values ($1, 'owner@eval.test', $2, 'owner') returning id", [ws, o.ownerName])).rows[0].id);
   await owner.close();
   // The case being replayed: its tape serves reads, and its writes are recorded against it.
-  const current: { tape: TapeCall[]; writes: Recorded[]; misses: string[] } = { tape: [], writes: [], misses: [] };
+  // A recorded call serves once, in tape order: a repeated read gets the next recording, then is a miss.
+  const current: { tape: TapeCall[]; used: Set<number>; writes: Recorded[]; misses: string[] } = { tape: [], used: new Set(), writes: [], misses: [] };
   const served = (connection: string, tool: string, args: unknown) => {
     const want = canonicalJSON(args);
-    return current.tape.find((c) => {
+    const at = current.tape.findIndex((c, i) => {
+      if (current.used.has(i)) return false;
       const m = toolMap(c.tool, c.args);
       return m.kind === "connection" && m.connection === connection && m.tool === tool && canonicalJSON(c.args) === want;
     });
+    if (at < 0) return undefined;
+    current.used.add(at);
+    return current.tape[at];
   };
   const ports: ToolPorts = {
     prepare: async (_ref, c) => ({ args: c.args }),
@@ -159,8 +165,13 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     heartbeatMs: 20_000,
     ackAfterMs: 3_600_000,
   });
+  // Only the replayed agent runs the loop: a teammate handed work ends at once, so nothing outside a case spends or acts.
+  const replayed = { id: "" };
   const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
-    loop: (x) => loop.build(x),
+    loop: (x) => {
+      const built = loop.build(x);
+      return { ...built, body: (a) => (a.agent === replayed.id ? built.body(a) : Promise.resolve({})) };
+    },
     secret: () => randomBytes(24).toString("hex"),
     limits: () => ({ dayUsd: 1_000, monthUsd: 10_000, taskUsd: 1_000 }),
     executor,
@@ -174,6 +185,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   for (const key of new Set([...d.team, agentKey])) agents.set(key, await tx((w) => createAgent(w, { key, name: key, model: "eval" })));
   const agent = agents.get(agentKey);
   if (!agent) throw new Error(`replay: no agent ${agentKey}`);
+  replayed.id = agent;
   for (const [name, examples] of d.tools) {
     const m = toolMap(name, examples[0]);
     if (m.kind !== "connection") continue;
@@ -185,11 +197,11 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   }
   const quiet = (task: TaskId) =>
     (async () => {
-      const until = Date.now() + QUIET_MS;
+      const deadline = Date.now() + QUIET_MS;
       for (;;) {
         const rows = await q("select 1 from core.pending where task_id = $1 and (live_run is not null or acked < revision)", [task]);
         if (!rows.length) return;
-        if (Date.now() > until) throw new Error("replay: the agent did not settle in time");
+        if (Date.now() > deadline) throw new Error("replay: the agent did not settle in time");
         await Bun.sleep(100);
       }
     })();
@@ -205,6 +217,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     // Settles one case: its tape in force while `fn` delivers its input, then what its attempts spent and said.
     async run(c: EvalCase, task: TaskId, fn: () => Promise<void>): Promise<CaseRun> {
       current.tape = c.tape;
+      current.used = new Set();
       current.writes = [];
       current.misses = [];
       o.clock.at = c.at;
@@ -216,12 +229,19 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       const spend = z.array(SpendRow).parse(await q("select step, cost_usd::float8 as cost, tokens from core.spend where attempt_id = any($1)", [ids]));
       const reply = (await q("select body from core.comments where task_id = $1 and author->>'attempt' = any($2) and kind = 'comment' order by at desc limit 1", [task, ids]))[0];
       const failed = attempts.find((r) => r.state === "failed");
+      // What the model asked for, from its stored turns: the judge compares like with like.
+      const turns = await q("select m.output from core.model_outputs m join core.attempts a on a.work_item = m.work_item where a.id = any($1) order by m.at", [ids]);
+      const actions = turns.flatMap((t) => {
+        const turn = Turn.safeParse(t.output);
+        return turn.success && turn.data.kind === "calls" ? turn.data.calls.map((k) => action(k.name.replace("__", "."), k.arguments)) : [];
+      });
       return {
         id: c.id,
         ...(reply ? { final: String(reply.body) } : {}),
         writes: current.writes,
         misses: current.misses,
         attempts: ids,
+        actions,
         calls: spend.length,
         usd: spend.reduce((n, s) => n + (s.cost ?? 0), 0),
         input: spend.reduce((n, s) => n + (s.tokens.input ?? 0), 0),
@@ -242,6 +262,7 @@ async function seedAgent(w: World, c: Pick<EvalCase, "handbook" | "memory">, ski
   // Legacy skill names map to the module-qualified ids the index holds (`<module>.<name>`).
   const ids = (c.handbook?.skills ?? []).flatMap((n) => [...skills.keys()].filter((id) => id.endsWith(`.${n}`)).slice(0, 1));
   await w.q("update core.agents set handbook = $2, skills = $3, models = $4 where id = $1", [w.agent, c.handbook?.text ?? "", ids, model ? { openrouter: model } : {}]);
+  await w.q("delete from core.memory where agent_id = $1", [w.agent]);
   for (const f of c.memory) await w.q("insert into core.memory (workspace_id, agent_id, fact, src, day) values ($1, $2, $3, $4, $5)", [w.ws, w.agent, f.fact.slice(0, 500), f.src.slice(0, 300), f.date.slice(0, 10)]);
 }
 
@@ -250,17 +271,17 @@ async function seedAgent(w: World, c: Pick<EvalCase, "handbook" | "memory">, ski
 export type OpenTask = { task: string; markers: string[]; assignee: "owner" | string; status: "open" };
 // `run`: the case whose attempt filed it (unset for seeded tasks and tasks filed outside a case).
 export type TaskState = { number: number; status: string; assignee: string; markers: string[]; comments: number; seeded: boolean; run?: string };
-export type IntakeReplay = { runs: CaseRun[]; tasks: TaskState[]; alerts: { run: string; n: number }[] };
+// `after`: the task state right after each run, so a decision is checked against what its own run left.
+export type IntakeReplay = { runs: CaseRun[]; tasks: TaskState[]; after: Record<string, TaskState[]>; alerts: { run: string; n: number }[] };
 
 /** Replays an Intake window: batches in recorded order (refused otherwise), core task mutations applied for real. */
 export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], seed: readonly OpenTask[]): Promise<IntakeReplay> {
   for (let i = 1; i < cases.length; i++) if ((cases[i]?.at ?? 0) < (cases[i - 1]?.at ?? 0)) throw new Error("replay: Intake batches must be delivered in their recorded order");
   const first = cases[0];
-  if (!first) return { runs: [], tasks: [], alerts: [] };
+  if (!first) return { runs: [], tasks: [], after: {}, alerts: [] };
   const clock = { at: first.at };
   const w = await world(d, first.agent, { ownerName: first.ownerName, clock });
   try {
-    await seedAgent(w, first, d.skills, d.model);
     const ownerActor: Actor = { kind: "user", user: w.user };
     const standing = await w.tx((x) => createTask(x, { title: "Intake feed", assignee: { user: w.user }, by: ownerActor, authority: "owner" }));
     await w.q("insert into core.subscriptions (workspace_id, agent_id, task_id, kinds) values ($1, $2, $3, '{intake.*}')", [w.ws, w.agent, standing]);
@@ -269,29 +290,10 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
       await w.tx((x) => createTask(x, { title: `Open task ${t.task}`, assignee: to, by: ownerActor, authority: "owner", markers: t.markers }));
     }
     const seeded = new Set((await w.q("select id from core.tasks where id <> $1", [standing])).map((r) => String(r.id)));
-    await w.tx((x) => assign(x, standing, { to: { agent: w.agent }, by: ownerActor, authority: "owner" }));
-    await w.quiet(standing);
     const runs: CaseRun[] = [];
-    const alerts: { run: string; n: number }[] = [];
-    for (const c of cases) {
-      const before = Number((await w.q("select count(*)::int as n from events.log where kind = 'notice.owner' and body->>'kind' = 'alert'"))[0]?.n ?? 0);
-      runs.push(
-        await w.run(c, standing, () =>
-          w.tx((x) =>
-            enqueue(x, {
-              agent: w.agent,
-              task: standing,
-              key: `batch:${c.id}`,
-              input: { sender: { kind: "connector", connection: "intake", externalId: "batch", attestedOwner: false }, authority: "external", body: { kind: "intake.batch", items: c.inputs[0]?.items ?? [] } },
-            }),
-          ).then(() => undefined),
-        ),
-      );
-      const after = Number((await w.q("select count(*)::int as n from events.log where kind = 'notice.owner' and body->>'kind' = 'alert'"))[0]?.n ?? 0);
-      alerts.push({ run: c.id, n: after - before });
-    }
-    const runOf = new Map(runs.flatMap((r) => r.attempts.map((a) => [a, r.id] as const)));
-    const tasks = (
+    const snapshot = async (): Promise<TaskState[]> => {
+      const runOf = new Map(runs.flatMap((r) => r.attempts.map((a) => [a, r.id] as const)));
+      return (
       await w.q(
         `select t.id, t.number, t.status, t.created_by->>'attempt' as attempt, coalesce(g.key, case when t.assignee_user_id is not null then 'owner' end) as assignee,
                 coalesce((select array_agg(m.marker) from core.task_markers m where m.task_id = t.id), '{}') as markers,
@@ -303,7 +305,34 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
       const run = runOf.get(String(r.attempt ?? ""));
       return { number: Number(r.number), status: String(r.status), assignee: String(r.assignee ?? ""), markers: z.array(z.string()).parse(r.markers), comments: Number(r.comments), seeded: seeded.has(String(r.id)), ...(run ? { run } : {}) };
     });
-    return { runs, tasks, alerts };
+    };
+    const after: Record<string, TaskState[]> = {};
+    const alerts: { run: string; n: number }[] = [];
+    let assigned = false;
+    for (const c of cases) {
+      // Each batch runs on its own day's handbook, skills and memory.
+      await seedAgent(w, c, d.skills, d.model);
+      const alerted = async () => Number((await w.q("select count(*)::int as n from events.log where kind = 'notice.owner' and body->>'kind' = 'alert'"))[0]?.n ?? 0);
+      const before = await alerted();
+      runs.push(
+        await w.run(c, standing, () =>
+          w.tx(async (x) => {
+            // The feed's assignment and its first batch are one work item, so no run happens outside a case.
+            if (!assigned) await assign(x, standing, { to: { agent: w.agent }, by: ownerActor, authority: "owner" });
+            assigned = true;
+            await enqueue(x, {
+              agent: w.agent,
+              task: standing,
+              key: `batch:${c.id}`,
+              input: { sender: { kind: "connector", connection: "intake", externalId: "batch", attestedOwner: false }, authority: "external", body: { kind: "intake.batch", items: c.inputs[0]?.items ?? [] } },
+            });
+          }),
+        ),
+      );
+      after[c.id] = await snapshot();
+      alerts.push({ run: c.id, n: (await alerted()) - before });
+    }
+    return { runs, tasks: await snapshot(), after, alerts };
   } finally {
     await w.close();
   }
