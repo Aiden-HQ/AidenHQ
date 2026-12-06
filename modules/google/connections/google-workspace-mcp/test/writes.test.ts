@@ -620,11 +620,6 @@ describe("Gmail writes", () => {
     const impl = (async (input: string | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       const method = init?.method ?? "GET";
-      // The read-back asks the complete search source for a message now in INBOX: only after the modify does one match.
-      if (url.pathname === `${GM}/messages` && url.searchParams.get("q") !== "thread:t1") {
-        g.calls.push({ method, url });
-        return Response.json({ messages: modified ? [{ id: "m1", threadId: "t1" }] : [] });
-      }
       if (url.pathname === `${GM}/threads/t1` || url.pathname === `${GM}/threads/t1/modify`) {
         g.calls.push({ method, url, ...(init?.body ? { body: JSON.parse(String(init.body)) as Record<string, unknown> } : {}) });
         if (method === "POST") {
@@ -632,6 +627,11 @@ describe("Gmail writes", () => {
           return Response.json({});
         }
         return Response.json({ id: "t1", messages: [{ id: "m1" }, { id: "m2" }] });
+      }
+      // The read-back reads each reviewed message's own labels: only after the modify does one carry INBOX.
+      if (url.pathname === `${GM}/messages/m1` || url.pathname === `${GM}/messages/m2`) {
+        g.calls.push({ method, url });
+        return Response.json({ id: url.pathname.split("/").at(-1), threadId: "t1", labelIds: modified ? ["INBOX", "SENT"] : ["SENT"] });
       }
       return g.impl(input as string, init);
     }) as typeof fetch;
@@ -643,9 +643,9 @@ describe("Gmail writes", () => {
     expect(call.url.pathname).toBe(`${GM}/threads/t1/modify`);
     // Adds INBOX only: TRASH, UNREAD and every other label stay as they are.
     expect(call.body).toEqual({ addLabelIds: ["INBOX"] });
-    const readBack = g.calls.filter((c) => c.url.pathname === `${GM}/messages`).at(-1)!;
-    expect(readBack.url.searchParams.get("q")).toBe("thread:t1 in:inbox");
-    expect(readBack.method).toBe("GET");
+    const readBack = g.calls.filter((c) => c.method === "GET" && c.url.pathname.startsWith(`${GM}/messages/m`)).map((c) => c.url.pathname);
+    expect(readBack).toEqual([`${GM}/messages/m2`, `${GM}/messages/m1`]);
+    expect(g.calls.filter((c) => c.url.pathname.startsWith(`${GM}/messages/m`)).every((c) => c.url.searchParams.get("format") === "metadata")).toBe(true);
   });
 
   it("fails when the read-back shows the modify did not put INBOX back, rather than report a restore", async () => {
@@ -653,10 +653,10 @@ describe("Gmail writes", () => {
     const g = google({ ...search("m1", "m2"), [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] }, [`POST ${GM}/threads/t1/modify`]: {} });
     const impl = (async (input: string | URL, init?: RequestInit) => {
       const url = new URL(String(input));
-      if (url.pathname === `${GM}/messages` && url.searchParams.get("q") !== "thread:t1") {
+      // Every reviewed message reads back without INBOX: the thread is still archived.
+      if (url.pathname === `${GM}/messages/m1` || url.pathname === `${GM}/messages/m2`) {
         g.calls.push({ method: init?.method ?? "GET", url });
-        // The thread is still archived: no message of it is in INBOX.
-        return Response.json({ messages: [] });
+        return Response.json({ id: url.pathname.split("/").at(-1), threadId: "t1", labelIds: ["SENT"] });
       }
       return g.impl(input as string, init);
     }) as typeof fetch;
