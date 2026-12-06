@@ -130,7 +130,8 @@ export async function loginPool(databaseUrl: string, user: string, password: str
 
 const MIGRATE_LOCK = 7_204_118_001;
 
-// Forward-only: files `NNNN_name.sql` apply in order. One run holds one advisory lock and one transaction, so a second
+// Files `NNNN_name.sql` apply in number order, each once: every unapplied file runs, even one numbered below the newest
+// applied (lanes merge in parallel), and an applied file's edit is refused. One run holds one advisory lock and one transaction, so a second
 // runner waits and then finds everything applied, and a failed file leaves nothing half-applied.
 export async function migrate(store: Store, dir: URL): Promise<{ applied: string[] }> {
   const files = (await readdir(dir)).filter((f) => /^\d{4}_.+\.sql$/.test(f)).sort();
@@ -142,7 +143,6 @@ export async function migrate(store: Store, dir: URL): Promise<{ applied: string
     );
     const rows = await tx.query<{ id: number; sha256: string }>("select id, sha256 from core_meta.migrations");
     const done = new Map(rows.rows.map((r) => [r.id, r.sha256]));
-    const highest = Math.max(0, ...done.keys());
     const ids = new Set(files.map((f) => Number(f.slice(0, 4))));
     if (ids.size !== files.length) throw new Error("two migration files share a number");
     for (const id of done.keys()) if (!ids.has(id)) throw new Error(`applied migration ${String(id).padStart(4, "0")} has no file`);
@@ -153,7 +153,6 @@ export async function migrate(store: Store, dir: URL): Promise<{ applied: string
       const sha256 = createHash("sha256").update(sql).digest("hex");
       const was = done.get(id);
       if (/^\s*(begin|commit|rollback)\s*;/im.test(sql)) throw new Error(`${name} controls its own transaction; the runner owns it`);
-      if (was === undefined && id < highest) throw new Error(`${name} is older than the newest applied migration`);
       if (was !== undefined && was !== sha256) throw new Error(`${name} was edited after it was applied`);
       if (was === undefined) pending.push({ id, name, sql, sha256 });
     }

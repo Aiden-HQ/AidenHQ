@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -18,6 +18,25 @@ test("migrate applies once and refuses an edited migration", async () => {
     cpSync(new URL(".", migrationsDir), copy, { recursive: true });
     writeFileSync(join(copy, "0001_init.sql"), `${readFileSync(join(copy, "0001_init.sql"), "utf8")} `);
     await expect(migrate(db.store, pathToFileURL(`${copy}/`))).rejects.toThrow(/0001_init\.sql was edited after it was applied/);
+  } finally {
+    await db.drop();
+  }
+});
+
+test("migrate applies an unapplied file numbered below the newest applied one, in number order", async () => {
+  const db = await emptyDb();
+  try {
+    const copy = mkdtempSync(join(tmpdir(), "core-migrations-"));
+    cpSync(new URL(".", migrationsDir), copy, { recursive: true });
+    // The database is at the newest file; two lower-numbered files from other lanes merge afterwards.
+    const late = files.filter((f) => f.startsWith("0048_") || f.startsWith("0049_"));
+    for (const f of late) renameSync(join(copy, f), join(copy, `hold-${f}`));
+    await migrate(db.store, pathToFileURL(`${copy}/`));
+    for (const f of late) renameSync(join(copy, `hold-${f}`), join(copy, f));
+    expect((await migrate(db.store, pathToFileURL(`${copy}/`))).applied).toEqual(late);
+    const rows = await db.store.tx((tx) => tx.query("select id from core_meta.migrations order by applied_at, id"));
+    expect(rows.rows.slice(-2).map((r) => r.id)).toEqual([48, 49]);
+    expect((await migrate(db.store, pathToFileURL(`${copy}/`))).applied).toEqual([]);
   } finally {
     await db.drop();
   }
