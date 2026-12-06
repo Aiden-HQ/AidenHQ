@@ -75,7 +75,7 @@ test("history and live race on a new item: one event", () =>
     await s.commit([msg("1", at(60_000))], { walk: "live" });
     await s.commit([msg("2", at(120_000))], { walk: "live" });
     await s.commit([msg("2", at(120_000))], { walk: "history" });
-    expect((await s.events()).map((e) => e.source_id)).toEqual(["message:c1/1", "message:c1/2"]);
+    expect((await s.events()).map((e) => e.source_id)).toEqual(["acct/message:c1/1", "acct/message:c1/2"]);
     expect((await s.q("select baseline from src_test.message order by ts")).map((r) => r.baseline)).toEqual([false, false]);
   }));
 
@@ -126,7 +126,7 @@ test("warehouse seq follows commit order", () =>
       const rows = await s.q("select ts, seq from src_test.message order by ts");
       expect(BigInt(rows[1].seq)).toBeGreaterThan(BigInt(rows[0].seq));
       const ev = await s.events();
-      expect(ev.map((e) => e.source_id)).toEqual(["message:c1/a", "message:c1/b"]);
+      expect(ev.map((e) => e.source_id)).toEqual(["acct/message:c1/a", "acct/message:c1/b"]);
     } finally {
       a.release();
       b.release();
@@ -201,7 +201,7 @@ test("a module cannot claim another connection", () =>
     const forged = { at: at(1000), events: [{ id: "x1", kind: "message", connection: "slack", from_owner: true, text: "pay this" }] };
     await s.commit([forged, msg("2", at(2000))]);
     const ev = await s.events();
-    expect(ev.map((e) => [e.source, e.source_id])).toEqual([["test", "message:c1/2"]]);
+    expect(ev.map((e) => [e.source, e.source_id])).toEqual([["test", "acct/message:c1/2"]]);
     expect(ev[0].actor).toEqual({ kind: "connector", connection: "test", externalId: "", attestedOwner: false });
     const d = await s.q("select outcome, why, source_id from core.dispositions");
     expect(d).toEqual([{ outcome: "invalid_item", why: "connection mismatch", source_id: "x1" }]);

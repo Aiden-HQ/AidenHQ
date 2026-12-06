@@ -3,6 +3,7 @@ import { z } from "zod";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
+import { resumeRoutineSubscriptions } from "../work/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
 import { ModuleValue, validateValue, type Subject } from "./decide.ts";
 
@@ -174,7 +175,12 @@ const schedule: SubjectKind = {
   // A new cron or zone, or a resumed schedule, runs from now: the next slot is recomputed here and missed ones are not owed.
   async effect(tx, ws, s, before, after, ctx) {
     if (s.kind !== "schedule" || (s.field === "paused" && !(before === true && after === false))) return;
-    const r = ScheduleRow.parse(await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]));
+    if (s.field === "paused") await resumeRoutineSubscriptions(tx, ws, s.schedule);
+    const row = await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]);
+    // Resuming a routine with no cron line (an event routine, one-off runs) has no slot to move; any other edit of one
+    // still needs both a cron and a zone, and is refused here.
+    if (s.field === "paused" && row?.cron === null) return;
+    const r = ScheduleRow.parse(row);
     const next = new Cron(r.cron, { timezone: r.tz, paused: true }).nextRun(ctx.now) ?? new Date(8.64e15);
     await tx.query("update core.schedules set next_at = $3, last_slot = null where workspace_id = $1 and id = $2", [ws, s.schedule, next]);
   },
