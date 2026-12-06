@@ -47,11 +47,17 @@ test("a published revision's code answers once its worker runs it, and code that
   expect(await h.host.publish(broken)).toEqual({ refused: expect.stringContaining("boom") });
   expect(await peek()).toEqual({ peeked: { x: 1 } });
   // A changed handler answers as soon as its revision is published; a call already running on the old code finishes there.
-  const running = probe(h, [{ sleep: 1_000 }]);
+  let started = false;
+  let release = () => {};
+  const gate = new Promise<void>((r) => (release = r));
+  h.host.registerHostFn("test.gate", z.object({}), async () => ((started = true), await gate, null), (x) => x.name === "probe");
+  const running = probe(h, [{ fn: "test.gate", args: {} }]);
+  await until("the call on the old code", async () => started, 5_000);
   const changed = { ...m, digest: "changed", bundle: write("changed.js", "export default { tools: { probe: { peek: () => ({ revision: 2 }) } } };\n") };
   expect(await h.host.publish(changed)).toEqual({ ok: true });
   expect(await peek()).toEqual({ revision: 2 });
-  expect(await running).toEqual({ ok: true, value: [] });
+  release();
+  expect(await running).toEqual({ ok: true, value: [{ ok: null }] });
 }, 60_000);
 
 test("a worker connection declared with no worker stays visibly unavailable", async () => {

@@ -33,7 +33,7 @@ type ToolHost = {
   readFor(ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall): Promise<ToolResult>;
   // Every connection's tool list into the catalog, with the drift rule. `live: false` reads the lists stored last time
   // instead of asking vendors, so a start applies a known drift before it serves anything.
-  // `module`: only that module's connections (its revision just went live).
+  // `module`: only that module's code connections, whose tools its revision's worker declares (it just went live).
   refresh(o?: { live: boolean; module?: string }): Promise<void>;
   stop(): Promise<void>;
 };
@@ -362,6 +362,7 @@ export function createToolHost(d: Deps): ToolHost {
     for (const m of d.registry.modules.values()) {
       if (only !== undefined && m.name !== only) continue;
       for (const [name, c] of Object.entries(m.manifest.connections ?? {})) {
+        if (only !== undefined && c.transport.kind !== "worker") continue;
         try {
           await refreshOne(name, m, c, live);
         } catch (err) {

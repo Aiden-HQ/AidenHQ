@@ -201,7 +201,8 @@ export function startWorkers(d: WorkersDeps): Workers {
     w.conn?.destroy();
     w.conn = undefined;
     w.queue = [];
-    if (why !== SILENT) return;
+    // A replaced worker's trouble is not the live revision's.
+    if (why !== SILENT || retiring.has(w)) return;
     const now = Date.now();
     for (const m of suspects) {
       const recent = [...(kills.get(m) ?? []), now].filter((t) => now - t < HUNG_WINDOW_MS);

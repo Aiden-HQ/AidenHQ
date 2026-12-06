@@ -197,7 +197,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       code.commit();
       registry.modules.set(m.name, m);
       skills = skillIndex();
-      // The revision's code declares its own tools: the catalog reads them before the publish answers.
+      // The revision's worker declares its own tools: the catalog reads them before the publish answers (vendors' lists
+      // stay on the background refresh).
       await toolHost.refresh({ live: true, module: m.name });
       return r;
     });
