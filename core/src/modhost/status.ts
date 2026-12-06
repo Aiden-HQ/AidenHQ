@@ -8,8 +8,8 @@ import type { Tx } from "../store/index.ts";
 // connection's status in `core.connections`; every surface reads that row.
 
 export type Status = "connected" | "needs_connect" | "problem" | "disabled";
-export const StatusLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional() });
-export const StatusAccount = z.object({ id: z.string(), label: z.string(), detail: z.string().optional(), state: z.enum(["ok", "expired", "unknown"]), primary: z.boolean().optional() });
+const StatusLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional() });
+const StatusAccount = z.object({ id: z.string(), label: z.string(), detail: z.string().optional(), state: z.enum(["ok", "expired", "unknown"]), primary: z.boolean().optional() });
 type Line = z.infer<typeof StatusLine>;
 type Account = z.infer<typeof StatusAccount>;
 

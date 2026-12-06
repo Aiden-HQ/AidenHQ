@@ -21,7 +21,7 @@ export type HttpOptions = {
   headers?: Record<string, string>;
 };
 export type Handler = (req: Request, params: Record<string, string>) => Response | Promise<Response>;
-export type CatchAll = (req: Request) => Promise<Response>;
+type CatchAll = (req: Request) => Promise<Response>;
 export type Http = {
   route(method: "GET" | "POST", pattern: string, h: Handler): void;
   // What answers a request no route or static file took; one per listener.
