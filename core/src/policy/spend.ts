@@ -318,18 +318,28 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
       if (!rows[0]) return refuse("envelope_closed", "this session's spend envelope does not exist");
       const e = Envelope.parse(rows[0]);
       if (e.status !== "reserved") return refuse("envelope_closed", "this session's spend envelope is closed");
-      if (e.used + estimateUsd > e.reserved_usd) {
-        const raise = Math.max(envelopeStepUsd, e.used + estimateUsd - e.reserved_usd);
-        await tx.query("update core.spend set reserved_usd = reserved_usd + $3 where workspace_id = $1 and id = $2", [env.ws, env.id, raise]);
-      }
       const { rows: child } = await tx.query(
         `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, model, parent_id, component)
          values ($1, $2, $3, $4, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $5), 'reserved', $6, $7, $5, 'sandbox') returning id`,
         [env.ws, e.attempt_id, `${e.effect_key}:call`, e.step, env.id, estimateUsd, model],
       );
-      if (!(await fitsNow(tx, limits))) throw new OverLimit(refuse("spend_limit", "the install's spend limit would be exceeded by this model call"));
-      const over = e.task_id ? await taskOver(tx, env.ws, e.task_id, 0, limits) : undefined;
-      if (over) throw new OverLimit(over);
+      const need = e.used + estimateUsd - e.reserved_usd;
+      // A full step first, so a long session raises rarely; just the shortfall when a step would pass a limit, so the
+      // step size never acts as a second cap.
+      const raises = need <= 0 ? [0] : [...new Set([Math.max(envelopeStepUsd, need), need])];
+      let refusal: Refusal | undefined;
+      for (const raise of raises) {
+        await tx.query("savepoint envelope_raise");
+        if (raise > 0) await tx.query("update core.spend set reserved_usd = reserved_usd + $3 where workspace_id = $1 and id = $2", [env.ws, env.id, raise]);
+        refusal = (await fitsNow(tx, limits))
+          ? e.task_id
+            ? await taskOver(tx, env.ws, e.task_id, 0, limits)
+            : undefined
+          : refuse("spend_limit", "the install's spend limit would be exceeded by this model call");
+        if (!refusal) break;
+        await tx.query("rollback to savepoint envelope_raise");
+      }
+      if (refusal) throw new OverLimit(refusal);
       return { id: z.string().parse(child[0]?.id) };
     });
   } catch (err) {

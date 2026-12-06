@@ -88,14 +88,18 @@ test("envelope extends until a limit refuses", async () => {
   // Past the envelope: raised by a step, still inside the task's $12.
   await x.child(env, 3, task);
   expect(Number((await x.q("select reserved_usd from core.spend where id = $1", [env.id]))[0].reserved_usd)).toBe(10);
-  expect(await chargeChild(x.db.store, env, 4, "m", task)).toMatchObject({ kind: "refused", code: "task_limit" });
+  // A full step would pass the cap, but the call itself fits: only the shortfall is reserved.
+  expect(await chargeChild(x.db.store, env, 4, "m", task)).toMatchObject({ id: expect.any(String) });
+  expect(Number((await x.q("select reserved_usd from core.spend where id = $1", [env.id]))[0].reserved_usd)).toBe(11);
+  expect(await chargeChild(x.db.store, env, 2, "m", task)).toMatchObject({ kind: "refused", code: "task_limit" });
 
   const y = await setup();
   const day = { dayUsd: 12, monthUsd: 1000, taskUsd: 100 };
   const env2 = await y.envelope(5, day);
   await settleChild(y.db.store, await y.child(env2, 4, day), { costUsd: 4, tokens: {} });
   await y.child(env2, 3, day);
-  expect(await chargeChild(y.db.store, env2, 4, "m", day)).toMatchObject({ kind: "refused", code: "spend_limit" });
+  expect(await chargeChild(y.db.store, env2, 4, "m", day)).toMatchObject({ id: expect.any(String) });
+  expect(await chargeChild(y.db.store, env2, 2, "m", day)).toMatchObject({ kind: "refused", code: "spend_limit" });
 });
 
 test("closing an envelope settles open children", async () => {
