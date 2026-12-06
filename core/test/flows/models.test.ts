@@ -1,0 +1,222 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { ModelError, ROLES, createModels, createOpenRouter, type Models, type Picks, type TurnRequest } from "../../src/models/index.ts";
+import { answer, fakeServer, fnCall, listed, message } from "../fake-openrouter.ts";
+
+const MODELS = { data: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "~openai/gpt-sol-latest", "~z-ai/glm-flash-latest", "openrouter/auto", "~anthropic/claude-x"].map((id) => listed(id)) };
+let stop: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const s of stop) await s();
+  stop = [];
+});
+
+function setup(o: { models?: unknown; modelsMs?: number; streamIdleMs?: number; picks?: Partial<Picks> } = {}) {
+  const or = fakeServer({ models: o.models ?? MODELS, ...(o.modelsMs ? { modelsMs: o.modelsMs } : {}) });
+  const models = createModels({
+    providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url })],
+    active: () => (o.picks ? { provider: "openrouter", picks: o.picks } : undefined),
+    log: () => undefined,
+    ...(o.streamIdleMs ? { streamIdleMs: o.streamIdleMs } : {}),
+  });
+  stop.push(async () => {
+    models.close();
+    await or.stop();
+  });
+  return { or, models };
+}
+
+const req = (model: string, o: Partial<TurnRequest> = {}): TurnRequest => ({
+  model,
+  effort: "high",
+  instructions: "be brief",
+  input: [{ role: "user", content: "hi" }],
+  tools: [],
+  affinity: "a1",
+  maxOutput: 4096,
+  ...o,
+});
+
+function ports() {
+  const log: string[] = [];
+  return {
+    log,
+    x: {
+      signal: new AbortController().signal,
+      effectKey: "k",
+      stamp: async (g: string) => void log.push(`stamp:${g}`),
+      release: async () => void log.push("release"),
+      onText: (d: string) => void log.push(`text:${d}`),
+    },
+  };
+}
+
+const errorOf = async (m: Models, r: TurnRequest, x: ReturnType<typeof ports>["x"]) => {
+  try {
+    await m.turn(r, x);
+  } catch (e) {
+    return e;
+  }
+  return undefined;
+};
+
+describe("models: the OpenRouter provider", () => {
+  test("every OpenRouter request carries ZDR and the ignore list", async () => {
+    const { or, models } = setup();
+    for (const role of ROLES) {
+      const pick = models.resolve(`role:${role}`);
+      await models.turn(req(pick.model, { effort: pick.effort }), ports().x);
+    }
+    expect(or.requests).toHaveLength(ROLES.length);
+    for (const r of or.requests) {
+      expect(r.body["provider"]).toEqual({ zdr: true, ignore: ["sail-research"] });
+      expect(r.body["store"]).toBe(false);
+    }
+  });
+
+  test("session affinity header is per agent", async () => {
+    const { or, models } = setup();
+    await models.turn(req("~deepseek/deepseek-flash-latest"), ports().x);
+    await models.turn(req("~deepseek/deepseek-flash-latest"), ports().x);
+    await models.turn(req("openrouter/auto"), ports().x);
+    expect(or.requests.map((r) => r.headers.get("x-session-id"))).toEqual(["aidenhq:a1", "aidenhq:a1", null]);
+  });
+
+  test("anthropic models get one cache breakpoint", async () => {
+    const { or, models } = setup();
+    await models.turn(req("~anthropic/claude-x"), ports().x);
+    const own = [{ role: "user", content: [{ type: "input_text", text: "hi", cache_control: { type: "ephemeral" } }] }];
+    await models.turn(req("~anthropic/claude-x", { input: own }), ports().x);
+    expect(or.requests[0]?.body["cache_control"]).toEqual({ type: "ephemeral" });
+    expect(or.requests[1]?.body["cache_control"]).toBeUndefined();
+  });
+
+  test("receipt comes from usage.cost and the generation id is stamped on headers", async () => {
+    const { or, models } = setup();
+    or.reply({ headers: { "x-generation-id": "gen-123" }, events: answer("hello", { cost: 0.0042 }) });
+    const p = ports();
+    const r = await models.turn(req("~deepseek/deepseek-flash-latest"), p.x);
+    expect(p.log).toEqual(["stamp:gen-123", "text:hello"]);
+    expect(r.receipt).toEqual({ generationId: "gen-123", costUsd: 0.0042, model: "served-model", tokens: { input: 100, cached: 0, output: 10 } });
+    expect(r.value).toMatchObject({ kind: "final", text: "hello" });
+  });
+
+  test("turn output keeps every item", async () => {
+    const { or, models } = setup();
+    const items = [
+      { type: "reasoning", id: "rs_1", encrypted_content: "opaque" },
+      message("checking"),
+      fnCall("call_a", "task_list", "{}"),
+      fnCall("call_b", "memory_note", '{"fact":"x"}'),
+    ];
+    or.reply({ events: answer("", { items }) });
+    const r = await models.turn(req("~deepseek/deepseek-flash-latest"), ports().x);
+    expect(r.value.kind).toBe("calls");
+    expect(r.value.output).toEqual(items);
+    if (r.value.kind === "calls") expect(r.value.calls.map((c) => c.id)).toEqual(["call_a", "call_b"]);
+  });
+
+  test("malformed output returns, never throws", async () => {
+    const { or, models } = setup();
+    or.reply({ events: answer('<tool_call>{"name":"x"}', { cost: 0.001 }) });
+    const r = await models.turn(req("~deepseek/deepseek-flash-latest"), ports().x);
+    expect(r.value).toMatchObject({ kind: "final", text: '<tool_call>{"name":"x"}' });
+    expect(r.receipt.costUsd).toBe(0.001);
+  });
+
+  test("errors are classified, and a refusal before any generation releases the reservation", async () => {
+    const { or, models } = setup();
+    const err = (status: number, message: string, headers?: Record<string, string>) => ({ status, body: JSON.stringify({ error: { message, code: status } }), ...(headers ? { headers } : {}) });
+    or.reply(
+      err(402, "Insufficient credits"),
+      err(401, "No auth credentials found"),
+      err(503, "upstream overloaded"),
+      err(402, "This request requires more credits, or fewer max_tokens"),
+      err(503, "after it began", { "x-generation-id": "gen-9" }),
+    );
+    const kinds: string[] = [];
+    const p = ports();
+    for (let i = 0; i < 5; i++) {
+      const e = await errorOf(models, req("~deepseek/deepseek-flash-latest"), p.x);
+      kinds.push(e instanceof ModelError ? e.kind : "none");
+    }
+    expect(kinds).toEqual(["quota", "auth", "transient", "transient", "transient"]);
+    // The answer with a generation id began: it is stamped for the true-up and never released.
+    expect(p.log).toEqual(["release", "release", "release", "release", "stamp:gen-9"]);
+  });
+
+  test("an in-band failure after the answer opened is classified and never released", async () => {
+    const { or, models } = setup();
+    or.reply({ headers: { "x-generation-id": "gen-7" }, events: [{ type: "response.created" }, { type: "error", code: 402, message: "Insufficient credits" }] });
+    const p = ports();
+    const e = await errorOf(models, req("~deepseek/deepseek-flash-latest"), p.x);
+    expect(e instanceof ModelError ? e.kind : "none").toBe("quota");
+    expect(p.log).toEqual(["stamp:gen-7"]);
+  });
+
+  test("a generation id seen only in the stream is stamped before its text, and missing usage is no cost", async () => {
+    const { or, models } = setup();
+    or.reply({ events: [{ type: "response.created", response: { id: "gen-55" } }, { type: "response.output_text.delta", delta: "hi" }, { type: "response.completed", response: { status: "completed" } }] });
+    const p = ports();
+    const r = await models.turn(req("~deepseek/deepseek-flash-latest"), p.x);
+    expect(p.log).toEqual(["stamp:gen-55", "text:hi"]);
+    expect(r.receipt.generationId).toBe("gen-55");
+    expect(r.receipt.costUsd).toBeUndefined();
+  });
+
+  test("a refused connection releases the reservation", async () => {
+    const refused = Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
+    const or = createOpenRouter({ secret: { secret: () => "k" } });
+    const models = createModels({ providers: [{ ...or, prices: async () => [], send: async () => Promise.reject(refused) }], active: () => undefined, log: () => undefined });
+    stop.push(async () => models.close());
+    const p = ports();
+    expect(await errorOf(models, req("m"), p.x)).toBeInstanceOf(ModelError);
+    expect(p.log).toEqual(["release"]);
+  });
+
+  test("the terminal response's output is the whole answer", async () => {
+    const { or, models } = setup();
+    const both = [message("a"), fnCall("call_z", "task_list", "{}")];
+    or.reply({ events: [{ type: "response.output_item.done", item: message("a") }, { type: "response.completed", response: { status: "completed", output: both, usage: {} } }] });
+    const r = await models.turn(req("~deepseek/deepseek-flash-latest"), ports().x);
+    expect(r.value.output).toEqual(both);
+  });
+
+  test("an error answer naming its generation is stamped, never released", async () => {
+    const { or, models } = setup();
+    or.reply({ status: 500, body: JSON.stringify({ response: { id: "gen-e1" }, error: { message: "upstream failed", code: 500 } }) });
+    const p = ports();
+    expect(await errorOf(models, req("~deepseek/deepseek-flash-latest"), p.x)).toBeInstanceOf(ModelError);
+    expect(p.log).toEqual(["stamp:gen-e1"]);
+  });
+
+  test("estimate bounds output to the room", async () => {
+    const { models } = setup({ models: { data: [listed("m", { prompt: 0, completion: 1e-6, ceiling: 64_000 })] } });
+    await models.refresh();
+    const r = req("m", { maxOutput: 0 });
+    expect(models.estimateUsd(r, 0.01)).toEqual({ usd: 0.01, maxOutput: 10_000 });
+    expect(models.estimateUsd(r, 0.0001).maxOutput).toBe(1024);
+    expect(models.estimateUsd(r, 1000).maxOutput).toBe(64_000);
+    expect(() => models.estimateUsd(req("not-listed"), 1)).toThrow(ModelError);
+  });
+
+  test("cold price list never fetches on the call path", async () => {
+    const { models } = setup({ modelsMs: 5000 });
+    const t = performance.now();
+    const e = models.estimateUsd(req("~deepseek/deepseek-flash-latest"), 1);
+    expect(performance.now() - t).toBeLessThan(100);
+    expect(e.usd).toBeGreaterThan(0);
+  });
+
+  test("silent stream is cut and retried", async () => {
+    const { or, models } = setup({ streamIdleMs: 300 });
+    or.reply({ events: [{ type: "response.created" }, { type: "response.output_text.delta", delta: "par" }, { type: "response.completed" }], hangAfter: 2 }, { events: [], hangAfter: 0 });
+    for (let i = 0; i < 2; i++) {
+      const p = ports();
+      const t = performance.now();
+      const e = await errorOf(models, req("~deepseek/deepseek-flash-latest"), p.x);
+      expect(e instanceof ModelError ? e.kind : "none").toBe("transient");
+      expect(performance.now() - t).toBeLessThan(2000);
+      // The answer began: the reservation stays for the true-up.
+      expect(p.log).not.toContain("release");
+    }
+  });
+});

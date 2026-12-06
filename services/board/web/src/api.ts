@@ -25,7 +25,13 @@ async function call<T>(method: string, path: string, body?: unknown, answered?: 
     if (signal?.aborted) throw new Error("the board took too long to answer — check the board before trying again");
     throw e;
   }
-  const data = text ? JSON.parse(text) : {};
+  // A proxy's HTML error page is not the board's JSON: the status still decides, so a restart reads as one.
+  let data: { error?: string; redo?: Redo } = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch (e) {
+    if (res.ok) throw e;
+  }
   // Not signed in, or no authenticator yet: the app shows the right screen.
   if ((res.status === 401 && data.error === "sign in") || (res.status === 403 && data.error === "totp")) throw new SignInRequired();
   if (!res.ok) throw new HttpStatusError(res.status, data.error ?? `${res.status}`, data.redo);
