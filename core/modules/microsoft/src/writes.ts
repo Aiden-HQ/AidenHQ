@@ -30,7 +30,7 @@ const message = (a: Compose, header: boolean) => ({
   ...(a.reply_to ? {} : { subject: a.subject ?? "" }),
   body: { contentType: "Text", content: a.body },
   toRecipients: recipients(a.to),
-  ...(a.cc?.length ? { ccRecipients: recipients(a.cc) } : {}),
+  ...(a.cc ? { ccRecipients: recipients(a.cc) } : {}),
   ...(header ? { internetMessageHeaders: [{ name: AGENT_HEADER, value: "1" }] } : {}),
 });
 

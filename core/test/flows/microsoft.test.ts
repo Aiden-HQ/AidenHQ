@@ -31,7 +31,7 @@ async function send(w: MicrosoftWorld, args: Record<string, unknown>): Promise<S
 test("every tool is described with its input schema, and every write declares a checked send", async () => {
   m = await microsoftWorld();
   const rows = await m.h.q("select tool, access, input_schema, sends from core.tools where connection = $1", [CONN]);
-  expect(rows).toHaveLength(12);
+  expect(rows).toHaveLength(13);
   for (const r of rows) {
     expect((r.input_schema as { type?: string }).type).toBe("object");
     if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
@@ -61,6 +61,13 @@ test("a new mail goes out in one sendMail call, signed, to exactly the given rec
   expect(body.message.subject).toBe("Plan");
   expect(body.message.body.content.trimEnd()).toBe(`See you at five.\n\n${SIGNATURE}`);
   expect(body.saveToSentItems).toBe(true);
+}, 60_000);
+
+test("an explicitly empty cc goes out as an empty list", async () => {
+  m = await microsoftWorld();
+  m.vendor.state.answer = () => ({ status: 202 });
+  const sent = await send(m, { to: ["ann@example.test"], cc: [], subject: "Plan", body: "Hi." });
+  expect((json(sent) as { message: { ccRecipients: unknown } }).message.ccRecipients).toEqual([]);
 }, 60_000);
 
 test("a reply-all carries the call's own recipients, cc included, in one replyAll call", async () => {

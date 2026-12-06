@@ -105,7 +105,14 @@ const cursor = z.string().max(6000).optional();
 export type Read = { description: string; input: z.ZodType; run(a: unknown, g: Graph): Promise<unknown> };
 const read = <S extends z.ZodType>(description: string, input: S, run: (a: z.infer<S>, g: Graph) => Promise<unknown>): Read => ({ description, input, run: (a, g) => run(input.parse(a), g) });
 
+const Me = z.object({ displayName: z.string().nullish(), mail: z.string().nullish(), userPrincipalName: z.string().nullish() }).loose();
+
 export const reads: Record<string, Read> = {
+  // Covered by the always-granted User.Read, so it answers whichever of mail and calendar the owner allowed.
+  account_info: read("The owner's Microsoft 365 account: name and email address.", z.object({}), async (_a, g) => {
+    const me = await g.get(Me, "/me?$select=displayName,mail,userPrincipalName");
+    return { name: me.displayName ?? "", email: me.mail ?? me.userPrincipalName ?? "" };
+  }),
   outlook_search: read(
     "Search the owner's Outlook mail (Graph $search over subject, body and people; empty query: the newest in a folder). Answers message ids, conversation ids and previews; read one with outlook_read_thread.",
     z.object({ query: z.string().max(300).optional(), folder: z.enum(FOLDER).optional(), max_results: max(20, 50), cursor }),
