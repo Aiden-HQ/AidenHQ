@@ -235,7 +235,6 @@ test("module calls use an independently granted identity", async () => {
 
 test("a source reads its own connection's read tools as the module, nothing else", async () => {
   h = await hostWorld({ net: net() });
-  h.host.registerOpNamespace("source", z.string());
   const call = (connection: string, tool: string) => ({ fn: "tools.call", args: { connection, tool, args: { n: 1 } } });
   // `hidden` is a read tool the module never lists in `calls`, and no agent holds a grant: a source still reads it.
   const r = await results(h.host.workers.invoke("probe", "source:probe.fetch", { steps: [call("probe", "peek"), call("probe", "hidden"), call("probe", "note"), call("thief", "steal"), call("other", "look"), call("probe-vendor", "items")] }, 5_000, { bound: { connection: "probe", account: "default" } }));

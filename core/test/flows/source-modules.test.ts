@@ -17,12 +17,16 @@ afterEach(async () => {
 
 test("each ported source module declares its source from its worker", async () => {
   h = await hostWorld({ dirs: { official: modules } });
-  h.host.registerOpNamespace("source", z.string());
   const rows = await h.q("select name, state, why from core.modules where name = any($1)", [SOURCES]);
   expect(rows.filter((r) => r.state !== "loaded").map((r) => `${String(r.name)}: ${String(r.why)}`)).toEqual([]);
   for (const name of SOURCES) {
     const r = await h.host.workers.invoke(name, `source:${name}.decl`, {}, 10_000);
     const answer = z.object({ ok: z.literal(true), value: z.object({ decl: z.unknown(), listen: z.boolean() }) }).parse(r);
     expect(validateDecl(answer.value.decl).name).toBe(name);
+    // Its scopes and its first cursor, as the runner asks for them.
+    const scopes = await h.host.workers.invoke(name, `source:${name}.scopes`, { account: "acct" }, 10_000);
+    expect(scopes).toMatchObject({ ok: true, value: [{ scope: name === "linear" ? "issues" : "pages", retire: "keep" }] });
+    const start = await h.host.workers.invoke(name, `source:${name}.start`, { account: "acct", scope: "x", since: "now" }, 10_000);
+    expect(start).toMatchObject({ ok: true, value: { kind: name === "linear" ? "time" : "token" } });
   }
 }, 60_000);

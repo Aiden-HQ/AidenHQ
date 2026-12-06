@@ -42,6 +42,7 @@ export async function sourceWorld(o: {
     stream: { open: unavailable("stream.open"), send: unavailable("stream.send") },
     secret: { header: unavailable("secret.header"), sign: unavailable("secret.sign") },
     notify: unavailable("notify"),
+    services: { call: unavailable("services.call") },
     tools: {
       async call(connection, tool, args) {
         if (connection !== o.connection) return { kind: "refused", why: `${connection} is not this source's connection` };
@@ -70,6 +71,10 @@ export async function sourceWorld(o: {
     scopes: (_s, account) => run("scopes", { account }),
     start: (_s, account, scope, since) => run("start", { account, scope, since: since === "now" ? "now" : since.toISOString() }),
     fetch: (_s, account, scope, from, mode, state) => run("fetch", { account, scope, from, mode, state }),
+    // These sources poll: nothing is pushed to them.
+    summonCheck: unavailable("summonCheck"),
+    webhook: unavailable("webhook"),
+    listen: unavailable("listen"),
   };
   const w = await world({
     sources: {
@@ -122,7 +127,8 @@ export async function sourceWorld(o: {
       const got = await w.q(`select ${pick.join(", ")} from src_${impl.decl.name}.${table} order by ${t.key.join(", ")}`);
       return got.map((r) => Object.fromEntries(Object.entries(r).map(([c, v]) => [c, v instanceof Date ? v.toISOString() : v])));
     },
-    events: () => w.q("select source_id, kind from events.log where source = $1 order by position", [o.connection]),
+    // The events the connection appended, named by the source's own id (and revision), as the legacy log named them.
+    events: () => w.q("select body->>'id' || coalesce(':' || (body->>'revision'), '') as source_id, kind from events.log where source = $1 order by position", [o.connection]),
     // Tables and views of the source's schema with their columns and types, minus the host's `workspace_id`.
     async relations(): Promise<Record<string, { kind: string; cols: string[] }>> {
       const rows = await w.q(
