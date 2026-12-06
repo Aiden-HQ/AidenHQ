@@ -19,6 +19,7 @@ import {
   enqueue,
   lockQuestions,
   remind,
+  wake,
   notice,
   recordEffect,
   RequesterRow,
@@ -52,7 +53,9 @@ export type AttemptCtx = {
   close(name: string, task: TaskId, status: "done" | "cancelled"): Promise<void>;
   createTask(name: string, b: Omit<NewTask, "parent">): Promise<TaskId>;
   // A self-task under `on` (default this task), due at `due`, that reports the note there and closes itself.
-  remind(name: string, b: { due: Date; note: string; body?: string; on?: TaskId; check?: TaskId }): Promise<TaskId>;
+  remind(name: string, b: { due: Date; note: string; body: string; on?: TaskId; check: TaskId }): Promise<TaskId>;
+  // A timed wake of this task: at `due` its agent runs again on it with the note as input.
+  wake(name: string, b: { due: Date; note: string }): Promise<void>;
   assign(name: string, task: TaskId, to: AgentId): Promise<void>;
   ask(name: string, question: string): Promise<{ reply: string } | "expired">;
   sleepUntil(name: string, at: Date): Promise<void>;
@@ -230,8 +233,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             local(`createTask:${name}`, (w) => createTask(w, { ...b, parent: i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`) })),
           remind: (name, b) =>
             local(`remind:${name}`, (w) =>
-              remind(w, { agent: i.agent, parent: b.on ?? i.task, due: b.due, note: b.note, ...(b.body ? { body: b.body } : {}), ...(b.check ? { check: b.check } : {}), by: actor, authority: ref.authority, key: effectKey(i.item, `remind:${name}`), item: i.item }),
+              remind(w, { agent: i.agent, parent: b.on ?? i.task, due: b.due, note: b.note, body: b.body, check: b.check, by: actor, authority: ref.authority, key: effectKey(i.item, `remind:${name}`), item: i.item }),
             ),
+          wake: (name, b) => local(`wake:${name}`, (w) => wake(w, { agent: i.agent, task: i.task, due: b.due, note: b.note, sender: actor, authority: ref.authority, key: effectKey(i.item, `wake:${name}`) })),
           assign: async (name, task, to) =>
             void (await local(`assign:${name}`, async (w) => {
               const k = key(`assign:${name}`);
