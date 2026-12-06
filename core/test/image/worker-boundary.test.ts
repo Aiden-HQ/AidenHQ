@@ -76,7 +76,7 @@ beforeAll(async () => {
     writeFileSync(join(paths.secrets, f), text);
     chmodSync(join(paths.secrets, f), 0o666);
   }
-  listener = Bun.listen({ unix: SOCKET, socket: { open: (s) => void s.end("hello"), data() {} } });
+  listener = Bun.listen({ unix: SOCKET, socket: { open() {}, data() {}, error() {} } });
   chmodSync(SOCKET, 0o666);
   if (!process.env.AIDENHQ_TEST_IMAGE) await ok(["docker", "build", "-f", join(root, "core/Dockerfile"), "-t", IMAGE, root]);
   const m = manifest({ images: { ...pins.images, aidenhq: IMAGE } });
