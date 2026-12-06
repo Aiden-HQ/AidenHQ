@@ -20,14 +20,14 @@ test("ci-required's gate fails a failed suite and passes skipped ones", () => {
   const run = workflow.jobs["ci-required"]!.steps!.find((step) => step.run?.includes(".checks.result"))!.run!;
   const results = (over: Record<string, { result: string }>) => ({
     checks: { result: "success" }, policy: { result: "success" }, promtool: { result: "skipped" }, suites: { result: "skipped" },
-    "reviewer-eval": { result: "skipped" }, "image-scan": { result: "skipped" }, ...over,
+    "core-pg": { result: "skipped" }, "reviewer-eval": { result: "skipped" }, "image-scan": { result: "skipped" }, ...over,
   });
   const gate = (needs: unknown) => {
     try { execFileSync("bash", ["-c", run], { env: { ...process.env, RESULTS: JSON.stringify(needs) }, stdio: "pipe" }); return 0; }
     catch (error) { return (error as { status?: number }).status; }
   };
   assert.equal(gate(results({})), 0, "all passed or skipped");
-  for (const job of ["checks", "policy", "promtool", "reviewer-eval", "image-scan"]) assert.equal(gate(results({ [job]: { result: "failure" } })), 1, `${job} failed`);
+  for (const job of ["checks", "policy", "promtool", "core-pg", "reviewer-eval", "image-scan"]) assert.equal(gate(results({ [job]: { result: "failure" } })), 1, `${job} failed`);
 });
 
 test("the PR title is judged by the title workflow alone, in this repo and in the CI template", () => {
