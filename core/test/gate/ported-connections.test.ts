@@ -9,7 +9,7 @@ import { parseManifest, toolsOf, type Manifest } from "@aidenhq/core-sdk";
 // for a person. The registry round trip is test/flows/ported-connections.test.ts.
 
 const product = join(import.meta.dir, "../../..");
-const PORTED = ["channel-push", "glean", "google", "lightdash", "linear", "notion", "slack"];
+const PORTED = ["channel-push", "channel-telegram", "clickhouse", "github", "glean", "google", "hubspot", "jira", "lightdash", "linear", "microsoft", "notion", "primer", "slack", "telegram", "whatsapp"];
 // Legacy tags that moved to another connection of the same module.
 const MOVED: Record<string, string> = { "slack_live.slack_post": "slack_bot.slack_post" };
 

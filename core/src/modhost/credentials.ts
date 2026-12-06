@@ -46,6 +46,17 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   const tokenPath = (connection: string, account: string) => `${connectionDir(d.ws, connection)}/${account}.json`;
   const connOf = (connection: string): Connection | undefined => d.registry.ownerOf(connection)?.manifest.connections?.[connection];
   const authOf = (c: Connection) => (c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none");
+  // The connection whose sign-in a connection uses: its own, or the sibling its `auth: { credential }` names.
+  const lender = (connection: string): string => {
+    const c = connOf(connection);
+    const auth = c ? authOf(c) : "none";
+    return typeof auth === "object" && "credential" in auth ? auth.credential : connection;
+  };
+  // The connections that send this one's token: itself and every sibling borrowing it.
+  const borrowers = (connection: string): string[] => {
+    const all = d.registry.ownerOf(connection)?.manifest.connections ?? {};
+    return [connection, ...Object.keys(all).filter((n) => n !== connection && lender(n) === connection)];
+  };
 
   const read = (connection: string, account: string): StoredToken | undefined => {
     const raw = d.vault.get(tokenPath(connection, account));
@@ -60,7 +71,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
 
   // The destination a token is for: the MCP address or API base, the RFC 8707 resource, the tenant headers' hash and
   // the auth kind. Every saved token carries it.
-  const binding = (connection: string): Binding => {
+  const binding = (borrower: string): Binding => {
+    const connection = lender(borrower);
     const c = connOf(connection);
     if (c?.transport.kind !== "mcp" && c?.transport.kind !== "http") return {};
     const auth = c.transport.auth;
@@ -82,7 +94,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   };
 
   const setStatus = async (connection: string, status: "connected" | "needs_connect", tx?: Tx) => {
-    await (tx ?? d.store.pool).query("update core.connections set status = $3, problem = null where workspace_id = $1 and name = $2 and status <> 'disabled'", [d.ws, connection, status]);
+    await (tx ?? d.store.pool).query("update core.connections set status = $3, problem = null where workspace_id = $1 and name = any($2) and status <> 'disabled'", [d.ws, borrowers(lender(connection)), status]);
   };
 
   // The account a call means, or undefined when there is none by that name.
@@ -137,7 +149,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     return p;
   };
 
-  const get = async (connection: string, account?: string): Promise<Credential | undefined> => {
+  const get = async (borrower: string, account?: string): Promise<Credential | undefined> => {
+    const connection = lender(borrower);
     const c = connOf(connection);
     if (!c) return undefined;
     const auth = authOf(c);
@@ -159,7 +172,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     binding,
     setStatus,
     async headers(b) {
-      const c = connOf(b.connection);
+      const c = connOf(lender(b.connection));
       const cred = await get(b.connection, b.account);
       if (!c || !cred) return undefined;
       const auth = authOf(c);
@@ -167,7 +180,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (cred.kind === "header" && typeof auth === "object" && "header" in auth) return { [auth.header]: `${auth.prefix ?? ""}${cred.value}` };
       return undefined;
     },
-    async put(connection, account, token, still) {
+    async put(borrower, account, token, still) {
+      const connection = lender(borrower);
       if (!ACCOUNT.test(account)) throw new Error(`bad account name ${account}`);
       const c = connOf(connection);
       if (!c) throw new Error(`no loaded module serves ${connection}`);
@@ -194,7 +208,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         return true;
       });
     },
-    async unbound(connection) {
+    async unbound(borrower) {
+      const connection = lender(borrower);
       const c = connOf(connection);
       // No loaded module serves it: nothing can use its tokens.
       if (!c) return true;
@@ -204,7 +219,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       const t = account ? read(connection, account) : undefined;
       return !t || !bound(connection, t);
     },
-    async remove(connection, account) {
+    async remove(borrower, account) {
+      const connection = lender(borrower);
       await d.store.tx(async (tx) => {
         await lock(tx, lockKey(d.ws, connection));
         await lock(tx, lockKey(d.ws, connection, account));
@@ -214,7 +230,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         if (!left.rowCount) await setStatus(connection, "needs_connect", tx);
       });
     },
-    async accounts(connection) {
+    async accounts(borrower) {
+      const connection = lender(borrower);
       const { rows } = await d.store.pool.query("select account, is_default from core.connection_accounts where workspace_id = $1 and connection = $2 order by account", [d.ws, connection]);
       return rows.map((r) => Row.parse(r)).map((r) => ({ account: r.account, isDefault: r.is_default }));
     },

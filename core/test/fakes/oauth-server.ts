@@ -8,7 +8,7 @@ export function oauthServer(o: { expiresIn?: number; nested?: boolean } = {}) {
   const codes = new Map<string, { client: string; redirect: string; challenge: string; scope: string }>();
   const refreshes = new Map<string, string>();
   const devices = new Map<string, { user: string; approved: boolean; client: string }>();
-  const stats = { register: 0, refresh: 0, tokens: 0 };
+  const stats = { register: 0, refresh: 0, tokens: 0, deviceClients: [] as string[] };
   // `hold`: a refresh answers only once the test releases it.
   const cfg: { expiresIn: number; revoked: boolean; hold?: Promise<void> } = { expiresIn: o.expiresIn ?? 3600, revoked: false };
   let n = 0;
@@ -60,6 +60,7 @@ export function oauthServer(o: { expiresIn?: number; nested?: boolean } = {}) {
           const device = `dc-${randomBytes(6).toString("hex")}`;
           const user = randomBytes(3).toString("hex").toUpperCase();
           devices.set(device, { user, approved: false, client: form?.get("client_id") ?? "" });
+          stats.deviceClients.push(form?.get("client_id") ?? "");
           return json({ device_code: device, user_code: user, verification_uri: `${base}/activate`, interval: 1, expires_in: 60 });
         }
         case "/token": {

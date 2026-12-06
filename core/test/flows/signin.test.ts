@@ -36,6 +36,8 @@ connections:
   sgn-glean: ${mcp("{ oauth: { register: dynamic, scopes: { always: [read] } } }")}
   sgn-google: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id, secret_secret: google_secret }, scopes: { always: [read] } } }")}
   sgn-device: ${mcp("{ oauth: { register: preregistered, device: true, client: { id_secret: device_id }, scopes: { always: [read] } } }")}
+  sgn-public: ${mcp("{ oauth: { register: preregistered, device: true, client: { id: \"${settings.public_client}\" }, scopes: { always: [read] } } }")}
+  sgn-borrow: ${mcp("{ credential: sgn-public }")}
   sgn-dialect: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id }, scope_separator: \",\", token_in: authed_user, authorize_params: { access_type: offline, state: forged }, scopes: { always: [read, more], optional: { write: [post] } } } }")}
 signins:
   - { id: sgn-dialect, label: Dialect, connection: sgn-dialect, route: {}, missing: not connected, stopped: stopped }
@@ -43,6 +45,9 @@ signins:
   - { id: glean, label: Glean, connection: sgn-glean, route: {}, callback_path: /callback, missing: not connected, stopped: stopped }
   - { id: google, label: Google, connection: sgn-google, route: { named_host: true }, missing: not connected, stopped: stopped }
   - { id: sgn-device, label: Device, connection: sgn-device, route: {}, missing: not connected, stopped: stopped }
+  - { id: sgn-public, label: Public, connection: sgn-public, route: {}, missing: not connected, stopped: stopped }
+settings:
+  public_client: { title: Public client, default: public-client }
 `,
   );
   return root;
@@ -218,6 +223,25 @@ test("a device sign-in connects without a redirect", async () => {
   s.v.approve(r.device.code);
   await until("the device sign-in lands", async () => (await s.status("sgn-device"))?.status === "connected");
   expect((await s.w.host.credentials.get("sgn-device"))?.kind).toBe("bearer");
+});
+
+test("a shipped public client signs in by device, and a sibling connection sends that one token", async () => {
+  const s = await setup();
+  expect((await (await s.post("/c/sgn-borrow/auth/start", {})).json()) as unknown).toMatchObject({ code: "no_signin" });
+  const r: unknown = await (await s.post("/c/sgn-public/auth/start", {})).json();
+  if (typeof r !== "object" || r === null || !("device" in r) || typeof r.device !== "object" || r.device === null || !("code" in r.device) || typeof r.device.code !== "string") throw new Error(`no device code: ${JSON.stringify(r)}`);
+  // The id comes from the module's setting (its declared default here), with nothing pasted.
+  expect(s.v.stats.deviceClients).toEqual(["public-client"]);
+  s.v.approve(r.device.code);
+  await until("the device sign-in lands", async () => (await s.status("sgn-public"))?.status === "connected");
+  expect(await s.status("sgn-borrow")).toEqual({ status: "connected", problem: null });
+  const own = await s.w.host.credentials.get("sgn-public");
+  expect((await s.w.host.credentials.get("sgn-borrow"))?.value).toBe(own?.value);
+  expect(await s.w.host.credentials.headers({ connection: "sgn-borrow", account: "default" })).toEqual({ authorization: `Bearer ${own?.value}` });
+  // Signing out of the lender signs the borrower out with it.
+  expect(await (await s.post("/c/sgn-public/auth/disconnect", { account: "default" })).json()).toEqual({ ok: true });
+  expect(await s.status("sgn-borrow")).toEqual({ status: "needs_connect", problem: null });
+  expect(await s.w.host.credentials.get("sgn-borrow")).toBeUndefined();
 });
 
 test("a declared callback path routes and is reported", async () => {

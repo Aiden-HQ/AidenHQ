@@ -58,6 +58,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
     if (auth === "none") return refuse("no_signin", `${connection} signs in to nothing`);
     if ("pairing" in auth) return refuse("not_wired", `${connection} pairs through its adapter's own pairing tool (Task 8)`);
+    if ("credential" in auth) return refuse("no_signin", `${connection} signs in through ${auth.credential}: connect that one`);
     if (!("oauth" in auth)) return refuse("paste", `${connection} connects with a pasted key, not a browser sign-in`);
     if (!decl) return refuse("no_signin", `module ${m.name} declares no sign-in for ${connection}`);
     if (c.transport.kind === "mcp" && (!URL.canParse(c.transport.url) || hasSettingRef(c.transport.url) || Object.values(c.transport.headers ?? {}).some(hasSettingRef))) return refuse("not_ready", `${connection} has a setting still to fill in: set it in Settings first`);
@@ -68,7 +69,9 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   };
   const preregistered = (t: Target): Client | undefined => {
     const spec = t.oauth.client;
-    const id = spec && d.vault.get(`secrets/${t.m.name}/${spec.id_secret}`);
+    // A pasted id overrides the module's public one; a public id still waiting on its setting is no client yet.
+    const pasted = spec?.id_secret ? d.vault.get(`secrets/${t.m.name}/${spec.id_secret}`) : undefined;
+    const id = pasted || (spec?.id && !hasSettingRef(spec.id) ? spec.id : undefined);
     if (!spec || !id) return undefined;
     const secret = spec.secret_secret ? d.vault.get(`secrets/${t.m.name}/${spec.secret_secret}`) : undefined;
     return { id, ...(secret ? { secret } : {}) };
