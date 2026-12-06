@@ -1,0 +1,18 @@
+-- One row per model call try: a reservation counts at its held amount until it settles, then at its settled cost.
+create view core.ledger as
+  select workspace_id, id, attempt_id, step, try, status, day, model, generation_id, at,
+         case when status = 'reserved' then reserved_usd else cost_usd end as usd
+  from core.spend;
+grant select on core.ledger to aidenhq_app;
+
+-- A kernel-composed write (an allow-listed receipt) has no attempt, task or agent; every other write has all three.
+alter table core.writes
+  alter column attempt_id drop not null,
+  alter column task_id drop not null,
+  alter column agent_id drop not null,
+  add column account text,
+  add column rendered jsonb,
+  add column origin jsonb,
+  add constraint writes_origin check (
+    (origin is null and attempt_id is not null and task_id is not null and agent_id is not null)
+    or (origin->>'kind' = 'system' and attempt_id is null and task_id is null and agent_id is null));
