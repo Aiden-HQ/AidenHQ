@@ -236,7 +236,7 @@ test("answered reaction files once", () =>
 test("captured releases deliver once", async () => {
   // The source answers once every captured line is in, as the capture's conversation had them all held.
   const ready = Promise.withResolvers<void>();
-  await run({ answer: async () => (await ready.promise, "excluded") }, async (s) => {
+  await run({ answer: async (): Promise<Answer> => { await ready.promise; return "excluded"; } }, async (s) => {
     const fixture = z
       .object({ roster: z.array(z.object({ key: z.string(), name: z.string() })), rows: z.array(z.object({ source_key: z.string(), id: z.string(), text: z.string(), owner: z.boolean() })) })
       .parse(JSON.parse(readFileSync(new URL("../fixtures/releases/summon-reoffer.json", import.meta.url), "utf8")));

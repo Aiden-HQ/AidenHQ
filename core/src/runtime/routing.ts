@@ -18,10 +18,16 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
     const s = o.sources().filter((x) => x.connection === connection);
     return s.length ? s.flatMap((x) => x.reads) : undefined;
   };
+  const moduleCall: ConsumerPorts["moduleCall"] = async (ws, c) => {
+    const w = o.writes();
+    if (!w) return { kind: "refused", code: "not_wired", why: "the write path is not started" };
+    return w.moduleWrite(ws, { connection: c.connection, tool: c.tool, args: c.args, module: c.module, agent: c.agent, authority: c.authority, key: c.key });
+  };
   const host = o.host;
-  if (!host) return { readsOf };
+  if (!host) return { readsOf, moduleCall };
   return {
     readsOf,
+    moduleCall,
     subscribers: {
       async handle(module, handler, events, deadlineMs) {
         const r = await host.workers.invoke(module, `subscriber:${module}.${handler}`, { events }, deadlineMs);
@@ -35,11 +41,6 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
       const tools: Record<string, string[]> = {};
       for (const [k, v] of Object.entries(calls)) if (k !== "as" && Array.isArray(v)) tools[k] = v;
       return { ...(typeof calls.as === "string" ? { as: calls.as } : {}), tools };
-    },
-    moduleCall: async (ws, c) => {
-      const w = o.writes();
-      if (!w) return { kind: "refused", code: "not_wired", why: "the write path is not started" };
-      return w.moduleWrite(ws, { connection: c.connection, tool: c.tool, args: c.args, module: c.module, agent: c.agent, authority: c.authority, key: c.key });
     },
   };
 }
