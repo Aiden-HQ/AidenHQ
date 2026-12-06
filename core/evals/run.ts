@@ -219,8 +219,8 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             const c = byId.get(r.id);
             if (c?.reference.kind !== "aiden") return;
             const work = [`Task: ${c.task.title}\n${c.task.body}`, ...c.task.comments.map((l) => `${l.label}: ${l.text}`), ...c.inputs.map((n) => `${n.kind === "owner" ? c.ownerName : "Request"}: ${n.text ?? ""}`)].join("\n\n");
-            const now = outcomeText(r.final, [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.delegated.map((k) => `delegated to ${k}`)], r.actions);
-            const today = outcomeText(c.reference.final, [...c.reference.actions, ...c.reference.delegated.map((k) => `delegated to ${k}`)]);
+            const now = outcomeText(r.final, [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects], r.actions);
+            const today = outcomeText(c.reference.final, c.reference.actions, c.reference.asked);
             const v = await judge(m1, { id: r.id, work, today, now, hint: c.reference.nextOwnerComment });
             if (v) verdicts.set(r.id, v);
           },

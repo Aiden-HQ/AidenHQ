@@ -46,7 +46,7 @@ export type Workload = keyof typeof AGENTS;
 export type Line = { who: "owner" | "self" | "other"; label: string; text: string };
 export type Reference =
   | { kind: "intake"; decisions: z.infer<typeof Decision>[] }
-  | { kind: "aiden"; final: string; actions: string[]; delegated: string[]; nextOwnerComment?: string };
+  | { kind: "aiden"; final: string; actions: string[]; asked: string[]; delegated: string[]; nextOwnerComment?: string };
 export type EvalCase = {
   id: string;
   workload: Workload;
@@ -252,10 +252,12 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
         : {
             kind: "aiden",
             final: e.final ?? "",
-            actions: e.tape.map((c) => action(c.tool, c.args)),
+            // A recorded call that failed is only something asked for, as on the replay's side.
+            actions: e.tape.filter((c) => !c.error).map((c) => action(c.tool, c.args)),
+            asked: e.tape.filter((c) => c.error).map((c) => action(c.tool, c.args)),
             // Only a teammate assignment is a delegation: a legacy task for the owner names no assignee.
             delegated: e.tape.flatMap((c) => {
-              const to = DELEGATING.has(c.tool) ? assigneeOf(c.args)?.trim().toLowerCase() : undefined;
+              const to = DELEGATING.has(c.tool) && !c.error ? assigneeOf(c.args)?.trim().toLowerCase() : undefined;
               return to && to !== "owner" ? [to] : [];
             }),
             ...(e.next_owner_comment ? { nextOwnerComment: e.next_owner_comment.body } : {}),

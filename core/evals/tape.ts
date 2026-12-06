@@ -340,7 +340,8 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
 
 // ---- Aiden: one case per database --------------------------------------------------------------------------------
 
-export type AidenReplay = CaseRun & { delegated: string[] };
+// `effects`: what took effect in the core (tasks filed, comments, closes, owner notices), for the judge.
+export type AidenReplay = CaseRun & { delegated: string[]; effects: string[] };
 
 /** Replays one chief-of-staff job: its task and conversation as recorded, then its new input, on a fresh database. */
 export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenReplay> {
@@ -363,7 +364,19 @@ export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenRepl
     const delegated = (await w.q("select g.key from core.tasks t join core.agents g on g.id = t.assignee_agent_id where t.parent_id = $1 or (t.id <> $1 and t.created_by->>'agent' = $2)", [task, w.agent])).map((r) =>
       String(r.key),
     );
-    return { ...run, delegated };
+    const filed = await w.q(
+      `select t.title, t.status, coalesce(g.key, 'owner') as assignee from core.tasks t left join core.agents g on g.id = t.assignee_agent_id
+       where t.id <> $1 and t.created_by->>'agent' = $2 order by t.number`,
+      [task, w.agent],
+    );
+    const told = await w.q("select body->>'kind' as kind, body->>'text' as text from events.log where kind = 'notice.owner' and actor->>'agent' = $1 order by position", [w.agent]);
+    const closed = (await w.q("select status from core.tasks where id = $1", [task]))[0]?.status;
+    const effects = [
+      ...filed.map((r) => action(`filed a task for ${String(r.assignee)} (${String(r.status)})`, String(r.title))),
+      ...told.map((r) => action(`told the owner (${String(r.kind)})`, String(r.text ?? ""))),
+      ...(closed === "done" || closed === "cancelled" ? [`closed this task as ${String(closed)}`] : []),
+    ];
+    return { ...run, delegated, effects };
   } finally {
     await w.close();
   }
