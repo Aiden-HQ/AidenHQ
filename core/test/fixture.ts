@@ -44,7 +44,7 @@ export async function world(o: WorldOpts = {}) {
     await tx.query("create table public.marks (name text primary key, n int not null); grant all on public.marks to aidenhq_app");
   });
   const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
-    body,
+    body: () => body,
     secret: () => "test-secret-0123456789-0123456789-0123456789",
     now: () => new Date(Date.now() + clock.offsetMs),
     attests: o.attests ?? ((c) => c === "attesting"),

@@ -1,6 +1,7 @@
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import { createIdentity } from "../identity/index.ts";
+import type { ContextDeps, SkillIndex } from "../loop/index.ts";
 import type { AttemptRef, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type Limits, type Receipt, type TrueUp } from "../policy/index.ts";
@@ -8,8 +9,12 @@ import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type WorkDeps } from "../work/index.ts";
 
+// What the loop's context reads from the module host (empty without one): the loaded modules and their skills.
+type ContextPorts = Pick<ContextDeps, "modules" | "skills" | "attests">;
+
 type CoreDeps = {
-  body: AttemptBody;
+  // The loop, built with the context ports bound to this core's module host.
+  body(ports: ContextPorts): AttemptBody;
   secret(name: string): string;
   now?(): Date;
   attests?(connection: string): boolean;
@@ -80,6 +85,8 @@ export async function startCore(
   const tools = host?.tools ?? deps.tools;
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
   const base = { now: deps.now ?? (() => new Date()), attests, ...(deps.failedReply ? { failedReply: deps.failedReply } : {}) };
+  const noSkills: SkillIndex = new Map();
+  const body = deps.body({ modules: () => host?.loaded() ?? [], skills: () => host?.skills() ?? noSkills, attests });
   let writes: Writes | undefined;
   const started = await startEngine(
     store,
@@ -111,7 +118,7 @@ export async function startCore(
           model: (a) => modelStep(store, a, { limits, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }),
           tool: (a) => w.toolStep(a),
         },
-        deps.body,
+        body,
       );
       return { attempt };
     },

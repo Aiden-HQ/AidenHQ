@@ -12,7 +12,41 @@ const DAY = 86_400_000;
 const Key = z.object({ workspace_id: WorkspaceId, agent_id: AgentId, task_id: TaskId });
 const Orphan = Key.extend({ live_run: AttemptId });
 const RunRow = z.object({ fence: z.number(), authority: Authority });
-const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: z.object({ title: z.string(), body: z.string().default("") }), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable() });
+const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional() });
+const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()) });
+const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template });
+
+// One run of a schedule: a task for its agent, carrying the routine's tools (a recipe's `uses`), so the run is held to them.
+const fileRun = (w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template> }, input: { key: string; body: unknown }, markers?: string[]) =>
+  createTask(w, {
+    title: s.task_template.title,
+    body: s.task_template.body,
+    assignee: { agent: s.agent_id },
+    by: { kind: "schedule", schedule: s.id },
+    authority: "owner",
+    tools: s.task_template.tools ?? null,
+    input,
+    ...(markers ? { markers } : {}),
+  });
+
+// A routine's one-off run (after its connection connects, after Get started, the teammate's trial) files once ever: its
+// marker `run:<why>:<schedule key>` is checked under the schedule row's lock. A paused routine files nothing.
+async function oneOff(w: W, why: "after_connect" | "after_setup" | "trial", where: string, params: unknown[]): Promise<number> {
+  const { rows } = await w.tx.query(`select id, agent_id, key, task_template from core.schedules where workspace_id = $1 and not paused and ${where} for update`, [w.ws, ...params]);
+  let filed = 0;
+  for (const s of rows.map((r) => OneOff.parse(r))) {
+    const marker = `run:${why}:${s.key}`;
+    if ((await w.tx.query("select 1 from core.task_markers where workspace_id = $1 and marker = $2", [w.ws, marker])).rowCount) continue;
+    await fileRun(w, s, { key: marker, body: { kind: "schedule", run: why } }, [marker]);
+    filed++;
+  }
+  return filed;
+}
+
+/** Files each routine's one run for the owner finishing Get started (phase 5's finish calls it). */
+export const runAfterSetup = (w: W) => oneOff(w, "after_setup", "after_setup", []);
+/** Files the trial run of each of the agent's routines that declares one (phase 5's teammate setup calls it). */
+export const runTrial = (w: W, agent: AgentId) => oneOff(w, "trial", "trial and agent_id = $2", [agent]);
 
 export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: number; owner?: Store; reconcile?: () => Promise<void> } = {}) {
   const inWs = <T>(ws: WorkspaceId, fn: (w: W) => Promise<T>) => store.tx((tx) => fn({ ...deps, tx, ws }));
@@ -49,26 +83,35 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     }
   };
 
-  // Every missed slot fires once: the schedule row is locked, each slot files one task, and the cursor moves with it.
+  // Every missed slot fires once (a paused schedule files nothing): the schedule row is locked, each slot files one task, and the cursor moves with it.
+  // A slot passes without a task while any connection the routine needs is not connected.
   const schedules = async () => {
     const now = deps.now();
-    const { rows } = await store.pool.query("select workspace_id, id from core.schedules where next_at <= $1", [now]);
+    const { rows } = await store.pool.query("select workspace_id, id from core.schedules where next_at <= $1 and not paused", [now]);
     for (const r of rows.map((x) => Key.pick({ workspace_id: true }).extend({ id: z.uuid() }).parse(x))) {
       await inWs(r.workspace_id, async (w) => {
-        const locked = await w.tx.query("select * from core.schedules where workspace_id = $1 and id = $2 and next_at <= $3 for update skip locked", [w.ws, r.id, now]);
+        const locked = await w.tx.query("select * from core.schedules where workspace_id = $1 and id = $2 and next_at <= $3 and not paused for update skip locked", [w.ws, r.id, now]);
         if (!locked.rowCount) return;
         const s = Schedule.parse(locked.rows[0]);
+        const unmet = await w.tx.query("select 1 from unnest($2::text[]) n where not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = n and c.status = 'connected')", [w.ws, s.needs]);
         const cron = new Cron(s.cron, { timezone: s.tz });
         let slot: Date | null = s.last_slot ? cron.nextRun(s.last_slot) : s.next_at;
         let last = s.last_slot;
         while (slot && slot <= now) {
-          const by = { kind: "schedule" as const, schedule: s.id };
-          await createTask(w, { ...s.task_template, assignee: { agent: s.agent_id }, by, authority: "owner", input: { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } } });
+          if (!unmet.rowCount) await fileRun(w, s, { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } });
           last = slot;
           slot = cron.nextRun(slot);
         }
         await w.tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [w.ws, s.id, last, slot ?? new Date(8.64e15)]);
       });
+    }
+    // A routine's run after its connection first connects.
+    const connected = await store.pool.query(
+      `select distinct s.workspace_id from core.schedules s join core.connections c on c.workspace_id = s.workspace_id and c.name = s.after_connect
+       where c.status = 'connected' and not s.paused and not exists (select 1 from core.task_markers m where m.workspace_id = s.workspace_id and m.marker = 'run:after_connect:' || s.key)`,
+    );
+    for (const r of connected.rows.map((x) => z.object({ workspace_id: WorkspaceId }).parse(x))) {
+      await inWs(r.workspace_id, (w) => oneOff(w, "after_connect", "exists (select 1 from core.connections c where c.workspace_id = core.schedules.workspace_id and c.name = core.schedules.after_connect and c.status = 'connected')", []));
     }
   };
 

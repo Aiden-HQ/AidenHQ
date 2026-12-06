@@ -71,6 +71,11 @@ cite them) for any change under `core/`.
 - **[R:core.writes-through-executor]** Module code never sends a mutating vendor request with a credential: a
   credentialed host request may use GET or HEAD, a declared read POST or a named GraphQL query document, and every
   mutation is planned and sent by the kernel's write executor. Enforced by: `core/test/flows/host-api.test.ts`.
+- **[R:core.module-powers]** Every module power is a declaration the core loads generically: agents, grants, routines,
+  recipes, skills, prompts, labels and points become rows in the module revision's own transaction, and no module's
+  name appears in kernel code. A local module has exactly an official module's powers apart from `PRODUCT_ONLY`; a
+  third-party module's agents keep writes only on their own module's connections. Enforced by:
+  `core/test/flows/declarations.test.ts`.
 - **[R:core.zdr-one-builder]** One provider-neutral builder, `models` `buildRequest`, makes every model request body,
   for every caller; a provider's `send` only finishes that body for its vendor. The OpenRouter provider is the only place
   an OpenRouter body is finished, and it always sets `provider: { zdr: true, ignore: IGNORED_UPSTREAMS }`. Enforced by:

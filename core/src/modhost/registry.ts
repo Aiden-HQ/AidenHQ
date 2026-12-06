@@ -7,20 +7,12 @@ import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { buildModule } from "./bundle.ts";
+import type { LoadedModule } from "./module.ts";
+
+export type { LoadedModule } from "./module.ts";
+import { loadDeclarations, Refused as DeclRefused, retractDeclarations, seedGrants, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 
-export type LoadedModule = {
-  name: string;
-  tier: Tier;
-  dir: string;
-  digest: string;
-  manifest: Manifest;
-  later: Record<string, unknown>;
-  // The bundled worker code, when the module has any.
-  bundle?: string;
-  // Named GraphQL query documents (`graphql/<name>.graphql`), checked to hold no mutation or subscription.
-  graphql: Map<string, string>;
-};
 export type Registry = {
   ws: WorkspaceId;
   modules: Map<string, LoadedModule>;
@@ -198,26 +190,34 @@ const transportStatus = (t: Manifest["connections"] extends Record<string, infer
   return "needs_connect";
 };
 
-// One transaction per module revision: refuse a connection another module owns, then write this revision's module,
-// connection and tool rows and retract the ones it no longer declares. Task 7b extends the same transaction with every
-// other declaration; no grant is written here.
+// One transaction per module revision: every check first (a connection, agent, setting, label or contribution another
+// module owns refuses it), then this revision's module, connection, tool and declaration rows, then the retraction of
+// what it no longer declares and every module agent's grants seeded again. A refusal rolls the whole revision back, so
+// the previous revision stays whole.
 class Taken extends Error {
   constructor(connection: string) {
     super(`connection ${connection} belongs to another module`);
   }
 }
 
-export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModule): Promise<{ ok: true } | Refused> {
+/** The loader's options: `all` is every module of this load by name (the registry's, with this revision in it). */
+export type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule> };
+
+export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   try {
-    return await publishTx(store, ws, m);
+    return await publishTx(store, ws, m, o);
   } catch (err) {
-    if (err instanceof Taken) return { refused: err.message };
+    if (err instanceof Taken || err instanceof DeclRefused) return { refused: err.message };
     throw err;
   }
 }
 
-function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule): Promise<{ ok: true } | Refused> {
+// Revisions of one workspace publish one at a time: each seeds every module agent's grants.
+const lockDeclarations = (tx: Tx, ws: WorkspaceId) => tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
+
+function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   return store.tx(async (tx) => {
+    await lockDeclarations(tx, ws);
     const declared = Object.entries(m.manifest.connections ?? {});
     const names = declared.map(([n]) => n);
     const taken = await tx.query("select name, module from core.connections where workspace_id = $1 and name = any($2) and module <> $3", [ws, names, m.name]);
@@ -237,7 +237,10 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule): Promise<{ ok
       );
       if (!up.rowCount) throw new Taken(name);
       // A connection (re)created here starts ungranted: grants left from a module that gave the name up never carry over.
-      if (up.rows[0]?.created === true) await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [ws, name]);
+      if (up.rows[0]?.created === true) {
+        await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [ws, name]);
+        await tx.query("delete from core.grant_seeds where workspace_id = $1 and connection = $2", [ws, name]);
+      }
       const tools = toolsOf(c);
       for (const t of tools) {
         // A `${settings.x}` review resolves through live settings (phase 5); until then it is the strictest, never weaker.
@@ -252,6 +255,7 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule): Promise<{ ok
     }
     const stale = await tx.query("delete from core.connections where workspace_id = $1 and module = $2 and not (name = any($3)) returning name", [ws, m.name, names]);
     if (stale.rows.length) await tx.query("delete from core.tools where workspace_id = $1 and connection = any($2)", [ws, stale.rows.map((r) => String(r.name))]);
+    await loadDeclarations({ tx, ws, all: new Map([...o.all, [m.name, m]]) }, m, o);
     return { ok: true };
   });
 }
@@ -272,16 +276,53 @@ async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: T
     await upsertModule(tx, ws, name, { tier, digest, why, later: {} });
     await tx.query("update core.connections set status = 'problem', problem = $3 where workspace_id = $1 and module = $2 and status <> 'disabled'", [ws, name, `module refused: ${why}`.slice(0, 2000)]);
     await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
+    await retractDeclarations(tx, ws, name);
   });
 }
 
-// Validates every manifest; one module's failure is its own status row and never stops the others.
-export async function loadModules(
-  store: Store,
-  ws: WorkspaceId,
-  dirs: ModuleDirs,
-  o: { bundles: Bundles; sandbox: Sandbox | { unavailable: string }; prepare?(m: LoadedModule): Promise<{ ok: true } | Refused> },
-): Promise<Registry> {
+// The order modules publish in: a module after the ones it names (requires, a routine's or manager's agent, a grant's
+// connection, a contribution's point), names in order otherwise; a cycle falls back to name order.
+function publishOrder(mods: LoadedModule[]): LoadedModule[] {
+  const owner = new Map<string, string>();
+  for (const m of mods) {
+    for (const k of Object.keys(m.manifest.agents ?? {})) owner.set(`agent:${k}`, m.name);
+    for (const c of Object.keys(m.manifest.connections ?? {})) owner.set(`connection:${c}`, m.name);
+  }
+  const bare = (s: string) => s.replace(/\?$/, "");
+  const deps = (m: LoadedModule) => {
+    const man = m.manifest;
+    const named = [
+      ...(man.requires ?? []),
+      ...Object.values(man.routines ?? {}).map((r) => owner.get(`agent:${r.agent}`)),
+      ...Object.values(man.agents ?? {}).flatMap((a) => [owner.get(`agent:${a.reports_to ?? ""}`), ...Object.keys(a.connections ?? {}).map((c) => owner.get(`connection:${bare(c)}`))]),
+      ...Object.keys(man.uses ?? {}).map((c) => owner.get(`connection:${bare(c)}`)),
+      ...Object.keys(man.contributes ?? {}).map((k) => bare(k).split(".")[0]),
+    ];
+    return new Set(named.filter((n): n is string => typeof n === "string" && n !== m.name));
+  };
+  const left = [...mods].sort((a, b) => a.name.localeCompare(b.name));
+  const done = new Set<string>();
+  const out: LoadedModule[] = [];
+  while (left.length) {
+    const i = left.findIndex((m) => [...deps(m)].every((d) => done.has(d) || !left.some((x) => x.name === d)));
+    const [next] = left.splice(i < 0 ? 0 : i, 1);
+    if (!next) break;
+    done.add(next.name);
+    out.push(next);
+  }
+  return out;
+}
+
+type LoadOpts = {
+  bundles: Bundles;
+  sandbox: Sandbox | { unavailable: string };
+  decl: DeclOpts;
+  prepare?(m: LoadedModule): Promise<{ ok: true } | Refused>;
+};
+
+// Validates every manifest; one module's failure is its own status row and never stops the others. Every module is
+// read before any publishes, so a declaration may name a module that publishes after it.
+export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDirs, o: LoadOpts): Promise<Registry> {
   const modules = new Map<string, LoadedModule>();
   const refused = new Map<string, string>();
   // Reading a module touches only its own files, so any error there is that module's refusal; database failures
@@ -293,23 +334,27 @@ export async function loadModules(
       return { refused: err instanceof Error ? err.message : String(err) };
     }
   };
+  const read = new Map<string, LoadedModule>();
+  const refuse = async (name: string, tier: Tier, why: string, digest: string) => {
+    refused.set(name, why);
+    read.delete(name);
+    await refuseModule(store, ws, name, tier, why, digest);
+  };
   for (const f of folders(dirs)) {
     const folder = f.dir.split("/").pop() ?? f.dir;
     const r = await own(() => readModule(f.dir, f.tier, o.bundles, o.sandbox));
     const name = "refused" in r ? folder : r.name;
     let why = "refused" in r ? r.refused : undefined;
     if (!why && "name" in r && r.name !== folder && f.tier !== "third-party") why = `manifest name ${r.name} differs from its folder ${folder}`;
-    if (!why && (modules.has(name) || refused.has(name))) why = `another module is already named ${name}`;
-    if (!why && "name" in r) {
-      const pub = await publishModule(store, ws, r);
-      const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(r) : { ok: true as const };
-      if ("refused" in prep) why = prep.refused;
-      else modules.set(name, r);
-    }
-    if (why) {
-      refused.set(name, why);
-      if (!modules.has(name)) await refuseModule(store, ws, name, f.tier, why, "name" in r ? r.digest : sha256(f.dir));
-    }
+    if (!why && (read.has(name) || refused.has(name))) why = `another module is already named ${name}`;
+    if (why) await refuse(name, f.tier, why, "name" in r ? r.digest : sha256(f.dir));
+    else if ("name" in r) read.set(name, r);
+  }
+  for (const m of publishOrder([...read.values()])) {
+    const pub = await publishModule(store, ws, m, { ...o.decl, all: read });
+    const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(m) : { ok: true as const };
+    if ("refused" in prep) await refuse(m.name, m.tier, prep.refused, m.digest);
+    else modules.set(m.name, m);
   }
   // A module loaded before whose folder is gone is refused too, so its connections and tools show it.
   const { rows } = await store.pool.query("select name, tier from core.modules where workspace_id = $1 and state = 'loaded'", [ws]);
@@ -319,6 +364,11 @@ export async function loadModules(
     refused.set(name, "its folder is gone");
     await refuseModule(store, ws, name, TierName.parse(row.tier), "its folder is gone");
   }
+  // Grants seeded while a module that later refused was still in the load are retracted here.
+  await store.tx(async (tx) => {
+    await lockDeclarations(tx, ws);
+    await seedGrants({ tx, ws, all: modules }, o.decl.seed);
+  });
   const owners = new Map<string, LoadedModule>();
   for (const m of modules.values()) for (const c of Object.keys(m.manifest.connections ?? {})) owners.set(c, m);
   return {

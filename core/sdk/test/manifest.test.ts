@@ -24,9 +24,9 @@ const errorsOf = (raw: unknown, tier: Tier = "official") => {
 
 describe("manifest", () => {
   test("a minimal manifest loads and collects later keys", () => {
-    const r = parseManifest(base({ agents: { a: {} }, kind: "agent" }), "official");
+    const r = parseManifest(base({ pages: { home: {} }, summon: true }), "official");
     expect(r.ok).toBe(true);
-    if (r.ok) expect(Object.keys(r.later).sort()).toEqual(["agents", "kind"]);
+    if (r.ok) expect(Object.keys(r.later).sort()).toEqual(["pages", "summon"]);
   });
 
   test("a write tool without a send declaration fails", () => {
@@ -79,8 +79,8 @@ describe("manifest", () => {
       ["channel", { connections: { demo: conn({ channel: { send: "post" } }) } }],
       ["attests: true", { connections: { demo: conn({ attests: true }) } }],
       ["provides", { provides: { gate: {} } }],
-      ["prompts", { prompts: [{ id: "p", when: { fields: { module: "other" } } }] }],
-      ["default_grants", { default_grants: [{ id: "g" }] }],
+      ["prompts", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],
+      ["default_grants", { default_grants: [{ id: "g", tools: ["demo.list"] }] }],
     ];
     expect(PRODUCT_ONLY.length).toBeGreaterThan(0);
     for (const [key, over] of productOnly) {
@@ -93,7 +93,7 @@ describe("manifest", () => {
       }
     }
     const open = base({
-      prompts: [{ id: "p", when: { fields: { module: "demo" } } }],
+      prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "demo" } } }],
       connections: { demo: conn({ tools: { read: [], write: [], destructive: ["wipe"], review: { wipe: "${settings.review}" } }, sends: { wipe: { none: "no outward words here" } } }) },
     });
     for (const tier of ["official", "local", "third-party"] as const) expect(errorsOf(open, tier)).toEqual([]);

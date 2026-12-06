@@ -1,0 +1,17 @@
+protocol: 2
+name: peer
+title: Peer
+description: A second test module that contributes to the kit's point and owns its own connection.
+connections:
+  peer:
+    transport: { kind: worker }
+    tools: { read: [peer_read, peer_points], write: [peer_write], destructive: [] }
+    sends:
+      peer_write: { none: "test writes carry no words for people" }
+agents:
+  peer-bot:
+    name: Peer
+contributes:
+  kit.notes:
+    - { id: world, text: "Hello from the peer", contributor: kit }
+worker: { entry: src/main.ts }

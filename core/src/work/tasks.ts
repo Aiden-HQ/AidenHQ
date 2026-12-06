@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
 import { append, lockHead } from "../events/index.ts";
 import { AgentId, Authority, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input } from "../kinds/index.ts";
-import { authorityOf, isOwnerPrincipal } from "../policy/index.ts";
+import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
 import { pendingStep, taskStep, type Assignee, type PendingEvent, type PendingState, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
@@ -141,12 +141,21 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
 }
 
 // P1: records independent input (owed once per key) and spawns the attempt in this transaction when the row is eligible.
+// An input an agent's run sends (a comment, an assignment, a task it creates) carries that run's tools, so a recipe's
+// scope follows its work onto other tasks: the receiving work item is offered only the intersection.
+async function senderScope(w: W, sender: Input["sender"]): Promise<string[] | null> {
+  if (sender.kind !== "agent") return null;
+  const { rows } = await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, sender.attempt]);
+  const item = z.string().optional().parse(rows[0]?.work_item);
+  return item ? scopeOf(w.tx, w.ws, item) : null;
+}
+
 export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Date; key?: string; input: Input; comment?: string }): Promise<{ revision: bigint; spawn?: string }> {
   const p = await loadPending(w, b.agent, b.task);
   const ins = await w.tx.query(
-    `insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, comment_id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    `insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, comment_id, tools) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      on conflict (workspace_id, agent_id, task_id, key) do nothing`,
-    [w.ws, b.agent, b.task, (p.revision + 1n).toString(), b.key ?? null, JSON.stringify(b.input.sender), b.input.authority, JSON.stringify(b.input.body ?? null), b.comment ?? null],
+    [w.ws, b.agent, b.task, (p.revision + 1n).toString(), b.key ?? null, JSON.stringify(b.input.sender), b.input.authority, JSON.stringify(b.input.body ?? null), b.comment ?? null, await senderScope(w, b.input.sender)],
   );
   if (!ins.rowCount) return { revision: p.revision };
   const now = w.now();
@@ -259,6 +268,8 @@ export async function createTask(
     input?: { key?: string; body: unknown };
     // Created already waiting on the owner, with no input for its assignee: nothing runs until the wait ends.
     waiting?: WaitOn;
+    // The tools its work is held to (a recipe's run, or a task a scoped run creates); null narrows nothing.
+    tools?: string[] | null;
   },
 ): Promise<TaskId> {
   if (b.effect) {
@@ -267,9 +278,9 @@ export async function createTask(
   }
   await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
   const { rows } = await w.tx.query(
-    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on)
+    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools)
      values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), $2, $3,
-             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11)
+             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12)
      returning id`,
     [
       w.ws,
@@ -283,6 +294,7 @@ export async function createTask(
       b.authority,
       b.waiting ? "waiting_owner" : "open",
       b.waiting ? JSON.stringify(b.waiting) : null,
+      b.tools ?? null,
     ],
   );
   const id = TaskId.parse(rows[0]?.id);

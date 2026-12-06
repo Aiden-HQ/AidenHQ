@@ -1,0 +1,19 @@
+protocol: 2
+name: kit-recipe
+title: Kit recipe
+kind: recipe
+description: A recipe that runs as the kit's agent, held to the tools it uses.
+requires: [kit]
+needs: [kit]
+uses:
+  kit: [kit_list]
+  core: [task_create]
+web_search: true
+sample: "Two kit notes today."
+routines:
+  kit-digest:
+    title: Kit digest
+    agent: kit-bot
+    description: Summarise the kit's notes.
+    schedules:
+      - { schedule: "0 * * * *", timezone: "UTC" }
