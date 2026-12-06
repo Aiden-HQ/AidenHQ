@@ -161,3 +161,12 @@ test("a call is checked against today's ledger, wherever its envelope was reserv
   expect(await chargeChild(x.db.store, env, 1, "m", limits)).toMatchObject({ code: "spend_limit" });
   expect((await x.q("select 1 from core.spend where parent_id is not null")).length).toBe(0);
 });
+
+test("a shortfall is reserved exactly to the cent", async () => {
+  const x = await setup();
+  const limits = { dayUsd: 100, monthUsd: 1000, taskUsd: 5.2 };
+  const env = await x.envelope(5, limits);
+  await settleChild(x.db.store, await x.child(env, 4.9, limits), { costUsd: 4.9, tokens: {} });
+  expect(await chargeChild(x.db.store, env, 0.3, "m", limits)).toMatchObject({ id: expect.any(String) });
+  expect(Number((await x.q("select reserved_usd from core.spend where id = $1", [env.id]))[0].reserved_usd)).toBe(5.2);
+});

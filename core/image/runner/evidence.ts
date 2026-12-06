@@ -7,16 +7,23 @@ import { git, killGroup, run } from "./proc.ts";
 const SIZES = [[1512, 945], [390, 844]] as const;
 
 // Only what a command needs: no sandbox token and nothing else the session's own process holds.
-const cleanEnv = (): NodeJS.ProcessEnv => ({ PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, LANG: process.env.LANG ?? "C.UTF-8", CI: "1" });
+// The uid's passwd identity (libnss-wrapper) stays, so tools such as initdb resolve the user as they did in setup.
+const IDENTITY = ["LD_PRELOAD", "NSS_WRAPPER_PASSWD", "NSS_WRAPPER_GROUP"] as const;
+const cleanEnv = (): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, LANG: process.env.LANG ?? "C.UTF-8", CI: "1" };
+  for (const k of IDENTITY) if (process.env[k] !== undefined) env[k] = process.env[k];
+  return env;
+};
 
 const slug = (page: string) => page.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "root";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function waitFor(url: string, until: number): Promise<boolean> {
-  while (Date.now() < until) {
-    const ok = await fetch(url).then(() => true, () => false);
-    if (ok) return true;
+// Ready only while the server this check started is still running: a stale server already on the port never counts.
+async function waitFor(url: string, until: number, alive: () => boolean): Promise<boolean> {
+  while (Date.now() < until && alive()) {
+    const ok = await fetch(url, { signal: AbortSignal.timeout(Math.max(1, Math.min(5_000, until - Date.now()))) }).then(() => true, () => false);
+    if (ok) return alive();
     await sleep(500);
   }
   return false;
@@ -28,10 +35,15 @@ async function shots(app: App, { cwd, env, out, deadline }: { cwd: string; env: 
   const dir = join(out, "shots");
   mkdirSync(dir, { recursive: true });
   const server = spawn("bash", ["-lc", app.start], { cwd, env, detached: true, stdio: "ignore" });
+  let running = true;
+  server.on("exit", () => {
+    running = false;
+  });
   const files: string[] = [];
   let output = "";
   try {
-    if (!(await waitFor(app.url, Math.min(Date.now() + 60_000, deadline.getTime())))) return { code: 1, output: `${app.url} did not answer in time`, files };
+    if (!(await waitFor(app.url, Math.min(Date.now() + 60_000, deadline.getTime()), () => running)))
+      return { code: 1, output: running ? `${app.url} did not answer in time` : `app.start exited before ${app.url} answered`, files };
     const chrome = process.env.AGENT_BROWSER_EXECUTABLE_PATH ?? "/opt/chrome/chrome";
     for (const page of app.pages) {
       for (const [w, h] of SIZES) {
@@ -39,6 +51,7 @@ async function shots(app: App, { cwd, env, out, deadline }: { cwd: string; env: 
         const file = join(dir, `${slug(page)}-${w}x${h}.png`);
         const r = await run([chrome, "--headless=new", "--disable-dev-shm-usage", "--disable-gpu", "--hide-scrollbars", `--window-size=${w},${h}`, `--screenshot=${file}`, new URL(page, app.url).href], { env, timeoutMs: Math.min(60_000, left(deadline)) });
         if (r.code !== 0) return { code: 1, output: `${output}${page} ${w}x${h}: chrome exited ${r.code}: ${r.out.slice(-300)}`, files };
+        if (!running) return { code: 1, output: `${output}app.start exited during the screenshots`, files };
         files.push(file.slice(out.length + 1));
         output += `${page} ${w}x${h} ok\n`;
       }

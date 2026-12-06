@@ -323,14 +323,15 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
          values ($1, $2, $3, $4, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $5), 'reserved', $6, $7, $5, 'sandbox') returning id`,
         [env.ws, e.attempt_id, `${e.effect_key}:call`, e.step, env.id, estimateUsd, model],
       );
-      const need = e.used + estimateUsd - e.reserved_usd;
       // A full step first, so a long session raises rarely; just the shortfall when a step would pass a limit, so the
-      // step size never acts as a second cap.
-      const raises = need <= 0 ? [0] : [...new Set([Math.max(envelopeStepUsd, need), need])];
+      // step size never acts as a second cap. Amounts stay in numeric: the shortfall is exact to the cent.
+      const CHILDREN = "(select coalesce(sum(coalesce(c.cost_usd, c.reserved_usd)), 0) from core.spend c where c.workspace_id = $1 and c.parent_id = $2)";
+      const short = await tx.query(`select ${CHILDREN} > reserved_usd as short from core.spend where workspace_id = $1 and id = $2`, [env.ws, env.id]);
+      const raises = short.rows[0]?.short === true ? [`greatest(reserved_usd + $3::numeric, ${CHILDREN})`, `greatest(reserved_usd, ${CHILDREN})`] : [null];
       let refusal: Refusal | undefined;
-      for (const raise of raises) {
+      for (const to of raises) {
         await tx.query("savepoint envelope_raise");
-        if (raise > 0) await tx.query("update core.spend set reserved_usd = reserved_usd + $3 where workspace_id = $1 and id = $2", [env.ws, env.id, raise]);
+        if (to) await tx.query(`update core.spend set reserved_usd = ${to} where workspace_id = $1 and id = $2`, to.includes("$3") ? [env.ws, env.id, envelopeStepUsd] : [env.ws, env.id]);
         refusal = (await fitsNow(tx, limits))
           ? e.task_id
             ? await taskOver(tx, env.ws, e.task_id, 0, limits)

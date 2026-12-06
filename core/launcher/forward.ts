@@ -29,7 +29,8 @@ export function boxServer({ kernelUrl, key, waitMs = WAIT_MS, retryMs = 1000, he
   };
 
   return http.createServer((req, res) => {
-    const url = new URL(req.url ?? "/", "http://box");
+    const url = URL.parse(req.url ?? "/", "http://box");
+    if (!url) return fail(res, 400, "bad_request", "malformed request target");
     if (!ROUTES.some(([m, p]) => (m === "*" || m === req.method) && p.test(url.pathname))) return fail(res, 404, "not_found", "no such route");
     const headers: Record<string, string> = Object.fromEntries(PASS.flatMap((h) => (typeof req.headers[h] === "string" ? [[h, req.headers[h]]] : [])));
     headers[LAUNCHER_HEADER] = key;

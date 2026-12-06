@@ -233,6 +233,13 @@ async function main() {
     await cp.tick({ final: true }).catch((e) => progress(`final checkpoint failed: ${e instanceof Error ? e.message : e}`));
   }
   const state = await summary(spec.base);
+  // Evidence measures the final head with its own dependencies: setup reruns first when the cache-key files changed since
+  // it last ran (a committed lockfile update).
+  if (!stopped && why === undefined && state.head && harness.exit !== "failed") {
+    await setup(spec).catch((e: unknown) => {
+      why = `setup at the final head failed: ${e instanceof Error ? e.message : e}`;
+    });
+  }
   const evidence = !stopped && why === undefined && state.head && harness.exit !== "failed" ? await gatherEvidence({ spec, repo: REPO, head: state.head, out: OUT, scratch: WS, deadline }) : [];
   for (const pid of children) killGroup(pid, "SIGKILL");
   const exit = stopped ? "stopped" : why !== undefined || harness.exit === "failed" ? "harness_failed" : harness.exit;

@@ -30,7 +30,7 @@ export function checkpointer(o: { repo: string; out: string; stateDir: string; b
   // files (.gitignore honoured), and tracked files even when they are ignored.
   async function snapshot(): Promise<Snap> {
     const head = await git(o.repo, ["rev-parse", "HEAD"]);
-    const index = await git(o.repo, ["write-tree"]);
+    const worktreeFirst = await git(o.repo, ["write-tree"]).catch(() => null);
     const env = { GIT_INDEX_FILE: tmpIndex };
     const real = await git(o.repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
     if (existsSync(real)) {
@@ -47,6 +47,8 @@ export function checkpointer(o: { repo: string; out: string; stateDir: string; b
     } else rmSync(tmpIndex, { force: true });
     await git(o.repo, ["add", "-A"], env);
     const worktree = await git(o.repo, ["write-tree"], env);
+    // An unmerged index (a conflict being resolved) has no tree: keep the working files, with the index taken as the worktree.
+    const index = worktreeFirst ?? worktree;
     return { head, index, worktree, dirtyHash: createHash("sha1").update(`${index}:${worktree}`).digest("hex") };
   }
 

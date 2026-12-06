@@ -277,7 +277,11 @@ export function controlServer(cfg: Config, runtime: string) {
   });
   server.on("upgrade", (req, socket, head) => {
     if (!authorized(req) || !TERM_ROUTE.test(req.url ?? "")) return void socket.end("HTTP/1.1 401 Unauthorized\r\nconnection: close\r\ncontent-length: 0\r\n\r\n");
-    void term.upgrade(req, socket, head);
+    // A failed lookup (Docker restarting) ends this socket only, never the launcher.
+    term.upgrade(req, socket, head).catch((e: unknown) => {
+      console.error("launcher: terminal upgrade:", e);
+      socket.destroy();
+    });
   });
   return server;
 }

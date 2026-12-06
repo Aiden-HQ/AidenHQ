@@ -152,7 +152,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         const sent = await w.tx.query(
           `${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2
            union all select null, r.payload->>'authority', null, null from core.wait_results r
-           where r.workspace_id = $1 and starts_with(r.wait, $3 || ':') and r.payload ? 'authority'`,
+           where r.workspace_id = $1 and starts_with(r.wait, $3 || ':reply:') and r.payload ? 'authority'`,
           [w.ws, i.item, ctx.origKey],
         );
         const up = await w.tx.query(

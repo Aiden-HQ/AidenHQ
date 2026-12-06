@@ -47,7 +47,8 @@ export function openConfined(root: string, rel: string) {
   const { path, expected } = walk(root, rel, true);
   let fd: number;
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    // Nonblocking: a box that swaps in a named pipe can't hang the launcher on open; fstat below refuses it.
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
     return miss();
   }

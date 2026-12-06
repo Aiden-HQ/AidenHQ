@@ -10,7 +10,7 @@ COPY core/launcher/protocol.ts launcher/protocol.ts
 COPY core/image/runner image/runner
 COPY core/image/preamble.md image/preamble.md
 COPY core/image/gitconfig /etc/gitconfig
-COPY core/test/sandbox/fake/home-seed /etc/aidenhq/home
+COPY core/test/sandbox/fake/home-npmrc /etc/aidenhq/home/.npmrc
 COPY --chmod=755 core/image/hooks hooks
 COPY core/test/sandbox/fake/harness.ts test/sandbox/fake/harness.ts
 ENV AIDENHQ_HARNESS_MODULE=/opt/aidenhq/test/sandbox/fake/harness.ts
