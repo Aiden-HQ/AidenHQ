@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AgentId, AttemptId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
 import { Turn, createChatGPT, createModels, createOpenRouter, modelCall, type Provider, type TurnRequest } from "../../src/models/index.ts";
-import { modelStep, type ModelAttempt } from "../../src/policy/index.ts";
+import { modelStep, releaseUnstarted, stampGeneration, type ModelAttempt } from "../../src/policy/index.ts";
 import type { Store } from "../../src/store/index.ts";
 import { withDb } from "../harness.ts";
 import { answer, fakeServer, listed } from "../fake-openrouter.ts";
@@ -43,7 +43,11 @@ const rows = async (store: Store, ws: string) =>
 
 const req = (model: string): TurnRequest => ({ model, effort: "", instructions: "", input: [{ role: "user", content: "hi" }], tools: [], affinity: "a1", maxOutput: 4096 });
 const limits = () => ({ dayUsd: 10, monthUsd: 100 });
-const noRelease = { release: async () => undefined };
+// The policy's own stamp and release, bound to this try's reservation.
+const ports = (store: Store, ws: WorkspaceId) => ({
+  stamp: (id: string, gen: string) => store.tx((tx) => stampGeneration(tx, ws, id, gen)),
+  release: (id: string) => store.tx((tx) => releaseUnstarted(tx, ws, id)),
+});
 
 test("late stamp after reclaim touches nothing", async () => {
   const db = await withDb();
@@ -58,9 +62,9 @@ test("late stamp after reclaim touches nothing", async () => {
   const step = modelStep(db.store, a, { limits });
   // Try 1's headers come late; try 2 (the engine's retry) closes try 1's reservation and answers first, with no generation id.
   or.reply({ headersMs: 400, headers: { "x-generation-id": "gen-late" }, events: answer("one", { cost: 0.01 }) }, { events: answer("two", { cost: 0.02 }) });
-  const first = step("model#1", { schema: Turn, estimateUsd: 0.5, call: modelCall(models, req("m"), noRelease) });
+  const first = step("model#1", { schema: Turn, estimateUsd: 0.5, call: modelCall(models, req("m"), ports(db.store, a.ref.ws)) });
   await Bun.sleep(100);
-  const second = await step("model#1", { schema: Turn, estimateUsd: 0.5, call: modelCall(models, req("m"), noRelease) });
+  const second = await step("model#1", { schema: Turn, estimateUsd: 0.5, call: modelCall(models, req("m"), ports(db.store, a.ref.ws)) });
   expect(second).toMatchObject({ kind: "final", text: "two" });
   const mid = await rows(db.store, a.ref.ws);
   expect(mid).toEqual([
@@ -88,7 +92,29 @@ test("a plan call settles at its estimate, priced on the tokens it used", async 
   });
   await models.refresh();
   const a = await attempt(db.store);
-  await modelStep(db.store, a, { limits })("model#1", { schema: Turn, estimateUsd: 1, call: modelCall(models, req("gpt-6-luna"), noRelease) });
+  await modelStep(db.store, a, { limits })("model#1", { schema: Turn, estimateUsd: 1, call: modelCall(models, req("gpt-6-luna"), ports(db.store, a.ref.ws)) });
   // 100 input and 10 output tokens at the luna estimate ($0.50 and $4 per million).
   expect(await rows(db.store, a.ref.ws)).toEqual([{ try: 1, status: "settled", cost: (100 * 0.5 + 10 * 4) / 1e6, generation_id: null }]);
+});
+
+test("a call refused before any generation consumes no budget", async () => {
+  const db = await withDb();
+  const or = fakeServer({ models: { data: [listed("m")] } });
+  const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "k" }, upstream: or.url })], active: () => undefined, log: () => undefined });
+  stop.push(async () => {
+    models.close();
+    await or.stop();
+    await db.drop();
+  });
+  await models.refresh();
+  const a = await attempt(db.store);
+  // The whole day's limit fits this one estimate only if the refused try released its hold.
+  const step = modelStep(db.store, a, { limits: () => ({ dayUsd: 0.6, monthUsd: 100 }) });
+  or.reply({ status: 402, body: JSON.stringify({ error: { message: "insufficient credits" } }) }, { events: answer("ok", { cost: 0.01 }) });
+  await expect(step("model#1", { schema: Turn, estimateUsd: 0.5, call: modelCall(models, req("m"), ports(db.store, a.ref.ws)) })).rejects.toThrow();
+  expect(await step("model#1", { schema: Turn, estimateUsd: 0.5, call: modelCall(models, req("m"), ports(db.store, a.ref.ws)) })).toMatchObject({ kind: "final", text: "ok" });
+  expect(await rows(db.store, a.ref.ws)).toEqual([
+    { try: 1, status: "settled", cost: 0, generation_id: null },
+    { try: 2, status: "settled", cost: 0.01, generation_id: null },
+  ]);
 });
