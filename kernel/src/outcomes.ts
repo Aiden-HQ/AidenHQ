@@ -81,8 +81,11 @@ export function createPluginPost({ controlUrl, agentKey, postKey, timeoutMs = 30
       // A write outside the shared readers (cplimit.ts): reads after it never share an answer begun before it.
       wrote();
       const r = await call(keyOf(agent), "POST", `/api/plugins/${PLUGIN}/actions/post`, { companyId, params: { ...p, sig: signature(signKey, companyId, agent, p) } }).finally(wrote);
-      // A 5xx's body names the plugin's own failure; keep it so the caller's 502 can carry it (outcomes/cp).
-      const error = typeof r.json?.error === "string" ? r.json.error : r.json?.code ? String(r.json.code) : undefined;
+      // A 5xx's body names the plugin's own failure (`error`, or Paperclip's `{code, message}` envelope); keep the text so the
+      // caller's 502 can carry it (outcomes/cp). The code alone (`WORKER_ERROR`) says nothing about the cause.
+      const error = typeof r.json?.error === "string" ? r.json.error
+        : typeof r.json?.message === "string" ? r.json.message
+        : r.json?.code ? String(r.json.code) : undefined;
       const data: PluginPostData | undefined = r.json?.data;
       return { status: r.status, data, ...(error ? { error } : {}) };
     },
