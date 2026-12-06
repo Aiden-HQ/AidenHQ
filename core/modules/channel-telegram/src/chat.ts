@@ -1,0 +1,30 @@
+// The owner's messages from the paired chat, handed to an agent's chat as the owner's own words (the `reply` effect with
+// `agent`): `@<agent key> …` starts with that agent, anything else goes to Aiden. A forward's text is someone else's: it
+// lands as passed-on text, fenced, with the owner's line naming where it came from.
+type Delivered = { position: string; kind: string; actor: unknown; body: unknown };
+type Effect = { kind: "reply"; position: string; agent: string; body: string; passed?: string };
+
+const AIDEN = "chief-of-staff";
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string" && typeof v.kind === "string";
+
+export function chat(events: Delivered[]): Effect[] {
+  const out: Effect[] = [];
+  for (const e of events) {
+    if (e.kind !== "message" || !isMap(e.actor) || e.actor.attestedOwner !== true || !isMap(e.body) || typeof e.body.text !== "string" || !e.body.text.trim()) continue;
+    const text = e.body.text.trim();
+    const data = isMap(e.body.data) ? e.body.data : {};
+    if (typeof data.forwarded_from === "string") {
+      out.push({ kind: "reply", position: e.position, agent: AIDEN, body: `I forwarded a message from ${data.forwarded_from}.`, passed: text });
+      continue;
+    }
+    const to = /^@([a-z][a-z0-9-]{0,63})(?:\s+([\s\S]*))?$/.exec(text);
+    out.push({ kind: "reply", position: e.position, agent: to?.[1] ?? AIDEN, body: to?.[2]?.trim() || text });
+  }
+  return out;
+}
+
+export function handle(handler: string, input: unknown): Effect[] {
+  if (handler !== "owner_chat") throw new Error(`no handler ${handler}`);
+  return chat(isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : []);
+}

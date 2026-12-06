@@ -1,0 +1,140 @@
+// The Telegram bot on the real kernel: updates pushed through the source, pairing by a Board-minted code, and the owner's
+// messages landing on an agent's chat task as the owner's own words; plus `listen` against a fake getUpdates.
+import { afterEach, expect, test } from "bun:test";
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TaskId } from "../../../src/kinds/index.ts";
+import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { until } from "../../../test/until.ts";
+import { listen, type ListenHost } from "../src/updates.ts";
+
+const here = new URL("..", import.meta.url).pathname;
+const OWNER_CHAT = 5550001;
+
+let h: HostWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+});
+
+function root(): string {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-tg-"));
+  cpSync(here, join(dir, "channel-telegram"), { recursive: true, filter: (p) => !p.includes("/test") });
+  mkdirSync(join(dir, "board"));
+  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nname: board\ntitle: board\ndescription: A stand-in for the board module.\n");
+  return dir;
+}
+
+async function botWorld(): Promise<HostWorld> {
+  const x = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000 });
+  if (x.host.registry.refused.size || !x.host.registry.modules.has("channel-telegram")) throw new Error(`channel-telegram did not load: ${JSON.stringify([...x.host.registry.refused])}`);
+  await x.db.owner.tx(async (tx) => {
+    await tx.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'telegram_bot'", [x.ws]);
+    await tx.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'telegram_bot', 'default', '2020-01-01')", [x.ws]);
+  });
+  return x;
+}
+
+let id = 100;
+function message(x: HostWorld, m: { text: string; chat?: number; type?: string; forward?: Record<string, unknown> }) {
+  const api = x.core.sources;
+  if (!api) throw new Error("the bot's source did not load");
+  const chat = m.chat ?? OWNER_CHAT;
+  const update = { update_id: ++id, message: { message_id: id, date: 1765000000, chat: { id: chat, type: m.type ?? "private" }, from: { id: chat }, text: m.text, ...(m.forward ? { forward_origin: m.forward } : {}) } };
+  return api.push(x.ws, { source: "telegram_bot", account: "default" }, { type: "update", payload: { account: "default", update } }, { via: "replay" });
+}
+
+// An agent with its chat task, as the Board's chat would post to.
+async function chatOf(x: HostWorld, key: string): Promise<TaskId> {
+  const agent = await x.agent(key);
+  const task = await x.task(agent, { title: `Chat with ${key}` });
+  await x.settled(task);
+  await x.q("update core.agents set chat_task = $2 where id = $1", [agent, task]);
+  return task;
+}
+const said = (x: HostWorld, task: TaskId) => x.q("select body, authority from core.comments where task_id = $1 and kind = 'comment' order by at", [task]);
+const owner = (x: HostWorld) => x.q("select identity from core.connection_owners where connection = 'telegram_bot'");
+const pair = async (x: HostWorld) => {
+  const r = await x.host.pairing.mint("telegram_bot");
+  if ("kind" in r) throw new Error(`no code: ${r.why}`);
+  return r.code;
+};
+const settle = (x: HostWorld, what: string, check: () => Promise<boolean>) =>
+  until(what, async () => {
+    await x.core.pass();
+    return check();
+  });
+
+test("a minted code pairs the private chat that sends it, once", async () => {
+  h = await botWorld();
+  const x = h;
+  const code = await pair(x);
+  // A group can't pair, and a wrong code pairs nothing.
+  expect(await message(x, { text: `/start ${code}`, chat: -42, type: "group" })).toEqual({ committed: true });
+  await message(x, { text: "/start not-the-code" });
+  expect(await owner(x)).toEqual([]);
+  await message(x, { text: `/start ${code}` });
+  expect(await owner(x)).toEqual([{ identity: String(OWNER_CHAT) }]);
+  // The code is used up: another chat sending it later pairs nothing.
+  await message(x, { text: `/start ${code}`, chat: 777 });
+  expect(await owner(x)).toEqual([{ identity: String(OWNER_CHAT) }]);
+  // An expired code pairs nothing.
+  const late = await pair(x);
+  await x.db.owner.pool.query("update core.pairing_codes set expires_at = now() - interval '1 minute' where used_at is null");
+  await message(x, { text: `/start ${late}`, chat: 778 });
+  expect(await owner(x)).toEqual([{ identity: String(OWNER_CHAT) }]);
+  // A connection that does not attest its sender has no owner to pair.
+  expect(await x.host.pairing.mint("nope")).toMatchObject({ code: "unknown_connection" });
+}, 60_000);
+
+test("the owner's messages land on Aiden's chat, or the named agent's, as the owner's words; a forward is fenced", async () => {
+  h = await botWorld();
+  const x = h;
+  const aiden = await chatOf(x, "chief-of-staff");
+  const engineer = await chatOf(x, "engineer");
+  await message(x, { text: `/start ${await pair(x)}` });
+  await message(x, { text: "What's on today?" });
+  await message(x, { text: "@engineer is the build green?" });
+  await message(x, { text: "Can you sign off?", forward: { type: "user", sender_user: { first_name: "Dana", username: "dana" }, date: 1765000000 } });
+  // A stranger's message reaches no one.
+  await message(x, { text: "hello bot", chat: 999 });
+  await settle(x, "every message lands", async () => (await said(x, aiden)).length === 3 && (await said(x, engineer)).length === 1);
+  expect(await said(x, aiden)).toEqual([
+    { body: "What's on today?", authority: "owner" },
+    { body: "Can you sign off?", authority: "external" },
+    { body: "I forwarded a message from Dana (@dana), 2025-12-06T05:46:40.000Z.", authority: "owner" },
+  ]);
+  expect(await said(x, engineer)).toEqual([{ body: "is the build green?", authority: "owner" }]);
+  // An agent with no chat refuses the message, recorded where the owner can look.
+  await message(x, { text: "@ghost hi" });
+  await settle(x, "the refusal is recorded", async () => (await x.q("select 1 from core.dispositions where why like '%agent ghost has no chat%'")).length === 1);
+}, 60_000);
+
+test("listen long-polls from its position and pushes each update with its account until its lease ends", async () => {
+  const ctrl = new AbortController();
+  const urls: string[] = [];
+  const pushed: unknown[] = [];
+  const pages = [[{ update_id: 7 }, { update_id: 8 }], []];
+  const ctx: ListenHost = {
+    call: { signal: ctrl.signal },
+    http: {
+      fetch: async (r) => {
+        urls.push(`${r.credential ? "cred " : ""}${r.url}`);
+        const result = pages.shift() ?? [];
+        if (!pages.length) ctrl.abort();
+        return { status: 200, headers: {}, body: JSON.stringify({ ok: true, result }) };
+      },
+    },
+    host: async (fn, args) => pushed.push([fn, args]),
+  };
+  await listen({ account: "default", position: "7" }, ctx);
+  expect(urls.map((u) => u.replace(/&allowed_updates=.*/, ""))).toEqual([
+    "cred https://api.telegram.org/bot<token>/getUpdates?timeout=25&offset=7",
+    "cred https://api.telegram.org/bot<token>/getUpdates?timeout=25&offset=9",
+  ]);
+  expect(pushed).toEqual([
+    ["sources.push", { type: "update", payload: { account: "default", update: { update_id: 7 } } }],
+    ["sources.push", { type: "update", payload: { account: "default", update: { update_id: 8 } } }],
+  ]);
+});

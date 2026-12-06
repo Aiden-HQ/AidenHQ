@@ -42,8 +42,10 @@ export const Effect = z.discriminatedUnion("kind", [
   // The owner's own reply from a source (a Slack tap), authored as the event's attested owner: refused unless that event
   // carries owner authority. With `wait`, it answers only that wait while the task still waits on it; without, it never
   // answers a question the task is waiting on the owner for. Its outcome comes back to the module alone, as its own `reply.outcome`
-  // event (`{ position, task, outcome: "applied" | "refused", why? }`).
-  z.strictObject({ kind: z.literal("reply"), position, task: TaskId, wait: z.string().min(1).optional(), body: z.string().min(1).max(100_000) }),
+  // event (`{ position, task, outcome: "applied" | "refused", why? }`). With `agent` (a key) in place of `task`, it is the
+  // owner's chat message to that agent, on its chat task, as the Board's chat posts it. `passed` is someone else's text
+  // the owner passed on (a forward): it lands first, as its own comment from the connection, not the owner, so it is fenced.
+  z.strictObject({ kind: z.literal("reply"), position, task: TaskId.optional(), agent: z.string().min(1).optional(), wait: z.string().min(1).optional(), body: z.string().min(1).max(100_000), passed: z.string().min(1).max(100_000).optional() }),
   z.strictObject({ kind: z.literal("emit"), position, event: z.string().min(1).max(200), body: z.unknown() }),
   z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown() }),
 ]);
@@ -590,31 +592,37 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         // Only an attested owner's own message on a source speaks as the owner, and only through the module that owns
         // that connection (it already supplies those events' text and owner flag), so the effect adds no authority.
         const owner = ev.actor.kind === "connector" && owns(ev.actor.connection) && (await authorityFor(w, ev.actor)) === "owner";
-        const row = await w.tx.query("select assignee_agent_id, waiting_on from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, e.task]);
-        const waitingOn = z.object({ kind: z.string(), wait: z.string(), requester: z.object({ kind: z.string() }).optional() }).nullable().catch(null).parse(row.rows[0]?.waiting_on ?? null);
+        const chat = e.task === undefined && e.agent !== undefined ? await w.tx.query("select chat_task from core.agents where workspace_id = $1 and key = $2 and enabled", [w.ws, e.agent]) : undefined;
+        const task = e.task ?? TaskId.optional().catch(undefined).parse(chat?.rows[0]?.chat_task ?? undefined);
+        const row = task ? await w.tx.query("select assignee_agent_id, waiting_on from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]) : undefined;
+        const waitingOn = z.object({ kind: z.string(), wait: z.string(), requester: z.object({ kind: z.string() }).optional() }).nullable().catch(null).parse(row?.rows[0]?.waiting_on ?? null);
         const why = !owner
           ? "its event does not carry the owner's authority"
-          : !row.rowCount
-            ? `no task ${e.task}`
-            : e.wait !== undefined && waitingOn?.wait !== e.wait
-              ? `task ${e.task} no longer waits on ${e.wait}`
-              : e.wait === undefined && waitingOn?.kind === "reply" && waitingOn.requester?.kind === "owner"
-                ? `task ${e.task} waits on the owner's answer to a question this reply does not name`
-                : undefined;
+          : (e.task === undefined) === (e.agent === undefined) || (e.agent !== undefined && e.wait !== undefined)
+            ? "a reply names one task, or one agent's chat without a wait"
+            : !task || !row?.rowCount
+              ? e.agent !== undefined ? `agent ${e.agent} has no chat` : `no task ${e.task}`
+              : e.wait !== undefined && waitingOn?.wait !== e.wait
+                ? `task ${task} no longer waits on ${e.wait}`
+                : e.task !== undefined && e.wait === undefined && waitingOn?.kind === "reply" && waitingOn.requester?.kind === "owner"
+                  ? `task ${task} waits on the owner's answer to a question this reply does not name`
+                  : undefined;
         // One reply per event and ordinal, whoever delivers it: a replay of an event whose reply already landed adds nothing.
         const rk = `sub:${s.id}:${e.position}:${n}:reply`;
         if ((await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, rk])).rowCount) break;
         // The module hears how its reply ended (its own emitted event), so it can show it where the owner answered.
         const outcome = (o: { outcome: "applied" } | { outcome: "refused"; why: string }) =>
-          append(w.tx, w.ws, { source: s.module, sourceId: `${rk}:${o.outcome}`, kind: RECEIPT, actor: { kind: "system" }, body: { position: e.position, task: e.task, ...o } });
-        if (why) {
-          await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: reply refused: ${why}`, position: BigInt(e.position) });
-          await outcome({ outcome: "refused", why });
+          append(w.tx, w.ws, { source: s.module, sourceId: `${rk}:${o.outcome}`, kind: RECEIPT, actor: { kind: "system" }, body: { position: e.position, task: task ?? null, ...o } });
+        if (why || !task) {
+          const reason = why ?? "no task";
+          await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: reply refused: ${reason}`, position: BigInt(e.position) });
+          await outcome({ outcome: "refused", why: reason });
           break;
         }
-        const assignee = AgentId.nullable().parse(row.rows[0]?.assignee_agent_id ?? null);
-        if (assignee) targets.set(`${assignee}:${e.task}`, { agent: assignee, task: e.task });
-        await comment(w, e.task, { body: e.body, by: ev.actor, effect: { key: rk, item }, hold: true });
+        const assignee = AgentId.nullable().parse(row?.rows[0]?.assignee_agent_id ?? null);
+        if (assignee) targets.set(`${assignee}:${task}`, { agent: assignee, task });
+        if (e.passed !== undefined && ev.actor.kind === "connector") await comment(w, task, { body: e.passed, by: { ...ev.actor, attestedOwner: false }, effect: { key: `${rk}:passed`, item }, hold: true });
+        await comment(w, task, { body: e.body, by: ev.actor, effect: { key: rk, item }, hold: true });
         await outcome({ outcome: "applied" });
         break;
       }

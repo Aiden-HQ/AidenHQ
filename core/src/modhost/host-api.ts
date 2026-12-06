@@ -8,10 +8,12 @@ import type { Store } from "../store/index.ts";
 import type { ModDb, Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
-import { TOKEN_SLOT } from "./executor.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 
 // The kernel's side of a connection credential (Task 6 binds the store): the headers to send for one account.
+// Where a `path_token` connection's token goes in a path (`/bot<token>/getUpdates`, URL-encoded): the kernel fills it, for a
+// planned write (the executor) and a module's read alike, so the worker never holds the token.
+export const TOKEN_SLOT = "%3Ctoken%3E";
 // A `path_token` connection's token is not a header: `pathToken` gives it for the kernel to fill the URL's `<token>` slot.
 export type Credentials = {
   headers(c: { connection: string; account: string }): Promise<Record<string, string> | undefined>;
@@ -122,7 +124,8 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
       // The token goes only into the path's `<token>` slot (`/bot<token>/getUpdates`), filled here and never seen by the worker.
       if (!url.pathname.includes(TOKEN_SLOT)) refuse(`a request on ${bound.connection} names its token as <token> in the path`);
       token = (await d.credentials.pathToken?.(bound)) ?? missing();
-      url.pathname = url.pathname.split(TOKEN_SLOT).join(encodeURIComponent(token));
+      // The same spelling the executor sends: the token's `:` stays literal, as Telegram expects.
+      url.pathname = url.pathname.split(TOKEN_SLOT).join(encodeURIComponent(token).replace(/%3A/gi, ":"));
     } else {
       const creds = (await d.credentials.headers(bound)) ?? missing();
       for (const k of Object.keys(creds)) if (Object.keys(headers).some((h) => h.toLowerCase() === k.toLowerCase())) refuse(`header ${k} is the kernel's to set`);

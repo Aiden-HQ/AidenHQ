@@ -112,6 +112,34 @@ test("vendor write credential never leaves through module http", async () => {
   expect(seen).toEqual([{ method: "POST", path: "/search", auth: "Bearer vendor-token-a", body: '{"q":"x"}' }]);
 }, 30_000);
 
+test("a path-token read gets its token in the path's slot, never in the worker's sight", async () => {
+  const local = mkdtempSync(join(tmpdir(), "ahq-tok-"));
+  mkdirSync(join(local, "tok", "src"), { recursive: true });
+  writeFileSync(join(local, "tok", "manifest.yaml"), `protocol: 2
+name: tok
+title: tok
+description: A path-token connection.
+worker: { entry: src/main.ts }
+connections:
+  tokened:
+    transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token } }
+    tools: { read: [get] }
+`);
+  writeFileSync(join(local, "tok", "src", "main.ts"), `export default { tools: { tokened: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
+  h = await hostWorld({ dirs: { local }, net: net(), pathTokens: { "tokened/default": "123:secret-token" } });
+  const get = async (url: string) => {
+    const r = await (h as HostWorld).host.workers.invoke("tok", "tool:tokened.get", { url }, 10_000, { bound: { connection: "tokened", account: "default" } });
+    if (!("ok" in r)) throw new Error(`the tool did not answer: ${JSON.stringify(r)}`);
+    return r.value;
+  };
+  // The vendor sees the token in the path; the answer echoing that path comes back redacted.
+  expect(await get(at("/bot<token>/getMe"))).toMatchObject({ ok: { status: 200, body: expect.stringContaining("/bot<redacted>/getMe") } });
+  expect(seen.map((x) => x.path)).toEqual(["/bot123:secret-token/getMe"]);
+  // A request naming no slot carries no token.
+  expect(await get(at("/getMe"))).toEqual({ error: expect.stringContaining("names its token as <token> in the path") });
+  expect(seen.length).toBe(1);
+}, 30_000);
+
 test("credentials follow the invocation", async () => {
   h = await hostWorld({ net: net(), credentials: { "probe-vendor/a": { authorization: "Bearer a" }, "probe-vendor/b": { authorization: "Bearer b" } } });
   const r = await results(probe(h, [

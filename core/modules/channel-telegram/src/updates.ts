@@ -1,0 +1,71 @@
+// The bot's updates as a pushed source. `listen` long-polls getUpdates (the kernel fills the bot token into the path) and
+// pushes each update with its account; `webhook` maps one: `/start <code>` in a private chat redeems a pairing code, and
+// a message in the owner's paired private chat becomes a `message` event from the owner. Nothing else is kept.
+import type { HostApi, Item, SourceDecl } from "@aidenhq/core-sdk";
+
+const CONNECTION = "telegram_bot";
+const POLL_S = 25;
+
+export const DECL: SourceDecl = { name: CONNECTION, tables: [], cursor: "token", historyDays: 0, everyMs: 0 };
+
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const str = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
+
+// What listen reaches of the host: its call's signal, the kernel's fetch and `sources.push`.
+export type ListenHost = Pick<HostApi, "http" | "host"> & { call: Pick<HostApi["call"], "signal"> };
+
+export async function listen(input: unknown, ctx: ListenHost): Promise<void> {
+  const account = isMap(input) ? str(input.account) : "";
+  let offset = isMap(input) && typeof input.position === "string" && /^\d+$/.test(input.position) ? input.position : "0";
+  while (!ctx.call.signal.aborted) {
+    const url = `https://api.telegram.org/bot<token>/getUpdates?timeout=${POLL_S}&offset=${offset}&allowed_updates=${encodeURIComponent('["message"]')}`;
+    const res = await ctx.http.fetch({ url, credential: true });
+    const body: unknown = JSON.parse(res.body);
+    if (!isMap(body) || body.ok !== true || !Array.isArray(body.result)) throw new Error(`getUpdates answered ${res.status}: ${res.body.slice(0, 200)}`);
+    for (const update of body.result) {
+      if (!isMap(update) || typeof update.update_id !== "number") continue;
+      await ctx.host("sources.push", { type: "update", payload: { account, update } });
+      offset = String(update.update_id + 1);
+    }
+  }
+}
+
+// A forward's origin as one line: who sent it first, and when.
+function origin(f: Record<string, unknown>): string {
+  const u = isMap(f.sender_user) ? f.sender_user : {};
+  const name = [str(u.first_name), str(u.last_name)].filter(Boolean).join(" ") + (u.username ? ` (@${str(u.username)})` : "");
+  const chat = isMap(f.chat) ? str(f.chat.title) : isMap(f.sender_chat) ? str(f.sender_chat.title) : "";
+  const who = name || str(f.sender_user_name) || chat || "someone";
+  return typeof f.date === "number" ? `${who}, ${new Date(f.date * 1000).toISOString()}` : who;
+}
+
+export async function webhook(input: unknown, ctx: HostApi): Promise<{ account: string; scope: string; items: Item[]; position: string }> {
+  const env = isMap(input) && isMap(input.envelope) ? input.envelope : {};
+  const p = isMap(env.payload) ? env.payload : {};
+  const u = isMap(p.update) ? p.update : {};
+  const account = str(p.account);
+  const position = String(Number(u.update_id) + 1);
+  const msg = isMap(u.message) ? u.message : {};
+  const chat = isMap(msg.chat) ? msg.chat : {};
+  const chatId = str(chat.id);
+  const none = { account, scope: chatId || "bot", items: [], position };
+  // Only a private chat pairs or speaks as the owner: in a group, the chat would let every member in.
+  if (chat.type !== "private" || !chatId) return none;
+  const text = str(msg.text) || str(msg.caption);
+  const start = /^\/start\s+(\S{1,100})\s*$/.exec(text);
+  if (start?.[1]) {
+    await ctx.host("pairing.redeem", { connection: CONNECTION, code: start[1], identity: chatId });
+    return none;
+  }
+  const owner = await ctx.host("pairing.owner", { connection: CONNECTION });
+  if (!isMap(owner) || owner.identity !== chatId || !text) return none;
+  const f = isMap(msg.forward_origin) ? msg.forward_origin : undefined;
+  const at = typeof msg.date === "number" ? new Date(msg.date * 1000).toISOString() : new Date().toISOString();
+  const from = isMap(msg.from) ? str(msg.from.id) : chatId;
+  return {
+    account,
+    scope: chatId,
+    position,
+    items: [{ at, events: [{ id: `message:${str(u.update_id)}`, kind: "message", resource: chatId, author: from, text, from_owner: true, ...(f ? { data: { forwarded_from: origin(f) } } : {}) }] }],
+  };
+}

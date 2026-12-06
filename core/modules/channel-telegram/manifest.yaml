@@ -22,6 +22,17 @@ connections:
         none: notices to the owner's own paired chat
     channel:
       send: send_notice
+    # The owner's paired private chat is the owner: pairing (`/start <code>`) records which chat that is.
+    attests: true
+# The bot's updates: `listen` long-polls getUpdates and pushes each one; the owner's messages reach the subscriber, which
+# hands them to an agent's chat (src/chat.ts). Pairing codes are redeemed in the same mapping.
+worker: { entry: src/worker.ts }
+sources:
+  telegram_bot: { connection: telegram_bot }
+subscribes:
+  telegram_bot:
+    handler: owner_chat
+    filter: { kind: [message] }
 setup_flows:
   - id: phone
     label: Aiden on your phone
