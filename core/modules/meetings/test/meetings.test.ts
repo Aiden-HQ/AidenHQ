@@ -318,3 +318,24 @@ test("each publication's actions stay readable by the revision its event named, 
   await run(h, [{ tool: "meeting_resolve", args: { source_id: v2, choice: "ignore" } }]);
   expect(await store(h, "select deleted from mod_meetings.meetings")).toEqual([{ deleted: true }]);
 }, 60_000);
+
+test("a newer revision published on another meeting retires the meeting only the older one held up", async () => {
+  h = await meetingsWorld();
+  const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  const v1 = String(first?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: v1, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: v1, extraction: EXTRACTION } },
+  ]);
+  const [second] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  const v2 = String(second?.source_id);
+  const [, pub] = await run(h, [
+    { tool: "meeting_resolve", args: { source_id: v2, choice: "unscheduled", note: "Coffee with Dana about the press note" } },
+    { tool: "meeting_publish", args: { source_id: v2, extraction: EXTRACTION, title: "Coffee with Dana" } },
+  ]);
+  expect(pub).toMatchObject({ state: "published", title: "Coffee with Dana" });
+  expect(await store(h, "select id, deleted from mod_meetings.meetings order by id")).toEqual([
+    { id: "evt-1", deleted: true },
+    { id: `unscheduled:${v2}`, deleted: false },
+  ]);
+}, 60_000);

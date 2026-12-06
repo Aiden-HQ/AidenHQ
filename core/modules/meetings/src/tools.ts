@@ -8,7 +8,7 @@ import { type Action, type Extraction, hasUsableText, inline, keyedActions, stub
 import { renderNote } from "./note.ts";
 import { parseMeetDocTitle } from "./parse.ts";
 import { dateRulesOut, decide, fitsWindow, MATCHING, type MatchConfig, scoreCandidates } from "./score.ts";
-import { decision, isMap, link, lockFile, lockRevs, meeting, meetingOfSource, type Meeting, type Query, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
+import { decision, isMap, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
 import { localParts, MINUTE, toIso } from "./time.ts";
 import type { CalendarEvent, MatchHints, ScoredCandidate, SourceEvidence } from "./types.ts";
 
@@ -411,13 +411,18 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ source_id: string; extraction?: Extraction; title?: string }>(input);
   const { cfg } = await owner(ctx);
   return ctx.db.tx(async ({ query: q }) => {
-    // The file's lock before any read: a registration or another publish of the same file waits, so the checks below hold.
+    // The file's lock before any read: a registration or another publish of the same file waits, so the revision checks hold.
     const { rows: f } = await q("select file_id from sources where id = $1", [a.source_id]);
     if (f[0]) await lockFile(q, String(f[0].file_id));
     const s = await source(q, a.source_id);
     if (!s) refuse(`no source ${a.source_id}`);
     const d = await decision(q, s.id);
-    const m = await meetingOfSource(q, s.id);
+    const linked = await meetingOfSource(q, s.id);
+    // The revision lock, then the meeting's row: publishes, corrections and retirements run one after another (each from
+    // the other's result), always in the order every meetings write takes them.
+    await lockRevs(q);
+    if (linked) await q("select 1 from meetings where id = $1 for update", [linked.id]);
+    const m = linked ? await meeting(q, linked.id) : undefined;
     if (!d || d.status !== "matched" || !m) refuse("this source is not matched to a meeting: nothing may be written");
     if (s.status === "superseded" || s.status === "ignored") refuse(`this source revision is ${s.status}`);
     // A newer revision of the same file wins, whichever run gets here first.
@@ -439,6 +444,10 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
     await setStatus(q, s.id, "processed");
     // The file's earlier published revisions are now this one.
     await q("update sources set status = 'superseded' where file_id = $1 and seq < $2 and status in ('matched', 'processed')", [s.file_id, s.seq]);
+    // A meeting only the file's older revisions held up (they matched another occurrence) retires with them, whenever those
+    // revisions were superseded.
+    const { rows: left } = await q("select distinct l.meeting_id from meeting_sources l join sources o on o.id = l.source_id where o.file_id = $1 and o.seq < $2 and l.meeting_id <> $3", [s.file_id, s.seq, m.id]);
+    for (const r of left) await orphan(q, String(r.meeting_id));
     const changed = await saveNote(q, m, title, x, cfg.timezone);
     return { source_id: s.id, meeting_id: m.id, title, actions: x.actions.length, state: changed ? "published" : "unchanged" };
   });
@@ -472,6 +481,8 @@ async function correct(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ meeting_id: string; find: string; replace: string }>(input);
   const { cfg } = await owner(ctx);
   return ctx.db.tx(async ({ query: q }) => {
+    await lockRevs(q);
+    await q("select 1 from meetings where id = $1 for update", [a.meeting_id]);
     const m = await meeting(q, a.meeting_id);
     if (!m?.published_at || !m.extraction) refuse(`meeting ${a.meeting_id} has no published note`);
     // Prose only, on the decoded values: the title and the extraction's text fields. Kinds, deadlines and action keys stay,

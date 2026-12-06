@@ -173,7 +173,8 @@ export async function lockFile(q: Query, fileId: string): Promise<void> {
   await q("select pg_advisory_xact_lock(hashtext('mod_meetings.file:' || $1))", [fileId]);
 }
 
-async function orphan(q: Query, meetingId: string): Promise<void> {
+/** Tombstones a published meeting that no live source holds up any more. */
+export async function orphan(q: Query, meetingId: string): Promise<void> {
   // A superseded or ignored revision's link no longer holds the meeting up.
   const left = await q("select 1 from meeting_sources l join sources s on s.id = l.source_id where l.meeting_id = $1 and s.status not in ('superseded', 'ignored') limit 1", [meetingId]);
   if (!left.rowCount) await lockRevs(q);
