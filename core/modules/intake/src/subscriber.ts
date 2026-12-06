@@ -29,7 +29,8 @@ function isDelivered(v: unknown): v is Delivered {
 /** The item a delivered event carries: the source event in its body; the kernel's attestation says when the owner sent it. */
 export function itemOf(e: Delivered): Ev | undefined {
   if (!isMap(e.body)) return undefined;
-  const ev = asEv({ connection: e.connection ?? e.source, kind: e.kind, ...e.body });
+  // The kernel's connection and kind win over anything the body carries.
+  const ev = asEv({ ...e.body, connection: e.connection ?? e.source, kind: e.kind });
   if (!ev) return undefined;
   const actor = isMap(e.actor) ? e.actor : {};
   if (actor.attestedOwner === true || actor.kind === "owner") ev.from_owner = true;
@@ -164,9 +165,9 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
   return ctx.db.tx(async ({ query: q }) => {
     const all: Effect[] = [];
     for (const e of events) {
-      const prior = (await q("select effects from deliveries where position = $1", [e.position])).rows[0];
+      const prior = (await q("select effects from deliveries where handler = $1 and position = $2", [handler, e.position])).rows[0];
       const out = prior ? (Array.isArray(prior.effects) ? prior.effects.filter(isMap).flatMap(asOut) : []) : handler === "batch" ? await onItem(q, b, e) : await onTask(q, e);
-      if (!prior) await q("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(out)]);
+      if (!prior) await q("insert into deliveries (handler, position, effects) values ($1, $2, $3)", [handler, e.position, JSON.stringify(out)]);
       all.push(...out.map((o) => ({ position: e.position, ...o })));
     }
     return all;

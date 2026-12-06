@@ -69,7 +69,7 @@ create table day0 (connection text primary key, first timestamptz not null, done
 create table proposals (key text primary key, state text not null check (state in ('proposed', 'active', 'dropped')), after timestamptz not null default now());
 
 -- Each delivered event's effects, written with its rows: a re-run of a batch returns them again, never new ones.
-create table deliveries (position text primary key, effects jsonb not null, at timestamptz not null default now());
+create table deliveries (handler text not null, position text not null, effects jsonb not null, at timestamptz not null default now(), primary key (handler, position));
 
 -- A filed task's number and id, from the core's task events: notes name the id, agents and markers the number.
 create table tasks (number text primary key, id uuid not null);
