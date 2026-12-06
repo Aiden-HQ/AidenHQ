@@ -316,16 +316,14 @@ test("a push is classified and reviewed against the default branch, with its dif
   await git(r.work, "push", "-q", join(r.remotes, "demo.git"), "topic:refs/heads/topic");
   const from = await git(r.work, "rev-parse", "HEAD");
   const branch = `agent/${p.number}/on-topic`;
-  await session(r, { id: "sbx_inh", task: p.task, agent: p.agent, branch, from, files: { "NOTES": "x\n", "logo.png": "\u0000\u0001png" } });
+  await session(r, { id: "sbx_inh", task: p.task, agent: p.agent, branch, from, files: { "NOTES": "x\n" } });
   await p.push({ name: "a", session: "sbx_inh" }, { name: "b", tool: "push_reviewed", session: "sbx_inh" });
   expect(code(p.got.get("a"))).toBe("needs_review");
   expect(r.reviews).toEqual(["push_reviewed"]);
   const seen = r.reviewed[0] as { reviewed: boolean; diff: string };
   expect(seen.reviewed).toBe(true);
   expect(seen.diff).toContain(".github/workflows/ci.yml");
-  // A binary file reaches the reviewer whole and NUL-free.
-  expect(seen.diff).toContain("GIT binary patch");
-  expect(seen.diff.includes("\u0000")).toBe(false);
+
   expect(await tip(r, branch)).toBeNull();
 }, 60_000);
 
@@ -373,4 +371,15 @@ test("a PR opened while the push waits in the queue stops it", async () => {
   expect(p.got.get("p1")).toMatchObject({ kind: "failed", error: expect.stringContaining("no longer allowed") });
   expect(n).toBe(3);
   expect(await tip(r, branch)).toBeNull();
+}, 60_000);
+
+test("a reviewed push with a binary file is refused, and an unreviewed one lands it", async () => {
+  const r = await setup();
+  const p = await pusher(r);
+  await session(r, { id: "sbx_bin_ci", task: p.task, agent: p.agent, branch: `agent/${p.number}/bin-ci`, files: { ".github/workflows/ci.yml": "on: push\n", "logo.png": "\u0000\u0001png" } });
+  const head = await session(r, { id: "sbx_bin", task: p.task, agent: p.agent, branch: `agent/${p.number}/bin`, files: { "logo.png": "\u0000\u0001png" } });
+  await p.push({ name: "a", tool: "push_reviewed", session: "sbx_bin_ci" }, { name: "b", session: "sbx_bin" });
+  expect(code(p.got.get("a"))).toBe("binary_in_review");
+  expect(code(p.got.get("b"))).toBe("ok");
+  expect(await tip(r, `agent/${p.number}/bin`)).toBe(head);
 }, 60_000);

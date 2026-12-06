@@ -67,6 +67,13 @@ export function openPrFacts(codeHost: CodeHost): PublishFacts {
   };
 }
 
+// A push lands on the session's own repo and branch; one onto a PR whose head lives elsewhere is 3b's.
+function headElsewhere(facts: Awaited<ReturnType<PublishFacts["facts"]>>, repo: string, branch: string): Refusal | undefined {
+  const s = facts.ship;
+  if (!s || !((s.headRepo && s.headRepo.toLowerCase() !== repo.toLowerCase()) || (s.headRef !== undefined && s.headRef !== branch))) return undefined;
+  return refuse("ship_fork", `that PR's head is ${s.headRepo ?? repo} \`${s.headRef ?? branch}\`, not this session's branch: nothing was pushed`);
+}
+
 export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal>; executor: Executor } {
   const { store, git } = d;
 
@@ -115,10 +122,8 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     const remoteBefore = (await git.resolve(repo, `refs/heads/${branch}`)) ?? null;
     if (remoteBefore && !(await git.descends(repo, remoteBefore, head))) return refuse("branch_moved", `${branch} moved to ${remoteBefore.slice(0, 12)}, which the session's head does not contain: continue the session from the remote head`);
     const facts = await d.facts.facts(repo, branch, s.task);
-    // A push lands on the session's own repo and branch; one onto a PR whose head lives elsewhere is 3b's.
-    if (facts.ship && ((facts.ship.headRepo && facts.ship.headRepo.toLowerCase() !== repo.toLowerCase()) || (facts.ship.headRef !== undefined && facts.ship.headRef !== branch))) {
-      return refuse("ship_fork", `that PR's head is ${facts.ship.headRepo ?? repo} \`${facts.ship.headRef ?? branch}\`, not this session's branch: nothing was pushed`);
-    }
+    const fork = headElsewhere(facts, repo, branch);
+    if (fork) return fork;
     const defaultBranch = await d.codeHost.defaultBranch(repo);
     const mb = await git.mergeBase(repo, head, defaultBranch);
     const bases = [mb, ...(remoteBefore && remoteBefore !== mb ? [remoteBefore] : [])];
@@ -198,6 +203,8 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     if (reviewed && c.tool === "push") return refuse("needs_review", `this push needs review (${tier1.map((x) => x.reason).join("; ")}): call code.push_reviewed`);
     if (!reviewed && c.tool === "push_reviewed") return refuse("no_review_needed", "nothing in this push needs review: call code.push");
     if (reviewed && p.cut) return refuse("too_large_to_review", `this push's diff is over ${DIFF_MAX} characters, more than its review reads whole: push smaller sessions`);
+    // The reviewer reads text: a binary file's encoded patch is not content it can judge.
+    if (reviewed && /^GIT binary patch$/m.test(p.diff)) return refuse("binary_in_review", "this push needs review and changes a binary file, which the review can't read: push the binary change separately, outside .github/ and the default branch");
     const workflows = p.files.some((f) => WORKFLOWS.test(f));
     return { args: Prepared.parse({ session: id, repo, branch, head, remoteBefore: p.remoteBefore, bases: p.bases, workflows, reviewed, ...(reviewed ? { diff: p.diff } : {}) }) };
   }
@@ -249,7 +256,10 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
         const s = await standing(w.ws, id, ready.owner);
         if ("kind" in s) return s.why;
         // Who owns the branch's open PRs, read again: a PR opened while the push waited is never pushed onto unverified.
-        const parts = ready.rules(await d.facts.facts(repo, branch, TaskId.parse(ready.task)));
+        const fresh = await d.facts.facts(repo, branch, TaskId.parse(ready.task));
+        const fork = headElsewhere(fresh, repo, branch);
+        if (fork) return fork.why;
+        const parts = ready.rules(fresh);
         const refused = parts.find((x) => x.reject);
         if (refused) return `the push is no longer allowed: ${refused.reason}`;
         return parts.some((x) => x.tier === 1) !== ready.p.reviewed ? "the push's review tier changed since it was prepared: push again" : undefined;
