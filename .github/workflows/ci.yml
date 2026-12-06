@@ -149,6 +149,13 @@ jobs:
         uses: ./.github/actions/bun
         with:
           cache: core-pg
+      # A merge train's migration order is judged against main (a pull request has HEAD^1 and a push to main its own parent).
+      - name: Fetch main
+        if: startsWith(github.ref, 'refs/heads/merge-train/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
       - run: docker compose -f core/compose.dev.yaml up -d --wait
       # The module sandbox tests fail, never skip, on Linux without bubblewrap. Hosted Ubuntu restricts unprivileged user
       # namespaces through AppArmor, so bwrap gets a profile that lets it create them.

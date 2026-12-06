@@ -475,11 +475,17 @@ test("skip_if_active: an overlapping slot is skipped and recorded, a slot after 
   await s.pass();
   expect(await titles()).toHaveLength(1);
   expect(await w.events("schedule.skipped")).toHaveLength(4);
+  const second = latch();
+  w.bodies.set(a, async () => {
+    await second.promise;
+    return {};
+  });
   gate.resolve();
   const [first] = await titles();
   await w.settled(first as TaskId);
   at = new Date(minute + 120_000);
   await s.pass();
+  second.resolve();
   await s.close();
   // Both lines are due again: one files, the other sees it running.
   expect(await titles()).toHaveLength(2);
