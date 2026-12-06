@@ -144,23 +144,30 @@ export function createRefresher(o: TokenPorts): (stale: string) => Promise<Token
     const j: unknown = await r.json().catch(() => ({}));
     // A sign-in completed while this ran replaced the login: its tokens stand, this answer (for the old one) is dropped.
     const now = read(o.store);
-    if (now?.access_token !== t.access_token) return now ?? t;
+    if (now?.access_token !== t.access_token) {
+      if (!usable(now)) throw new RefreshError(true, "the ChatGPT login was removed");
+      return now;
+    }
     // The token endpoint's rate limit: the refresh token is still good.
     if (r.status === 429) throw new RefreshError(false, "OpenAI is rate-limiting token refreshes");
     const next = r.ok ? tokenSet(j, o.now(), t) : undefined;
     if (!next) {
       const f = RefreshFailure.safeParse(j);
       const e = f.success ? f.data.error : undefined;
-      const code = typeof e === "string" ? e : (e?.code ?? e?.type ?? "");
-      if (TERMINAL.has(code) || r.status === 401 || r.status === 403) {
+      const said = typeof e === "string" ? e : (e?.code ?? e?.type ?? "");
+      // Only a known code is repeated: the endpoint's free text could echo a credential.
+      const code = TERMINAL.has(said) ? said : "";
+      if (code || r.status === 401 || r.status === 403) {
         write(o.store, { ...t, revoked: true, access_token: "", refresh_token: "" });
         o.log("chatgpt login ended", { code: code || r.status });
         throw new RefreshError(true, `the ChatGPT login ended (${code || r.status})`);
       }
       throw new RefreshError(false, `the token refresh answered ${r.status}`);
     }
-    // A refresh answered for another workspace or member is never saved: this login stays as it was.
-    if (!same(next, t)) throw new AccountChanged("the ChatGPT refresh answered for another account");
+    // The new token must name its own workspace and member, and they must be this login's; otherwise nothing is saved.
+    const own = authOf(next.access_token).chatgpt_account_id;
+    const sub = str(claims(next.access_token)["sub"]);
+    if (!own || !sub || own !== t.account_id || !same(next, t)) throw new AccountChanged("the ChatGPT refresh answered for another account");
     write(o.store, next);
     return next;
   };

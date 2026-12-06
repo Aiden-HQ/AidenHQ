@@ -137,6 +137,8 @@ export function createModels(o: ModelsOptions): Models {
       if (gen) await x.stamp(gen);
       if (!res.ok) {
         const text = await res.text().catch(() => "");
+        // A body that went quiet says nothing about the refusal: it is a passing failure, and the hold stays.
+        if (idle.signal.aborted) throw new ModelError("transient", "the model's error answer went quiet");
         if (!gen) await x.release();
         const c = p.classify(res.status, text);
         throw new ModelError(c.kind, c.message, c.resetAt);
@@ -189,8 +191,9 @@ export function createModels(o: ModelsOptions): Models {
       return { usd: inUsd + perOut * maxOutput, maxOutput };
     },
     async trueUp(gen) {
-      const { p } = current();
-      return p.trueUp ? p.trueUp(gen) : undefined;
+      // Generation ids are issued by the one provider that reads them back, whichever is active now.
+      const p = o.providers.find((x) => x.trueUp);
+      return p?.trueUp ? p.trueUp(gen) : undefined;
     },
     resolve(modelOrRole) {
       const { p, prices, override } = current();

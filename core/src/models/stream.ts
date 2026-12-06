@@ -47,6 +47,7 @@ const FnCall = z.looseObject({
 type StreamResult = { turn: Turn; model: string; tokens: Tokens; costUsd?: number; usage: boolean };
 
 export const GENERATION = /^gen-[\w-]{1,190}$/;
+const GenId = /"id"\s*:\s*"(gen-[\w-]{1,190})"/;
 
 const eventData = (raw: string) =>
   raw
@@ -69,7 +70,6 @@ export async function readStream(
   const tokens: Tokens = { input: 0, cached: 0, output: 0 };
   let costUsd: number | undefined;
   let reported = false;
-  let gen: string | undefined;
   let stamped = false;
 
   const handle = (data: string) => {
@@ -83,7 +83,6 @@ export async function readStream(
     const parsed = Event.safeParse(raw);
     if (!parsed.success) return;
     const e = parsed.data;
-    if (!gen && e.response?.id && GENERATION.test(e.response.id)) gen = e.response.id;
     if (e.type === "response.output_text.delta" && typeof e.delta === "string") {
       text += e.delta;
       o.onText?.(e.delta);
@@ -120,12 +119,14 @@ export async function readStream(
       const events = buf.split(/\r?\n\r?\n/);
       buf = r.done ? "" : (events.pop() ?? "");
       for (const ev of events) {
-        handle(eventData(ev));
-        // A generation id first seen in an event is stamped before any later event is handled.
-        if (gen && !stamped) {
+        const data = eventData(ev);
+        // A generation id first seen in an event is stamped before that event is handled, even a failure.
+        const id = stamped ? undefined : GenId.exec(data)?.[1];
+        if (id) {
           stamped = true;
-          await o.generation(gen);
+          await o.generation(id);
         }
+        handle(data);
       }
       if (r.done || done) break;
     }

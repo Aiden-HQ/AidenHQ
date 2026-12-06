@@ -40,10 +40,13 @@ export function kindOf(text: string): ModelErrorKind {
 class ClaudeError extends Error {
   readonly kind: ModelErrorKind;
   readonly resetAt: string | undefined;
-  constructor(kind: ModelErrorKind, message: string, resetAt?: string) {
+  /** The claude box wasn't running. */
+  readonly down: boolean;
+  constructor(kind: ModelErrorKind, message: string, o: { resetAt?: string | undefined; down?: boolean } = {}) {
     super(message);
     this.kind = kind;
-    this.resetAt = resetAt;
+    this.resetAt = o.resetAt;
+    this.down = o.down ?? false;
   }
 }
 type Done = { text: string; structured?: unknown; model: string; input: number; cached: number; output: number; cost: number };
@@ -109,7 +112,7 @@ const Result = z.looseObject({
   }).optional(),
 });
 
-async function drive(p: Proc, content: Block[], o: { signal: AbortSignal; end: number; stallMs: number; onText?: (t: string) => void; onJson?: (f: string) => void }): Promise<Done> {
+async function drive(p: Proc, content: Block[], o: { signal: AbortSignal; end: number; stallMs: number; onStart(): void; onText?: (t: string) => void; onJson?: (f: string) => void }): Promise<Done> {
   let why = "";
   const kill = () => {
     if (!p.exited) p.child.kill("SIGKILL");
@@ -141,6 +144,8 @@ async function drive(p: Proc, content: Block[], o: { signal: AbortSignal; end: n
       if (!e.success) continue;
       const d = e.data.event?.type === "content_block_delta" ? e.data.event.delta : undefined;
       if (e.data.type === "stream_event") {
+        // The model began generating: from here a failure is a started call, never a refusal.
+        o.onStart();
         if (d?.type === "text_delta" && d.text) o.onText?.(d.text);
         else if (d?.type === "input_json_delta" && d.partial_json) o.onJson?.(d.partial_json);
       } else if (e.data.type === "assistant" && e.data.message?.model) model = e.data.message.model;
@@ -160,9 +165,10 @@ async function drive(p: Proc, content: Block[], o: { signal: AbortSignal; end: n
     if (!result || result.is_error || result.subtype !== "success") {
       // Only Claude Code's own error text: an error result's, its errors list, or stderr (a success result's text is the model's).
       const said = result?.is_error && typeof result.result === "string" && result.result ? result.result : (result?.errors ?? []).map(String).join("; ");
-      const text = (said || p.stderr.trim() || `claude exited with ${p.child.exitCode ?? "a signal"}`).slice(0, 1000);
-      const kind = kindOf(text);
-      throw new ClaudeError(kind, `Claude: ${text}`, kind === "quota" ? resetAt : undefined);
+      // stderr only classifies: its free text is never repeated, as it could echo a credential.
+      const kind = kindOf(said || p.stderr);
+      const text = (said || `claude failed (${kind}, exit ${p.child.exitCode ?? "signal"})`).slice(0, 1000);
+      throw new ClaudeError(kind, `Claude: ${text}`, { resetAt: kind === "quota" ? resetAt : undefined, down: BOX_DOWN.test(p.stderr) });
     }
     const u = result.usage ?? {};
     return {
@@ -272,7 +278,7 @@ export function createClaude(o: ClaudePorts): Provider {
     slot = Object.assign(proc(spawn(warmShape), o.now()), { key: shapeKey(warmShape) });
   };
 
-  async function run(ask: Ask, shape: Shape, signal: AbortSignal, onText: (t: string) => void): Promise<{ ans: Answer; done: Done }> {
+  async function run(ask: Ask, shape: Shape, signal: AbortSignal, on: { start(): void; text(t: string): void }): Promise<{ ans: Answer; done: Done }> {
     if (o.warm && ask.tools.length && (!warmShape || shapeKey(shape) !== shapeKey(warmShape))) {
       warmShape = shape;
       if (slot && slot.key !== shapeKey(shape)) drop();
@@ -283,7 +289,7 @@ export function createClaude(o: ClaudePorts): Provider {
     };
     const once = (content: Block[], p: Proc) => {
       const fin = ask.tools.length ? finalStreamer() : undefined;
-      return drive(p, content, { signal, end, stallMs, ...(fin ? { onJson: (f: string) => onText(fin(f)) } : { onText }) });
+      return drive(p, content, { signal, end, stallMs, onStart: on.start, ...(fin ? { onJson: (f: string) => on.text(fin(f)) } : { onText: on.text }) });
     };
     const fresh = async (s: Shape, content: Block[]): Promise<Done> => {
       live();
@@ -292,7 +298,7 @@ export function createClaude(o: ClaudePorts): Provider {
         return await once(content, p);
       } catch (e) {
         // The launcher stops the box while another provider runs: start it and try once more.
-        if (!(e instanceof ClaudeError) || !BOX_DOWN.test(e.message)) throw e;
+        if (!(e instanceof ClaudeError) || !e.down) throw e;
         await o.startBox();
         live();
         return once(content, proc(spawn(s), o.now()));
@@ -369,6 +375,7 @@ export function createClaude(o: ClaudePorts): Provider {
       const msgId = `msg_${randomUUID()}`;
       let texting = false;
       const textDelta = (delta: string) => {
+        if (!delta) return;
         start();
         if (!texting) {
           texting = true;
@@ -376,7 +383,7 @@ export function createClaude(o: ClaudePorts): Provider {
         }
         push({ type: "response.output_text.delta", item_id: msgId, output_index: 0, content_index: 0, delta });
       };
-      run(parsed.ask, parsed.shape, cut.signal, textDelta).then(
+      run(parsed.ask, parsed.shape, cut.signal, { start, text: textDelta }).then(
         ({ ans, done }) => {
           start();
           const output = outputItems(ans);
