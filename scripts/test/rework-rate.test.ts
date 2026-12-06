@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { instant, isFix, isRepeat, rate, readCommits } from "../rework-rate.ts";
+import { instantMs, isFix, isRepeat, rate, readCommits } from "../rework-rate.ts";
 
 const c = (subject: string, body = "") => ({ subject, body });
 
@@ -37,9 +37,11 @@ test("a revert is a fix and a repeat, so repeat_share never passes 1", () => {
   assert.equal(rate([c('Revert "a"')]).repeat_share, 1);
 });
 
-test("a bare date is midnight UTC", () => {
-  assert.equal(instant("2026-11-06"), "2026-11-06T00:00:00Z");
-  assert.equal(instant("2026-12-06T07:16:28Z"), "2026-12-06T07:16:28Z");
+test("bounds: a bare date is midnight UTC; a bad or zoneless value is refused", () => {
+  assert.equal(instantMs("2026-11-06"), Date.UTC(2026, 10, 6));
+  assert.equal(instantMs("2026-12-06T07:16:28Z"), Date.UTC(2026, 11, 6, 7, 16, 28));
+  assert.equal(instantMs("2026-12-06T11:16:28+04:00"), Date.UTC(2026, 11, 6, 7, 16, 28));
+  for (const bad of ["not-a-date", "", "2026-12-06T07:16:28", "yesterday", "2026-13-45"]) assert.throws(() => instantMs(bad), /not a date/);
 });
 
 test("an empty range gives zeros", () => {
@@ -62,6 +64,9 @@ test("reads a repo's log with a date range and a path filter, bodies kept whole"
     const range = { repo: dir, from: "2026-01-01", to: "2026-01-05T00:00:00Z" };
     assert.deepEqual(rate(readCommits(range)), { commits: 3, fixes: 2, features: 1, fix_share: 0.6667, repeat_share: 0.5 });
     assert.deepEqual(rate(readCommits({ ...range, path: "core/" })), { commits: 2, fixes: 1, features: 1, fix_share: 0.5, repeat_share: 1 });
+    // A bound inside a second never widens: a commit at 00:00:00 precedes a start of 00:00:00.850, and one at 23:59:59 follows an end of 23:59:59.100.
+    assert.equal(readCommits({ repo: dir, from: "2026-01-03T00:00:00.850Z", to: "2026-01-05T00:00:00Z" }).length, 1);
+    assert.equal(readCommits({ repo: dir, from: "2026-01-03T00:00:00Z", to: "2026-01-03T23:59:59.100Z" }).length, 1);
     assert.match(readCommits(range).find((x) => x.subject.startsWith("fix(core): b"))!.body, /two paragraphs/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

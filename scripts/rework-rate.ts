@@ -3,7 +3,8 @@
 //   node scripts/rework-rate.ts --from 2026-11-06 --to 2026-12-06T07:16:28Z [--path core/ --path 'modules/*'] [--repo <dir>] [--ref <rev>]
 // Prints one JSON object keyed by path set ("(all)" with no --path; each --path is its own set, a git pathspec):
 //   { commits, fixes, features, fix_share, repeat_share }   fix_share = fixes / commits, repeat_share = repeat fixes / fixes.
-// --from and --to are instants (committer dates): a bare YYYY-MM-DD means that day's midnight UTC, anything else goes to git as given.
+// --from and --to are instants on the committer date, both inclusive: a bare YYYY-MM-DD is that day's midnight UTC, otherwise a full ISO instant
+// with a zone. Anything else is refused. Needs only the git every supported host has (the range is applied here, not by git's date options).
 //
 // Classification (reproduces the phase-0 baseline: 2026-11-06 to 2026-12-06T07:16:28Z on the product repo gives 2418 commits, 1386 fixes, 57 %,
 // and 260 repeat fixes, 18.8 %, against the spec's ~18 %):
@@ -36,14 +37,31 @@ export function rate(commits: Commit[]): Rate {
   };
 }
 
-/** A bare date is that day's midnight UTC (git would otherwise fill in the current time of day). */
-export const instant = (d: string): string => (/^\d{4}-\d{2}-\d{2}$/.test(d) ? `${d}T00:00:00Z` : d);
+/** A bound is `YYYY-MM-DD` (midnight UTC) or a full ISO instant with a zone (`Z` or `+hh:mm`); anything else is refused, never read as local time or "now". */
+export function instantMs(d: string): number {
+  const iso = /^\d{4}-\d{2}-\d{2}$/.test(d) ? `${d}T00:00:00Z` : d;
+  const ms = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(iso) ? Date.parse(iso) : Number.NaN;
+  if (Number.isNaN(ms)) throw new Error(`not a date or an ISO instant with a zone: ${d}`);
+  return ms;
+}
 
-/** Commits of `ref` in [from, to] (`--since-as-filter`, so a commit with an older date than its parent cannot hide an ancestor), newest first, optionally limited to a git pathspec. NUL starts each commit, so a body may hold anything. */
+/**
+ * Commits of `ref` whose committer time lies in [from, to], newest first, optionally limited to a git pathspec. The range is applied here, on the
+ * second-precision committer timestamp, not by `git log --since`, which stops walking at the first commit older than the bound (a rebased
+ * history has such commits) and fills a bare date with the time of day. NUL starts each field, so a body may hold anything.
+ */
 export function readCommits(opts: { repo: string; from: string; to: string; ref?: string; path?: string }): Commit[] {
-  const args = ["-C", opts.repo, "log", `--since-as-filter=${instant(opts.from)}`, `--until=${instant(opts.to)}`, "--format=%x00%s%n%b", opts.ref ?? "HEAD", ...(opts.path ? ["--", opts.path] : [])];
-  const out = execFileSync("git", args, { encoding: "utf8", maxBuffer: 1 << 28 });
-  return out.split("\0").slice(1).map((m) => { const [subject = "", ...rest] = m.split("\n"); return { subject, body: rest.join("\n") }; });
+  const from = instantMs(opts.from), to = instantMs(opts.to);
+  const args = ["-C", opts.repo, "log", "--format=%x00%ct%x00%s%n%b", opts.ref ?? "HEAD", ...(opts.path ? ["--", opts.path] : [])];
+  const parts = execFileSync("git", args, { encoding: "utf8", maxBuffer: 1 << 28 }).split("\0");
+  const commits: Commit[] = [];
+  for (let i = 1; i + 1 < parts.length; i += 2) {
+    const t = Number(parts[i]) * 1000;
+    if (t < from || t > to) continue;
+    const [subject = "", ...rest] = (parts[i + 1] ?? "").split("\n");
+    commits.push({ subject, body: rest.join("\n") });
+  }
+  return commits;
 }
 
 function main(argv: string[]) {
@@ -54,7 +72,9 @@ function main(argv: string[]) {
   if (paths.some((p) => p === "")) { console.error("--path needs a git pathspec"); process.exit(2); }
   const repo = opt("--repo") ?? ".", ref = opt("--ref");
   const sets = paths.length ? paths : [undefined];
-  console.log(JSON.stringify(Object.fromEntries(sets.map((path) => [path ?? "(all)", rate(readCommits({ repo, from, to, ref, path }))])), null, 2));
+  try {
+    console.log(JSON.stringify(Object.fromEntries(sets.map((path) => [path ?? "(all)", rate(readCommits({ repo, from, to, ref, path }))])), null, 2));
+  } catch (e) { console.error((e as Error).message); process.exit(2); }
 }
 
 if (process.argv[1]?.endsWith("rework-rate.ts")) main(process.argv.slice(2));
