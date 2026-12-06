@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { isRefusal, moduleRoutes, refusalBody, statusOf, type ModulesPort, type Route } from "../../src/board/index.ts";
+import { isRefusal, moduleRoutes, refusalBody, statusOf, type LibraryPort, type Route } from "../../src/board/index.ts";
 import { fetchLocal, fetchThirdParty, loadModules, marketplacesOf, pinnedRoots, type FetchOpts, type ModuleDirs, type Registry, type Run } from "../../src/modhost/index.ts";
 import { installCoreTools, type ModuleFacts, type SettingsPorts } from "../../src/settings/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
@@ -50,14 +50,14 @@ async function modulesWorld() {
     [...(registry?.modules.values() ?? [])].map((m) => ({ name: m.name, tier: m.tier, requires: [], settings: {}, writeTools: [], safeguard: false, foreign: false, validates: false, secrets: {} }));
   const ports: SettingsPorts = { modules: () => facts(), ceilingOf: async (_tx, _ws, _agent, tools) => tools };
   // The AI reviewer approves everything: only the rating decides whether the owner is asked.
-  const w = await world({ modules: ports, review: async () => ({ decision: "approve", reason: "looks fine" }) });
+  const w = await world({ settings: ports, review: async () => ({ decision: "approve", reason: "looks fine" }) });
   cleanups.push(() => w.close());
   const root = temp("ahq-data-modules-");
   const fetch: FetchOpts = { cacheDir: temp("ahq-cache-"), credentialHelper: "!false" };
   const official = temp("ahq-official-");
   const run = temp("ahq-run-");
   let marketplaces: unknown = [];
-  const port: ModulesPort = { registry: () => registry, marketplaces: async () => marketplaces };
+  const port: LibraryPort = { registry: () => registry, marketplaces: async () => marketplaces };
   const routes = moduleRoutes({ store: w.core.store, settings: w.core.settings, modules: port, pages: { pages: () => [] }, fetch, root });
   const call = async (method: "GET" | "POST", path: string, input: unknown = {}, params: Record<string, string> = {}) => {
     const r: Route | undefined = routes.find((x) => x.method === method && x.path === path);
