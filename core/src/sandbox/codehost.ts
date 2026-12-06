@@ -150,17 +150,16 @@ export function codeHostFor(o: { local: CodeHost; github?: CodeHost }): CodeHost
   };
 }
 
-// Coverage alone grants nothing: a repo is in a session's scope only when the code host reaches it and it is in
-// legacy's scope (`jobtools.ts` gitToken: the agents orgs, the product repo, the repos the owner listed for the
-// Maintainer or Ship; never the instance repo), which the caller's `listed` decides, or it is a `local/*` repo.
+// Coverage alone grants nothing: a repo is in a session's scope only when the code host reaches it and the caller's
+// `listed` says it is in legacy's scope (`jobtools.ts` gitToken: the agents orgs, the product repo, the repos the owner
+// listed for the Maintainer or Ship, and `local/*`; never the instance repo, wherever it lives).
 export async function repoScope(repo: string, d: { codeHost: CodeHost; listed(repo: string): boolean }): Promise<boolean> {
-  let owner: string;
   try {
-    [owner] = repoParts(repo);
+    repoParts(repo);
   } catch {
     return false;
   }
-  if (owner !== "local" && !d.listed(repo)) return false;
+  if (!d.listed(repo)) return false;
   try {
     return await d.codeHost.reach(repo);
   } catch {

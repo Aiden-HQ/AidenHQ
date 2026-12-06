@@ -26,7 +26,8 @@ const MESSAGE_FIELDS = new Set(["model", "messages", "system", "tools", "tool_ch
 /** The anthropic-beta values passed upstream (Claude Code's; none changes the price); any other is dropped. */
 const ANTHROPIC_BETAS = new Set(["interleaved-thinking-2025-05-14", "context-management-2025-06-27", "claude-code-20250219", "mid-conversation-tool-changes-2026-07-01", "thinking-token-count-2026-05-13", "effort-2025-11-24", "thinking-display-updates-2026-08-18"]);
 // OpenRouter fields that pick another model or upstream, or buy something the reservation does not price.
-const ROUTING_FIELDS = ["provider", "models", "route", "preset", "plugins", "transforms", "service_tier"];
+// Also the fields that ask for non-text output (images, audio), which the token prices do not cover: a box gets text.
+const ROUTING_FIELDS = ["provider", "models", "route", "preset", "plugins", "transforms", "service_tier", "modalities", "image_config", "audio"];
 // Each route's output bound, as its upstream reads it. Chat's two spellings collapse to `max_tokens`.
 const OUTPUT_FIELD: Record<ModelRoute, string> = { responses: "max_output_tokens", "chat/completions": "max_tokens", messages: "max_tokens" };
 // Tools the harness runs itself, per route; any other (a vendor's web search, code interpreter, MCP connector) is
@@ -54,7 +55,8 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>) {
   const parser = createParser({ onEvent: (e) => void pending.push(e.data) });
   const dec = new TextDecoder();
   const read = (u: Record<string, unknown>, cumulative = false): Usage => {
-    const merged = cumulative ? { ...anthropic, ...u } : u;
+    // A later event's null field never erases a count an earlier one reported.
+    const merged = cumulative ? { ...anthropic, ...Object.fromEntries(Object.entries(u).filter(([, v]) => v !== null && v !== undefined)) } : u;
     if (cumulative) anthropic = merged;
     const details = isMap(merged["input_tokens_details"]) ? merged["input_tokens_details"] : isMap(merged["prompt_tokens_details"]) ? merged["prompt_tokens_details"] : {};
     const isAnthropic = "cache_read_input_tokens" in merged || "cache_creation_input_tokens" in merged;

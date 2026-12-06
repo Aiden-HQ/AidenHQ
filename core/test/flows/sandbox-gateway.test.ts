@@ -166,13 +166,13 @@ test("gateway forces ZDR and the model list", async () => {
 
   // Chat and Messages shapes pass with their streams intact.
   w.or.reply(sse({ id: "gen-c1", choices: [{ delta: { content: "hey" } }] }, { id: "gen-c1", choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 3, completion_tokens: 2, cost: 0.002 } }));
-  const chat = await w.post("/api/v1/chat/completions", { model: MODEL, messages: [{ role: "user", content: "hi" }], stream: true });
+  const chat = await w.post("/api/v1/chat/completions", { model: MODEL, messages: [{ role: "user", content: "hi" }], stream: true, modalities: ["text", "image"] });
   expect(await chat.text()).toContain('"content":"hey"');
   w.or.reply(
     sse(
       { type: "message_start", message: { id: "gen-m1", usage: { input_tokens: 4, cache_read_input_tokens: 1 } } },
       { type: "content_block_delta", delta: { type: "text_delta", text: "yo" } },
-      { type: "message_delta", usage: { output_tokens: 3, cost: 0.003 } },
+      { type: "message_delta", usage: { input_tokens: null, cache_read_input_tokens: null, output_tokens: 3 } },
       { type: "message_stop" },
     ),
   );
@@ -185,12 +185,18 @@ test("gateway forces ZDR and the model list", async () => {
   const m = w.or.requests[2];
   expect(m?.path).toBe("/messages");
   expect(m?.body["speed"]).toBeUndefined();
+  expect(w.or.requests[1]?.body["modalities"]).toBeUndefined();
   expect(m?.body["provider"]).toEqual({ ...ZDR_ROUTING, ignore: [...ZDR_ROUTING.ignore] });
   expect(m?.headers.get("anthropic-beta")).toBe("claude-code-20250219");
   // A server tool is billed outside the reservation: refused.
   const tool = await w.post("/api/v1/messages", { model: MODEL, messages: [], max_tokens: 10, tools: [{ type: "web_search_20250305", name: "web_search" }] });
   expect(tool.status).toBe(403);
-  await until("three calls settled", async () => (await w.children()).filter((c) => c.status === "settled").length === 3);
+  const kids = await until("three calls settled", async () => {
+    const k = await w.children();
+    return k.filter((c) => c.status === "settled").length === 3 ? k : undefined;
+  });
+  // The Messages call is priced from its kept input counts (4 uncached, 1 cache read, 3 output), never output alone.
+  expect(kids[2]?.cost).toBeCloseTo((4 * PRICE.in + 1 * PRICE.cachedIn + 3 * PRICE.out) / 1e6, 12);
 });
 
 test("every call is bounded by what it reserved", async () => {
@@ -325,7 +331,7 @@ test("local repos need no code host account", async () => {
   let tokens = 0;
   const local = localCodeHost(dir);
   const counting: CodeHost = { ...local, token: (r, a) => (tokens++, local.token(r, a)) };
-  const w = await world({ spec: { repo: "local/demo", base: base[1] ?? "" }, codeHost: codeHostFor({ local: counting }), listed: () => false });
+  const w = await world({ spec: { repo: "local/demo", base: base[1] ?? "" }, codeHost: codeHostFor({ local: counting }), listed: (r) => r.startsWith("local/") });
   const r = await fetch(`${w.http.url}/sandbox/git/local/demo/bundle`, { headers: w.headers() });
   expect(r.status).toBe(200);
   const file = join(w.dir, "got.bundle");
@@ -381,6 +387,14 @@ test("bundles serve only the session's repos", async () => {
   const off = await get("acme/app/bundle");
   await Bun.write(join(box, "off.bundle"), off);
   expect(await sh(box, "git", "bundle", "list-heads", join(box, "off.bundle"))).toContain(`${side} refs/aidenhq/base/${side}`);
+  // A base only a PR ref holds is fetched by its sha.
+  const pr = await sh(bare, "git", "commit-tree", `${shas[2]}^{tree}`, "-p", shas[2] ?? "", "-m", "pr");
+  await sh(bare, "git", "update-ref", "refs/pull/1/head", pr);
+  await w.db.owner.tx((tx) => tx.query("update core.sandboxes set spec = jsonb_set(spec, '{base}', to_jsonb($1::text))", [pr]));
+  const viaPr = await get("acme/app/bundle");
+  expect(viaPr.status).toBe(200);
+  await Bun.write(join(box, "pr.bundle"), viaPr);
+  expect(await sh(box, "git", "bundle", "list-heads", join(box, "pr.bundle"))).toContain(`${pr} refs/aidenhq/base/${pr}`);
 });
 
 test("scope and provenance hold at use", async () => {

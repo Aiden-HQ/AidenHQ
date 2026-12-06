@@ -5,7 +5,8 @@ import { repoParts, type CodeHost } from "./codehost.ts";
 // The kernel's bare cache of each repo a session uses (`<dir>/git/<owner>/<repo>.git`), fetched with a read token
 // handed to git through GIT_ASKPASS from the environment, never on argv or in a log. Boxes get bundles made from it.
 export type GitCache = {
-  fetch(repo: string): Promise<{ head: string; defaultBranch: string }>;
+  // `want`: a commit the session is pinned to that no branch may hold (a PR's head), fetched by its sha if missing.
+  fetch(repo: string, want?: string): Promise<{ head: string; defaultBranch: string }>;
   // A bundle file of `refs` (full ref names that exist in the cache, plus `HEAD`), and `extra` commits reachable under
   // their own refs; without the objects `have` already holds. The caller removes the file once sent.
   bundle(repo: string, refs: string[], o?: { have?: string; extra?: string[] }): Promise<{ file: string; done(): void }>;
@@ -82,7 +83,7 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
   const has = async (repo: string, rev: string) => (await git(repo, ["rev-parse", "--verify", "-q", `${rev}^{commit}`])).code === 0;
 
   return {
-    fetch: (repo) =>
+    fetch: (repo, want) =>
       serial(repo, async () => {
         mkdirSync(pathOf(repo), { recursive: true, mode: 0o700 });
         await ok(repo, ["init", "-q", "--bare"]);
@@ -90,6 +91,7 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         if (defaultBranch.startsWith("-") || (await git(repo, ["check-ref-format", `refs/heads/${defaultBranch}`])).code !== 0) throw new Error(`${repo}'s default branch has a name git refuses`);
         const { token } = await codeHost.token(repo, "read");
         await ok(repo, ["fetch", "-q", "--prune", "--no-tags", "--", codeHost.remote(repo), "+refs/heads/*:refs/heads/*"], token);
+        if (want && SHA.test(want) && !(await has(repo, want))) await git(repo, ["fetch", "-q", "--no-tags", "--", codeHost.remote(repo), want], token);
         await ok(repo, ["symbolic-ref", "HEAD", `refs/heads/${defaultBranch}`]);
         return { head: await ok(repo, ["rev-parse", "HEAD"]), defaultBranch };
       }),

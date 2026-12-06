@@ -24,8 +24,8 @@ export type SandboxDeps = {
   read: Identity["readSandboxToken"];
   codeHost: CodeHost;
   git: GitCache;
-  // The repos legacy scope lets a session reach besides `local/*` (the agents orgs, the product repo, the repos listed
-  // for the Maintainer or Ship; never the instance repo). Default deny.
+  // The repos legacy scope lets a session reach (the agents orgs, the product repo, the repos listed for the Maintainer
+  // or Ship, and `local/*`; never the instance repo). Default deny.
   listed(repo: string): boolean;
   tools: ReadTools;
   render: RenderResult;
@@ -91,7 +91,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     if (have !== undefined && !SHA.test(have)) return status(400, "have must be a full commit sha");
     let made: { file: string; done(): void };
     try {
-      const { defaultBranch } = await d.git.fetch(repo);
+      const { defaultBranch } = await d.git.fetch(repo, own ? s.spec.base : undefined);
       const refs = ["HEAD", `refs/heads/${defaultBranch}`];
       const extra: string[] = [];
       if (own) {
