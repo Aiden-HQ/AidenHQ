@@ -157,13 +157,13 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     async discard(app: string, gen: number): Promise<void> {
       await o.store.pool.query("update core.app_tokens set next = null, next_gen = null, next_until = null where workspace_id = $1 and app = $2 and next_gen = $3", [o.ws, app, gen]);
     },
-    /** The launcher replaced the routed generation: its credential stops working with it. */
-    async replaced(app: string): Promise<void> {
-      await o.store.pool.query("update core.app_tokens set hash = null where workspace_id = $1 and app = $2", [o.ws, app]);
+    /** The launcher replaced the routed generation with `gen`: an older generation's credential stops working with it. */
+    async replaced(app: string, gen: number): Promise<void> {
+      await o.store.pool.query("update core.app_tokens set hash = null, hash_gen = null where workspace_id = $1 and app = $2 and (hash_gen is null or hash_gen < $3)", [o.ws, app, gen]);
     },
     /** The generation is routed: its staged credential becomes the app's only one. */
     async activate(app: string, gen: number): Promise<void> {
-      await o.store.pool.query("update core.app_tokens set hash = next, next = null, next_gen = null, next_until = null where workspace_id = $1 and app = $2 and next_gen = $3", [o.ws, app, gen]);
+      await o.store.pool.query("update core.app_tokens set hash = next, hash_gen = next_gen, next = null, next_gen = null, next_until = null where workspace_id = $1 and app = $2 and next_gen = $3", [o.ws, app, gen]);
     },
     /** After a module's publish: each enabled app's login and schema, and a credential for each app that calls connections. */
     async provision(module: string): Promise<void> {

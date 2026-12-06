@@ -44,9 +44,10 @@ type Decl = z.infer<typeof Decl>;
 const DEFAULT_LIMITS = { memoryMb: 512, cpus: 1, pids: 256 };
 const DEFAULT_GRACE_S = 60;
 // How long a start may take (an image pull included) and still replace the running generation: the launcher refuses a
-// later cutover, so a deploy tool call (180 s) always outlives its start and can still judge and roll back.
+// later cutover (`startBy`), and the caller's own deadline (`cutover_by`) shortens it, so the deploy call always
+// outlives its start and can still judge, route and roll back. The wait covers the launcher's stop and run after it.
 const START_WINDOW_MS = 45_000;
-const START_WAIT_MS = 90_000;
+const CUTOVER_MS = 20_000;
 const megabytes = (memory: string) => Number(memory.slice(0, -1)) * (memory.endsWith("g") ? 1024 : 1);
 
 // The container port and health path from `health.url` (an in-container address); `port` is the host side.
@@ -114,8 +115,10 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   // A new generation of the app at `image`, with its secrets read now and a credential staged for it (the serving one
   // stays valid until this generation is healthy). Answers the launcher's status, the app's grace and whether it is judged
   // by staying up (no health.url) rather than by its health path.
-  add("apps.start", z.strictObject({ name: NAME, gen: z.number().int().positive(), image: IMAGE }), async (call, a) => {
+  add("apps.start", z.strictObject({ name: NAME, gen: z.number().int().positive(), image: IMAGE, cutover_by: z.number().int().positive() }), async (call, a) => {
     const decl = await live(call, a.name);
+    const startBy = Math.min(Date.now() + START_WINDOW_MS, a.cutover_by);
+    if (startBy <= Date.now()) throw new HostRefused(`no time is left to start app ${a.name} in this call`);
     const dbUrl = decl.database ? `postgres://${encodeURIComponent(await host.apps.login(a.name))}:${encodeURIComponent(host.apps.password(a.name))}@postgres:5432/${encodeURIComponent(d.database)}` : undefined;
     const secrets: Record<string, string> = {};
     for (const key of decl.secrets ?? []) {
@@ -131,18 +134,18 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     const url = await d.appUrl?.(a.name);
     const env: Record<string, string> = { AIDENHQ_APP: a.name, ...(calls && d.toolsUrl ? { AIDENHQ_TOOLS_URL: d.toolsUrl } : {}), ...(url ? { AIDENHQ_APP_URL: url } : {}) };
     const l = decl.limits;
-    const spec = AppSpec.parse({ image: a.image, ...healthOf(decl), limits: l ? { memoryMb: megabytes(l.memory), cpus: l.cpus, pids: l.pids } : DEFAULT_LIMITS, stateful: decl.stateful === true, env, secrets, startBy: Date.now() + START_WINDOW_MS });
+    const spec = AppSpec.parse({ image: a.image, ...healthOf(decl), limits: l ? { memoryMb: megabytes(l.memory), cpus: l.cpus, pids: l.pids } : DEFAULT_LIMITS, stateful: decl.stateful === true, env, secrets, startBy });
     // The launcher keeps the running generation serving through the pull and replaces it only at the cutover. A refused
     // or late start leaves it running and routed; only this generation's staged credential goes.
     const started = d.port.start(a.name, a.gen, spec);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new HostRefused(`app ${a.name}'s image is still downloading: the running app keeps serving; deploy again in a few minutes`)), START_WAIT_MS);
+      timer = setTimeout(() => reject(new HostRefused(`app ${a.name}'s image is still downloading: the running app keeps serving; deploy again in a few minutes`)), startBy - Date.now() + CUTOVER_MS);
     });
     // The cutover happened: the gate stops sending visitors to the replaced container, and its credential stops working.
     const cutOver = async () => {
       await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen < $3", [d.ws, a.name, a.gen]);
-      await host.apps.replaced(a.name);
+      await host.apps.replaced(a.name, a.gen);
     };
     let s;
     try {
@@ -182,9 +185,10 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   });
   add("apps.stop", Gen, async (call, a) => {
     await live(call, a.name);
+    // Abandoned first: its credential goes even if the launcher's answer does not come back.
+    await host.apps.discard(a.name, a.gen);
     await d.port.stop(a.name, a.gen);
     await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen <= $3", [d.ws, a.name, a.gen]);
-    await host.apps.discard(a.name, a.gen);
     return { stopped: a.gen };
   });
 }
