@@ -1,4 +1,5 @@
-import { refuse, type Authority, type Refusal } from "../kinds/index.ts";
+import { z } from "zod";
+import { AttemptId, refuse, type Actor, type AgentId, type Authority, type Refusal, type UserId } from "../kinds/index.ts";
 
 // The importer's mappings that branch, as data and pure functions; the shells read legacy rows and apply these.
 
@@ -68,4 +69,72 @@ export function pickOwner(accounts: readonly LegacyAccount[], flag?: string): Le
   if (!owner.password) return refuse("owner_no_password", `the legacy owner ${owner.email} has no password account`);
   if (!owner.totp) return refuse("owner_no_totp", `the legacy owner ${owner.email} has no enrolled TOTP`);
   return owner;
+}
+
+// --- tasks lane: Paperclip agents, issues and threads ---
+
+/**
+ * A Paperclip agent's key: the grants table's (setup writes it for every live agent), else the setup marker in its
+ * metadata (`aidenhq:<key>`, kept on retired agents the table dropped), else one derived from its id, so a retired agent
+ * from before the marker still keeps its history under a key nothing else takes.
+ */
+export function agentKey(id: string, grantsKey: string | undefined, setupKey: string | undefined): string {
+  return grantsKey ?? (setupKey?.startsWith("aidenhq:") ? setupKey.slice("aidenhq:".length) : undefined) ?? legacyAgentKey(id);
+}
+export const legacyAgentKey = (id: string) => `legacy-${id.slice(0, 8)}`;
+
+export type LegacyFact = { seq: number; type: string; subject: string; task: string | null; at: string; actor: string; data: unknown };
+type OwnerWait = { question: string; asker: string; at: Date };
+
+const WaitData = z.object({ reason: z.string(), question: z.string().optional(), note: z.string().optional() });
+const factOrder = (a: LegacyFact, b: LegacyFact) => a.at.localeCompare(b.at) || a.seq - b.seq;
+
+/**
+ * The legacy owner wait still standing on `task`, by the legacy kernel's own rule (task-state.ts): the task's newest
+ * `work.waiting` on `wait:<task>` has reason `owner_wait`, and no `work.resumed` on that wait nor an owner comment
+ * (`task.commented` by an `account:`) came after it.
+ */
+export function openOwnerWait(task: string, facts: LegacyFact[]): OwnerWait | undefined {
+  const mine = facts.filter((f) => f.subject === `wait:${task}` || f.task === task || f.subject === `task:${task}`).sort(factOrder);
+  const wait = mine.filter((f) => f.type === "work.waiting" && f.subject === `wait:${task}`).at(-1);
+  if (!wait) return undefined;
+  const data = WaitData.safeParse(wait.data);
+  if (!data.success || data.data.reason !== "owner_wait") return undefined;
+  const ended = mine.some(
+    (f) => factOrder(f, wait) > 0 && ((f.type === "work.resumed" && f.subject === `wait:${task}`) || (f.type === "task.commented" && f.actor.startsWith("account:") && f.at > wait.at)),
+  );
+  if (ended) return undefined;
+  return { question: data.data.question ?? data.data.note ?? "", asker: wait.actor, at: new Date(wait.at) };
+}
+
+// The legacy kernel marks every comment it posts as the board user (relays, notices, wakes) with this; such a comment
+// is the kernel's, never the owner's words (kernel wakes.ts `ownerWord`).
+const KERNEL_MARK = "<!-- aidenhq";
+
+/** A Paperclip comment's author and authority: `owner` only for the owner's own words, everything else external. */
+export function commentAuthor(c: { agent?: AgentId | undefined; ownerUser?: UserId | undefined; body: string }): { by: Actor; authority: Authority } {
+  if (c.agent) return { by: { kind: "agent", agent: c.agent, attempt: IMPORTED_ATTEMPT }, authority: "external" };
+  if (c.ownerUser && !c.body.includes(KERNEL_MARK)) return { by: { kind: "user", user: c.ownerUser }, authority: "owner" };
+  return { by: { kind: "system" }, authority: "external" };
+}
+// Imported agent actions name no new-core attempt: legacy runs are not carried (spec 11.3).
+export const IMPORTED_ATTEMPT = AttemptId.parse("import");
+
+/** Parents before children, so each task's parent is imported first; a cycle fails naming a task in it. */
+export function parentsFirst<T extends { id: string; parent: string | null }>(rows: T[]): T[] {
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const out: T[] = [];
+  const state = new Map<string, "visiting" | "done">();
+  const visit = (r: T) => {
+    const s = state.get(r.id);
+    if (s === "done") return;
+    if (s === "visiting") throw new Error(`Paperclip issue ${r.id} is its own ancestor`);
+    state.set(r.id, "visiting");
+    const p = r.parent ? byId.get(r.parent) : undefined;
+    if (p) visit(p);
+    state.set(r.id, "done");
+    out.push(r);
+  };
+  for (const r of rows) visit(r);
+  return out;
 }

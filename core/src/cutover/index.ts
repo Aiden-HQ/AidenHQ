@@ -8,12 +8,14 @@ import { importBoard, importMarkers, importMemoryFiles, importProjects } from ".
 import { grantsFinal, schedulesFinal, settingsFinal } from "./settings.ts";
 import { spendFinal } from "./spend.ts";
 import { pgDumpSchema, warehousePre, warehouseTail, type DumpSchema } from "./warehouse.ts";
+import { TASK_STEPS } from "./tasks.ts";
 
 export { census, type Census, type Owed, type Unclassified } from "./census.ts";
 export { checkRelease, pickOwner, taskStatus, type LegacyAccount } from "./decide.ts";
 export { LEGACY_RELEASE, STORES, TOOL_RENAMES, type Fate } from "./map.ts";
 export type { LegacySources } from "./legacy.ts";
 export { pgDumpSchema, warehouseDiff, type DumpSchema } from "./warehouse.ts";
+export { TASK_STEPS } from "./tasks.ts";
 
 export type Stage = "pre" | "final" | "tail";
 export type Counts = { legacy: number; imported: number; dropped: Record<string, number> };
@@ -27,19 +29,21 @@ export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promis
 // The import steps, in order within each stage: identity and agents before the tasks that name them, history before
 // the obligations that act on it.
 export const identityStep: ImportStep = { name: "identity", stage: "final", run: importIdentity };
+// In order within each stage: the owner and projects before the agents and tasks that name them; settings, grants and
+// spend after them (they read agents and tasks through the idmap); markers, memory and Board state on imported tasks.
 const STEPS: ImportStep[] = [
   { name: "warehouse", stage: "pre", run: (ctx) => warehousePre(ctx, ctx.dumpSchema) },
   identityStep,
   { name: "projects", stage: "final", run: importProjects },
-  { name: "markers", stage: "final", run: importMarkers },
-  { name: "memory", stage: "final", run: importMemoryFiles },
-  { name: "board", stage: "final", run: importBoard },
-  { name: "warehouse", stage: "tail", run: (ctx) => warehouseTail(ctx, ctx.dumpSchema) },
-  // Settings lane: after identity and tasks (agents and tasks exist), before the obligations that act on them.
+  ...TASK_STEPS,
   { name: "settings", stage: "final", run: settingsFinal },
   { name: "grants", stage: "final", run: grantsFinal },
   { name: "schedules", stage: "final", run: schedulesFinal },
   { name: "spend", stage: "final", run: spendFinal },
+  { name: "markers", stage: "final", run: importMarkers },
+  { name: "memory", stage: "final", run: importMemoryFiles },
+  { name: "board", stage: "final", run: importBoard },
+  { name: "warehouse", stage: "tail", run: (ctx) => warehouseTail(ctx, ctx.dumpSchema) },
 ];
 
 const Workspace = z.object({ id: WorkspaceId });
