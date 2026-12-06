@@ -9,7 +9,7 @@ import { createModels, createOpenRouter, ROLES, type Models, type Provider } fro
 import { action, effectful } from "./tool-map.ts";
 import { AGENTS, buildCases, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
-import { closedOnEvidence, CORRECTION_DAYS, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
+import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
 import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type CaseRun, type OpenTask } from "./tape.ts";
 
 // The recorded-task eval: `bun run eval --workload intake|aiden --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
@@ -25,7 +25,7 @@ type EvalOptions = {
   workload: Workload;
   from: string;
   to: string;
-  // The day files to read; default every store file from `from` to 7 days past `to` (the correction windows).
+  // The day files to read; default every store file from the day before `from` through `to`.
   files?: { day: string; path: string }[];
   // Model ids or role names; each runs in parallel. Default: the agent's default role pick.
   models?: string[];
@@ -36,7 +36,7 @@ type EvalOptions = {
   upstream?: string;
   cacheDir: string;
   skills?: SkillIndex;
-  // Runs below the minimum of mature days (the flow test's tiny store); the verdict still says `insufficient`.
+  // Runs below the minimum of recorded days (the flow test's tiny store); the verdict still says `insufficient`.
   allowSmall?: boolean;
   log?: (msg: string, fields?: Record<string, unknown>) => void;
 };
@@ -131,18 +131,14 @@ const parseJSON = (s: string): unknown => {
 const outcomeText = (final: string | undefined, did: readonly string[], asked?: readonly string[]) =>
   [`Said: ${final ?? "(nothing)"}`, `Did: ${did.join("; ") || "(nothing)"}`, ...(asked ? [`Asked for (each may have been refused or failed): ${asked.join("; ") || "(nothing)"}`] : [])].join("\n");
 
-const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
-
 function defaultFiles(dir: string, from: string, to: string): { day: string; path: string }[] {
   const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
-  // The day before the window holds the open-task markers it starts from; the 8 days after it hold the correction windows
-  // (7 days, plus the day a correction made late on the 7th is captured).
+  // The day before the window holds the open-task markers it starts from; `to` is the last day read, so a re-run with a later `--to` brings in later corrections.
   const first = shift(from, -1);
-  const last = shift(to, CORRECTION_DAYS + 1);
   return readdirSync(dir)
     .flatMap((f) => {
       const day = /^(\d{4}-\d{2}-\d{2})\.ndjson\.gz$/.exec(f)?.[1];
-      return day && day >= first && day <= last ? [{ day, path: join(dir, f) }] : [];
+      return day && day >= first && day <= to ? [{ day, path: join(dir, f) }] : [];
     })
     .sort((a, b) => (a.day < b.day ? -1 : 1));
 }
@@ -166,14 +162,11 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const files = o.files ?? defaultFiles(STORE_DIR, o.from, o.to);
   const store = await readStore(files);
   const built = buildCases(store, o.workload, o.from, o.to);
-  // Only days whose correction window has closed in the store are run, and too few of them stop the run before any spend.
-  const lastDay = store.days.at(-1) ?? "";
-  const mature = (day: string) => addDays(day, CORRECTION_DAYS) <= lastDay;
-  const ripe = built.cases.filter((c) => mature(c.day));
-  const ripeDays = new Set(ripe.map((c) => c.day)).size;
-  if (ripeDays < MIN_DAYS && !o.allowSmall) throw new Error(`only ${ripeDays} day(s) in the window have a closed ${CORRECTION_DAYS}-day correction window; ${MIN_DAYS} are needed`);
+  // Every recorded day is run; fewer than MIN_DAYS stop the run before any spend.
+  const recordedDays = new Set([...built.cases, ...built.uncovered].map((c) => c.day)).size;
+  if (recordedDays < MIN_DAYS && !o.allowSmall) throw new Error(`only ${recordedDays} recorded day(s) in the window; ${MIN_DAYS} are needed`);
   // `--limit` takes the first n eligible jobs by time, covered or not, so coverage keeps one denominator.
-  const eligibleJobs = [...ripe.map((c) => ({ at: c.at, c })), ...built.uncovered.filter((u) => mature(u.day)).map((u) => ({ at: u.at, u }))].sort((a, b) => a.at - b.at);
+  const eligibleJobs = [...built.cases.map((c) => ({ at: c.at, c })), ...built.uncovered.map((u) => ({ at: u.at, u }))].sort((a, b) => a.at - b.at);
   const chosen = o.limit ? eligibleJobs.slice(0, o.limit) : eligibleJobs;
   const cases = chosen.flatMap((x) => ("c" in x ? [x.c] : []));
   const uncovered = chosen.flatMap((x) => ("u" in x ? [x.u] : []));
@@ -225,7 +218,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             if (!v) unscoredItems++;
             judged.set(it.item, v !== undefined && v.winner !== "today");
           });
-          const coverage = { ...coverageOf(r1.runs), unscored: unscoredItems, open_window: refs.open };
+          const coverage = { ...coverageOf(r1.runs), unscored: unscoredItems };
           // Days that contribute scored items, not days merely read.
           const days = new Set(refs.items.map((i) => i.day)).size;
           const score = scoreIntake({ items: refs.items, run1: got1, run2: got2, judged, state: r1, closed: closedOnEvidence(store.outcomes, agent), coverage: coverage.rate, days });
@@ -251,7 +244,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             if (v) verdicts.set(r.id, v);
           },
         );
-        const coverage = { ...coverageOf(runs, runs.filter((r) => !r.misses.length && !verdicts.has(r.id)).length), open_window: 0 };
+        const coverage = { ...coverageOf(runs, runs.filter((r) => !r.misses.length && !verdicts.has(r.id)).length) };
         const days = new Set(cases.filter((c) => verdicts.has(c.id)).map((c) => c.day)).size;
         return { ...base, window: { from: o.from, to: o.to, days }, coverage, cost: costOf(runs), score: scoreAiden({ cases, runs, verdicts, coverage: coverage.rate, days }) };
       } finally {

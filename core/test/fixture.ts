@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { loadConfig } from "../src/config/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor, type Authority, type UserId } from "../src/kinds/index.ts";
-import { startCore, type Billing } from "../src/runtime/index.ts";
+import { startCore, type Billing, type BoardOpts } from "../src/runtime/index.ts";
 import type { Store, Tx } from "../src/store/index.ts";
 import type { AttemptRef } from "../src/kinds/index.ts";
 import type { Limits } from "../src/policy/index.ts";
@@ -36,6 +36,7 @@ type WorldOpts = {
   sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
   http?: { port: number };
   consumer?: Parameters<typeof startCore>[1]["consumer"];
+  board?: Omit<BoardOpts, "ws">;
 };
 export async function world(o: WorldOpts = {}) {
   const db = await withDb();
@@ -75,6 +76,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.sources ? { sources: { ...o.sources, ws } } : {}),
     ...(o.http ? { http: o.http } : {}),
     ...(o.consumer ? { consumer: o.consumer } : {}),
+    ...(o.board ? { board: { ...o.board, ws } } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
     core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(Date.now() + clock.offsetMs), attests: o.attests ?? ((c) => c === "attesting") }));

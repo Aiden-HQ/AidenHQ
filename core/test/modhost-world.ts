@@ -25,7 +25,7 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string; settings?: SettingsView } = {},
+  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
@@ -34,6 +34,7 @@ export async function hostWorld(
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
     ...(o.http ? { http: { port: 0 } } : {}),
+    ...(o.withBoard ? { board: { listen: { port: 0 } } } : {}),
     modules: {
       dirs: { official: join(fixtures, "official"), ...o.dirs },
       runDir,
@@ -44,6 +45,7 @@ export async function hostWorld(
       ...(o.seed ? { seed: o.seed } : {}),
       ...(o.instance ? { instance: o.instance } : {}),
       ...(o.board ? { board: o.board } : {}),
+      ...(o.serviceUrl ? { serviceUrl: o.serviceUrl } : {}),
       ...(o.settings ? { settings: o.settings } : {}),
       credentials: { headers: async (c) => o.credentials?.[`${c.connection}/${c.account}`] },
     },

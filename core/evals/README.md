@@ -12,14 +12,15 @@ bun run eval --workload intake --from 2026-12-05 --to 2026-12-09
 bun run eval --workload aiden --from 2026-12-05 --to 2026-12-09 --model role:default,~z-ai/glm-flash-latest,~openai/gpt-luna-latest
 ```
 
-Only days whose 7-day correction window has closed in the store are run (and count in coverage); with fewer than 5 such
+Every recorded day is run (and counts in coverage), scored against the recorded outcome unless the owner's correction
+in the days read overrides it, with no waiting period; with fewer than 2 such
 days it stops before any model call. `--model` takes model ids or roles, comma-separated, and runs them in parallel. `--limit n` caps the cases. Aiden cases
 replay in parallel (`--concurrency`, default 4); Intake replays its window in order, and runs its noise pass in parallel.
 
 ## What it reads and what leaves the Mac
 
 - It reads `~/Development/Aiden/.private/core-rebuild-fixtures/<day>.ndjson.gz`, from the day before `--from` (the open
-  tasks it starts from) to 8 days past `--to` (the 7-day correction windows and the day they are captured), and the skills under `modules/*/skills`. Phase 8 calls `runEval` with its manifest's files.
+  tasks it starts from) through `--to`, and the skills under `modules/*/skills`. Phase 8 calls `runEval` with its manifest's files.
 - Model calls go to OpenRouter with ZDR on the eval key. Answers are cached in the store's `eval-cache/`, keyed by the
   request body, so a re-run after a scorer change costs nothing. The noise pass has its own cache namespace.
 - It prints, and writes to the store's `reports/`, one JSON report per model: counts, rates, coverage, model ids and

@@ -209,7 +209,18 @@ async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]>
   return out;
 }
 
-const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), model: z.string().optional() });
+const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional() });
+
+// Each of the module's own settings a routine's description names, with its declared default (the scheduler reads the
+// saved value). A key the module does not declare is never filled in: a routine reads only its own module's settings.
+function settingDefaults(man: Manifest, body: string): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {};
+  for (const [, key = ""] of body.matchAll(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g)) {
+    const decl = man.settings && Object.hasOwn(man.settings, key) ? man.settings[key] : undefined;
+    if (decl) out[key] = "default" in decl ? decl.default : null;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
 
 function zoneOf(tz: string | undefined, o: DeclOpts, at: string): string {
   const zone = tz === undefined || tz === "${settings.timezone}" ? o.timezone : tz;
@@ -306,7 +317,8 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     if (m.tier === "third-party" && man.kind !== "recipe" && agent.rows[0]?.module !== m.name) refuse(`${at} runs as agent ${r.agent}, another module's: a third-party routine runs as its own agent, or as a recipe held to its uses`);
     const agentId = Row.parse(agent.rows[0]).id;
     const tools = await recipeTools(c, man, agentId);
-    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}) });
+    const settings = settingDefaults(man, r.description);
+    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}), ...(settings ? { settings } : {}) });
     const lines: { cron: string | null; tz: string | null }[] = [];
     for (const s of r.schedules ?? []) {
       const p = parseSchedule(s.schedule, "24h");
@@ -457,11 +469,12 @@ type ToolRow = { tool: string; access: "read" | "write" | "destructive"; named: 
 // The tools a connection has now, with `named` from its declaring module's manifest; undefined when none is loaded.
 async function toolsOn({ tx, ws, all }: Load, connection: string): Promise<ToolRow[] | undefined> {
   const { rows } = await tx.query(
-    "select t.tool, t.access, c.module from core.tools t join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection = $2",
+    // The core's own grant-checked tools (connection `core`, the settings tools) have no module's connection row.
+    "select t.tool, t.access, c.module from core.tools t left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where t.workspace_id = $1 and t.connection = $2",
     [ws, connection],
   );
   if (!rows.length) return undefined;
-  const parsed = rows.map((r) => z.object({ tool: z.string(), access: z.enum(["read", "write", "destructive"]), module: z.string() }).parse(r));
+  const parsed = rows.map((r) => z.object({ tool: z.string(), access: z.enum(["read", "write", "destructive"]), module: z.string().nullable() }).parse(r));
   const decl = all.get(parsed[0]?.module ?? "")?.manifest.connections?.[connection];
   const named = new Set(decl ? toolsOf(decl).filter((t) => t.named).map((t) => t.tool) : []);
   return parsed.map((t) => ({ tool: t.tool, access: t.access, named: named.has(t.tool) }));
