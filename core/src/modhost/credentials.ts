@@ -8,6 +8,7 @@ import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { refresh, StoredToken } from "./oauth.ts";
 import { hasSettingRef, type Registry } from "./registry.ts";
+import { reportStatus } from "./status.ts";
 
 // The one credential store (spec 4.13). Tokens are vault files `connections/<connection>/<account>.json` (0600, written
 // in place); which accounts exist, and the one default, are `core.connection_accounts` rows. Only the kernel reads them.
@@ -102,8 +103,12 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     return t.endpoint === b.endpoint && t.resource === b.resource && t.tenant === b.tenant && t.auth === b.auth;
   };
 
-  const setStatus = async (connection: string, status: "connected" | "needs_connect", tx?: Tx) => {
-    await (tx ?? d.store.pool).query("update core.connections set status = $3, problem = null where workspace_id = $1 and name = any($2) and status <> 'disabled'", [d.ws, borrowers(lender(connection)), status]);
+  // Every connection that signs with this one's credentials reports the same status.
+  const setStatus = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { forget?: true } = {}) => {
+    const report = async (t: Tx) => {
+      for (const c of [...borrowers(lender(connection))].sort()) await reportStatus(t, d.ws, c, { status, ...o });
+    };
+    await (tx ? report(tx) : d.store.tx(report));
   };
 
   // A lapsed sign-in: the connection needs connecting when calls naming no account lose their credential; a lapsed
@@ -247,7 +252,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         await tx.query("delete from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, account]);
         d.vault.remove(tokenPath(connection, account));
         const left = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
-        if (!left.rowCount) await setStatus(connection, "needs_connect", tx);
+        // The owner disconnected the last account: the connection reads as never connected.
+        if (!left.rowCount) await setStatus(connection, "needs_connect", tx, { forget: true });
       });
     },
     async accounts(borrower) {

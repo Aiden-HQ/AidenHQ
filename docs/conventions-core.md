@@ -174,3 +174,7 @@ cite them) for any change under `core/`.
 - **[R:core.evidence-bound]** A coding session is `done` only when every check its repo declares ran at the final head
   on a clean tree and passed; missing evidence never passes, and the caller cannot narrow the declared set. Enforced by:
   `core/test/flows/sandbox-decide.test.ts`.
+- **[R:core.connection-status]** A connection's status lives in one row of `core.connections`, written only by
+  `reportStatus` (which appends `connection.status`), and "what to do" is derived once by the pure `connectionView`. Every
+  surface (Connections, the banner, Get started, the owner MCP) reads that row. Enforced by:
+  `core/test/flows/connection-status.test.ts`.
