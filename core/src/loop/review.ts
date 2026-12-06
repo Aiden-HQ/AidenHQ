@@ -18,7 +18,7 @@ export const CODE_CODES = ["reviewer_failed", "unquoted", "too_large"] as const;
 const TRIES = 2;
 // A write larger than this is never reviewed by a prefix: the owner decides it.
 const WRITE_MAX = 200_000;
-const INPUTS_MAX = 24_000;
+const INPUTS_MAX = 48_000;
 const THREAD_LINES = 20;
 const LINE_MAX = 2_000;
 const TASK_MAX = 12_000;
@@ -37,16 +37,18 @@ const Verdict = z.discriminatedUnion("decision", [
   z.object({ decision: z.literal("escalate"), reason_code: z.literal("private_disclosure"), ...base }),
 ]);
 
-// The newest whole blocks that fit: a block is a label and its fence, never cut apart.
-function newest(blocks: string[], max: number): string {
-  const kept: string[] = [];
+// A request line as shown (its label outside its fence) and its text, which is what a finding may quote.
+type Block = { shown: string; text: string };
+// The newest whole blocks that fit: a block is never cut apart.
+function newest(blocks: Block[], max: number): Block[] {
+  const kept: Block[] = [];
   let size = 0;
   for (const b of [...blocks].reverse()) {
-    if (size + b.length + 2 > max) break;
+    if (size + b.shown.length + 2 > max) break;
     kept.unshift(b);
-    size += b.length + 2;
+    size += b.shown.length + 2;
   }
-  return kept.join("\n\n");
+  return kept;
 }
 
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -81,15 +83,15 @@ function who(s: Actor, authority: Authority): string {
   }
 }
 // One line of the request chain: its label outside the fence, its text (sender-controlled) inside its own fence.
-const line = (label: string, text: string) => `${label}:\n${fence(cap(text, LINE_MAX), "request_chain")}`;
-const inputLine = (n: Input) => {
+const line = (label: string, text: string): Block => ({ shown: `${label}:\n${fence(text, "request_chain")}`, text });
+const inputLine = (n: Input): Block => {
   const said = z.object({ kind: z.literal("comment"), body: z.string() }).safeParse(n.body);
   return line(`New input from ${who(n.sender, n.authority)}`, said.success ? said.data.body : JSON.stringify(n.body));
 };
 
 // The task's latest comments up to when the write was recorded, oldest first: the request a confirmation in the new
 // input refers to. Bounded by the write's own time, so a rerun of the review sees exactly what the first try saw.
-async function thread(store: Store, ws: WorkspaceId, task: string, write: string): Promise<string[]> {
+async function thread(store: Store, ws: WorkspaceId, task: string, write: string): Promise<Block[]> {
   const { rows } = await store.tx((tx) =>
     tx.query(
       `select author, authority, body from core.comments where workspace_id = $1 and task_id = $2
@@ -101,7 +103,7 @@ async function thread(store: Store, ws: WorkspaceId, task: string, write: string
   return rows
     .map((r) => z.object({ author: Actor, authority: z.enum(["owner", "external"]), body: z.string() }).parse(r))
     .reverse()
-    .map((c) => line(`Comment from ${who(c.author, c.authority)}`, c.body));
+    .map((c) => line(`Comment from ${who(c.author, c.authority)}`, cap(c.body, LINE_MAX)));
 }
 
 const TaskRow = z.object({ id: z.string(), title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable(), standing: z.boolean(), item: z.string() });
@@ -128,14 +130,23 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
     if (payload.length > WRITE_MAX) return { decision: "escalate", reason: `too_large: the write is ${payload.length} characters, too large to review whole` };
     const action = `${write.connection}.${write.tool}${write.account ? ` on account ${write.account}` : ""}`;
     const taskText = (title: string, body: string) => cap(`Title: ${title}\n\n${stripHidden(body).trim()}`, TASK_MAX);
-    // What the checker may quote: exactly the blocks it is shown, the card's policy wording aside.
+    // The run's own input is reviewed whole, since an injection it followed may sit anywhere in it; earlier comments
+    // fill what room is left, newest first.
+    const inputs = r.inputs.map(inputLine);
+    const inputSize = inputs.reduce((n, b) => n + b.shown.length + 2, 0);
+    if (inputSize > INPUTS_MAX) return { decision: "escalate", reason: `too_large: the run's input is ${inputSize} characters, too large to review whole` };
+    const chain = [...newest(await thread(d.store, ref.ws, t.id, write.id), INPUTS_MAX - inputSize), ...inputs];
+    const task = taskText(t.title, t.body);
+    const parent = t.ptitle !== null ? taskText(t.ptitle, t.pbody ?? "") : undefined;
     const evidence = [
       `action: ${action}`,
       `## The write's arguments\n\n${fence(payload, "tool_call")}`,
-      `## The task\n\n${fence(taskText(t.title, t.body), "TASK")}`,
-      ...(t.ptitle !== null ? [`## The task it is part of\n\n${fence(taskText(t.ptitle, t.pbody ?? ""), "PARENT")}`] : []),
-      `## The task's comments and the run's new input\n\n${newest([...(await thread(d.store, ref.ws, t.id, write.id)), ...r.inputs.map(inputLine)], INPUTS_MAX) || "(none)"}`,
+      `## The task\n\n${fence(task, "TASK")}`,
+      ...(parent !== undefined ? [`## The task it is part of\n\n${fence(parent, "PARENT")}`] : []),
+      `## The task's comments and the run's new input\n\n${chain.map((b) => b.shown).join("\n\n") || "(none)"}`,
     ];
+    // What a finding may quote: the content shown, never code's labels, fence wrappers or the card's policy wording.
+    const quotable = squash([action, payload, task, parent ?? "", ...chain.map((b) => b.text)].join("\n"));
     const card = `CARD (code's own account of this write)\n${evidence[0]}\nauthority: ${r.authority}\nreason: a destructive tool call, which is reviewed for malice only.`;
     const text = [card, ...evidence.slice(1)].join("\n\n");
     const pick = d.models.resolve("role:checker");
@@ -186,8 +197,7 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
       if (v.decision === "approve") return { decision: "approve", reason: `clean: ${v.reason}` };
       // An escalation only adds the owner's look, so it needs no quote; a reject stands only on a line it can quote.
       if (v.decision === "escalate") return { decision: "escalate", reason: `private_disclosure: ${v.reason.slice(0, 1_000)}` };
-      const shown = squash(evidence.join("\n"));
-      const quoted = v.findings.filter((f) => squash(f.quote) && shown.includes(squash(f.quote)));
+      const quoted = v.findings.filter((f) => squash(f.quote) && quotable.includes(squash(f.quote)));
       if (!quoted.length) return { decision: "approve", reason: `unquoted: the reviewer named no line it was shown (${v.reason.slice(0, 300)}); approved (fail open)` };
       return { decision: "reject", reason: `${v.reason_code}: ${v.reason.slice(0, 1_000)} (quote: ${squash(quoted[0]?.quote ?? "").slice(0, 300)})` };
     }

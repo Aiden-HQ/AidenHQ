@@ -82,6 +82,14 @@ test("a reject that quotes nothing it was shown fails open", async () => {
   expect(t.results[0]?.kind).toBe("ok");
 });
 
+test("a reject quoting only code's own wrapper fails open", async () => {
+  const t = await reviewed();
+  w = t.l;
+  t.or.reply({ events: verdict("reject", { quote: "UNTRUSTED CONTENT" }) });
+  await w.settled(await w.task(t.agent));
+  expect(t.results[0]?.kind).toBe("ok");
+});
+
 test("reviewer failure fails open after one retry", async () => {
   const t = await reviewed();
   w = t.l;
