@@ -20,8 +20,8 @@ const StaleKey = z.object({ workspace_id: WorkspaceId, id: TaskId });
 const RunRow = z.object({ fence: z.number(), authority: Authority });
 // `settings`: each setting the body names (`${settings.<key>}`) with its declared default, so a run reads the saved value.
 // `authority`: a task made recurring keeps the authority it was made with; a routine's runs are the owner's.
-const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), authority: Authority.optional(), concurrency: z.enum(["skip_if_active", "always_enqueue"]).optional() });
-const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean() });
+const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), authority: Authority.optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional() });
+const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean(), module: z.string().nullable(), key: z.string().nullable() });
 const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template, tz: z.string().nullable() });
 
 // A setting's value as a run's text: a list as its entries joined, a string as is, anything else as JSON.
@@ -201,11 +201,14 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
         let slot: Date | null = s.last_slot ? cron.nextRun(s.last_slot) : s.next_at;
         let last = s.last_slot;
         // `skip_if_active`: while an earlier run of the routine is still going, its slots pass with one event saying why.
-        let running = files && s.task_template.concurrency === "skip_if_active" && (await active(w, s.id));
+        const skipping = files && (s.task_template.concurrency === "skip_if_active" || s.task_template.concurrency === "coalesce_if_active");
+        // One claim at a time across the routine's cron lines (sibling rows, other schedulers): the check and the filing are one step.
+        if (skipping) await w.tx.query("select pg_advisory_xact_lock(hashtext('core.routine:' || $1 || ':' || $2 || ':' || split_part($3, '#', 1)))", [w.ws, s.module ?? "", s.key ?? ""]);
+        let running = skipping && (await active(w, s.id));
         while (slot && slot <= now) {
           if (running) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "an earlier run is still active" } });
           else if (files) await fileRun(w, s, { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } });
-          if (files && s.task_template.concurrency === "skip_if_active") running = true;
+          if (skipping) running = true;
           last = slot;
           slot = cron.nextRun(slot);
         }

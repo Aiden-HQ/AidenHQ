@@ -454,7 +454,9 @@ test("skip_if_active: an overlapping slot is skipped and recorded, a slot after 
   w = await world();
   const a = await w.agent("a");
   const gate = latch();
+  const entered = latch();
   w.bodies.set(a, async () => {
+    entered.resolve();
     await gate.promise;
     return {};
   });
@@ -470,7 +472,7 @@ test("skip_if_active: an overlapping slot is skipped and recorded, a slot after 
   // Three slots were due: the first filed, the others found it running.
   expect(await titles()).toHaveLength(1);
   expect(await w.events("schedule.skipped")).toHaveLength(2);
-  await until("the run to start", async () => (await w.q("select 1 from core.pending where live_run is not null")).length === 1);
+  await entered.promise;
   at = new Date(minute + 60_000);
   await s.pass();
   expect(await titles()).toHaveLength(1);
