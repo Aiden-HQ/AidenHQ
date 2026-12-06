@@ -1,0 +1,95 @@
+import type { SessionSpec } from "../../launcher/protocol.ts";
+import { killGroup } from "./proc.ts";
+import { saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
+
+// Off on OpenRouter: ChatGPT connectors, the desktop's browser and computer, OpenAI's image tool, memories, hooks and plugins
+// fetched from marketplaces (unpinned code).
+const OFF = ["apps", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "image_generation", "memories", "hooks", "plugins", "remote_plugin", "recommended_plugins", "plugin_discovery_prefetch", "tool_suggest"];
+// Codex's own maximum for both: a few minutes with no listener are ridden out here; the runner resumes the thread for the rest.
+const RETRIES = 100;
+
+export function codexArgv(spec: SessionSpec): string[] {
+  const p = "model_providers.aidenhq";
+  const c = (kv: string) => ["-c", kv];
+  return ["codex", "app-server", ...c('sandbox_mode="danger-full-access"'), ...c('approval_policy="never"'), ...c(`model_reasoning_effort="${spec.effort}"`),
+    ...c('web_search="disabled"'), ...c('model_provider="aidenhq"'), ...c(`${p}.name="AidenHQ"`), ...c(`${p}.base_url=${JSON.stringify(`${spec.kernelUrl}/api/v1`)}`),
+    ...c(`${p}.env_key="AIDENHQ_SANDBOX_TOKEN"`), ...c(`${p}.wire_api="responses"`), ...c(`${p}.stream_max_retries=${RETRIES}`), ...c(`${p}.request_max_retries=${RETRIES}`),
+    ...c(`mcp_servers.aidenhq.url=${JSON.stringify(`${spec.kernelUrl}/mcp`)}`), ...c('mcp_servers.aidenhq.bearer_token_env_var="AIDENHQ_SANDBOX_TOKEN"'),
+    ...c("shell_environment_policy.ignore_default_excludes=true"), ...OFF.flatMap((f) => c(`features.${f}=false`)), ...c("skills.bundled.enabled=false")];
+}
+
+type Turn = { id?: string; status?: string; error?: { message?: string } | null };
+type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: { type?: string; text?: string; command?: string; server?: string; tool?: string } } };
+
+export const codex: Harness = {
+  name: "codex",
+  async run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> {
+    const env = { ...process.env, CODEX_HOME: o.stateDir, AIDENHQ_SANDBOX_TOKEN: o.token };
+    let said = "";
+    let failure = "";
+    let seq = 0;
+    const calls = new Map<number, { ok: (v: unknown) => void; no: (e: Error) => void }>();
+    let turnDone: (t: Turn) => void = () => {};
+    const turn = new Promise<Turn>((r) => (turnDone = r));
+    const proc = startProcess(codexArgv(spec), {
+      ...o,
+      cwd: o.workdir,
+      env,
+      onLine(line) {
+        let m: Message;
+        try {
+          m = JSON.parse(line);
+        } catch {
+          return;
+        }
+        if (m.id !== undefined && m.method) {
+          proc.child.stdin?.write(`${JSON.stringify({ id: m.id, error: { code: -32601, message: "not supported" } })}\n`);
+        } else if (m.id !== undefined) {
+          const c = calls.get(m.id);
+          calls.delete(m.id);
+          if (m.error) c?.no(new Error(m.error.message ?? JSON.stringify(m.error)));
+          else c?.ok(m.result);
+        } else if (m.method === "turn/completed" && m.params?.turn) turnDone(m.params.turn);
+        else if (m.method === "error" && m.params?.error) failure = JSON.stringify(m.params.error).slice(0, 500);
+        else if (m.method === "item/started" && m.params?.item?.type === "commandExecution" && m.params.item.command) o.progress(`running ${m.params.item.command.slice(0, 120)}`);
+        else if (m.method === "item/started" && m.params?.item?.type === "mcpToolCall") o.progress(`${m.params.item.server} ${m.params.item.tool}`);
+        else if (m.method === "item/completed" && m.params?.item?.type === "agentMessage" && m.params.item.text?.trim()) said = m.params.item.text.trim();
+      },
+    });
+    const call = (method: string, params: unknown) =>
+      new Promise<unknown>((ok, no) => {
+        calls.set(++seq, { ok, no });
+        proc.child.stdin?.write(`${JSON.stringify({ id: seq, method, params })}\n`);
+      });
+    let session: string | null = o.resume;
+    const end = proc.exited.then((code) => ({ exited: code }));
+    try {
+      await Promise.race([call("initialize", { clientInfo: { name: "aidenhq", title: "AidenHQ", version: "1" }, capabilities: { experimentalApi: true } }), end.then(() => Promise.reject(new Error("codex app-server exited")))]);
+      proc.child.stdin?.write(`${JSON.stringify({ method: "initialized", params: {} })}\n`);
+      const base = { cwd: o.workdir, approvalPolicy: "never", sandbox: "danger-full-access", model: spec.model };
+      const started = await call(o.resume ? "thread/resume" : "thread/start", o.resume ? { ...base, threadId: o.resume, excludeTurns: true } : base);
+      const id = threadId(started);
+      session = id;
+      saveSession(o.stateDir, id);
+      await call("turn/start", { threadId: id, input: [{ type: "text", text: o.prompt, text_elements: [] }] });
+      const result = await Promise.race([turn, end]);
+      if ("exited" in result) {
+        if (proc.timedOut()) return { exit: "timeout", final: said, session };
+        return { exit: "failed", final: failure || `codex app-server exited (${result.exited})`, session };
+      }
+      if (result.status === "completed") return { exit: "done", final: said, session };
+      return { exit: "failed", final: result.error?.message || failure || `the turn ended ${result.status}`, session };
+    } catch (e) {
+      if (proc.timedOut()) return { exit: "timeout", final: said, session };
+      return { exit: "failed", final: e instanceof Error ? e.message : String(e), session };
+    } finally {
+      proc.child.stdin?.end();
+      killGroup(proc.child.pid, "SIGTERM");
+    }
+  },
+};
+
+function threadId(r: unknown): string {
+  if (typeof r === "object" && r !== null && "thread" in r && typeof r.thread === "object" && r.thread !== null && "id" in r.thread && typeof r.thread.id === "string") return r.thread.id;
+  throw new Error("codex returned no thread id");
+}

@@ -1,0 +1,88 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { CheckpointManifest } from "../../launcher/protocol.ts";
+import { git, run } from "./proc.ts";
+
+const INDEX = "refs/aidenhq/ckpt/index";
+const WORKTREE = "refs/aidenhq/ckpt/worktree";
+const KEEP = 2;
+
+type Snap = { head: string; index: string; worktree: string; dirtyHash: string };
+
+export type Checkpointer = {
+  // At most one checkpoint per call: when HEAD or the dirty hash changed since the last one and `minMs` has passed, or when
+  // `maxMs` has passed without one. `final` takes one whenever anything changed since the last (always, when none was taken in this run).
+  tick(o: { final: boolean }): Promise<void>;
+  latest(): number;
+};
+
+export function checkpointer(o: { repo: string; out: string; stateDir: string; base: string; start: number; minMs: number; maxMs: number }): Checkpointer {
+  // One index kept across ticks, so unchanged files are not hashed again.
+  const tmpIndex = join(o.out, ".ckpt.index");
+  let n = o.start;
+  let last: Snap | null = null;
+  let lastAt = Date.now();
+
+  // The worktree tree is built from a temporary index with `git add -A` (it honours .gitignore): modified, deleted and untracked files.
+  async function snapshot(): Promise<Snap> {
+    const head = await git(o.repo, ["rev-parse", "HEAD"]);
+    const index = await git(o.repo, ["write-tree"]);
+    const env = { GIT_INDEX_FILE: tmpIndex };
+    await git(o.repo, ["add", "-A"], env);
+    const worktree = await git(o.repo, ["write-tree"], env);
+    return { head, index, worktree, dirtyHash: createHash("sha1").update(`${index}:${worktree}`).digest("hex") };
+  }
+
+  async function write(s: Snap) {
+    const next = n + 1;
+    const dir = join(o.out, "checkpoint");
+    const tmp = join(dir, `${next}.tmp`);
+    rmSync(tmp, { recursive: true, force: true });
+    mkdirSync(tmp, { recursive: true });
+    // Both commits have HEAD as parent, so the bundle is never empty, even before the first commit.
+    for (const [ref, tree] of [[INDEX, s.index], [WORKTREE, s.worktree]] as const) {
+      await git(o.repo, ["update-ref", ref, await git(o.repo, ["commit-tree", tree, "-p", s.head, "-m", "aidenhq checkpoint"])]);
+    }
+    await git(o.repo, ["bundle", "create", join(tmp, "state.bundle"), "HEAD", INDEX, WORKTREE, `^${o.base}`]);
+    const tar = await run(["tar", "-cf", join(tmp, "harness.tar"), "--exclude=./skills", "-C", o.stateDir, "."]);
+    if (tar.code !== 0) throw new Error(`harness state tar failed: ${tar.out.slice(-300)}`);
+    const manifest: CheckpointManifest = { n: next, at: new Date().toISOString(), head: s.head, base: o.base, dirtyHash: s.dirtyHash };
+    writeFileSync(join(tmp, "manifest.json"), JSON.stringify(manifest));
+    renameSync(tmp, join(dir, String(next)));
+    n = next;
+    last = s;
+    lastAt = Date.now();
+    for (const name of readdirSync(dir)) {
+      if (/^\d+$/.test(name) && Number(name) <= n - KEEP) rmSync(join(dir, name), { recursive: true, force: true });
+    }
+  }
+
+  return {
+    latest: () => n,
+    async tick({ final }) {
+      const s = await snapshot();
+      const changed = last === null || s.head !== last.head || s.dirtyHash !== last.dirtyHash;
+      const age = Date.now() - lastAt;
+      if (final ? changed : (changed && age >= o.minMs) || age >= o.maxMs) await write(s);
+    },
+  };
+}
+
+// The repo is on the session branch at `base`. Brings HEAD, the index and the working tree back as they were: modified, deleted
+// and untracked files, and what was staged.
+export async function restore(o: { repo: string; from: string; stateDir: string }) {
+  const bundle = join(o.from, "state.bundle");
+  const manifest = CheckpointManifest.parse(JSON.parse(readFileSync(join(o.from, "manifest.json"), "utf8")));
+  // HEAD itself is not fetched: a bundle leaves out a tip its prerequisite already covers (HEAD still at base). Both commits below have it as parent.
+  await git(o.repo, ["fetch", "-q", bundle, `+${INDEX}:${INDEX}`, `+${WORKTREE}:${WORKTREE}`]);
+  await git(o.repo, ["reset", "-q", "--hard", manifest.head]);
+  await git(o.repo, ["read-tree", "-u", "--reset", WORKTREE]);
+  await git(o.repo, ["read-tree", INDEX]);
+  const tar = join(o.from, "harness.tar");
+  if (existsSync(tar)) {
+    mkdirSync(o.stateDir, { recursive: true });
+    const r = await run(["tar", "-xf", tar, "-C", o.stateDir]);
+    if (r.code !== 0) throw new Error(`harness state untar failed: ${r.out.slice(-300)}`);
+  }
+}

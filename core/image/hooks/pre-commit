@@ -1,0 +1,4 @@
+#!/bin/sh
+hook="$(git rev-parse --show-toplevel)/.githooks/pre-commit"
+[ -x "$hook" ] || exit 0
+exec "$hook"
