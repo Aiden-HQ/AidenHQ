@@ -13,7 +13,7 @@
   --surface: light-dark(#ffffff, #121216);
   --surface-2: light-dark(#f9fafb, #19191e);
   --border: light-dark(#e1e4ea, #26262d);
-  --border-strong: light-dark(#cbd0da, #3a3a44);
+  --border-strong: light-dark(#80889a, #6a6a78);
   --hover: light-dark(rgba(15, 23, 42, 0.045), rgba(255, 255, 255, 0.06));
   --pressed: light-dark(rgba(15, 23, 42, 0.08), rgba(255, 255, 255, 0.1));
   --scrim: light-dark(rgba(10, 15, 30, 0.32), rgba(0, 0, 0, 0.7));
