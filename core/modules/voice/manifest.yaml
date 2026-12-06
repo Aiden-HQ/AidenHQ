@@ -1,0 +1,26 @@
+protocol: 2
+name: voice
+title: Voice notes
+description: "Talk to Aiden on Telegram: your voice notes are turned into text on this server and the audio never leaves it. Off by default, nothing to set up. Needs about 2 GB of memory and 8 GB of disk."
+connections:
+  voice:
+    transport: { kind: worker }
+    # A cold model load plus a long note can take minutes, as the legacy client allowed.
+    timeout_s: 180
+    tools: { read: [transcribe] }
+# Whisper (whisper-asr-webservice on faster-whisper), built from modules/voice/whisper on patched bases and published by
+# the release. Reached only by this module's worker; the model downloads once into its volume.
+services:
+  whisper:
+    image: ghcr.io/aiden-hq/voice-whisper@sha256:f5b33b5c52f7d4db102560d12ec07773e4b32bd7425090ebc66fc24b94c67bad
+    port: 9000
+    env:
+      HOME: /data/whisper # the model download and matplotlib caches need a writable home
+      USER: whisper # torch calls getpass.getuser() at import
+      ASR_ENGINE: faster_whisper
+      ASR_MODEL: small
+      ASR_MODEL_PATH: /data/whisper
+      MODEL_IDLE_TIMEOUT: "300" # unload the model after 5 idle minutes (it holds ~1.5 GB)
+    volume: true
+    limits: { memory: 2g, cpus: 2 }
+worker: { entry: src/worker.ts }

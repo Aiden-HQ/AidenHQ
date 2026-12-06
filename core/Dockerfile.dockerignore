@@ -1,0 +1,11 @@
+*
+!core
+**/node_modules
+core/Dockerfile*
+core/test
+core/web/test
+core/web/dev
+core/image
+core/scripts
+core/compose.dev.yaml
+core/web/dist

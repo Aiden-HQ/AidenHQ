@@ -16,6 +16,7 @@ import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
 import { loadModules, publishModule, type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
+import { defaultServiceUrl, serviceFns } from "./services.ts";
 import { signins, type Signin } from "./signin.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
@@ -31,6 +32,7 @@ export { publishModule, type LoadedModule, type ModuleDirs, type PublishOpts, ty
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
+export { moduleServices } from "./services.ts";
 export { mountSignin, type Signin } from "./signin.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
@@ -59,6 +61,8 @@ export type ModuleHostOpts = {
   // The install's time zone for routines that name none; default UTC (phase 5 makes it a live setting).
   timezone?: string;
   now?(): Date;
+  // Where the kernel reaches a module's own service; default its container on the module's network (phase 7 joins it).
+  serviceUrl?(module: string, service: string, port: number): string;
   // A module's setting as the install holds it now (a connection's `${settings.x}` address or header is read through it
   // on every call); default: the manifest's declared default. Call `settingsChanged()` after a change.
   settings?: SettingsView;
@@ -244,6 +248,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     notify,
     callTool,
   })) fns.set(k, f);
+  for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl })) fns.set(k, f);
   // The entries other modules contribute to one of the calling module's own points.
   fns.set("points.read", {
     args: z.object({ point: z.string() }),

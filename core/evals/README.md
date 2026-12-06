@@ -12,14 +12,15 @@ bun run eval --workload intake --from 2026-12-05 --to 2026-12-09
 bun run eval --workload aiden --from 2026-12-05 --to 2026-12-09 --model role:default,~z-ai/glm-flash-latest,~openai/gpt-luna-latest
 ```
 
-Only days whose 7-day correction window has closed in the store are run (and count in coverage); with fewer than 5 such
+Every recorded day is run (and counts in coverage), scored against the recorded outcome unless the owner's correction
+in the days read overrides it, with no waiting period; with fewer than 2 such
 days it stops before any model call. `--model` takes model ids or roles, comma-separated, and runs them in parallel. `--limit n` caps the cases. Aiden cases
 replay in parallel (`--concurrency`, default 4); Intake replays its window in order, and runs its noise pass in parallel.
 
 ## What it reads and what leaves the Mac
 
 - It reads `~/Development/Aiden/.private/core-rebuild-fixtures/<day>.ndjson.gz`, from the day before `--from` (the open
-  tasks it starts from) to 8 days past `--to` (the 7-day correction windows and the day they are captured), and the skills under `modules/*/skills`. Phase 8 calls `runEval` with its manifest's files.
+  tasks it starts from) through `--to`, and the skills under `modules/*/skills`. Phase 8 calls `runEval` with its manifest's files.
 - Model calls go to OpenRouter with ZDR on the eval key. Answers are cached in the store's `eval-cache/`, keyed by the
   request body, so a re-run after a scorer change costs nothing. The noise pass has its own cache namespace.
 - It prints, and writes to the store's `reports/`, one JSON report per model: counts, rates, coverage, model ids and
@@ -34,3 +35,21 @@ replay in parallel (`--concurrency`, default 4); Intake replays its window in or
   recorded calls; a tool name's verb decides read or write until phase 3a's manifests carry access tags.
 - A case whose tape needs a tool the new core lacks (`gh` and other shell work, the fleet tools) is `tape_incomplete`
   and counts as uncovered. So does a job with no tape or no handbook record.
+
+## Parity
+
+The release gate runs both workloads on the instance repo's frozen fixture set (`baselines/fixtures-manifest.json`, written by
+`freeze-fixtures.mjs`) and writes one JSON:
+
+```sh
+bun run parity --manifest <fixtures-manifest.json> --release <sha> --out <parity.json>
+```
+
+- It verifies every manifest file's sha256 before the eval key is read or any model call is made. A changed or missing file
+  exits non-zero naming it: that is the only non-zero exit (a missing eval key is reported per workload). A workload that fails, has too little data or cannot run is
+  reported (`fail`, `insufficient`, `error`), never blocks.
+- The window runs from the manifest's `first_tape_day` to its last day (`--from`/`--to` override). `intake` and `aiden`
+  are `runEval` on the manifest's files; `coding` and `review` are `unavailable` until their harnesses exist. A workload is
+  one entry in `WORKLOADS`.
+- The JSON holds per workload the verdict, coverage, calls and dollars per case, and the model id, plus the release sha and the
+  manifest's sha256. It carries no text (`textFree`).
