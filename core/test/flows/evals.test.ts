@@ -83,18 +83,18 @@ beforeAll(() => {
       [tool(0, "intake.intake_items", { batch: "b2" }, "[]"), tool(1, "paperclip_tasks.task_search", { marker: "source:conv-alpha" }), tool(2, "intake.intake_decide", { decisions: [] })],
     ),
   ]);
-  // A batch whose 7-day correction window has not closed by the newest outcome day.
+  // A batch with no correction: scored against its recorded decision.
   day("2030-01-05", [...handbooks("2030-01-05"), intakeRun("run-3", "2030-01-05", 9, [{ item: "itm-four", conv: "conv-gamma", text: "Lunch?" }], [{ item: "itm-four", key: "k4", outcome: "nothing" }], [tool(0, "intake.intake_items", { batch: "b3" }, "[]")])]);
-  // The owner's rule on itm-three's key, six days after it: the reference becomes `nothing`.
-  day("2030-01-08", [{ flow: "intake_outcome", input: { kind: "rule", id: 1, origin: "owner", action: "drop", key: "k3", source: "owner", hits: 0, at: T("2030-01-08") } }]);
-  day("2030-01-09", [{ flow: "intake_outcome", input: { kind: "rule", id: 2, origin: "learned", action: "drop", key: "kx", source: "learned", hits: 3, at: T("2030-01-09") } }]);
+  // The owner's rule on itm-three's key, a day after it: the reference becomes `nothing`.
+  day("2030-01-03", [{ flow: "intake_outcome", input: { kind: "rule", id: 1, origin: "owner", action: "drop", key: "k3", source: "owner", hits: 0, at: T("2030-01-03") } }]);
+  day("2030-01-04", [{ flow: "intake_outcome", input: { kind: "rule", id: 2, origin: "learned", action: "drop", key: "kx", source: "learned", hits: 3, at: T("2030-01-04") } }]);
 });
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
   rmSync(cache, { recursive: true, force: true });
 });
 
-const files = ["2030-01-01", "2030-01-02", "2030-01-05", "2030-01-08", "2030-01-09"].map((d) => ({ day: d, path: join(dir, `${d}.ndjson.gz`) }));
+const files = ["2030-01-01", "2030-01-02", "2030-01-03", "2030-01-04", "2030-01-05"].map((d) => ({ day: d, path: join(dir, `${d}.ndjson.gz`) }));
 const text = (body: Record<string, unknown>) => JSON.stringify(body);
 const outputs = (body: Record<string, unknown>) => (Array.isArray(body["input"]) ? body["input"] : []).filter((i: { type?: string }) => i.type === "function_call_output").length;
 
@@ -146,14 +146,14 @@ test("recorded tasks replay on the new loop and score with counts only", async (
     const [aiden] = await runEval({ ...base, workload: "aiden" });
     if (!intake || !aiden) throw new Error("no report");
 
-    // Every Intake run made only recorded calls: full coverage. run-3's day has no closed correction window, so it is not run.
-    expect(intake.coverage).toMatchObject({ eligible: 2, covered: 2, rate: 1, tape_miss: 0, open_window: 0 });
+    // Every Intake run made only recorded calls: full coverage. every recorded day is run at once.
+    expect(intake.coverage).toMatchObject({ eligible: 3, covered: 3, rate: 1, tape_miss: 0 });
     const s = intake.score;
     if (!("noise" in s)) throw new Error("not an Intake score");
-    // itm-three is scored against the owner's rule six days later.
-    expect(s).toMatchObject({ items: 4, corrected: 1, agree: 4, noise: 0, duplicates: 0, owner_misassigned: 0 });
-    expect(s.today_accuracy).toBe(0.75);
-    expect(s.new_accuracy).toBe(1);
+    // itm-three is scored against the owner's rule a day later.
+    expect(s).toMatchObject({ items: 5, corrected: 1, agree: 4, noise: 0, duplicates: 0, owner_misassigned: 0 });
+    expect(s.today_accuracy).toBe(0.8);
+    expect(s.new_accuracy).toBe(0.8);
     expect(s.urgent_recall).toMatchObject({ n: 1, today: 1, new: 1 });
     expect(s.verdict).toBe("insufficient");
     expect(s.failed).toEqual(["size"]);
@@ -244,15 +244,16 @@ test("the tool map and the prompt parser", () => {
   expect(injected.thread).toHaveLength(2);
 });
 
-test("a correction lands only inside a closed window", async () => {
+test("an owner correction overrides the recorded outcome, with no window", async () => {
   const store = await readStore(files);
   const { cases } = buildCases(store, "intake", "2030-01-01", "2030-01-05");
   const refs = intakeReferences(cases, store.outcomes);
-  expect(refs.open).toBe(1);
   expect(refs.items.find((i) => i.item === "itm-three")).toMatchObject({ today: "owner", reference: "nothing", corrected: true });
   // A task record with null fields in the window is skipped, never fatal.
   const nulls = [...store.outcomes, { day: "2030-01-03", o: { kind: "marker", conv: "conv-alpha", task: "9" }, expected: {} }, { day: "2030-01-03", o: { kind: "task", task: "9" }, expected: { status: null, last_changed_by: null } }];
   expect(intakeReferences(cases, nulls).items.length).toBe(refs.items.length);
-  // Without the outcome days, no window has closed and nothing is scored.
-  expect(intakeReferences(cases, []).items).toEqual([]);
+  // Without the outcome days, every item is scored against its recorded decision.
+  const bare = intakeReferences(cases, []).items;
+  expect(bare.length).toBeGreaterThan(0);
+  expect(bare.every((i) => i.reference === i.today && !i.corrected)).toBe(true);
 });
