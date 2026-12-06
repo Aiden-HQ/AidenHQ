@@ -318,7 +318,9 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       for (const [key, s] of [...sessions]) {
         if (!connections.includes(key.slice(0, key.indexOf("\0")))) continue;
         sessions.delete(key);
-        setTimeout(() => void s.then((v) => v.client.close()).catch(() => undefined), RETIRE_MS).unref();
+        // Open past the connection's own deadline, so a request already sent gets its reply.
+        const wait = Math.max(RETIRE_MS, (d.target(key.slice(0, key.indexOf("\0")))?.timeoutMs ?? 0) + 5_000);
+        setTimeout(() => void s.then((v) => v.client.close()).catch(() => undefined), wait).unref();
       }
     },
   };
