@@ -206,7 +206,8 @@ test("captured traffic replays with no gaps or duplicates", async () => {
   const news = await replayCapture(cap, { faults: { late: true, deadCursor: true, deadline: true }, pageSize: 20 });
   expect(summary(news)).toMatchObject({ missing: 0, extra: 0, twice: 0, rows: { missing: 0, extra: 0, baselineWrong: 0, dataWrong: 0 } });
   expect(news.expected).toEqual({ events: 240, rows: 80 });
-  expect(news.injected.deadCursor + news.injected.deadline + news.injected.late).toBeGreaterThan(0);
+  // Each fault fired at least once.
+  expect(Math.min(news.injected.deadCursor, news.injected.deadline, news.injected.late)).toBeGreaterThan(0);
   // From mid-capture: the half before `live_since` replays as silent history (baseline rows, no events).
   const mid = await replayCapture(cap, { faults: { deadCursor: true }, mid: true, pageSize: 20 });
   expect(clean(mid)).toBe(true);

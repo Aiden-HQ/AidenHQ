@@ -266,10 +266,10 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
         // Counted when the vendor answers with the fault, not when it is queued.
         if (o.faults.deadCursor && r < 0.08) {
           // Only on a continuation page of a live walk (a refusal after part of the walk committed): until one comes, it
-          // waits at the head of the script.
+          // moves one place back each fetch, so the faults behind it still fire.
           const refuse = (from: FetchFrom, mode: "live" | "history"): FetchResult | undefined => {
             if (mode !== "live" || !("page" in from) || from.page === undefined) {
-              f.vendor.script.unshift(refuse);
+              f.vendor.script.splice(1, 0, refuse);
               return undefined;
             }
             injected.deadCursor++;
