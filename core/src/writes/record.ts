@@ -45,6 +45,7 @@ const WriteRow = z.object({
   id: WriteId,
   task_id: TaskId.nullable(),
   attempt_id: z.string().nullable(),
+  claimed_by: z.string().nullable(),
   connection: z.string(),
   tool: z.string(),
   account: z.string().nullable(),
@@ -90,7 +91,7 @@ const lockTask = (tx: Tx, ws: WorkspaceId, task: TaskId) => tx.query("select 1 f
 
 async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow> {
   const { rows } = await tx.query(
-    "select id, task_id, attempt_id, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at from core.writes where workspace_id = $1 and id = $2",
+    "select id, task_id, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at from core.writes where workspace_id = $1 and id = $2",
     [ws, id],
   );
   return WriteRow.parse(rows[0]);
@@ -219,6 +220,8 @@ export function createWrites(d: WriteDeps) {
         const v = await recheck(tx, w);
         // A caller that lost its fence leaves the shared intent for the run that now holds it.
         if (v?.code !== "stale_authority") await move(tx, ws, w, v ? { kind: "refuse" } : { kind: "claim" }, actor, v?.why);
+        // The claimant, not the intent's author, owns the send: a successor that claims an older intent recovers its own claim.
+        if (!v) await tx.query("update core.writes set claimed_by = $3 where workspace_id = $1 and id = $2", [ws, w.id, claimant]);
         return v;
       });
       if (refused) return refused;
@@ -241,7 +244,7 @@ export function createWrites(d: WriteDeps) {
         return result(await loadWrite(tx, ws, id));
       });
     }
-    const ownClaim = claimant !== null && w.attempt_id === claimant;
+    const ownClaim = claimant !== null && w.claimed_by === claimant;
     if (w.state === "sending" && !ownClaim && Date.now() - w.updated_at.getTime() < ABANDONED_MS) return refuse("in_flight", "this write is being sent right now");
     if (w.state === "sending") {
       const status = d.executor.status ? await d.executor.status({ connection: w.connection, effectKey: w.effect_key }) : "unknown";
@@ -537,7 +540,7 @@ export function createWrites(d: WriteDeps) {
   // process may still be awaiting the vendor, so only a claim untouched for longer than any vendor call is abandoned.
   async function reconcileSends(): Promise<void> {
     const { rows } = await store.pool.query(
-      `select w.workspace_id, w.id from core.writes w left join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
+      `select w.workspace_id, w.id from core.writes w left join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.claimed_by
        where w.state = 'sending' and a.state is distinct from 'running' and w.updated_at < now() - make_interval(secs => $1)`,
       [ABANDONED_MS / 1000],
     );

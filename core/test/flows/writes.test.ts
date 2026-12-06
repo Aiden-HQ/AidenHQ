@@ -229,7 +229,7 @@ test("a recent claim from another attempt of the item is left to its sender", as
   const call = { connection: "chat", tool: "send", args: { text: "once" } };
   const digest = createHash("sha256").update(canonical({ connection: call.connection, tool: call.tool, args: call.args })).digest("hex");
   await w.q(
-    "insert into core.writes (workspace_id, attempt_id, task_id, agent_id, connection, tool, args, digest, effect_key, authority, state) values ($1, $2, $3, $4, 'chat', 'send', $5, $6, $7, 'owner', 'sending')",
+    "insert into core.writes (workspace_id, attempt_id, claimed_by, task_id, agent_id, connection, tool, args, digest, effect_key, authority, state) values ($1, $2, $2, $3, $4, 'chat', 'send', $5, $6, $7, 'owner', 'sending')",
     [w.ws, older, task, agent, JSON.stringify(call.args), digest, effectKey(item, "send")],
   );
   const before = v.calls.length;
