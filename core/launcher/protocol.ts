@@ -50,6 +50,8 @@ export const SessionSpec = z
     also: z.array(z.string().min(1)).max(3),
     prompt: z.string(),
     preamble: z.string(),
+    // The launching agent's name, for the commit trailer: commits are never unattributed.
+    agent: z.string().min(1),
     harness: z.enum(["codex", "claude"]),
     model: z.string().min(1),
     effort: z.string().min(1),

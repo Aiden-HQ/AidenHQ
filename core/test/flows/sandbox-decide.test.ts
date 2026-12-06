@@ -184,6 +184,7 @@ test("a session spec declares every check its computer.yaml has", () => {
     also: [],
     prompt: "p",
     preamble: "",
+    agent: "Engineer",
     harness: "codex",
     model: "m",
     effort: "high",

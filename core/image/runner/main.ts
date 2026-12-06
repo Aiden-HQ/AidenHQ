@@ -147,7 +147,7 @@ async function main() {
     const why = `session.json: ${e instanceof Error ? e.message : e}`;
     return writeResult({ exit: "harness_failed", base: "", head: null, dirty: false, commits: 0, diffstat: { files: 0, added: 0, removed: 0 }, final: "", evidence: [], checkpoint: 0, harnessSession: null, steered: [], why });
   }
-  const agent = env.AIDENHQ_AGENT_NAME ?? "agent";
+  const agent = spec.agent;
   env.AIDENHQ_AGENT_NAME = agent;
   env.GIT_AUTHOR_NAME ??= `AidenHQ ${agent}`;
   env.GIT_COMMITTER_NAME ??= env.GIT_AUTHOR_NAME;

@@ -101,7 +101,7 @@ const session = (id: string, prompt: string, gen = 1) =>
     spec: {
       kind: "session", image: IMAGE, token: `token-${id}`, limits: { memoryMb: 256, cpus: 1, pids: 256 }, deadlineAt: iso(),
       sessionJson: {
-        sandbox: id, repo: "o/r", branch: "b", base: "a".repeat(40), also: [], prompt, preamble: "", harness: "codex", model: "m", effort: "high",
+        sandbox: id, repo: "o/r", branch: "b", base: "a".repeat(40), also: [], prompt, preamble: "", agent: "Engineer", harness: "codex", model: "m", effort: "high",
         models: ["m"], skills: [], computer: {}, computerFrom: "b".repeat(40), declared: [], deadlineAt: iso(), kernelUrl: "http://kernel.invalid",
       },
     },

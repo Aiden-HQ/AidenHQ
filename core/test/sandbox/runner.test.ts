@@ -80,7 +80,7 @@ function start(o: Opts): Box {
   const box = o.box ?? newBox();
   const spec = SessionSpec.parse({
     sandbox: box.name, repo: "acme/demo", branch: o.branch ?? "agent/t1", base: o.baseSha ?? base, also: [],
-    prompt: `SCRIPT:${JSON.stringify(o.script ?? [])}`, preamble: "", harness: "codex", model: "fake-model", effort: "high", models: ["fake-model"], skills: [],
+    prompt: `SCRIPT:${JSON.stringify(o.script ?? [])}`, preamble: "", agent: "Engineer", harness: "codex", model: "fake-model", effort: "high", models: ["fake-model"], skills: [],
     computer: o.computer ?? {}, computerFrom: base, declared: o.declared ?? [], deadlineAt: new Date(Date.now() + (o.deadlineMs ?? 120_000)).toISOString(),
     ...(o.resumeFrom ? { resumeFrom: o.resumeFrom } : {}), kernelUrl: `http://host.docker.internal:${kernel.port}`,
   });
