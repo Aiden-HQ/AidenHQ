@@ -4,10 +4,10 @@
 import { createHash, createPublicKey, sign, timingSafeEqual, verify, type KeyObject } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { canonicalJson } from "./json.ts";
+import { argsDigest } from "./json.ts";
 import { endsSigned, fieldAt } from "./signature.ts";
 
-export { canonicalJson } from "./json.ts";
+export { argsDigest, canonicalJson, writeDigest } from "./json.ts";
 
 /** The MCP `params._meta` key the kernel's authorization travels in. */
 export const AUTH_META = "aidenhq/auth";
@@ -41,8 +41,6 @@ export const SendAuth = z.strictObject({
   account: text.optional(),
 });
 export type SendAuth = z.infer<typeof SendAuth>;
-
-export const argsDigest = (args: unknown) => createHash("sha256").update(canonicalJson(args)).digest("hex");
 
 /** The kernel's side: `<payload>.<signature>`, both base64url, signed over the payload's exact bytes. */
 export function signSendAuth(privateKey: KeyObject | string, auth: SendAuth): string {

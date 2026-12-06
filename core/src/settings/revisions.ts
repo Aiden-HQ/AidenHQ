@@ -256,13 +256,24 @@ export async function revisions(tx: Tx, ws: WorkspaceId, o: { subject?: string; 
   return rows.map((r) => RevisionRow.parse(r));
 }
 
-/** Each subject's host apply state: that of the newest revision that changed it. */
-export async function hostStates(tx: Tx, ws: WorkspaceId, subjects: string[]): Promise<Map<string, string | null>> {
+/**
+ * Each subject's host apply state: that of the newest revision that changed it (or of the failed one it undid), with a
+ * failure's reason. `waiting_updater`
+ * is a pending state while no updater has ever settled a revision here (none wired, or none has answered yet).
+ */
+export async function hostStates(tx: Tx, ws: WorkspaceId, subjects: string[]): Promise<Map<string, { state: string | null; detail: string | null }>> {
   const { rows } = await tx.query(
-    `select distinct on (c.subject_key) c.subject_key, r.host_state from core.revision_changes c
+    // A failed apply's automatic undo is the newest revision, so the failure and its reason come from what it undid.
+    `select distinct on (c.subject_key) c.subject_key,
+       case when u.host_state = 'failed' then 'failed' else r.host_state end as host_state,
+       case when u.host_state = 'failed' then u.host_detail else r.host_detail end as host_detail,
+       exists (select 1 from core.revisions x where x.workspace_id = $1 and x.host_state in ('applied', 'failed')) as acked
+     from core.revision_changes c
      join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id
+     left join core.revisions u on u.workspace_id = r.workspace_id and u.id = r.undoes
      where c.workspace_id = $1 and c.subject_key = any($2) order by c.subject_key, r.seq desc`,
     [ws, subjects],
   );
-  return new Map(rows.map((r) => [z.string().parse(r.subject_key), z.string().nullable().parse(r.host_state)]));
+  const Row = z.object({ subject_key: z.string(), host_state: z.string().nullable(), host_detail: z.string().nullable(), acked: z.boolean() });
+  return new Map(rows.map((x) => Row.parse(x)).map((r) => [r.subject_key, { state: r.host_state === "pending" && !r.acked ? "waiting_updater" : r.host_state, detail: r.host_detail }]));
 }

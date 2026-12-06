@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { inputValidator } from "../kinds/index.ts";
 import type { Parsed as Decided } from "./decide.ts";
 import type { ToolView } from "./render.ts";
 
@@ -46,21 +47,6 @@ export function leaksMarkup(text: string): boolean {
   return CALL_MARKUP.test(outside);
 }
 
-// One converted validator per input schema text, so a tool's schema is compiled once however often it is called.
-const validators = new Map<string, z.ZodType>();
-function validator(schema: Record<string, unknown>): z.ZodType | undefined {
-  const key = JSON.stringify(schema);
-  if (!validators.has(key)) {
-    try {
-      validators.set(key, z.fromJSONSchema(schema));
-    } catch {
-      // A schema Zod cannot read refuses every call to that tool, loudly, rather than passing arguments unchecked.
-      return undefined;
-    }
-  }
-  return validators.get(key);
-}
-
 function plan(call: { id: string; name: string; arguments: string }, tools: ReadonlyMap<string, ToolView>): Planned {
   const tool = tools.get(call.name);
   if (!tool) return { kind: "reject", id: call.id, why: "unknown_tool", detail: `no tool named ${call.name.slice(0, 80)} is offered here` };
@@ -70,8 +56,9 @@ function plan(call: { id: string; name: string; arguments: string }, tools: Read
   } catch (e) {
     return { kind: "reject", id: call.id, why: "bad_json", detail: `the arguments are not valid JSON (${e instanceof Error ? e.message.slice(0, 120) : "parse error"})` };
   }
-  const v = validator(tool.parameters);
-  if (!v) return { kind: "reject", id: call.id, why: "schema", detail: `the input schema of ${tool.name} cannot be read` };
+  // A schema that can't be read refuses every call to that tool, loudly, rather than passing arguments unchecked.
+  const v = inputValidator(tool.parameters);
+  if ("unreadable" in v) return { kind: "reject", id: call.id, why: "schema", detail: `the input schema of ${tool.name} cannot be read` };
   const ok = v.safeParse(args);
   if (!ok.success) return { kind: "reject", id: call.id, why: "schema", detail: z.prettifyError(ok.error).slice(0, 600) };
   return { kind: "run", id: call.id, tool, args: ok.data };
