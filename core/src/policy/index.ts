@@ -7,6 +7,7 @@ export {
   closeEnvelope,
   envelopeStepUsd,
   envelopeUsd,
+  interruptChildren,
   isEnvelope,
   modelStep,
   openTaskSpend,

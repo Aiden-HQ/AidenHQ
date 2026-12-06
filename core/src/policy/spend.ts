@@ -350,11 +350,13 @@ export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string
 
 // A harness call's reservation under its envelope. Past the envelope it raises the envelope by at least a step. The
 // day, month and task limits are checked on the ledger the charge leaves, under the one spend lock.
-export async function chargeChild(store: Store, env: SpendRef, estimateUsd: number, model: string, limits: Limits): Promise<{ id: string } | Refusal> {
+// `limits` may be read under the spend lock (a cap lowered while the call waited for the lock holds).
+export async function chargeChild(store: Store, env: SpendRef, estimateUsd: number, model: string, limitsOf: Limits | LimitsOf): Promise<{ id: string } | Refusal> {
   if (!Number.isFinite(estimateUsd) || estimateUsd < 0) throw new Error(`a model call's estimate must be a cost in dollars, got ${estimateUsd}`);
   try {
     return await store.tx(async (tx) => {
       await tx.query(SPEND_LOCK);
+      const limits = typeof limitsOf === "function" ? await limitsOf(tx, env.ws) : limitsOf;
       const { rows } = await tx.query(
         `select e.attempt_id, e.effect_key, e.step, e.status, e.reserved_usd, a.task_id,
                 coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c where c.workspace_id = e.workspace_id and c.parent_id = e.id), 0) as used
@@ -428,12 +430,20 @@ export async function settleChild(store: Store, c: SpendRef, r: { costUsd?: numb
 // charge either lands before the scan or finds the envelope closed.
 export async function closeEnvelope(tx: Tx, env: SpendRef, o: { trueUp?: TrueUp } = {}): Promise<void> {
   await tx.query("select 1 from core.spend where workspace_id = $1 and id = $2 for update", [env.ws, env.id]);
+  await interruptChildren(tx, env, o);
+  await tx.query("update core.spend set status = 'settled', cost_usd = 0 where workspace_id = $1 and id = $2 and parent_id is null and status = 'reserved'", [env.ws, env.id]);
+}
+
+// An envelope's open children settle as interrupted (trued up by their generation) or estimated; `before`: only those
+// reserved before then (a kernel that started since cannot be streaming them), and the envelope stays open.
+export async function interruptChildren(tx: Tx, env: SpendRef, o: { trueUp?: TrueUp; before?: Date } = {}): Promise<void> {
   const { rows } = await tx.query(
-    "select workspace_id, id, reserved_usd, generation_id from core.spend where workspace_id = $1 and parent_id = $2 and status = 'reserved' for update",
-    [env.ws, env.id],
+    "select workspace_id, id, reserved_usd, generation_id from core.spend where workspace_id = $1 and parent_id = $2 and status = 'reserved' and ($3::timestamptz is null or at < $3) for update",
+    [env.ws, env.id, o.before ?? null],
   );
   for (const r of rows.map((x) => Reserved.parse(x))) {
-    const cost = r.generation_id && o.trueUp ? await o.trueUp(r.generation_id) : undefined;
+    // A lookup that fails settles at the estimate, as one that returns no cost does.
+    const cost = r.generation_id && o.trueUp ? await o.trueUp(r.generation_id).catch(() => undefined) : undefined;
     await tx.query("update core.spend set status = $3, cost_usd = $4 where workspace_id = $1 and id = $2 and status = 'reserved'", [
       r.workspace_id,
       r.id,
@@ -441,5 +451,4 @@ export async function closeEnvelope(tx: Tx, env: SpendRef, o: { trueUp?: TrueUp 
       cost ?? r.reserved_usd,
     ]);
   }
-  await tx.query("update core.spend set status = 'settled', cost_usd = 0 where workspace_id = $1 and id = $2 and parent_id is null and status = 'reserved'", [env.ws, env.id]);
 }

@@ -14,5 +14,9 @@ COPY core/test/sandbox/fake/home-npmrc /etc/aidenhq/home/.npmrc
 COPY --chmod=755 core/image/hooks hooks
 COPY core/test/sandbox/fake/harness.ts test/sandbox/fake/harness.ts
 ENV AIDENHQ_HARNESS_MODULE=/opt/aidenhq/test/sandbox/fake/harness.ts
+# Checkpoints within a test's seconds, not production's minutes.
+ENV AIDENHQ_CHECKPOINT_MIN_MS=300 AIDENHQ_CHECKPOINT_MAX_MS=2000
+# Any uid writes here, as in the computer image.
+RUN mkdir -p /workspace && chmod 1777 /workspace
 WORKDIR /workspace
 ENTRYPOINT ["bun", "/opt/aidenhq/image/runner/main.ts"]

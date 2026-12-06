@@ -49,7 +49,7 @@ const TaskRow = z.object({
   live_run: z.string().nullable(),
 });
 
-export async function emit(w: W, kind: string, o: { actor?: Actor; task?: TaskId; body?: unknown; sourceId?: string } = {}) {
+export async function emit(w: Pick<W, "tx" | "ws">, kind: string, o: { actor?: Actor; task?: TaskId; body?: unknown; sourceId?: string } = {}) {
   await append(w.tx, w.ws, {
     source: "core",
     sourceId: o.sourceId ?? `${kind}:${randomUUID()}`,
@@ -61,7 +61,7 @@ export async function emit(w: W, kind: string, o: { actor?: Actor; task?: TaskId
 }
 
 // Claims a local step's effect key; on a rerun returns the recorded reference instead, so the step acts once.
-export async function claimEffect(w: W, key: string, item: string, kind: string): Promise<{ fresh: true } | { fresh: false; ref: string; result: unknown }> {
+export async function claimEffect(w: Pick<W, "tx" | "ws">, key: string, item: string, kind: string): Promise<{ fresh: true } | { fresh: false; ref: string; result: unknown }> {
   const ins = await w.tx.query(
     "insert into core.effects (workspace_id, effect_key, work_item, kind) values ($1, $2, $3, $4) on conflict do nothing",
     [w.ws, key, item, kind],
@@ -70,8 +70,18 @@ export async function claimEffect(w: W, key: string, item: string, kind: string)
   const { rows } = await w.tx.query("select ref_id, result from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, key]);
   return { fresh: false, ref: z.string().parse(rows[0]?.ref_id), result: rows[0]?.result };
 }
-export const recordEffect = (w: W, key: string, ref: string, result: unknown = null) =>
+export const recordEffect = (w: Pick<W, "tx" | "ws">, key: string, ref: string, result: unknown = null) =>
   w.tx.query("update core.effects set ref_id = $3, result = $4 where workspace_id = $1 and effect_key = $2", [w.ws, key, ref, JSON.stringify(result)]);
+
+// Files attached to a task once per effect key (`attach` for each): a replay returns the ids the first call stored.
+export async function attachOnce(w: Pick<W, "tx" | "ws">, task: TaskId, files: { name: string; mime: string; bytes: Uint8Array }[], o: { key: string; item: string; by: Actor }): Promise<string[]> {
+  const claim = await claimEffect(w, o.key, o.item, "attach");
+  if (!claim.fresh) return z.array(z.string()).parse(claim.result);
+  const ids: string[] = [];
+  for (const f of files) ids.push(await attach(w, task, { name: f.name, mime: f.mime, bytes: Buffer.from(f.bytes), by: o.by }));
+  await recordEffect(w, o.key, task, ids);
+  return ids;
+}
 
 async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingState> {
   // One lock order everywhere: the event head, then the pending row, because most pending transitions emit an event.
@@ -641,7 +651,7 @@ export async function importHistory(tx: Tx, ws: WorkspaceId, h: HistoricalTask):
 }
 
 // A file on a task, kept in Postgres (at most 25 MB, the column's check).
-export async function attach(w: W, task: TaskId, b: { name: string; mime: string; bytes: Buffer; by: Actor }): Promise<string> {
+export async function attach(w: Pick<W, "tx" | "ws">, task: TaskId, b: { name: string; mime: string; bytes: Buffer; by: Actor }): Promise<string> {
   const { rows } = await w.tx.query(
     "insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, $6) returning id",
     [w.ws, task, b.name, b.mime, b.bytes, createHash("sha256").update(b.bytes).digest("hex")],
