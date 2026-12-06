@@ -489,14 +489,14 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
         return typeof auth === "object" && (("path_token" in auth && auth.path_token === name) || ("header" in auth && auth.secret === name));
       });
+      // Read only by the kernel (a sign-in client, a host-bound header the worker's calls carry); never returned.
+      if (value) o.vault.put(`secrets/${module}/${name}`, value);
+      else o.vault.remove(`secrets/${module}/${name}`);
+      // A connection signing with it holds it as its credential too, so it reads connected (or, cleared, signed out).
       for (const [connection] of signs) {
         if (value) await creds.put(connection, "default", { access_token: value });
         else for (const a of await creds.accounts(connection)) await creds.remove(connection, a.account);
       }
-      if (signs.length) return { ok: true };
-      // Read only by the kernel (a sign-in client, a host-bound header); never returned.
-      if (value) o.vault.put(`secrets/${module}/${name}`, value);
-      else o.vault.remove(`secrets/${module}/${name}`);
       return { ok: true };
     },
     review: (inner) => async (r) => {

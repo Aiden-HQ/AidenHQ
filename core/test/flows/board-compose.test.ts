@@ -126,6 +126,9 @@ connections:
   kit_api:
     transport: { kind: mcp, url: "https://kit.example.test/mcp", auth: { oauth: { register: preregistered, client: { id_secret: kit_client_id }, scopes: { always: [] } } } }
     tools: { read: [] }
+  kit_bot:
+    transport: { kind: http, base: "https://kit.example.test", auth: { header: authorization, secret: kit_bot_token, prefix: "Bearer " } }
+    tools: { read: [] }
 setup_flows:
   - id: app
     label: App
@@ -155,6 +158,15 @@ setup_flows:
   const body = await saved.text();
   expect(body).not.toContain("NEVER-RETURNED");
   expect(h.vault.vault.get("secrets/kit/kit_client_id")).toBe("client-pasted-NEVER-RETURNED");
+  // A pasted token a connection signs with makes that connection usable and connected; an empty value clears it.
+  expect((await post("/api/secrets", { module: "kit", secret: "kit_bot_token", value: "bot-token-NEVER-RETURNED" })).status).toBe(200);
+  expect((await h.host.credentials.get("kit_bot"))?.value).toBe("bot-token-NEVER-RETURNED");
+  expect(await h.host.credentials.headers({ connection: "kit_bot", account: "default" })).toEqual({ authorization: "Bearer bot-token-NEVER-RETURNED" });
+  expect((await h.q("select status from core.connections where name = 'kit_bot'"))[0]).toEqual({ status: "connected" });
+  expect((await post("/api/secrets", { module: "kit", secret: "kit_bot_token", value: "" })).status).toBe(200);
+  expect(await h.host.credentials.get("kit_bot")).toBeUndefined();
+  expect((await h.q("select status from core.connections where name = 'kit_bot'"))[0]).toEqual({ status: "needs_connect" });
+  expect(h.vault.vault.get("secrets/kit/kit_bot_token")).toBeUndefined();
   // A secret the module doesn't declare is never written.
   expect((await post("/api/secrets", { module: "kit", secret: "other_secret", value: "x" })).status).toBe(404);
   expect(h.vault.vault.get("secrets/kit/other_secret")).toBeUndefined();

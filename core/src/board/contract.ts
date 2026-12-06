@@ -596,7 +596,8 @@ export const ConnectionSetupDone = z.object({ result: z.unknown() });
 export const OrganisationChoice = z.object({ id: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/).nullable() });
 export const OrganisationApplied = z.object({ ok: z.boolean(), results: z.array(z.object({ module: z.string(), secret: z.string(), ok: z.boolean(), why: z.string().optional() })) });
 export const ProviderKeyInput = z.object({ key: z.string().trim().min(1).max(4096) });
-export const SecretSave = z.object({ module: z.string().max(80), secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/), value: z.string().min(1).max(65536) });
+/** An empty `value` clears the secret. */
+export const SecretSave = z.object({ module: z.string().max(80), secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/), value: z.string().max(65536) });
 export const ReconnectBanner = z.object({ rows: z.array(z.object({ connection: z.string(), name: z.string() })) });
 export const IngestInput = z.object({ on: z.boolean() });
 export const SigninRoutes = z.object({

@@ -385,7 +385,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       if (!(await owner(ctx))) return noOwner;
       if (!d.secrets) return notWired("secret storage");
       const { module, secret: name, value } = ctx.input;
-      const bad = await d.settings.checkSecret(ctx.ws, { module, name, op: "set", value });
+      // An empty value is a clear, which the module's check may refuse (the secret in use), failing closed.
+      const bad = await d.settings.checkSecret(ctx.ws, value ? { module, name, op: "set", value } : { module, name, op: "clear" });
       if (bad) return bad;
       return d.secrets.save(ctx.ws, module, name, value);
     },
