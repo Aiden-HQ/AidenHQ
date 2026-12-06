@@ -4,6 +4,7 @@ import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Today, WhyHit } from "./contract.ts";
+import type { SearchPorts } from "./search.ts";
 
 // Interfaces of phases that have not merged, typed here with their plan's names and faked in tests. Absent, the feature
 // they serve is left out (or refuses `not_wired`), never guessed.
@@ -26,7 +27,10 @@ export type SourcesPort = {
 // Bound to `allowedKeysOf` over the page declarations (pages.ts).
 export type PageKeysPort = { keysOf(ws: WorkspaceId, page: string): string[] | undefined };
 
-export type BoardPorts = { today?: TodayPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort };
+/** 3a's routines: enqueue one run of each enabled `after_setup` routine (effect key `after_setup:<module>.<routine>`), in the caller's transaction. */
+export type AfterSetupPort = { runAfterSetup(tx: Tx, ws: WorkspaceId, by: Actor): Promise<void> };
+
+export type BoardPorts = { today?: TodayPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort };
 
 /** What `boardRoutes` binds: the store, the settings and write record from `startCore`, the work deps (engine, clock) and the ports. */
 export type BoardDeps = { store: Store; settings: Settings; writes: Writes; work: WorkDeps; ports?: BoardPorts };

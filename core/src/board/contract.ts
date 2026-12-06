@@ -30,6 +30,18 @@ export const Bucket = z.enum(["triage", "today", "tomorrow", "later", "backlog"]
 export const Priority = z.enum(["none", "low", "medium", "high", "urgent"]);
 export const SearchHit = z.object({ id: z.string(), identifier: z.string(), title: z.string(), status: z.string() });
 export const SearchResult = z.object({ rows: z.array(SearchHit), semantic: z.boolean() });
+export const SearchQuery = z.object({ q: z.string().trim().min(1).max(200), limit: z.coerce.number().int().min(1).max(100).default(30) });
+// Each field present is changed; `null` clears the bucket, the planned day or the rank.
+export const TaskPlan = z.object({
+  bucket: Bucket.nullable().optional(),
+  planOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  rank: z.number().nullable().optional(),
+  labels: z.array(z.string().max(60)).max(20).optional(),
+  priority: Priority.optional(),
+});
+// The values `plan` replaced: Undo is one more plan with them.
+export const Planned = z.object({ undo: z.object({ bucket: Bucket.nullable(), planOn: z.string().nullable(), rank: z.number().nullable(), labels: z.array(z.string()), priority: Priority }) });
+export const TaskMerge = z.object({ into: z.uuid() });
 
 // --- Home (Task 7) ---
 
@@ -219,6 +231,10 @@ export const Home = z.object({
   team: z.array(z.object({ agent: FaceRef, state: AgentState })),
 });
 export type Home = z.infer<typeof Home>;
+// `ref` is task:<id> or decision:<id>; `until: null` wakes it at once.
+export const HomeSnooze = z.object({ ref: z.string().max(80), until: z.iso.datetime({ offset: true }).nullable() });
+// The newest event position the owner has seen.
+export const HomeSeen = z.object({ position: z.string().regex(/^\d{1,18}$/) });
 
 // --- Agents, decisions, costs, flow, trace (Task 7) ---
 
