@@ -70,7 +70,7 @@ const hostMatches = (host: string, pattern: string) => {
 };
 
 /** Why `value` can't be this URL setting, or null (ported from kernel/sdk/src/url-setting.ts). Empty means not set. */
-export function urlProblem(value: unknown, host?: string): string | null {
+function urlProblem(value: unknown, host?: string): string | null {
   if (value === "" || value == null) return null;
   if (typeof value !== "string") return "a URL is text";
   if (value.length > 500) return "at most 500 characters";
@@ -93,12 +93,12 @@ export function urlProblem(value: unknown, host?: string): string | null {
   return null;
 }
 
-/** The declared type, or the one `default` implies; untyped with no default reads as one line of text. */
+/** The declared type, or the one `default` (or a number range) implies; otherwise one line of text. */
 export function typeOf(d: SettingDecl): NonNullable<SettingDecl["type"]> {
   if (d.type) return d.type;
   if (Array.isArray(d.default)) return "array";
   if (typeof d.default === "boolean") return "boolean";
-  if (typeof d.default === "number") return "number";
+  if (typeof d.default === "number" || d.min !== undefined || d.max !== undefined || d.whole || d.exclusiveMin) return "number";
   if (d.default !== null && typeof d.default === "object") return "object";
   return "string";
 }
@@ -214,8 +214,8 @@ export function shapeProblem(name: string, shape: SecretShape | undefined, value
 
 // ---- Subjects: what one change names.
 
-export const AGENT_FIELDS = ["name", "models", "enabled", "handbook", "rules", "max_parallel"] as const;
-export const SCHEDULE_FIELDS = ["cron", "tz", "paused", "model"] as const;
+const AGENT_FIELDS = ["name", "models", "enabled", "handbook", "rules", "max_parallel"] as const;
+const SCHEDULE_FIELDS = ["cron", "tz", "paused", "model"] as const;
 export const Subject = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("setting"), key: z.string().regex(SETTING_KEY) }),
   z.strictObject({ kind: z.literal("agent"), agent: AgentId, field: z.enum(AGENT_FIELDS) }),

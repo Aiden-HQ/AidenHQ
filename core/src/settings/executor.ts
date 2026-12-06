@@ -38,7 +38,7 @@ const changesSchema = {
 };
 
 /** The core tools' rows; the loader writes them like any connection's tools. */
-export const CORE_TOOLS = [
+const CORE_TOOLS = [
   { tool: "change_settings", access: "write", needsOwner: false, description: "Change settings, agents, grants, schedules or modules where the change widens no authority. Applies at once with Undo.", inputSchema: changesSchema },
   {
     tool: "change_authority",

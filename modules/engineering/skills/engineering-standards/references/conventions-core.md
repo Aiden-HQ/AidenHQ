@@ -59,3 +59,12 @@ cite them) for any change under `core/`.
   deletes the legacy part; new-core code imports nothing outside `core/` (a helper it needs is copied in with its tests).
   See the rebuild roadmap, "Where the code lives". Enforced by: `scripts/test/legacy-unaffected.test.ts`,
   `.dependency-cruiser.mjs` (`core-standalone`).
+- **[R:core.settings-revisions]** A setting, agent field, grant, schedule or module switch changes only through
+  `settings` (`save`, `undo`, the owner's save, a module writer tool's `settings.save`, and the `core.change_settings`,
+  `core.change_authority` and `core.record_decision` tools for agents). Every save locks each subject's counter in sorted
+  order and checks its base before its first write; undo is a new revision, and undoing a change to an inherited value
+  makes it inherit again. Defaults are never stored, and the loader writes manifest values only through `seedDefault`.
+  An agent's change is rated from the effective change read under those locks, the rating is bound into the write's
+  digest and rechecked at execute. Reads that gate money or authority (spend limits, autonomy) read the row in their own
+  transaction, never the in-memory view. Enforced by: `core/test/flows/settings-revisions.test.ts`,
+  `core/test/flows/settings-authority.test.ts`, `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`.

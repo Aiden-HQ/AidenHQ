@@ -20,7 +20,7 @@ export type KindCtx = { catalog: Catalog; ports: SettingsPorts; now: Date };
  * How one subject kind stores its value. `row` kinds (settings) inherit by having no row; `home` kinds inherit while
  * `subject_revs.overridden` is false, and a reset writes the manifest's seeded value, else `blank`.
  */
-export type SubjectKind = {
+type SubjectKind = {
   stored: "row" | "home";
   schema(s: Subject, ctx: KindCtx): z.ZodType | Refusal;
   // undefined: no such subject.

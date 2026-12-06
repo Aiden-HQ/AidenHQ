@@ -43,27 +43,19 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   const mark = (tx: Tx, ws: WorkspaceId, id: string, state: "applied" | "superseded" | "failed", detail?: string) =>
     tx.query("update core.revisions set host_state = $3, host_detail = $4 where workspace_id = $1 and id = $2 and host_state = 'pending'", [ws, id, state, detail ?? null]);
 
-  // The body for revision r: every host value as committed, except a subject a newer pending revision touches, which
-  // takes its value as of r.
+  // The body for revision r: every host value as of r (its latest change at or before r), leaving out revisions whose
+  // apply failed, so a newer revision is never pushed with an older failed value; nothing changed yet means the default.
   async function body(tx: Tx, r: Pending): Promise<HostConfig> {
     const ws = r.workspace_id;
     const ctx = ctxOf(ws, ports, now());
     const out: Record<string, unknown> = {};
     for (const key of HOST_KEYS) {
       const { rows } = await tx.query(
-        `select c.after, c.rev from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
-         where c.workspace_id = $1 and c.subject_key = $2 and v.seq <= $3 order by v.seq desc limit 1`,
+        `select c.after from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
+         where c.workspace_id = $1 and c.subject_key = $2 and v.seq <= $3 and v.host_state is distinct from 'failed' order by v.seq desc limit 1`,
         [ws, `setting:${key}`, r.seq],
       );
-      const newer = await tx.query(
-        `select 1 from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
-         where c.workspace_id = $1 and c.subject_key = $2 and v.seq > $3 and v.host_state = 'pending'`,
-        [ws, `setting:${key}`, r.seq],
-      );
-      let value: unknown;
-      if (newer.rowCount) value = rows[0]?.after ?? null;
-      else value = (await tx.query("select value from core.settings where workspace_id = $1 and key = $2", [ws, key])).rows[0]?.value ?? null;
-      out[key] = value ?? ctx.catalog.decl(key)?.decl.default ?? null;
+      out[key] = rows[0]?.after ?? ctx.catalog.decl(key)?.decl.default ?? null;
     }
     const has = await tx.query("select to_regclass('core.modules') is not null as ok");
     const enabled = has.rows[0]?.ok ? (await tx.query("select name from core.modules where workspace_id = $1 and enabled", [ws])).rows.map((x) => z.string().parse(x.name)) : [];

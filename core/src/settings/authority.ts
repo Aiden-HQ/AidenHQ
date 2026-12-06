@@ -8,7 +8,7 @@ import { classifySave, shapeProblem, subjectKey, type ClassifyInput, type Rating
 import type { KindCtx, SettingsPorts } from "./kinds.ts";
 import { current, effectiveAfter, lockSubjects, parseChanges, save, type Change, type Saved, type SaveRefusal, type Via } from "./revisions.ts";
 
-export type Effective = { key: string; before: unknown; after: unknown };
+type Effective = { key: string; before: unknown; after: unknown };
 
 // The modules that stop working when `name` goes off: itself and every enabled module that requires it, transitively.
 function closureOf(name: string, modules: ModuleFacts[], enabled: Set<string>): ModuleFacts[] {
@@ -28,7 +28,7 @@ function closureOf(name: string, modules: ModuleFacts[], enabled: Set<string>): 
  * value (a reset resolved to its default), the declaration, the module tier and whether turning a module off drops a
  * safeguard. The rating comes from this, never from anything the caller says about it.
  */
-export async function effectiveChange(tx: Tx, ws: WorkspaceId, changes: Change[], ctx: KindCtx, selfAgent?: AgentId): Promise<{ inputs: ClassifyInput[]; effective: Effective[] } | SaveRefusal> {
+async function effectiveChange(tx: Tx, ws: WorkspaceId, changes: Change[], ctx: KindCtx, selfAgent?: AgentId): Promise<{ inputs: ClassifyInput[]; effective: Effective[] } | SaveRefusal> {
   const parsed = parseChanges(changes, ctx);
   if ("kind" in parsed) return parsed;
   const locks = await lockSubjects(tx, ws, parsed.changes.map((c) => c.subject));

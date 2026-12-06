@@ -22,7 +22,7 @@ export type ModuleFacts = {
 
 export type Declared = { module: string; decl: SettingDecl };
 export type Catalog = { decl(key: string): Declared | undefined; all(): [string, Declared][] };
-export type CatalogError = { module: string; why: string };
+type CatalogError = { module: string; why: string };
 
 /**
  * Every declared setting: the core's, then each module's. A bad declaration, a secret-looking key, a writer tool its
@@ -54,4 +54,3 @@ export function catalogOf(modules: ModuleFacts[]): { catalog: Catalog; errors: C
   return { catalog: { decl: (key) => keys.get(key), all: () => [...keys] }, errors };
 }
 
-export { CORE_WRITE_TOOLS };

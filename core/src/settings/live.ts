@@ -58,7 +58,7 @@ export async function startSettingsView(store: Store, catalogOf: (ws: WorkspaceI
 }
 
 /** One setting read in the caller's transaction: the row, else the declaration's default. */
-export async function valueIn(tx: Tx, ws: WorkspaceId, key: string, catalog: Catalog): Promise<unknown> {
+async function valueIn(tx: Tx, ws: WorkspaceId, key: string, catalog: Catalog): Promise<unknown> {
   const { rows } = await tx.query("select value from core.settings where workspace_id = $1 and key = $2", [ws, key]);
   return rows[0] ? rows[0].value : catalog.decl(key)?.decl.default;
 }

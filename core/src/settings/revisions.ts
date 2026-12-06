@@ -201,7 +201,7 @@ export async function seedDefault(tx: Tx, ws: WorkspaceId, s: Subject, value: un
   return "written";
 }
 
-export type ReadRow = { subject: Subject; key: string; value: unknown; default?: unknown; rev: number; overridden: boolean };
+type ReadRow = { subject: Subject; key: string; value: unknown; default?: unknown; rev: number; overridden: boolean };
 
 /** Current values: every declared setting when no subjects are named. */
 export async function read(tx: Tx, ws: WorkspaceId, subjects: Subject[] | undefined, ctx: KindCtx): Promise<ReadRow[]> {
@@ -222,7 +222,7 @@ export async function read(tx: Tx, ws: WorkspaceId, subjects: Subject[] | undefi
 }
 
 const RevisionRow = z.object({ id: z.string(), seq: z.coerce.number(), by: Actor, via: z.string(), undoes: z.string().nullable(), host_state: z.string().nullable(), at: z.date(), changes: z.array(z.object({ subject_key: z.string(), before: z.unknown(), after: z.unknown() })) });
-export type RevisionRow = z.infer<typeof RevisionRow>;
+type RevisionRow = z.infer<typeof RevisionRow>;
 
 /** The newest revisions, optionally of one subject, for the Board's history and Undo. */
 export async function revisions(tx: Tx, ws: WorkspaceId, o: { subject?: string; limit: number }): Promise<RevisionRow[]> {

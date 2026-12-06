@@ -1,0 +1,332 @@
+import { afterEach, expect, test } from "bun:test";
+import { z } from "zod";
+import type { AgentId, AttemptRef, TaskId } from "../../src/kinds/index.ts";
+import { classify, type Rating, type Subject } from "../../src/settings/index.ts";
+import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
+import { external } from "../fixture.ts";
+import { until } from "../until.ts";
+import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
+
+let w: SettingsWorld | undefined;
+afterEach(async () => {
+  await w?.close();
+  w = undefined;
+});
+
+type Verdict = Awaited<ReturnType<ReviewHook>>;
+// A world whose reviewer answers `verdict` (changeable) and records what it read; `onReview` runs before it answers.
+async function open(o: { verdict?: Verdict["decision"] } = {}) {
+  const box: { verdict: Verdict["decision"]; seen: unknown[]; onReview?: (() => Promise<void>) | undefined } = { verdict: o.verdict ?? "approve", seen: [] };
+  const review: ReviewHook = async (r) => {
+    box.seen.push(r.write.args);
+    await box.onReview?.();
+    return { decision: box.verdict, reason: "checked" };
+  };
+  w = await settingsWorld({ review });
+  return { x: w, box };
+}
+
+// An agent holding the three core tools, whose body makes one core call and records its result.
+async function agentWith(x: SettingsWorld, key = "aiden") {
+  const agent = await x.agent(key);
+  await x.grantTools(agent, "core", ["change_settings", "change_authority", "record_decision"]);
+  return agent;
+}
+async function call(x: SettingsWorld, agent: AgentId, tool: string, args: unknown, o: { by?: typeof external; authority?: "owner" | "external" } = {}) {
+  const results: ToolResult[] = [];
+  x.bodies.set(agent, async (ctx) => (results.push(await ctx.tool("change", { connection: "core", tool, args })), {}));
+  const task = await x.task(agent, { ...(o.by ? { by: o.by } : {}), ...(o.authority ? { authority: o.authority } : {}) });
+  return { task, results };
+}
+const pendingDecision = (x: SettingsWorld, task: TaskId) =>
+  until("a pending decision", async () => (await x.q("select * from core.decisions where state = 'pending' and write_id in (select id from core.writes where task_id = $1)", [task]))[0]);
+const decide = (x: SettingsWorld, dec: { id: string; digest: string }, decision: "approve" | "reject" = "approve") =>
+  x.tx((t) => x.core.writes.decide(t.tx, t.ws, dec.id, { digest: dec.digest, decision, by: { user: x.ownerId }, via: "board" }));
+const set = (key: string, value: unknown, base = 0) => ({ subject: { kind: "setting" as const, key }, value, base });
+
+test("owner session save applies at once", async () => {
+  const { x } = await open();
+  const agent = await x.agent("eng");
+  await x.tool("chat", "send");
+  const r = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "grant", agent, connection: "chat" }, value: ["send"], base: 0 }, { subject: { kind: "setting", key: "spend_day_usd" }, value: 70, base: 0 }], "board");
+  expect(r).toMatchObject({ rev: { "setting:spend_day_usd": 1 } });
+  expect(await x.value("spend_day_usd")).toBe(70);
+  // Only the owner's own session saves directly.
+  const other = (await x.db.owner.tx((t) => t.query("insert into core.users (workspace_id, email, name, role) values ($1, 'm@x.test', 'M', 'member') returning id", [x.ws]))).rows[0].id;
+  expect(await x.s.ownerSave(x.ws, other, [set("spend_day_usd", 80, 1)], "board")).toMatchObject({ code: "not_owner" });
+});
+
+test("agent plain change applies through change_settings", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  const { task, results } = await call(x, agent, "change_settings", { changes: [set("summon", "off")] });
+  await x.settled(task);
+  expect(results[0]).toMatchObject({ kind: "ok" });
+  expect(await x.value("summon")).toBe("off");
+  const [rev] = await x.q("select by, via, effect_key from core.revisions");
+  expect(rev.via).toBe("agent");
+  expect(rev.by).toMatchObject({ kind: "agent", agent });
+  expect((await x.q("select state from core.writes where task_id = $1", [task]))[0].state).toBe("delivered");
+});
+
+test("agent grant widening waits for review", async () => {
+  const { x, box } = await open();
+  const agent = await agentWith(x);
+  await x.tool("chat", "send");
+  const widen = { changes: [{ subject: { kind: "grant", agent, connection: "chat" }, value: ["send"], base: 0 }] };
+  const plain = await call(x, agent, "change_settings", widen);
+  await x.settled(plain.task);
+  expect(plain.results[0]).toMatchObject({ kind: "refused", code: "needs_change_authority" });
+
+  const auth = await call(x, agent, "change_authority", widen);
+  const dec = await pendingDecision(x, auth.task);
+  expect(await x.q("select * from core.grants where connection = 'chat'")).toEqual([]);
+  await decide(x, dec);
+  await x.settled(auth.task);
+  expect((await x.q("select tool from core.grants where connection = 'chat'")).map((r) => r.tool)).toEqual(["send"]);
+
+  // A reviewer reject is final.
+  box.verdict = "reject";
+  const again = await call(x, agent, "change_authority", { changes: [{ subject: { kind: "grant", agent, connection: "chat" }, value: [], base: 1 }, set("spend_day_usd", 60)] });
+  await x.settled(again.task);
+  expect(again.results[0]).toMatchObject({ kind: "refused", code: "rejected" });
+  expect(await x.value("spend_day_usd")).toBe(50);
+});
+
+test("owner-only change escalates after approve", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  const { task } = await call(x, agent, "change_authority", { changes: [set("spend_day_usd", 75)] });
+  const dec = await pendingDecision(x, task);
+  expect(await x.value("spend_day_usd")).toBe(50);
+  await decide(x, dec);
+  await x.settled(task);
+  expect(await x.value("spend_day_usd")).toBe(75);
+  expect(await x.q("select count(*)::int as n from core.revisions")).toEqual([{ n: 1 }]);
+});
+
+test("the rating ignores what the agent claims", async () => {
+  const { x, box } = await open();
+  const agent = await agentWith(x);
+  const { task } = await call(x, agent, "change_authority", { changes: [set("spend_day_usd", 75)], ownerOnly: false, bound: { rating: "plain", actor: agent, effective: [] } });
+  await pendingDecision(x, task);
+  expect(z.object({ bound: z.object({ rating: z.string() }) }).parse(box.seen[0]).bound.rating).toBe("owner_only");
+  expect(box.seen[0]).not.toHaveProperty("ownerOnly");
+});
+
+const SUBJECT = {
+  setting: (key: string): Subject => ({ kind: "setting", key }),
+  agent: (field: "enabled" | "handbook" | "rules" | "models" | "name" | "max_parallel", agent = "00000000-0000-4000-8000-000000000001"): Subject => ({ kind: "agent", agent: z.uuid().brand<"AgentId">().parse(agent), field }),
+};
+test("classify follows the table", () => {
+  const me = "00000000-0000-4000-8000-000000000001";
+  const other = "00000000-0000-4000-8000-000000000002";
+  const grant: Subject = { kind: "grant", agent: z.uuid().brand<"AgentId">().parse(me), connection: "chat" };
+  const mod: Subject = { kind: "module", module: "m" };
+  const sched = (field: "paused" | "cron"): Subject => ({ kind: "schedule", schedule: "00000000-0000-4000-8000-000000000003", field });
+  const pin = (sha: string) => ({ marketplace: "x", sha: sha.repeat(40) });
+  const local = (sha: string) => ({ repo: "a/b", path: "modules/m", sha: sha.repeat(40), digest: `sha256:${"0".repeat(64)}` });
+  const rows: [string, Parameters<typeof classify>[0], Rating | "refused"][] = [
+    ["owner setting", { subject: SUBJECT.setting("autonomy"), before: "full", after: "off", decl: { title: "A", writers: ["owner"] }, dropsSafeguard: false }, "owner_only"],
+    ["writer-tool setting", { subject: SUBJECT.setting("ship"), before: {}, after: {}, decl: { title: "S", writers: ["ship.ship_configure"] }, dropsSafeguard: false }, "refused"],
+    ["plain setting", { subject: SUBJECT.setting("summon"), before: "on", after: "off", decl: { title: "S" }, dropsSafeguard: false }, "plain"],
+    ["re-enable agent", { subject: SUBJECT.agent("enabled"), before: false, after: true, dropsSafeguard: false }, "authority"],
+    ["pause agent", { subject: SUBJECT.agent("enabled"), before: true, after: false, dropsSafeguard: false }, "plain"],
+    ["models", { subject: SUBJECT.agent("models"), before: {}, after: { openrouter: { model: "x" } }, dropsSafeguard: false }, "plain"],
+    ["max_parallel", { subject: SUBJECT.agent("max_parallel"), before: 1, after: 4, dropsSafeguard: false }, "plain"],
+    ["own rules", { subject: SUBJECT.agent("rules"), before: null, after: "x", dropsSafeguard: false, selfAgent: me }, "plain"],
+    ["another's rules", { subject: SUBJECT.agent("rules", other), before: null, after: "x", dropsSafeguard: false, selfAgent: me }, "authority"],
+    ["another's handbook", { subject: SUBJECT.agent("handbook", other), before: "", after: "x", dropsSafeguard: false, selfAgent: me }, "authority"],
+    ["grant adds", { subject: grant, before: ["a"], after: ["a", "b"], dropsSafeguard: false }, "owner_only"],
+    ["grant removes", { subject: grant, before: ["a", "b"], after: ["a"], dropsSafeguard: false }, "plain"],
+    ["official on", { subject: mod, before: { on: false }, after: { on: true }, tier: "official", dropsSafeguard: false }, "authority"],
+    ["third-party on", { subject: mod, before: { on: false }, after: { on: true, source: pin("a") }, tier: "third-party", dropsSafeguard: false }, "owner_only"],
+    ["local on", { subject: mod, before: { on: false }, after: { on: true, source: local("a") }, tier: "local", dropsSafeguard: false }, "authority"],
+    ["local source changed", { subject: mod, before: { on: true, source: local("a") }, after: { on: true, source: local("b") }, tier: "local", dropsSafeguard: false }, "authority"],
+    ["third-party sha changed", { subject: mod, before: { on: true, source: pin("a") }, after: { on: true, source: pin("b") }, tier: "third-party", dropsSafeguard: false }, "owner_only"],
+    ["off drops a safeguard", { subject: mod, before: { on: true }, after: { on: false }, tier: "official", dropsSafeguard: true }, "owner_only"],
+    ["off, otherwise", { subject: mod, before: { on: true }, after: { on: false }, tier: "official", dropsSafeguard: false }, "plain"],
+    ["unpause schedule", { subject: sched("paused"), before: true, after: false, dropsSafeguard: false }, "authority"],
+    ["pause schedule", { subject: sched("paused"), before: false, after: true, dropsSafeguard: false }, "plain"],
+    ["schedule cron", { subject: sched("cron"), before: "a", after: "b", dropsSafeguard: false }, "plain"],
+  ];
+  for (const [name, input, want] of rows) {
+    const got = classify(input, { owner: false });
+    expect([name, typeof got === "string" ? got : "refused"]).toEqual([name, want]);
+    expect([name, classify(input, { owner: true })]).toEqual([name, "plain"]);
+  }
+});
+
+test("turning off a safeguard is the owner's", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  await x.addModule(moduleFacts("reviewer", { safeguard: true }), true);
+  await x.addModule(moduleFacts("base"), true);
+  await x.addModule(moduleFacts("checks", { requires: ["base"], safeguard: true }), true);
+  await x.addModule(moduleFacts("notes"), true);
+  for (const name of ["reviewer", "base"]) {
+    const { task } = await call(x, agent, "change_authority", { changes: [{ subject: { kind: "module", module: name }, value: { on: false }, base: 0 }] });
+    const dec = await pendingDecision(x, task);
+    expect((await x.q("select enabled from core.modules where name = $1", [name]))[0].enabled).toBe(true);
+    await decide(x, dec);
+    await x.settled(task);
+    expect((await x.q("select enabled from core.modules where name = $1", [name]))[0].enabled).toBe(false);
+  }
+  const notes = await call(x, agent, "change_settings", { changes: [{ subject: { kind: "module", module: "notes" }, value: { on: false }, base: 0 }] });
+  await x.settled(notes.task);
+  expect(notes.results[0]).toMatchObject({ kind: "ok" });
+});
+
+test("a changed rating refuses at execute", async () => {
+  const { x, box } = await open();
+  const agent = await agentWith(x);
+  await x.addModule(moduleFacts("kit"));
+  const on = { changes: [{ subject: { kind: "module", module: "kit" }, value: { on: true }, base: 0 }] };
+  // Rated `authority` at intent; the module becomes third-party code before execute.
+  box.onReview = async () => {
+    const kit = x.facts.find((m) => m.name === "kit");
+    if (kit) kit.tier = "third-party";
+  };
+  const up = await call(x, agent, "change_authority", on);
+  await x.settled(up.task);
+  expect(up.results[0]).toMatchObject({ kind: "failed" });
+  expect(JSON.stringify(up.results[0])).toContain("rating_changed");
+  expect((await x.q("select enabled from core.modules where name = 'kit'"))[0].enabled).toBe(false);
+  // The reverse: a rating that fell (owner_only at intent, authority now) refuses too.
+  box.onReview = undefined;
+  const down = await call(x, agent, "change_authority", { changes: [{ subject: { kind: "module", module: "kit" }, value: { on: true, source: { marketplace: "m", sha: "a".repeat(40) } }, base: 0 }] });
+  const dec = await pendingDecision(x, down.task);
+  const kit = x.facts.find((m) => m.name === "kit");
+  if (kit) kit.tier = "local";
+  await decide(x, dec);
+  await x.settled(down.task);
+  expect(JSON.stringify(down.results[0])).toContain("rating_changed");
+  expect(await x.q("select count(*)::int as n from core.revisions")).toEqual([{ n: 0 }]);
+});
+
+const ROLES = [
+  { module: "aria", key: "aria_working_hours", tool: "aria.aria_configure", value: "9-17" },
+  { module: "ship", key: "ship_paused", tool: "ship.ship_configure", value: true },
+  { module: "code-review", key: "code_review", tool: "code_review.code_review_configure", value: { repos: {} } },
+];
+test("writer-tool setting changes only through its module, and settings.save needs the writer tool's grant", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  for (const r of ROLES) {
+    const [connection = "", tool = ""] = r.tool.split(".");
+    await x.tool(connection, tool);
+    await x.addModule(moduleFacts(r.module, { writeTools: [r.tool], settings: { [r.key]: { title: r.key, type: typeof r.value === "object" ? "object" : typeof r.value === "boolean" ? "boolean" : "string", writers: [r.tool] } } }), true);
+  }
+  const holder = await x.agent("holder");
+  for (const r of ROLES) {
+    const [connection = "", tool = ""] = r.tool.split(".");
+    // The generic tool refuses, naming the module's tool.
+    const generic = await call(x, agent, "change_settings", { changes: [set(r.key, r.value)] });
+    await x.settled(generic.task);
+    expect(JSON.stringify(generic.results[0])).toContain(r.tool);
+    // Inside a live invoke of the writer tool by an agent holding it, the module's save applies.
+    await x.grantTools(holder, connection, [tool]);
+    const out: unknown[] = [];
+    x.bodies.set(holder, async (ctx) => {
+      const [a] = await x.q("select fence from core.attempts where id = $1", [ctx.attempt]);
+      const ref: AttemptRef = { ws: ctx.ws, agent: ctx.agent, task: ctx.task, attempt: ctx.attempt, fence: a.fence, authority: ctx.authority };
+      out.push(await x.s.moduleSave(ctx.ws, { module: r.module, tool: r.tool, ref }, [set(r.key, r.value)]));
+      // A different tool, or a key of another module, is refused.
+      out.push(await x.s.moduleSave(ctx.ws, { module: r.module, tool: "other.tool", ref }, [set(r.key, r.value, 1)]));
+      await x.q("delete from core.grants where agent_id = $1 and connection = $2", [holder, connection]);
+      out.push(await x.s.moduleSave(ctx.ws, { module: r.module, tool: r.tool, ref }, [set(r.key, r.value, 1)]));
+      return {};
+    });
+    await x.settled(await x.task(holder));
+    expect(out[0]).toMatchObject({ rev: { [`setting:${r.key}`]: 1 } });
+    expect(out[1]).toMatchObject({ code: "not_writer" });
+    expect(out[2]).toMatchObject({ code: "not_granted" });
+  }
+  // A page or setup invoke has no attempt.
+  expect(await x.s.moduleSave(x.ws, { module: "aria", tool: "aria.aria_configure" }, [set("aria_working_hours", "x", 1)])).toMatchObject({ code: "no_invoke" });
+  expect(await x.q("select count(*)::int as n from core.revisions")).toEqual([{ n: ROLES.length }]);
+});
+
+test("the owner undoes an agent's grant widening at once", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  await x.tool("chat", "send");
+  const { task } = await call(x, agent, "change_authority", { changes: [{ subject: { kind: "grant", agent, connection: "chat" }, value: ["send"], base: 0 }] });
+  await decide(x, await pendingDecision(x, task));
+  await x.settled(task);
+  const [rev] = await x.q("select id from core.revisions");
+  expect(await x.s.undo(x.ws, rev.id, x.ownerId)).toMatchObject({ rev: { [`grant:${agent}:chat`]: 2 } });
+  expect(await x.q("select * from core.grants where connection = 'chat'")).toEqual([]);
+});
+
+test("record_decision merges one line", async () => {
+  const { x } = await open();
+  const aiden = await agentWith(x);
+  const add = async (args: unknown) => {
+    const c = await call(x, aiden, "record_decision", args);
+    await x.settled(c.task);
+    return c.results[0];
+  };
+  expect(await add({ decision: "Prefer async updates" })).toMatchObject({ kind: "ok" });
+  expect(await x.value("owner_profile")).toBe("## Owner decisions\n\n- Prefer async updates\n");
+  expect(await add({ decision: "prefer async updates." })).toMatchObject({ kind: "refused", code: "duplicate" });
+  expect(await add({ decision: "Prefer calls", replaces: "Prefer async updates" })).toMatchObject({ kind: "ok" });
+  expect(await x.value("owner_profile")).toBe("## Owner decisions\n\n- Prefer calls\n");
+  // Another tool on the profile is refused, naming its writer tool.
+  const other = await call(x, aiden, "change_settings", { changes: [set("owner_profile", "x", 2)] });
+  await x.settled(other.task);
+  expect(JSON.stringify(other.results[0])).toContain("core.record_decision");
+});
+
+test("external authority cannot change authority", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  const { task, results } = await call(x, agent, "change_authority", { changes: [set("spend_day_usd", 90)] }, { by: external, authority: "external" });
+  await x.settled(task);
+  expect(results[0]).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
+  expect(await x.q("select * from core.revisions")).toEqual([]);
+});
+
+test("page proposal outside its keys is refused", async () => {
+  const { x } = await open();
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 90)], "page", ["aria_working_hours"])).toMatchObject({ code: "outside_page" });
+  expect(await x.q("select * from core.revisions")).toEqual([]);
+});
+
+test("narrowing applies at once for an agent", async () => {
+  const { x, box } = await open({ verdict: "reject" });
+  const agent = await agentWith(x);
+  await x.tool("chat", "send");
+  await x.grantTools(agent, "chat", ["send"]);
+  const { task, results } = await call(x, agent, "change_settings", { changes: [{ subject: { kind: "grant", agent, connection: "chat" }, value: [], base: 0 }] });
+  await x.settled(task);
+  expect(results[0]).toMatchObject({ kind: "ok" });
+  expect(box.seen).toEqual([]);
+  expect(await x.q("select * from core.grants where connection = 'chat'")).toEqual([]);
+});
+
+test("a module's own check gates its keys", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  await x.addModule(moduleFacts("kit", { validates: true, settings: { kit_mode: { title: "Mode", default: "a" } } }), true);
+  x.setValidator(async (_ws, _m, input) => ("settings" in input && input.settings.kit_mode === "bad" ? { ok: false, errors: [{ field: "kit_mode", message: "not a mode" }] } : { ok: true }));
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [set("kit_mode", "bad")], "board")).toMatchObject({ code: "invalid", errors: [{ field: "kit_mode", message: "not a mode" }] });
+  const viaAgent = await call(x, agent, "change_settings", { changes: [set("kit_mode", "bad")] });
+  await x.settled(viaAgent.task);
+  expect(viaAgent.results[0]).toMatchObject({ kind: "refused", code: "invalid" });
+  expect(await x.q("select * from core.revisions")).toEqual([]);
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [set("kit_mode", "good")], "board")).toMatchObject({ rev: { "setting:kit_mode": 1 } });
+});
+
+test("a pasted secret never reaches the worker", async () => {
+  const { x } = await open();
+  const shape = { fields: [{ name: "user", pattern: "^[a-z]+$" }, { name: "password", maxLength: 64 }] };
+  await x.addModule(moduleFacts("design", { validates: true, secrets: { login: { shape } } }), true);
+  x.setValidator(async (_ws, _m, input) => ("secret" in input && input.secret.op === "clear" ? { ok: false, errors: [{ field: "login", message: "a site still uses it" }] } : { ok: true }));
+  const secretValue = { user: "Bad User", password: "hunter2-secret" };
+  expect(await x.s.checkSecret(x.ws, { module: "design", name: "login", op: "set", value: secretValue })).toMatchObject({ code: "invalid", errors: [{ field: "user" }] });
+  expect(await x.s.checkSecret(x.ws, { module: "design", name: "login", op: "set", value: { user: "ok", password: "hunter2-secret" } })).toBeUndefined();
+  expect(await x.s.checkSecret(x.ws, { module: "design", name: "login", op: "clear" })).toMatchObject({ code: "invalid", errors: [{ message: "a site still uses it" }] });
+  expect(JSON.stringify(x.validateCalls)).not.toContain("hunter2");
+  expect(x.validateCalls.map((c) => c.input)).toEqual([{ secret: { name: "login", op: "set" } }, { secret: { name: "login", op: "clear" } }]);
+});

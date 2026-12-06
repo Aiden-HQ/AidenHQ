@@ -20,3 +20,4 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0011](0011-core-store-and-identity.md) The core's store, its non-bypass role and identity on Better Auth
 - [0012](0012-durable-engine.md) Absurd 0.5.1 is the durable engine, behind one step contract
 - [0013](0013-policy-and-write-record.md) One policy check and the ported write record
+- [0015](0015-settings-authority-and-autonomy.md) Settings authority and autonomy ride the write record
