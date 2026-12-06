@@ -49,15 +49,15 @@ async function setup(): Promise<Setup> {
   return open;
 }
 
-type IssueRow = { n: number; status: string; company?: string; parent?: string; project?: string; agent?: string; user?: string; byUser?: boolean };
+type IssueRow = { n: number; status: string; company?: string; parent?: string; project?: string; agent?: string; user?: string; byUser?: boolean; description?: string };
 async function issue(s: Setup, i: IssueRow): Promise<string> {
   const id = randomUUID();
   await s.w.db.owner.tx(async (tx) => {
     const project = i.project ? (await tx.query("insert into cutover_pc.projects (id, company_id, name) values (gen_random_uuid(), $1, $2) returning id", [s.pc.work, i.project])).rows[0].id : null;
     await tx.query(
       `insert into cutover_pc.issues (id, company_id, issue_number, identifier, title, description, status, parent_id, project_id, assignee_agent_id, assignee_user_id, created_by_user_id, created_at, updated_at)
-       values ($1, $2, $3, $4, $5, 'body', $6, $7, $8, $9, $10, $11, now() - interval '2 days', now() - interval '1 day')`,
-      [id, i.company ?? s.pc.work, i.n, `${i.company === s.pc.bak ? "BAK" : "WOR"}-${i.n}`, `task ${i.n}`, i.status, i.parent ?? null, project, i.agent ?? null, i.user ?? null, i.byUser ? s.pc.user : null],
+       values ($1, $2, $3, $4, $5, $12, $6, $7, $8, $9, $10, $11, now() - interval '2 days', now() - interval '1 day')`,
+      [id, i.company ?? s.pc.work, i.n, `${i.company === s.pc.bak ? "BAK" : "WOR"}-${i.n}`, `task ${i.n}`, i.status, i.parent ?? null, project, i.agent ?? null, i.user ?? null, i.byUser ? s.pc.user : null, i.description ?? "body"],
     );
   });
   return id;
@@ -86,6 +86,7 @@ describe("cutover tasks", () => {
     const parent = await issue(s, { n: 5, status: "done", project: "AidenHQ", agent: s.pc.eng, byUser: true });
     const child = await issue(s, { n: 7, status: "blocked", parent, user: s.pc.user });
     await issue(s, { n: 5, status: "done", company: s.pc.bak });
+    await issue(s, { n: 8, status: "todo", agent: s.pc.eng, byUser: true, description: "filed\n<!-- aidenhq-module:intake -->" });
     const ownerWords = await pcComment(s, parent, { body: "please ship", user: true, at: 30 });
     await pcComment(s, parent, { body: "[wake] relayed\n\n<!-- aidenhq:job=kernel -->", user: true, at: 20 });
     await pcComment(s, parent, { body: "shipped", agent: s.pc.eng, at: 10 });
@@ -102,7 +103,7 @@ describe("cutover tasks", () => {
     });
 
     const counts = await run(s);
-    expect(counts.tasks).toEqual({ legacy: 2, imported: 2, dropped: { "archived company": 1, "deleted comment": 1 } });
+    expect(counts.tasks).toEqual({ legacy: 4, imported: 3, dropped: { "archived company": 1 } });
     const p = await taskByNumber(s, 5);
     const c = await taskByNumber(s, 7);
     expect([p.status, c.status]).toEqual(["done", "open"]);
@@ -111,6 +112,8 @@ describe("cutover tasks", () => {
     expect(p.assignee_agent_id).toBe(s.core.eng);
     expect(c.assignee_user_id).toBe(s.w.ownerId);
     expect(p.created_authority).toBe("owner");
+    const filed = await taskByNumber(s, 8);
+    expect([filed.created_authority, filed.created_by.kind]).toEqual(["external", "system"]);
     const comments = await s.w.q("select body, authority, author from core.comments where task_id = $1 order by at", [p.id]);
     expect(comments.map((r) => [r.body.slice(0, 6), r.authority, r.author.kind])).toEqual([
       ["please", "owner", "user"],

@@ -520,18 +520,16 @@ export async function importHistory(tx: Tx, ws: WorkspaceId, h: HistoricalTask):
   };
   for (const a of h.attachments ?? []) await attach(a, null);
   const question: HistoricalComment[] = h.status === "waiting_owner" ? [{ ref: `question:${h.number}`, body: h.waitingOn.question, by: h.waitingOn.requester, authority: "external", at: h.waitingOn.at }] : [];
-  for (const c of [...h.comments, ...question]) {
-    const { rows } = await tx.query("insert into core.comments (workspace_id, task_id, author, authority, body, at) values ($1, $2, $3, $4, $5, $6) returning id", [
-      ws,
-      task,
-      JSON.stringify(c.by),
-      c.authority,
-      c.body,
-      c.at,
-    ]);
-    const id = z.string().parse(rows[0]?.id);
-    refs[c.ref] = id;
-    for (const a of c.attachments ?? []) await attach(a, id);
+  // One insert for the whole thread, ids made here so each comment's attachments can name it.
+  const thread = [...h.comments, ...question].map((c) => ({ ...c, id: randomUUID() }));
+  await tx.query(
+    `insert into core.comments (workspace_id, task_id, id, author, authority, body, at)
+     select $1, $2, * from unnest($3::uuid[], $4::jsonb[], $5::text[], $6::text[], $7::timestamptz[])`,
+    [ws, task, thread.map((c) => c.id), thread.map((c) => JSON.stringify(c.by)), thread.map((c) => c.authority), thread.map((c) => c.body), thread.map((c) => c.at)],
+  );
+  for (const c of thread) {
+    refs[c.ref] = c.id;
+    for (const a of c.attachments ?? []) await attach(a, c.id);
   }
   return { task, refs };
 }

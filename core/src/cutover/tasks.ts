@@ -16,6 +16,7 @@ import { withSqlite } from "./legacy.ts";
 // numbers collide with it; their issues are listed as dropped, with counts.
 
 const MAX_ATTACHMENT = 25 * 1024 * 1024;
+const CHUNK = 250;
 const CHIEF = "chief-of-staff";
 // Paperclip's `local_disk` storage under its home (compose mounts `data/paperclip` as PAPERCLIP_HOME).
 const STORAGE = "data/paperclip/instances/default/data/storage";
@@ -92,13 +93,15 @@ const Issue = z.object({
   assignee_user_id: z.string().nullable(),
   created_by_agent_id: z.string().nullable(),
   created_by_user_id: z.string().nullable(),
+  origin_kind: z.string().nullable(),
   created_at: z.date(),
   updated_at: z.date(),
 });
 type Issue = z.infer<typeof Issue>;
-const Comment = z.object({ id: z.string(), author_agent_id: z.string().nullable(), author_user_id: z.string().nullable(), body: z.string(), created_at: z.date(), deleted_at: z.date().nullable() });
+const Comment = z.object({ id: z.string(), issue_id: z.string(), author_agent_id: z.string().nullable(), author_user_id: z.string().nullable(), body: z.string(), created_at: z.date(), deleted_at: z.date().nullable() });
 const Attachment = z.object({
   id: z.string(),
+  issue_id: z.string(),
   comment: z.string().nullable(),
   provider: z.string(),
   object_key: z.string(),
@@ -126,7 +129,7 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
     ctx,
     Issue,
     `select i.id, i.issue_number, i.identifier, i.title, i.description, i.status, i.parent_id, p.name project, i.assignee_agent_id, i.assignee_user_id,
-            i.created_by_agent_id, i.created_by_user_id, i.created_at, i.updated_at
+            i.created_by_agent_id, i.created_by_user_id, i.origin_kind, i.created_at, i.updated_at
      from {pc}.issues i left join {pc}.projects p on p.id = i.project_id where i.company_id = $1 order by i.issue_number`,
     [active.id],
   );
@@ -139,89 +142,111 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
   const factsByTask = new Map<string, LegacyFact[]>();
   for (const f of facts) {
     const t = f.subject.startsWith("wait:") ? f.subject.slice(5) : f.subject.startsWith("task:") ? f.subject.slice(5) : f.task;
-    if (t) factsByTask.set(t, [...(factsByTask.get(t) ?? []), f]);
+    if (!t) continue;
+    const list = factsByTask.get(t);
+    if (list) list.push(f);
+    else factsByTask.set(t, [f]);
   }
 
-  const agentOf = (tx: Tx, legacy: string | null) => (legacy ? mapped(tx, ws, KIND.agent, legacy).then((id) => (id ? AgentId.parse(id) : undefined)) : Promise.resolve(undefined));
+  // The agents step ran first: its map is read once, not per comment.
+  const agents = await ctx.store.tx(async (tx) => {
+    const { rows } = await tx.query("select legacy_id, new_id from cutover.idmap where workspace_id = $1 and kind = $2", [ws, KIND.agent]);
+    return new Map(rows.map((r) => [z.string().parse(r.legacy_id), AgentId.parse(r.new_id)]));
+  });
+  const agentOf = (legacy: string | null) => (legacy ? agents.get(legacy) : undefined);
   const ownerOf = (legacy: string | null) => (legacy && ownerPc.has(legacy) ? owner.id : undefined);
+  const projects = await ctx.store.tx(async (tx) => new Set((await tx.query("select name from core.projects where workspace_id = $1", [ws])).rows.map((r) => z.string().parse(r.name))));
   const ref = (i: Issue) => i.identifier ?? `${active.issue_prefix}-${i.issue_number}`;
 
-  for (const issue of parentsFirst(issues.map((i) => ({ ...i, parent: i.parent_id })))) {
-    try {
-      await ctx.store.tx((tx) =>
-        upsertMapped(tx, ws, KIND.task, issue.id, async () => {
-          const status = taskStatus(issue.status);
-          if (typeof status !== "string") throw new Error(status.why);
-          const comments: HistoricalComment[] = [];
-          const keep = new Set<string>();
-          for (const c of await pcRows(ctx, Comment, "select id, author_agent_id, author_user_id, body, created_at, deleted_at from {pc}.issue_comments where issue_id = $1 order by created_at, id", [issue.id])) {
-            if (c.deleted_at) {
-              await listed(tx, ws, ctx.stage, { kind: "comment", ref: c.id, why: `dropped: deleted on ${ref(issue)}` });
-              continue;
-            }
-            keep.add(c.id);
-            comments.push({ ref: c.id, body: c.body, at: c.created_at, ...commentAuthor({ agent: await agentOf(tx, c.author_agent_id), ownerUser: ownerOf(c.author_user_id), body: c.body }) });
-          }
-          const attachments: HistoricalAttachment[] = [];
-          for (const a of await pcRows(
-            ctx,
-            Attachment,
-            `select x.id, x.issue_comment_id comment, s.provider, s.object_key, s.content_type, s.byte_size, s.sha256, s.original_filename
-             from {pc}.issue_attachments x join {pc}.assets s on s.id = x.asset_id where x.issue_id = $1 order by x.created_at, x.id`,
-            [issue.id],
-          )) {
-            const att = readAttachment(ctx.src.root, a, ref(issue));
-            const on = a.comment && keep.has(a.comment) ? comments.find((c) => c.ref === a.comment) : undefined;
-            if (on) on.attachments = [...(on.attachments ?? []), att];
-            else attachments.push(att);
-          }
+  // Chunks of issues share one read of their threads and one transaction; parents come first, so a child finds its
+  // parent's mapping in an earlier chunk or earlier in its own.
+  const ordered = parentsFirst(issues.map((i) => ({ ...i, parent: i.parent_id })));
+  for (let at = 0; at < ordered.length; at += CHUNK) {
+    const chunk = ordered.slice(at, at + CHUNK);
+    const ids = chunk.map((i) => i.id);
+    const threads = groupBy(
+      await pcRows(ctx, Comment, "select id, issue_id, author_agent_id, author_user_id, body, created_at, deleted_at from {pc}.issue_comments where issue_id = any($1) order by created_at, id", [ids]),
+    );
+    const files = groupBy(
+      await pcRows(
+        ctx,
+        Attachment,
+        `select x.id, x.issue_id, x.issue_comment_id comment, s.provider, s.object_key, s.content_type, s.byte_size, s.sha256, s.original_filename
+         from {pc}.issue_attachments x join {pc}.assets s on s.id = x.asset_id where x.issue_id = any($1) order by x.created_at, x.id`,
+        [ids],
+      ),
+    );
+    await ctx.store.tx(async (tx) => {
+      for (const issue of chunk) {
+        try {
+          await upsertMapped(tx, ws, KIND.task, issue.id, () => importIssue(tx, issue, threads.get(issue.id) ?? [], files.get(issue.id) ?? []));
+        } catch (e) {
+          throw new Error(`Paperclip issue ${ref(issue)}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+        }
+      }
+    });
+  }
 
-          const createdAgent = await agentOf(tx, issue.created_by_agent_id);
-          const createdOwner = ownerOf(issue.created_by_user_id);
-          const createdBy: Actor = createdAgent ? { kind: "agent", agent: createdAgent, attempt: IMPORTED_ATTEMPT } : createdOwner ? { kind: "user", user: createdOwner } : { kind: "system" };
-          const createdAuthority: HistoricalTask["createdAuthority"] = createdOwner && !createdAgent ? "owner" : "external";
-          const assignedAgent = await agentOf(tx, issue.assignee_agent_id);
-          let assignee: HistoricalTask["assignee"] = assignedAgent ? { agent: assignedAgent } : { user: owner.id };
-          if (assignedAgent && status === "open" && !(await enabled(tx, ws, assignedAgent))) {
-            const chief = await agentByKey(tx, ws, CHIEF);
-            if (!chief?.enabled) throw new Error(`its assignee is retired and no enabled ${CHIEF} takes its open task`);
-            assignee = { agent: chief.id };
-            const note = `Imported at the cutover: this task's assignee is retired in the new core, so it moved to the chief of staff.`;
-            comments.push({ ref: `reassigned:${issue.id}`, body: note, by: { kind: "system" }, authority: "external", at: ctx.now() });
-            await listed(tx, ws, ctx.stage, { kind: "task", ref: ref(issue), why: `reassigned: assignee retired, moved to ${CHIEF}` });
-          }
-          const parent = issue.parent_id ? await mapped(tx, ws, KIND.task, issue.parent_id) : undefined;
-          if (issue.project && !(await tx.query("select 1 from core.projects where workspace_id = $1 and name = $2", [ws, issue.project])).rowCount)
-            await listed(tx, ws, ctx.stage, { kind: "task.project", ref: ref(issue), why: `project "${issue.project}" has no core.projects row; imported without a project` });
-          const wait = status === "open" ? openOwnerWait(issue.id, factsByTask.get(issue.id) ?? []) : undefined;
-          const base = {
-            number: issue.issue_number,
-            title: issue.title,
-            body: issue.description ?? "",
-            ...(parent ? { parent: TaskId.parse(parent) } : {}),
-            ...(issue.project ? { project: issue.project } : {}),
-            assignee,
-            createdBy,
-            createdAuthority,
-            createdAt: issue.created_at,
-            updatedAt: issue.updated_at,
-            comments,
-            attachments,
-          } satisfies Omit<HistoricalTask, "status">;
-          const h: HistoricalTask = wait ? { ...base, status: "waiting_owner", waitingOn: { kind: "reply", requester: await askerOf(tx, ws, wait.asker), question: wait.question, at: wait.at } } : { ...base, status };
-          const { task, refs } = await importHistory(tx, ws, h);
-          for (const c of comments) {
-            const id = refs[c.ref];
-            if (id && keep.has(c.ref)) await upsertMapped(tx, ws, KIND.comment, c.ref, async () => id);
-            for (const a of c.attachments ?? []) await mapRef(tx, ws, KIND.attachment, a.ref, refs);
-          }
-          for (const a of attachments) await mapRef(tx, ws, KIND.attachment, a.ref, refs);
-          return task;
-        }),
-      );
-    } catch (e) {
-      throw new Error(`Paperclip issue ${ref(issue)}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+  async function importIssue(tx: Tx, issue: Issue, thread: z.infer<typeof Comment>[], files: z.infer<typeof Attachment>[]): Promise<TaskId> {
+    const status = taskStatus(issue.status);
+    if (typeof status !== "string") throw new Error(status.why);
+    const comments: HistoricalComment[] = [];
+    for (const c of thread) {
+      if (c.deleted_at) {
+        await listed(tx, ws, ctx.stage, { kind: "comment", ref: c.id, why: `dropped: deleted on ${ref(issue)}` });
+        continue;
+      }
+      comments.push({ ref: c.id, body: c.body, at: c.created_at, ...commentAuthor({ agent: agentOf(c.author_agent_id), ownerUser: ownerOf(c.author_user_id), body: c.body }) });
     }
+    const legacy = comments.map((c) => c.ref);
+    const attachments: HistoricalAttachment[] = [];
+    for (const a of files) {
+      const att = readAttachment(ctx.src.root, a, ref(issue));
+      const on = a.comment ? comments.find((c) => c.ref === a.comment) : undefined;
+      if (on) on.attachments = [...(on.attachments ?? []), att];
+      else attachments.push(att);
+    }
+
+    // A task the board user filed is the owner's only when it carries no kernel marker and no routine made it.
+    const filer = commentAuthor({
+      agent: agentOf(issue.created_by_agent_id),
+      ownerUser: issue.origin_kind === "routine_execution" ? undefined : ownerOf(issue.created_by_user_id),
+      body: issue.description ?? "",
+    });
+    const assignedAgent = agentOf(issue.assignee_agent_id);
+    let assignee: HistoricalTask["assignee"] = assignedAgent ? { agent: assignedAgent } : { user: owner.id };
+    if (assignedAgent && status === "open" && !(await enabled(tx, ws, assignedAgent))) {
+      const chief = await agentByKey(tx, ws, CHIEF);
+      if (!chief?.enabled) throw new Error(`its assignee is retired and no enabled ${CHIEF} takes its open task`);
+      assignee = { agent: chief.id };
+      const note = "Imported at the cutover: this task's assignee is retired in the new core, so it moved to the chief of staff.";
+      comments.push({ ref: `reassigned:${issue.id}`, body: note, by: { kind: "system" }, authority: "external", at: ctx.now() });
+      await listed(tx, ws, ctx.stage, { kind: "task", ref: ref(issue), why: `reassigned: assignee retired, moved to ${CHIEF}` });
+    }
+    const parent = issue.parent_id ? await mapped(tx, ws, KIND.task, issue.parent_id) : undefined;
+    if (issue.project && !projects.has(issue.project))
+      await listed(tx, ws, ctx.stage, { kind: "task.project", ref: ref(issue), why: `project "${issue.project}" has no core.projects row; imported without a project` });
+    const wait = status === "open" ? openOwnerWait(issue.id, factsByTask.get(issue.id) ?? []) : undefined;
+    const base = {
+      number: issue.issue_number,
+      title: issue.title,
+      body: issue.description ?? "",
+      ...(parent ? { parent: TaskId.parse(parent) } : {}),
+      ...(issue.project ? { project: issue.project } : {}),
+      assignee,
+      createdBy: filer.by,
+      createdAuthority: filer.authority,
+      createdAt: issue.created_at,
+      updatedAt: issue.updated_at,
+      comments,
+      attachments,
+    } satisfies Omit<HistoricalTask, "status">;
+    const h: HistoricalTask = wait ? { ...base, status: "waiting_owner", waitingOn: { kind: "reply", requester: await askerOf(tx, ws, wait.asker), question: wait.question, at: wait.at } } : { ...base, status };
+    const { task, refs } = await importHistory(tx, ws, h);
+    // This runs once per task, inside the task's own idmap upsert, so its comments and attachments are new here too.
+    await mapAll(tx, ws, KIND.comment, legacy, refs);
+    await mapAll(tx, ws, KIND.attachment, files.map((a) => a.id), refs);
+    return task;
   }
 
   const dropped: Record<string, number> = {};
@@ -232,18 +257,28 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
       await listed(tx, ws, ctx.stage, { kind: "company", ref: c.issue_prefix, why: `dropped: archived company (${c.issues} issues)` });
     }
   });
-  const [del] = await pcRows(ctx, z.object({ n: z.coerce.number() }), "select count(*) n from {pc}.issue_comments where company_id = $1 and deleted_at is not null", [active.id]);
-  if (del?.n) dropped["deleted comment"] = del.n;
   const imported = await ctx.store.tx(async (tx) => {
     const { rows } = await tx.query("select count(*)::int n from cutover.idmap where workspace_id = $1 and kind = $2 and legacy_id = any($3)", [ws, KIND.task, issues.map((i) => i.id)]);
     return z.number().parse(rows[0]?.n);
   });
-  return { legacy: issues.length, imported, dropped };
+  // Deleted comments are listed one by one; the counts reconcile issues: legacy = imported + dropped.
+  return { legacy: issues.length + (dropped["archived company"] ?? 0), imported, dropped };
 }
 
-async function mapRef(tx: Tx, ws: WorkspaceId, kind: string, legacy: string, refs: Record<string, string>) {
-  const id = refs[legacy];
-  if (id) await upsertMapped(tx, ws, kind, legacy, async () => id);
+async function mapAll(tx: Tx, ws: WorkspaceId, kind: string, legacy: string[], refs: Record<string, string>) {
+  const pairs = legacy.flatMap((l) => (refs[l] ? [[l, refs[l]]] : []));
+  if (!pairs.length) return;
+  await tx.query("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) select $1, $2, * from unnest($3::text[], $4::text[])", [ws, kind, pairs.map((p) => p[0]), pairs.map((p) => p[1])]);
+}
+
+function groupBy<T extends { issue_id: string }>(rows: T[]): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const r of rows) {
+    const list = out.get(r.issue_id);
+    if (list) list.push(r);
+    else out.set(r.issue_id, [r]);
+  }
+  return out;
 }
 
 async function enabled(tx: Tx, ws: WorkspaceId, agent: AgentId): Promise<boolean> {
