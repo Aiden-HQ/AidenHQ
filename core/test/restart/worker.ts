@@ -6,8 +6,10 @@ import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { adapterClient, fileVault } from "../../src/modhost/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
 import type { AttemptBody } from "../../src/work/index.ts";
+import { createReviewer, loadPrompts, PROMPTS_DIR } from "../../src/loop/index.ts";
+import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { openStore } from "../../src/store/index.ts";
-import { DEFAULT_SIGNATURE, type Executor, type ToolPorts } from "../../src/writes/index.ts";
+import { DEFAULT_SIGNATURE, type Executor, type ReviewHook, type ToolPorts } from "../../src/writes/index.ts";
 import { inStep } from "./latch.ts";
 
 // A worker process for the restart gate, started only through `startCore`. The scripted body picks its script from the
@@ -27,6 +29,7 @@ const env = z
     ADAPTER_URL: z.string().default(""),
     VAULT_DIR: z.string().default(""),
     WS: z.string().default(""),
+    OPENROUTER_URL: z.string().default(""),
   })
   .parse(process.env);
 const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 4 });
@@ -96,6 +99,10 @@ const scripts: Record<string, AttemptBody> = {
     if (!a.inputs.some((n) => z.object({ kind: z.literal("comment") }).safeParse(n.body).success)) return {};
     return { reply: JSON.stringify(await a.tool("send", { connection: "t", tool: "send", args: { text: "as asked" } })) };
   },
+  async vet(a) {
+    const r = await a.tool("vet", { connection: "t", tool: "vet", args: { text: "vet it" } });
+    return { reply: JSON.stringify(r) };
+  },
   async judge(a) {
     const r = await a.tool("judge", { connection: "t", tool: "judge", args: { text: "judge it" } });
     return { reply: JSON.stringify(r) };
@@ -148,6 +155,14 @@ const body: AttemptBody = async (a) => {
   return script ? script(a) : {};
 };
 
+// Only a test that serves a fake OpenRouter gets models: no worker reaches the real one.
+const models = env.OPENROUTER_URL ? createModels({ providers: [createOpenRouter({ secret: { secret: () => "k" }, upstream: env.OPENROUTER_URL })], active: () => undefined, log: () => undefined }) : undefined;
+await models?.refresh();
+const reviewer: ReviewHook = (r) => {
+  if (!models) throw new Error("the vet tool needs OPENROUTER_URL");
+  return createReviewer({ store: core.store, models, prompts: loadPrompts(PROMPTS_DIR), billedCall: core.billing.billedCall, dayStart: (now) => new Date(now.toISOString().slice(0, 10)), now: () => new Date() })(r);
+};
+
 const stopPing = pingParent();
 const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
   body,
@@ -156,8 +171,14 @@ const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
   retry: { attempts: 20, baseSeconds: 0 },
   limits: () => ({ dayUsd: 100, monthUsd: 1000 }),
   executor,
-  // The `judge` tool's reviewer pays for its own call through `billedCall`, then waits at a latch before its step ends.
+  // The `judge` tool's reviewer pays for its own call through `billedCall`, then waits at a latch before its step ends;
+  // the `vet` tool gets the real reviewer against OPENROUTER_URL, with the same latch after it settles.
   async review(r) {
+    if (r.write.tool === "vet") {
+      const v = await reviewer(r);
+      await at("after-settle");
+      return v;
+    }
     if (r.write.tool !== "judge") return { decision: "escalate", reason: "destructive" };
     const said = await core.billing.billedCall(r.ref, "judge:review", {
       schema: z.string(),
@@ -173,6 +194,7 @@ const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
 });
 process.on("SIGTERM", () => {
   stopPing();
+  models?.close();
   void core.close().then(() => pool.end()).then(() => process.exit(0));
 });
 await pool.query("insert into public.test_markers (name) values ($1)", [`ready:${env.WORKER}:${process.pid}`]);
