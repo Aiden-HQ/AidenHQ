@@ -304,7 +304,9 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
           if (!t.agent) return refuse("owner_task", "only a task an agent holds can repeat");
-          return t.schedule ? { existing: t.schedule } : { schedule: await recur(w(tx, ctx.ws), t.id, { cron, tz, by: o.by }) };
+          if (t.schedule) return { existing: t.schedule };
+          const made = await recur(w(tx, ctx.ws), t.id, { cron, tz, by: o.by });
+          return typeof made === "string" ? { schedule: made } : made;
         });
         if ("kind" in made) return made;
         if ("schedule" in made) return { schedule: made.schedule };
@@ -333,11 +335,13 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         asOwner(ctx, async (tx, o) => {
           const sid = uuid(ctx.params.id);
           const { rows } = sid ? await tx.query("select agent_id, task_template from core.schedules where workspace_id = $1 and id = $2", [ctx.ws, sid]) : { rows: [] };
-          const s = z.object({ agent_id: AgentId, task_template: z.object({ title: z.string(), body: z.string().default("") }) }).safeParse(rows[0]);
+          // A recipe's routine carries its tools: the run is held to them, as the scheduler's runs are.
+          const s = z.object({ agent_id: AgentId, task_template: z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional() }) }).safeParse(rows[0]);
           if (!s.success) return notFound("schedule");
           const key = `run:${sid}:${ctx.input.request}`;
           const x = w(tx, ctx.ws);
-          const task = await createTask(x, { ...s.data.task_template, assignee: { agent: s.data.agent_id }, by: o.by, authority: await authorityFor(x, o.by), effect: { key, item: key }, input: { key, body: { kind: "run_now" } } });
+          const { title, body, tools } = s.data.task_template;
+          const task = await createTask(x, { title, body, ...(tools ? { tools } : {}), assignee: { agent: s.data.agent_id }, by: o.by, authority: await authorityFor(x, o.by), effect: { key, item: key }, input: { key, body: { kind: "run_now" } } });
           return { task };
         }),
     }),

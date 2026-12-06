@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { UserId, WorkspaceId } from "../../kinds/index.ts";
+import { spent, type Limits } from "../../policy/index.ts";
 import type { Tx } from "../../store/index.ts";
 import { Bucket, type Assignee, type Board, type Card, type IssueView, type Label, type Lane, type SpendNow, type WorkCard } from "../contract.ts";
 import { decisionRows } from "./decisions.ts";
@@ -114,24 +115,25 @@ const workCard = (r: Row, c: Ctx): WorkCard => ({
   closedAt: r.status === "done" || r.status === "cancelled" ? iso(r.updated_at) : null,
 });
 
+// The owner's labels and the ones modules declare, one row per name (the owner's color wins).
 async function labelColors(tx: Tx, ws: WorkspaceId): Promise<Label[]> {
-  const { rows } = await tx.query("select name, color from core.labels where workspace_id = $1 order by name", [ws]);
+  const { rows } = await tx.query(
+    `select distinct on (name) name, color from (
+       select name, color, 0 as rank from core.labels where workspace_id = $1
+       union all select name, color, 1 from core.module_labels where workspace_id = $1
+     ) l order by name, rank`,
+    [ws],
+  );
   return rows.map((r) => z.object({ name: z.string(), color: z.string() }).parse(r));
 }
 
-/** The install's spend against its two limits, in the owner's day and month. */
-export async function spendNow(tx: Tx, limits: { dayUsd: number; monthUsd: number; timezone?: string }): Promise<SpendNow> {
-  if (limits.timezone) await tx.query("select set_config('timezone', $1, true)", [limits.timezone]);
-  const { rows } = await tx.query(
-    `select coalesce(sum(case when status = 'reserved' then reserved_usd else cost_usd end) filter (where day = current_date), 0) as day,
-            coalesce(sum(case when status = 'reserved' then reserved_usd else cost_usd end), 0) as month
-     from core.spend where day >= date_trunc('month', current_date)`,
-  );
-  const s = z.object({ day: Num, month: Num }).parse(rows[0]);
-  return { day: { spent: s.day, cap: limits.dayUsd }, month: { spent: s.month, cap: limits.monthUsd } };
+/** The install's spend against its two limits, as policy counts it. */
+export async function spendNow(tx: Tx, ws: WorkspaceId, limits: Limits): Promise<SpendNow> {
+  const s = await spent(tx, ws, limits);
+  return { day: { spent: s.spentDay, cap: s.limitDay }, month: { spent: s.spentMonth, cap: s.limitMonth } };
 }
 
-export type BoardIn = { ws: WorkspaceId; user: UserId; now: Date; tz: string; timeFormat: "12h" | "24h"; limits: { dayUsd: number; monthUsd: number; timezone?: string } | undefined };
+export type BoardIn = { ws: WorkspaceId; user: UserId; now: Date; tz: string; timeFormat: "12h" | "24h"; limits: Limits | undefined };
 
 export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   const tz = validZone(i.tz) ? i.tz : "UTC";
@@ -158,9 +160,11 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   ];
   const projects = await tx.query("select id, name from core.projects where workspace_id = $1 order by name", [i.ws]);
   const sched = await tx.query(
+    // One-off routines (trial, after_setup) have no cron: they are not recurring.
     `select s.id, s.task_template->>'title' as title, s.cron, s.tz, s.next_at, s.last_slot, s.paused, g.key, g.name,
             (select t.id from core.tasks t where t.workspace_id = s.workspace_id and t.schedule_id = s.id limit 1) as task
-     from core.schedules s join core.agents g on g.workspace_id = s.workspace_id and g.id = s.agent_id where s.workspace_id = $1 order by s.next_at`,
+     from core.schedules s join core.agents g on g.workspace_id = s.workspace_id and g.id = s.agent_id
+     where s.workspace_id = $1 and s.cron is not null order by s.next_at`,
     [i.ws],
   );
   const active = await tx.query("select count(*) as n from core.attempts where workspace_id = $1 and state = 'running'", [i.ws]);
@@ -179,7 +183,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     timezone: tz,
     timeFormat: i.timeFormat,
     agentsActive: Num.parse(active.rows[0]?.n),
-    spend: i.limits ? await spendNow(tx, i.limits) : null,
+    spend: i.limits ? await spendNow(tx, i.ws, i.limits) : null,
   };
 }
 

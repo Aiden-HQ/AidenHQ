@@ -6,7 +6,7 @@ import { createStream } from "../loop/index.ts";
 import { EMBEDDING_MODEL } from "../models/index.ts";
 import type { Settings, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
-import type { WorkDeps } from "../work/index.ts";
+import { runAfterSetup, type WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 
 export type BoardOpts = {
@@ -43,7 +43,21 @@ export function startBoard(http: Http, p: Parts, o: BoardOpts): { close(): Promi
   const search: SearchPorts = { model: o.search?.model ?? EMBEDDING_MODEL, ...(o.search?.embed ? { embed: o.search.embed } : {}), billing: p.billing };
   const indexer = startSearchIndexer(store, search);
   const routes = [
-    ...boardRoutes({ store, settings, writes: p.writes, work: p.work, ports: { search, ...(p.sources ? { sources: { resync: p.sources.resync } } : {}) } }),
+    ...boardRoutes({
+      store,
+      settings,
+      writes: p.writes,
+      work: p.work,
+      ports: {
+        search,
+        afterSetup: {
+          async runAfterSetup(tx, ws) {
+            await runAfterSetup({ ...p.work, tx, ws });
+          },
+        },
+        ...(p.sources ? { sources: { resync: p.sources.resync } } : {}),
+      },
+    }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
   ];
   mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes });

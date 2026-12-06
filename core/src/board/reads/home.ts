@@ -18,7 +18,9 @@ const awake = (ref: string) => `not exists (select 1 from core.snoozes z where z
 // decision shows as its card only, and a task waiting on another agent's reply is that agent's to answer.
 const NEEDS = `with n as (
     select 'answer' as kind, t.id::text as id, t.updated_at as since, t.id as task_id, t.number, t.title, g.key as agent_key, g.name as agent_name,
-      (select c.body from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.kind = 'comment' and c.author->>'kind' = 'agent' order by c.at desc limit 1) as extra
+      -- The question is the comment the open ask posted (its effect's ref), not whatever an agent said since.
+      (select c.body from core.effects e join core.comments c on c.workspace_id = e.workspace_id and c.id::text = e.ref_id
+        where e.workspace_id = t.workspace_id and e.kind = 'ask' and c.task_id = t.id order by e.at desc limit 1) as extra
     from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
     where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'owner' and t.merged_into is null and ${awake("'task:' || t.id")}
     union all
@@ -90,7 +92,7 @@ async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since
   const clamped = after < BigInt(h.pruned_through);
   const from = clamped ? h.pruned_through : after.toString();
   const { rows } = await tx.query(
-    `select l.kind, l.at, l.actor, t.id, t.number, t.title, g.key, g.name, count(*) over () as total
+    `select l.kind, l.at, l.actor, l.body->>'text' as note, t.id, t.number, t.title, g.key, g.name, count(*) over () as total
      from events.log l left join core.tasks t on t.workspace_id = l.workspace_id and t.id = l.task_id
        left join core.agents g on g.workspace_id = l.workspace_id and g.id::text = l.actor->>'agent'
      where l.workspace_id = $1 and l.position > $2 and l.kind = any($3) order by l.position desc limit 30`,
@@ -99,10 +101,12 @@ async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since
   let total = 0;
   const items: SinceItem[] = [];
   for (const x of rows) {
-    const r = z.object({ kind: z.string(), at: z.date(), id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable(), key: z.string().nullable(), name: z.string().nullable(), total: Num }).parse(x);
+    const r = z.object({ kind: z.string(), at: z.date(), note: z.string().nullable(), id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable(), key: z.string().nullable(), name: z.string().nullable(), total: Num }).parse(x);
     total = r.total;
     const kind = r.kind === "task.done" || r.kind === "task.cancelled" || r.kind === "notice.owner" ? DIGEST[r.kind] : "fyi";
-    items.push({ text: r.title ?? "", at: iso(r.at), task: r.id && r.number !== null && r.title !== null ? { id: r.id, identifier: identifier(r.number), title: r.title } : null, agent: r.key && r.name ? { key: r.key, name: r.name } : null, kind });
+    // An FYI carries its notice's own text, which an agent or module wrote; otherwise the task's title says what happened.
+    const text = kind === "fyi" && r.note ? { text: r.note, untrusted: true } : { text: r.title ?? "", untrusted: false };
+    items.push({ text, at: iso(r.at), task: r.id && r.number !== null && r.title !== null ? { id: r.id, identifier: identifier(r.number), title: r.title } : null, agent: r.key && r.name ? { key: r.key, name: r.name } : null, kind });
   }
   return { position: h.position, from, clamped, total: clamped ? null : total, items };
 }

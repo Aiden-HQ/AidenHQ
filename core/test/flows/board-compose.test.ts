@@ -35,6 +35,11 @@ test("startCore with the board serves sign-in, the session, Home, Settings and t
   expect(home.status).toBe(200);
   expect(await home.json()).toMatchObject({ since: { clamped: false }, needs: { total: 0 } });
   expect((await at("/api/settings", { headers: { cookie } })).status).toBe(200);
+  // Get started finishes once, through the work module's after_setup runner.
+  const finish = () => at("/api/get-started", { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: "{}" });
+  expect((await finish()).status).toBe(200);
+  expect((await w.q("select onboarded_at is not null as done from core.workspaces where id = $1", [w.ws]))[0]?.done).toBe(true);
+  expect((await finish()).status).toBe(200);
 
   const ac = new AbortController();
   const events = await at("/api/events", { headers: { cookie }, signal: ac.signal });

@@ -2,9 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { indexTask, InputError, laneOf, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
-import { prune } from "../../src/events/index.ts";
-import { AgentId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
-import { close, createTask, type AttemptCtx } from "../../src/work/index.ts";
+import { append, prune } from "../../src/events/index.ts";
+import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
+import { close, comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { boardWorld, type BoardWorld } from "../board-fixture.ts";
 import { until } from "../until.ts";
@@ -85,6 +85,29 @@ test("needs you holds asks, cards, people waiting and failed work, newest first,
   for (const ref of [`task:${ask}`, `task:${waitingId}`]) await x.q("insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, now() + interval '1 hour')", [x.ws, x.ownerId, ref]);
   const after = await x.call("GET", "/api/home");
   expect(after.body).toMatchObject({ needs: { total: 3 }, waiting: { total: 0, rows: [] } });
+});
+
+test("Home asks the open question, an FYI says its notice, and module labels reach the board", async () => {
+  const x = await open();
+  const asker = await x.agent("asker");
+  const other = await x.agent("other");
+  x.bodies.set(asker, async (a: AttemptCtx) => {
+    if (a.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) await a.ask("q", "Which vendor?");
+    return {};
+  });
+  const task = await x.task(asker, { title: "Pick a vendor" });
+  await until("the ask", async () => (await x.q("select status from core.tasks where id = $1", [task]))[0]?.status === "waiting_owner");
+  // Another agent speaks on the task after the ask: the question is still the ask's.
+  await x.tx((t) => comment(t, task, { body: "unrelated note", by: { kind: "agent", agent: other, attempt: AttemptId.parse(randomUUID()) } }));
+  await x.tx((t) => append(t.tx, t.ws, { source: "core", sourceId: "n1", kind: "notice.owner", actor: { kind: "agent", agent: other, attempt: AttemptId.parse(randomUUID()) }, taskId: task, body: { text: "Disk is nearly full" } }));
+  const home = z.object({ needs: z.object({ rows: z.array(z.object({ kind: z.string(), question: z.object({ text: z.string() }).optional() })) }), since: z.object({ items: z.array(z.object({ kind: z.string(), text: z.object({ text: z.string(), untrusted: z.boolean() }) })) }) }).parse((await x.call("GET", "/api/home")).body);
+  expect(home.needs.rows.find((r) => r.kind === "answer")?.question?.text).toBe("Which vendor?");
+  expect(home.since.items.find((r) => r.kind === "fyi")?.text).toEqual({ text: "Disk is nearly full", untrusted: true });
+
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'probe', 'official', 'd', 'loaded') on conflict do nothing", [x.ws]);
+  await x.q("insert into core.module_labels (workspace_id, name, module, color) values ($1, 'release', 'probe', 'green')", [x.ws]);
+  const labels = z.object({ labels: z.array(z.object({ name: z.string(), color: z.string() })) }).parse((await x.call("GET", "/api/board")).body).labels;
+  expect(labels).toContainEqual({ name: "release", color: "green" });
 });
 
 test("since clamps to retention", async () => {
@@ -204,12 +227,11 @@ test("a conditional setting reads active once its condition holds", async () => 
   expect(await active()).toBe(true);
 });
 
-test("today's cost is the owner's ledger day, compared with the day before", async () => {
+test("today's cost is cut from each charge's time in the owner's zone, as policy cuts it, compared with the day before", async () => {
   const x = await open();
-  // Charged an hour ago but stamped on yesterday's ledger day (just before the owner's midnight): not today's.
-  const today = new Date().toISOString().slice(0, 10);
-  await x.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd, at, day) values ($1, 'k1', 's', 'settled', 2, now() - interval '1 hour', $2::date - 1)", [x.ws, today]);
-  await x.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd, day) values ($1, 'k2', 's', 'settled', 0.5, $2::date)", [x.ws, today]);
+  // An hour before today's midnight in the zone (UTC here) is yesterday's, whatever day the row was stamped with.
+  await x.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd, at, day) values ($1, 'k1', 's', 'settled', 2, date_trunc('day', now()) - interval '1 hour', current_date)", [x.ws]);
+  await x.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'k2', 's', 'settled', 0.5)", [x.ws]);
   const costs = await x.call("GET", "/api/costs");
   expect(costs.body).toMatchObject({ overview: { today: { usd: 0.5, calls: 1, prev: 2 } } });
 });
@@ -241,6 +263,22 @@ test("Run now is idempotent per click", async () => {
   expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "30 7 * * 1", tz: "Asia/Dubai" } })).body).toMatchObject({ schedule });
   expect((await x.q("select cron, tz from core.schedules where id = $1", [schedule]))[0]).toEqual({ cron: "30 7 * * 1", tz: "Asia/Dubai" });
   expect((await x.call("GET", "/api/settings/revisions", { input: { subject: `schedule:${schedule}:cron` } })).body).toMatchObject({ revisions: [{ via: "board" }] });
+});
+
+test("a scoped task repeats with its tools, Run now keeps them, a schedule that never runs is refused, and a one-off routine stays off the board", async () => {
+  const x = await open();
+  const agent = await x.agent("reporter");
+  const scoped = await x.tx((t) => createTask(t, { title: "Scoped report", assignee: { agent }, by: x.owner, authority: "owner", tools: ["chat.read"] }));
+  expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: scoped }, input: { cron: "0 9 31 2 *", tz: "UTC" } })).body).toMatchObject({ code: "invalid" });
+  const schedule = z.object({ schedule: z.string() }).parse((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: scoped }, input: { cron: "0 9 * * *", tz: "UTC" } })).body).schedule;
+  expect((await x.q("select task_template->'tools' as tools from core.schedules where id = $1", [schedule]))[0]?.tools).toEqual(["chat.read"]);
+  const run = z.object({ task: z.string() }).parse((await x.call("POST", "/api/schedules/:id/run", { params: { id: schedule }, input: { request: randomUUID() } })).body).task;
+  expect((await x.q("select tools from core.tasks where id = $1", [run]))[0]?.tools).toEqual(["chat.read"]);
+  // A routine with only a one-off run has no cron: it isn't a recurring row, and the board still answers.
+  await x.q("insert into core.schedules (workspace_id, agent_id, task_template, next_at, after_setup) values ($1, $2, $3, 'infinity', true)", [x.ws, agent, JSON.stringify({ title: "Welcome" })]);
+  const board = await x.call("GET", "/api/board");
+  expect(board.status).toBe(200);
+  expect(z.object({ schedules: z.array(z.object({ id: z.string() })) }).parse(board.body).schedules.map((r) => r.id)).toEqual([schedule]);
 });
 
 test("a task's fields go through plan, and a refused field leaves no task behind", async () => {

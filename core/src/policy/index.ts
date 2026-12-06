@@ -16,6 +16,7 @@ export {
   reserveKeyed,
   settleChild,
   settleKeyed,
+  spent,
   stampChild,
   stampGeneration,
   TASK_USD,
