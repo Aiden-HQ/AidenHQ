@@ -1,0 +1,91 @@
+import { opParts } from "@aidenhq/core-sdk";
+import { z } from "zod";
+import type { WorkspaceId } from "../kinds/index.ts";
+import { ceilingOf, HostRefused, serviceSettings, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
+import type { ModuleFacts, Settings, SettingsPorts } from "../settings/index.ts";
+
+// The settings service bound to the module registry: its catalog reads each loaded manifest (`registrySettingsPorts`),
+// and a module reaches its own settings through `settings.read` (its own keys, plus the core settings it may phrase its
+// answers in) and `settings.save` (a writer tool's change, `moduleSave`'s rules).
+
+// How times read to the owner: any module with settings may read these.
+const TIME_CORE: readonly string[] = ["timezone", "time_format"];
+// Who the owner is: an official or local module's, never a third-party one's.
+const OWNER_CORE: readonly string[] = ["owner_name", "owner_email"];
+
+const Read = z.strictObject({ keys: z.array(z.string().min(1)).max(100) });
+// `base`: the revision the tool computed its value from, so a change made since is refused rather than overwritten.
+const Save = z.strictObject({ changes: z.array(z.strictObject({ key: z.string().min(1), value: z.unknown(), base: z.number().int().min(0).optional() })).min(1).max(50) });
+
+const hasSettings = (m: LoadedModule) => Object.keys(m.manifest.settings ?? {}).length > 0;
+
+function factsOf(m: LoadedModule): ModuleFacts {
+  const connections = Object.entries(m.manifest.connections ?? {});
+  return {
+    name: m.name,
+    tier: m.tier,
+    requires: m.manifest.requires ?? [],
+    settings: m.manifest.settings ?? {},
+    writeTools: connections.flatMap(([c, d]) => [...d.tools.write, ...(d.tools.destructive ?? [])].map((t) => `${c}.${t}`)),
+    safeguard: m.manifest.provides !== undefined,
+    foreign: m.manifest.services !== undefined,
+    serviceSettings: serviceSettings(m.manifest.services),
+    validates: m.bundle !== undefined,
+    secrets: Object.fromEntries(Object.entries(m.manifest.secrets ?? {}).map(([k, d]) => [k, d.shape ? { shape: d.shape } : {}])),
+  };
+}
+
+/**
+ * The settings ports of a running module host: every loaded module's declarations, the third-party grant ceiling, and the
+ * module's own `hook:validate` (a module without one validates nothing). `host` is read lazily: settings start first.
+ */
+export function registrySettingsPorts(host: () => ModuleHost | undefined): SettingsPorts {
+  return {
+    modules: () => [...(host()?.registry.modules.values() ?? [])].map(factsOf),
+    ceilingOf,
+    validate: async (_ws, module, input) => {
+      const h = host();
+      if (!h) return { ok: true };
+      const r = await h.workers.invoke(module, "hook:validate", input, 10_000);
+      if (!("ok" in r)) {
+        if (r.error === "no_handler") return { ok: true };
+        throw new Error(`${module}'s hook:validate failed: ${r.why}`);
+      }
+      return Verdict.parse(r.value);
+    },
+  };
+}
+const Verdict = z.union([z.strictObject({ ok: z.literal(true) }), z.strictObject({ ok: z.literal(false), errors: z.array(z.strictObject({ field: z.string(), message: z.string() })) })]);
+
+export function bindSettingsHostFns(host: ModuleHost, settings: Settings, ws: WorkspaceId): void {
+  const own = (module: string, key: string) => settings.catalog(ws).decl(key)?.module === module;
+  host.registerHostFn(
+    "settings.read",
+    Read,
+    async (call, args) => {
+      const { keys } = Read.parse(args);
+      const core = call.module.tier === "third-party" ? TIME_CORE : [...TIME_CORE, ...OWNER_CORE];
+      const outside = keys.filter((k) => !own(call.module.name, k) && !core.includes(k));
+      if (outside.length) throw new HostRefused(`module ${call.module.name} reads only its own settings, not ${outside.join(", ")}`);
+      const rows = await settings.read(ws, keys.map((key) => ({ kind: "setting" as const, key })));
+      return Object.fromEntries(rows.map((r) => [r.key.replace(/^setting:/, ""), { value: r.value, rev: r.rev }]));
+    },
+    hasSettings,
+  );
+  host.registerHostFn(
+    "settings.save",
+    Save,
+    async (call, args) => {
+      const { changes } = Save.parse(args);
+      const p = opParts(call.op);
+      if (p?.ns !== "tool") throw new HostRefused("settings.save runs only inside the module's own writer tool");
+      // A change without a base replaces the revision current now.
+      const subjects = changes.map((c) => ({ kind: "setting" as const, key: c.key }));
+      const revs = new Map((await settings.read(ws, subjects)).map((r) => [r.key, r.rev]));
+      const r = await settings.moduleSave(ws, { module: call.module.name, tool: p.rest, ...(call.ref ? { ref: call.ref } : {}) }, changes.map((c) => ({ subject: { kind: "setting", key: c.key }, value: c.value, base: c.base ?? revs.get(`setting:${c.key}`) ?? 0 })));
+      if ("code" in r) throw new HostRefused(`${r.code}: ${r.why}`);
+      return r;
+    },
+    (m) => Object.values(m.manifest.settings ?? {}).some((d) => (d.writers ?? []).some((w) => w !== "owner")),
+  );
+}

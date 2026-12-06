@@ -3,7 +3,7 @@ import { Cron } from "croner";
 import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
 import { append, lockHead } from "../events/index.ts";
-import { AgentId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
+import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
@@ -376,27 +376,65 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
 }
 
 /**
- * A reminder self-task: assigned to `agent` under `parent`, due at `due`, with its own pending row so nothing on the
- * parent (owner chat) runs it early. Its run reports the note on the parent and closes itself. Once per `key`. With
- * `check`, it is a stalled-work check on that task (marker `check:<task>`), which closes unrun once the task is closed.
+ * A stalled-work check: a self-task assigned to `agent` under `parent`, due at `due`, with its own pending row so nothing
+ * on the parent (owner chat) runs it early, marked `check:<task>` so it closes unrun once that task is closed. Once per
+ * `key`.
  */
-export const REMIND_BODY =
-  "This is a reminder you set for yourself. Post what it says on the task this is part of with core__report, then close this task with core__task_close and end with exactly NO_REPLY.";
 export function remind(
   w: W,
-  o: { agent: AgentId; parent: TaskId; due: Date; note: string; key: string; item?: string; body?: string; check?: TaskId; by?: Actor; authority?: Authority },
+  o: { agent: AgentId; parent: TaskId; due: Date; note: string; key: string; item?: string; body: string; check: TaskId; by?: Actor; authority?: Authority },
 ): Promise<TaskId> {
   return createTask(w, {
     title: o.note.slice(0, 200),
-    body: o.body ?? `${REMIND_BODY}\n\nThe reminder: ${o.note}`,
+    body: o.body,
     assignee: { agent: o.agent },
     parent: o.parent,
     due: o.due,
-    ...(o.check ? { markers: [`check:${o.check}`] } : {}),
+    markers: [`check:${o.check}`],
     by: o.by ?? { kind: "system" },
     authority: o.authority ?? "owner",
     effect: { key: o.key, item: o.item ?? o.key },
   });
+}
+
+/**
+ * A timed wake (`core__remind_at`): at `due` the agent runs again on `task`, the note its run's input, from the sender
+ * and with the authority that set it. Once per `key`. The scheduler's `fireWakes` delivers it.
+ */
+export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; note: string; key: string; sender: Actor; authority: Authority }): Promise<void> {
+  const tools = await scopeOfActor(w, o.sender);
+  await w.tx.query(
+    `insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note, tools, chat)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, exists (select 1 from core.agents where workspace_id = $1 and id = $3 and chat_task = $4))
+     on conflict (workspace_id, key) do nothing`,
+    [w.ws, o.key, o.agent, o.task, o.due, JSON.stringify(o.sender), o.authority, o.note, tools],
+  );
+}
+
+const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string(), tools: z.array(z.string()).nullable(), chat: z.boolean() });
+
+/**
+ * One wake due by `now`, delivered once: input on its task while the task is open and still its agent's, else dropped.
+ * One wake per transaction, so the task lock is never taken after another task's enqueue holds the event head.
+ */
+export async function fireWake(w: W, key: string, now: Date): Promise<void> {
+  // Claimed without waiting: a second scheduler holding it moves on.
+  const { rows } = await w.tx.query(
+    "delete from core.wakes where workspace_id = $1 and key in (select key from core.wakes where workspace_id = $1 and key = $2 and due_at <= $3 for update skip locked) returning *",
+    [w.ws, key, now],
+  );
+  for (const r of rows.map((x) => WakeRow.parse(x))) {
+    // A wake set on the chat goes to the agent's chat as it is now (a rollover may have replaced the task).
+    const chat = r.chat ? TaskId.nullable().parse((await w.tx.query("select chat_task from core.agents where workspace_id = $1 and id = $2", [w.ws, r.agent_id])).rows[0]?.chat_task ?? null) : null;
+    const task = chat ?? r.task_id;
+    // The task lock first (the order every task transition takes), so a close or reassignment can't slip in between.
+    const open = await w.tx.query("select assignee_agent_id, status from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
+    const t = open.rows[0];
+    if (!t || t.assignee_agent_id !== r.agent_id || t.status === "done" || t.status === "cancelled") continue;
+    const sender = ActorSchema.parse(r.sender);
+    // The wake keeps the scope it was set with; `null` narrows nothing, so it is left out and the sender's scope applies.
+    await enqueue(w, { agent: r.agent_id, task, key: `wake:${r.key}`, ...(r.tools ? { tools: r.tools } : {}), input: { sender, authority: r.authority, body: { kind: "reminder", note: r.note } } });
+  }
 }
 
 async function attemptTask(w: W, attempt: string) {
