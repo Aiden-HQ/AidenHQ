@@ -191,13 +191,17 @@ test("module calls use an independently granted identity", async () => {
   let sent = 0;
   const executor: Executor = { execute: async () => (sent++, { outcome: "delivered", result: { ok: true } }) };
   h = await hostWorld({ net: net(), executor });
-  const bot = await h.agent("probe-bot");
   const call = (tool: string) => ({ fn: "tools.call", args: { connection: "probe", tool, args: { n: 1 } } });
+  // An agent of the same key that is not the module's own: a manifest naming it never borrows its grants.
+  const other = await h.agent("probe-bot");
+  await h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'peek')", [h.ws, other]);
+  expect(await results(probe(h, [call("peek")]))).toEqual([{ ok: expect.objectContaining({ kind: "refused", why: "agent probe-bot is not module probe's own agent" }) }]);
+  await h.db.owner.pool.query("delete from core.grants where agent_id = $1", [other]);
+  await h.db.owner.pool.query("delete from core.agents where id = $1", [other]);
+  // The module's own agent, as the kernel installs it.
+  const bot = await h.agent("probe-bot", false, "probe");
   const grant = (tool: string) => h?.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', $3)", [h.ws, bot, tool]);
   await grant("peek");
-  // Granted, but not yet the module's own agent: a manifest naming an agent never borrows its grants.
-  expect(await results(probe(h, [call("peek")]))).toEqual([{ ok: expect.objectContaining({ kind: "refused", why: "agent probe-bot is not module probe's own agent" }) }]);
-  await h.db.owner.pool.query("update core.agents set module = 'probe' where workspace_id = $1 and id = $2", [h.ws, bot]);
   await grant("hidden");
   await grant("guarded");
   await h.db.owner.pool.query("update core.tools set needs_owner = true where workspace_id = $1 and tool = 'guarded'", [h.ws]);
