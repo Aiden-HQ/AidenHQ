@@ -97,7 +97,7 @@ export function bindRequest(c: Connection, req: PlanRequest): PlanRequest {
   const abs = (s: string) => (/^https?:\/\//i.test(s) ? s : prefix + (s.startsWith("/") ? s : `/${s}`));
   if (typeof req.path === "string") return { ...req, path: abs(req.path) };
   const [first, ...rest] = req.path;
-  return { ...req, path: typeof first === "string" ? [abs(first), ...rest] : [prefix, ...req.path] };
+  return { ...req, path: typeof first === "string" ? [abs(first), ...rest] : [`${prefix}/`, ...req.path] };
 }
 const refIndex = (ref: string): number | undefined => {
   const m = REF.exec(ref);
