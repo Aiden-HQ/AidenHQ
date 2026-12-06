@@ -8,8 +8,14 @@
 # Usable by any uid: a job's box runs as the launcher's uid, not root, so every toolchain lives outside /root and each tool's
 # caches go under the job's writable HOME.
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
-# npm 11.21.2: the npm bundled with Node 24.22.3 carries undici/brace-expansion with published advisories.
-RUN npm install -g npm@11.21.2
+# npm 12.2.3: the npm bundled with Node 24.22.3 carries undici/brace-expansion with published advisories. 12.2.3 is the
+# newest npm (2026-11-18, the `latest` tag) and still ships node_modules/tar 7.5.22: no npm release bundles tar 8.x (swapping
+# it makes `npm pack`/`npm install` fail with `source.once is not a function`), so npm's own tar stays, tracked by WOR-19766.
+# 12 runs a dependency's install scripts only when allowed (`--allow-scripts`), as 11.21.2 did; the global installs below that need one say so.
+RUN npm install -g npm@12.2.3
+# The version, and that 12.2.3 still bundles tar 7.5.22 (left in place: WOR-19766).
+RUN npm --version | grep -qx 12.2.3 \
+    && node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).version' "$(npm root -g)/npm/node_modules/tar/package.json" | grep -qx 7.5.22
 
 FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
 # Image prunes skip the keep label: pruning this image leaves every job "Queued" until an apply rebuilds it
@@ -221,12 +227,15 @@ RUN mkdir /tmp/ab && cd /tmp/ab && git init -q && git fetch -q --depth 1 https:/
     && mkdir -p /opt/aidenhq/skills && cp -r skill-data/dogfood /opt/aidenhq/skills/dogfood && cp LICENSE /opt/aidenhq/skills/dogfood/LICENSE \
     && cd / && rm -rf /tmp/ab && test -f /opt/aidenhq/skills/dogfood/SKILL.md
 # ---- Global npm installs (in /usr/local, the node image's prefix, readable by all) ----
-RUN npm i -g agent-browser@0.41.2 && npm cache clean --force
-# pnpm 10.34.9 (2026-10-25): its vendored tree carries tar 7.5.22 (GHSA-23hp-3jrh-7fpw fixed in 7.5.19), glob 10.5.0,
-# picomatch 4.0.7, brace-expansion 2.1.7, minimatch 9.0.9 and ip-address 10.7.4 (the 14 highs 10.20.0 had).
+# agent-browser's postinstall downloads its platform binary and repoints the global bin at it.
+RUN npm i -g --allow-scripts=agent-browser agent-browser@0.41.2 && npm cache clean --force
+# pnpm 12.25.0 (2026-11-29, the `latest` tag; 12.26.0 on 2026-12-02 still vendors tar 7.5.24 and 12.27.0 is the next-12
+# channel): its vendored tree carries tar 8.0.2 (past GHSA-7c32-79xj-j3jp and the other node-tar highs) and no cross-spawn.
 # typescript 7.1.0-beta (2026-10-20): its platform package's tsc embeds go1.27.2 and golang.org/x/text v0.42.0, clearing the
-# Go stdlib and x/text highs 7.0.2 carried (go1.26.4, x/text v0.38.0); the assertion fails the build if npm resolves anything else.
-RUN npm i -g pnpm@10.34.9 typescript@7.1.0-beta \
+# Go stdlib and x/text highs 7.0.2 carried (go1.26.4, x/text v0.38.0); the assertions fail the build if npm resolves anything else.
+RUN npm i -g --allow-scripts=pnpm pnpm@12.25.0 typescript@7.1.0-beta \
+    && pnpm --version | grep -qx 12.25.0 \
+    && jq -r .version "$(npm root -g)/pnpm/dist/node_modules/tar/package.json" | grep -qx 8.0.2 \
     && tsc --version | grep -qx 'Version 7.1.0-beta' \
     && npm cache clean --force
 # Code review's codegenie 0.7.0 (2026-09-25), with every dependency resolved as of 2026-11-13 (--before). It pins zod 4.6.5, whose
@@ -240,19 +249,37 @@ RUN npm i -g --before=2026-11-13 @0xsequence/codegenie@0.7.0 && npm cache clean 
         && cd "$(npm root -g)/@0xsequence/codegenie/node_modules" && rm -rf zod \
         && mv /opt/codegenie-zod/node_modules/zod zod \
         && node -p 'JSON.parse(require("fs").readFileSync("zod/package.json","utf8")).version' | grep -qx 4.6.7)
-# deepsec 2.3.12 (2026-11-06; 2.3.13 on 2026-11-16 is too new): npm's tarball, install scripts off. It brings two nested zod
-# copies below the fix for GHSA-mrhx-c7xc-m3w5: @vercel/sandbox 1.10.2 pins zod 3.24.4 and @vercel/cli-config 0.3.1 pins 4.1.11,
-# and deepsec accepts no @vercel/sandbox that pins a fixed zod. zod 4.6.7 replaces both copies from a checked-in lockfile
-# (deepsec-zod/); each copy is replaced and its version asserted.
+# deepsec 2.3.16 (2026-11-19, the `latest` tag): npm's tarball, install scripts off. It pins pi-coding-agent 1.5.0, which pins
+# cross-spawn 7.0.6 (critical GHSA-ghv9-86vm-4v8m, highs GHSA-m6qr-m48x-3xhh/GHSA-w3gc-668g-rf8f) and minimatch 11.0.3 (high
+# GHSA-cf2h-pxjq-68xw), so checked-in lockfiles replace those copies: deepsec-deps/ (cross-spawn 7.1.1, minimatch 11.0.9
+# with its locked brace-expansion 5.1.0 and dependencies), copied over the installed ones and asserted. It also brings two nested zod copies below the fix for GHSA-mrhx-c7xc-m3w5:
+# @vercel/sandbox 1.10.2 pins zod 3.24.4 and @vercel/cli-config 0.3.1 pins 4.1.11, and deepsec accepts no @vercel/sandbox that
+# pins a fixed zod. zod 4.6.7 replaces both copies from a checked-in lockfile (deepsec-zod/); each copy is replaced and asserted.
+# deepsec's own node_modules/tar stays 7.5.24: no deepsec release postdates tar 8.0.2 and its cli.mjs inlines tar (no installed
+# JS requires the package), so the installed copy is unreferenced but still recorded (WOR-19008).
 COPY deepsec-zod /opt/deepsec-zod
-RUN npm i -g --ignore-scripts deepsec@2.3.12 && npm cache clean --force \
+COPY deepsec-deps /opt/deepsec-deps
+RUN npm i -g --ignore-scripts deepsec@2.3.16 && npm cache clean --force \
     && (cd /opt/deepsec-zod && bun install --frozen-lockfile --ignore-scripts) \
     && for p in @vercel/sandbox @vercel/cli-config; do \
          d="$(npm root -g)/deepsec/node_modules/$p/node_modules" && rm -rf "$d/zod" && cp -a /opt/deepsec-zod/node_modules/zod "$d/zod" \
            && node -p "JSON.parse(require('fs').readFileSync('$d/zod/package.json','utf8')).version" | grep -qx 4.6.7 \
            || { echo "zod: $p is not 4.6.7" >&2; exit 1; }; \
        done \
-    && rm -rf /opt/deepsec-zod/node_modules && deepsec --version
+    && (cd /opt/deepsec-deps && bun install --frozen-lockfile --ignore-scripts) \
+    && R="$(npm root -g)/deepsec/node_modules" && M="$R/@earendil-works/pi-coding-agent/node_modules/minimatch" \
+    && rm -rf "$R/cross-spawn" && cp -a /opt/deepsec-deps/node_modules/cross-spawn "$R/cross-spawn" \
+    && rm -rf "$M" && cp -a /opt/deepsec-deps/node_modules/minimatch "$M" \
+    && for d in brace-expansion balanced-match @isaacs/nonrecursive-glob-match; do \
+         mkdir -p "$M/node_modules/$(dirname "$d")" && cp -a "/opt/deepsec-deps/node_modules/$d" "$M/node_modules/$d"; \
+       done \
+    && jq -r .version "$R/cross-spawn/package.json" | grep -qx 7.1.1 \
+    && jq -r .version "$M/package.json" | grep -qx 11.0.9 \
+    && jq -r .version "$M/node_modules/brace-expansion/package.json" | grep -qx 5.1.0 \
+    && jq -r .version "$M/node_modules/balanced-match/package.json" | grep -qx 4.0.4 \
+    && jq -r .version "$M/node_modules/@isaacs/nonrecursive-glob-match/package.json" | grep -qx 1.1.0 \
+    && jq -r .version "$R/tar/package.json" | grep -qx 7.5.24 \
+    && rm -rf /opt/deepsec-zod/node_modules /opt/deepsec-deps/node_modules && deepsec --version
 # engine-codex drives `codex app-server`, an experimental protocol that changes between releases: a bump regenerates its schema
 # (`codex app-server generate-json-schema`) and checks modules/engine-codex/src against it.
 # apply_patch as a command: Codex takes `apply_patch <<EOF` as its patch tool only when it is the whole command, so an edit
@@ -273,7 +300,8 @@ RUN npm i -g --before=2026-11-21 @anthropic-ai/claude-code@2.1.330 && npm cache 
 # opencode pinned exact: nothing self-updates or is fetched at run time. It works offline (provider packages are bundled);
 # engine-opencode sets OPENCODE_CONFIG, XDG_DATA_HOME and OPENCODE_CONFIG_DIR.
 ENV OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1
-RUN npm i -g opencode-ai@1.19.6 && npm cache clean --force && opencode --version | grep -qx 1.19.6
+# Its postinstall copies the platform binary into place (`opencode --version` fails without it).
+RUN npm i -g --allow-scripts=opencode-ai opencode-ai@1.19.6 && npm cache clean --force && opencode --version | grep -qx 1.19.6
 # The box's own commands, on PATH ahead of the system's (/opt/aidenhq/bin; the files are copied last): `aidenhq` linked for
 # shells that don't carry it. `chromium` and `google-chrome` run the pinned Chrome with the box's launch flags, headless among
 # them: a box has no display server, so without `--headless` Chrome exits before it opens a debugging port. Chrome's own sandbox
@@ -327,8 +355,19 @@ COPY uv.toml /etc/uv/uv.toml
 COPY pip.conf /etc/pip.conf
 COPY home/npmrc /etc/aidenhq/home/.npmrc
 COPY home/bunfig.toml /etc/aidenhq/home/.bunfig.toml
+# pnpm 12 reads its global settings from ~/.config/pnpm/config.yaml (YAML, camelCase), not from the old rc; pnpm 10 and
+# earlier read the rc, so both are kept and a box's own installs keep their 7-day floor and global bin directory whichever
+# pnpm a repo pins (corepack can run an older one). Checked under a throwaway HOME the way a box copies them in, for both.
+COPY home/pnpm-config.yaml /etc/aidenhq/home/.config/pnpm/config.yaml
 COPY home/pnpm-rc /etc/aidenhq/home/.config/pnpm/rc
 RUN chmod -R a+rX /etc/aidenhq /etc/uv /etc/pip.conf
+RUN h="$(mktemp -d)" && mkdir -p "$h/.config/pnpm" && cp -R /etc/aidenhq/home/.config/pnpm/. "$h/.config/pnpm/" \
+    && [ "$(HOME="$h" pnpm config get minimumReleaseAge)" = 10080 ] \
+    && [ "$(HOME="$h" pnpm config get globalBinDir)" = "$h/.local/bin" ] \
+    && grep -qx 'minimum-release-age=10080' /etc/aidenhq/home/.config/pnpm/rc \
+    && grep -qxF 'global-bin-dir=${HOME}/.local/bin' /etc/aidenhq/home/.config/pnpm/rc \
+    && rm -rf "$h" \
+    || { echo "pnpm: the box's config.yaml (12) or rc (10 and earlier) does not report minimumReleaseAge 10080 and globalBinDir \$HOME/.local/bin" >&2; exit 1; }
 # The shell tools this image offers, as an OCI label the launcher reads with the image (services/computer/lib.ts builtImage) and
 # the kernel puts at the head of each job's prompt (kernel/src/boxes.ts): what is here and how to install the rest.
 ARG AIDENHQ_TOOLS="`gh` (GitHub CLI, signed in per call for the repos the code host reaches, reads and writes: `gh -R org/repo pr view 12 --comments`), \
