@@ -5,6 +5,9 @@ requires:
   - board # its guided setup
 # Its schema and the views agents read with source_new (the warehouse's point, modules/warehouse/schemas/sources.json).
 contributes:
+  # How Intake names this source's items (marker prefix, label); `?`: the module never needs Intake.
+  "intake.sources?":
+    - { connection: google_workspace, prefix: gmail, label: Email, channels: false }
   # Intake settles mail: a Drive file change (kind drive_file) is read by the routines that subscribe to it, never judged as mail; `?`: Google never needs Intake.
   "intake.rules?":
     - { match: { connection: google_workspace, kind: [drive_file] }, action: leave }

@@ -6,6 +6,9 @@ requires:
   - board # its sign-in and setup flows
 # Its sign-in on the board (modules/board/schemas/signins.json) and setup flow (setup_flows.json): two options, the sign-in alone (basic) or with the bot (advanced). slack-live makes or updates the Slack app from a pasted App Configuration Token (`app:`), from slack-app-manifest.yml.
 contributes:
+  # How Intake names this source's items (marker prefix, label); `?`: the module never needs Intake.
+  "intake.sources?":
+    - { connection: slack, prefix: slack, label: Slack }
   board.reach:
     - { id: slack_app, label: Own Slack app, kind: app, setting: slack_agent_apps, secret_map: slack_agent_apps }
   board.signins:

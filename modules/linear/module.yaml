@@ -6,6 +6,9 @@ requires:
   - warehouse # its source schema lives in the shared warehouse
 # Linear's own OAuth (dynamic client registration): the scopes picked at sign-in (`read`, `write`) are what Linear enforces; `read` alone gives a read-only connection.
 contributes:
+  # How Intake names this source's items (marker prefix, label); `?`: the module never needs Intake.
+  "intake.sources?":
+    - { connection: linear, prefix: linear, label: Linear }
   # An issue assigned to the owner is theirs to do: Intake files their task from it, in code (`?`: Linear never needs Intake).
   "intake.rules?":
     - { match: { connection: linear, kind: [issue_assigned] }, action: route:owner }

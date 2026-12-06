@@ -6,6 +6,9 @@ requires:
   - warehouse # its source schema lives in the shared warehouse
 # Notion's own OAuth (dynamic client registration, PKCE): the access the owner allows at sign-in is what Notion enforces, and an admin may limit the tools of a workspace-owned connection.
 contributes:
+  # How Intake names this source's items (marker prefix, label); `?`: the module never needs Intake.
+  "intake.sources?":
+    - { connection: notion, prefix: notion, label: Notion }
   board.signins:
     - { id: notion, label: Notion, connection: notion, connect_url: /notion/connect, callback: /notion/callback, redirect: register,
         missing: "Agents can't read your Notion until it is.", stopped: "Agents can't read your Notion." }

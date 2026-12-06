@@ -44,7 +44,7 @@
 </div>
 <script>
 /*kit:js*/
-  const SOURCES = { google_workspace: "Email", slack: "Slack", telegram_account: "Telegram", whatsapp_account: "WhatsApp" };
+  let SOURCES = {};
   const src = (c) => SOURCES[c] ?? c;
   const ACTIONS = { drop: "Set aside", leave: "Left alone", note: "Noted on its task", "route:owner": "A task for you" };
   const action = (a) => ACTIONS[a] ?? (a.startsWith("route:") ? `Handed to ${a.slice(6)}` : a);
@@ -70,6 +70,7 @@
   async function run(name, args, done) { try { await tool(name, args); say(done); await load(); } catch (e) { say(e.message, true); } }
 
   function draw(s) {
+    SOURCES = s.sources ?? {};
     const items = s.oldest_items ?? [];
     const queue = h("div", { className: "card" },
       sec("Waiting for judgment", s.oldest_at ? `Oldest ${ago(s.oldest_at)}` : null,

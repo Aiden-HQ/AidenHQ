@@ -25,14 +25,13 @@ export type Ev = {
 export type Settled = { action: "drop" | "leave" | "note" | "route" | "close" | "judge"; target?: string; task?: string; judge?: boolean; rule?: number; why: string; source?: string; labels?: string[] };
 export type Ctx = { rules: Rule[]; marker: (conv: string) => Marker | undefined; canRoute: (agent: string, connection: string) => boolean };
 
-const SOURCES: Record<string, { prefix: string; type: string; channels: boolean }> = {
-  google_workspace: { prefix: "gmail", type: "Email", channels: false },
-  slack: { prefix: "slack", type: "Slack", channels: true },
-  telegram_account: { prefix: "telegram", type: "Telegram", channels: true },
-  whatsapp_account: { prefix: "whatsapp", type: "WhatsApp", channels: true },
-};
-const sourceOf = (connection: string) => SOURCES[connection] ?? { prefix: connection, type: connection, channels: true };
-/** The task-marker prefixes of every source Intake reads: the declared ones above and each other connection it has seen (a source with no entry marks its tasks with its connection name). */
+type Source = { prefix: string; type: string; channels: boolean };
+/** How each source names its items, declared by its module (`intake.sources`, config/points/intake.json) and set at start; a source with none gets its connection name and channels. */
+let SOURCES: Record<string, Source> = {};
+export const setSources = (list: { connection: string; prefix: string; label: string; channels?: boolean }[]) => { SOURCES = Object.fromEntries(list.map((x) => [x.connection, { prefix: x.prefix, type: x.label, channels: x.channels !== false }])); };
+export const sourceLabels = () => Object.fromEntries(Object.entries(SOURCES).map(([c, x]) => [c, x.type]));
+const sourceOf = (connection: string): Source => SOURCES[connection] ?? { prefix: connection, type: connection, channels: true };
+/** The task-marker prefixes of every source Intake reads: the declared ones and each other connection it has seen. */
 export const markerFamilies = (seen: string[]) => [...new Set([...Object.values(SOURCES).map((x) => x.prefix), ...seen.map((c) => sourceOf(c).prefix)])].map((p) => `${p}:`);
 const LABEL = "aiden";
 const lastPart = (id: string) => id.slice(id.lastIndexOf(":") + 1);
