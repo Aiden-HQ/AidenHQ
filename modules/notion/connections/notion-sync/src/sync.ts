@@ -5,7 +5,7 @@
 import type { Logger } from "pino";
 import { capText, SourceStore, tableDdl, USERS, type Row, type Table } from "@aidenhq/sdk/source-store";
 import { commentsEvent } from "./events.js";
-import { commentSignal, jsonOf, parseHits, parseSelf, parseUsers, ShapeError, textOf, type Hit, type Self, type ToolResult } from "./map.js";
+import { commentSignal, commentsText, jsonOf, parseHits, parseSelf, parseUsers, ShapeError, textOf, type Hit, type Self, type ToolResult } from "./map.js";
 
 export type Call = (tool: string, args: Record<string, unknown>) => Promise<ToolResult>;
 export type Post = (event: ReturnType<typeof commentsEvent>) => void;
@@ -92,7 +92,7 @@ export async function syncNotion(store: SourceStore, call: Call, post: Post, log
     await put(PAGE, { page_id: h.id, type: h.type, title: h.title, url: h.url, last_edited_at: when(h.edited_at), workspace: self.workspaceId });
     if (h.type === "database" || reads >= COMMENT_READS) continue;
     reads++;
-    const text = textOf("notion-get-comments", await call("notion-get-comments", { page_id: h.id }));
+    const text = commentsText(textOf("notion-get-comments", await call("notion-get-comments", { page_id: h.id })));
     const prior = (await store.pool.query(`SELECT comments_hash FROM src_notion.page_comments WHERE page_id = $1`, [h.id])).rows[0] as { comments_hash: string } | undefined;
     const sig = commentSignal(text, self.userId);
     // News only against a snapshot we already hold: a page first watched after the baseline (opened for the first time) puts its history in the warehouse alone.
