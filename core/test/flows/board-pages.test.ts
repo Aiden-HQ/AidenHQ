@@ -1,0 +1,298 @@
+import { afterEach, expect, test } from "bun:test";
+import { boardHttp } from "../board-http.ts";
+import { base32 } from "@better-auth/utils/base32";
+import { createOTP } from "@better-auth/utils/otp";
+import type { z } from "zod";
+import { allowedKeysOf, pageRoutes, type PageDecl, type PagesPort, type SecretsPort } from "../../src/board/index.ts";
+import type { InvokeResult } from "../../src/modhost/index.ts";
+import type { Refusal } from "../../src/kinds/index.ts";
+import type { Executor } from "../../src/writes/index.ts";
+import { moduleFacts, settingsWorld } from "../settings-fixture.ts";
+
+// Typed out, not imported: the frame's policy is the legacy board's, byte for byte.
+const CSP =
+  "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+const HTML = "<!doctype html><title>kit</title><script>parent.postMessage({},'*')</script>";
+const SENTINEL = "-----BEGIN SENTINEL KEY 7f3a9c-----";
+const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
+const proposalOf = (changes: unknown[]) => ({ content: [], structuredContent: { _aidenhq: { settings_change: changes } } });
+
+const page = (id: string, o: Partial<PageDecl> = {}): PageDecl => ({ id, title: id, icon: "list", order: 10, module: id, connection: id, view: `ui://${id}/page`, tools: [], ...o });
+const KIT = page("kit", {
+  tools: ["kit_status", "kit_save", "kit_delete", "kit_ghost"],
+  settings: ["dep_mode", "other_mode", "autonomy"],
+  secret_maps: [{ secret: "kit_keys", keys_from: "kit_hosts[].name", fields: [{ name: "private_key", label: "Private key", kind: "key", maxLength: 4096 }, { name: "seed", label: "TOTP seed", kind: "totp" }] }],
+});
+
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const c of cleanups.splice(0).reverse()) await c();
+});
+
+// A stand-in for phase 3a's host: declared pages, a scripted `invoke`, and the registered op namespaces.
+function fakeHost(pages: PageDecl[]) {
+  const calls: { module: string; op: string; input: unknown }[] = [];
+  const ops = new Map<string, z.ZodType>();
+  const host = {
+    pages,
+    calls,
+    ops,
+    serve: async (_module: string, op: string, _input: unknown): Promise<InvokeResult> => {
+      const id = op.startsWith("page:") ? op.slice(5) : undefined;
+      if (id) return { ok: true, value: { contents: [{ uri: `ui://${id}/page`, mimeType: "text/html;profile=mcp-app", text: HTML }] } };
+      return { ok: true, value: proposalOf([{ key: "kit_mode", value: "b" }]) };
+    },
+  };
+  const port: PagesPort = {
+    pages: () => host.pages,
+    invoke: (module, op, input) => (calls.push({ module, op, input }), host.serve(module, op, input)),
+    // The host's read path, scripted by the same `serve` (a test page's module and connection share a name).
+    async read(connection, tool, input) {
+      calls.push({ module: connection, op: `read:${connection}.${tool}`, input });
+      const r = await host.serve(connection, `tool:${connection}.${tool}`, input);
+      return "ok" in r ? { kind: "ok", result: r.value } : { kind: "failed", error: r.why };
+    },
+    registerOpNamespace: (prefix, schema) => void ops.set(prefix, schema),
+  };
+  return { host, port };
+}
+
+function fakeSecrets() {
+  const stored = new Map<string, Record<string, string>>();
+  const puts: { key: string; entry: Record<string, string> | null }[] = [];
+  const port: SecretsPort = {
+    keys: async () => [...stored.keys()],
+    async put(_ws, _module, _secret, key, entry): Promise<{ ok: true } | Refusal> {
+      puts.push({ key, entry });
+      if (entry) stored.set(key, entry);
+      else stored.delete(key);
+      return { ok: true };
+    },
+  };
+  return { stored, puts, port };
+}
+
+async function setup(o: { frameMs?: number } = {}) {
+  let executed = 0;
+  const executor: Executor = { execute: async () => (executed++, { outcome: "delivered", result: proposalOf([{ key: "kit_mode", value: "c" }]) }) };
+  const x = await settingsWorld({ executor });
+  cleanups.push(() => x.close());
+  await x.addModule(moduleFacts("dep", { settings: { dep_mode: { title: "Mode", default: "a" } } }), true);
+  await x.addModule(moduleFacts("other", { settings: { other_mode: { title: "Mode", default: "a" } } }), true);
+  await x.addModule(
+    moduleFacts("kit", { requires: ["dep"], writeTools: ["kit.kit_save", "kit.kit_delete"], validates: true, secrets: { kit_keys: {} }, settings: { kit_mode: { title: "Mode", default: "a" }, kit_hosts: { title: "Hosts", type: "array", entry: "name", default: [] } } }),
+    true,
+  );
+  for (const [tool, access] of [["kit_status", "read"], ["kit_save", "write"], ["kit_delete", "destructive"], ["kit_undeclared", "read"]] as const) await x.tool("kit", tool, access);
+  await x.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [x.ownerId]));
+  const user = await x.core.identity.signUp(x.ws, owner);
+  if (typeof user !== "string") throw new Error(user.why);
+  const enrolled = await x.core.identity.enrollTotp(owner);
+  if (!("uri" in enrolled)) throw new Error(enrolled.why);
+  const { host, port } = fakeHost([KIT]);
+  const secrets = fakeSecrets();
+  const routes = pageRoutes({ store: x.core.store, pages: port, settings: x.s, modules: () => x.facts, writes: x.core.writes, secrets: secrets.port, ...(o.frameMs ? { frameMs: o.frameMs } : {}) });
+  const http = boardHttp({
+    store: x.core.store,
+    identity: x.core.identity,
+    writes: x.core.writes,
+    ws: x.ws,
+    settingOf: (ws, k) => x.core.view.get(ws, k),
+    login: (tx, ws) => x.core.settings.login(tx, ws),
+    secret: (n) => `${n}-test-secret-0123456789abcdef0123456789`,
+    routes,
+    listen: { port: 0, hostname: "127.0.0.1" },
+  });
+  cleanups.push(() => http.stop());
+  const base = http.url;
+  const at = (path: string, init: RequestInit = {}) => fetch(`${base}${path}`, { redirect: "manual", ...init });
+  const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
+  const signed = await at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp }) });
+  expect(signed.status).toBe(200);
+  const cookie = signed.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
+  const post = (path: string, body: unknown, c = cookie) => at(path, { method: "POST", headers: { cookie: c, origin: base, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const get = (path: string, c = cookie) => at(path, { headers: { cookie: c } });
+  const writes = () => x.q("select origin, connection, tool, state from core.writes where workspace_id = $1", [x.ws]);
+  return { x, user, host, secrets, routes, at, post, get, writes, executed: () => executed };
+}
+
+test("no session, no page route", async () => {
+  const b = await setup();
+  for (const r of b.routes) {
+    const res = await b.at(r.path.replace(":id", "kit").replace(":tool", "kit_status"), { method: r.method, headers: { "content-type": "application/json", origin: "http://x" }, ...(r.method === "GET" ? {} : { body: "{}" }) });
+    expect([r.method, r.path, res.status]).toEqual([r.method, r.path, 401]);
+  }
+  expect(b.host.calls).toEqual([]);
+});
+
+test("frame CSP is exact", async () => {
+  const b = await setup();
+  expect(b.host.ops.has("page")).toBe(true);
+  const r = await b.get("/api/pages/kit/frame");
+  expect(r.status).toBe(200);
+  expect(r.headers.get("content-security-policy")).toBe(CSP);
+  expect(r.headers.get("x-frame-options")).toBe("SAMEORIGIN");
+  expect(r.headers.get("cache-control")).toBe("private, no-store");
+  expect(r.headers.get("content-type")?.replace(/\s/g, "").startsWith("text/html;profile=mcp-app")).toBe(true);
+  expect(await r.text()).toBe(HTML);
+  expect(b.host.calls).toEqual([{ module: "kit", op: "page:kit", input: {} }]);
+  // Without a session there is no frame; a view the module serves under another uri or type is never framed.
+  expect((await b.at("/api/pages/kit/frame")).status).toBe(401);
+  expect((await b.get("/api/pages/nope/frame")).status).toBe(404);
+  b.host.serve = async () => ({ ok: true, value: { contents: [{ uri: "ui://kit/page", mimeType: "text/html", text: HTML }] } });
+  const wrong = await b.get("/api/pages/kit/frame");
+  expect(wrong.status).toBe(502);
+  expect(wrong.headers.get("content-security-policy")).not.toBe(CSP);
+  expect(await wrong.text()).not.toContain(HTML);
+});
+
+test("undeclared tool refused and destructive tool refused", async () => {
+  const b = await setup();
+  const call = (tool: string) => b.post(`/api/pages/kit/tools/${tool}`, { arguments: {}, request: "req-00000001" });
+  // Not on the page's list, even though its connection serves it; on the list but not served; destructive.
+  const cases: [string, string][] = [["kit_undeclared", "not_declared"], ["kit_ghost", "not_declared"], ["kit_delete", "destructive"]];
+  for (const [tool, code] of cases) {
+    const r = await call(tool);
+    expect([tool, r.status, (await r.json()).code]).toEqual([tool, 422, code]);
+  }
+  // A page on the `core` connection never reaches the settings tools: those go through the Save bar.
+  b.host.pages.push(page("core-page", { module: "kit", connection: "core", tools: ["change_settings"] }));
+  await b.x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'core', 'change_settings', 'write') on conflict do nothing", [b.x.ws]);
+  expect((await (await b.post("/api/pages/core-page/tools/change_settings", { arguments: {}, request: "req-00000001" })).json()).code).toBe("not_declared");
+  // Nor a write of another module's connection, even one its page lists.
+  b.host.pages.push(page("thief", { module: "kit", connection: "other", tools: ["other_send"] }));
+  await b.x.tool("other", "other_send", "write");
+  b.x.facts.find((m) => m.name === "other")?.writeTools.push("other.other_send");
+  expect((await (await b.post("/api/pages/thief/tools/other_send", { arguments: {}, request: "req-00000001" })).json()).code).toBe("not_declared");
+  expect(b.host.calls).toEqual([]);
+  expect(b.executed()).toBe(0);
+  expect(await b.writes()).toEqual([]);
+});
+
+test("a read tool runs through the host's read path and its proposal is never stored", async () => {
+  const b = await setup();
+  const r = await b.post("/api/pages/kit/tools/kit_status", { arguments: { full: true } });
+  expect(r.status).toBe(200);
+  expect(await r.json()).toMatchObject({ proposal: [{ key: "kit_mode", value: "b" }] });
+  expect(b.host.calls).toEqual([{ module: "kit", op: "read:kit.kit_status", input: { full: true } }]);
+  expect(await b.x.rev("setting:kit_mode")).toBe(0);
+  expect(await b.x.value("kit_mode")).toBe("a");
+});
+
+test("a page write is an owner write with a receipt", async () => {
+  const b = await setup();
+  const save = (body: unknown, cookie?: string) => b.post("/api/pages/kit/tools/kit_save", body, cookie);
+  const first = await save({ arguments: { mode: "c" }, request: "req-00000001" });
+  expect(first.status).toBe(200);
+  expect(await first.json()).toMatchObject({ proposal: [{ key: "kit_mode", value: "c" }] });
+  const rows = await b.writes();
+  expect(rows).toEqual([{ origin: { kind: "owner", user: b.user }, connection: "kit", tool: "kit_save", state: "delivered" }]);
+  // The executor sent it once, through the write record; the host's direct invoke was never used for it.
+  expect(b.executed()).toBe(1);
+  expect(b.host.calls).toEqual([]);
+  // A retried press applies nothing twice; the same id with other arguments is refused.
+  const again = await save({ arguments: { mode: "c" }, request: "req-00000001" });
+  expect(again.status).toBe(200);
+  expect(b.executed()).toBe(1);
+  expect((await b.writes()).length).toBe(1);
+  const other = await save({ arguments: { mode: "d" }, request: "req-00000001" });
+  expect([other.status, (await other.json()).code]).toEqual([409, "duplicate"]);
+  // A write without its press id, or without a session, is refused and records nothing.
+  expect((await (await save({ arguments: {} })).json()).code).toBe("needs_request");
+  expect((await save({ arguments: {}, request: "req-00000002" }, "")).status).toBe(401);
+  expect((await b.writes()).length).toBe(1);
+  expect(await b.x.rev("setting:kit_mode")).toBe(0);
+});
+
+test("proposal outside the page's keys refused at save", async () => {
+  const b = await setup();
+  const keys = allowedKeysOf(KIT, b.x.s.catalog(b.x.ws), b.x.facts);
+  // Its module's own keys and the listed key of a module it requires; never another module's or a core one.
+  expect(keys.sort()).toEqual(["dep_mode", "kit_hosts", "kit_mode"]);
+  const set = (key: string, value: unknown) => ({ subject: { kind: "setting" as const, key }, value, base: 0 });
+  for (const key of ["other_mode", "autonomy"]) expect(await b.x.s.ownerSave(b.x.ws, b.user, [set("kit_mode", "b"), set(key, "off")], "page", keys)).toMatchObject({ code: "outside_page" });
+  expect(await b.x.value("kit_mode")).toBe("a");
+  expect(await b.x.s.ownerSave(b.x.ws, b.user, [set("kit_mode", "b")], "page", keys)).toMatchObject({ revision: expect.any(String) });
+  expect(await b.x.value("kit_mode")).toBe("b");
+});
+
+test("a hung module page times out and Board routes still answer", async () => {
+  const b = await setup({ frameMs: 400 });
+  b.host.serve = () => new Promise<InvokeResult>(() => {});
+  const started = Date.now();
+  const frame = b.get("/api/pages/kit/frame");
+  const session = await b.get("/api/session");
+  expect(session.status).toBe(200);
+  const r = await frame;
+  expect(r.status).toBe(504);
+  expect((await r.json()).code).toBe("page_timeout");
+  expect(Date.now() - started).toBeLessThan(3_000);
+});
+
+test("a cleared secret key goes to validate and fails closed", async () => {
+  const b = await setup();
+  expect(await b.x.s.ownerSave(b.x.ws, b.user, [{ subject: { kind: "setting", key: "kit_hosts" }, value: [{ name: "web-1" }, { name: "Bad Key" }], base: 0 }], "board")).toMatchObject({ revision: expect.any(String) });
+  const bodies: string[] = [];
+  const put = async (body: unknown) => {
+    const r = await b.post("/api/pages/kit/secret-maps", body);
+    bodies.push(await r.clone().text());
+    return r;
+  };
+  // Set: every field but the TOTP one, for a key the setting lists; the value goes to the store and never comes back.
+  expect((await put({ secret: "kit_keys", key: "web-2", values: { private_key: SENTINEL } })).status).toBe(422);
+  expect((await put({ secret: "kit_keys", key: "web-1", values: { seed: "x" } })).status).toBe(422);
+  expect((await put({ secret: "kit_keys", key: "web-1", values: { private_key: SENTINEL, extra: "x" } })).status).toBe(422);
+  expect(b.secrets.puts).toEqual([]);
+  const ok = await put({ secret: "kit_keys", key: "web-1", values: { private_key: `${SENTINEL}\n` } });
+  expect(ok.status).toBe(200);
+  expect(b.secrets.puts).toEqual([{ key: "web-1", entry: { private_key: `${SENTINEL}\n` } }]);
+  const list = await b.get("/api/pages/kit/secret-maps");
+  bodies.push(await list.clone().text());
+  expect((await list.json()).maps).toEqual([{ secret: "kit_keys", fields: KIT.secret_maps?.[0]?.fields, keys: [{ key: "web-1", set: true, listed: true }] }]);
+  // The module's check sees the name, key and operation, never the value; an unreachable check refuses the clear.
+  expect(b.x.validateCalls.at(-1)).toEqual({ module: "kit", input: { secret: { name: "kit_keys", op: "set", key: "web-1" } } });
+  b.x.setValidator(async () => {
+    throw new Error("worker down");
+  });
+  const clear = await put({ secret: "kit_keys", key: "web-1", values: null });
+  expect([clear.status, (await clear.json()).code]).toEqual([422, "invalid"]);
+  expect(b.x.validateCalls.at(-1)).toEqual({ module: "kit", input: { secret: { name: "kit_keys", op: "clear", key: "web-1" } } });
+  expect(b.secrets.puts.length).toBe(1);
+  expect(b.secrets.stored.has("web-1")).toBe(true);
+  // The module says the key is free: the clear goes through.
+  b.x.setValidator(async () => ({ ok: true }));
+  expect((await put({ secret: "kit_keys", key: "web-1", values: null })).status).toBe(200);
+  expect(b.secrets.puts.at(-1)).toEqual({ key: "web-1", entry: null });
+  expect((await put({ secret: "other_keys", key: "web-1", values: null })).status).toBe(404);
+  // A secret whose shape declares fields is checked entry by entry; the refusal names the field, never the value.
+  await b.x.addModule(moduleFacts("design", { secrets: { logins: { shape: { fields: [{ name: "username", pattern: "^[a-z]+$" }, { name: "password" }] } } }, settings: { design_apps: { title: "Apps", type: "array", entry: "name", default: [{ name: "acme" }] } } }), true);
+  b.host.pages.push(page("design", { secret_maps: [{ secret: "logins", keys_from: "design_apps[].name", fields: [{ name: "username", label: "Username", kind: "text" }, { name: "password", label: "Password", kind: "password" }] }] }));
+  const login = (username: string) => b.post("/api/pages/design/secret-maps", { secret: "logins", key: "acme", values: { username, password: SENTINEL } });
+  const badLogin = await login("Bad User");
+  bodies.push(await badLogin.clone().text());
+  expect([badLogin.status, (await badLogin.json()).errors]).toEqual([422, [{ field: "username", message: "doesn't have the expected format" }]]);
+  expect((await login("ok")).status).toBe(200);
+  expect(b.secrets.puts.at(-1)).toEqual({ key: "acme", entry: { username: "ok", password: SENTINEL } });
+  expect(bodies.some((t) => t.includes("SENTINEL"))).toBe(false);
+});
+
+test("a new module's own page works with no kernel change", async () => {
+  const b = await setup();
+  // A module the kernel has never seen, as third-party and as local: its declaration alone makes the page work.
+  for (const [name, tier] of [["fresh", "third-party"], ["mine", "local"]] as const) {
+    await b.x.addModule(moduleFacts(name, { tier, settings: { [`${name}_mode`]: { title: "Mode", default: "a" } } }), true);
+    await b.x.tool(name, `${name}_status`, "read");
+    const decl = page(name, { tools: [`${name}_status`] });
+    b.host.pages.push(decl);
+    b.host.serve = async (_m, op) =>
+      op === `page:${name}` ? { ok: true, value: { contents: [{ uri: `ui://${name}/page`, mimeType: "text/html;profile=mcp-app", text: HTML }] } } : { ok: true, value: proposalOf([{ key: `${name}_mode`, value: "z" }]) };
+    const frame = await b.get(`/api/pages/${name}/frame`);
+    expect([frame.status, frame.headers.get("content-security-policy")]).toEqual([200, CSP]);
+    const r = await b.post(`/api/pages/${name}/tools/${name}_status`, { arguments: {} });
+    const [change] = (await r.json()).proposal;
+    expect(change).toEqual({ key: `${name}_mode`, value: "z" });
+    const saved = await b.x.s.ownerSave(b.x.ws, b.user, [{ subject: { kind: "setting", key: `${name}_mode` }, value: "z", base: 0 }], "page", allowedKeysOf(decl, b.x.s.catalog(b.x.ws), b.x.facts));
+    expect(saved).toMatchObject({ revision: expect.any(String) });
+    expect(await b.x.value(`${name}_mode`)).toBe("z");
+  }
+});

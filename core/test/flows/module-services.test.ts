@@ -165,7 +165,7 @@ async function servicesWorld(host: { runsc: boolean }) {
   const turn = async (module: string, on: boolean) => {
     const rev = await x.rev(`module:${module}`);
     // A third-party module runs only at a pinned marketplace source.
-    const value = module === "svc3" && on ? { on, source: { marketplace: "m", sha: "a".repeat(40) } } : { on };
+    const value = module === "svc3" && on ? { on, source: { marketplace: "m", url: "https://github.com/acme/m.git", path: "", sha: "a".repeat(40) } } : { on };
     const r = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "module", module }, value, base: rev }], "board");
     if ("kind" in r) throw new Error(r.why);
     const n = u.pushes.length;
