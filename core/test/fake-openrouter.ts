@@ -13,7 +13,8 @@ export type Reply = {
   /** Sends this many events, then stays open and silent. */
   hangAfter?: number;
 };
-export type Recorded = { path: string; body: Record<string, unknown>; headers: Headers };
+/** `at` is when the request's headers arrived, on this process's `performance` clock. */
+export type Recorded = { path: string; body: Record<string, unknown>; headers: Headers; at: number };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const frame = (e: Record<string, unknown>) => `event: ${String(e["type"])}\ndata: ${JSON.stringify(e)}\n\n`;
@@ -41,7 +42,7 @@ export function answer(text: string, o: { items?: Record<string, unknown>[]; cos
 }
 
 // `route` answers a request before the shared script (a per-caller script, keyed by its headers).
-export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: number; token?: () => unknown; route?: (headers: Headers) => Reply | undefined } = {}) {
+export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: number; token?: () => unknown; route?: (headers: Headers, body: Record<string, unknown>) => Reply | undefined } = {}) {
   const prefix = o.prefix ?? "/api/v1";
   const requests: Recorded[] = [];
   const script: Reply[] = [];
@@ -51,6 +52,7 @@ export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: nu
     port: 0,
     idleTimeout: 0,
     async fetch(req) {
+      const at = performance.now();
       const url = new URL(req.url);
       const path = url.pathname.slice(prefix.length);
       if (req.method === "GET" && path === "/models") {
@@ -58,14 +60,14 @@ export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: nu
         return Response.json(o.models ?? { data: [] });
       }
       if (path === "/oauth/token") {
-        requests.push({ path, body: {}, headers: req.headers });
+        requests.push({ path, body: {}, headers: req.headers, at });
         return Response.json(o.token?.() ?? {}, { status: o.token ? 200 : 400 });
       }
       if (req.method === "GET" && path === "/generation") return Response.json({ data: { total_cost: 0.5 } });
       const raw: unknown = await req.json();
       const body = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? Object.fromEntries(Object.entries(raw)) : {};
-      requests.push({ path, body, headers: req.headers });
-      const r = o.route?.(req.headers) ?? script.shift() ?? { events: answer("ok") };
+      requests.push({ path, body, headers: req.headers, at });
+      const r = o.route?.(req.headers, body) ?? script.shift() ?? { events: answer("ok") };
       if (r.headersMs) await sleep(r.headersMs);
       if (r.body !== undefined || !r.events) return new Response(r.body ?? "", { status: r.status ?? 500, ...(r.headers ? { headers: r.headers } : {}) });
       const events = r.events;
