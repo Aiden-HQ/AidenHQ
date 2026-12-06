@@ -143,3 +143,48 @@ export function parentsFirst<T extends { id: string; parent: string | null }>(ro
   for (const r of rows) visit(r);
   return out;
 }
+
+// --- events lane: the log tail, offsets and claims ---
+
+/** Every legacy event's `seq` with the position it took, ascending; a row not imported maps to the last position before it. */
+export type SeqMap = readonly { legacy: number; position: bigint }[];
+
+/**
+ * A reader's legacy `acked` as a position in the imported log: the position of the newest legacy `seq` at or below
+ * `acked` (`acked`, never `served`, so an unacked range redelivers). A reader below the oldest retained `seq` resumes at
+ * `prunedThrough` and has a gap; one above the last `seq` is clamped to the head, and `clamped` says so.
+ */
+export function translateOffset(seqmap: SeqMap, acked: number, oldest: number, prunedThrough: bigint): { position: bigint; gap: boolean; clamped: boolean } {
+  const last = seqmap.at(-1);
+  if (!last) return { position: prunedThrough, gap: false, clamped: false };
+  let lo = 0;
+  let hi = seqmap.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((seqmap[mid]?.legacy ?? 0) <= acked) lo = mid + 1;
+    else hi = mid;
+  }
+  const hit = seqmap[lo - 1];
+  const position = hit && hit.position > prunedThrough ? hit.position : prunedThrough;
+  return { position, gap: acked < oldest - 1, clamped: acked > last.legacy };
+}
+
+/** How the router routed a legacy event: a held original (a summons' line), a released copy, or an ordinary delivery. */
+export const routeOfLegacy = (e: { held: boolean; release: string }): "held" | "released" | "deliver" => (e.release === "reoffer" ? "released" : e.held ? "held" : "deliver");
+
+/** Legacy summons state → claim state: a claimed one still owes its settle. */
+export function claimState(legacy: string): "pending" | "filed" | "closed" | "released" | Refusal {
+  switch (legacy) {
+    case "claimed":
+      return "pending";
+    case "filed":
+      return "filed";
+    case "closed":
+    case "done":
+      return "closed";
+    case "refused":
+      return "released";
+    default:
+      return refuse("unknown_summons_state", `legacy summons state "${legacy}" has no mapping`);
+  }
+}

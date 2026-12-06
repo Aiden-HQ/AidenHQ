@@ -37,6 +37,8 @@ export type WorldOpts = {
   http?: { port: number };
   consumer?: Parameters<typeof startCore>[1]["consumer"];
   board?: Omit<BoardOpts, "ws">;
+  // A held core: nothing claims, schedules or delivers until `whenOpen` resolves (the cutover's pre-reopen state).
+  reopen?: { whenOpen(): Promise<void>; isOpen(): boolean };
 };
 export async function world(o: WorldOpts = {}) {
   const db = await withDb();
@@ -77,6 +79,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.http ? { http: o.http } : {}),
     ...(o.consumer ? { consumer: o.consumer } : {}),
     ...(o.board ? { board: { ...o.board, ws } } : {}),
+    ...(o.reopen ? { reopen: o.reopen } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
     core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(Date.now() + clock.offsetMs), attests: o.attests ?? ((c) => c === "attesting") }));
