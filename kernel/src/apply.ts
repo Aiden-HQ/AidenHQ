@@ -264,13 +264,21 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
    * A read-only look at a claimed apply (the cutover freeze's reconcile): its outcome when its unit has ended, "running" while
    * the unit (or systemd) can't say, undefined when nothing was launched for it. Never lands, launches or waits.
    */
+  const unreadSince = new Map<string, number>();
   async function peek(r: Rec): Promise<Outcome | "running" | undefined> {
     const row = get(r.id);
     if (!row?.unit || !row.landed) return undefined;
     const o = await look(row).catch(() => "unread" as const);
-    if (typeof o === "object") return o;
-    // A unit systemd can't show for unitWaitMs since the claim last moved is no longer waited on: unknown, never launched again.
-    return o === "unread" && Date.now() - Date.parse(r.updated_at) >= unitWaitMs ? undefined : "running";
+    if (o !== "unread") {
+      unreadSince.delete(r.id);
+      return o === "waiting" ? "running" : o;
+    }
+    // A unit systemd can't show for unitWaitMs since its first failed read is no longer waited on: unknown, never launched again.
+    const first = unreadSince.get(r.id) ?? Date.now();
+    unreadSince.set(r.id, first);
+    if (Date.now() - first < unitWaitMs) return "running";
+    unreadSince.delete(r.id);
+    return undefined;
   }
 
   return { execute, peek };

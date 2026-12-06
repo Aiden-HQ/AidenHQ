@@ -86,8 +86,8 @@ const COMMENT_READ = /^Reading (?:a|\d+) new comments?$/;
 const CLOSING_CALL = /^\S+ · (?:task_finish|task_wait|task_block|task_handoff)(?::|\s*$)/;
 /** The step window an engine keeps (kernel/sdk progress.ts STEPS_MAX): a full one may have dropped earlier steps, so it shows no proof of no work. */
 const STEPS_KEPT = 30;
-/** The task tools that only post or read on the run's own task (prompt.ts): a status line or a look at the brief, never a deliverable. */
-const STATUS_CALL = /^\S+ · (?:task_comment|task_get|task_files|task_file_read|task_approvals)(?::|\s*$)/;
+/** The task tools that only post or read the run's own task status (prompt.ts): a status line, the brief, a card's state; reading an attachment is work. */
+const STATUS_CALL = /^\S+ · (?:task_comment|task_get|task_approvals)(?::|\s*$)/;
 /** A step that did the run's work (a command, an edit, a search, a file delivered, any other tool's read): everything but a comment read or a known status-only task call. */
 const workStep = (s: { text?: string }) => {
   const text = String(s.text ?? "").trim();

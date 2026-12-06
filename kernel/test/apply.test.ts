@@ -185,6 +185,20 @@ test("a cutover freeze follows an interrupted apply read-only: running stays cla
   assert.deepEqual(await b.writes.reconcile(undefined, frozen, true), []);
   assert.equal(b.records.get(r.id).state, "done");
   assert.equal(h.launches.length, 1);
+  // systemd unreadable: still waited on, until it has been unreadable for the whole window since its first failed read.
+  const d = claimed(b.records);
+  const hd = fakeHost();
+  hd.hang = true;
+  const e = kernel(db, hd);
+  void e.applies.execute(d);
+  await until(() => hd.launches.length === 1);
+  const unread = { ...hd, unit: () => Promise.reject(new Error("busy")), launch: hd.launch };
+  const f = createApply({ db: b.records.db, ...unread, pollMs: 5, unitWaitMs: 40 });
+  assert.equal(await f.peek(b.records.get(d.id)), "running");
+  await new Promise((ok) => setTimeout(ok, 60));
+  assert.equal(await f.peek(b.records.get(d.id)), undefined, "unreadable past the window: unknown, not launched");
+  assert.equal(hd.launches.length, 1);
+  b.records.close(d.id, "cancelled", "test");
   // A claim nothing was launched for settles as unknown, never run: the drain can finish.
   const c = claimed(b.records);
   assert.deepEqual(await b.writes.reconcile(undefined, frozen, true), [`${c.id} kernel.apply unknown`]);

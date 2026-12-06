@@ -679,6 +679,13 @@ test("an engineer run that ends text-only with no tool step is retried; a crew r
   await reads.dispatch.tick();
   assert.deepEqual(reads.scheduled, [], "an MCP read run is not retried");
   assert.deepEqual(reads.posts, [{ job: "j1", kind: "reply", body: "The report: three PRs are stale." }], "its answer is its reply");
+  // Reading an attachment to answer from it is work, not a status read.
+  const att = fake({ task: { ...engineering, id: "t12", identifier: "WOR-12", status: "todo" }, comments: [{ id: "at1", authorType: "agent", authorAgentId: "eng", body: "On it.", createdAt: "2026-11-18T10:00:00Z" }] });
+  att.inbox.push(wake("issue:t12:1", "assigned", { task: "t12" }));
+  await att.dispatch.tick();
+  Object.assign(att.jobs.get("j1"), { state: "done", exit: 0, final: "The attachment lists four risks.", session: null, profile: "engineer", progress: { steps: [{ at: "2026-11-18T10:00:00Z", text: "paperclip_tasks · task_file_read" }] }, ended: Date.now() });
+  await att.dispatch.tick();
+  assert.deepEqual(att.scheduled, [], "an attachment read is work: no retry");
   // Polling its own approval card is a status read too: a plan line after it is still an unfinished run.
   const polled = fake({ task: { ...engineering, id: "t11", identifier: "WOR-11", status: "todo" }, comments: [{ id: "ap1", authorType: "agent", authorAgentId: "eng", body: "On it.", createdAt: "2026-11-18T10:00:00Z" }] });
   polled.inbox.push(wake("issue:t11:1", "assigned", { task: "t11" }));
