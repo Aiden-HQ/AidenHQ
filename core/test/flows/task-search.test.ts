@@ -250,3 +250,20 @@ test("a renamed agent's tasks are found by the new name", async () => {
   expect((await s.find("Ranger")).rows.map((x) => x.id)).toEqual([t]);
   expect((await s.find("Scout")).rows).toEqual([]);
 });
+
+test("a change of embedding model re-embeds every row through the same pass", async () => {
+  const s = await setup();
+  const t = await s.task("Invoice reconciliation");
+  await s.indexer.pass();
+  await s.indexer.close();
+  // The install now embeds with another model: the next pass hashes the row again for it and embeds it anew.
+  const next = startSearchIndexer(w.core.store, { ...s.ports, model: "next/embedder" }, { backstopMs: 3_600_000 });
+  closers.push(() => next.close());
+  const before = s.fake.requests.length;
+  await next.pass();
+  expect(s.fake.requests.length).toBe(before + 1);
+  expect((await w.q("select model, embed_hash = content_hash as settled from core.task_search where task_id = $1", [t]))[0]).toEqual({ model: "next/embedder", settled: true });
+  // Unchanged rows of the current model are left alone.
+  await next.pass();
+  expect(s.fake.requests.length).toBe(before + 1);
+});

@@ -197,6 +197,11 @@ async function settle(tx: Tx, p: SearchPorts, at: { ws: WorkspaceId; key: string
 async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId): Promise<"refused" | undefined> {
   const embed = p.embed;
   if (!embed) return;
+  // A vector of another model is stale: its row is hashed again for this model and marked unembedded, so the pass below re-embeds it.
+  const old = await store.pool.query("select task_id, content_hash, doc from core.task_search where workspace_id = $1 and embed_hash = content_hash and model is distinct from $2 limit $3", [ws, p.model, EMBED_BATCH]);
+  for (const r of old.rows.map((x) => Stale.pick({ task_id: true, content_hash: true, doc: true }).parse(x))) {
+    await store.pool.query("update core.task_search set content_hash = $4, embed_hash = null, embed_tries = 0, embed_after = null where workspace_id = $1 and task_id = $2 and content_hash = $3", [ws, r.task_id, r.content_hash, contentHash(r.doc, p.model)]);
+  }
   const { rows } = await store.pool.query(
     "select task_id, content_hash, doc, embed_tries from core.task_search where workspace_id = $1 and embed_hash is distinct from content_hash and (embed_after is null or embed_after <= now()) order by updated_at limit $2",
     [ws, EMBED_BATCH],
