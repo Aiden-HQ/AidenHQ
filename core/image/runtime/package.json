@@ -1,0 +1,8 @@
+{
+  "name": "aidenhq-runner-runtime",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "zod": "4.6.7"
+  }
+}

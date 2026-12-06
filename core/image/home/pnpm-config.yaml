@@ -1,0 +1,4 @@
+# ~/.config/pnpm/config.yaml in a box (pnpm 12 reads its global config here, not from rc): only versions published 7+ days ago
+# (minutes); global binaries in ~/.local/bin, on PATH.
+minimumReleaseAge: 10080
+globalBinDir: ${HOME}/.local/bin

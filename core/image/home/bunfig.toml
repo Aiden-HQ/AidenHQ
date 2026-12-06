@@ -1,0 +1,4 @@
+# ~/.bunfig.toml in a box: only versions published 7+ days ago (seconds), saved as exact pins.
+[install]
+exact = true
+minimumReleaseAge = 604800

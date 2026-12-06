@@ -22,7 +22,7 @@ export type Engine = {
   cancel(tx: Tx, runId: string): Promise<void>;
 };
 
-export type WaitKind = "reply" | "decision" | "delivery";
+export type WaitKind = "reply" | "decision" | "delivery" | "sandbox";
 export type StepCtx = {
   runId: string;
   // The engine's attempt number for this run: unchanged across a wait, raised by a failure or a lease reclaim.
