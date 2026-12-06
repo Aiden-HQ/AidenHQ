@@ -160,7 +160,7 @@ test("replay re-delivers one poisoned event once", () =>
     const before = s.handled.length;
     expect(await s.w.core.subscriptions.replay(s.w.ws, sub, at, s.w.owner)).toBeUndefined();
     expect(s.handled.length - before).toBe(1);
-    expect((await inputsOf(s, task)).map((i) => i.key)).toEqual([`sub:${sub}:${at}:r1:0`]);
+    expect((await inputsOf(s, task)).map((i) => String(i.key).replace(/:r[0-9a-f]{8}:/, ":r:"))).toEqual([`sub:${sub}:${at}:r:0`]);
     expect(await s.w.q("select 1 from core.dispositions where outcome = 'replayed'")).toHaveLength(1);
   }));
 

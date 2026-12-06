@@ -18,7 +18,8 @@ const TEXT_CAP = 4096;
 
 export type Guard =
   | { kind: "pass"; run: string; walk: Walk; readCursor: Cursor | null }
-  | { kind: "push"; holder: string }
+  // `alive`: the listen call that pushed is still live, checked under the account lock (a cancelled call commits nothing).
+  | { kind: "push"; holder: string; alive?: () => boolean }
   | { kind: "replay" }
   | { kind: "webhook" };
 
@@ -171,7 +172,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     if (!acct.success) return refuse("unknown_account", `no account ${key.account} for source ${key.source}`);
     // Live input is taken only while the account is live and connected; a replay (the shadow week) runs while it is not.
     if (guard.kind !== "replay" && (!acct.data.live || acct.data.disconnected_at)) return refuse("not_live", "the account is not live or was disconnected");
-    if (guard.kind === "push" && (acct.data.lease_holder !== guard.holder || !acct.data.lease_until || acct.data.lease_until <= ctx.now)) return refuse("superseded", "the lease is held elsewhere");
+    if (guard.kind === "push" && (acct.data.lease_holder !== guard.holder || !acct.data.lease_until || acct.data.lease_until <= ctx.now || guard.alive?.() === false)) return refuse("superseded", "the lease is held elsewhere");
     liveSince = acct.data.live_since;
   }
   const silent = page.silent === true || (guard.kind === "pass" && guard.walk === "history" && scope?.resync != null);

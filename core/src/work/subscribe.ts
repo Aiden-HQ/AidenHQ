@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append, read, type Logged } from "../events/index.ts";
 import { Actor, AgentId, Authority, refuse, TaskId, WorkspaceId, type Refusal } from "../kinds/index.ts";
@@ -342,10 +343,13 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       const kind = z.enum(["agent", "module", "router"]).safeParse(row.rows[0]?.owner_kind);
       if (!kind.success || kind.data === "router") return refuse("unknown_subscription", "no such subscription");
       if (at > z.coerce.bigint().parse(row.rows[0]?.position)) return refuse("not_reached", "the subscription has not reached that event yet");
-      const prior = await store.pool.query("select count(*)::int as n from core.dispositions where workspace_id = $1 and subject = $2 and outcome = 'replayed' and position = $3", [ws, `subscription:${sub}`, at.toString()]);
-      const k = z.number().parse(prior.rows[0]?.n) + 1;
+      // Each replay request gets its own key, so two concurrent requests are two deliveries, each recorded once.
+      const k = randomUUID().slice(0, 8);
       const record = (tx: Tx) => subscriptionDisposition(tx, ws, sub, { outcome: "replayed", why: `replayed by ${by.kind}`, position: at });
+      // Only what the router has routed, as the live pass reads.
       const one = async (tx: Tx) => {
+        const through = await ceiling(tx, ws);
+        if (through === undefined || at > through) return undefined;
         const r = await read(tx, ws, at - 1n, { limit: 1 });
         const e = r.rows[0];
         return e && e.position === at ? e : undefined;
@@ -354,7 +358,18 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         const s = AgentSub.parse(row.rows[0]);
         return store.tx(async (tx) => {
           const e = await one(tx);
-          if (!e) return refuse("pruned", "the event is no longer in the log");
+          if (!e) return refuse("pruned", "the event is not in the routed log");
+          // The live pass's guards: an active, unpaused subscription whose standing task is still its agent's, and its
+          // own kind and source filters.
+          const live = await tx.query(
+            `select 1 from core.subscriptions s join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id and t.assignee_agent_id = s.agent_id
+             where s.workspace_id = $1 and s.id = $2 and s.state = 'active' and not s.paused for share of s, t`,
+            [ws, sub],
+          );
+          const conn = connectionOf(e);
+          const kindOk = !s.kinds.length || s.kinds.includes(e.kind);
+          const sourceOk = !s.sources.length || s.sources.includes(e.source) || (conn !== undefined && e.source.startsWith(RELEASE) && s.sources.includes(conn));
+          if (!live.rowCount || !kindOk || !sourceOk) return refuse("not_deliverable", "this subscription is not handed that event");
           const w: W = { ...deps, tx, ws };
           const [d] = await agentInputs(w, s, [e]);
           if (!d) return refuse("not_deliverable", "this subscription is not handed that event");
@@ -370,7 +385,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         const e = await one(tx);
         return e ? moduleEvents(tx, ws, s, [e]) : undefined;
       });
-      if (!events) return refuse("pruned", "the event is no longer in the log");
+      if (!events) return refuse("pruned", "the event is not in the routed log");
       if (!events.length) return refuse("not_deliverable", "this subscription is not handed that event");
       const keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:r${k}:${n}`;
       const done = await runHandler(s, events, calls, keyOf);

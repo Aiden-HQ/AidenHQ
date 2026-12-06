@@ -96,7 +96,7 @@ export function bindSourceHostFns(host: ModuleHost, d: PushDeps & { ws: Workspac
     async (call, envelope) => {
       const { src, op } = callerSource(call, d.source);
       if (op !== "listen" || !call.bound) throw new HostRefused("sources.push runs only inside a source's listen");
-      return push(d, d.ws, { source: src.decl.name, account: call.bound.account }, envelope, { via: "listen", holder: d.holder });
+      return push(d, d.ws, { source: src.decl.name, account: call.bound.account }, envelope, { via: "listen", holder: d.holder, alive: () => !call.ended });
     },
     declared,
   );

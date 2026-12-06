@@ -30,7 +30,7 @@ async function refused(deps: Pick<PushDeps, "store">, ws: WorkspaceId, source: s
 // One delivery: mapped by the module, bound to an account the kernel accepts, committed in pages of at most CHUNK items.
 // A listen or replay commits only to the account it was given; a webhook only to an existing account of this source
 // (and, on a route that names one, that account). Nothing is acknowledged unless every chunk committed.
-export async function push(deps: PushDeps, ws: WorkspaceId, key: { source: string; account?: string }, envelope: unknown, o: { via: Via; holder?: string }): Promise<{ committed: true } | Refusal> {
+export async function push(deps: PushDeps, ws: WorkspaceId, key: { source: string; account?: string }, envelope: unknown, o: { via: Via; holder?: string; alive?: () => boolean }): Promise<{ committed: true } | Refusal> {
   const src = deps.source(key.source);
   if (!src) return refuse("unknown_source", `source ${key.source} is not loaded`);
   const env = Envelope.safeParse(envelope);
@@ -39,7 +39,7 @@ export async function push(deps: PushDeps, ws: WorkspaceId, key: { source: strin
   let guard: Guard;
   if (o.via === "listen") {
     if (!o.holder) return refuse("superseded", "a listen push carries its lease holder");
-    guard = { kind: "push", holder: o.holder };
+    guard = { kind: "push", holder: o.holder, ...(o.alive ? { alive: o.alive } : {}) };
   } else guard = { kind: o.via };
   let raw: unknown;
   try {
