@@ -10,7 +10,7 @@ afterEach(async () => {
 });
 
 const STEPS = ["model#1", "read#1", "model#2", "read#2", "model#3"];
-const ended = (task: TaskId) => until("the attempt to end", async () => (await g?.attempt(task))?.find((r) => r.state !== "running"), 30_000);
+const ended = (task: TaskId, ms = 30_000) => until("the attempt to end", async () => (await g?.attempt(task))?.find((r) => r.state !== "running"), ms);
 
 test("kill mid-step resumes", async () => {
   g = await gate();
@@ -162,4 +162,140 @@ test("external reply carries no owner authority", async () => {
   await until("the reply attempt", async () => (await g?.attempt(task))?.filter((r) => r.state === "done").length === 2, 30_000);
   expect((await g.q("select body from core.comments where task_id = $1 and body like '%needs_owner_authority%'", [task])).length).toBe(1);
   expect(await g.vendorCalls()).toBe(0);
+}, 60_000);
+
+test("expired attempt is fenced at result, write and token", async () => {
+  g = await gate();
+  const { createIdentity } = await import("../../src/identity/index.ts");
+  const { authorize } = await import("../../src/policy/index.ts");
+  const ids = createIdentity(g.db.store, () => "test-secret-0123456789-0123456789-0123456789");
+  const releaseA = await g.hold("A:work");
+  const releaseB = await g.hold("B:work");
+  await g.start({ WORKER: "A" });
+  const task = await g.task("last fenced");
+  await g.marker("in:A:work");
+  await g.start({ WORKER: "B" });
+  await g.marker("in:B:work");
+  // While B still runs: the row is B's, and every move by A's fence is refused because of the fence alone.
+  const [row] = await g.attempt(task);
+  expect(row.state).toBe("running");
+  expect(row.fence).toBeGreaterThan(1);
+  const a = { ws: g.ws, agent: g.agent, task, attempt: row.id, fence: 1, authority: "owner" as const };
+  expect(await g.db.store.tx((tx) => authorize(tx, a, { connection: "t", tool: "send" }, { dayUsd: 100, monthUsd: 1000 }))).toMatchObject({ code: "stale_authority" });
+  expect(await g.db.store.tx((tx) => ids.verifyAgentToken(tx, ids.mintAgentToken(row.id, 1)))).toBeUndefined();
+  expect(await g.db.store.tx((tx) => ids.verifyAgentToken(tx, ids.mintAgentToken(row.id, row.fence)))).toMatchObject({ attempt: row.id });
+  // A, released while B holds the run, cannot finish it.
+  await releaseA();
+  await Bun.sleep(1000);
+  expect(await g.q("select 1 from events.log where kind = 'attempt.done'")).toEqual([]);
+  expect((await g.attempt(task))[0].state).toBe("running");
+  await releaseB();
+  expect((await ended(task)).state).toBe("done");
+  expect(await g.q("select 1 from events.log where kind = 'attempt.done' and task_id = $1", [task])).toHaveLength(1);
+}, 60_000);
+
+test("blocked loop is killed from outside the worker", async () => {
+  g = await gate();
+  const { supervise } = await import("../../src/engine/index.ts");
+  const sup = supervise(["bun", g.workerFile], { leaseSeconds: 2, env: g.workerEnv({ BLOCK_MS: "10000" }) });
+  try {
+    const task = await g.task("block once");
+    await g.marker("in:block");
+    const blockedAt = Date.now();
+    const pid = sup.pid();
+    await until("the watchdog's kill", async () => sup.kills.length > 0, 7_000);
+    expect(sup.kills[0]?.at).toBeLessThan(blockedAt + 7_000);
+    await until("a new worker", async () => sup.pid() !== pid);
+    expect((await ended(task)).state).toBe("done");
+    expect((await g.counts())["before-block"]).toBe(1);
+    expect(await g.q("select 1 from core.tasks where title = 'after the block'")).toHaveLength(1);
+  } finally {
+    await sup.stop();
+  }
+}, 60_000);
+
+test("healthy async work is never killed", async () => {
+  g = await gate();
+  const { supervise } = await import("../../src/engine/index.ts");
+  const sup = supervise(["bun", g.workerFile], { leaseSeconds: 1, env: g.workerEnv({ ASYNC_MS: "60000", LEASE_SECONDS: "1" }) });
+  try {
+    await until("the worker to start", async () => (await g?.q("select 1 from public.test_markers where name like 'ready:%'"))?.length === 1, 20_000);
+    const pid = sup.pid();
+    const task = await g.task("block slowly");
+    expect((await ended(task, 90_000)).state).toBe("done");
+    expect([sup.kills.length, sup.pid(), (await g.attempt(task)).length]).toEqual([0, pid, 1]);
+  } finally {
+    await sup.stop();
+  }
+}, 120_000);
+
+// Process A parks; while no worker runs, the run is marked as spawned by an older contract, so B replaces it.
+async function parkThenReplace(title: string, parked: (task: TaskId) => Promise<void>, meanwhile: (task: TaskId) => Promise<void>) {
+  if (!g) throw new Error("no gate");
+  const a = await g.start();
+  const task = await g.task(title);
+  await parked(task);
+  await g.stop(a);
+  await meanwhile(task);
+  const [run] = await g.attempt(task);
+  await g.db.owner.pool.query("update absurd.t_runs set params = jsonb_set(params, '{contract}', '0') where task_id = $1", [run.id]);
+  const b = await g.start();
+  await until("the successor to finish", async () => (await g?.attempt(task))?.some((r) => r.id !== run.id && r.state === "done") || undefined, 30_000);
+  await g.stop(b);
+  return { task, old: run.id };
+}
+
+test("old approval survives incompatible deployment", async () => {
+  g = await gate();
+  for (const decision of ["approve", "reject"] as const) {
+    await g.q("truncate public.test_counts, public.vendor_calls");
+    const { task, old } = await parkThenReplace(`drop ${decision}`, async (t) => void (await pendingDecision(t)), async (t) => {
+      const dec = (await g!.q("select * from core.decisions where task_id = $1", [t]))[0];
+      expect(await g!.tx((w) => g!.writes.decide(w.tx, w.ws, dec.id, { digest: dec.digest, decision, by: { user: g!.ownerId }, via: "board" }))).toMatchObject({ id: dec.id });
+    });
+    const runs = await g.q("select completed_payload from absurd.t_runs where task_id = $1", [old]);
+    expect(runs[0]?.completed_payload).toMatchObject({ incompatible: true });
+    expect([decision, (await g.q("select 1 from core.decisions where task_id = $1", [task])).length, (await g.q("select 1 from core.writes where task_id = $1", [task])).length]).toEqual([decision, 1, 1]);
+    expect([decision, await g.vendorCalls(), (await g.counts())["after-send"]]).toEqual([decision, decision === "approve" ? 1 : 0, 1]);
+  }
+  // A delivered write and an owner reply whose engine event was pruned both carry over to the successor's fresh journal.
+  await g.q("truncate public.test_counts, public.vendor_calls");
+  const { comment } = await import("../../src/work/index.ts");
+  const { task } = await parkThenReplace("sendask carried", async (t) => {
+    await until("the reply wait", async () => (await g?.q("select 1 from core.tasks where id = $1 and waiting_on->>'kind' = 'reply'", [t]))?.length === 1, 30_000);
+  }, async (t) => {
+    await g!.tx((w) => comment(w, t, { body: "the first one", by: g!.owner }));
+    await g!.db.owner.pool.query("delete from absurd.e_runs");
+  });
+  expect([await g.vendorCalls(), (await g.counts())["after-ask"]]).toEqual([1, 1]);
+  expect(await g.q("select body from core.comments where task_id = $1 and body like '%the first one%' and author->>'kind' = 'agent'", [task])).toHaveLength(1);
+}, 120_000);
+
+test("captured slack message survives a kill", async () => {
+  g = await gate();
+  const intakeTask = await g.task("intake inbox");
+  await g.q("insert into core.subscriptions (workspace_id, agent_id, task_id, sources) values ($1, $2, $3, '{slack}')", [g.ws, g.agent, intakeTask]);
+  const fixture = (await import("../fixtures/slack-message.json", { with: { type: "json" } })).default;
+  // The child task's insert is the seam: a trigger holds it, uncommitted, until the worker is killed.
+  await g.db.owner.pool.query(`create function public.hold_insert() returns trigger language plpgsql as $$ begin
+      perform pg_advisory_lock(hashtext('latch:w:createTask')); perform pg_advisory_unlock(hashtext('latch:w:createTask')); return new; end $$;
+    create trigger hold_insert before insert on core.tasks for each row when (new.title <> 'intake inbox') execute function public.hold_insert()`);
+  const first = await g.start();
+  await ended(intakeTask);
+  const release = await g.hold("w:createTask");
+  const { append } = await import("../../src/events/index.ts");
+  const { Actor } = await import("../../src/kinds/index.ts");
+  const e = fixture.input;
+  await g.tx((w) => append(w.tx, w.ws, { source: e.source, sourceId: e.sourceId, kind: e.kind, actor: Actor.parse(e.actor), body: e.body }));
+  await g.waitingOn("w:createTask");
+  await g.kill(first);
+  await release();
+  await g.start();
+  await until("Intake's second attempt", async () => (await g?.q("select 1 from core.attempts where task_id = $1 and state = 'done'", [intakeTask]))?.length === 2, 30_000);
+  expect(await g.q("select 1 from core.tasks where title = $1", [e.body.text])).toHaveLength(1);
+  expect(await g.q("select 1 from events.log where kind = 'attempt.done' and task_id = $1", [intakeTask])).toHaveLength(2);
+  expect(await g.q("select 1 from core.inputs where task_id = $1 and key like 'event:%'", [intakeTask])).toHaveLength(1);
+  const [sub] = await g.q("select position from core.subscriptions");
+  const [ev] = await g.q("select position from events.log where source = $1", [e.source]);
+  expect(sub.position).toBe(ev.position);
 }, 60_000);

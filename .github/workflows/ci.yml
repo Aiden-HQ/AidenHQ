@@ -137,7 +137,7 @@ jobs:
     needs: checks
     if: contains(needs.checks.outputs.suites, '"name":"core"')
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 6
     permissions:
       contents: read
     steps:
@@ -149,7 +149,7 @@ jobs:
         with:
           cache: core-pg
       - run: docker compose -f core/compose.dev.yaml up -d --wait
-      - run: cd core && bun install --frozen-lockfile --ignore-scripts && bun run test
+      - run: cd core && bun install --frozen-lockfile --ignore-scripts && bun run test && bun run test:restart
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'

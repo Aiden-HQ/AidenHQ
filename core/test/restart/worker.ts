@@ -24,7 +24,8 @@ const env = z
   })
   .parse(process.env);
 const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 4 });
-const count = (name: string) => pool.query("insert into public.test_counts values ($1, 1) on conflict (name) do update set n = test_counts.n + 1", [name]);
+const count = async (name: string): Promise<number> =>
+  z.number().parse((await pool.query("insert into public.test_counts values ($1, 1) on conflict (name) do update set n = test_counts.n + 1 returning n", [name])).rows[0]?.n);
 const at = async (name: string) => {
   await count(name);
   await inStep(pool, `${env.WORKER}:${name}`);
@@ -71,6 +72,12 @@ const scripts: Record<string, AttemptBody> = {
     await a.step("after-send", () => at("after-send"));
     return { reply: JSON.stringify(r) };
   },
+  async sendask(a) {
+    await a.tool("send", { connection: "t", tool: "send", args: { text: "hello" } });
+    const answer = await a.ask("q", "which one?");
+    await a.step("after-ask", () => at("after-ask"));
+    return { reply: JSON.stringify(answer) };
+  },
   async last(a) {
     await a.step("work", () => at("work"));
     return { reply: "finished" };
@@ -78,8 +85,8 @@ const scripts: Record<string, AttemptBody> = {
   async block(a) {
     await a.step("before-block", () => count("before-block"));
     await a.step("block", async () => {
-      await count("block");
-      if (env.BLOCK_MS) {
+      // Only the first entry blocks: the restarted worker must get through.
+      if ((await count("block")) === 1 && env.BLOCK_MS) {
         await pool.query("insert into public.test_markers (name) values ('in:block')");
         Bun.sleepSync(env.BLOCK_MS);
       }
