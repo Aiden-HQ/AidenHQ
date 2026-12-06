@@ -316,7 +316,7 @@ export async function startCore(
     if (host) bindSourceHostFns(host, { ...sd, ws: runSources.ws, holder: listeners.holder, reader });
     if (http) mountWebhooks(http, { ...sd, ws: runSources.ws, vault: runSources.vault });
   }
-  const board = http && deps.board ? startBoard(http, { store, identity, settings, view, writes, secret: deps.secret }, deps.board) : undefined;
+  const board = http && deps.board ? startBoard(http, { store, identity, settings, view, writes, billing, work, secret: deps.secret, ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
   return {
     store,
     identity,
