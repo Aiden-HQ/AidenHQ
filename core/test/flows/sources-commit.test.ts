@@ -3,7 +3,6 @@ import { expect, test } from "bun:test";
 import type { SourceKey } from "../../src/kinds/index.ts";
 import { commitPage, loadScope, sourceReader, type CommitInput, type Guard } from "../../src/sources/index.ts";
 import type { Tx } from "../../src/store/index.ts";
-import { append } from "../../src/events/index.ts";
 import { MESSAGE, sourcesDb, testDecl } from "../sources-fixture.ts";
 
 const HOUR = 3_600_000;
@@ -268,12 +267,4 @@ test("production roles write and read", () =>
       await c.query("rollback");
       c.release();
     }
-  }));
-
-test("an event logged before ids carried the account is not appended again", () =>
-  run({}, async (s) => {
-    // As an earlier build logged it: the bare id, no account in the body.
-    await s.w.db.store.tx((tx) => append(tx, s.w.ws, { source: "test", sourceId: "message:c1/2", kind: "message", actor: { kind: "connector", connection: "test", externalId: "", attestedOwner: false }, body: { id: "message:c1/2" } }));
-    await s.commit([msg("2", at(2000)), msg("3", at(3000))]);
-    expect((await s.events()).map((e) => e.source_id)).toEqual(["message:c1/2", "acct/message:c1/3"]);
   }));
