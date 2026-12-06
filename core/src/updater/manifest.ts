@@ -16,7 +16,11 @@ export class Refused extends Error {}
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const short = (sha: string) => sha.slice(0, 12);
 
-export type ReleaseRun = { path: string; head_sha: string; head_branch: string | null; event: string; status: string; conclusion: string | null };
+/** A workflow run and the conclusion of each of its jobs, by job name. */
+export type ReleaseRun = { path: string; head_sha: string; head_branch: string | null; event: string; status: string; conclusion: string | null; jobs: Record<string, string | null> };
+// release-core.yml's tag stage: verify (the tag is on main, its file is the cut file), publish (stamps `tested`), latest. A run on
+// a branch of the same name skips them all and still concludes success, so each must have succeeded.
+const TAG_JOBS = ["verify", "publish", "latest"];
 
 /** What verification reads from GitHub; `github()` is the real one. */
 export interface ReleaseSource {
@@ -98,7 +102,7 @@ export async function verifyManifest(raw: unknown, ctx: VerifyCtx): Promise<Core
   // The tag run stamps the asset while it is still going: checked again next time.
   if (run.status !== "completed") throw new Error(`${name}'s release run is still running`);
   const onTag = (run.event === "push" || run.event === "workflow_dispatch") && run.head_branch === name;
-  if (run.path !== WORKFLOW || run.head_sha !== commit || !onTag || run.conclusion !== "success") throw new Refused(`${name}'s tested stamp does not name a successful release-core run on its tag`);
+  if (run.path !== WORKFLOW || run.head_sha !== commit || !onTag || run.conclusion !== "success" || TAG_JOBS.some((j) => run.jobs[j] !== "success")) throw new Refused(`${name}'s tested stamp does not name a successful release-core run on its tag`);
   const rel = await src.release(name);
   if (rel.draft) throw new Refused(`${name} is not a published release`);
   if (rel.prerelease && !ctx.explicit) throw new Refused(`${name} is a pre-release: it has not graduated`);
@@ -164,7 +168,12 @@ export function github(get: typeof fetch = fetch): ReleaseSource {
     },
     async run(id) {
       const r = await found(`repos/${DISTRO}/actions/runs/${id}`);
-      return { path: str(r.path), head_sha: str(r.head_sha), head_branch: typeof r.head_branch === "string" ? r.head_branch : null, event: str(r.event), status: str(r.status), conclusion: typeof r.conclusion === "string" ? r.conclusion : null };
+      // Every attempt's jobs (a "re-run failed jobs" attempt holds only the reruns); each job's latest attempt counts.
+      const list = await found(`repos/${DISTRO}/actions/runs/${id}/jobs?filter=all&per_page=100`);
+      const attempt = (j: Record<string, unknown>) => (typeof j.run_attempt === "number" ? j.run_attempt : 0);
+      const jobs: Record<string, string | null> = {};
+      for (const j of (Array.isArray(list.jobs) ? list.jobs : []).filter(isRecord).sort((a, b) => attempt(a) - attempt(b))) jobs[str(j.name)] = typeof j.conclusion === "string" ? j.conclusion : null;
+      return { path: str(r.path), head_sha: str(r.head_sha), head_branch: typeof r.head_branch === "string" ? r.head_branch : null, event: str(r.event), status: str(r.status), conclusion: typeof r.conclusion === "string" ? r.conclusion : null, jobs };
     },
     async ciGreen(sha) {
       const r = await found(`repos/${PRODUCT}/commits/${sha}/check-runs?check_name=ci-required&per_page=20`);

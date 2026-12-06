@@ -73,6 +73,8 @@ const Run = z.object({
   origin: z.enum(["kernel", "cli", "install"]),
   /** sha256 of the published manifest asset this run verified (the update review names the same value). */
   manifestSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  /** When this attempt started: alert ids carry it, so a retry of the same release is told again. */
+  attempt: z.string(),
   /** Onto the running release (graduation's first cut, repairs): its reopen row exists, so nothing is held and nothing rolls back. */
   force: z.boolean(),
   dumpDue: z.boolean(),
@@ -130,8 +132,10 @@ export function resumeAction(s: UpdaterState, installed: number): Phase {
     case "stopped":
     case "dumped":
       return "reverting";
-    // The migration is one transaction: every file applied, or none.
+    // The migration is one transaction: every file applied, or none. With none due the schema proves nothing, so the
+    // migrator (a no-op that still checks the applied files) runs again.
     case "migrated":
+      if (!s.dumpDue) return "migrated";
       return installed === s.to.schema ? "started" : "reverting";
     // Recover forward: open again and wait for /ready before the route is judged (the kernel may still be starting).
     case "good":

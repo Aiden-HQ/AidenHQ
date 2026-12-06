@@ -17,7 +17,8 @@ function setup(at: UpdaterState | null = RUNNING, o: { installed?: number } = {}
   if (at) fs.files.set(`${DIR}/state.json`, JSON.stringify(at));
   const host = fakeHost(log, o);
   const hostCalls = () => log.filter((l) => !/^(write|rename|fsyncDir) /.test(l));
-  const alertIds = async () => (await store.alerts()).map((a) => a.id);
+  // What each alert was about (an id is release:attempt:what).
+  const alertIds = async () => (await store.alerts()).map((a) => a.id.split(":").at(-1));
   return { log, fs, store, host, hostCalls, alertIds };
 }
 const opts = { origin: "kernel" as const, manifestSha256: h("9") };
@@ -30,7 +31,7 @@ describe("runUpgrade", () => {
     const s = await runUpgrade(w.host, w.store, TARGET, opts);
     expect(s).toMatchObject({ phase: "good", settled: true, dumped: true, from: { release: PREVIOUS.release } });
     expect(w.hostCalls()).toEqual(UPGRADE);
-    expect(await w.alertIds()).toEqual([`${TARGET.release}:good`]);
+    expect(await w.alertIds()).toEqual(["good"]);
   });
 
   test("no migration in the target: no dump", async () => {
@@ -65,7 +66,7 @@ describe("runUpgrade", () => {
     const s = await runUpgrade(w.host, w.store, TARGET, opts);
     expect(s).toMatchObject({ phase: "failed", why: "prepared: not prepared within 180 s" });
     expect(w.hostCalls().slice(UPGRADE.indexOf("prepared"))).toEqual(["prepared", "stop", "restoreDump", ...BACK]);
-    expect(await w.alertIds()).toEqual([`${TARGET.release}:failed`]);
+    expect(await w.alertIds()).toEqual(["failed"]);
   });
 
   test("prepared failure with no dump rolls back without a restore (the held kernel sent nothing)", async () => {
@@ -83,7 +84,7 @@ describe("runUpgrade", () => {
     expect(s).toMatchObject({ phase: "good", settled: true });
     expect(w.hostCalls()).toContain("exposeLocal");
     expect(w.hostCalls()).not.toContain("restoreDump");
-    expect(await w.alertIds()).toEqual([`${TARGET.release}:route`, `${TARGET.release}:good`]);
+    expect(await w.alertIds()).toEqual(["route", "good"]);
   });
 
   test("a force run onto the running release never rolls back", async () => {
@@ -173,7 +174,7 @@ describe("runUpgrade", () => {
     w.host.fail.exposeLocal = "caddy reload failed";
     expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
     expect(w.hostCalls()).toContain("exposeLocal");
-    expect(await w.alertIds()).toEqual([`${TARGET.release}:route`, `${TARGET.release}:local`, `${TARGET.release}:good`]);
+    expect(await w.alertIds()).toEqual(["route", "local", "good"]);
     expect((await w.store.alerts())[0]?.text).toMatch(/probe crashed/);
     expect((await w.store.alerts())[1]?.text).toMatch(/caddy reload failed/);
     // The route alert is on disk before the switch.
@@ -198,6 +199,18 @@ describe("runUpgrade", () => {
     w.host.fail.prepared = "not prepared";
     await runUpgrade(w.host, w.store, PREVIOUS, { ...opts, origin: "cli", force: true });
     expect((await w.store.alerts())[0]?.text).toMatch(/stays installed but may not be serving/);
+  });
+
+  test("a retry of the same release is a new attempt: its failure is told again", async () => {
+    let t = 0;
+    const now = () => new Date(Date.UTC(2026, 11, 6, 0, 0, t++));
+    const w = setup();
+    w.host.disk = async () => ({ free: 1e9, total: 100e9 });
+    await runUpgrade(w.host, w.store, TARGET, { ...opts, now });
+    w.host.disk = async () => ({ free: 500e9, total: 1000e9 });
+    w.host.fail.prepared = "not prepared";
+    await runUpgrade(w.host, w.store, TARGET, { ...opts, now });
+    expect((await w.store.alerts()).map((a) => a.text)).toEqual([expect.stringMatching(/not enough disk/), expect.stringMatching(/not prepared/)]);
   });
 
   test("a failed release can be retried by hand: the previous release is still the one running", async () => {
@@ -251,6 +264,12 @@ describe("resume", () => {
     });
   }
 
+  test("migrated with no migration due runs the migrator again: the schema proves nothing", async () => {
+    const w = setup(state("migrated", { dumpDue: false }), { installed: 19 });
+    expect((await resume(w.host, w.store))?.phase).toBe("good");
+    expect(w.hostCalls().slice(0, 4)).toEqual(["migrationEnded", "installedSchema", "migrate", `up ${TARGET.release}`]);
+  });
+
   test("migrated with the schema still at 17: the migration did not apply, so the old release restarts", async () => {
     const w = setup(state("migrated", { dumpDue: true, dumped: true }), { installed: 17 });
     expect((await resume(w.host, w.store))?.phase).toBe("failed");
@@ -274,7 +293,7 @@ describe("resume", () => {
     w.host.fail.ready = "/ready did not answer within 180 s";
     expect(await resume(w.host, w.store)).toMatchObject({ phase: "failed_forward" });
     expect(w.hostCalls()).toEqual([`open ${TARGET.release}`, "ready"]);
-    expect(await w.alertIds()).toEqual([`${TARGET.release}:failed_forward`]);
+    expect(await w.alertIds()).toEqual(["failed_forward"]);
     // A later start leaves a settled run alone.
     expect(await resume(w.host, w.store)).toMatchObject({ phase: "failed_forward" });
     expect(w.hostCalls()).toHaveLength(2);
@@ -294,8 +313,8 @@ describe("resume", () => {
 
   test("an alert already recorded is not added again when a step is resumed", async () => {
     const w = setup();
-    await w.store.alert("core-2026.12.20:failed", "first");
-    await w.store.alert("core-2026.12.20:failed", "second");
+    await w.store.alert("core-2026.12.20:a:failed", "first");
+    await w.store.alert("core-2026.12.20:a:failed", "second");
     expect((await w.store.alerts()).map((a) => a.text)).toEqual(["first"]);
   });
 
@@ -303,7 +322,7 @@ describe("resume", () => {
     const w = setup(state("failed_hard", { why: "rollback: restore failed" }));
     await resume(w.host, w.store);
     await resume(w.host, w.store);
-    expect(await w.alertIds()).toEqual([`${TARGET.release}:failed_hard`]);
+    expect(await w.alertIds()).toEqual(["failed_hard"]);
     expect(w.hostCalls()).toEqual([]);
   });
 

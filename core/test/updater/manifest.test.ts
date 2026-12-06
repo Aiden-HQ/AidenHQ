@@ -47,7 +47,9 @@ describe("verifyManifest", () => {
 
   test("the tested stamp must be the tag's own successful run on the tag's commit", async () => {
     const base = world();
-    for (const run of [{ ...base.run, head_sha: h("4", 40) }, { ...base.run, conclusion: "failure" }, { ...base.run, event: "workflow_dispatch", head_branch: "main" }, { ...base.run, event: "push", head_branch: "core-2026.12.13" }, { ...base.run, event: "schedule" }]) {
+    for (const run of [{ ...base.run, head_sha: h("4", 40) }, { ...base.run, conclusion: "failure" }, { ...base.run, event: "workflow_dispatch", head_branch: "main" }, { ...base.run, event: "push", head_branch: "core-2026.12.13" }, { ...base.run, event: "schedule" },
+      // A dispatch on a branch named like the tag: the tag-only jobs were skipped, and the run still says success.
+      { ...base.run, jobs: { verify: "skipped", publish: "skipped", latest: "skipped" } }, { ...base.run, jobs: {} }]) {
       expect(await refusal(world({ run }))).toMatch(/does not name a successful release-core run/);
     }
     expect(await verifyManifest(base.asset, ctx(world({ run: { ...base.run, event: "push" } })))).toMatchObject({ release: "core-2026.12.20" });
@@ -132,6 +134,11 @@ describe("github() and fetchPublished", () => {
     [`${P}/compare/${KERNEL}...main`]: { status: "diverged" },
     [`${P}/compare/${RUNNING_KERNEL}...${KERNEL}`]: { status: "identical" },
     [`${D}/releases/tags/core-2026.12.20`]: { draft: false, prerelease: true },
+    // Attempt 2 re-ran only latest, which had failed in attempt 1.
+    [`${D}/actions/runs/42/jobs?filter=all&per_page=100`]: { jobs: [
+      { name: "latest", conclusion: "success", run_attempt: 2 }, { name: "verify", conclusion: "success", run_attempt: 1 },
+      { name: "publish", conclusion: "success", run_attempt: 1 }, { name: "latest", conclusion: "failure", run_attempt: 1 },
+    ] },
     [`${D}/actions/runs/42`]: { path: ".github/workflows/release-core.yml", head_sha: TAG_COMMIT, head_branch: "core-2026.12.20", event: "workflow_dispatch", status: "completed", conclusion: "success" },
     [`${P}/commits/${KERNEL}/check-runs?check_name=ci-required&per_page=20`]: { check_runs: [
       { app: { slug: "github-actions" }, status: "completed", conclusion: "failure", started_at: "2026-12-05T00:00:00Z" },
@@ -162,7 +169,7 @@ describe("github() and fetchPublished", () => {
     expect(await gh.descends(RUNNING_KERNEL, KERNEL)).toBe(true);
     expect(await gh.fileAt(TAG_COMMIT, "core/releases/core-2026.12.20.json")).toBe('{"release":"core-2026.12.20"}');
     expect(await gh.release("core-2026.12.20")).toEqual({ draft: false, prerelease: true });
-    expect(await gh.run("42")).toMatchObject({ head_sha: TAG_COMMIT, conclusion: "success" });
+    expect(await gh.run("42")).toMatchObject({ head_sha: TAG_COMMIT, conclusion: "success", jobs: { verify: "success", publish: "success", latest: "success" } });
     expect(await gh.ciGreen(KERNEL)).toBe(true);
     expect(await gh.ciGreen(RUNNING_KERNEL)).toBe(false);
     await expect(gh.run("500")).rejects.toThrow(/500/);

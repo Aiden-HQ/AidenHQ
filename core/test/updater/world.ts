@@ -30,7 +30,7 @@ export function world(o: Partial<GitHubWorld> = {}): GitHubWorld {
   const { tested: _t, ...file } = manifest();
   return {
     file, asset: { ...file, tested: RUN_URL }, tagOnMain: true, kernelOnMain: true, ciGreen: true, descends: true, prerelease: false,
-    run: { path: ".github/workflows/release-core.yml", head_sha: TAG_COMMIT, head_branch: "core-2026.12.20", event: "workflow_dispatch", status: "completed", conclusion: "success" },
+    run: { path: ".github/workflows/release-core.yml", head_sha: TAG_COMMIT, head_branch: "core-2026.12.20", event: "workflow_dispatch", status: "completed", conclusion: "success", jobs: { verify: "success", publish: "success", latest: "success" } },
     ...o,
   };
 }
@@ -113,7 +113,7 @@ export const TARGET = manifest({ release: "core-2026.12.20", schema: 19 });
 
 type Extra = { settled?: boolean; last?: "rollback" | "restored" | "reverting" | "prepared" | "reopening" };
 export function state(phase: UpdaterState["phase"], { settled = false, last = "prepared", ...o }: Partial<Omit<UpdaterState, "phase">> & Extra = {}): UpdaterState {
-  const base = { to: TARGET, from: PREVIOUS, origin: "kernel" as const, manifestSha256: h("9"), force: false, dumpDue: true, dumped: false, replaced: false, why: null, at: "2026-12-06T00:00:00.000Z", ...o };
+  const base = { to: TARGET, from: PREVIOUS, origin: "kernel" as const, manifestSha256: h("9"), attempt: "2026-12-06T00:00:00.000Z", force: false, dumpDue: true, dumped: false, replaced: false, why: null, at: "2026-12-06T00:00:00.000Z", ...o };
   if (phase === "good") return { ...base, phase, settled };
   if (phase === "failed" || phase === "failed_forward" || phase === "failed_hard") return { ...base, phase, why: base.why ?? "x", last };
   return { ...base, phase };

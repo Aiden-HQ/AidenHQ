@@ -55,6 +55,8 @@ const GATE_MS = 180_000;
 export const archKey = (): "linux-amd64" | "linux-arm64" => (process.arch === "arm64" ? "linux-arm64" : "linux-amd64");
 const images = (m: CoreManifest) => Object.values(m.images);
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** An alert id: once per attempt (a resumed step never tells twice; a retry of the same release tells again). */
+const said = (s: UpdaterState, what: string) => `${s.to.release}:${s.attempt}:${what}`;
 
 // After mark-good: check the route (a failure moves to local, loudly, and never touches the data), prune, tell the owner.
 async function settle(host: Host, store: StateStore, s: UpdaterState) {
@@ -68,19 +70,19 @@ async function settle(host: Host, store: StateStore, s: UpdaterState) {
   }
   if (hop) {
     // Told before the switch, so a kill after it never leaves the owner on local without knowing why.
-    await store.alert(`${r}:route`, `${r} is installed, but its route failed (${hop}): the board moves to local only.`);
+    await store.alert(said(s, "route"), `${r} is installed, but its route failed (${hop}): the board moves to local only.`);
     try {
       await host.exposeLocal();
     } catch (e) {
-      await store.alert(`${r}:local`, `Switching ${r} to local after its route failed did not work either (${why(e)}): run the installer again to repair access.`);
+      await store.alert(said(s, "local"), `Switching ${r} to local after its route failed did not work either (${why(e)}): run the installer again to repair access.`);
     }
   }
   try {
     await host.prune(s.from ? [s.to, s.from] : [s.to]);
   } catch (e) {
-    await store.alert(`${s.to.release}:prune`, `Pruning old images after ${s.to.release} failed: ${why(e)}`);
+    await store.alert(said(s, "prune"), `Pruning old images after ${s.to.release} failed: ${why(e)}`);
   }
-  await store.alert(`${s.to.release}:good`, `AidenHQ is updated to ${s.to.release}.`);
+  await store.alert(said(s, "good"), `AidenHQ is updated to ${s.to.release}.`);
 }
 
 async function step(host: Host, store: StateStore, s: UpdaterState): Promise<StepResult> {
@@ -162,10 +164,10 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
 
 function tell(store: StateStore, s: UpdaterState) {
   const running = s.from?.release ?? "nothing";
-  if (s.phase === "failed" && s.force) return store.alert(`${s.to.release}:failed`, `Re-running ${s.to.release} failed (${s.why}). It stays installed but may not be serving: run the installer again to repair.`);
-  if (s.phase === "failed") return store.alert(`${s.to.release}:failed`, `The update to ${s.to.release} failed and will not be retried automatically (${s.why}). ${running} keeps running.`);
-  if (s.phase === "failed_forward") return store.alert(`${s.to.release}:failed_forward`, `${s.to.release} is installed but did not become ready (${s.why}). It stays installed: the fix goes forward.`);
-  if (s.phase === "failed_hard") return store.alert(`${s.to.release}:failed_hard`, `The update to ${s.to.release} failed and ${running} could not be started again (${s.why}). Run the installer again to repair.`);
+  if (s.phase === "failed" && s.force) return store.alert(said(s, "failed"), `Re-running ${s.to.release} failed (${s.why}). It stays installed but may not be serving: run the installer again to repair.`);
+  if (s.phase === "failed") return store.alert(said(s, "failed"), `The update to ${s.to.release} failed and will not be retried automatically (${s.why}). ${running} keeps running.`);
+  if (s.phase === "failed_forward") return store.alert(said(s, "failed_forward"), `${s.to.release} is installed but did not become ready (${s.why}). It stays installed: the fix goes forward.`);
+  if (s.phase === "failed_hard") return store.alert(said(s, "failed_hard"), `The update to ${s.to.release} failed and ${running} could not be started again (${s.why}). Run the installer again to repair.`);
   return Promise.resolve();
 }
 
@@ -203,8 +205,9 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   if (from && target.min_from && compareCore(from.release, target.min_from) < 0) throw new Refused(`${target.release} needs ${target.min_from} installed first`);
   if (force && from?.release !== target.release) throw new Refused(`force re-runs only the running release, not ${target.release}`);
   if (!force && from && compareCore(target.release, from.release) <= 0) throw new Refused(`${target.release} is not newer than the running ${from.release}`);
-  const start: UpdaterState = { phase: "verified", to: target, from, origin: o.origin, manifestSha256: o.manifestSha256, force, dumpDue: false, dumped: false, replaced: false, why: null, at: "" };
-  return drive(host, store, start, o.now ?? (() => new Date()));
+  const now = o.now ?? (() => new Date());
+  const start: UpdaterState = { phase: "verified", to: target, from, origin: o.origin, manifestSha256: o.manifestSha256, attempt: now().toISOString(), force, dumpDue: false, dumped: false, replaced: false, why: null, at: "" };
+  return drive(host, store, start, now);
 }
 
 /** The installer's repair of a failed_hard run: the step that failed runs again (the restore only if the restore itself
