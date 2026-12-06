@@ -1,5 +1,6 @@
 name: models-openrouter
-description: "OpenRouter as a model provider (the default): its key, set up on the first run, and its gateway adapter. The gateway prices every call from OpenRouter's own models list, so any model OpenRouter lists works by its id."
+title: "OpenRouter models"
+description: "The default way agents get their AI models: your OpenRouter key, set up on the first run. Any model OpenRouter lists works."
 secrets:
   provided:
     - name: openrouter_key

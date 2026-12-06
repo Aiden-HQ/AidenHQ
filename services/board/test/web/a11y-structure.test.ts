@@ -55,7 +55,7 @@ const savedBoard = () =>
   }) as unknown as TaskBoard;
 
 const module = {
-  name: "github", description: "Repos and pull requests.", agents: [], requires: [], marketplace: "official", tier: "official", state: "on",
+  name: "github", title: "GitHub", description: "Repos and pull requests.", agents: [], requires: [], marketplace: "official", tier: "official", state: "on",
   neededBy: [], connections: [], routines: [], apps: [], settings: {}, revision: null, pinned: null, source: null, setup: null,
 };
 const agent = (id: string, name: string, reportsTo: string | null = null) => ({

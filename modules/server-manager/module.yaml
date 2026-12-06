@@ -1,5 +1,6 @@
 name: server-manager
-description: "Server Manager: keeps the Linux servers you list (Ubuntu LTS and Debian stable) patched over SSH, inside a quiet window, with one approval record per maintenance run and one status row per server. It checks, patches and reboots through typed operations only: no arbitrary commands, no ad hoc service restarts."
+title: "Server manager"
+description: "Keeps the Linux servers you list (Ubuntu LTS and Debian stable) patched over SSH inside a quiet window, with one approval per maintenance run. It runs only fixed maintenance steps, never free-form commands."
 # Design of record: docs/superpowers/specs/2026-11-27-servers-design.md. The one service (services.run.ssh) holds a server's private key only at connect time and speaks SSH; settings.servers_machines is the whole
 # per-server configuration; the board's Sign-ins panel (contributes.board.pages secret_maps) writes the servers_keys map one key at a time.
 requires:

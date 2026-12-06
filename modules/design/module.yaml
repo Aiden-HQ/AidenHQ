@@ -1,5 +1,6 @@
 name: design
-description: "The UI/UX Designer (mockups the Engineer builds from, the design system, design advice, an audit when an app moves to the starter) and the UI Reviewer (a designer's review of a PR or an app, on request: ranked design improvements with rendered fixes, and verified bugs)."
+title: "Design"
+description: "A designer for your agents' work: mockups the Engineer builds from, design advice, and a reviewer who checks pull requests and apps against the design system."
 roles:
   # kernel.tasks: one task per UI review pass. kernel.app-tester and kernel.test-session: an AidenHQ app's pass gets a read-only test-user session through the job tool app-session. kernel.work-read: the scheduler reads what an app's passes billed today and whether a closed pass's job has ended.
   requests: [ kernel.repo-checkout, kernel.tasks, kernel.app-tester, kernel.test-session, kernel.work-read ]

@@ -1,10 +1,11 @@
 name: overdue-tasks-nudge
+title: "Overdue task nudge"
 kind: recipe
 description: "Every weekday at 11:00, your board tasks that are past a date they carry, so nothing quietly slips."
 requires: [ chief-of-staff ]
 needs: []
 group: follow-ups
-sample: "**2 of your tasks are past their date.** WOR-231 Vendor call (due Tue, 3 days late). WOR-240 Board deck review (due Mon). Reply on a task to move it, snooze it or close it."
+sample: "**2 of your tasks are past their date.** TASK-231 Vendor call (due Tue, 3 days late). TASK-240 Board deck review (due Mon). Reply on a task to move it, snooze it or close it."
 uses:
   paperclip_tasks: [ task_list, task_get, task_comments, task_finish ]
   owner_channel: [ notify ]

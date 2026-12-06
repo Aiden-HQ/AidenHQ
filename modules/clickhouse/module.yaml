@@ -1,5 +1,6 @@
 name: clickhouse
-description: "ClickHouse Cloud's MCP server, passed through as the owner: its services, schemas and read-only SELECT queries."
+title: "ClickHouse"
+description: "Lets your agents look at your ClickHouse Cloud services, tables and data (read-only queries)."
 requires:
   - board
 contributes:

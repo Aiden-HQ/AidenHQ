@@ -855,6 +855,7 @@ every(() => {
 }, 600_000);
 const firstRun = {
   ownerEmail: () => modulesFile().owner?.email || undefined,
+  ownerName: () => modulesFile().owner?.name || undefined, // prefills the setup form: the name given at install
   fields: () => modulesFile().setup ?? [], // the modules' provided secrets with `setup:` (compile)
   has: (name: string) => Boolean(secret(name)),
   save: vaultWriter(secretsDir),

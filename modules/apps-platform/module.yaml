@@ -1,5 +1,6 @@
 name: apps-platform
-description: "The apps platform: the DevOps Engineer, apps-mcp (the apps connection and the deploy, run, restart, rollback and app API write kinds, each a kernel record it executes), the gate, the app starter and the design system. Always installed (core requires it)."
+title: "Apps platform"
+description: "Builds, runs and updates the small apps your agents make for you. Always on."
 roles:
   # kernel.work-read: GET /v1/objects, the PRs the fleet opened in any repo (apps-mcp /internal/open-prs).
   # kernel.owner-notice: apps-mcp tells the owner the apps node needs its one-time Tailscale sign-in (platform.ts edgeLogin).

@@ -1,5 +1,6 @@
 name: code-review
-description: "Code Review: reviews pull requests on the fleet's own repos (the agents org, new ones included) and the repos you list, or one PR on request, and reviews a whole repository at a commit on request. Each moment (a PR opens, each push) runs a list of combos (engine: Codex, Claude Code or Codegenie; model; effort) in a credential-free box; each combo posts its own GitHub review, a write the AI reviewer approves, and its cost and findings are kept for later analysis. A repo review runs the ready-made options you pick (tools, upstream skills, deepsec) and publishes a report to Primer, private to you. Nothing runs or spends by itself beyond the PRs of those repos."
+title: "Code review"
+description: "Reviews pull requests on your repositories, or a whole repository on request, and posts the findings on GitHub. Nothing runs by itself beyond the pull requests of the repositories you list."
 license: MIT
 # Design: docs/design/code-review.md. The state service (service/) reads the listed repos' PRs from the github change feed and
 # github-mcp's internal read (as this module, never /mcp), runs each review as the kernel check job `code-review` (no credentials

@@ -29,6 +29,8 @@ You own every open loop: what other people owe the owner (`waiting-on` tasks, wh
 1. **List.** `task_list` with `label: "waiting-on"`. For each open task, call `task_join` with a title like `Chasing: <person>, <thing>` and a one-line description of what you track. It returns the same part every time.
    Before any chase comment this sweep, check the item's part for a chase draft already waiting on the owner; while one is pending, draft no second chase and post nothing on the part — no sweep, no-change or "still waiting" comment — until they send, edit or drop it. The delivery check below still runs: a draft that delivery makes obsolete is reported, not chased.
 
+   Also list your own open parts (`task_list` `mine: true`) and finish with `task_finish` (or cancel with `task_cancel`) any part whose parent is `done` or `cancelled`; once the owner closes their task, nobody waits on your part and a closed loop is never chased.
+
 2. **Check evidence.** Read the source thread from the task's `source:` marker, and PRs, Jira or documents it references.
    - **Delivered:** close the parent with `task_finish` (`issue`: the parent) and a comment "Delivered: <evidence link>" (you made a part of it, so the close is yours). A chase draft still waiting is dropped in a comment on your part posted after that draft, so a later "send" does not file it. Then finish your part when `task_join` created it and it is still open (a part it reused that the owner assigned stays theirs: comment only). Report it as "delivered, closed" in the sweep summary.
    - **Not due yet, and recent activity:** leave it.

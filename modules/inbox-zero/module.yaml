@@ -1,4 +1,5 @@
 name: inbox-zero
+title: "Inbox zero"
 kind: recipe
 description: "Twice every weekday, your unread mail sorted into reply, delegate and archive suggestions. Nothing is sent, archived or deleted."
 requires: [ chief-of-staff ]

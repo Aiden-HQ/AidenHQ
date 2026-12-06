@@ -1,5 +1,6 @@
 name: security
-description: "Security Watch (CVE scans of everything we run, verified with the web, fix tasks) and the Red Teamer (attacks our own apps and agents, reports with a proof of concept, never patches)."
+title: "Security"
+description: "Security Watch scans everything you run for known vulnerabilities and files fix tasks; the Red Teamer attacks your own apps and agents and reports what it finds, but never patches."
 roles:
   # kernel.events: the scanner posts `security.scan_done` after a pass that wrote anything (scanner/src/wake.ts).
   # kernel.app-tester: the Red Teamer's app_page_canary signs in as the test user. kernel.security-fixes: Security Watch's work

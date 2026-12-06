@@ -1,5 +1,6 @@
 name: aria
-description: "Aria: your executive assistant for the calendar. She answers quick asks from your calendar, mail and documents, books and moves your meetings with a free time the code computed (booking first, never a menu), sorts out the back-and-forth with the other person in the chat you summon her in, sets reminders, and can tidy your week overnight if you turn that on."
+title: "Aria, calendar assistant"
+description: "Your executive assistant for the calendar. She answers quick questions from your calendar, mail and documents, books and moves meetings at a time that is really free, replies to the other person for you, sets reminders and can tidy your week overnight if you turn that on."
 # Design of record: docs/superpowers/specs/2026-11-28-aria-module-design.md. The service (service/) serves the Aria page and settings tools, files the nightly tidy-up task and counts its moves. Aria acts through your own Google account, each calendar change reviewed first.
 requires:
   - google # the calendar, mail and Drive: every calendar read and change goes through it
@@ -86,6 +87,8 @@ agents:
     # The calendar tools: reads, then the four reviewed changes (skill google.calendar-changes), and gmail_draft/gmail_send (reviewed, skill google.gmail-writes) to tell the people on a thread. Slack, Glean and the warehouse are read only when connected.
     connections:
       google_workspace: [ calendar_list_events, calendar_search_events, calendar_get_event, calendar_find_occurrence, calendar_find_times, calendar_free_busy, calendar_check_times, drive_list_recent_files, drive_list_meeting_documents, drive_search_files, drive_read_file, gmail_search, gmail_read_thread, docs_read, gmail_draft, gmail_send, calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond ]
+      # Outlook reads when Microsoft 365 is connected; her scheduling writes are Google Calendar's.
+      microsoft_365?: [ calendar_list_events, calendar_get_event, outlook_search, outlook_read_thread ]
       slack?: read
       glean?: read
       apps?: [ app_view, web_view, warehouse_query ]

@@ -55,7 +55,7 @@ describe("module.yaml: the write tools are reviewed records", () => {
   const yaml = readFileSync(join(import.meta.dirname, "../../../module.yaml"), "utf8");
   const list = (tag: string) => (new RegExp(`^\\s+${tag}: \\[([^\\]]*)\\]`, "m").exec(yaml)?.[1] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   it("tags every calendar, Gmail, Docs, Sheets and Slides write destructive, and only gmail_label and gmail_mark_read unreviewed", () => {
-    expect(list("destructive").sort()).toEqual(["calendar_create_event", "calendar_delete_event", "calendar_respond", "calendar_update_event", "docs_write", "drive_create_file", "gmail_archive", "gmail_draft", "gmail_label", "gmail_mark_read", "gmail_send", "gmail_trash", "gmail_untrash", "sheets_share", "sheets_write", "slides_write"]);
+    expect(list("destructive").sort()).toEqual(["calendar_create_event", "calendar_delete_event", "calendar_respond", "calendar_update_event", "docs_write", "drive_create_file", "gmail_archive", "gmail_draft", "gmail_label", "gmail_mark_read", "gmail_restore_to_inbox", "gmail_send", "gmail_trash", "gmail_untrash", "sheets_share", "sheets_write", "slides_write"]);
     expect(list("unreviewed")).toEqual(["gmail_label", "gmail_mark_read"]);
     expect(list("write")).toEqual([]);
   });
@@ -296,7 +296,7 @@ describe("Gmail writes", () => {
         g.calls.push({ method: "GET", url });
         return Response.json({ messages: [] });
       }
-      if (url.pathname === `${GM}/threads/t1`) {
+      if (url.pathname === `${GM}/threads/t1` || url.pathname === `${GM}/threads/t1/modify`) {
         g.calls.push({ method: "GET", url });
         const format = url.searchParams.get("format");
         // `full` is the partial answer the bug trusted; `minimal` lists every id here, and the search adds none.
@@ -612,6 +612,79 @@ describe("Gmail writes", () => {
     expect(call.body).toEqual({ removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] });
     // Both labels are set in the one reviewed call: Gmail's untrash alone would not restore INBOX.
     expect(g.calls.some((c) => c.url.pathname === `${GM}/threads/t1/untrash`)).toBe(false);
+  });
+
+  it("puts an archived thread back in the Inbox with an INBOX-only modify on each reviewed message, and reads the labels back", async () => {
+    let modified = false;
+    const g = google({ ...search("m1", "m2") });
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (url.pathname === `${GM}/threads/t1`) {
+        g.calls.push({ method, url });
+        return Response.json({ id: "t1", messages: [{ id: "m1" }, { id: "m2" }] });
+      }
+      if (url.pathname === `${GM}/messages/m1/modify` || url.pathname === `${GM}/messages/m2/modify`) {
+        g.calls.push({ method, url, ...(init?.body ? { body: JSON.parse(String(init.body)) as Record<string, unknown> } : {}) });
+        modified = true;
+        return Response.json({});
+      }
+      // The read-back reads each reviewed message's own labels: only after the modify does one carry INBOX.
+      if (url.pathname === `${GM}/messages/m1` || url.pathname === `${GM}/messages/m2`) {
+        g.calls.push({ method, url });
+        return Response.json({ id: url.pathname.split("/").at(-1), threadId: "t1", labelIds: modified ? ["INBOX", "SENT"] : ["SENT"] });
+      }
+      return g.impl(input as string, init);
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    expect(await ws.gmailRestoreToInbox("t1", ["m2", "m1"])).toMatchObject({ thread_id: "t1", restored: true });
+
+    const writes = g.calls.filter((c) => c.method === "POST");
+    expect(writes.map((c) => c.url.pathname)).toEqual([`${GM}/messages/m2/modify`, `${GM}/messages/m1/modify`]);
+    // Adds INBOX only to each reviewed message: TRASH, UNREAD and every other label stay as they are. No threads.modify, which
+    // Gmail accepts on an archived thread without moving it.
+    expect(writes.map((c) => c.body)).toEqual([{ addLabelIds: ["INBOX"] }, { addLabelIds: ["INBOX"] }]);
+    expect(g.calls.some((c) => c.url.pathname === `${GM}/threads/t1/modify`)).toBe(false);
+    const readBack = g.calls.filter((c) => c.method === "GET" && c.url.pathname.startsWith(`${GM}/messages/m`)).map((c) => c.url.pathname);
+    expect(readBack).toEqual([`${GM}/messages/m2`, `${GM}/messages/m1`]);
+    expect(g.calls.filter((c) => c.method === "GET" && c.url.pathname.startsWith(`${GM}/messages/m`)).every((c) => c.url.searchParams.get("format") === "metadata")).toBe(true);
+  });
+
+  it("fails when the read-back shows the modify did not put INBOX back, rather than report a restore", async () => {
+    // Gmail answers a modify with 200 while leaving an archived thread archived; the read-back is what decides.
+    const g = google({
+      ...search("m1", "m2"),
+      [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] },
+      [`POST ${GM}/messages/m1/modify`]: {},
+      [`POST ${GM}/messages/m2/modify`]: {},
+    });
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      // Every reviewed message reads back without INBOX: the thread is still archived.
+      if (url.pathname === `${GM}/messages/m1` || url.pathname === `${GM}/messages/m2`) {
+        g.calls.push({ method: init?.method ?? "GET", url });
+        return Response.json({ id: url.pathname.split("/").at(-1), threadId: "t1", labelIds: ["SENT"] });
+      }
+      return g.impl(input as string, init);
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    await expect(ws.gmailRestoreToInbox("t1", ["m1", "m2"])).rejects.toThrow(/did not put the thread back in the Inbox/);
+    expect(g.calls.some((c) => c.method === "POST")).toBe(true);
+  });
+
+  it("refuses a restore of a thread that gained a message since it was read", async () => {
+    const g = google({
+      ...search("m1", "m2"),
+      [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] },
+      [`POST ${GM}/messages/m1/modify`]: {},
+      [`POST ${GM}/messages/m2/modify`]: {},
+    });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    await expect(ws.gmailRestoreToInbox("t1", ["m1"])).rejects.toThrow(/thread changed since you read it/);
+    expect(g.calls.some((c) => c.method === "POST")).toBe(false);
   });
 
   it("permanently deletes exactly the reviewed messages, never the thread, and trash stays the default", async () => {
@@ -1179,7 +1252,7 @@ describe("the write tools over MCP", () => {
     expect(g.calls).toHaveLength(before);
   });
 
-  it("lists gmail_archive, gmail_trash and gmail_untrash as destructive writes, gmail_label and gmail_mark_read as not", async () => {
+  it("lists gmail_archive, gmail_restore_to_inbox, gmail_trash and gmail_untrash as destructive writes, gmail_label and gmail_mark_read as not", async () => {
     const ws = new MultiWorkspace(creds(), "primary", google({}).impl);
     const server = new McpServer({ name: "t", version: "0" });
     registerWrites(server, <A,>(_name: string, fn: (w: MultiWorkspace, a: A) => Promise<unknown>) => async (a: A) => ({ content: [{ type: "text" as const, text: JSON.stringify(await fn(ws, a)) }] }));
@@ -1189,7 +1262,7 @@ describe("the write tools over MCP", () => {
     await client.connect(ct);
 
     const tools = (await client.listTools()).tools;
-    for (const name of ["gmail_archive", "gmail_trash", "gmail_untrash"]) {
+    for (const name of ["gmail_archive", "gmail_restore_to_inbox", "gmail_trash", "gmail_untrash"]) {
       const tool = tools.find((t) => t.name === name)!;
       expect(tool).toBeDefined();
       expect(tool.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });

@@ -44,7 +44,7 @@
 </div>
 <script>
 /*kit:js*/
-  const SOURCES = { google_workspace: "Email", slack: "Slack", telegram_account: "Telegram", whatsapp_account: "WhatsApp" };
+  const SOURCES = { google_workspace: "Email", microsoft_365: "Outlook", slack: "Slack", telegram_account: "Telegram", whatsapp_account: "WhatsApp" };
   const src = (c) => SOURCES[c] ?? c;
   const ACTIONS = { drop: "Set aside", leave: "Left alone", note: "Noted on its task", "route:owner": "A task for you" };
   const action = (a) => ACTIONS[a] ?? (a.startsWith("route:") ? `Handed to ${a.slice(6)}` : a);

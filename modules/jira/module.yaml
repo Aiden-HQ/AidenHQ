@@ -1,5 +1,6 @@
 name: jira
-description: "Jira and Confluence through Atlassian's remote MCP server, passed through whole, signed in as the owner on the board with the scopes the owner picks."
+title: "Jira and Confluence"
+description: "Lets your agents work in Jira and Confluence, signed in as you with the access you choose."
 requires:
   - warehouse # its source schema lives in the shared warehouse
   - board # its sign-in banner

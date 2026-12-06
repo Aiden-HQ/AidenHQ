@@ -19,7 +19,7 @@ kernel and the modules it was tested with. Third-party modules load from their o
 
 | Field | Meaning |
 |---|---|
-| `name`, `description` | Identity; shown in the catalog. |
+| `name`, `title`, `description` | Identity; shown in the catalog. `title` is the display name the board shows (the name when absent); `description` is one plain-language sentence a person reads. |
 | `requires` | Modules that must also be enabled. |
 | `roles` | `declares: [{ id, description }]`: roles this module checks (each declared by one module; never a `kernel.*` name, a write kind's or one a product module declares), which its agents hold with their own `roles:`; `requests: [kernel.<role>]`: kernel roles (the closed map `KERNEL_ROLES`, `kernel/src/kinds.ts`): a module-held one its services' token holds, an agent-held one (`kernel.fleet-admin`, `kernel.session`, …) its agents may list under `roles:`. Some are the product's own ([Control-plane capabilities](#control-plane-capabilities)). |
 | `settings` | Values the instance supplies: `required`, `default`, `values` (allowed choices). |

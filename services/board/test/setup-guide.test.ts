@@ -17,3 +17,14 @@ it("the google steps Aiden relays are the module's own, with their markers fille
   expect(guide.ways.find((w) => w.id === "personal")!.steps).toContain("**Publish app**");
   for (const w of guide.ways) expect(w.steps ?? "").not.toMatch(/\{[#a-z_]+\}/);
 });
+
+it("the slack guide carries the token steps the page shows, so Aiden can walk them", () => {
+  const yaml = parse(readFileSync(new URL("../../../modules/slack/module.yaml", import.meta.url), "utf8"));
+  const flow = { module: "slack", ...yaml.contributes["board.setup_flows"].find((f: { when?: { slack_events: string } }) => f.when?.slack_events === "socket") } as SetupFlowPoint;
+  const guide = flowGuide(flow, true) as ReturnType<typeof flowGuide> & { first?: { token: string; steps: string }; admin?: string; organisation_app?: string };
+  expect(guide.first?.token).toBe("App Configuration Token");
+  expect(guide.first?.steps).toContain("https://api.slack.com/apps");
+  expect(guide.first?.steps).toContain("Generate Token");
+  expect(guide.admin).toContain("admin");
+  expect(guide.organisation_app).toContain("#/setup/slack");
+});

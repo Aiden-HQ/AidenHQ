@@ -38,7 +38,7 @@ type Deps = {
   };
   /** `login: oidc` (oidc.ts): the provider signs the owner in; the password, authenticator and first-run routes answer 404. */
   oidc?: () => Oidc | undefined;
-  firstRun?: { ownerEmail: () => string | undefined; fields: () => SetupField[]; has: (secret: string) => boolean; save: (secret: string, value: string) => void };
+  firstRun?: { ownerEmail: () => string | undefined; ownerName?: () => string | undefined; fields: () => SetupField[]; has: (secret: string) => boolean; save: (secret: string, value: string) => void };
   ownerMessage: (b: { text?: unknown; task?: unknown }) => Promise<{ task: { identifier: string } }>;
   owner: Api;
   hosts: () => string[];
@@ -192,7 +192,7 @@ export function createAdmin(d: Deps) {
     const fixed = fr.ownerEmail();
     return doc("Create your account", `${hd("Create your account", "You will be the owner of this AidenHQ. Setup takes a few minutes.")}${msg}${form("/setup", `<input type="hidden" name="token" value="${esc(token)}">
 <label class="f"><span class="l">Email</span><input name="email" type="email" autocomplete="username" maxlength="200" required value="${esc(fixed ?? v.email ?? "")}"${fixed ? ` readonly aria-describedby="email-h"><span class="h" id="email-h">Set when AidenHQ was installed.</span>` : ">"}</label>
-<label class="f"><span class="l">Name <em>optional</em></span><input name="name" maxlength="100" autocomplete="name" placeholder="What should your agents call you?" value="${esc(v.name ?? "")}"></label>
+<label class="f"><span class="l">Name <em>optional</em></span><input name="name" maxlength="100" autocomplete="name" placeholder="What should your agents call you?" value="${esc(v.name ?? fr.ownerName?.() ?? "")}"></label>
 <label class="f"><span class="l">Password</span><input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required><span class="h">At least 12 characters.</span></label>
 <button class="btn primary block" data-pending="Creating account…">Create account</button>`, null, "card form")}<p class="foot">Next: an authenticator app, then your Home.</p>`, null, { step: 1 });
   };
@@ -273,7 +273,7 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
     const finishForm = (inner: string, label: string, primary: boolean) => form("/setup/model", `<input type="hidden" name="provider" value="${esc(x.id)}"><input type="hidden" name="action" value="finish">${sw}${inner}<button class="btn block${primary ? " primary" : ""}" data-pending="Checking…">${label}</button>`, s, "form");
     const input = way ? `<label class="f"><span class="sr">${esc(way.label)}</span><input name="paste" type="${way.type}" autocomplete="off" maxlength="2000" placeholder="${esc(way.placeholder)}" required>${way.help ? `<span class="h">${esc(way.help)}</span>` : ""}</label>` : "";
     const cap = m().billing(x.id) === "metered" && m().dayCap() ? `<p class="foot small">AidenHQ stops at $${m().dayCap()}/day, whatever the key allows. Change models and limits anytime in Settings.</p>` : `<p class="foot small">Change models anytime in Settings.</p>`;
-    if (via.paste === "key" && via.url) return modelDoc(`Connect ${x.label}`, `${backLink(all)}${hd(`Connect ${esc(x.label)}`, esc(x.blurb))}${msg}<section class="card form"><a class="btn primary block" href="${esc(via.url)}">Continue with ${esc(x.label)}</a><p class="foot small">Sign in (or make an account) and approve: you come straight back here.</p></section><section class="card form"><h2>Or paste a key you have</h2>${finishForm(input, "Save and continue", false)}</section>${cap}`, s);
+    if (via.paste === "key" && via.url) return modelDoc(`Connect ${x.label}`, `${backLink(all)}${hd(`Connect ${esc(x.label)}`, esc(x.blurb))}${msg}<section class="card form"><a class="btn primary block" href="${esc(via.url)}">Sign in at ${esc(x.label)}</a><p class="foot small">Sign in (or make an account) and approve: you come straight back here.</p></section><section class="card form"><h2>Or paste a key you have</h2>${finishForm(input, "Save and continue", false)}</section>${cap}`, s);
     if (via.paste === "key") return modelDoc(`Connect ${x.label}`, `${backLink(all)}${hd(`Connect ${esc(x.label)}`, "One key runs your agents, and you pay only for what they use.")}${msg}<section class="card">${finishForm(`<ol class="how num"><li><b>Make a key</b><span>${esc(x.blurb)}</span></li><li><b>${esc(way!.label)}</b>${input}</li></ol>`, "Save and continue", true)}${cap}</section>`, s);
     const open = via.url ? `<a class="btn primary sm" href="${esc(via.url)}" target="_blank" rel="noopener">Sign in to ${esc(x.label)}${icon.ext}</a>${privacyLine(x)}` : privacyLine(x);
     return modelDoc(`Sign in to ${x.label}`, `${backLink(all)}${hd(`Sign in to ${esc(x.label)}`, way ? "Sign in on its site, then bring back what it shows you." : esc(x.blurb))}${msg}<section class="card">${finishForm(`<ol class="how num"><li><b>Sign in</b>${open}</li>${way ? `<li><b>${esc(way.label)}</b>${input}</li>` : ""}</ol>`, way ? "Continue" : "Check again", !via.url)}</section>`, s);

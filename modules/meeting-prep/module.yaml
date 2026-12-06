@@ -1,4 +1,5 @@
 name: meeting-prep
+title: "Meeting prep"
 kind: recipe
 description: "Through the working day, a one-pager before each meeting in the next two hours: who is in it, what changed since last time, and what to decide."
 requires: [ chief-of-staff ]

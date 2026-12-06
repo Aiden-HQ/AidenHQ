@@ -1,5 +1,6 @@
 name: engineering
-description: The Engineer agent for coding jobs (code, apps, the fleet's own setup and the product), run by the kernel in an engineer computer (OpenRouter models on Codex through the model gateway).
+title: "Engineer"
+description: "The Engineer agent for coding jobs: code, apps, your fleet's own setup and the product, run in a sandboxed computer."
 requires:
   - engine
   - codehost # each repo is hosted by the provider that owns its org

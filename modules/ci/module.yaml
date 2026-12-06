@@ -1,5 +1,6 @@
 name: ci
-description: "Self-hosted GitHub Actions runners (labels self-hosted, aidenhq) for the fleet org's app repos and any other org the owner's GitHub sign-in registers runners in (the product repo's): one fresh container per job."
+title: "Build runners"
+description: "Runs your repositories' GitHub Actions checks on this server, each job in a fresh container."
 # The self-hosted Actions runner, on_demand: `docker compose up` never starts it; each aidenhq-ci-runner@[<org>-]<n> unit (ops/ci-runner.sh) runs
 # `docker compose run --rm ci-runner`, so every job gets a new container that registers ephemerally, runs one job and is removed (README, "How it runs").
 # It gets only a one-hour registration token (RUNNER_TOKEN, minted on the host through the kernel's runner_token op): no host mounts, no docker socket,

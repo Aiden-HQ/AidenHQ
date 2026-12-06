@@ -1,5 +1,6 @@
 name: grading
-description: "Completion checks as housekeeping: a delegated task's rubric, one check of it after the task closes (read from the agent's own report), and the result on the board. Nothing is held or sent back. In the default bundle."
+title: "Task checks"
+description: "Checks that finished tasks did what was asked, once the task closes, and shows the result on the board. Nothing is held back or sent back."
 license: MIT
 # The service polls its open rubrics (service/src/check.ts): once a task is done, one model pass reads the rubric and the agent's report (kernel.cp-read), with a
 # grader token billed to the task (kernel.grader); an unmet criterion sends the delegating agent one wake notice (kernel.wake). It never writes to the control plane.

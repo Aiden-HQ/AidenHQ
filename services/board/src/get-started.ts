@@ -28,7 +28,7 @@ const EMPTY: Saved = { skipped: [], dismissed: false, tips: { hidden: false, dis
 /** The live state each step is derived from. */
 export interface Facts {
   model: { ready: boolean; state: "ready" | "quota" | "auth" };
-  /** The recommended teammate (null: none to offer) and whether its start ran. */
+  /** The recommended teammate (null: none has its sources connected yet, so the step asks to connect one) and whether its start ran. */
   teammate: { row: HireRow; started: boolean; look: TrialState } | null;
   /** notify_transports: the owner's own choice is in instance.yaml. */
   reach: { set: boolean; transports: string[] };
@@ -45,8 +45,8 @@ export interface GetStarted {
 }
 
 export function derive(facts: Facts, saved: Saved, legacyFinished: boolean): GetStarted {
-  const done: Record<StepId, boolean> = { model: facts.model.ready, teammate: facts.teammate?.started ?? true, reach: facts.reach.set };
-  const steps = STEPS.filter((id) => id !== "teammate" || facts.teammate).map((id) => ({ id, state: (done[id] ? "done" : saved.skipped.includes(id) && SKIPPABLE.includes(id) ? "skipped" : "todo") as StepState }));
+  const done: Record<StepId, boolean> = { model: facts.model.ready, teammate: facts.teammate?.started ?? false, reach: facts.reach.set };
+  const steps = STEPS.map((id) => ({ id, state: (done[id] ? "done" : saved.skipped.includes(id) && SKIPPABLE.includes(id) ? "skipped" : "todo") as StepState }));
   const phase = legacyFinished || saved.dismissed ? "hidden" : steps.some((s) => s.state === "todo") ? "open" : "done";
   const t = facts.teammate;
   return {

@@ -79,9 +79,9 @@ async function judgeReader(): Promise<{ after?: number; paused?: boolean }> {
   return { after: r?.after, paused: r?.paused };
 }
 
-/** Open tasks the agent filed before (today's markers: gmail:, slack:, telegram:, whatsapp:) become the conversations' open tasks, read at every start, so a later message is noted on them and a removed label closes them. */
+/** Open tasks the agent filed before (today's markers: gmail:, outlook:, slack:, telegram:, whatsapp:) become the conversations' open tasks, read at every start, so a later message is noted on them and a removed label closes them. */
 async function rebuildMarkers() {
-  for (const family of ["gmail:", "slack:", "telegram:", "whatsapp:"]) {
+  for (const family of ["gmail:", "outlook:", "slack:", "telegram:", "whatsapp:"]) {
     const { tasks } = (await kernel.call("GET", `/v1/tasks?source=${encodeURIComponent(family)}`)) as { tasks: { id: string; source: string }[] };
     store.tx(() => {
       for (const t of tasks) {

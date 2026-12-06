@@ -25,8 +25,8 @@ export function createJudgment(store: Store) {
     store.enqueue("event", `event:jb:${batch}:${announce}`, { connection: "intake", resource: "queue", kind: "judgment", id: announce ? `jb:${batch}:${announce}` : `jb:${batch}`, data: { batch, items: n } }, at);
   /**
    * A message's own time when its source carries it: a Slack event's id ends in the message's `ts` (its epoch), after the
-   * channel (and, from an extra workspace, its team), and a reaction's after its kind. Other sources put no send time in the
-   * event, so the log's `at` (when it was ingested) is all the queue has, and a source that lists late then compares by ingest
+   * channel (and, from an extra workspace, its team), and a reaction's after its kind. Outlook carries it as `data.sent_at`. Other
+   * sources put no send time in the event, so the log's `at` (when it was ingested) is all the queue has, and a source that lists late then compares by ingest
    * order, the best available.
    */
   const messageAt = (ev: Ev): number => {
@@ -34,6 +34,9 @@ export function createJudgment(store: Store) {
       const ts = ev.id.split(":").reverse().find((p) => /^\d{10}(\.\d{1,6})?$/.test(p));
       if (ts) return Math.round(Number(ts) * 1000);
     }
+    // A source that carries the message's own send time (Outlook's data.sent_at) is compared by it.
+    const sent = typeof ev.data?.sent_at === "string" ? Date.parse(ev.data.sent_at) : NaN;
+    if (Number.isFinite(sent)) return sent;
     return ev.at ? Date.parse(ev.at) : NaN;
   };
   /**
