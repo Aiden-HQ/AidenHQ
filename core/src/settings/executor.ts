@@ -2,7 +2,8 @@ import { z } from "zod";
 import { AgentId, Authority, refuse, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { holds } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { canonical, type Executor, type ToolCall, type ToolPorts } from "../writes/index.ts";
+import { canonicalJson } from "@aidenhq/core-sdk";
+import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
 import { rate, validateSettings } from "./authority.ts";
 import { Subject, withDecision } from "./decide.ts";
 import type { SettingsPorts } from "./kinds.ts";
@@ -150,7 +151,7 @@ const Claimant = z.object({ agent_id: AgentId, task_id: z.uuid().brand<"TaskId">
           const bad = await claimantRefusal(tx, ws, row.claimed_by ?? row.attempt_id, w.tool);
           if (bad) return { outcome: "failed" as const, error: bad };
           if ("kind" in now$) return { outcome: "failed" as const, error: `${now$.code}: ${now$.why}` };
-          if (now$.rating !== args.bound.rating || canonical(now$.effective) !== canonical(args.bound.effective)) {
+          if (now$.rating !== args.bound.rating || canonicalJson(now$.effective) !== canonicalJson(args.bound.effective)) {
             return { outcome: "failed" as const, error: `rating_changed: ${args.changes.map((ch) => JSON.stringify(ch.subject)).join(", ")} changed since it was reviewed (now ${now$.rating}): file the change again` };
           }
           const saved = await save(

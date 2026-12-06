@@ -3,8 +3,9 @@ import { z } from "zod";
 import { effectKey, type StepCtx } from "../../src/engine/index.ts";
 import { AttemptId, UserId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { comment, assign, type AttemptCtx } from "../../src/work/index.ts";
+import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
-import { canonical, type Decider, type Executor, type ReviewHook, type ToolPorts, type ToolResult } from "../../src/writes/index.ts";
+import { type Decider, type Executor, type ReviewHook, type ToolPorts, type ToolResult } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -173,7 +174,7 @@ test("the digest covers the rendered request", async () => {
   const { task, seen } = await setup({ access: "destructive", tools });
   await done(task);
   const [row] = await writes(task);
-  const digest = (o: unknown) => createHash("sha256").update(canonical(o)).digest("hex");
+  const digest = (o: unknown) => createHash("sha256").update(canonicalJson(o)).digest("hex");
   expect(row.digest).toBe(digest({ connection: "chat", tool: "send", account: "work", args: row.args, rendered: row.rendered }));
   expect(row.digest).not.toBe(digest({ connection: "chat", tool: "send", account: "work", args: row.args }));
   expect(seen[0]?.write).toMatchObject({ account: "work", rendered: { method: "POST", path: "/send" } });
@@ -252,7 +253,7 @@ test("a recent claim from another attempt of the item is left to its sender", as
     await w.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence) values ($1, $2, $3, $4, $2, $5, 'owner', $6, 1)", [w.ws, id, agent, task, item, state]);
   await w.q("update core.pending set live_run = $3 where agent_id = $1 and task_id = $2", [agent, task, newer]);
   const call = { connection: "chat", tool: "send", args: { text: "once" } };
-  const digest = createHash("sha256").update(canonical({ connection: call.connection, tool: call.tool, args: call.args })).digest("hex");
+  const digest = createHash("sha256").update(canonicalJson({ connection: call.connection, tool: call.tool, args: call.args })).digest("hex");
   await w.q(
     "insert into core.writes (workspace_id, attempt_id, claimed_by, task_id, agent_id, connection, tool, args, digest, effect_key, authority, state) values ($1, $2, $2, $3, $4, 'chat', 'send', $5, $6, $7, 'owner', 'sending')",
     [w.ws, older, task, agent, JSON.stringify(call.args), digest, effectKey(item, "send")],

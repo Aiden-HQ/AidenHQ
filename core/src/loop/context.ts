@@ -1,3 +1,4 @@
+import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { Actor, Input, type AttemptRef, type UserId } from "../kinds/index.ts";
@@ -251,7 +252,7 @@ export async function ensureContext(tx: Tx, ref: Ref, d: ContextDeps): Promise<{
   const at = d.now();
   const { context, chat } = await loadContext(tx, ref, d, at);
   const r = render(context, { chat });
-  const tools = canonical(r.tools);
+  const tools = canonicalJson(r.tools);
   const rev = createHash("sha256").update(r.instructions).update(tools).digest("hex");
   await tx.query("insert into core.context_prefixes (workspace_id, rev, instructions, tools) values ($1, $2, $3, $4) on conflict do nothing", [ref.ws, rev, r.instructions, tools]);
   await tx.query("insert into core.contexts (workspace_id, work_item, prefix_rev, tail, at) values ($1, $2, $3, $4, $5) on conflict do nothing", [
@@ -283,11 +284,4 @@ export async function readContext(tx: Tx, ref: Ref): Promise<{ instructions: str
   if (!rows[0]) throw new Error(`no context for ${workItem}`);
   const r = Persisted.parse(rows[0]);
   return { instructions: r.instructions, tools: r.tools, input: r.tail, at: r.at };
-}
-
-// JSON with object keys sorted at every level: the prefix rev hashes content, never key order.
-function canonical(v: unknown): string {
-  return JSON.stringify(v, (_k, x: unknown) =>
-    x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x,
-  );
 }
