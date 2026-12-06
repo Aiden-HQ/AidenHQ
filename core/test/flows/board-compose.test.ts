@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
+import { firstRunRoutes, issueSetupLink } from "../../src/board/index.ts";
 import { world } from "../fixture.ts";
 import { hostWorld } from "../modhost-world.ts";
 
@@ -73,4 +74,25 @@ test("with the module host, 3a's sign-in routes and the Board answer on the same
   const session = await fetch(`${http.url}/api/session`);
   expect(session.status).toBe(401);
   expect(await session.json()).not.toHaveProperty("kind");
+});
+
+test("first run is mounted on the Board's listener: a setup link makes the owner, a session and the vault key", async () => {
+  const vault = new Map<string, string>();
+  const w = await world({ board: { listen: { port: 0, hostname: "127.0.0.1" }, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault: { put: (n, v) => void vault.set(n, v) } }) } });
+  cleanups.push(() => w.close());
+  const http = w.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
+  const link = await issueSetupLink(w.core.store, w.ws, {});
+  const token = new URL(`http://x${link.path}`).searchParams.get("token") ?? "";
+  const post = (path: string, body: object) => fetch(`${http.url}/v1/firstrun/${path}`, { method: "POST", headers: { "content-type": "application/json", origin: http.url }, body: JSON.stringify({ token, ...body }) });
+  expect((await (await fetch(`${http.url}/v1/firstrun/state?token=${token}`)).json())).toMatchObject({ step: "account" });
+  expect((await post("account", { email: owner.email, name: owner.name, password: owner.password })).status).toBe(200);
+  const t = (await (await post("totp", { password: owner.password })).json()) as { uri: string };
+  const totp = await createOTP(base32.decode(new URL(t.uri).searchParams.get("secret") ?? "")).totp();
+  const done = await post("finish", { password: owner.password, totp_code: totp, openrouter_key: "sk-or-test-key-0123456789" });
+  expect(done.status).toBe(200);
+  expect(vault.get("openrouter_key")).toBe("sk-or-test-key-0123456789");
+  const cookie = done.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
+  expect((await fetch(`${http.url}/api/session`, { headers: { cookie } })).status).toBe(200);
 });

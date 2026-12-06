@@ -28,7 +28,7 @@ export type BoardOpts = {
   search?: { model?: string; embed?: SearchPorts["embed"] };
   pingMs?: number;
   // More routes on the Board's gate (first run, today), beside sign-in's and the live streams.
-  routes?: AnyRoute[];
+  routes?: (p: Parts & { ws: WorkspaceId }) => AnyRoute[];
 };
 
 type Parts = {
@@ -101,7 +101,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider } : {}),
     }),
-    ...(o.routes ?? []),
+    ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];
   mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes });
