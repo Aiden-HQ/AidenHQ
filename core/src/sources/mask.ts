@@ -48,3 +48,16 @@ export function maskSecrets(text: string, found?: (original: string) => void): s
     .replace(BEARER, (_m, scheme: string, value: string) => `${scheme} ${hide(value)}`)
     .replace(JSON_SECRET, (_m, name: string, value: string) => `${name}"${hide(value.slice(1, -1))}"`);
 }
+
+// Code or a placeholder naming a credential is not one: `token: ${process.env.GITHUB_TOKEN}`, `password: <your-password>`,
+// `secret: "{{ .Values.secret }}"`, `api_key: config.apiKey` (legacy kernel/src/mask-secrets.ts).
+const REFERENCE = /^(?:\$\{[^{}]*\}$|\$[A-Z_][A-Z0-9_]*$|\$\(|%[A-Za-z_]\w*%|\{\{|<[^<>]*>$|(?:process|import|os|env|config|settings|options|props|this|ctx|context|secrets|secret|vars)\.[A-Za-z_$][\w$.]*$)/;
+const isReference = (value: string) => REFERENCE.test(/^["'`]/.test(value) ? value.slice(1, -1) : value);
+
+/** Whether text holds a literal credential (legacy's gate on proposed code): a known key shape, or an assignment to a
+ *  credential name whose value is not a reference. */
+export function secretIn(text: string): boolean {
+  if (PATTERNS.some((p) => new RegExp(p.source, p.flags.replace("g", "")).test(text))) return true;
+  for (const m of text.matchAll(ASSIGNMENT)) if (!isReference(m[2] ?? "")) return true;
+  return false;
+}

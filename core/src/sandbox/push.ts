@@ -190,9 +190,15 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     return row.success && writeDigest(row.data) === row.data.digest ? row.data : undefined;
   }
 
+  // A task whose code ran from outside the repository publishes nothing, a proposal included [R:core.box-no-credentials].
+  async function untrustedTask(ws: WorkspaceId, task: string): Promise<Refusal | undefined> {
+    const { rowCount } = await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [ws, task]);
+    return rowCount ? refuse("untrusted_session", "this task ran code from outside the repository: it publishes nothing") : undefined;
+  }
+
   async function prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal> {
-    // A module proposal is the owner's (its owner tool) or an agent's; the write record has authorized either.
-    if (c.tool === "propose_module") return propose.prepare(c.ws, c.args);
+    // A module proposal is the owner's (its owner tool, no task) or an agent's; an agent's task must be trusted.
+    if (c.tool === "propose_module") return (ref && (await untrustedTask(c.ws, ref.task))) ?? propose.prepare(c.ws, c.args);
     if (!ref) return refuse("not_allowed", "a push is an agent's, from its own session");
     if (c.tool !== "push" && c.tool !== "push_reviewed") return refuse("unknown_tool", `no code tool ${c.tool}`);
     const args = PushArgs.safeParse(c.args);
@@ -225,10 +231,12 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   }
 
   // A proposal's one commit, sent only while the instance's main is at its base, never past the preflight window.
-  async function sendProposal(w: Parameters<Executor["execute"]>[0], p: ProposePrepared): ReturnType<Executor["execute"]> {
+  async function sendProposal(w: Parameters<Executor["execute"]>[0], p: ProposePrepared, task: string | null): ReturnType<Executor["execute"]> {
     const notAfter = Date.now() + PREFLIGHT_MS;
     let token: string;
     try {
+      const untrusted = task ? await untrustedTask(w.ws, task) : undefined;
+      if (untrusted) return { outcome: "failed", error: untrusted.why };
       const r = await propose.ready(w.ws, p);
       if ("kind" in r) return { outcome: "failed", error: r.why };
       if (r.already) return { outcome: "delivered", result: { repo: p.repo, branch: p.branch, commit: p.expected } };
@@ -236,9 +244,11 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     } catch (e) {
       return { outcome: "failed", error: `nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}` };
     }
-    const out = await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter);
+    const gate = async () => (task ? (await untrustedTask(w.ws, task))?.why : undefined);
+    const out = await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter, gate);
     if (out !== "pushed") {
-      if ("rejected" in out) return { outcome: "failed", error: "the instance's main moved, so nothing landed: propose again on the new base" };
+      if ("refused" in out) return { outcome: "failed", error: out.refused };
+      if ("rejected" in out) return { outcome: "failed", error: `the instance repository refused the commit, so nothing landed (${out.rejected.slice(0, 200)}): if its main moved, propose again on the new base` };
       if (!(await propose.landed(p).catch(() => false))) return { outcome: "unknown", why: "the commit's answer was lost" };
     }
     return { outcome: "delivered", result: { repo: p.repo, branch: p.branch, commit: p.expected } };
@@ -249,7 +259,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       if (w.tool === "propose_module") {
         const r = await stored(w.ws, { writeId: w.writeId });
         const p = r && r.tool === w.tool ? ProposePrepared.safeParse(r.args) : undefined;
-        return p?.success ? sendProposal(w, p.data) : { outcome: "failed", error: "the stored request no longer matches what was authorized" };
+        return p?.success && r ? sendProposal(w, p.data, r.task_id) : { outcome: "failed", error: "the stored request no longer matches what was authorized" };
       }
       const notAfter = Date.now() + PREFLIGHT_MS;
       // Until git.push runs nothing can have reached the remote, so any refusal or error before it is a definite failure.

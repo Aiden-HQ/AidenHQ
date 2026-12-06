@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { maskSecrets } from "../sources/index.ts";
+import { parseManifest } from "@aidenhq/core-sdk";
+import { secretIn } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import type { CodeHost } from "./codehost.ts";
 import type { GitCache } from "./git.ts";
@@ -32,10 +33,21 @@ export function proposalRefusal(p: z.infer<typeof ProposeArgs>): Refusal | undef
   if (!NAME.test(p.name)) return refuse("bad_proposal", "name: lowercase letters, digits and hyphens, at most 41 characters");
   if (!SHA.test(p.base)) return refuse("bad_proposal", "base: the 40-character commit build_guide named as the instance's main");
   if (!p.plan.trim() || p.plan.length > LIMITS.plan || !TEXT.test(p.plan)) return refuse("bad_proposal", `plan: one page of text, at most ${LIMITS.plan} characters`);
-  if (maskSecrets(p.plan) !== p.plan) return refuse("bad_proposal", "plan: holds what looks like a credential: the plan is written into the module and shown on the card");
+  if (secretIn(p.plan)) return refuse("bad_proposal", "plan: holds what looks like a credential: the plan is written into the module and shown on the card");
   const paths = Object.keys(p.files);
   if (!paths.length || paths.length > LIMITS.files) return refuse("bad_proposal", `files: one to ${LIMITS.files} files`);
-  if (typeof p.files["module.yaml"] !== "string") return refuse("bad_proposal", "files: a module has a module.yaml");
+  // A module the core loads: its protocol 2 manifest, named as its folder.
+  const yaml = p.files["manifest.yaml"];
+  if (typeof yaml !== "string") return refuse("bad_proposal", "files: a module has a manifest.yaml");
+  let raw: unknown;
+  try {
+    raw = Bun.YAML.parse(yaml);
+  } catch (e) {
+    return refuse("bad_proposal", `manifest.yaml: not YAML (${e instanceof Error ? e.message.slice(0, 200) : String(e)})`);
+  }
+  const m = parseManifest(raw, "local");
+  if (!m.ok) return refuse("bad_proposal", `manifest.yaml: ${m.errors.join("; ").slice(0, 500)}`);
+  if (m.manifest.name !== p.name) return refuse("bad_proposal", `manifest.yaml names ${m.manifest.name}, not ${p.name}`);
   if (PLAN_FILE in p.files) return refuse("bad_proposal", `${PLAN_FILE}: the plan is written there; send it as plan`);
   let total = 0;
   for (const rel of paths) {
@@ -43,7 +55,7 @@ export function proposalRefusal(p: z.infer<typeof ProposeArgs>): Refusal | undef
     if (rel.includes("\\") || rel.startsWith("/") || !MODULE_FILE.test(`modules/${p.name}/${rel}`)) return refuse("bad_proposal", `${rel.slice(0, 120)}: not a file of a module (a relative path of plain names; no hidden file, node_modules or dist)`);
     if (!TEXT.test(text)) return refuse("bad_proposal", `${rel}: text only (a binary file can't be proposed)`);
     if (text.length > LIMITS.file) return refuse("bad_proposal", `${rel}: over ${LIMITS.file} characters`);
-    if (maskSecrets(text) !== text) return refuse("bad_proposal", `${rel}: holds what looks like a credential. Keep secrets out of code: the module declares a secret by name and the owner sets its value on the board`);
+    if (secretIn(text)) return refuse("bad_proposal", `${rel}: holds what looks like a credential. Keep secrets out of code: the module declares a secret by name and the owner sets its value on the board`);
     total += text.length;
   }
   if (total > LIMITS.total) return refuse("bad_proposal", `files: ${total} characters in all, over ${LIMITS.total}`);
@@ -94,7 +106,7 @@ export function proposeModule(d: ProposeDeps) {
       if ((await d.git.resolve(p.repo, `refs/heads/${p.branch}`)) === p.expected) return { already: true };
       const b = await build(ws, p);
       if ("kind" in b) return b;
-      if (b.expected !== p.expected) return refuse("changed", "the proposal no longer builds the commit it was filed with");
+      if (b.repo !== p.repo || b.branch !== p.branch || b.expected !== p.expected) return refuse("changed", "the proposal no longer builds the commit it was filed with, on the branch it was filed for");
       return { already: false };
     },
     // Delivered when the instance's main holds the expected commit, at its tip or anywhere in its history.

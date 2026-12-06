@@ -390,13 +390,15 @@ test("a module proposal writes only its module path at its base", async () => {
   const inst = join(r.remotes, "instance.git");
   const main = async () => (await git(r.dir, "--git-dir", inst, "rev-parse", "main")).trim();
   const base = await main();
-  const kit = { "module.yaml": "name: kit\n", "skills/hello/SKILL.md": "# hello\n" };
+  const kit = { "manifest.yaml": "protocol: 2\nname: kit\ntitle: Kit\ndescription: A proposed module.\n", "skills/hello/SKILL.md": "# hello\n", "src/client.ts": "const token = context.account.accessToken;\n" };
   const proposal = (o: object = {}) => ({ name: "kit", base, files: kit, plan: "Add kit.", ...o });
   await p.push(
     { name: "outside", tool: "propose_module", args: proposal({ files: { ...kit, "../../instance.yaml": "x" } }) },
     { name: "secret", tool: "propose_module", args: proposal({ files: { ...kit, "x.ts": `const k = "${"sk-or-" + "a".repeat(40)}";` } }) },
     { name: "stale", tool: "propose_module", args: proposal({ base: "1".repeat(40) }) },
+    { name: "misnamed", tool: "propose_module", args: proposal({ files: { ...kit, "manifest.yaml": "protocol: 2\nname: other\ntitle: O\ndescription: O.\n" } }) },
   );
+  expect(code(p.got.get("misnamed"))).toBe("bad_proposal");
   expect(code(p.got.get("outside"))).toBe("bad_proposal");
   expect(code(p.got.get("secret"))).toBe("bad_proposal");
   expect(code(p.got.get("stale"))).toBe("base_moved");
@@ -405,17 +407,28 @@ test("a module proposal writes only its module path at its base", async () => {
   expect(code(p.got.get("ok"))).toBe("ok");
   const landed = await main();
   expect(await git(r.dir, "--git-dir", inst, "rev-parse", `${landed}^`)).toBe(base);
-  expect((await git(r.dir, "--git-dir", inst, "diff", "--name-only", base, landed)).split("\n").sort()).toEqual(["modules/kit/PLAN.md", "modules/kit/module.yaml", "modules/kit/skills/hello/SKILL.md"]);
+  expect((await git(r.dir, "--git-dir", inst, "diff", "--name-only", base, landed)).split("\n").sort()).toEqual(["modules/kit/PLAN.md", "modules/kit/manifest.yaml", "modules/kit/skills/hello/SKILL.md", "modules/kit/src/client.ts"]);
   // The write bound the commit before sending, and status finds it in history even after the main moved on.
   const [row] = await r.x.q("select effect_key, args from core.writes where connection = 'code' and tool = 'propose_module' and state = 'delivered'");
   expect(row.args.expected).toBe(landed);
-  await git(r.work, "push", "-q", "-f", inst, `${base}:refs/heads/side`);
+  // Main moves past the proposal: a child commit on top of it.
+  const clone = join(r.dir, "inst-clone");
+  await git(r.dir, "clone", "-q", inst, clone);
+  await git(clone, "commit", "-q", "--allow-empty", "-m", "later");
+  await git(clone, "push", "-q", "origin", "HEAD:main");
+  expect(await main()).not.toBe(landed);
   const exec = codePush({ store: r.x.core.store, git: gitCache(r.dir, r.codeHost), codeHost: r.codeHost, launcher: launcherClient({ url: r.launcherUrl, key: () => "k" }), facts: openPrFacts(r.codeHost), scope: { ...r.scope, ...r.publish } }).executor;
   expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toMatchObject({ state: "delivered" });
   // A proposal on the old base now is refused, and a plain push to the instance repo stays refused.
+  const moved = await main();
   await p.push({ name: "again", tool: "propose_module", args: proposal({ plan: "Again." }) });
   expect(code(p.got.get("again"))).toBe("base_moved");
-  expect(await main()).toBe(landed);
+  expect(await main()).toBe(moved);
+  // A task that ran code from outside the repository proposes nothing.
+  await r.x.db.owner.pool.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'test') on conflict do nothing", [r.x.ws, p.task]);
+  await p.push({ name: "untrusted", tool: "propose_module", args: proposal({ base: moved, plan: "Untrusted." }) });
+  expect(code(p.got.get("untrusted"))).toBe("untrusted_session");
+  expect(await main()).toBe(moved);
 }, 60_000);
 
 test("an official module's name is never proposed", async () => {
@@ -423,6 +436,6 @@ test("an official module's name is never proposed", async () => {
   const p = await pusher(r);
   await r.x.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded') on conflict do nothing", [r.x.ws]);
   const base = (await git(r.dir, "--git-dir", join(r.remotes, "instance.git"), "rev-parse", "main")).trim();
-  await p.push({ name: "o", tool: "propose_module", args: { name: "github", base, files: { "module.yaml": "name: github\n" }, plan: "x" } });
+  await p.push({ name: "o", tool: "propose_module", args: { name: "github", base, files: { "manifest.yaml": "protocol: 2\nname: github\ntitle: G\ndescription: G.\n" }, plan: "x" } });
   expect(code(p.got.get("o"))).toBe("official_module");
 }, 60_000);
