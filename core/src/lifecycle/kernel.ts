@@ -64,6 +64,8 @@ export async function runKernel(env: Env): Promise<void> {
   const sandbox = detectSandbox();
   // No worker may run unsandboxed: without a sandbox the kernel never reports prepared.
   if ("unavailable" in sandbox) throw new Error(sandbox.unavailable);
+  // The development sandbox (macOS) runs official code unsandboxed: the kernel entry accepts only the real one.
+  if (sandbox.sandbox.kind !== "bwrap") throw new Error("the kernel needs the bubblewrap sandbox; the development sandbox is for tests only");
 
   const vault = fileVault(env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets");
   const secret = (name: string) => {

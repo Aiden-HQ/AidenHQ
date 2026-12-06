@@ -25,7 +25,8 @@ export function createLifecycle(store: Store, release: string, o: { backstopMs?:
   let waiting: Promise<void> | undefined;
   let stopWaiting: (() => Promise<void>) | undefined;
   const check = async () => {
-    if (!open) open = (await store.pool.query("select 1 from core_meta.reopened where release = $1", [release])).rowCount === 1;
+    // Only ever set: a slower check that saw no row never undoes one that did.
+    if (!open && (await store.pool.query("select 1 from core_meta.reopened where release = $1", [release])).rowCount === 1) open = true;
     return open;
   };
   return {

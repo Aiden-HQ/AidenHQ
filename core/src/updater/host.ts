@@ -17,15 +17,13 @@ export type Result = { code: number; out: string; err: string };
 export type Exec = (argv: string[], o?: { stdinFile?: string; stdoutFile?: string; timeoutMs?: number }) => Promise<Result>;
 
 export const exec: Exec = async (argv, o = {}) => {
-  const p = Bun.spawn(argv, {
-    stdin: o.stdinFile ? Bun.file(o.stdinFile) : "ignore",
-    stdout: o.stdoutFile ? Bun.file(o.stdoutFile) : "pipe",
-    stderr: "pipe",
-  });
+  const stdin = o.stdinFile ? Bun.file(o.stdinFile) : "ignore";
+  const p = o.stdoutFile ? Bun.spawn(argv, { stdin, stdout: Bun.file(o.stdoutFile), stderr: "pipe" }) : Bun.spawn(argv, { stdin, stdout: "pipe", stderr: "pipe" });
   const timer = o.timeoutMs ? setTimeout(() => p.kill(9), o.timeoutMs) : undefined;
-  const [out, err, code] = await Promise.all([o.stdoutFile ? Promise.resolve("") : new Response(p.stdout as ReadableStream).text(), new Response(p.stderr).text(), p.exited]);
+  const out = typeof p.stdout === "number" ? Promise.resolve("") : new Response(p.stdout).text();
+  const [text, err, code] = await Promise.all([out, new Response(p.stderr).text(), p.exited]);
   clearTimeout(timer);
-  return { code, out, err };
+  return { code, out: text, err };
 };
 
 export type DockerHostOpts = {
@@ -143,7 +141,8 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       const before = existsSync(file) ? readFileSync(file, "utf8") : "";
       const after = mergeDaemon(before, runscPath);
       if (after === before) return false;
-      writeWhole(file, after);
+      // The file keeps its own mode (it may hold a proxy credential); a new one is 0600.
+      writeWhole(file, after, existsSync(file) ? statSync(file).mode & 0o777 : 0o600);
       await ok(["systemctl", "reload", "docker"], "reloading docker for daemon.json");
       return true;
     },
@@ -171,10 +170,12 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       mkdirSync(paths.dumps, { recursive: true, mode: 0o700 });
       rmSync(partial, { force: true });
       try {
-        await inPg(`pg_dump -Fc -U ${USER} ${DB}`, "pg_dump", { stdoutFile: partial });
+        await inPg(`pg_dump -Fc -C -U ${USER} ${DB}`, "pg_dump", { stdoutFile: partial });
         fsyncPath(partial);
         if (statSync(partial).size === 0) throw new Error("pg_dump wrote nothing");
         await ok([...compose, "exec", "-T", pgService, "pg_restore", "--list"], "checking the dump with pg_restore --list", { stdinFile: partial });
+        // The table of contents can be whole while the data after it is cut short: decode the whole archive too.
+        await ok([...compose, "exec", "-T", pgService, "pg_restore", "--file=/dev/null"], "decoding the dump's data with pg_restore", { stdinFile: partial });
         renameSync(partial, dumpFile);
         fsyncPath(paths.dumps);
       } catch (e) {
@@ -186,8 +187,9 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind.
     async restoreDump() {
       if (!existsSync(dumpFile)) throw new Error(`there is no dump at ${dumpFile} to restore`);
-      await inPg(`dropdb -U ${USER} --force --if-exists ${DB} && createdb -U ${USER} ${DB}`, "recreating the database");
-      await inPg(`pg_restore -U ${USER} -d ${DB} --exit-on-error`, "pg_restore", { stdinFile: dumpFile });
+      await inPg(`dropdb -U ${USER} --force --if-exists ${DB}`, "dropping the database");
+      // --create from the maintenance database recreates the database with its archived privileges (migration 0002 revokes PUBLIC's CONNECT).
+      await inPg(`pg_restore -U ${USER} -d postgres --create --exit-on-error`, "pg_restore", { stdinFile: dumpFile });
     },
 
     async migrate(image) {
@@ -202,8 +204,9 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     async installedSchema() {
       // Two statements: a relation that does not exist fails at parse time, so its absence is checked first.
       const psql = `psql -U ${USER} -d ${DB} -tAc`;
+      // A failed first query is an error, never "absent": only an explicit `f` reads as schema 0.
       const r = await inPg(
-        `if [ "$(${psql} "select to_regclass('core_meta.migrations') is not null")" = t ]; then ${psql} "select coalesce(max(id), 0) from core_meta.migrations"; else echo 0; fi`,
+        `has=$(${psql} "select to_regclass('core_meta.migrations') is not null") || exit 1; if [ "$has" = t ]; then ${psql} "select coalesce(max(id), 0) from core_meta.migrations"; elif [ "$has" = f ]; then echo 0; else exit 1; fi`,
         "reading the installed schema",
       );
       const n = Number(r.out.trim());
@@ -269,11 +272,13 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     // launcher's warmed images); other unused images go, then the build cache over its cap.
     async prune(keep) {
       const digests = new Set(keep.flatMap((m) => Object.values(m.images).map((i) => i.slice(i.indexOf("@") + 1))));
-      const listed = await ok(["docker", "image", "ls", "-a", "--digests", "--no-trunc", "--filter", `label!=${KEEP_LABEL}`, "--format", "{{json .}}"], "listing images");
+      const listed = await ok(["docker", "image", "ls", "-a", "--digests", "--no-trunc", "--format", "{{json .}}"], "listing images");
       for (const line of listed.out.split("\n").filter(Boolean)) {
         const row = ImageRow.parse(JSON.parse(line));
         // Still in use (or shared with a kept tag): docker refuses and the image stays.
-        if (!digests.has(row.Digest)) await run(["docker", "image", "rm", row.ID]);
+        if (digests.has(row.Digest)) continue;
+        const label = await run(["docker", "image", "inspect", "--format", `{{index .Config.Labels "${KEEP_LABEL}"}}`, row.ID]);
+        if (label.out.trim() === "") await run(["docker", "image", "rm", row.ID]);
       }
       await run(["docker", "builder", "prune", "-f", "--keep-storage", "5GB"]);
     },

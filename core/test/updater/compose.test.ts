@@ -91,6 +91,10 @@ test("a foreign-runtime module's service is added only when enabled, and only un
   const escape = manifest({ images: withVoice.images, foreign: { voice: { image: "voice-whisper", service: { volumes: ["/var/run/docker.sock:/s"] } } } });
   expect(() => renderCompose(escape, exposures.local!, { launcher: false, foreignEnabled: ["voice"] })).toThrow("only paths under");
   expect(() => renderCompose(withVoice, exposures.local!, { launcher: false, foreignEnabled: ["nope"] })).toThrow("no valid service");
+  const dotdot = manifest({ images: withVoice.images, foreign: { voice: { image: "voice-whisper", service: { volumes: [`${Paths.data}/modules/voice/../../secrets:/s`] } } } });
+  expect(() => renderCompose(dotdot, exposures.local!, { launcher: false, foreignEnabled: ["voice"] })).toThrow("only paths under");
+  const clash = manifest({ images: withVoice.images, foreign: { postgres: { image: "voice-whisper", service: {} } } });
+  expect(() => renderCompose(clash, exposures.local!, { launcher: false, foreignEnabled: ["postgres"] })).toThrow("would replace");
 });
 
 test("Postgres has one pin: the release pins, compose.dev.yaml and the rendered file agree", () => {

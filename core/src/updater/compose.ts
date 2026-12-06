@@ -32,6 +32,7 @@ const KERNEL_PORT = 3000;
 // The computers network's gateway: where the launcher binds its box listener (core/launcher/computer-net.sh's host-network route).
 const BOX_GATEWAY = "10.231.10.1";
 
+const RESERVED = new Set(["postgres", "kernel", "caddy", "cloudflared", "launcher"]);
 type Service = Record<string, unknown>;
 const log = { driver: "json-file", options: { "max-size": "10m", "max-file": "3" } };
 
@@ -41,7 +42,6 @@ const Foreign = z.strictObject({
   image: z.string(),
   service: z.strictObject({
     command: z.array(z.string()).optional(),
-    environment: z.record(z.string(), z.string()).optional(),
     volumes: z.array(z.string()).optional(),
   }),
 });
@@ -53,7 +53,9 @@ function foreignService(m: CoreManifest, name: string, paths: Paths): Service {
   if (!image) throw new Error(`foreign module ${name} names image ${f.data.image}, which ${m.release} does not pin`);
   const home = `${paths.data}/modules/${name}`;
   for (const v of f.data.service.volumes ?? []) {
-    if (!v.startsWith(`${home}/`) && v !== home) throw new Error(`foreign module ${name} mounts ${v}: only paths under ${home} are allowed`);
+    const source = v.split(":")[0] ?? "";
+    // No `..` or `.` component, so the source cannot resolve outside the module's folder by path alone.
+    if ((!source.startsWith(`${home}/`) && source !== home) || source.split("/").some((c) => c === ".." || c === ".")) throw new Error(`foreign module ${name} mounts ${v}: only paths under ${home} are allowed`);
   }
   return { image, ...f.data.service, restart: "unless-stopped", networks: ["internal"], logging: log };
 }
@@ -76,7 +78,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       restart: "unless-stopped",
       env_file: [`${paths.opt}/postgres.env`],
       volumes: [`${paths.data}/postgres:/var/lib/postgresql`],
-      healthcheck: { test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'], interval: "2s", timeout: "3s", retries: 30 },
+      healthcheck: { test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'], interval: "2s", timeout: "3s", retries: 30 },
       networks: ["internal"],
       logging: log,
     },
@@ -132,7 +134,10 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       logging: log,
     };
   }
-  for (const name of [...(o.foreignEnabled ?? [])].sort()) services[name] = foreignService(m, name, paths);
+  for (const name of [...(o.foreignEnabled ?? [])].sort()) {
+    if (name in services || RESERVED.has(name)) throw new Error(`foreign module ${name} would replace the release's own service ${name}`);
+    services[name] = foreignService(m, name, paths);
+  }
   const doc = { name: PROJECT, services, networks: { internal: {} } };
   return `${HEADER}${JSON.stringify(doc, null, 2)}\n`;
 }

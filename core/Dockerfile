@@ -26,6 +26,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap=0.12
  && rm -rf /var/lib/apt/lists/* \
  && bwrap --version | grep -q 0.12.0 && test -x /usr/bin/prlimit
 WORKDIR /opt/aidenhq/core
+# The launcher runs `docker` against the mounted socket: the client only, pinned by digest (Docker 29.10).
+COPY --from=docker:29-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25 /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=deps /opt/aidenhq/core/node_modules node_modules
 COPY core/package.json core/bun.lock core/bunfig.toml core/tsconfig.json ./
 COPY core/bin bin
