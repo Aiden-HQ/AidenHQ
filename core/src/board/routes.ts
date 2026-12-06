@@ -5,7 +5,7 @@ import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { assign, attach, authorityFor, close, comment, createTask, markRead, merge, plan, recur, reopen, retry, seen, snooze, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Board, ChatMessage, HomeSeen, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  Agents, AgentPage as AgentPageOut, Board, ChatMessage, HomeSeen, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
 } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
@@ -356,12 +356,12 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       method: "GET",
       path: "/api/writes/:id",
       auth: "session",
-      input: NoInput,
+      input: ExplainQuery,
       output: Explanation,
       async handle(ctx) {
         const id = uuid(ctx.params.id);
         if (!ctx.user) return noOwner;
-        return (id ? await store.tx((tx) => explain(tx, ctx.ws, id)) : undefined) ?? notFound("write");
+        return (id ? await store.tx((tx) => explain(tx, ctx.ws, id, ctx.input.full === "true")) : undefined) ?? notFound("write");
       },
     }),
     route({

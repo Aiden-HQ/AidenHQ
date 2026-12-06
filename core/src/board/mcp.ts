@@ -417,12 +417,12 @@ function boardTools(): OwnerTool[] {
     }),
     ownerTool({
       name: "approvals",
-      description: "Writes and their decisions: pending ones by default, or `recent` outcomes. Each pending decision carries its id and digest (pass both to decide). With `id` (a write's id), its explanation: who decides, why, the exact request and its digest.",
-      input: z.object({ state: z.enum(["pending", "recent"]).default("pending"), id: z.uuid().optional(), limit: z.number().int().min(1).max(200).default(50) }),
+      description: "Writes and their decisions: pending ones by default, or `recent` outcomes. Each pending decision carries its id and digest (pass both to decide). With `id` (a write's id), its explanation: who decides, why, the exact request and its digest; a request marked `partial` reads whole with `full`.",
+      input: z.object({ state: z.enum(["pending", "recent"]).default("pending"), id: z.uuid().optional(), full: z.boolean().default(false), limit: z.number().int().min(1).max(200).default(50) }),
       access: "read",
       async run(c, a) {
         if (a.id) {
-          const r = await c.call("GET", "/api/writes/:id", { params: { id: a.id } });
+          const r = await c.call("GET", "/api/writes/:id", { params: { id: a.id }, input: { full: String(a.full) } });
           return fail(r) ? r : { text: `Write ${a.id}.`, data: { explanation: r } };
         }
         const r = await c.call("GET", "/api/writes", { input: { pending: a.state === "pending" ? "true" : "false", limit: String(a.limit) } });

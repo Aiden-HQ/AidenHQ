@@ -328,6 +328,24 @@ test("the owner decides a card and resolves an unknown delivery from the Board",
   expect((await x.call("POST", "/api/writes/:id/resolve", { params: { id: write }, input: { outcome: "failed" } })).body).toMatchObject({ code: "not_unknown" });
 });
 
+test("an explanation carries the whole digest-bound request, a long one marked partial until read in full", async () => {
+  const { x, task } = await cardWorld();
+  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
+  const long = "x".repeat(5000);
+  // As a module's prepare and render would have stored them.
+  await x.q("update core.writes set account = 'work', args = $2, rendered = $3 where id = $1", [write, JSON.stringify({ text: long }), JSON.stringify({ body: `Hi, ${long}` })]);
+  const Request = z.object({ request: z.object({ account: z.string().nullable(), args: z.object({ text: z.string() }), rendered: z.object({ text: z.string() }).nullable(), partial: z.boolean() }) });
+  const preview = Request.parse((await x.call("GET", "/api/writes/:id", { params: { id: write } })).body).request;
+  expect(preview.account).toBe("work");
+  expect(preview.partial).toBe(true);
+  expect(preview.args.text.length).toBeLessThan(long.length);
+  expect(preview.rendered?.text.startsWith("{")).toBe(true);
+  const whole = Request.parse((await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } })).body).request;
+  expect(whole.partial).toBe(false);
+  expect(JSON.parse(whole.args.text)).toEqual({ text: long });
+  expect(JSON.parse(whole.rendered?.text ?? "")).toEqual({ body: `Hi, ${long}` });
+});
+
 test("a write the reviewer rejected is explained as refused, with its reason", async () => {
   const x = await open({ executor: { execute: async () => ({ outcome: "delivered", result: {} }) }, review: async () => ({ decision: "reject", reason: "it deletes the inbox" }) });
   const agent = await x.agent("mailer");
@@ -519,4 +537,23 @@ test("a merge locks both tasks in one order, never the source first", async () =
   holder.release();
   expect(await merging).toMatchObject({ status: 200 });
   expect(free).toBe(true);
+});
+
+test("a detached card is found on the self-task that waits for it, and Home links there", async () => {
+  const executor: Executor = { execute: async () => ({ outcome: "delivered", result: { id: "m1" } }) };
+  const review: ReviewHook = async () => ({ decision: "escalate", reason: "deletes data" });
+  const x = await open({ executor, review });
+  const agent = await x.agent("mailer");
+  await x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'destructive')", [x.ws]);
+  await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [x.ws, agent]);
+  x.bodies.set(agent, async (a: AttemptCtx) => {
+    await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello" }, detachDelivery: true });
+    return {};
+  });
+  const task = await x.task(agent, { title: "Send the note" });
+  const d = await until("a pending decision", async () => (await x.q("select id, task_id from core.decisions where state = 'pending'"))[0]);
+  expect(d.task_id).not.toBe(task);
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: d.task_id } })).body).toMatchObject({ decisions: [{ decision: { id: d.id } }] });
+  const needs = z.object({ needs: z.object({ rows: z.array(z.object({ kind: z.string(), task: z.object({ id: z.string() }).nullable() }).loose()) }) }).parse((await x.call("GET", "/api/home")).body).needs.rows;
+  expect(needs.filter((r) => r.kind === "approval").map((r) => r.task?.id)).toEqual([d.task_id]);
 });

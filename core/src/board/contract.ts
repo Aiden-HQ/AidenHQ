@@ -340,6 +340,7 @@ export const Chats = z.object({ current: Id.nullable(), earlier: z.array(ChatRow
 
 // --- Decisions ---
 export const DecisionsList = z.object({ rows: z.array(DecisionRow) });
+export const ExplainQuery = z.object({ full: z.enum(["true", "false"]).optional() });
 export const Explanation = z.object({
   id: Id,
   sentence: z.string(),
@@ -348,7 +349,8 @@ export const Explanation = z.object({
   review: z.object({ note: z.string() }).nullable(),
   ownerReason: z.string().nullable(),
   asked: Fenced.nullable(),
-  request: z.object({ connection: z.string(), tool: z.string(), args: Fenced }),
+  // Everything the digest covers; `partial` when a part was cut to its preview (`full=true` reads it whole).
+  request: z.object({ connection: z.string(), tool: z.string(), account: z.string().nullable(), args: Fenced, rendered: Fenced.nullable(), partial: z.boolean() }),
   digest: z.string(),
   outcome: z.object({ ok: z.boolean(), text: z.string() }).nullable(),
 });
