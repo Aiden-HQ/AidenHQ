@@ -1,0 +1,218 @@
+// aidenhq-session: the one process a session box runs. It reads session.json, syncs the repo, runs the harness, checkpoints while
+// it works, gathers the declared evidence and writes result.json on every exit path.
+import { spawn } from "node:child_process";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { networkInterfaces } from "node:os";
+import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { SessionResult, SessionSpec } from "../../launcher/protocol.ts";
+import { checkpointer, restore } from "./checkpoint.ts";
+import { gatherEvidence } from "./evidence.ts";
+import { CONTINUE, installSkills, isHarness, loadSession, runHarness, type Harness, type HarnessResult } from "./harness.ts";
+import { claude } from "./harness-claude.ts";
+import { codex } from "./harness-codex.ts";
+import { git, killGroup, run } from "./proc.ts";
+
+const env = process.env;
+const OUT = env.AIDENHQ_OUT ?? "/aidenhq-out";
+const IN = env.AIDENHQ_IN ?? "/aidenhq-in";
+const WS = env.AIDENHQ_WORKSPACE ?? "/workspace";
+const REPO = join(WS, "repo");
+const STATE = env.AIDENHQ_HARNESS_HOME ?? "/tmp/aidenhq-harness";
+const MARKER = join(WS, ".aidenhq-setup");
+const MARGIN_MS = 5 * 60_000;
+const num = (v: string | undefined, d: number) => (v && Number.isFinite(Number(v)) ? Number(v) : d);
+// Tuning, not behaviour: the checkpoint cadence and how long a service may take to answer.
+const CKPT_MIN_MS = num(env.AIDENHQ_CHECKPOINT_MIN_MS, 60_000);
+const CKPT_MAX_MS = num(env.AIDENHQ_CHECKPOINT_MAX_MS, 5 * 60_000);
+const READY_MS = num(env.AIDENHQ_SERVICE_READY_MS, 120_000);
+
+class Failed extends Error {}
+
+// The seam: the image's own adapters, or the module a deployment names (the sandbox tests' fake).
+async function loadHarness(spec: SessionSpec, module: string | undefined): Promise<Harness> {
+  if (!module) return spec.harness === "codex" ? codex : claude;
+  const m: unknown = await import(module);
+  if (typeof m === "object" && m !== null && "default" in m && isHarness(m.default)) return m.default;
+  throw new Failed(`${module} does not default-export a harness`);
+}
+
+const progress = (line: string) => appendFileSync(join(OUT, "progress.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), line })}\n`);
+const bash = (cmd: string, o: { cwd: string; log: string; timeoutMs?: number }) => run(["bash", "-lc", cmd], { cwd: o.cwd, onData: (s) => appendFileSync(join(OUT, o.log), s), ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }) });
+
+function writeResult(r: SessionResult) {
+  const file = join(OUT, "result.json");
+  writeFileSync(`${file}.tmp`, JSON.stringify(SessionResult.parse(r)));
+  renameSync(`${file}.tmp`, file);
+}
+
+async function download(spec: SessionSpec, repo: string, to: string, have?: string) {
+  const res = await fetch(`${spec.kernelUrl}/git/${repo}/bundle${have ? `?have=${have}` : ""}`, { headers: { authorization: `Bearer ${env.AIDENHQ_SANDBOX_TOKEN}` } });
+  if (!res.ok) throw new Failed(`the bundle for ${repo} answered ${res.status}`);
+  await Bun.write(to, res);
+}
+
+// The repo is in the image at /workspace/repo (or a parked workspace holds it), else it starts empty. Either way the kernel's
+// bundle brings what is newer, and the branch is checked out without touching untracked files or build output.
+async function syncRepo(spec: SessionSpec) {
+  mkdirSync(REPO, { recursive: true });
+  const have = existsSync(join(REPO, ".git")) ? await git(REPO, ["rev-parse", "HEAD"]).catch(() => undefined) : undefined;
+  if (!have) await git(REPO, ["init", "-q"]);
+  const file = join(OUT, "repo.bundle");
+  await download(spec, spec.repo, file, have);
+  await git(REPO, ["fetch", "-q", file, "+refs/heads/*:refs/remotes/kernel/*"]);
+  const remote = `refs/remotes/kernel/${spec.branch}`;
+  const exists = (await run(["git", "rev-parse", "--verify", "-q", remote], { cwd: REPO })).code === 0;
+  await git(REPO, ["checkout", "-q", "-f", "-B", spec.branch, exists ? remote : spec.base]);
+  for (const other of spec.also) {
+    const dir = join(WS, "also", other.split("/").pop() ?? other);
+    if (existsSync(dir)) continue;
+    const b = join(OUT, `also-${randomBytes(4).toString("hex")}.bundle`);
+    await download(spec, other, b);
+    await git(WS, ["clone", "-q", b, dir]);
+    await run(["chmod", "-R", "a-w", dir]);
+  }
+}
+
+// Setup runs when no earlier run left its marker, when a cache_key file differs from the marked commit's, or (with no cache_key)
+// when the marked commit is not HEAD. It comes from spec.computer only, never from the working tree.
+async function setup(spec: SessionSpec) {
+  const cmd = spec.computer.setup;
+  if (!cmd) return;
+  const head = await git(REPO, ["rev-parse", "HEAD"]);
+  const marked = existsSync(MARKER) ? readFileSync(MARKER, "utf8").trim() : "";
+  let needed = marked === "";
+  if (!needed) {
+    const keys = spec.computer.cache_key;
+    const same = keys ? (await run(["git", "diff", "--quiet", marked, head, "--", ...keys], { cwd: REPO })).code === 0 : marked === head;
+    needed = !same;
+  }
+  if (!needed) return progress("setup skipped: its cache key is unchanged");
+  progress("setup");
+  const r = await bash(cmd, { cwd: REPO, log: "setup.log" });
+  if (r.code !== 0) throw new Failed(`setup failed (exit ${r.code})`);
+  writeFileSync(MARKER, head);
+}
+
+async function services(spec: SessionSpec, children: number[]) {
+  for (const s of spec.computer.services ?? []) {
+    progress(`service ${s.name}`);
+    const log = join(OUT, `service-${s.name}.log`);
+    const child = spawn("bash", ["-lc", s.start], { cwd: REPO, detached: true, stdio: ["ignore", "ignore", "ignore"] });
+    writeFileSync(log, "");
+    if (child.pid) children.push(child.pid);
+    const giveUpAt = Date.now() + READY_MS;
+    for (;;) {
+      if ((await bash(s.ready, { cwd: REPO, log: `service-${s.name}.log`, timeoutMs: 10_000 })).code === 0) break;
+      if (Date.now() > giveUpAt) throw new Failed(`service ${s.name} not ready`);
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+}
+
+function terminal(children: number[]) {
+  if (!Bun.which("ttyd")) return;
+  const address = Object.values(networkInterfaces()).flat().find((i) => i && !i.internal && i.family === "IPv4")?.address ?? "0.0.0.0";
+  const term = { address, port: 7681, username: "aidenhq", credential: randomBytes(16).toString("hex") };
+  const child = spawn("ttyd", ["-W", "-i", address, "-p", String(term.port), "-c", `${term.username}:${term.credential}`, "bash", "-l"], { cwd: REPO, detached: true, stdio: "ignore" });
+  if (child.pid) children.push(child.pid);
+  writeFileSync(join(OUT, "term.json"), JSON.stringify(term), { mode: 0o600 });
+}
+
+async function summary(base: string): Promise<Pick<SessionResult, "head" | "dirty" | "commits" | "diffstat">> {
+  const none = { head: null, dirty: false, commits: 0, diffstat: { files: 0, added: 0, removed: 0 } };
+  try {
+    const head = await git(REPO, ["rev-parse", "HEAD"]);
+    const diffstat = { files: 0, added: 0, removed: 0 };
+    for (const line of (await git(REPO, ["diff", "--numstat", base, head])).split("\n").filter(Boolean)) {
+      const [a = "0", r = "0"] = line.split("\t");
+      diffstat.files++;
+      diffstat.added += Number(a) || 0;
+      diffstat.removed += Number(r) || 0;
+    }
+    return { head, dirty: (await git(REPO, ["status", "--porcelain"])) !== "", commits: Number(await git(REPO, ["rev-list", "--count", `${base}..${head}`])), diffstat };
+  } catch (e) {
+    progress(`no summary of the repo: ${e instanceof Error ? e.message : e}`);
+    return none;
+  }
+}
+
+async function main() {
+  mkdirSync(OUT, { recursive: true });
+  mkdirSync(STATE, { recursive: true });
+  let spec: SessionSpec;
+  try {
+    spec = SessionSpec.parse(JSON.parse(readFileSync(join(OUT, "session.json"), "utf8")));
+  } catch (e) {
+    const why = `session.json: ${e instanceof Error ? e.message : e}`;
+    return writeResult({ exit: "harness_failed", base: "", head: null, dirty: false, commits: 0, diffstat: { files: 0, added: 0, removed: 0 }, final: "", evidence: [], checkpoint: 0, harnessSession: null, steered: [], why });
+  }
+  const agent = env.AIDENHQ_AGENT_NAME ?? "agent";
+  env.AIDENHQ_AGENT_NAME = agent;
+  env.GIT_AUTHOR_NAME ??= `AidenHQ ${agent}`;
+  env.GIT_COMMITTER_NAME ??= env.GIT_AUTHOR_NAME;
+  env.GIT_AUTHOR_EMAIL ??= "noreply@aidenhq.ai";
+  env.GIT_COMMITTER_EMAIL ??= env.GIT_AUTHOR_EMAIL;
+
+  const abort = new AbortController();
+  process.on("SIGTERM", () => abort.abort());
+  const children: number[] = [];
+  const deadline = new Date(spec.deadlineAt);
+  const margin = Math.min(MARGIN_MS, Math.max(0, deadline.getTime() - Date.now()) / 4);
+  let harness: HarnessResult = { exit: "failed", final: "", session: null };
+  let why: string | undefined;
+  const cp = checkpointer({ repo: REPO, out: OUT, stateDir: STATE, base: spec.base, start: spec.resumeFrom?.checkpoint ?? 0, minMs: CKPT_MIN_MS, maxMs: CKPT_MAX_MS });
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let ticking: Promise<void> = Promise.resolve();
+  try {
+    const token = env.AIDENHQ_SANDBOX_TOKEN;
+    if (!token) throw new Failed("AIDENHQ_SANDBOX_TOKEN is not set");
+    progress("syncing the repo");
+    await syncRepo(spec);
+    if (spec.resumeFrom) {
+      progress(`restoring checkpoint ${spec.resumeFrom.checkpoint}`);
+      await restore({ repo: REPO, from: join(IN, "checkpoint"), stateDir: STATE });
+    }
+    installSkills(STATE, join(IN, "skills"), spec.skills);
+    await setup(spec);
+    await services(spec, children);
+    terminal(children);
+
+    const preamble = readFileSync(join(import.meta.dirname, "..", "preamble.md"), "utf8");
+    const resume = spec.resumeFrom ? loadSession(STATE) : null;
+    const task = [preamble, spec.preamble, spec.prompt].filter((s) => s.trim() !== "").join("\n\n");
+    const prompt = resume ? CONTINUE : spec.resumeFrom ? `${task}\n\n${CONTINUE}` : task;
+    timer = setInterval(() => {
+      ticking = ticking.then(() => cp.tick({ final: false })).catch((e) => progress(`checkpoint failed: ${e instanceof Error ? e.message : e}`));
+    }, Math.min(CKPT_MIN_MS, 5_000));
+    const logFile = join(OUT, "harness.log");
+    harness = await runHarness(await loadHarness(spec, env.AIDENHQ_HARNESS_MODULE), spec, {
+      workdir: REPO, stateDir: STATE, resume, prompt, deadline: new Date(deadline.getTime() - margin), token, abort: abort.signal, progress,
+      log: (chunk) => appendFileSync(logFile, chunk),
+    });
+  } catch (e) {
+    why = e instanceof Error ? e.message : String(e);
+  } finally {
+    clearInterval(timer);
+  }
+  await ticking;
+  const stopped = abort.signal.aborted;
+  try {
+    if (existsSync(join(REPO, ".git"))) await cp.tick({ final: true });
+  } catch (e) {
+    progress(`final checkpoint failed: ${e instanceof Error ? e.message : e}`);
+  }
+  const state = await summary(spec.base);
+  const evidence = !stopped && why === undefined && state.head && harness.exit !== "failed" ? await gatherEvidence({ spec, repo: REPO, head: state.head, out: OUT, scratch: WS, deadline }) : [];
+  for (const pid of children) killGroup(pid, "SIGKILL");
+  const exit = stopped ? "stopped" : why !== undefined || harness.exit === "failed" ? "harness_failed" : harness.exit;
+  if (exit === "harness_failed") why ??= harness.final.slice(0, 2000) || "the harness failed";
+  writeResult({ exit, base: spec.base, ...state, final: harness.final, evidence, checkpoint: cp.latest(), harnessSession: harness.session, steered: [], ...(why === undefined ? {} : { why }) });
+}
+
+// Every path writes result.json; an exit without it is an infra loss.
+main().catch((e) => {
+  const why = e instanceof Error ? e.message : String(e);
+  progress(`the runner failed: ${why}`);
+  writeResult({ exit: "harness_failed", base: "", head: null, dirty: false, commits: 0, diffstat: { files: 0, added: 0, removed: 0 }, final: "", evidence: [], checkpoint: 0, harnessSession: null, steered: [], why });
+}).finally(() => process.exit(0));

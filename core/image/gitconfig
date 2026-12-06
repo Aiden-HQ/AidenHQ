@@ -1,0 +1,5 @@
+# /etc/gitconfig in every computer. Credentials never enter a box: repos arrive as kernel bundles and pushes go through the kernel.
+[core]
+	hooksPath = /opt/aidenhq/hooks
+[safe]
+	directory = *
