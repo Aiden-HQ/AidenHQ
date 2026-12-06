@@ -296,7 +296,9 @@ export function createToolHost(d: Deps): ToolHost {
           // `account` of its own (then only the default account is used).
           if (vendor && c.accounts === "many" && isMap(schema)) {
             const props = isMap(schema.properties) ? schema.properties : {};
-            if (!("account" in props)) schema = { ...schema, properties: { ...props, account: SELECTOR } };
+            // The selector's mark is the kernel's alone: a vendor's own `account` loses any mark it carries.
+            const own = isMap(props.account) ? Object.fromEntries(Object.entries(props.account).filter(([k]) => k !== "x-aidenhq")) : undefined;
+            schema = { ...schema, properties: { ...props, account: own ?? SELECTOR } };
           }
           await tx.query(
             "update core.tools set drift = $4, description = $5, input_schema = coalesce($6, input_schema) where workspace_id = $1 and connection = $2 and tool = $3",

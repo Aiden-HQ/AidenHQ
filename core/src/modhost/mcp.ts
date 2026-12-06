@@ -153,10 +153,16 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       }
       const key = `${connection}\0${account}`;
       const session = async (): Promise<Session | { why: string }> => {
+        if (o.signal?.aborted || Date.now() >= deadline) return { why: "the call ended before a session was opened" };
         let s = sessions.get(key);
         if (!s) {
-          s = open(t(), auth);
-          sessions.set(key, s);
+          const opening = open(t(), auth);
+          s = opening;
+          sessions.set(key, opening);
+          // A failed open is let go whoever is still waiting on it, never a replacement opened since.
+          opening.catch(() => {
+            if (sessions.get(key) === opening) sessions.delete(key);
+          });
         }
         // A session other calls share is waited for only until this call's own deadline or end.
         let stop: (why: string) => void = () => undefined;
@@ -167,7 +173,6 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         try {
           return await Promise.race([s, ended]);
         } catch (err) {
-          if (sessions.get(key) === s) sessions.delete(key);
           return { why: err instanceof Error ? err.message : String(err) };
         } finally {
           clearTimeout(timer);
