@@ -42,7 +42,7 @@ export async function gate() {
     executor: { execute: async () => ({ outcome: "failed", error: "the test process never sends" }) },
     review: async () => ({ decision: "escalate", reason: "test" }),
     authorize: async () => ({ kind: "refused", code: "stale_authority", why: "the test process never acts as an attempt" }),
-    signature: "",
+    signature: () => "",
     decisionExpiry: 3600,
     deliveryExpiry: 2,
     now: () => new Date(),

@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
-import { authorize, authorizeAgent, holds, type Limits } from "../policy/index.ts";
+import { authorize, authorizeAgent, holds, type LimitsOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor, ReviewHook, ToolPorts } from "../writes/index.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
@@ -135,7 +135,7 @@ function httpsBoard(board: string): URL {
   return u;
 }
 
-type HostWiring = { databaseUrl: string; admin(): Store; limits(): Limits; mint(worker: string, gen: number): string; verify(token: string): { worker: string; gen: number } | undefined };
+type HostWiring = { databaseUrl: string; admin(): Store; limits: LimitsOf; mint(worker: string, gen: number): string; verify(token: string): { worker: string; gen: number } | undefined };
 
 export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiring): Promise<ModuleHost> {
   mkdirSync(o.runDir, { recursive: true, mode: 0o700 });
@@ -182,21 +182,21 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const callTool = async (call: LiveCall, c: { connection: string; tool: string; args: unknown }): Promise<unknown> => {
     const ref = call.ref;
     if (ref) {
-      const v = await store.tx((tx) => authorize(tx, ref, c, o.limits()));
+      const v = await store.tx(async (tx) => authorize(tx, ref, c, await o.limits(tx, ref.ws)));
       if (v.kind === "refused") return v;
       if (v.access !== "read") return { kind: "refused", code: "not_wired", why: "a write from module code inside an attempt is a returned call effect (phase 4), not an inline call" };
       const r = await toolHost.readFor(ref, c, call);
-      const after = await store.tx((tx) => authorize(tx, ref, c, o.limits()));
+      const after = await store.tx(async (tx) => authorize(tx, ref, c, await o.limits(tx, ref.ws)));
       return after.kind === "refused" ? after : r;
     }
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
-    const v = await store.tx((tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", o.limits()));
+    const v = await store.tx(async (tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", await o.limits(tx, o.ws)));
     if (v.kind === "refused") return v;
     if (v.access !== "read") return { kind: "refused", code: "returned_effect", why: "outside an attempt a module files writes as returned call effects, never inline" };
     const r = await toolHost.readFor(undefined, c, call);
     // A grant revoked or an agent disabled while the read ran withholds its data.
-    const after = await store.tx((tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", o.limits()));
+    const after = await store.tx(async (tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", await o.limits(tx, o.ws)));
     return after.kind === "refused" ? after : r;
   };
 

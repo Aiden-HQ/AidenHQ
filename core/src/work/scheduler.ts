@@ -120,10 +120,10 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
   // needs is not connected: catch-up covers downtime, never time the routine was turned off.
   const schedules = async () => {
     const now = deps.now();
-    const { rows } = await store.pool.query("select workspace_id, id from core.schedules where next_at <= $1", [now]);
+    const { rows } = await store.pool.query("select workspace_id, id from core.schedules where next_at <= $1 and not paused", [now]);
     for (const r of rows.map((x) => Key.pick({ workspace_id: true }).extend({ id: z.uuid() }).parse(x))) {
       await inWs(r.workspace_id, async (w) => {
-        const locked = await w.tx.query("select * from core.schedules where workspace_id = $1 and id = $2 and next_at <= $3 for update skip locked", [w.ws, r.id, now]);
+        const locked = await w.tx.query("select * from core.schedules where workspace_id = $1 and id = $2 and next_at <= $3 and not paused for update skip locked", [w.ws, r.id, now]);
         if (!locked.rowCount) return;
         const s = Schedule.parse(locked.rows[0]);
         const unmet = await w.tx.query("select 1 from unnest($2::text[]) n where not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = n and c.status = 'connected')", [w.ws, s.needs]);

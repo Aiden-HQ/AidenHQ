@@ -9,6 +9,7 @@ cite them) for any change under `core/`.
 - **[R:core.functional-core]** Every branching lifecycle is a pure reducer in its module's `decide.ts`; the module's shell
   loads state, calls the reducer and applies the result. A `decide*.ts` file and `core/src/kinds/` import only `zod`, the
   kinds entry, the SDK's contract types (`core/sdk/src/source.ts`, `module.ts`) and their own module's `decide*.ts`. Enforced by: `.dependency-cruiser.mjs` (`pure-core`).
+  kinds entry, the module SDK (`core/sdk`) and their own module's `decide*.ts`. Enforced by: `.dependency-cruiser.mjs` (`pure-core`).
 - **[R:core.state-in-sql]** Stored invariants are SQL constraints (checks, unique and partial unique indexes, foreign
   keys), not code checks before a write. A transition is one conditional `UPDATE` whose `WHERE` is its guard; zero rows
   means it lost and returns a `Refusal`.
@@ -135,6 +136,15 @@ cite them) for any change under `core/`.
 - **[R:core.one-live-consumer]** Each source account has one live consumer, owned by its module, and nothing reads it
   while its `source_accounts.live` flag is false; reconcile never writes that flag. Enforced by:
   `core/test/flows/sources-pass.test.ts`.
+- **[R:core.settings-revisions]** A setting, agent field, grant, schedule or module switch changes only through
+  `settings` (`save`, `undo`, the owner's save, a module writer tool's `settings.save`, and the `core.change_settings`,
+  `core.change_authority` and `core.record_decision` tools for agents). Every save locks each subject's counter in sorted
+  order and checks its base before its first write; undo is a new revision, and undoing a change to an inherited value
+  makes it inherit again. Defaults are never stored, and the loader writes manifest values only through `seedDefault`.
+  An agent's change is rated from the effective change read under those locks, the rating is bound into the write's
+  digest and rechecked at execute. Reads that gate money or authority (spend limits, autonomy) read the row in their own
+  transaction, never the in-memory view. Enforced by: `core/test/flows/settings-revisions.test.ts`,
+  `core/test/flows/settings-authority.test.ts`, `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`.
 - **[R:core.sandbox-one-record]** A sandbox's state lives only in `core.sandboxes`. The launcher keeps none: container
   names and labels (sandbox id and generation) are its only memory, and its run folders hold runner output only. After
   any restart a sandbox is found by its id, never by a remembered process. Enforced by: `core/test/flows/sandbox-decide.test.ts`,

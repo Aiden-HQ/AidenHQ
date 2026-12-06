@@ -25,6 +25,7 @@ export {
   type SpendRef,
   type KeyedStatus,
   type Limits,
+  type LimitsOf,
   type ModelAttempt,
   type ModelStep,
   type Receipt,

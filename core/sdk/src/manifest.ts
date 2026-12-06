@@ -138,6 +138,57 @@ const Connection = z
   });
 export type Connection = z.infer<typeof Connection>;
 
+const SettingScalar = z.union([z.string(), z.number(), z.boolean()]);
+
+/**
+ * One setting's declaration, as module manifests and the core declare it. A missing `type` is inferred from `default`.
+ * `max` on a `type: string` is its size in bytes and makes it multi-line text; other strings are one plain line of at
+ * most 500 characters. `when` shows and applies the setting only while every named setting has that value. `writers`
+ * holds `owner` or the writer tools `<connection>.<tool>` that may change it; `apply: host` also pushes it to the updater.
+ */
+export const SettingDecl = z.strictObject({
+  title: z.string().min(1),
+  doc: z.string().optional(),
+  type: z.enum(["string", "number", "boolean", "url", "object", "array"]).optional(),
+  default: z.unknown().optional(),
+  values: z.array(SettingScalar).optional(),
+  pattern: Regex.optional(),
+  host: z.string().optional(),
+  min: z.number().optional(),
+  max: z.number().optional(),
+  whole: z.boolean().optional(),
+  exclusiveMin: z.boolean().optional(),
+  entry: z.string().optional(),
+  editable: z.boolean().optional(),
+  writers: z.array(z.string().min(1)).optional(),
+  required: z.boolean().optional(),
+  install: z.boolean().optional(),
+  apply: z.enum(["live", "host"]).optional(),
+  when: z.record(z.string(), SettingScalar).optional(),
+});
+export type SettingDecl = z.infer<typeof SettingDecl>;
+
+const bound = (n: number) => n.toLocaleString("en-US");
+type NumberBounds = Pick<SettingDecl, "min" | "max" | "whole" | "exclusiveMin">;
+
+/** Why `value` can't be this setting's number, or null when it can (ported unchanged from kernel/sdk/src/number-setting.ts): one check for the loader, the kernel and the Board. */
+export function numberProblem(value: unknown, b: NumberBounds): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "a number";
+  if (b.whole && !Number.isInteger(value)) return "a whole number";
+  const { min, max } = b;
+  const lo = min === undefined ? undefined : bound(min);
+  const hi = max === undefined ? undefined : bound(max);
+  if (min !== undefined && (b.exclusiveMin ? value <= min : value < min)) {
+    if (hi === undefined) return b.exclusiveMin ? `a number above ${lo}` : `a number ${lo} or more`;
+    return b.exclusiveMin ? `a number above ${lo} and at most ${hi}` : `a number from ${lo} to ${hi}`;
+  }
+  if (max !== undefined && value > max) {
+    if (lo === undefined) return `a number at most ${hi}`;
+    return b.exclusiveMin ? `a number above ${lo} and at most ${hi}` : `a number from ${lo} to ${hi}`;
+  }
+  return null;
+}
+
 const Signin = z.strictObject({
   id: name,
   label: text,
@@ -263,7 +314,7 @@ export const Manifest = z.strictObject({
   requires: z.array(text).optional(),
   connections: z.record(name, Connection).optional(),
   secrets: z.record(z.string(), Secret).optional(),
-  settings: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+  settings: z.record(z.string(), SettingDecl).optional(),
   signins: z.array(Signin).optional(),
   setup_flows: z.array(SetupFlow).optional(),
   http: z.strictObject({ hosts: z.array(Host), read_posts: z.array(z.strictObject({ host: Host, path: text, graphql: z.array(text).optional() })).optional() }).optional(),
