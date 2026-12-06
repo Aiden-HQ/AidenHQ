@@ -59,3 +59,19 @@ cite them) for any change under `core/`.
   deletes the legacy part; new-core code imports nothing outside `core/` (a helper it needs is copied in with its tests).
   See the rebuild roadmap, "Where the code lives". Enforced by: `scripts/test/legacy-unaffected.test.ts`,
   `.dependency-cruiser.mjs` (`core-standalone`).
+- **[R:core.zdr-one-builder]** One provider-neutral builder, `models` `buildRequest`, makes every model request body,
+  for every caller; a provider's `send` only finishes that body for its vendor. The OpenRouter provider is the only place
+  an OpenRouter body is finished, and it always sets `provider: { zdr: true, ignore: IGNORED_UPSTREAMS }`. Enforced by:
+  `core/test/flows/models.test.ts`, `core/test/flows/providers.test.ts`.
+- **[R:core.stable-prefix]** A model request's prefix is byte-stable per agent: the rules and loop (or chat) prompt, the
+  `first` module prompts, the handbook, the other module prompts that apply, the skills index and the tools sorted by
+  name, each sorted in byte order. Everything that varies (the time, memory, the task, the thread, the inputs) follows as
+  input items. Enforced by: `core/test/flows/context.test.ts`.
+- **[R:core.context-per-item]** A work item's rendered context is written once, by its first attempt (`core.contexts`,
+  its prefix stored once per distinct text in `core.context_prefixes`), and every later attempt of the item sends those
+  bytes: a changed handbook, prompt, grant or memory never alters a retried item. Grants are rechecked when a tool runs.
+  Enforced by: `core/test/flows/context.test.ts`.
+- **[R:core.fence-untrusted]** Only the owner principal's words reach the model as user turns. Everything else goes in
+  a labelled `fence` block: an agent's comment (whatever authority it carries), a notice, connector input, a fenced
+  tool's result, and the task and parent text (hidden comments stripped, at most 12,000 characters). Enforced by:
+  `core/test/flows/context.test.ts`.
