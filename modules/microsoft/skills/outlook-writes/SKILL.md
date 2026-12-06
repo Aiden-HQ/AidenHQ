@@ -33,8 +33,9 @@ refused, so a send approved before the owner reconnected a different mailbox nev
 - Times are UTC instants (`2026-12-08T09:00:00Z`): convert from the owner's zone yourself and say the local time in your
   reply.
 - **Read before you change.** Read the event with `calendar_get_event` and pass its `etag` to `calendar_update_event`, so a
-  change someone made meanwhile is refused rather than overwritten. `attendees` (required) and `optional_attendees`
-  together replace the whole list: pass everyone who stays, each in the list `calendar_get_event` showed them in.
+  change someone made meanwhile is refused rather than overwritten. To change who is invited, pass both
+  `attendees` and `optional_attendees` (an empty list for none): together they replace the whole list. Pass everyone who
+  stays, each in the list `calendar_get_event` showed them in.
 - **Create** with a `request_key` that names the ask (the task id and a word), so a retry makes one event.
 - **Delete** only an event he asked to cancel or remove. When he organizes it, Outlook sends the attendees a cancellation.
 - **Respond** (`accept`, `tentative`, `decline`) only as he asked, with a short `comment` when he gave a reason to pass on.

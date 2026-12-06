@@ -160,6 +160,8 @@ it("outlook_send stamps a recorded token on the message and sends it; a reply go
   // A reply goes to exactly the reviewed recipients, never Outlook's own reply-all list.
   expect(s.calls.find((c) => c.url.pathname.endsWith("/createReplyAll"))!.body).toMatchObject({ comment: "Done.", message: { toRecipients: [{ emailAddress: { address: "dana@acme.com" } }], ccRecipients: [], internetMessageHeaders: [{ name: "X-AidenHQ-Token" }] } });
   expect(s.calls.filter((c) => c.url.pathname.endsWith("/send")).length).toBe(2);
+  // A one-sided invitee change would drop the other list: refused before any call.
+  await expect(all.find((t) => t.name === "calendar_update_event")!.run({ account: OWNER, id: "e1", optional_attendees: ["c@acme.com"] }, caller)).rejects.toThrow(/pass both/);
   // A list's cursor is followed only by the tool that issued it.
   const page = (await all.find((t) => t.name === "calendar_list_events")!.run({ start: "2026-12-07T00:00:00Z", end: "2026-12-08T00:00:00Z" }, caller)) as { account: string; next_cursor: string };
   expect(page.account).toBe(OWNER);

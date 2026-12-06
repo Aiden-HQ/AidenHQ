@@ -213,8 +213,10 @@ export function tools(o: { call: GraphCall; auth: Auth; state: State; fetchImpl?
         } });
         return event(e);
       } }),
-    tool({ name: "calendar_update_event", description: "Change an Outlook event: any of subject, start, end, attendees with optional_attendees (together they replace the list), description, location. Pass the etag calendar_get_event gave to refuse a change made meanwhile.", scopes: CAL_WRITE,
+    tool({ name: "calendar_update_event", description: "Change an Outlook event: any of subject, start, end, attendees and optional_attendees (both, together replacing the list), description, location. Pass the etag calendar_get_event gave to refuse a change made meanwhile.", scopes: CAL_WRITE,
       properties: { id: S, etag: S, subject: S, start: S, end: S, attendees: L, optional_attendees: L, description: S, location: S }, required: ["id"], write: true, run: async (a) => {
+        // Together the two lists replace the event's: one alone would silently drop everyone in the other.
+        if ((a.attendees === undefined) !== (a.optional_attendees === undefined)) throw new Error("pass both attendees and optional_attendees (an empty list for none): together they replace the event's invitees");
         const patch = {
           ...(a.subject !== undefined ? { subject: str(a.subject, "subject", 500) } : {}),
           ...(a.start !== undefined ? { start: { dateTime: instant(a.start, "start").replace(/Z$/, ""), timeZone: "UTC" } } : {}),
