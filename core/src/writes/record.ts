@@ -1,4 +1,4 @@
-import { canonicalJson } from "@aidenhq/core-sdk";
+import { writeDigest } from "@aidenhq/core-sdk";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey, type Engine, type StepCtx } from "../engine/index.ts";
@@ -220,7 +220,7 @@ export function createWrites(d: WriteDeps) {
     // Hashed in the form it is stored and sent, so the digest names exactly the request that executes.
     const args: unknown = JSON.parse(JSON.stringify(s.args));
     const sent: unknown = rendered === undefined || rendered.rendered === undefined ? undefined : JSON.parse(JSON.stringify(rendered.rendered));
-    const digest = sha256(canonicalJson({ connection: call.connection, tool: call.tool, account, args, rendered: sent }));
+    const digest = writeDigest({ connection: call.connection, tool: call.tool, account, args, rendered: sent });
     return { kind: "request", call, account, args, rendered: sent, digest, signed: s.signed };
   }
 
