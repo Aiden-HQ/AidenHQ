@@ -14,7 +14,7 @@ import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type Revi
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import { bindSourceHostFns, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
-import { bindAppHostFns, type AppsHost } from "./apps.ts";
+import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
 import { startBoard, type BoardOpts } from "./board.ts";
 
 export type { BoardOpts } from "./board.ts";
@@ -263,12 +263,17 @@ export async function startCore(
         // A module the owner switched off or on: its apps' source grants and credentials follow on this pass (its app
         // calls stopped at once); hourly as well, as a backstop.
         if (host) {
-          const { rows } = await store.pool.query("select coalesce(string_agg(name || ':' || enabled, ',' order by name), '') as f from core.modules where workspace_id = $1", [host.registry.ws]);
+          const { rows } = await store.pool.query(
+            `select coalesce((select string_agg(name || ':' || enabled, ',' order by name) from core.modules where workspace_id = $1), '')
+               || '|' || coalesce((select string_agg(name || ':' || enabled, ',' order by name) from core.apps where workspace_id = $1), '') as f`,
+            [host.registry.ws],
+          );
           const seen = String(rows[0]?.f);
           if (modulesSeen === undefined) modulesSeen = seen;
           else if (seen !== modulesSeen || Date.now() - lastAppsReconcile >= SOURCES_RECONCILE_MS) {
             // Recorded only once it succeeds, so a failed pass is retried on the next one.
-            const ok = await host.apps.reconcile().then(
+            // An app whose module was switched off, or that its module dropped, stops running too (its data is kept).
+            const ok = await host.apps.reconcile().then(() => (deps.apps ? retireApps({ ws: host.registry.ws, store, port: deps.apps.port }) : undefined)).then(
               () => true,
               (err: unknown) => (console.error("apps: reconcile failed", err), false),
             );

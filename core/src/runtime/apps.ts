@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AppSpec, type AppPort } from "../../launcher/protocol.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { HostRefused, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
+import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import type { Store } from "../store/index.ts";
 
 // The apps platform's host functions (phase 3b Task 9): the declared apps run on the deploy port (`AppPort`, the
@@ -33,7 +33,7 @@ const Decl = z.object({
   path: z.string().optional(),
   branch: z.string().optional(),
   port: z.number().optional(),
-  health: z.object({ url: z.string().optional() }).optional(),
+  health: z.object({ url: z.string().optional(), grace_sec: z.number().optional() }).optional(),
   database: z.literal("warehouse").optional(),
   stateful: z.boolean().optional(),
   secrets: z.array(z.string()).optional(),
@@ -42,6 +42,7 @@ const Decl = z.object({
 });
 type Decl = z.infer<typeof Decl>;
 const DEFAULT_LIMITS = { memoryMb: 512, cpus: 1, pids: 256 };
+const DEFAULT_GRACE_S = 60;
 const megabytes = (memory: string) => Number(memory.slice(0, -1)) * (memory.endsWith("g") ? 1024 : 1);
 
 // The container port and health path from `health.url` (an in-container address); `port` is the host side.
@@ -56,16 +57,24 @@ export function healthOf(d: Decl): { port: number; health: string } {
 
 export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   const declared = (m: LoadedModule) => m.manifest.apps_host === true;
-  const live = async (name: string): Promise<Decl> => {
+  // The app's live declaration, refused for a caller that is neither its owner nor one of the apps platform's own agents
+  // (an invocation with no attempt is the platform module's own call).
+  const live = async (call: LiveCall, name: string): Promise<Decl> => {
     const { rows } = await d.store.pool.query(
-      `select a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+      `select a.decl, a.owner from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
        where a.workspace_id = $1 and a.name = $2 and a.enabled`,
       [d.ws, name],
     );
     if (!rows[0]) throw new HostRefused(`no enabled app ${name}`);
+    if (call.ref) {
+      const who = (await d.store.pool.query("select key, module from core.agents where workspace_id = $1 and id = $2", [d.ws, call.ref.agent])).rows[0];
+      if (who?.key !== rows[0].owner && who?.module !== call.module.name) throw new HostRefused(`only app ${name}'s owner (${String(rows[0].owner)}) or the apps platform's own agents act on it`);
+    }
     return Decl.parse(rows[0].decl);
   };
-  const add = <S extends z.ZodType>(name: string, args: S, run: (a: z.infer<S>) => Promise<unknown>) => host.registerHostFn(name, args, (_call, a) => run(args.parse(a)), declared);
+  const add = <S extends z.ZodType>(name: string, args: S, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) => host.registerHostFn(name, args, (call, a) => run(call, args.parse(a)), declared);
+  const App = z.strictObject({ name: NAME });
+  const Gen = z.strictObject({ name: NAME, gen: z.number().int().positive() });
 
   add("apps.list", z.strictObject({}), async () => {
     const { rows } = await d.store.pool.query(
@@ -76,40 +85,66 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     );
     return rows.map((r) => ({ name: String(r.name), module: String(r.module), owner: String(r.owner), title: r.title ?? String(r.name), description: String(r.description ?? "") }));
   });
-  add("apps.status", z.strictObject({ name: NAME }), async (a) => d.port.status(a.name));
-  add("apps.logs", z.strictObject({ name: NAME }), async (a) => ({ log: await d.port.logs(a.name) }));
-  add("apps.image", z.strictObject({ name: NAME, sha: z.string().regex(/^[0-9a-f]{40}$/).optional() }), async (a) => {
-    const decl = await live(a.name);
+  add("apps.status", App, async (call, a) => (await live(call, a.name), d.port.status(a.name)));
+  add("apps.logs", App, async (call, a) => (await live(call, a.name), { log: await d.port.logs(a.name) }));
+  add("apps.image", z.strictObject({ name: NAME, sha: z.string().regex(/^[0-9a-f]{40}$/).optional() }), async (call, a) => {
+    const decl = await live(call, a.name);
     const images = d.images ?? (() => { throw new HostRefused("images are not built on this install yet: deploy a digest-pinned image"); })();
     const repo = decl.own_repo ?? decl.repo;
     return images.image({ name: a.name, ...(repo ? { repo } : {}), ...(decl.path ? { path: decl.path } : {}), ...(decl.branch ? { branch: decl.branch } : {}) }, a.sha);
   });
-  // A new generation of the app at `image`, with its secrets read now: each start mints the app a fresh caller credential.
-  add("apps.start", z.strictObject({ name: NAME, gen: z.number().int().positive(), image: IMAGE }), async (a) => {
-    const decl = await live(a.name);
+  // A new generation of the app at `image`, with its secrets read now and a credential staged for it (the serving one
+  // stays valid until this generation is healthy). Answers the launcher's status, the app's grace and whether it is judged
+  // by staying up (no health.url) rather than by its health path.
+  add("apps.start", z.strictObject({ name: NAME, gen: z.number().int().positive(), image: IMAGE }), async (call, a) => {
+    const decl = await live(call, a.name);
+    const dbUrl = decl.database ? `postgres://${encodeURIComponent(await host.apps.login(a.name))}:${encodeURIComponent(host.apps.password(a.name))}@postgres:5432/${encodeURIComponent(d.database)}` : undefined;
     const secrets: Record<string, string> = {};
     for (const key of decl.secrets ?? []) {
-      const v = d.vault.get(`apps/${a.name}/${key}`);
+      // A declared *DATABASE_URL is the app's own login, never a pasted value.
+      const v = dbUrl && key.endsWith("DATABASE_URL") ? dbUrl : d.vault.get(`apps/${a.name}/${key}`);
       if (v === undefined) throw new HostRefused(`app ${a.name}'s secret ${key} is not set: set it on the app's page, then deploy again`);
       secrets[key] = v;
     }
-    if (decl.database) secrets.DATABASE_URL = `postgres://${encodeURIComponent(await host.apps.login(a.name))}:${encodeURIComponent(host.apps.password(a.name))}@postgres:5432/${encodeURIComponent(d.database)}`;
+    if (dbUrl) secrets.DATABASE_URL = dbUrl;
     const calls = Object.keys(decl.calls ?? {}).length > 0;
-    if (calls) secrets.AIDENHQ_APP_TOKEN = await host.apps.mint(a.name);
+    if (calls) secrets.AIDENHQ_APP_TOKEN = await host.apps.stage(a.name, a.gen);
     if (d.identityKeys) secrets.AIDENHQ_IDENTITY_KEYS = await d.identityKeys();
     const url = await d.appUrl?.(a.name);
     const env: Record<string, string> = { AIDENHQ_APP: a.name, ...(calls && d.toolsUrl ? { AIDENHQ_TOOLS_URL: d.toolsUrl } : {}), ...(url ? { AIDENHQ_APP_URL: url } : {}) };
     const l = decl.limits;
     const spec = AppSpec.parse({ image: a.image, ...healthOf(decl), limits: l ? { memoryMb: megabytes(l.memory), cpus: l.cpus, pids: l.pids } : DEFAULT_LIMITS, stateful: decl.stateful === true, env, secrets });
     const s = await d.port.start(a.name, a.gen, spec);
-    // Never moved back: a slower answer for an older generation leaves the newer address in place.
-    await d.store.pool.query("update core.apps set address = $3, gen = $4 where workspace_id = $1 and name = $2 and (gen is null or gen <= $4)", [d.ws, a.name, s.address, s.gen]);
-    return s;
+    return { ...s, grace_sec: decl.health?.grace_sec ?? DEFAULT_GRACE_S, liveness: !decl.health?.url };
   });
-  add("apps.stop", z.strictObject({ name: NAME, gen: z.number().int().positive() }), async (a) => {
+  // The generation proved itself: the gate routes to it and its credential becomes the app's only one. Only a generation
+  // the launcher reports running now is routed, so a stopped or replaced one is never published again.
+  add("apps.route", Gen, async (call, a) => {
+    await live(call, a.name);
+    const s = await d.port.status(a.name);
+    if (!s || s.gen !== a.gen || s.state !== "running" || !s.address) throw new HostRefused(`app ${a.name} is not running generation ${a.gen}`);
+    await d.store.pool.query("update core.apps set address = $3, gen = $4 where workspace_id = $1 and name = $2 and (gen is null or gen <= $4)", [d.ws, a.name, s.address, a.gen]);
+    await host.apps.activate(a.name, a.gen);
+    return { routed: a.gen, address: s.address };
+  });
+  add("apps.stop", Gen, async (call, a) => {
+    await live(call, a.name);
     await d.port.stop(a.name, a.gen);
     await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen <= $3", [d.ws, a.name, a.gen]);
     return { stopped: a.gen };
   });
 }
 
+/** Stops every running app whose module was switched off or that its module no longer declares (its data is kept). */
+export async function retireApps(d: Pick<AppsHost, "ws" | "store" | "port">): Promise<void> {
+  const { rows } = await d.store.pool.query(
+    `select a.name, a.gen from core.apps a left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module
+     where a.workspace_id = $1 and a.address is not null and (not a.enabled or m.name is null or m.state <> 'loaded' or not m.enabled)`,
+    [d.ws],
+  );
+  for (const r of rows) {
+    const name = String(r.name), gen = Number(r.gen);
+    await d.port.stop(name, gen);
+    await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen <= $3", [d.ws, name, gen]);
+  }
+}

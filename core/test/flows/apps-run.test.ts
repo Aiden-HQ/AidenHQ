@@ -6,6 +6,7 @@ import { parseManifest } from "@aidenhq/core-sdk";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { appTokenSecret } from "../../src/modhost/index.ts";
 import type { AppImages } from "../../src/runtime/index.ts";
+import { retireApps } from "../../src/runtime/apps.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 
 // Phase 3b Task 9, the run path: the real apps-platform module deploys, restarts and rolls back a local module's app on
@@ -18,6 +19,7 @@ const digest = (n: number) => `example.test/dash@sha256:${String(n).repeat(64).s
 // The deploy port: records each start; an image in `bad` never answers healthy.
 function fakePort() {
   const starts: { name: string; gen: number; spec: AppSpec }[] = [];
+  const stops: [string, number][] = [];
   const bad = new Set<string>();
   const now = new Map<string, AppStatus>();
   const port: AppPort = {
@@ -29,7 +31,9 @@ function fakePort() {
       now.set(name, s);
       return s;
     },
-    async stop() {},
+    async stop(name, gen) {
+      stops.push([name, gen]);
+    },
     async status(name) {
       return now.get(name) ?? null;
     },
@@ -37,7 +41,7 @@ function fakePort() {
       return `${name} log`;
     },
   };
-  return { port, starts, bad };
+  return { port, starts, stops, bad };
 }
 
 let h: HostWorld | undefined;
@@ -104,14 +108,15 @@ test("an app declared by a local module deploys with the spec the kernel assembl
     },
   });
   expect(first.spec.secrets.AIDENHQ_APP_TOKEN).toStartWith("ahqa_");
-  // The gate reaches the generation that started.
+  // The gate reaches the generation that proved healthy.
   expect(await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: "10.232.0.2:8080", gen: 1 }]);
   expect(await a.events("app.deployed")).toHaveLength(1);
   expect(await a.read("app_status", { name: "dash" })).toMatchObject({ name: "dash", status: { gen: 1, healthy: true }, deploys: [{ gen: 1, image: digest(1), kind: "deploy", state: "healthy" }] });
   expect(await a.read("app_list", {})).toMatchObject([{ name: "dash", module: "dash", owner: "dash-bot", status: { gen: 1 } }]);
   expect(await a.read("app_logs", { name: "dash" })).toEqual({ log: "dash log" });
 
-  // A restart is the same image at the next generation, with a fresh credential: the old one stops working.
+  // A restart is the same image at the next generation, with a fresh credential: the old one stops working once the new
+  // generation is healthy.
   const before = a.vault.vault.get(appTokenSecret("dash"));
   expect(await a.write("app_restart", { name: "dash" })).toEqual({ ok: true, app: "dash", gen: 2 });
   expect(a.fake.starts[1]?.spec.image).toBe(digest(1));
@@ -140,7 +145,25 @@ test("a deploy that never answers healthy rolls back to the last healthy image, 
   expect(await a.events("app.incident")).toHaveLength(1);
 }, 60_000);
 
-test("a missing secret or a disabled app starts nothing, and only the apps platform runs apps", async () => {
+test("a failed generation keeps the serving credential and route, and a second operation on the same app is busy", async () => {
+  const a = await runWorld();
+  h = a;
+  await a.write("app_deploy", { name: "dash" });
+  const serving = a.vault.vault.get(appTokenSecret("dash")) ?? "";
+  a.fake.bad.add(digest(2));
+  a.fake.bad.add(digest(1));
+  expect(await a.write("app_deploy", { name: "dash", grace_sec: 1 })).toMatchObject({ ok: false, gen: 2, rolled_back: { gen: 3, healthy: false } });
+  // Nothing healthy was activated: the gen 1 credential still answers; the last failed generation was stopped.
+  expect(await a.host.apps.caller(undefined, serving)).toMatchObject({ app: "dash" });
+  expect(await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: null }]);
+  // An operation already running on the app (its claim is fresh) turns the next one away before anything starts.
+  await a.db.owner.pool.query("insert into \"mod_apps-platform\".ops (app) values ('dash')");
+  const starts = a.fake.starts.length;
+  expect(await a.write("app_restart", { name: "dash" })).toMatchObject({ ok: false, busy: true });
+  expect(a.fake.starts).toHaveLength(starts);
+}, 60_000);
+
+test("a missing secret or a disabled app starts nothing, a switched-off app stops, and only the apps platform runs apps", async () => {
   const a = await runWorld();
   h = a;
   a.vault.vault.remove("apps/dash/DASH_SALT");
@@ -150,6 +173,14 @@ test("a missing secret or a disabled app starts nothing, and only the apps platf
   await a.db.owner.pool.query("update core.modules set enabled = false where workspace_id = $1 and name = 'dash'", [a.ws]);
   expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ ok: false, detail: expect.stringContaining("no enabled app dash") });
   expect(a.fake.starts).toEqual([]);
+  // A running app whose module is switched off is stopped and leaves the gate (its data kept).
+  await a.db.owner.pool.query("update core.modules set enabled = true where workspace_id = $1 and name = 'dash'", [a.ws]);
+  await a.write("app_deploy", { name: "dash" });
+  await a.db.owner.pool.query("update core.modules set enabled = false where workspace_id = $1 and name = 'dash'", [a.ws]);
+  await retireApps({ ws: a.ws, store: a.db.owner, port: a.fake.port });
+  // Generation 1 was the refused start above (it never ran, so nothing stopped it).
+  expect(a.fake.stops).toEqual([["dash", 2]]);
+  expect(await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: null }]);
   // apps_host is product-only.
   const r = parseManifest({ protocol: 2, name: "m", title: "M", description: "A module.", apps_host: true }, "local");
   expect(r.ok ? [] : r.errors).toEqual(["apps_host: true is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it"]);

@@ -1,42 +1,67 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 
 // Deploy, restart and rollback (ported from apps-mcp deploy.ts): each is a new generation on the kernel's deploy port.
-// A generation that never answers healthy within the app's grace is rolled back to the last healthy one, and an
-// incident is raised; the kernel assembles every spec from the app's declaration, so this code names only an image.
+// One operation per app runs at a time. A generation that never proves healthy within the app's grace is rolled back to
+// the last healthy image; when nothing healthy can be restored, the failed generation is stopped and an incident raised.
+// The kernel assembles every spec from the app's declaration, so this code names only an app, a generation and an image.
 
-type Status = { gen: number; state: string; healthy: boolean; restarts: number; exitCode: number | null; oom: boolean; address: string | null; startedAt: string | null };
+type Status = { gen: number; state: string; healthy: boolean; restarts: number; exitCode: number | null; oom: boolean };
 type Deploy = { gen: number; image: string; sha: string | null; kind: string; state: string; detail: string | null; at: string };
 type Kind = "deploy" | "restart" | "rollback";
+type Gen = { image: string; sha: string | null; kind: Kind; shorter?: number | undefined };
+type Outcome = { gen: number; healthy: boolean; started: boolean; detail?: string };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
+const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const POLL_MS = 2_000;
-const DEFAULT_GRACE_S = 60;
+// Two health waits (a generation and its rollback) fit one 180 s tool call with room to record the outcome.
+const MAX_WAIT_S = 75;
+// A claim older than this belongs to a call that is long gone (a tool call lasts at most 180 s).
+const CLAIM_STALE_S = 300;
 
+function statusOf(v: unknown): Status | null {
+  if (!isMap(v)) return null;
+  return { gen: num(v.gen), state: String(v.state), healthy: v.healthy === true, restarts: num(v.restarts ?? 0), exitCode: typeof v.exitCode === "number" ? v.exitCode : null, oom: v.oom === true };
+}
 function nameOf(input: unknown): string {
   const name = isMap(input) ? input.name : undefined;
   if (typeof name !== "string" || !name) throw new Error("pass { name }: the app's name, as app_list shows it");
   return name;
 }
-const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
-const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
-function statusOf(v: unknown): Status | null {
-  if (!isMap(v)) return null;
-  return { gen: num(v.gen), state: String(v.state), healthy: v.healthy === true, restarts: num(v.restarts ?? 0), exitCode: typeof v.exitCode === "number" ? v.exitCode : null, oom: v.oom === true, address: strOrNull(v.address), startedAt: strOrNull(v.startedAt) };
-}
+// A caller may shorten the wait (never lengthen it past the app's own grace).
+const shorterGrace = (input: unknown) => {
+  const g = isMap(input) ? input.grace_sec : undefined;
+  return typeof g === "number" && g > 0 ? g : undefined;
+};
 const status = async (ctx: HostApi, name: string) => statusOf(await ctx.host("apps.status", { name }));
+const rowOf = (r: Record<string, unknown>): Deploy => ({ gen: num(r.gen), image: String(r.image), sha: strOrNull(r.sha), kind: String(r.kind), state: String(r.state), detail: strOrNull(r.detail), at: String(r.at) });
+const COLS = "gen, image, sha, kind, state, detail, at::text as at";
 
-async function history(ctx: HostApi, name: string, limit = 10): Promise<Deploy[]> {
-  const { rows } = await ctx.db.query("select gen, image, sha, kind, state, detail, at::text as at from deploys where app = $1 order by gen desc limit $2", [name, limit]);
-  return rows.map((r) => ({ gen: num(r.gen), image: String(r.image), sha: strOrNull(r.sha), kind: String(r.kind), state: String(r.state), detail: strOrNull(r.detail), at: String(r.at) }));
+async function history(ctx: HostApi, name: string): Promise<Deploy[]> {
+  const { rows } = await ctx.db.query(`select ${COLS} from deploys where app = $1 order by gen desc limit 10`, [name]);
+  return rows.map(rowOf);
+}
+// The newest healthy generation below `before`, and (given `not`) with another image.
+async function healthy(ctx: HostApi, name: string, before?: number, not?: string): Promise<Deploy | undefined> {
+  const { rows } = await ctx.db.query(
+    `select ${COLS} from deploys where app = $1 and state = 'healthy' and ($2::int is null or gen < $2) and ($3::text is null or image <> $3)
+     order by gen desc limit 1`,
+    [name, before ?? null, not ?? null],
+  );
+  return rows[0] ? rowOf(rows[0]) : undefined;
 }
 
 export async function list(ctx: HostApi): Promise<unknown> {
   const apps = await ctx.host("apps.list", {});
   if (!Array.isArray(apps)) throw new Error("apps.list answered no list");
-  return Promise.all(apps.filter(isMap).map(async (a) => {
-    const name = String(a.name);
-    return { ...a, status: await status(ctx, name), last: (await history(ctx, name, 1))[0] ?? null };
-  }));
+  return Promise.all(
+    apps.filter(isMap).map(async (a) => {
+      const name = String(a.name);
+      return { ...a, status: await status(ctx, name), last: (await history(ctx, name))[0] ?? null };
+    }),
+  );
 }
 
 export async function show(input: unknown, ctx: HostApi): Promise<unknown> {
@@ -48,46 +73,74 @@ export async function logs(input: unknown, ctx: HostApi): Promise<unknown> {
   return ctx.host("apps.logs", { name: nameOf(input) });
 }
 
-// Starts `image` as the app's next generation and waits for its health; recorded either way.
-async function run(ctx: HostApi, name: string, image: string, sha: string | null, kind: Kind, graceS: number): Promise<{ gen: number; healthy: boolean; detail?: string }> {
+// Starts `image` as the app's next generation and waits for it to prove itself: recorded either way, routed when healthy.
+async function run(ctx: HostApi, name: string, { image, sha, kind, shorter }: Gen): Promise<Outcome> {
   const { rows } = await ctx.db.query("select coalesce(max(gen), 0) + 1 as gen from deploys where app = $1", [name]);
-  const gen = Number(rows[0]?.gen ?? 1);
   // The running generation may be ahead of this table (a start whose record was lost): never reuse a generation.
-  const now = await status(ctx, name);
-  const next = Math.max(gen, (now?.gen ?? 0) + 1);
-  await ctx.db.query("insert into deploys (app, gen, image, sha, kind, state) values ($1, $2, $3, $4, $5, 'starting')", [name, next, image, sha, kind]);
+  const gen = Math.max(num(rows[0]?.gen ?? 1), ((await status(ctx, name))?.gen ?? 0) + 1);
+  await ctx.db.query("insert into deploys (app, gen, image, sha, kind, state) values ($1, $2, $3, $4, $5, 'starting')", [name, gen, image, sha, kind]);
+  const fail = async (detail: string, started = true): Promise<Outcome> => {
+    await ctx.db.query("update deploys set state = 'failed', detail = $3 where app = $1 and gen = $2", [name, gen, detail.slice(0, 2000)]);
+    return { gen, healthy: false, started, detail };
+  };
+  let started: unknown;
   try {
-    await ctx.host("apps.start", { name, gen: next, image });
+    started = await ctx.host("apps.start", { name, gen, image });
   } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    await ctx.db.query("update deploys set state = 'failed', detail = $3 where app = $1 and gen = $2", [name, next, detail.slice(0, 2000)]);
-    return { gen: next, healthy: false, detail };
+    return fail(message(err), false);
   }
-  const until = Date.now() + graceS * 1000;
-  let s = await status(ctx, name);
-  while (!(s?.gen === next && s.healthy) && Date.now() < until && !(s?.gen === next && s.state === "exited" && s.restarts > 3)) {
-    await Bun.sleep(POLL_MS);
+  if (!isMap(started) || !statusOf(started)) return fail("the launcher answered no status");
+  const liveness = started.liveness === true;
+  const graceS = Math.min(num(started.grace_sec) || 60, shorter ?? MAX_WAIT_S, MAX_WAIT_S);
+  const deadline = Date.now() + graceS * 1000;
+  // Judged by its health path, or (no health.url) by staying up through the whole grace.
+  const proven = (s: Status | null) => s?.gen === gen && (liveness ? s.state === "running" && Date.now() >= deadline : s.healthy);
+  const crashing = (s: Status | null) => s?.gen === gen && s.state === "exited" && s.restarts > 3;
+  let s = statusOf(started);
+  while (!proven(s) && !crashing(s) && Date.now() < deadline) {
+    await Bun.sleep(Math.min(POLL_MS, Math.max(deadline - Date.now(), 0) + 10));
     s = await status(ctx, name);
   }
-  const healthy = s?.gen === next && s.healthy;
-  const detail = healthy ? undefined : `not healthy after ${graceS}s (${s ? `${s.state}, restarts ${s.restarts}${s.oom ? ", out of memory" : ""}${s.exitCode !== null ? `, exit ${s.exitCode}` : ""}` : "no container"})`;
-  await ctx.db.query("update deploys set state = $3, detail = $4 where app = $1 and gen = $2", [name, next, healthy ? "healthy" : "failed", detail ?? null]);
-  return { gen: next, healthy, ...(detail ? { detail } : {}) };
+  if (!proven(s)) return fail(`not healthy after ${graceS}s (${s ? `${s.state}, restarts ${s.restarts}${s.oom ? ", out of memory" : ""}${s.exitCode !== null ? `, exit ${s.exitCode}` : ""}` : "no container"})`);
+  try {
+    await ctx.host("apps.route", { name, gen });
+  } catch (err) {
+    return fail(`healthy, but not routed: ${message(err)}`);
+  }
+  await ctx.db.query("update deploys set state = 'healthy', detail = null where app = $1 and gen = $2", [name, gen]);
+  return { gen, healthy: true, started: true };
 }
 
-const graceOf = (input: unknown) => {
-  const g = isMap(input) ? input.grace_sec : undefined;
-  return typeof g === "number" && g > 0 && g <= 150 ? g : DEFAULT_GRACE_S;
-};
-
-// A generation that failed: back to the last healthy image, and an incident when even that does not answer.
-async function recover(ctx: HostApi, name: string, failed: { gen: number; detail?: string }, graceS: number): Promise<unknown> {
-  const good = (await history(ctx, name, 50)).find((d) => d.state === "healthy" && d.gen < failed.gen);
-  const back = good ? await run(ctx, name, good.image, good.sha, "rollback", graceS) : undefined;
+// A failed generation goes back to the last healthy image. When that fails too, or there is none, the last generation
+// (if it started) is stopped, its data kept, and an incident raised.
+async function recover(ctx: HostApi, name: string, failed: Outcome, shorter?: number): Promise<unknown> {
+  const good = await healthy(ctx, name, failed.gen);
+  const back = good ? await run(ctx, name, { image: good.image, sha: good.sha, kind: "rollback", shorter }) : undefined;
   if (!back?.healthy) {
-    await ctx.events.append({ kind: "app.incident", sourceId: `incident:${name}:${failed.gen}`, body: { app: name, kind: back ? "rollback_failed" : "deploy_failed", detail: failed.detail ?? "" } });
+    const last = back ?? failed;
+    let stopped = "";
+    try {
+      if (last.started) await ctx.host("apps.stop", { name, gen: last.gen });
+    } catch (err) {
+      stopped = ` (stopping generation ${last.gen} failed: ${message(err)})`;
+    }
+    await ctx.events.append({ kind: "app.incident", sourceId: `incident:${name}:${last.gen}`, body: { app: name, kind: back ? "rollback_failed" : "deploy_failed", detail: `${back?.detail ?? failed.detail ?? ""}${stopped}` } });
   }
   return { ok: false, app: name, gen: failed.gen, detail: failed.detail, rolled_back: back ? { gen: back.gen, to: good?.gen, healthy: back.healthy } : null };
+}
+
+// One deploy, restart or rollback per app at a time: a second caller is told the app is busy.
+async function exclusive(ctx: HostApi, name: string, op: () => Promise<unknown>): Promise<unknown> {
+  const { rows } = await ctx.db.query(
+    "insert into ops (app) values ($1) on conflict (app) do update set since = now() where ops.since < now() - make_interval(secs => $2) returning app",
+    [name, CLAIM_STALE_S],
+  );
+  if (!rows[0]) return { ok: false, app: name, busy: true, detail: `another deploy, restart or rollback of ${name} is running: read app_status, then try again` };
+  try {
+    return await op();
+  } finally {
+    await ctx.db.query("delete from ops where app = $1", [name]);
+  }
 }
 
 export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
@@ -95,38 +148,47 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
   const given = isMap(input) ? input.image : undefined;
   const sha = isMap(input) && typeof input.sha === "string" ? input.sha : undefined;
   if (given !== undefined && typeof given !== "string") throw new Error("image is a digest-pinned image reference");
-  let answer: unknown;
-  try {
-    answer = given === undefined ? await ctx.host("apps.image", { name, ...(sha ? { sha } : {}) }) : undefined;
-  } catch (err) {
-    // Nothing started: an answer, never an unknown write.
-    return { ok: false, app: name, detail: err instanceof Error ? err.message : String(err) };
-  }
-  const built = isMap(answer) && typeof answer.image === "string" ? { image: answer.image, sha: strOrNull(answer.sha) } : undefined;
-  if (given === undefined && !built) throw new Error("apps.image answered no image");
-  const image = given ?? built?.image ?? "";
-  const r = await run(ctx, name, image, built?.sha ?? sha ?? null, "deploy", graceOf(input));
-  if (!r.healthy) return recover(ctx, name, r, graceOf(input));
-  await ctx.events.append({ kind: "app.deployed", sourceId: `deployed:${name}:${r.gen}`, body: { app: name, gen: r.gen, image, sha: built?.sha ?? sha ?? null } });
-  return { ok: true, app: name, gen: r.gen, image };
+  const shorter = shorterGrace(input);
+  return exclusive(ctx, name, async () => {
+    let image = given;
+    let commit = sha ?? null;
+    if (image === undefined) {
+      try {
+        const answer = await ctx.host("apps.image", { name, ...(sha ? { sha } : {}) });
+        if (!isMap(answer) || typeof answer.image !== "string") return { ok: false, app: name, detail: "apps.image answered no image" };
+        image = answer.image;
+        commit = strOrNull(answer.sha);
+      } catch (err) {
+        // Nothing started: an answer, never an unknown write.
+        return { ok: false, app: name, detail: message(err) };
+      }
+    }
+    const r = await run(ctx, name, { image, sha: commit, kind: "deploy", shorter });
+    if (!r.healthy) return recover(ctx, name, r, shorter);
+    await ctx.events.append({ kind: "app.deployed", sourceId: `deployed:${name}:${r.gen}`, body: { app: name, gen: r.gen, image, sha: commit } });
+    return { ok: true, app: name, gen: r.gen, image };
+  });
 }
 
 export async function restart(input: unknown, ctx: HostApi): Promise<unknown> {
   const name = nameOf(input);
-  const current = (await history(ctx, name, 50)).find((d) => d.state === "healthy");
-  if (!current) return { ok: false, app: name, detail: `app ${name} has no healthy generation to restart: deploy it` };
-  const r = await run(ctx, name, current.image, current.sha, "restart", graceOf(input));
-  return r.healthy ? { ok: true, app: name, gen: r.gen } : recover(ctx, name, r, graceOf(input));
+  const shorter = shorterGrace(input);
+  return exclusive(ctx, name, async () => {
+    const current = await healthy(ctx, name);
+    if (!current) return { ok: false, app: name, detail: `app ${name} has no healthy generation to restart: deploy it` };
+    const r = await run(ctx, name, { image: current.image, sha: current.sha, kind: "restart", shorter });
+    return r.healthy ? { ok: true, app: name, gen: r.gen } : recover(ctx, name, r, shorter);
+  });
 }
 
 export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
   const name = nameOf(input);
-  const healthy = (await history(ctx, name, 50)).filter((d) => d.state === "healthy");
-  const current = healthy[0];
-  const before = healthy.find((d) => current && d.image !== current.image);
-  if (!before) return { ok: false, app: name, detail: `app ${name} has no earlier healthy image to roll back to` };
-  const r = await run(ctx, name, before.image, before.sha, "rollback", graceOf(input));
-  if (r.healthy) return { ok: true, app: name, gen: r.gen, image: before.image };
-  await ctx.events.append({ kind: "app.incident", sourceId: `incident:${name}:${r.gen}`, body: { app: name, kind: "rollback_failed", detail: r.detail ?? "" } });
-  return { ok: false, app: name, gen: r.gen, detail: r.detail };
+  const shorter = shorterGrace(input);
+  return exclusive(ctx, name, async () => {
+    const current = await healthy(ctx, name);
+    const before = current ? await healthy(ctx, name, current.gen, current.image) : undefined;
+    if (!before) return { ok: false, app: name, detail: `app ${name} has no earlier healthy image to roll back to` };
+    const r = await run(ctx, name, { image: before.image, sha: before.sha, kind: "rollback", shorter });
+    return r.healthy ? { ok: true, app: name, gen: r.gen, image: before.image } : recover(ctx, name, r, shorter);
+  });
 }

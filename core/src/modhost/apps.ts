@@ -125,9 +125,27 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     return token;
   }
 
+  // The credential for the generation about to start: staged beside the serving one, reused when that generation's start
+  // is retried (the launcher keeps a generation's first spec), activated by `activate` or by its first use.
+  async function stage(app: string, gen: number): Promise<string> {
+    const { rows } = await o.store.pool.query("select next, next_gen from core.app_tokens where workspace_id = $1 and app = $2", [o.ws, app]);
+    if (!rows[0]) return mint(app);
+    const held = o.vault.get(appTokenSecret(app));
+    if (rows[0].next_gen === gen && held && sha256(held) === rows[0].next) return held;
+    const token = `${PREFIX}${randomBytes(32).toString("base64url")}`;
+    o.vault.put(appTokenSecret(app), token);
+    await o.store.pool.query("update core.app_tokens set next = $3, next_gen = $4 where workspace_id = $1 and app = $2", [o.ws, app, sha256(token), gen]);
+    return token;
+  }
+
   return {
     login: loginOf,
     password,
+    stage,
+    /** The generation started and answered healthy: its staged credential becomes the app's only one. */
+    async activate(app: string, gen: number): Promise<void> {
+      await o.store.pool.query("update core.app_tokens set hash = next, next = null, next_gen = null where workspace_id = $1 and app = $2 and next_gen = $3", [o.ws, app, gen]);
+    },
     /** After a module's publish: each enabled app's login and schema, and a credential for each app that calls connections. */
     async provision(module: string): Promise<void> {
       for (const a of await rows("and module = $2 and enabled", [module])) {
@@ -181,16 +199,23 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
       if (!token.startsWith(PREFIX)) return undefined;
       const q = tx ?? o.store.pool;
       const hash = sha256(token);
+      // Share-locked in the order a publish takes them (the declaring module's row, then the app's row), never the token
+      // row, so a claim and a revocation are ordered without a deadlock.
+      const mod = await q.query("select a.module from core.app_tokens t join core.apps a on a.workspace_id = t.workspace_id and a.name = t.app where t.workspace_id = $1 and (t.hash = $2 or t.next = $2)", [o.ws, hash]);
+      if (!mod.rows[0]) return undefined;
+      await q.query("select 1 from core.modules where workspace_id = $1 and name = $2 for share", [o.ws, String(mod.rows[0].module)]);
       const { rows: found } = await q.query(
         `select a.name, a.module, a.owner, a.decl, g.module as owner_module from core.app_tokens t
            join core.apps a on a.workspace_id = t.workspace_id and a.name = t.app and a.enabled
            join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
            left join core.agents g on g.workspace_id = a.workspace_id and g.key = a.owner
-         where t.workspace_id = $1 and t.hash = $2 for share of a`,
+         where t.workspace_id = $1 and (t.hash = $2 or t.next = $2) for share of a`,
         [o.ws, hash],
       );
       const r = found[0];
       if (!r || typeof r.owner_module !== "string") return undefined;
+      // The new generation's first call makes its credential the app's only one.
+      await q.query("update core.app_tokens set hash = next, next = null, next_gen = null where workspace_id = $1 and next = $2", [o.ws, hash]);
       const decl = z.record(z.string(), z.unknown()).parse(r.decl);
       return { app: String(r.name), module: String(r.module), owner: String(r.owner), ownerModule: r.owner_module, calls: callsOf(decl) };
     },
