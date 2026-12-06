@@ -4,7 +4,8 @@
 -- A routine is a schedule row keyed `<module>.<routine>` (`#<n>` for each further cron line), so a reload updates its own
 -- row. `needs`: the connections that must be connected for a slot to file a task (a slot passes otherwise).
 -- `after_connect`: one run the first time that connection is connected; `after_setup` and `trial`: one run when the owner
--- finishes Get started, or sets the agent's teammate up. `paused` and `model` are phase 5's, with its definitions.
+-- finishes Get started, or sets the agent's teammate up; `owed` holds the one-off runs triggered and not yet filed
+-- (they file once the routine is eligible). `paused` and `model` are phase 5's, with its definitions.
 -- A routine with no schedule line (only an after_connect, after_setup or trial run, or phase 4's event) has no cron and
 -- never comes due on its own.
 alter table core.schedules
@@ -16,6 +17,7 @@ alter table core.schedules
   add column after_connect text,
   add column after_setup boolean not null default false,
   add column trial boolean not null default false,
+  add column owed text[] not null default '{}',
   add column if not exists paused boolean not null default false,
   add column if not exists model text,
   add constraint schedules_key unique (workspace_id, key),

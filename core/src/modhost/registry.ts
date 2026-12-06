@@ -10,7 +10,7 @@ import { buildModule } from "./bundle.ts";
 import type { LoadedModule } from "./module.ts";
 
 export type { LoadedModule } from "./module.ts";
-import { loadDeclarations, Refused as DeclRefused, retractDeclarations, seedGrants, type DeclOpts } from "./declarations.ts";
+import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, seedGrants, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 
 export type Registry = {
@@ -282,6 +282,8 @@ async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: T
 
 // The order modules publish in: a module after the ones it names (requires, a routine's or manager's agent, a grant's
 // connection, a contribution's point), names in order otherwise; a cycle falls back to name order.
+const TIER_RANK: Record<Tier, number> = { official: 0, local: 1, "third-party": 2 };
+
 function publishOrder(mods: LoadedModule[]): LoadedModule[] {
   const owner = new Map<string, string>();
   for (const m of mods) {
@@ -301,9 +303,7 @@ function publishOrder(mods: LoadedModule[]): LoadedModule[] {
     ];
     return new Set(named.filter((n): n is string => typeof n === "string" && n !== m.name));
   };
-  // Official before local before third-party, so a name two modules claim goes to the more trusted one.
-  const rank: Record<Tier, number> = { official: 0, local: 1, "third-party": 2 };
-  const left = [...mods].sort((a, b) => rank[a.tier] - rank[b.tier] || a.name.localeCompare(b.name));
+  const left = [...mods].sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || a.name.localeCompare(b.name));
   const done = new Set<string>();
   const out: LoadedModule[] = [];
   while (left.length) {
@@ -358,6 +358,15 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     if (why) await refuse(name, f.tier, why, "name" in r ? r.digest : sha256(f.dir));
     else if ("name" in r) read.set(name, r);
   }
+  // A connection or agent key two modules of this load declare goes to the more trusted one (official, then local,
+  // then third-party; names in order within a tier), whatever order dependencies publish them in.
+  const claims = new Map<string, string>();
+  for (const m of [...read.values()].sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || a.name.localeCompare(b.name))) {
+    const names = [...Object.keys(m.manifest.connections ?? {}).map((c) => `connection ${c}`), ...Object.keys(m.manifest.agents ?? {}).map((a) => `agent ${a}`)];
+    const taken = names.find((n) => claims.has(n));
+    if (taken) await refuse(m.name, m.tier, `${taken} belongs to module ${claims.get(taken) ?? "?"}`, m.digest);
+    else for (const n of names) claims.set(n, m.name);
+  }
   for (const m of publishOrder([...read.values()])) {
     const pub = await publishModule(store, ws, m, { ...o.decl, all: read, admitted: modules });
     const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(m) : { ok: true as const };
@@ -376,6 +385,7 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
   await store.tx(async (tx) => {
     await lockDeclarations(tx, ws);
     await seedGrants({ tx, ws, all: modules, admitted: modules }, o.decl.seed);
+    await refreshRecipes({ tx, ws, all: modules, admitted: modules });
   });
   // Read from the live map, so a published revision's connections are served at once.
   const ownerOf = (c: string) => [...modules.values()].find((m) => m.manifest.connections && Object.hasOwn(m.manifest.connections, c));

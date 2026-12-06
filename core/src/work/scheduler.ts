@@ -29,37 +29,51 @@ const fileRun = (w: W, s: { id: string; agent_id: AgentId; task_template: z.infe
     ...(markers ? { markers } : {}),
   });
 
-// A routine's one-off run (after its connection connects, after Get started, the teammate's trial) files once ever: its
-// marker `run:<why>:<schedule key>` is checked under the schedule row's lock. A paused routine files nothing.
-async function oneOff(w: W, why: "after_connect" | "after_setup" | "trial", where: string, params: unknown[]): Promise<number> {
-  // The same eligibility as a slot: not paused, its agent enabled, every connection it needs connected.
+// A routine's one-off runs (after its connection first connects, after Get started, the teammate's trial) are owed on
+// the schedule row (`owed`) when triggered and filed once the routine is eligible, the same as a slot: not paused, its
+// agent enabled, every connection it needs connected. Each files once ever: its receipt is a task this schedule filed
+// with the marker `run:<why>:<schedule key>`. Owed runs file under the declarations lock, the one module publishes take,
+// so the two never lock schedule rows in different orders.
+type Why = "after_connect" | "after_setup" | "trial";
+const filedSql = (why: Why) =>
+  `exists (select 1 from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
+     where m.workspace_id = s.workspace_id and m.marker = 'run:${why}:' || s.key and t.created_by->>'kind' = 'schedule' and t.created_by->>'schedule' = s.id::text)`;
+
+async function owe(w: W, why: Why, where: string, params: unknown[]) {
+  await w.tx.query(`update core.schedules s set owed = array_append(owed, '${why}') where workspace_id = $1 and ${where} and not ('${why}' = any(owed)) and not ${filedSql(why)}`, [w.ws, ...params]);
+}
+
+async function fileOwed(w: W): Promise<number> {
+  await w.tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [w.ws]);
   const { rows } = await w.tx.query(
-    `select id, agent_id, key, task_template from core.schedules s where workspace_id = $1 and not paused and ${where}
+    `select id, agent_id, key, task_template, owed from core.schedules s where workspace_id = $1 and cardinality(owed) > 0 and not paused
        and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and a.enabled)
        and not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected'))
-     for update`,
-    [w.ws, ...params],
+     order by id for update`,
+    [w.ws],
   );
   let filed = 0;
-  for (const s of rows.map((r) => OneOff.parse(r))) {
-    const marker = `run:${why}:${s.key}`;
-    // Only a task this schedule filed counts as its receipt, never another task carrying the same marker.
-    const filedBefore = await w.tx.query(
-      `select 1 from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-       where m.workspace_id = $1 and m.marker = $2 and t.created_by->>'kind' = 'schedule' and t.created_by->>'schedule' = $3`,
-      [w.ws, marker, s.id],
-    );
-    if (filedBefore.rowCount) continue;
-    await fileRun(w, s, { key: marker, body: { kind: "schedule", run: why } }, [marker]);
-    filed++;
+  for (const s of rows.map((r) => OneOff.extend({ owed: z.array(z.enum(["after_connect", "after_setup", "trial"])) }).parse(r))) {
+    for (const why of s.owed) {
+      const marker = `run:${why}:${s.key}`;
+      await fileRun(w, s, { key: marker, body: { kind: "schedule", run: why } }, [marker]);
+      filed++;
+    }
+    await w.tx.query("update core.schedules set owed = '{}' where workspace_id = $1 and id = $2", [w.ws, s.id]);
   }
   return filed;
 }
 
-/** Files each routine's one run for the owner finishing Get started (phase 5's finish calls it). */
-export const runAfterSetup = (w: W) => oneOff(w, "after_setup", "after_setup", []);
-/** Files the trial run of each of the agent's routines that declares one (phase 5's teammate setup calls it). */
-export const runTrial = (w: W, agent: AgentId) => oneOff(w, "trial", "trial and agent_id = $2", [agent]);
+/** Owes each routine's one run for the owner finishing Get started (phase 5's finish calls it); returns how many filed now. */
+export async function runAfterSetup(w: W): Promise<number> {
+  await owe(w, "after_setup", "after_setup", []);
+  return fileOwed(w);
+}
+/** Owes the trial run of each of the agent's routines that declares one (phase 5's teammate setup calls it). */
+export async function runTrial(w: W, agent: AgentId): Promise<number> {
+  await owe(w, "trial", "trial and agent_id = $2", [agent]);
+  return fileOwed(w);
+}
 
 export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: number; owner?: Store; reconcile?: () => Promise<void> } = {}) {
   const inWs = <T>(ws: WorkspaceId, fn: (w: W) => Promise<T>) => store.tx((tx) => fn({ ...deps, tx, ws }));
@@ -122,13 +136,16 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
         await w.tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [w.ws, s.id, last, slot ?? new Date(8.64e15)]);
       });
     }
-    // A routine's run after its connection first connects.
-    const connected = await store.pool.query(
-      `select distinct s.workspace_id from core.schedules s join core.connections c on c.workspace_id = s.workspace_id and c.name = s.after_connect
-       where c.status = 'connected' and not s.paused and not exists (select 1 from core.task_markers m where m.workspace_id = s.workspace_id and m.marker = 'run:after_connect:' || s.key)`,
+    // A routine's run is owed the first time its after_connect connection is connected; owed runs file once eligible.
+    const connectedSql = "exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = s.after_connect and c.status = 'connected')";
+    const owing = await store.pool.query(
+      `select distinct workspace_id from core.schedules s where cardinality(owed) > 0 or (${connectedSql} and not ${filedSql("after_connect")})`,
     );
-    for (const r of connected.rows.map((x) => z.object({ workspace_id: WorkspaceId }).parse(x))) {
-      await inWs(r.workspace_id, (w) => oneOff(w, "after_connect", "exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = s.after_connect and c.status = 'connected')", []));
+    for (const r of owing.rows.map((x) => z.object({ workspace_id: WorkspaceId }).parse(x))) {
+      await inWs(r.workspace_id, async (w) => {
+        await owe(w, "after_connect", connectedSql, []);
+        await fileOwed(w);
+      });
     }
   };
 

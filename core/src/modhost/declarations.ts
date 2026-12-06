@@ -248,10 +248,10 @@ async function recipeTools(l: Load, man: Manifest, agent: string): Promise<strin
 
 // Every other recipe's tools resolve again against today's tools and grants, so a tool reclassified or a grant dropped
 // since that recipe published never stays in its runs' scope. One that no longer resolves runs with no tools.
-async function refreshRecipes(c: Load, publishing: LoadedModule) {
-  for (const r of c.admitted.values()) {
-    if (r.name === publishing.name || r.manifest.kind !== "recipe") continue;
-    const { rows } = await c.tx.query("select id, agent_id, task_template from core.schedules where workspace_id = $1 and module = $2", [c.ws, r.name]);
+export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
+  for (const r of [...c.admitted.values()].sort((a, b) => a.name.localeCompare(b.name))) {
+    if (r.name === publishing?.name || r.manifest.kind !== "recipe") continue;
+    const { rows } = await c.tx.query("select id, agent_id, task_template from core.schedules where workspace_id = $1 and module = $2 order by id", [c.ws, r.name]);
     for (const row of rows) {
       let tools: string[] = [];
       try {
