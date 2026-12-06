@@ -239,7 +239,8 @@ async function recipeTools(l: Load, man: Manifest, agent: string): Promise<strin
       if (optional(raw)) continue;
       refuse(`uses names connection ${conn}, but the recipe's agent holds no ${conn} tools (write ${conn}? to use it only while it is available)`);
     }
-    const list = Array.isArray(g) ? g : (tools ?? []).filter((t) => t.access === "read" && !t.named && mine.has(t.tool)).map((t) => t.tool);
+    // `read` and `write` expand as grants do (named and destructive tools only by name), to what the agent holds.
+    const list = Array.isArray(g) ? g : expand(conn, g, tools ?? []).filter((t) => mine.has(t));
     for (const t of list) if (!mine.has(t)) refuse(`uses ${conn}.${t}, which the recipe's agent doesn't hold`);
     for (const t of list) out.add(`${conn}.${t}`);
   }
@@ -522,6 +523,9 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
       if (list.length) desired.set(`${a.id}\0${c}`, list);
     }
   }
+  // An agent whose module is in this load but not admitted yet keeps its seeded grants until its own publish: only a
+  // module refused or gone loses them.
+  const pending = new Set(rows.filter((a) => !admitted.has(a.module) && l.all.has(a.module)).map((a) => a.id));
   const seeded = (await tx.query("select agent_id, connection, tools from core.grant_seeds where workspace_id = $1", [ws])).rows.map((r) =>
     z.object({ agent_id: AgentId, connection: z.string(), tools: z.array(z.string()) }).parse(r),
   );
@@ -533,7 +537,7 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
     await tx.query("insert into core.grant_seeds (workspace_id, agent_id, connection, tools) values ($1, $2, $3, $4) on conflict (workspace_id, agent_id, connection) do update set tools = excluded.tools", [ws, agent, connection, list]);
   }
   for (const s of seeded) {
-    if (desired.has(`${s.agent_id}\0${s.connection}`)) continue;
+    if (desired.has(`${s.agent_id}\0${s.connection}`) || pending.has(s.agent_id)) continue;
     await seed(tx, ws, { kind: "grant", agent: s.agent_id, connection: s.connection }, []);
     await tx.query("delete from core.grant_seeds where workspace_id = $1 and agent_id = $2 and connection = $3", [ws, s.agent_id, s.connection]);
   }
