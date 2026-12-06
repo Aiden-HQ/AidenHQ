@@ -111,6 +111,33 @@ it("keeps the Drive token when the warehouse sink wrote nothing, so the same cha
   expect(posted.map((e) => e.id)).toEqual(["drive:me@x.com:a:7", "drive:me@x.com:a:7"]); // a replayed page is the same event ids
 });
 
+it("keeps the warehouse's saved legacy cursor when it cannot be read, instead of pinning the feed to Drive's current token", async () => {
+  const { feed, state, started } = setup({ "me@x.com": { legacy: { changes: [{ fileId: "a", file: file("a", "Doc") }], newStartPageToken: "t1" } } });
+  let reachable = false;
+  (feed as unknown as { o: { docs: unknown } }).o.docs = () => ({
+    sync: async () => reachable,
+    cursor: async () => (reachable ? "legacy" : undefined), // undefined while the warehouse is unreachable
+  });
+  await feed.poll();
+  expect(started).toEqual([]); // no start token taken on an unanswered cursor
+  expect(state.driveToken("me@x.com")).toBeUndefined();
+  reachable = true;
+  await feed.poll();
+  expect(state.driveToken("me@x.com")).toBe("t1"); // the legacy token is consumed, then the page advanced
+});
+
+it("saves no replacement token when Drive rejects one and the re-baseline could not land", async () => {
+  const { feed, state } = setup({ "me@x.com": { t0: { changes: [], newStartPageToken: "t1" } } });
+  let up = false;
+  (feed as unknown as { o: { docs: unknown } }).o.docs = () => ({ sync: async () => up, cursor: async () => null });
+  state.setDriveToken("me@x.com", "stale");
+  await feed.poll();
+  expect(state.driveToken("me@x.com")).toBe("stale"); // the rejected page is read again, its re-baseline still due
+  up = true;
+  await feed.poll();
+  expect(state.driveToken("me@x.com")).toBe("t0");
+});
+
 it("a rejected token writes a drive_feed gap and no pass; the next successful poll writes the drive_feed clearing row after the post, the docs sync and the token save", async () => {
   const { feed, state, posted, gaps, passes, order } = setup({ "me@x.com": { t0: { changes: [{ fileId: "a", file: file("a", "Doc") }], newStartPageToken: "t1" } } });
   const sunk: string[] = [];

@@ -127,14 +127,14 @@ export function docsSink(store: SourceStore, drive: Pick<Drive, "modifiedSince">
       return false;
     });
   };
-  /** The page token the warehouse's own sync (before this reader took over) saved: the reader starts from it once, so the changes since the last warehouse pass are not skipped. */
-  const cursor = async (): Promise<string | null> => {
+  /** The page token the warehouse's own sync (before this reader took over) saved: the reader starts from it once, so the changes since the last warehouse pass are not skipped. `undefined` while the warehouse is unreachable: that is not a confirmed first poll. */
+  const cursor = async (): Promise<string | null | undefined> => {
     try {
       await store.migrate(DDL);
       return (await store.scope("drive")).cursor;
     } catch (err) {
       if (!isUnreachable(err)) throw err;
-      return null;
+      return undefined;
     }
   };
   return { sync: sink, cursor };
