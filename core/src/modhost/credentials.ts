@@ -27,6 +27,9 @@ export type CredentialStore = Credentials & {
   unbound(connection: string): Promise<boolean>;
   remove(connection: string, account: string): Promise<void>;
   accounts(connection: string): Promise<{ account: string; isDefault: boolean }[]>;
+  // Whether the connection's calls carry a sign-in or key (its own or the one it borrows); false for `auth: none` and
+  // pairing, whose callers name no saved account.
+  signsIn(connection: string): boolean;
   // The destination a token for this connection is bound to; `put` stamps it on every token.
   binding(connection: string): Binding;
   setStatus(connection: string, status: "connected" | "needs_connect", tx?: Tx): Promise<void>;
@@ -251,6 +254,12 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         // The owner disconnected the last account: the connection reads as never connected.
         if (!left.rowCount) await setStatus(connection, "needs_connect", tx, { forget: true });
       });
+    },
+    signsIn(borrower) {
+      const c = connOf(lender(borrower));
+      if (!c) return false;
+      const auth = authOf(c);
+      return auth !== "none" && !(typeof auth === "object" && "pairing" in auth);
     },
     async accounts(borrower) {
       const connection = lender(borrower);

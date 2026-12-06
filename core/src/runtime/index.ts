@@ -11,7 +11,7 @@ import { appSources, mountAppCalls, mountSignin, startModuleHost, type ModuleHos
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
-import { applySchema, connectAccount, disconnectAccount, dueSources, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
+import { applySchema, connectAccount, disconnectAccount, dueSources, syncAccounts, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
 import { codeSession, gitCache, installCodeTools, launcherClient, readTools, sandboxRoutes, startReconciler, stopSandbox, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -370,7 +370,15 @@ export async function startCore(
             });
         }
       },
-      ...(sd ? { due: () => dueSources(sd) } : {}),
+      ...(sd
+        ? {
+            due: async () => {
+              // A completed sign-in connects its account to every source on that connection; a removed one disconnects it.
+              if (host) await syncAccounts(sd, host.registry.ws, async (c) => (host.credentials.signsIn(c) ? (await host.credentials.accounts(c)).map((a) => a.account) : undefined));
+              await dueSources(sd);
+            },
+          }
+        : {}),
       ...(sd || reconciler
         ? {
             retain: async () => {

@@ -386,6 +386,24 @@ export async function reconcileAll(deps: SourcesDeps): Promise<void> {
   }
 }
 
+// The accounts a source reads follow its connection's sign-ins (each scheduler tick, so a sign-in starts polling at
+// once): a signed-in account not yet connected is connected, a connected one whose sign-in was removed is disconnected.
+// `signedIn` is undefined for a connection that signs nobody in (no credentials): its accounts come from `connect`.
+export async function syncAccounts(deps: SourcesDeps, ws: WorkspaceId, signedIn: (connection: string) => Promise<string[] | undefined>): Promise<void> {
+  for (const src of deps.loaded()) {
+    const want = await signedIn(src.connection);
+    if (!want) continue;
+    const { rows } = await deps.store.pool.query("select account from core.source_accounts where workspace_id = $1 and source = $2 and disconnected_at is null", [ws, src.decl.name]);
+    const have = new Set(rows.map((r) => String(r.account)));
+    const report = (what: string, account: string) => (r: void | Refusal) => {
+      if (r) console.error(`sources: ${what} ${src.decl.name}/${account} was refused: ${r.why}`);
+    };
+    const failed = (what: string, account: string) => (err: unknown) => console.error(`sources: ${what} ${src.decl.name}/${account} failed`, errText(err));
+    for (const a of want.filter((x) => !have.has(x))) await connectAccount(deps, ws, src.decl.name, a).then(report("connecting", a), failed("connecting", a));
+    for (const a of [...have].filter((x) => !want.includes(x))) await disconnectAccount(deps, ws, src.decl.name, a).then(report("disconnecting", a), failed("disconnecting", a));
+  }
+}
+
 // Connecting an account turns it live (fresh installs work at once); a reconnect restarts its `live_since`, so the
 // disconnected stretch is history. Either way the scopes are reconciled.
 export async function connectAccount(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string): Promise<void | Refusal> {
