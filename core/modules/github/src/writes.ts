@@ -1,6 +1,6 @@
 import { z } from "@aidenhq/core-sdk";
 import { HttpError, NAME, parseRef, ref, Refused, request, splitRepo, type GitHub, type Ref } from "./client.ts";
-import { publicTerms } from "./product.ts";
+import { publicTerms, signedClean } from "./product.ts";
 import { labelNames, threads } from "./reads.ts";
 import { publicText } from "./scrub.ts";
 import { write, type Write } from "./tool.ts";
@@ -9,10 +9,11 @@ import { write, type Write } from "./tool.ts";
 // kernel checks against the signed arguments (the manifest's `verify`) and sends itself. The kernel signs the text; a
 // review is never an approval, so an agent's review never counts as a person's.
 
-// The GraphQL mutations a plan may send (the manifest pins `/query` to exactly these).
+// The GraphQL mutations a plan may send (the manifest pins `/query` to exactly these). A write's result is its last answer,
+// so the project mutations select the issue's number and link back.
 export const MUTATIONS = {
-  addItem: "mutation($project: ID!, $content: ID!) { addProjectV2ItemById(input: { projectId: $project, contentId: $content }) { item { id } } }",
-  setStatus: "mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) { updateProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field, value: { singleSelectOptionId: $option } }) { projectV2Item { id } } }",
+  addItem: "mutation($project: ID!, $content: ID!) { addProjectV2ItemById(input: { projectId: $project, contentId: $content }) { item { id content { ... on Issue { number url } } } } }",
+  setStatus: "mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) { updateProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field, value: { singleSelectOptionId: $option } }) { projectV2Item { id content { ... on Issue { number url } } } } }",
   resolve: "mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }",
 } as const;
 
@@ -101,7 +102,7 @@ const failed = (r: Run) => r.status === "completed" && ["failure", "cancelled", 
 const issueInput = z.object({
   repo: z.string().max(200).optional().describe("owner/repo; optional when `project` is given"),
   title: z.string().min(1).max(256),
-  body: z.string().max(60_000).default(""),
+  body: z.string().min(1).max(60_000),
   labels: z.array(z.string().min(1).max(100)).max(10).optional(),
   project: z.string().max(500).optional().describe("Organization project URL, e.g. https://github.com/orgs/acme/projects/16/views/17"),
   status: z.string().max(100).optional().describe("The project's Status to set, e.g. Triage"),
@@ -122,8 +123,10 @@ export const writes: Record<string, Write> = {
   github_issue_comment: write(
     "Post a comment, signed by you, on a GitHub issue or pull request. Markdown body; it can't be edited or deleted from here. On the product repo (the github_product_repo setting) owner data (names, emails, hosts, IPs, account and chat ids, uuids, credentials) is replaced with `[redacted]` before it is sent, and a form the rewrite can't reach refuses the whole comment.",
     z.object({ ...ref, body: z.string().min(1).max(60_000) }),
-    async (a) => {
+    async (a, { ctx }) => {
       const r = parseRef(a);
+      const p = await publicTerms(ctx);
+      if (p.repo === `${r.owner}/${r.repo}`.toLowerCase()) signedClean(a.body, p.terms, "comment");
       return { requests: [request("POST", `/repos/${r.owner}/${r.repo}/issues/${r.number}/comments`, { body: a.body })] };
     },
     async (a, { ctx }) => {
@@ -179,6 +182,7 @@ export const writes: Record<string, Write> = {
       if (a.add_assignees?.length) requests.push(request("POST", `${base}/assignees`, { assignees: a.add_assignees }));
       if (a.remove_assignees?.length) requests.push(request("DELETE", `${base}/assignees`, { assignees: a.remove_assignees }));
       if (!requests.length) throw new Refused(`nothing to change on #${r.number}`);
+      if (requests.length > 10) throw new Refused(`that is ${requests.length} changes in one call, over the 10 a write may make: split it`);
       return { requests };
     },
     async (a, { gh }) => {
@@ -194,7 +198,7 @@ export const writes: Record<string, Write> = {
       event: z.enum(["comment"]),
       body: z.string().min(1).max(60_000).describe("Review text"),
       comments: z.array(z.object({ path: z.string().min(1).max(500), line: z.number().int().min(1), end_line: z.number().int().min(1).optional(), body: z.string().min(1).max(8000) })).max(50).optional().describe("Line comments on the new side of the diff; end_line makes a range"),
-      commit_id: z.string().regex(/^[0-9a-f]{40}$/).optional().describe("Filled by code: the head commit the review is pinned to"),
+      commit_id: z.string().regex(/^[0-9a-f]{40}$/).optional().describe("The head commit you reviewed (head_sha from github_issue_read): refused when the pull request moved since; left out, the current head"),
     }),
     async (a) => {
       const r = parseRef(a);
@@ -206,14 +210,16 @@ export const writes: Record<string, Write> = {
       const r = parseRef(a);
       const pr = await gh.get<{ state: string; head: { sha: string } }>(`/repos/${r.owner}/${r.repo}/pulls/${r.number}`);
       if (pr.state !== "open") throw new Refused(`${r.owner}/${r.repo}#${r.number} isn't open`);
+      if (a.commit_id && a.commit_id !== pr.head.sha) throw new Refused(`${r.owner}/${r.repo}#${r.number} moved to ${pr.head.sha.slice(0, 7)} since ${a.commit_id.slice(0, 7)}: read its new changes and review again`);
       return { ...a, commit_id: pr.head.sha };
     },
   ),
   github_pr_thread_reply: write(
     "Reply on a pull request's review thread (`comment`: the thread's first comment id, from github_pr_threads), signed by you. Answer a reviewer's comment: \"fixed in <commit>: <what changed>\" or \"declined: <reason, file:line>\". It does not resolve the thread (github_pr_thread_resolve does). Owner data is taken out before it is sent.",
     z.object({ ...ref, comment: z.number().int().min(1), body: z.string().min(1).max(2000) }),
-    async (a, { gh }) => {
+    async (a, { gh, ctx }) => {
       const r = parseRef(a);
+      signedClean(a.body, (await publicTerms(ctx)).terms, "reply");
       const { root, owner, repo } = await threadRoot(gh, r, a.comment);
       return { requests: [request("POST", `/repos/${owner}/${repo}/pulls/${r.number}/comments/${root}/replies`, { body: a.body })] };
     },

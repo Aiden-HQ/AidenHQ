@@ -40,10 +40,10 @@ export async function githubWorld() {
   const loaded = await h.q("select state, why from core.modules where name = 'github'");
   if (loaded[0]?.state !== "loaded") throw new Error(`github did not load: ${String(loaded[0]?.why)}`);
   const agent = await h.agent("assistant");
-  await h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select workspace_id, $2, connection, tool from core.tools where workspace_id = $1 and connection = $3", [h.ws, agent, CONN]);
-  const call = async (tool: string, args: unknown): Promise<ToolResult> => {
+  await h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select workspace_id, $2, connection, tool from core.tools where workspace_id = $1 and connection like 'github%'", [h.ws, agent]);
+  const call = async (tool: string, args: unknown, connection = CONN): Promise<ToolResult> => {
     let result: ToolResult | undefined;
-    h.bodies.set(agent, async (a) => ((result = await a.tool(tool, { connection: CONN, tool, args })), {}));
+    h.bodies.set(agent, async (a) => ((result = await a.tool(tool, { connection, tool, args })), {}));
     await h.task(agent);
     return until(`${tool} to answer`, async () => result, 20_000);
   };

@@ -377,13 +377,36 @@ type Project = {
   url: string;
   closed: boolean;
   fields: { nodes: ({ name?: string; dataType?: string; options?: { name: string }[]; configuration?: { iterations: { title: string; startDate: string }[] } } | null)[] };
-  items: { totalCount: number; pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: ProjectNode[] };
+  items: { totalCount: number; pageInfo: { hasNextPage: boolean; endCursor: string | null }; edges: { cursor: string; node: ProjectNode }[] };
 };
 const Nodes = z.object({ nodes: z.array(z.record(z.string(), z.unknown())) });
 const names = (x: unknown, key: string): string[] => (Nodes.safeParse(x).data?.nodes ?? []).map((n) => String(n[key]));
 const FieldName = z.object({ name: z.string() });
 const RepoName = z.object({ nameWithOwner: z.string() });
+const PROJECT_BUDGET = 12_000;
 
+function projectItem(n: ProjectNode) {
+  const c = n.content ?? {};
+  const values: Record<string, unknown> = {};
+  for (const v of n.fieldValues.nodes) {
+    const name = FieldName.safeParse(v.field).data?.name;
+    if (!name) continue;
+    values[name] = String(v.__typename).includes("Iteration") ? { title: v.title, start: v.startDate } : (v.name ?? v.date ?? v.text ?? v.number);
+  }
+  return {
+    type: c.__typename ?? null,
+    title: c.title ?? null,
+    url: c.url ?? null,
+    repo: RepoName.safeParse(c.repository).data?.nameWithOwner ?? null,
+    state: c.state ?? null,
+    assignees: names(c.assignees, "login"),
+    labels: names(c.labels, "name"),
+    fields: values,
+  };
+}
+
+/** A board's fields and items, the reply held to PROJECT_BUDGET characters: `next_cursor` is the cursor just after the last
+ *  item delivered, so a board larger than a reply is read page by page with nothing cut. */
 async function projectRead(a: { org: string; number: number; query?: string | undefined; limit: number; cursor?: string | undefined }, { gh }: Ctx) {
   const gql = async (after: string | null, first: number) => {
     const d = await gh.graphql<{ organization?: { projectV2?: Project | null } | null }>("project_read", { org: a.org, number: a.number, first, after });
@@ -391,39 +414,39 @@ async function projectRead(a: { org: string; number: number; query?: string | un
     if (!p) throw new Error(`project ${a.number} not found in ${a.org} (or the account can't read it)`);
     return p;
   };
-  // A GraphQL page holds at most 100 items: ask for exactly what is left of `limit`, so the cursor lands past the last one.
   const p = await gql(a.cursor ?? null, Math.min(100, a.limit));
-  const nodes = [...p.items.nodes];
-  let page = p;
-  while (page.items.pageInfo.hasNextPage && nodes.length < a.limit) {
-    page = await gql(page.items.pageInfo.endCursor, Math.min(100, Math.max(1, a.limit - nodes.length)));
-    nodes.push(...page.items.nodes);
-  }
   const fields = p.fields.nodes.flatMap((f) =>
     f?.name ? [{ name: f.name, type: f.dataType, ...(f.options ? { options: f.options.map((o) => o.name) } : {}), ...(f.configuration ? { iterations: f.configuration.iterations.map((i) => `${i.title} (${i.startDate})`) } : {}) }] : [],
   );
-  let items = nodes.map((n) => {
-    const c = n.content ?? {};
-    const values: Record<string, unknown> = {};
-    for (const v of n.fieldValues.nodes) {
-      const name = FieldName.safeParse(v.field).data?.name;
-      if (!name) continue;
-      values[name] = String(v.__typename).includes("Iteration") ? { title: v.title, start: v.startDate } : (v.name ?? v.date ?? v.text ?? v.number);
-    }
-    return {
-      type: c.__typename ?? null,
-      title: c.title ?? null,
-      url: c.url ?? null,
-      repo: RepoName.safeParse(c.repository).data?.nameWithOwner ?? null,
-      state: c.state ?? null,
-      assignees: names(c.assignees, "login"),
-      labels: names(c.labels, "name"),
-      fields: values,
-    };
-  });
   const q = a.query?.toLowerCase();
-  if (q) items = items.filter((i) => `${String(i.title)} ${Object.values(i.fields).map((v) => (typeof v === "object" ? JSON.stringify(v) : String(v))).join(" ")}`.toLowerCase().includes(q));
-  return { notice: UNTRUSTED, project: { title: p.title, url: p.url, closed: p.closed, total_items: p.items.totalCount }, fields, items, next_cursor: page.items.pageInfo.hasNextPage ? page.items.pageInfo.endCursor : null };
+  const matches = (i: ReturnType<typeof projectItem>) => !q || `${String(i.title)} ${Object.values(i.fields).map((v) => (typeof v === "object" ? JSON.stringify(v) : String(v))).join(" ")}`.toLowerCase().includes(q);
+  const head = { notice: UNTRUSTED, project: { title: p.title, url: p.url, closed: p.closed, total_items: p.items.totalCount }, fields };
+  const items: ReturnType<typeof projectItem>[] = [];
+  let used = JSON.stringify(head).length;
+  let page = p;
+  let at = 0;
+  let cursor: string | null = null;
+  let seen = 0;
+  for (;;) {
+    const edge = page.items.edges[at];
+    if (!edge) {
+      if (!page.items.pageInfo.hasNextPage || seen >= a.limit) break;
+      page = await gql(page.items.pageInfo.endCursor, Math.min(100, Math.max(1, a.limit - seen)));
+      at = 0;
+      continue;
+    }
+    const item = projectItem(edge.node);
+    const size = matches(item) ? JSON.stringify(item).length + 1 : 0;
+    if (size && items.length > 0 && used + size > PROJECT_BUDGET) break;
+    if (size) items.push(item);
+    used += size;
+    cursor = edge.cursor;
+    seen++;
+    at++;
+    if (seen >= a.limit) break;
+  }
+  const more = at < page.items.edges.length || page.items.pageInfo.hasNextPage;
+  return { ...head, items, next_cursor: more ? cursor : null };
 }
 
 export const reads: Record<string, Read> = {

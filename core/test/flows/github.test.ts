@@ -20,7 +20,7 @@ const writes = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET
 test("every tool is described, every write declares a checked send, and a Maintainer tool refuses until its port", async () => {
   g = await githubWorld();
   const rows = await g.h.q("select tool, access, sends from core.tools where connection = $1", [CONN]);
-  expect(rows).toHaveLength(25);
+  expect(rows).toHaveLength(24);
   for (const r of rows) if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
   expect(await g.call("github_repo_file", { repo: "acme/api", path: "README.md" })).toMatchObject({ kind: expect.stringMatching(/failed|refused/) });
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 1, action: "add" })).toMatchObject({ kind: "refused", why: expect.stringContaining("Maintainer's port") });
@@ -77,11 +77,14 @@ test("a new issue opens signed with the repository's own label names, then goes 
   expect(json(issue)).toEqual({ title: "Docs gap", body: `The setup page skips a step.\n\n${SIGNATURE}`, labels: ["Bug"] });
   expect(json(add).variables).toEqual({ project: "P_1", content: "I_5" });
   expect(json(status).variables).toEqual({ project: "P_1", item: "PVTI_9", field: "F_1", option: "O_1" });
+  // GitHub refuses a request with no User-Agent: every read, GraphQL call and write carries one.
+  expect(g.vendor.seen.every((s) => typeof s.headers["user-agent"] === "string" && s.headers["user-agent"].length > 0)).toBe(true);
 }, 60_000);
 
-test("a review is a comment, signed and pinned to the head commit read before review", async () => {
+test("a review is a comment, signed and pinned to the head commit read before review; a moved head is refused", async () => {
   g = await githubWorld();
   g.vendor.state.answer = (r) => (r.method === "GET" ? { status: 200, body: { state: "open", head: { sha: SHA } } } : { status: 200, body: { id: 1, html_url: "u", state: "COMMENTED" } });
+  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "Old view.", commit_id: "b".repeat(40) })).toMatchObject({ kind: "refused", why: expect.stringContaining("moved") });
   expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "One nit.", comments: [{ path: "a.ts", line: 3, body: "rename" }] })).toMatchObject({ kind: "ok" });
   const [review] = writes(g);
   expect(path(review!)).toBe("/repos/acme/api/pulls/7/reviews");
@@ -138,4 +141,31 @@ test("a thread is resolved by its GraphQL id, found from the comment the agent n
   expect(await g.call("github_pr_thread_resolve", { url: "acme/api#7", comment: 500 })).toMatchObject({ kind: "ok" });
   const [resolve] = writes(g);
   expect(json(resolve).variables).toEqual({ thread: "PRRT_1" });
+}, 60_000);
+
+test("the issue link works with GitHub signed out, and a large board reads page by page by its cursor", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  await g.h.q("update core.connections set status = 'needs_connect' where name = 'github'");
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  const link = await g.call("github_issue_link", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Restarts in a loop.", evidence }, "github_report_link");
+  expect(link).toMatchObject({ kind: "ok", result: { url: expect.stringContaining("https://github.com/acme/product/issues/new?title=Boot%20loop") } });
+  await g.h.q("update core.connections set status = 'connected' where name = 'github'");
+  const edge = (i: number) => ({ cursor: `c${i}`, node: { content: { __typename: "Issue", title: `Item ${i} ${"x".repeat(400)}`, url: "u", state: "OPEN", repository: { nameWithOwner: "acme/api" } }, fieldValues: { nodes: [] } } });
+  g.vendor.state.answer = () => ({ status: 200, body: { data: { organization: { projectV2: { title: "Roadmap", url: "u", closed: false, fields: { nodes: [] }, items: { totalCount: 100, pageInfo: { hasNextPage: false, endCursor: "c99" }, edges: Array.from({ length: 100 }, (_, i) => edge(i)) } } } } } });
+  const r = await g.call("github_project_read", { org: "acme", number: 3 });
+  const page = r.kind === "ok" ? (r.result as { items: unknown[]; next_cursor: string | null }) : undefined;
+  expect(JSON.stringify(page).length).toBeLessThan(13_000);
+  expect(page?.next_cursor).toBe(`c${(page?.items.length ?? 0) - 1}`);
+}, 60_000);
+
+test("a product bug whose signature would carry owner data is refused before anything is sent", async () => {
+  g = await githubWorld();
+  await g.setting("github_product_repo", "acme/product");
+  await g.setting("github_owner_terms", ["Signy McOwner"]);
+  await g.setting("agent_signature", "Sent by {agent} for Signy McOwner");
+  g.vendor.state.answer = () => ({ status: 200, body: { items: [] } });
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Restarts in a loop.", evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("signature") });
+  expect(writes(g)).toHaveLength(0);
 }, 60_000);

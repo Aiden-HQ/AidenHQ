@@ -1,7 +1,7 @@
 query($org:String!,$number:Int!,$first:Int!,$after:String){organization(login:$org){projectV2(number:$number){
   title url closed
   fields(first:50){nodes{... on ProjectV2FieldCommon{name dataType} ... on ProjectV2SingleSelectField{options{name}} ... on ProjectV2IterationField{configuration{iterations{title startDate}}}}}
-  items(first:$first,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{
+  items(first:$first,after:$after){totalCount pageInfo{hasNextPage endCursor} edges{cursor node{
     content{__typename ... on Issue{title url state repository{nameWithOwner} assignees(first:10){nodes{login}} labels(first:20){nodes{name}}}
       ... on PullRequest{title url state repository{nameWithOwner} assignees(first:10){nodes{login}} labels(first:20){nodes{name}}} ... on DraftIssue{title}}
     fieldValues(first:30){nodes{__typename
@@ -9,4 +9,4 @@ query($org:String!,$number:Int!,$first:Int!,$after:String){organization(login:$o
       ... on ProjectV2ItemFieldIterationValue{title startDate field{... on ProjectV2FieldCommon{name}}}
       ... on ProjectV2ItemFieldDateValue{date field{... on ProjectV2FieldCommon{name}}}
       ... on ProjectV2ItemFieldTextValue{text field{... on ProjectV2FieldCommon{name}}}
-      ... on ProjectV2ItemFieldNumberValue{number field{... on ProjectV2FieldCommon{name}}}}}}}}}}
+      ... on ProjectV2ItemFieldNumberValue{number field{... on ProjectV2FieldCommon{name}}}}}}}}}}}

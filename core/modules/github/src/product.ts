@@ -50,16 +50,16 @@ function reportBody(a: Report): string {
   return `${a.body}\n\n**Module:** ${e.module}@${e.version}\n\n**Reproduction**\n\n${e.reproduction}\n\n**Evidence**\n\n${fence}text\n${e.log}\n${fence}`;
 }
 
-// The kernel's signature closes the text (its link names AidenHQ); the legacy footer did the same.
-const SIGNATURE = /\n\n[^\n]*\(https:\/\/aidenhq\.ai\)[^\n]*\s*$/;
-
-/** Whether text carries this fingerprint as the tool's own marker: its last line before the signature (or its last line,
- *  as the legacy service wrote it) is exactly the fingerprint or `Fingerprint: <fingerprint>`. A prose mention or a quoted
- *  log line elsewhere never claims it, and `product-bug:a` never matches `product-bug:a-b`. */
+/** Whether text carries this fingerprint as the tool's own marker: the last line of its last paragraph, or of the one before
+ *  it (the agent signature, whatever its wording, is one closing paragraph), is exactly the fingerprint or
+ *  `Fingerprint: <fingerprint>`. A prose mention or a quoted log line elsewhere never claims it, and `product-bug:a` never
+ *  matches `product-bug:a-b`. */
 export function carriesFingerprint(text: unknown, fingerprint: string): boolean {
-  const lastOf = (t: string) => (t.trim().split("\n").at(-1) ?? "").trim();
-  const full = String(text ?? "");
-  return [lastOf(full), lastOf(full.replace(SIGNATURE, ""))].some((l) => l === fingerprint || l === `Fingerprint: ${fingerprint}`);
+  const paragraphs = String(text ?? "").trim().split(/\n[ \t]*\n/);
+  return paragraphs.slice(-2).some((p) => {
+    const last = (p.trim().split("\n").at(-1) ?? "").trim();
+    return last === fingerprint || last === `Fingerprint: ${fingerprint}`;
+  });
 }
 
 type Hit = { number: number; html_url: string; state: string; state_reason?: string | null; body?: string | null };
@@ -138,7 +138,9 @@ export const productWrites: Record<string, Write> = {
     "Report a product bug on the product repo (the github_product_repo setting), signed by you. Deduped by `fingerprint`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment; only a new fingerprint opens an issue with `title` (no label: the Maintainer triages it like any issue). `comments_on` (`#600`, or `owner/name#600` naming the product repo) targets an existing open issue: the report is posted there whatever its fingerprint, and the fingerprint recorded so a later report with it dedupes to the same issue; a closed, missing or other-repo target is refused. The report is `body` plus `evidence` (module, product version, reproduction, log lines), then opaque instance and agent ids and the fingerprint. Public to the product repo's readers and can't be edited or deleted from here, so owner data (names, emails, hosts, IPs, account and chat ids, uuids, credentials) is refused before anything is sent: redact and file again.",
     COMPOSED,
     async (a, { gh, ctx }) => {
-      const [owner, name] = (await product(ctx)).repo;
+      const { repo, terms } = await product(ctx);
+      const [owner, name] = repo;
+      signedClean(a.body, terms, "issue");
       if (a.comments_on !== undefined) {
         const number = commentsOnTarget(owner, name, a.comments_on);
         const t = await gh.get<{ state?: string; pull_request?: unknown }>(`/repos/${owner}/${name}/issues/${number}`);
@@ -162,7 +164,7 @@ export const productWrites: Record<string, Write> = {
   ),
 };
 
-export const productReads: Record<string, Read> = {
+export const linkReads: Record<string, Read> = {
   github_issue_link: read(
     "For an install where GitHub isn't connected (nothing can be filed): a report of a product bug as a one-click \"new issue\" link on the product repo (the github_product_repo setting), title and body prefilled, for the owner to open and submit. Takes what github_product_issue takes, except `comments_on`. Owner data is rewritten out of it here, and a body too long for a link is cut with a note. Nothing is filed: the issue exists only once the owner submits it, so send them the `url` and don't call it filed.",
     z.object(REPORT),
@@ -171,6 +173,9 @@ export const productReads: Record<string, Read> = {
       return issueLink(repo.join("/"), a, terms);
     },
   ),
+};
+
+export const productReads: Record<string, Read> = {
   github_product_issue_status: read(
     "The product repo's (the github_product_repo setting) issues carrying each `product-bug:<slug>` fingerprint: number, url, state, state_reason, and for a closed one `fixed_in`, the commit that closed it. Issue text is not returned.",
     z.object({ fingerprints: z.array(FINGERPRINT).min(1).max(20) }),
@@ -191,6 +196,12 @@ export const productReads: Record<string, Read> = {
     },
   ),
 };
+
+/** The signed text as it will be posted (the agent signature included) holds no owner data; refused, never rewritten. */
+export function signedClean(body: string, terms: string[], what: string): void {
+  const hits = scrubProblems(body, terms);
+  if (hits.length) throw new Refused(`owner data would go into a public ${what} with the agent signature: ${[...new Set(hits.map((h) => h.split(":")[0]))].join(", ")}; change the signature setting or the text`);
+}
 
 /** The owner's terms and product repo for the comment scrub (github_issue_comment on the product repo, github_pr_thread_reply). */
 export async function publicTerms(ctx: HostApi): Promise<{ repo?: string; terms: string[] }> {

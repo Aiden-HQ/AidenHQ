@@ -1,7 +1,7 @@
 import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
 import { client, GITHUB, Refused, type Api } from "./client.ts";
 import { maintainerReads, maintainerWrites } from "./maintainer.ts";
-import { productReads, productWrites } from "./product.ts";
+import { linkReads, productReads, productWrites } from "./product.ts";
 import { reads as coreReads } from "./reads.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { writes as coreWrites } from "./writes.ts";
@@ -11,6 +11,7 @@ import { writes as coreWrites } from "./writes.ts";
 // GitHub's own MCP server and needs no code here.
 
 export const CONNECTION = "github";
+const LINK = "github_report_link";
 
 export function github(api: Api): ModuleDef {
   const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads };
@@ -27,10 +28,16 @@ export function github(api: Api): ModuleDef {
   };
   const describe = (t: { description: string; input: z.ZodType }) => ({ description: t.description, input_schema: z.toJSONSchema(t.input, { io: "input", unrepresentable: "any" }) });
   return defineModule({
-    tools: { [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])) },
+    tools: {
+      [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
+      [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
+    },
     plans: { [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])) },
     hooks: {
-      tools: () => ({ [CONNECTION]: Object.fromEntries([...Object.entries(reads), ...Object.entries(writes)].map(([name, t]) => [name, describe(t)])) }),
+      tools: () => ({
+        [CONNECTION]: Object.fromEntries([...Object.entries(reads), ...Object.entries(writes)].map(([name, t]) => [name, describe(t)])),
+        [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, describe(t)])),
+      }),
       args: async (input, ctx) => {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()) }).safeParse(input);
         const fill = c.success && c.data.connection === CONNECTION ? writes[c.data.tool]?.args : undefined;

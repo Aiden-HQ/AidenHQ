@@ -59,7 +59,6 @@ connections:
         - github_pr_files
         - github_pr_threads
         - github_product_issue_status
-        - github_issue_link
         - github_issue_list
         - github_label_events
         - github_decision_comment
@@ -79,7 +78,6 @@ connections:
         - github_issue_state
         - github_release_graduate
       named:
-        - github_issue_link
         - github_issue_list
         - github_label_events
         - github_decision_comment
@@ -109,7 +107,7 @@ connections:
           content: { arg: body, at: /body, route: "POST /repos/[^/]+/[^/]+/issues" }
           only: { body: [title, body, labels, query, variables] }
           allowed:
-            /query: ["mutation\\(\\$project: ID!, \\$content: ID!\\) \\{ addProjectV2ItemById\\(input: \\{ projectId: \\$project, contentId: \\$content \\}\\) \\{ item \\{ id \\} \\} \\}", "mutation\\(\\$project: ID!, \\$item: ID!, \\$field: ID!, \\$option: String!\\) \\{ updateProjectV2ItemFieldValue\\(input: \\{ projectId: \\$project, itemId: \\$item, fieldId: \\$field, value: \\{ singleSelectOptionId: \\$option \\} \\}\\) \\{ projectV2Item \\{ id \\} \\} \\}"]
+            /query: ["mutation\\(\\$project: ID!, \\$content: ID!\\) \\{ addProjectV2ItemById\\(input: \\{ projectId: \\$project, contentId: \\$content \\}\\) \\{ item \\{ id content \\{ \\.\\.\\. on Issue \\{ number url \\} \\} \\} \\} \\}", "mutation\\(\\$project: ID!, \\$item: ID!, \\$field: ID!, \\$option: String!\\) \\{ updateProjectV2ItemFieldValue\\(input: \\{ projectId: \\$project, itemId: \\$item, fieldId: \\$field, value: \\{ singleSelectOptionId: \\$option \\} \\}\\) \\{ projectV2Item \\{ id content \\{ \\.\\.\\. on Issue \\{ number url \\} \\} \\} \\} \\}"]
       github_issue_update:
         signs: body
         verify:
@@ -186,6 +184,13 @@ connections:
           format: json
           routes:
             - PATCH /repos/[^/]+/[^/]+/releases/\d+
+  # A product-bug report as a prefilled "new issue" link, for an install where GitHub isn't connected: no credential.
+  github_report_link:
+    transport: { kind: worker }
+    returns: untrusted
+    guide: "A product bug as a one-click new-issue link on the product repo, for the owner to submit, when GitHub isn't connected."
+    tools:
+      read: [github_issue_link]
   github_official:
     transport:
       kind: mcp
