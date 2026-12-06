@@ -1,0 +1,139 @@
+/* The setup flow page (SetupFlow.tsx): a full-screen sheet over the board, on the app's tokens. Numbered stages: the
+   instructions on the left, the details to paste and the Connect (or pairing) beside them on a wide screen, one column on
+   a narrow one; Later or Done in the foot. */
+/* Stops where Ask Aiden's panel begins (shell.css .ask-aiden), so the panel never covers the steps being followed; its columns follow the sheet's own width. */
+.setup-overlay { position: fixed; inset: 0; z-index: 40; overflow: auto; background: var(--bg); container-type: inline-size; }
+/* Where the top bar shows, the sheet starts under it, so Ask Aiden's button stays reachable. */
+.app:not(.mobile) .setup-overlay { top: 52px; }
+@media (width > 1000px) { .app:has(.ask-aiden > .ui-side) .setup-overlay { right: clamp(25rem, 28vw, 32.5rem); } }
+.setup-page { margin: 0 auto; width: 100%; max-width: 1680px; }
+.setup-effort { font-size: var(--text-xs); font-weight: 600; letter-spacing: 0.02em; color: var(--accent); background: var(--accent-soft); padding: 3px 8px; border-radius: var(--radius-sm); }
+.setup-grid { display: grid; gap: var(--stack); align-items: start; }
+.setup-side { display: grid; gap: var(--stack); min-width: 0; }
+@container (width >= 1000px) {
+  .setup-grid { grid-template-columns: minmax(0, 3fr) minmax(340px, 2fr); }
+  .setup-side { position: sticky; top: var(--page-top); }
+}
+.setup-card { display: grid; gap: 12px; padding: 18px 20px; min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+.setup-step h2 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: var(--text-lg); font-weight: 600; letter-spacing: -0.01em; }
+.setup-num { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--radius-md); font-size: var(--text-sm); font-weight: 700; color: var(--accent-text); background: var(--accent); }
+.setup-side .setup-step.open { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); }
+.setup-step.done .setup-num { background: var(--working); color: var(--on-solid); }
+.setup-step.wait .setup-num { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border-strong); }
+.setup-step.wait h2 { color: var(--muted); }
+.setup-steps { font-size: var(--text-body); line-height: 1.6; }
+.setup-steps > :first-child { margin-top: 0; }
+.setup-steps > :last-child { margin-bottom: 0; }
+.setup-steps li + li { margin-top: 6px; }
+.setup-steps li.setup-hit { margin-left: -8px; padding: 4px 8px; border-radius: var(--radius-md); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
+.setup-steps a.setup-link-btn { display: inline-flex; padding: 2px 10px; font-weight: 600; text-decoration: none; }
+.setup-field { display: grid; gap: 5px; font-size: var(--text-sm); font-weight: 600; color: var(--muted); }
+.setup-field input { padding: 8px 10px; border-radius: var(--radius-md); border: 1px solid var(--border-strong); background: var(--surface-2); font-size: var(--text-body); font-weight: 400; color: var(--text); outline: none; }
+.setup-field input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.setup-ok { margin-left: 8px; font-style: normal; font-weight: 600; color: var(--ok-text); }
+.setup-ok-line { margin: 0; font-weight: 600; color: var(--ok-text); }
+.setup-actions { display: flex; gap: 8px; }
+.setup-error { margin: 0; padding: 9px 12px; border-radius: var(--radius-md); font-size: var(--text-base); color: var(--bad-text); background: color-mix(in srgb, var(--danger) 9%, var(--surface)); border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border)); }
+.setup-code { font: 600 var(--text-3xl)/1.1 var(--mono); letter-spacing: 0.08em; padding: 14px 16px; border-radius: var(--radius-md); background: var(--surface-2); border: 1px dashed var(--border-strong); user-select: all; }
+.setup-options { display: grid; gap: 8px; }
+.setup-option { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface-2); cursor: pointer; }
+.setup-option.on { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.setup-option.off { opacity: 0.65; cursor: not-allowed; }
+.setup-option span { display: grid; gap: 3px; }
+.setup-option strong { font-size: var(--text-body); }
+.setup-option small { font-size: var(--text-sm); color: var(--muted); line-height: 1.5; }
+.setup-way { display: grid; gap: 12px; padding-top: 14px; border-top: 1px solid var(--border); }
+.setup-hint { margin: 0; font-size: var(--text-sm); color: var(--muted); }
+.setup-card > .btn { justify-self: start; }
+.setup-help, .setup-bad { font-size: var(--text-xs); font-weight: 400; }
+.setup-help { color: var(--muted); }
+.setup-bad { color: var(--bad-text); }
+.setup-field input[aria-invalid="true"] { border-color: var(--danger); }
+.setup-steps code { padding: 1px 5px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border); font-size: var(--text-sm); white-space: nowrap; }
+/* A value and its Copy wrap as one unit; a long address (`.long`) may break only at its slashes. */
+.setup-chip { display: inline-block; max-width: 100%; }
+.setup-chip.long code { white-space: normal; }
+.setup-copy { margin-left: 6px; padding: 1px 7px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--surface); color: var(--accent); font: 600 var(--text-xs)/1.5 inherit; cursor: pointer; vertical-align: 1px; }
+.setup-copy:hover { background: var(--accent-soft); }
+.setup-paired { align-items: center; justify-content: space-between; }
+.setup-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding-top: 16px; border-top: 1px solid var(--border); }
+.setup-foot > .btn:only-child { margin-left: auto; }
+
+/* A sign-in's access picker (Connect.tsx): one row per product, its access as toggles; ones that change things in amber. */
+.connect-card { gap: 0; padding: 0; }
+.connect-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px 16px 12px 20px; border-bottom: 1px solid var(--border); }
+.connect-head h2 { margin: 0; font-size: var(--text-lg); font-weight: 600; letter-spacing: -0.01em; }
+.connect-tools { display: flex; flex-wrap: wrap; gap: 4px; }
+.connect-row { display: grid; gap: 8px 20px; align-items: center; padding: 11px 20px; }
+.connect-rows { display: grid; }
+.connect-row + .connect-row { border-top: 1px solid var(--border); }
+@media (width >= 720px) {
+  .connect-row { grid-template-columns: minmax(180px, 260px) minmax(0, 1fr); }
+}
+/* Wide screens: two products a line, so thirty scopes fit without scrolling. */
+@media (width >= 1400px) {
+  .connect-rows { grid-template-columns: 1fr 1fr; }
+  .connect-row:nth-child(2) { border-top: 0; }
+  .connect-row:nth-child(even) { border-left: 1px solid var(--border); }
+}
+.connect-name { display: grid; gap: 1px; min-width: 0; }
+.connect-name b { font-size: var(--text-body); font-weight: 600; }
+.connect-name span { font-size: var(--text-sm); color: var(--muted); }
+.connect-row .ui-check code { font-family: var(--mono); font-size: var(--text-sm); }
+.connect-row .ui-check.connect-change.on { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, var(--surface)); color: var(--warn-text); }
+.connect-row .ui-check.connect-change input { accent-color: var(--warn); }
+.connect-sum { margin: 0; padding: 10px 20px; border-top: 1px solid var(--border); font-size: var(--text-sm); color: var(--muted); }
+/* In Connect's dialog (Connect.tsx): one product a line, the list scrolling inside the dialog. */
+.ui-dialog .connect-card { overflow: hidden; }
+.ui-dialog .connect-rows { grid-template-columns: 1fr; max-height: min(52dvh, 520px); overflow-y: auto; }
+.ui-dialog .connect-row:nth-child(even) { border-left: 0; }
+.ui-dialog .connect-row:nth-child(2) { border-top: 1px solid var(--border); }
+/* A loopback sign-in's last step (Connect.tsx): what to do, the pasted address, and one click as the other way. */
+.connect-steps { margin: 0 0 12px; padding-left: 20px; display: grid; gap: 6px; line-height: 1.45; }
+.connect-alt { margin: 4px 0 0; font-size: var(--text-sm); color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ui-field-help { overflow-wrap: anywhere; }
+
+/* Honest labels beside a flow's title: how long it takes, and who else may need to approve. */
+.setup-labels { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.setup-admin { font-size: var(--text-xs); font-weight: 600; color: var(--warn-text); background: color-mix(in srgb, var(--warn) 14%, var(--surface)); padding: 3px 8px; border-radius: var(--radius-sm); }
+
+/* A flow with two options (SetupPaths.tsx): the options side by side as cards, then the chosen one's numbered steps. */
+.paths-steps { display: grid; gap: var(--stack); align-items: start; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); }
+.paths-steps .setup-step.open { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); }
+.paths-make { display: grid; gap: 12px; }
+.paths-more summary { cursor: pointer; font-size: var(--text-sm); font-weight: 600; color: var(--accent); }
+.paths-more[open] summary { margin-bottom: 8px; }
+.paths-more .setup-steps { font-size: var(--text-sm); }
+
+/* A pairing link as a QR code beside its Open button. */
+.setup-pair-link { display: flex; gap: 14px; align-items: center; }
+.setup-pair-link > div { display: grid; gap: 8px; justify-items: start; }
+.setup-stalled { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); font-size: var(--text-md); }
+.setup-stalled ul { margin: 0 0 6px; padding-left: 18px; display: grid; gap: 2px; }
+.setup-qr { flex: none; width: 132px; height: 132px; border-radius: var(--radius-md); border: 1px solid var(--border); }
+
+/* A device sign-in (Connect.tsx DeviceSignIn): the code, large and spaced to read off, and that the board is waiting. */
+.devsign { display: grid; gap: 14px; }
+.devsign-lead { margin: 0; line-height: 1.5; }
+.devsign-code { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px; border-radius: var(--radius-md); background: var(--surface-2); border: 1px solid var(--border-strong); }
+.devsign-code output { font: 650 var(--text-3xl)/1 var(--mono); letter-spacing: 0.16em; white-space: nowrap; color: var(--text); user-select: all; font-variant-numeric: tabular-nums; }
+.devsign-wait { margin: 0; display: flex; align-items: center; gap: 8px; font-size: var(--text-sm); color: var(--muted); }
+.devsign-pulse { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: devsign-pulse 1.6s ease-in-out infinite; }
+@keyframes devsign-pulse { 50% { opacity: 0.3; transform: scale(0.8); } }
+@media (prefers-reduced-motion: reduce) { .devsign-pulse { animation: none; } }
+
+/* Your organisation (Organisation.tsx), on Settings > Connections and in onboarding. */
+
+.org-bare { display: grid; gap: 12px; }
+.org-head { display: grid; gap: 4px; }
+.org-head h2 { margin: 0; font-size: var(--text-lg); font-weight: 600; letter-spacing: -0.01em; }
+.org-head p { margin: 0; font-size: var(--text-base); color: var(--muted); }
+.org .setup-options { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.org-match { margin-left: 8px; font-style: normal; font-size: var(--text-xs); font-weight: 600; color: var(--accent); background: var(--accent-soft); padding: 2px 6px; border-radius: var(--radius-sm); }
+.org-chosen { display: flex; align-items: center; gap: 12px; }
+.org-chosen > div { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.org-chosen small { font-size: var(--text-sm); color: var(--muted); }
+.org-mark { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--radius-md); font-weight: 700; color: var(--accent-text); background: var(--accent); }
+.setup-own-app { font-size: var(--text-sm); justify-self: start; }
+.devsign-qr { justify-self: center; width: min(240px, 100%); height: auto; aspect-ratio: 1; }
+.paths-gives { margin: 0 0 12px; padding-left: 20px; display: grid; gap: 4px; color: var(--muted); }

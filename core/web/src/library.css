@@ -1,0 +1,81 @@
+/* The Library (Library.tsx) and the Scheduled page (Scheduled.tsx): layout only; the parts come from ui/ui.css. Fluid: the tile
+   grid adds columns as the screen grows, and the dialog and rows fit a phone. */
+.lib .ui-tiles { grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); }
+.lib-tier { width: auto; min-width: 128px; }
+.lib-card { gap: 10px; }
+.lib-card .ui-tile-desc { min-height: 0; }
+.lib-sample { margin: 0; padding: 8px 11px; border-left: 3px solid color-mix(in srgb, var(--hue, var(--accent)) 55%, var(--border)); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: var(--surface-2); color: var(--muted); font-size: var(--text-sm); line-height: 1.5; white-space: pre-line; }
+.lib-needs { display: flex; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
+.lib-needs-none { font-size: var(--text-sm); color: var(--faint); }
+.lib-stage { font-size: var(--text-sm); font-weight: 600; }
+.lib-stage.working { color: var(--accent); }
+.lib-stage.done { color: var(--ok-text); }
+.lib-stage.failed { color: var(--bad-text); }
+.lib .ui-tile-action .btn.lib-stage.failed { border-color: color-mix(in srgb, var(--urgent) 40%, var(--border)); }
+
+/* Sources: where modules come from, at the foot of the page. */
+.lib-sources { display: grid; gap: 10px; margin-top: 12px; padding-top: 20px; border-top: 1px solid var(--border); scroll-margin-top: 16px; }
+.lib-sources h2 { margin: 0; font-size: var(--text-lg); font-weight: 650; letter-spacing: -0.01em; }
+.lib-sources-built { margin: 0; font-size: var(--text-base); color: var(--muted); }
+.lib-sources .br-add { margin: 4px 0 0; }
+.lib-sources .st-rows { max-width: 760px; }
+
+/* The install dialog */
+.lib-dialog { display: grid; gap: 14px; min-width: 0; }
+.lib-dialog-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: var(--text-base); color: var(--muted); }
+.lib-dialog-desc { margin: 0; line-height: 1.5; color: var(--text); }
+.lib-dialog-needs { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: var(--text-base); }
+.lib-h { margin: 0 0 6px; font-size: var(--text-base); font-weight: 650; letter-spacing: -0.005em; }
+.lib-plan { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.lib-line { display: flex; align-items: flex-start; gap: 10px; padding: 8px 11px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); font-size: var(--text-base); line-height: 1.45; }
+.lib-line > svg { flex: none; margin-top: 2px; color: var(--faint); }
+.lib-line-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.lib-line-class { flex: none; font-size: var(--text-xs); font-weight: 600; color: var(--faint); }
+.lib-line.notable > svg { color: var(--warn-text); }
+.lib-line.serious { border-color: color-mix(in srgb, var(--urgent) 35%, var(--border)); background: color-mix(in srgb, var(--urgent) 8%, var(--surface)); }
+.lib-line.serious > svg, .lib-line.serious .lib-line-class { color: var(--bad-text); }
+.lib-when { margin: 0; font-size: var(--text-base); line-height: 1.5; color: var(--muted); }
+.lib-settings { display: grid; gap: 10px; }
+.lib-understand { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--urgent) 30%, var(--border)); border-radius: var(--radius-md); background: color-mix(in srgb, var(--urgent) 6%, var(--surface)); font-size: var(--text-base); line-height: 1.45; cursor: pointer; }
+.lib-understand input { margin-top: 3px; }
+.lib-installed { margin: 0; color: var(--muted); }
+.lib-plan-loading { min-height: 120px; }
+@media (max-width: 560px) {
+  .lib-tier { flex: 1 1 100%; }
+  .lib-line { flex-wrap: wrap; }
+  .lib-line-class { flex-basis: 100%; padding-left: 25px; }
+  .ui-dialog.wide .ui-dialog-body { padding: 16px; }
+}
+
+/* Scheduled */
+.sched-rows { display: grid; gap: 8px; }
+.sched-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 8px 18px; align-items: center; padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+.sched-row.failed { border-color: color-mix(in srgb, var(--urgent) 38%, var(--border)); }
+.sched-row.paused { opacity: 0.8; }
+.sched-main { min-width: 0; display: grid; gap: 3px; }
+.sched-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; font-size: var(--text-body); font-weight: 650; letter-spacing: -0.01em; }
+.sched-when { font-size: var(--text-base); color: var(--muted); }
+.sched-next { font-size: var(--text-sm); color: var(--faint); font-variant-numeric: tabular-nums; }
+.sched-last { min-width: 0; display: grid; gap: 3px; font-size: var(--text-base); }
+.sched-last-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.sched-last .ok { color: var(--ok-text); }
+.sched-last .bad { color: var(--bad-text); }
+.sched-last .none { color: var(--faint); }
+.sched-last-at { font-size: var(--text-sm); color: var(--faint); }
+.sched-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.sched-change { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: start; padding-top: 4px; }
+.sched-change .ui-field { min-width: 0; }
+.sched-change-actions { display: flex; gap: 6px; padding-top: 1px; }
+@media (max-width: 900px) {
+  .sched-row { grid-template-columns: minmax(0, 1fr); }
+  .sched-actions { justify-content: flex-start; }
+  .sched-change { grid-template-columns: minmax(0, 1fr); }
+}
+.sched-note { grid-column: 1 / -1; margin: 0; }
+
+/* A long plan scrolls inside the dialog; Install stays in reach at its bottom edge. */
+.ui-dialog:has(.lib-dialog) .ui-dialog-actions { position: sticky; bottom: -22px; z-index: 1; margin: 0 -22px -22px; padding: 12px 22px 16px; border-top: 1px solid var(--border); background: var(--surface); }
+@media (max-width: 560px) {
+  .ui-dialog:has(.lib-dialog) .ui-dialog-actions { bottom: -16px; margin: 0 -16px -16px; padding: 12px 16px; }
+}
+.lib-card-when { font-size: var(--text-sm); color: var(--muted); }

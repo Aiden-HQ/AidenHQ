@@ -74,6 +74,8 @@ export default {
     parser: "swc",
     tsPreCompilationDeps: true,
     doNotFollow: { path: "node_modules" },
+    // core/web is the Board web copied once (core/web/PORTED.txt): its own lint and the web-contract rule judge it, not these module rules.
+    exclude: { path: "^core/web/" },
     enhancedResolveOptions: { extensions: [".ts", ".tsx", ".js", ".mjs", ".json"] },
   },
 }
