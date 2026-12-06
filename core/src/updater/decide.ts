@@ -1,0 +1,182 @@
+// The updater's pure decisions: the release manifest and state-file shapes, the upgrade reducer, resume, the release choice,
+// the dump rule, preflight and the night window. The shell (run.ts) records the state, calls the Host and feeds results back.
+import { z } from "zod";
+
+// The new-core release line's names and manifest rules, as aidenhq-distro's .github/core/names.ts and manifest.ts define them.
+export const CORE_NAME = /^core-\d{4}\.\d{1,2}\.\d{1,2}(\.\d+)?$/;
+const SHA40 = /^[0-9a-f]{40}$/;
+const DIGEST = /^sha256:[0-9a-f]{64}$/;
+const REF = /^[a-z0-9.-]+(:\d+)?(\/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$/;
+const IMAGE_REPO = "ghcr.io/aiden-hq/aidenhq";
+const OFFICIAL_IMAGES = "ghcr.io/aiden-hq/";
+/** Upstream images a release pins by digest, each bound to its one repository; every other image must come from the official
+ * registry namespace. */
+const UPSTREAM: Record<string, string> = { postgres: "docker.io/library/postgres@", caddy: "docker.io/library/caddy@", cloudflared: "docker.io/cloudflare/cloudflared@" };
+const UPSTREAM_PINS = Object.keys(UPSTREAM);
+/** The manifest format this updater reads. A higher one is read by a newer updater: self-update first. */
+export const FORMAT = 1;
+
+/** Order of two core names, part by part as numbers (core-2026.12.20 < core-2026.12.20.1 < core-2026.12.21). */
+export function compareCore(a: string, b: string): number {
+  const [x, y] = [a, b].map((s) => s.replace(/^core-/, "").split(".").map(Number));
+  for (let i = 0; i < 4; i++) {
+    const d = (x?.[i] ?? 0) - (y?.[i] ?? 0);
+    if (d) return Math.sign(d);
+  }
+  return 0;
+}
+
+/** The updater binary per architecture; every format keeps this field's shape, so an old updater can always self-update. */
+export const UpdaterDigests = z.strictObject({ "linux-amd64": z.string().regex(DIGEST), "linux-arm64": z.string().regex(DIGEST) });
+
+export const CoreManifest = z
+  .object({
+    release: z.string().regex(CORE_NAME, "release is not core-<YYYY.M.D[.N]>"),
+    format: z.literal(FORMAT),
+    kernel: z.string().regex(SHA40, "kernel is not a full 40-hex product sha"),
+    images: z.record(z.string(), z.string().regex(REF, "an image is not a name@sha256:<digest> reference")),
+    foreign: z.record(z.string(), z.unknown()),
+    updater: UpdaterDigests,
+    schema: z.number().int().nonnegative(),
+    min_from: z.string().regex(CORE_NAME).nullable(),
+    upgrade: z.enum(["auto", "manual"]),
+    notes: z.array(z.string()),
+    // The release workflow's run URL, present only on the published asset.
+    tested: z.string().optional(),
+  })
+  .superRefine((m, ctx) => {
+    const bad = (message: string) => ctx.addIssue({ code: "custom", message });
+    if (!m.images.aidenhq?.startsWith(`${IMAGE_REPO}@`)) bad(`images.aidenhq must be ${IMAGE_REPO}@sha256:<digest>`);
+    for (const [k, v] of Object.entries(m.images)) if (k !== "aidenhq" && v.startsWith(`${IMAGE_REPO}@`)) bad(`images.${k} reuses the aidenhq image`);
+    for (const k of UPSTREAM_PINS) if (!m.images[k]) bad(`images.${k} (a pinned upstream digest) is missing`);
+    if (m.min_from !== null && compareCore(m.min_from, m.release) >= 0) bad("min_from must be a core release strictly earlier than this one");
+  });
+export type CoreManifest = z.infer<typeof CoreManifest>;
+
+/** The first image a release names outside the official namespace that is not its key's pinned upstream repository. */
+export function untrustedImage(m: CoreManifest): string | null {
+  for (const [k, v] of Object.entries(m.images)) if (!v.startsWith(OFFICIAL_IMAGES) && !(UPSTREAM[k] && v.startsWith(UPSTREAM[k]))) return `images.${k}`;
+  return null;
+}
+
+// A recorded phase means its step is in progress: run.ts writes the state before it calls the Host for that step.
+const InFlight = z.enum(["verified", "preflight", "pulled", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting"]);
+const Failure = z.enum(["failed", "failed_forward", "failed_hard"]);
+export const Phase = z.union([InFlight, z.literal("good"), Failure]);
+export type Phase = z.infer<typeof Phase>;
+
+const Run = z.object({
+  to: CoreManifest,
+  /** The release running before this run (its digests are what a revert starts); null on a fresh install. */
+  from: CoreManifest.nullable(),
+  /** kernel: its reviewed POST /update; cli: the root CLI; install: the installer. */
+  origin: z.enum(["kernel", "cli", "install"]),
+  /** sha256 of the published manifest asset this run verified (the update review names the same value). */
+  manifestSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  /** When this attempt started: alert ids carry it, so a retry of the same release is told again. */
+  attempt: z.string(),
+  /** Onto the running release (graduation's first cut, repairs): its reopen row exists, so nothing is held and nothing rolls back. */
+  force: z.boolean(),
+  dumpDue: z.boolean(),
+  dumped: z.boolean(),
+  /** The updater replaced its own binary for this run (a second mismatch is a failure, never a loop). */
+  replaced: z.boolean(),
+  why: z.string().nullable(),
+  at: z.string(),
+});
+export const UpdaterState = z.discriminatedUnion("phase", [
+  Run.extend({ phase: InFlight }),
+  Run.extend({ phase: z.literal("good"), settled: z.boolean() }),
+  // `last`: the step whose failure settled the run, which repair runs again.
+  Run.extend({ phase: Failure, why: z.string(), last: InFlight }),
+]);
+export type UpdaterState = z.infer<typeof UpdaterState>;
+
+export type StepResult = { ok: true; dumpDue?: boolean; restart?: boolean } | { ok: false; why: string };
+
+/** Done: nothing is left to run for this state. */
+export const settled = (s: UpdaterState): boolean => (s.phase === "good" ? s.settled : Failure.safeParse(s.phase).success);
+
+/** The release whose containers this state leaves running. */
+export const runningOf = (s: UpdaterState): CoreManifest | null =>
+  s.phase === "good" || s.phase === "failed_forward" || s.phase === "reopening" ? s.to : s.from;
+
+const FORWARD = { verified: "preflight", preflight: "pulled", pulled: "stopped", dumped: "migrated", migrated: "started", started: "prepared", prepared: "reopening", reopening: "good", rollback: "restored", restored: "failed", reverting: "failed" } as const;
+const ON_FAIL = { verified: "failed", preflight: "failed", pulled: "failed", stopped: "reverting", dumped: "reverting", migrated: "reverting", started: "rollback", prepared: "rollback", reopening: "failed_forward", rollback: "failed_hard", restored: "failed_hard", reverting: "failed_hard" } as const;
+
+/** The state after the current phase's step returned `r`. */
+export function next(s: UpdaterState, r: StepResult): UpdaterState {
+  // A failed finish (its alert could not be recorded) stays unsettled for the next start to finish.
+  if (s.phase === "good") return r.ok ? { ...s, settled: true } : s;
+  if (s.phase === "failed" || s.phase === "failed_forward" || s.phase === "failed_hard") return s;
+  if (!r.ok) {
+    // A force run's kernel opened from its existing reopen row as soon as it started: there is nothing to roll back to.
+    const to = s.force && (s.phase === "started" || s.phase === "prepared") ? "failed" : ON_FAIL[s.phase];
+    const why = s.why ? `${s.why}; then ${s.phase} failed: ${r.why}` : `${s.phase}: ${r.why}`;
+    return to === "rollback" || to === "reverting" ? { ...s, phase: to, why } : { ...s, phase: to, why, last: s.phase };
+  }
+  if (s.phase === "verified" && r.restart) return { ...s, replaced: true };
+  if (s.phase === "preflight") return { ...s, phase: "pulled", dumpDue: r.dumpDue === true };
+  if (s.phase === "stopped") return { ...s, phase: s.dumpDue ? "dumped" : "migrated" };
+  if (s.phase === "dumped") return { ...s, phase: "migrated", dumped: true };
+  const to = FORWARD[s.phase];
+  if (to === "good") return { ...s, phase: "good", settled: false };
+  if (to === "failed") return { ...s, phase: "failed", why: s.why ?? "the update failed", last: s.phase };
+  return { ...s, phase: to };
+}
+
+/** The phase to run after a restart (a reboot or a kill), from the recorded phase only. `installed` matters only at `migrated`,
+ * read once the migrator has ended. */
+export function resumeAction(s: UpdaterState, installed: number): Phase {
+  switch (s.phase) {
+    case "stopped":
+    case "dumped":
+      return "reverting";
+    // The migration is one transaction: every file applied, or none. With none due the schema proves nothing, so the
+    // migrator (a no-op that still checks the applied files) runs again.
+    case "migrated":
+      if (!s.dumpDue) return "migrated";
+      return installed === s.to.schema ? "started" : "reverting";
+    // Recover forward: open again and wait for /ready before the route is judged (the kernel may still be starting).
+    case "good":
+      return "reopening";
+    default:
+      return s.phase;
+  }
+}
+
+/** The release to take: the newest graduated one newer than the running release whose `min_from` the host has reached. A
+ * `manual` release is returned for status only: the installer rerun performs it. */
+export function chooseRelease(graduated: CoreManifest[], running: { release: string }): CoreManifest | { manual: CoreManifest } | null {
+  const reachable = graduated
+    .filter((m) => compareCore(m.release, running.release) > 0 && (m.min_from === null || compareCore(running.release, m.min_from) >= 0))
+    .sort((a, b) => compareCore(b.release, a.release));
+  const pick = reachable[0];
+  if (!pick) return null;
+  return pick.upgrade === "manual" ? { manual: pick } : pick;
+}
+
+/** A dump is due only when the target packages a migration the database has not applied. */
+export const dumpDue = (target: CoreManifest, installed: number): boolean => target.schema > installed;
+
+export type Sizes = { free: number; total: number; missingImages: number; dbBytes: number; dumpDue: boolean };
+const RESERVE_MIN = 15_000_000_000;
+
+export function preflight(z: Sizes): { ok: true } | { ok: false; why: string } {
+  const reserve = Math.max(RESERVE_MIN, Math.ceil(z.total / 10));
+  const dump = z.dumpDue ? Math.ceil((z.dbBytes * 13) / 10) : 0;
+  const need = z.missingImages + dump + reserve;
+  if (z.free >= need) return { ok: true };
+  return { ok: false, why: `not enough disk: ${z.free} bytes free, ${need} needed (images ${z.missingImages} + dump ${dump} + reserve ${reserve})` };
+}
+
+/** Whether `now` is in the update night, 02:00-05:00 in `tz` (an unknown zone reads as UTC). */
+export function inNightWindow(now: Date, tz: string): boolean {
+  let hour: number;
+  try {
+    hour = Number(new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: tz || "UTC" }).format(now));
+  } catch {
+    hour = now.getUTCHours();
+  }
+  return hour >= 2 && hour < 5;
+}
