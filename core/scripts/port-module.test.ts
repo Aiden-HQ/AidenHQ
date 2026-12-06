@@ -393,4 +393,15 @@ contributes:
     expect(existsSync(join(root, "core/modules/climb/x.md"))).toBe(true);
     expect(existsSync(join(root, "core/modules/climb/prompts"))).toBe(false);
   });
+
+  test("a hand-edited manifest with a YAML error is reported, not a crash", () => {
+    const root = checkout({ yml: "name: yml\ndescription: Y.\n" });
+    portModule({ root, module: "yml" });
+    const file = join(root, "core/modules/yml/manifest.yaml");
+    writeFileSync(file, `${readFileSync(file, "utf8")}broken: [unclosed\n`);
+    const r = portModule({ root, module: "yml", check: true });
+    expect(r.status).toBe("kept");
+    expect(r.findings.find((f) => f.level === "invalid")?.message).toContain("not valid YAML");
+    expect(exitCode([r])).toBe(2);
+  });
 });

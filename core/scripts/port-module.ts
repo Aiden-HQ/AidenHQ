@@ -96,7 +96,13 @@ function withoutMarkers(v: unknown): unknown {
 function validate(manifestText: string): Finding[] {
   const lc = new LineCounter();
   const doc = YAML.parseDocument(manifestText, { lineCounter: lc });
-  const raw: unknown = Bun.YAML.parse(manifestText);
+  let raw: unknown;
+  try {
+    raw = Bun.YAML.parse(manifestText);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return [{ level: "invalid", path: "manifest", line: doc.errors[0]?.linePos?.[0].line, message: `manifest.yaml is not valid YAML (${message})`, fix: "fix the YAML syntax at that line, or rerun with --force to regenerate it from module.yaml" }];
+  }
   const find = (e: string, level: Finding["level"], fix: (rest: string[]) => string, message: (rest: string[]) => string): Finding => {
     const [path = "", ...rest] = e.split(": ");
     return { level, path, line: lineIn(manifestText, doc, lc, path.split(".")), message: message(rest), fix: fix(rest) };
