@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { lineReader, MAX_LINE } from "../src/index.ts";
+import { encode, lineReader, MAX_LINE, Response } from "../src/index.ts";
 
 const reader = () => {
   const lines: string[] = [];
@@ -27,4 +27,9 @@ test("a line fed one byte at a time arrives whole", () => {
   const r = reader();
   for (const b of Buffer.from('{"many":"chunks ü"}\n')) r.feed(Uint8Array.of(b));
   expect(r.lines).toEqual(['{"many":"chunks ü"}']);
+});
+
+test("a success with no value still carries a result", () => {
+  const line = encode({ jsonrpc: "2.0", id: 1, result: undefined });
+  expect(Response.safeParse(JSON.parse(line)).success).toBe(true);
 });

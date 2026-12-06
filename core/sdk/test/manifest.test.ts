@@ -117,15 +117,16 @@ describe("manifest", () => {
   });
 
   test("toolsOf lists every tool with its access and review", () => {
-    const r = parseManifest(base({ connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: ["wipe"], named: ["list"], review: { wipe: "${settings.r}" } }, sends: { post: { signs: "text" }, wipe: { none: "no outward words here" } } }) } }), "official");
+    const r = parseManifest(base({ connections: { demo: conn({ tools: { read: ["list"], write: ["post", "forward"], destructive: ["wipe"], named: ["list"], review: { wipe: "${settings.r}" } }, sends: { post: { signs: "text" }, forward: { refuse: "forwards send someone else's words unsigned" }, wipe: { none: "no outward words here" } } }) } }), "official");
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     const demo = r.manifest.connections?.demo;
     if (!demo) throw new Error("no demo connection");
     expect(toolsOf(demo)).toEqual([
-      { tool: "list", access: "read", signs: null, review: "ai", named: true },
-      { tool: "post", access: "write", signs: "text", review: "ai", named: false },
-      { tool: "wipe", access: "destructive", signs: null, review: "${settings.r}", named: false },
+      { tool: "list", access: "read", signs: null, send: null, review: "ai", named: true },
+      { tool: "post", access: "write", signs: "text", send: { signs: "text" }, review: "ai", named: false },
+      { tool: "forward", access: "write", signs: null, send: { refuse: "forwards send someone else's words unsigned" }, review: "ai", named: false },
+      { tool: "wipe", access: "destructive", signs: null, send: { none: "no outward words here" }, review: "${settings.r}", named: false },
     ]);
   });
 });
