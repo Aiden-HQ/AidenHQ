@@ -3,13 +3,16 @@ import { z } from "zod";
 import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
-import { assign, attach, authorityFor, close, comment, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, snooze, type Plan, type W } from "../work/index.ts";
+import { facts } from "../memory/index.ts";
+import { assign, attach, authorityFor, close, comment, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, snooze, stopRun, type Plan, type W } from "../work/index.ts";
 import {
   Agents, AgentPage as AgentPageOut, Board, ChatMessage, HomeSeen, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
+  AgentMemory, AgentStop, AgentStopped, ModuleContents, Scorecard, Teammates, TeammateReach, TeammateStart, TeammateStarted,
 } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
-import { agentPageRest, attention, chatsOf, roster } from "./reads/agents.ts";
+import { agentPageRest, attention, chatsOf, roster, scorecard, teammates } from "./reads/agents.ts";
+import { moduleContents } from "./reads/contents.ts";
 import { Day, identifier, Num } from "./reads/common.ts";
 import { costLedger } from "./reads/ledger.ts";
 import { decisionRows, explain } from "./reads/decisions.ts";
@@ -389,6 +392,9 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     }),
   ];
 
+  const registry = (ws: WorkspaceId) => ports?.modules?.registry(ws);
+  const agentIdOf = async (tx: Tx, ws: WorkspaceId, key: string | undefined) =>
+    AgentId.safeParse((await tx.query("select id from core.agents where workspace_id = $1 and key = $2", [ws, key ?? ""])).rows[0]?.id).data;
   const agentRoutes: AnyRoute[] = [
     route({
       method: "GET",
@@ -396,7 +402,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: NoInput,
       output: Agents,
-      handle: async (ctx) => (ctx.user ? store.tx(async (tx) => ({ roster: await roster(tx, ctx.ws), attention: await attention(tx, ctx.ws, d.work.now()) })) : noOwner),
+      handle: async (ctx) => (ctx.user ? store.tx(async (tx) => ({ roster: await roster(tx, ctx.ws, undefined, registry(ctx.ws)), attention: await attention(tx, ctx.ws, d.work.now()) })) : noOwner),
     }),
     route({
       method: "GET",
@@ -406,7 +412,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       output: AgentPageOut,
       async handle(ctx) {
         if (!ctx.user) return noOwner;
-        const page = await store.tx((tx) => agentPageRest(tx, ctx.ws, ctx.params.key ?? ""));
+        const page = await store.tx((tx) => agentPageRest(tx, ctx.ws, ctx.params.key ?? "", registry(ctx.ws)));
         if (!page) return notFound("agent");
         const id = page.profile.id;
         const subjects = (["name", "models", "enabled", "handbook", "rules", "max_parallel"] as const).map((field) => ({ kind: "agent" as const, agent: AgentId.parse(id), field }));
@@ -443,6 +449,108 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           const t = await taskIn(tx, ctx.ws, chat.data);
           return t ? { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by }) } : notFound("chat");
         }),
+    }),
+    // The agent page's Memory block: what the agent's memory holds, read-only (its memory tools change it).
+    route({
+      method: "GET",
+      path: "/api/agents/:key/memory",
+      auth: "session",
+      input: NoInput,
+      output: AgentMemory,
+      async handle(ctx) {
+        if (!ctx.user) return noOwner;
+        return store.tx(async (tx) => {
+          const id = await agentIdOf(tx, ctx.ws, ctx.params.key);
+          if (!id) return notFound("agent");
+          const m = await facts(tx, ctx.ws, id);
+          return { facts: m.facts, updated: m.updated ? m.updated.toISOString() : null };
+        });
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/agents/:key/scorecard",
+      auth: "session",
+      input: NoInput,
+      output: Scorecard,
+      handle: async (ctx) =>
+        (await reading(ctx, async (tx, i) => {
+          const id = await agentIdOf(tx, ctx.ws, ctx.params.key);
+          return id ? scorecard(tx, ctx.ws, id, { now: i.now, tz: i.tz }) : undefined;
+        })) ?? notFound("agent"),
+    }),
+    // Pause and stop now: the pause is the owner's save of `enabled` (Undo resumes), then each running attempt is stopped.
+    route({
+      method: "POST",
+      path: "/api/agents/:key/stop",
+      auth: "session",
+      input: AgentStop,
+      output: AgentStopped,
+      async handle(ctx): Promise<unknown> {
+        if (!ctx.user) return noOwner;
+        const id = await store.tx((tx) => agentIdOf(tx, ctx.ws, ctx.params.key));
+        if (!id) return notFound("agent");
+        const saved = await settings.ownerSave(ctx.ws, ctx.user, [{ subject: { kind: "agent", agent: id, field: "enabled" }, value: false, base: ctx.input.base }], ctx.via);
+        if ("kind" in saved) return saved;
+        const { rows } = await store.pool.query("select id from core.attempts where workspace_id = $1 and agent_id = $2 and state = 'running' order by started_at", [ctx.ws, id]);
+        let stopped = 0;
+        // One transaction per attempt, so a stop never holds two tasks' locks.
+        for (const r of rows) {
+          const done = await asOwner(ctx, (tx, o) => stopRun(w(tx, ctx.ws), z.string().parse(r.id), o.by));
+          if (typeof done !== "boolean") return done;
+          if (done) stopped++;
+        }
+        return { revision: saved.revision, stopped };
+      },
+    }),
+    // Teammates: the agents the loaded modules declare with a `teammate:` block, on the team or not.
+    route({
+      method: "GET",
+      path: "/api/teammates",
+      auth: "session",
+      input: NoInput,
+      output: Teammates,
+      handle: async (ctx) => (ctx.user ? store.tx((tx) => teammates(tx, ctx.ws, registry(ctx.ws))) : noOwner),
+    }),
+    // Setting a teammate up: once its module is on, its first look at the owner's data runs once (`trial: false` skips it).
+    route({
+      method: "POST",
+      path: "/api/teammates/:ref/start",
+      auth: "session",
+      input: TeammateStart,
+      output: TeammateStarted,
+      handle: (ctx) =>
+        asOwner(ctx, async (tx) => {
+          const row = (await teammates(tx, ctx.ws, registry(ctx.ws))).rows.find((r) => r.ref === ctx.params.ref);
+          if (!row) return notFound("teammate");
+          if (!row.onTeam) return refuse("not_on_team", `${row.name} isn't on the team yet: turn on ${row.module} first`);
+          const id = await agentIdOf(tx, ctx.ws, row.key);
+          if (!id || !ctx.input.trial) return { trials: 0 };
+          return { trials: await runTrial(w(tx, ctx.ws), id) };
+        }),
+    }),
+    route({
+      method: "GET",
+      path: "/api/teammates/:key/reach",
+      auth: "session",
+      input: NoInput,
+      output: TeammateReach,
+      async handle(ctx) {
+        if (!ctx.user) return noOwner;
+        const port = ports?.reach;
+        return port ? port.reach(ctx.ws, ctx.params.key ?? "") : refuse("not_wired", "how to reach a teammate is not available in this build");
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/modules/:name/contents",
+      auth: "session",
+      input: NoInput,
+      output: ModuleContents,
+      async handle(ctx) {
+        if (!ctx.user) return noOwner;
+        return (await store.tx((tx) => moduleContents(tx, ctx.ws, ctx.params.name ?? "", registry(ctx.ws)))) ?? notFound("module");
+      },
     }),
   ];
 

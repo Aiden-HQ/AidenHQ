@@ -265,6 +265,11 @@ const isWaitName = (w: string): w is `${string}:${string}` => w.includes(":");
 // A7: whether or not the run has started, it is cancelled with its open decisions and parked writes.
 async function supersede(w: W, run: string) {
   await w.tx.query("update core.attempts set state = 'superseded', waiting = null, ended_at = $3, why = 'reassigned or closed' where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, run, w.now()]);
+  await cancelRun(w, run);
+}
+
+/** Cancels a run's engine task, its pending decisions and its parked writes (a supersede, the owner's Stop). */
+export async function cancelRun(w: W, run: string) {
   await w.engine.cancel(w.tx, run);
   await w.tx.query(
     "update core.decisions d set state = 'cancelled' from core.writes x where d.workspace_id = $1 and x.workspace_id = $1 and x.id = d.write_id and x.attempt_id = $2 and d.state = 'pending' and x.wait_task is null",

@@ -1,4 +1,4 @@
-import { boardRoutes, mountBoard, sseRoutes, startHub, startSearchIndexer, type SearchPorts, type SourcesPort, type StreamBus } from "../board/index.ts";
+import { boardRoutes, mountBoard, sseRoutes, startHub, startSearchIndexer, type RegistryPort, type SearchPorts, type SourcesPort, type StreamBus } from "../board/index.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
@@ -33,6 +33,7 @@ type Parts = {
   work: WorkDeps;
   secret(name: string): string;
   sources?: Pick<SourcesPort, "resync">;
+  modules?: RegistryPort;
 };
 
 /** The Board on the kernel's listener: its routes, sign-in, sessions, the owner MCP's OAuth server and the live streams. */
@@ -56,6 +57,7 @@ export function startBoard(http: Http, p: Parts, o: BoardOpts): { close(): Promi
           },
         },
         ...(p.sources ? { sources: { resync: p.sources.resync } } : {}),
+        ...(p.modules ? { modules: p.modules } : {}),
       },
     }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),

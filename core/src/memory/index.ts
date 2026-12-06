@@ -61,6 +61,16 @@ export async function view(tx: Tx, ws: WorkspaceId, agent: AgentId): Promise<str
   return lines.join("\n");
 }
 
+/** The agent's live facts, newest first, each with its day and source, and when its memory last changed (a note or a forget). */
+export async function facts(tx: Tx, ws: WorkspaceId, agent: AgentId): Promise<{ facts: { date: string; src: string; fact: string }[]; updated: Date | null }> {
+  const { rows } = await tx.query(
+    "select fact, src, to_char(day, 'YYYY-MM-DD') as day from core.memory where workspace_id = $1 and agent_id = $2 and forgotten_at is null order by at desc, id",
+    [ws, agent],
+  );
+  const last = await tx.query("select max(greatest(at, coalesce(forgotten_at, at))) as at from core.memory where workspace_id = $1 and agent_id = $2", [ws, agent]);
+  return { facts: rows.map((r) => Row.parse(r)).map((m) => ({ date: m.day, src: m.src, fact: m.fact })), updated: z.date().nullable().parse(last.rows[0]?.at ?? null) };
+}
+
 type Write = { attempt: string; effectKey: string; item: string };
 
 // One write of an attempt's budget, claimed by its effect key: a replay returns the first answer and spends nothing.

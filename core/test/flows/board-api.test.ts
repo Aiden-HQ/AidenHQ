@@ -510,6 +510,7 @@ test("every route's output parses with its contract", async () => {
   const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
   await x.q("insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, 'f', 'text/plain', 'x', 'h')", [x.ws, task]);
 
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'probe', 'official', 'd', 'loaded')", [x.ws]);
   // Every GET route, with its seed; the guard below fails when a GET route has no row here.
   const table: [string, { input?: unknown; params?: Record<string, string> }][] = [
     ["/api/home", {}],
@@ -518,6 +519,11 @@ test("every route's output parses with its contract", async () => {
     ["/api/agents", {}],
     ["/api/agents/:key", { params: { key: "mailer" } }],
     ["/api/agents/:key/chats", { params: { key: "mailer" } }],
+    ["/api/agents/:key/memory", { params: { key: "mailer" } }],
+    ["/api/agents/:key/scorecard", { params: { key: "mailer" } }],
+    ["/api/teammates", {}],
+    ["/api/teammates/:key/reach", { params: { key: "mailer" } }],
+    ["/api/modules/:name/contents", { params: { name: "probe" } }],
     ["/api/writes", {}],
     ["/api/writes/:id", { params: { id: write } }],
     ["/api/costs", {}],
@@ -532,8 +538,8 @@ test("every route's output parses with its contract", async () => {
   expect(new Set(table.map(([p]) => p))).toEqual(new Set(gets));
   for (const [path, c] of table) {
     const r = await x.call("GET", path, c);
-    // `/api/why` is not wired in this world: it answers its refusal, which is still the route's shape.
-    expect([path, r.status]).toEqual([path, path === "/api/why" ? 422 : 200]);
+    // `/api/why` and reach are not wired in this world: each answers its refusal, which is still the route's shape.
+    expect([path, r.status]).toEqual([path, path === "/api/why" || path === "/api/teammates/:key/reach" ? 422 : 200]);
   }
   const costs = await x.call("GET", "/api/costs");
   expect(costs.body).toMatchObject({ totals: { usd: 0.25, calls: 1, input: 10, cached: 2, output: 5 }, models: [{ model: "m/one" }], agents: [{ name: "mailer" }] });

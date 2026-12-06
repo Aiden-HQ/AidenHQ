@@ -3,7 +3,7 @@ import type { UserId, WorkspaceId } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { StatusFacts } from "../ports.ts";
 import type { GetStarted, Home, NeedRow, SinceItem, Today, Waiting } from "../contract.ts";
-import { roster } from "./agents.ts";
+import { recommended, roster } from "./agents.ts";
 import { decisionRows } from "./decisions.ts";
 import { Day, identifier, iso, Num } from "./common.ts";
 
@@ -112,20 +112,14 @@ async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since
 }
 
 async function getStarted(tx: Tx, ws: WorkspaceId, f: StatusFacts): Promise<GetStarted> {
-  // The recommended teammate is the first enabled agent that holds a tool on a source the owner has connected.
-  const { rows } = await tx.query(
-    `select g.id, g.key, g.name, exists (select 1 from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id) as ran from core.agents g
-     where g.workspace_id = $1 and g.enabled and exists (select 1 from core.grants x where x.workspace_id = g.workspace_id and x.agent_id = g.id and x.connection = any($2)) order by g.key limit 1`,
-    [ws, f.connected],
-  );
-  const t = z.object({ key: z.string(), name: z.string(), ran: z.boolean() }).safeParse(rows[0]);
+  const t = await recommended(tx, ws, f.connected);
   const steps = [
     { id: "model" as const, state: f.model.ready ? ("done" as const) : ("todo" as const) },
-    { id: "teammate" as const, state: t.success && t.data.ran ? ("done" as const) : ("todo" as const) },
+    { id: "teammate" as const, state: t?.ran ? ("done" as const) : ("todo" as const) },
     { id: "reach" as const, state: f.reach.set ? ("done" as const) : ("todo" as const) },
   ];
   const finished = (await tx.query("select onboarded_at is not null as done from core.workspaces where id = $1", [ws])).rows[0]?.done === true;
-  return { phase: finished || steps.every((s) => s.state === "done") ? "done" : "open", steps, model: f.model, teammate: t.success ? { key: t.data.key, name: t.data.name } : null, reach: f.reach };
+  return { phase: finished || steps.every((s) => s.state === "done") ? "done" : "open", steps, model: f.model, teammate: t ? { key: t.key, name: t.name } : null, reach: f.reach };
 }
 
 type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined };
