@@ -86,13 +86,23 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
         await w.tx.query("delete from core.effects e using gone g where e.workspace_id = $1 and e.work_item = g.id", [ws]);
         await w.tx.query("delete from core.model_outputs m using gone g where m.workspace_id = $1 and m.work_item = g.id", [ws]);
         await w.tx.query("delete from core.wait_results r using gone g where r.workspace_id = $1 and starts_with(r.wait, g.origin_key || ':')", [ws]);
+        await w.tx.query("delete from core.contexts c using gone g where c.workspace_id = $1 and c.work_item = g.id", [ws]);
+        await w.tx.query("delete from core.context_prefixes p where p.workspace_id = $1 and not exists (select 1 from core.contexts c where c.workspace_id = p.workspace_id and c.prefix_rev = p.rev)", [ws]);
+        // A write that has not settled (its delivery unknown, or still in flight) stays with its attempt until the owner
+        // resolves it, however old: resolving it reads both.
         await w.tx.query(
-          `delete from core.decisions d using core.writes x, core.attempts a, gone g
-           where d.workspace_id = $1 and x.workspace_id = $1 and a.workspace_id = $1 and d.write_id = x.id and x.attempt_id = a.id and a.work_item = g.id`,
+          `create temp table gone_writes on commit drop as
+             select x.id, x.attempt_id from core.writes x join core.attempts a on a.workspace_id = x.workspace_id and a.id = x.attempt_id join gone g on g.id = a.work_item
+             where x.workspace_id = $1 and x.state in ('delivered', 'failed', 'refused', 'cancelled')`,
           [ws],
         );
-        await w.tx.query("delete from core.writes x using core.attempts a, gone g where x.workspace_id = $1 and a.workspace_id = $1 and x.attempt_id = a.id and a.work_item = g.id", [ws]);
-        await w.tx.query("delete from core.attempts a using gone g where a.workspace_id = $1 and a.work_item = g.id", [ws]);
+        await w.tx.query("delete from core.decisions d using gone_writes x where d.workspace_id = $1 and d.write_id = x.id", [ws]);
+        await w.tx.query("delete from core.writes x using gone_writes g where x.workspace_id = $1 and x.id = g.id", [ws]);
+        await w.tx.query(
+          `delete from core.attempts a using gone g where a.workspace_id = $1 and a.work_item = g.id
+             and not exists (select 1 from core.writes x where x.workspace_id = a.workspace_id and x.attempt_id = a.id)`,
+          [ws],
+        );
       });
     }
     await store.pool.query("select * from absurd.cleanup_all_queues()");

@@ -1,13 +1,13 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey, type Engine, type StepCtx } from "../engine/index.ts";
 import { append } from "../events/index.ts";
-import { Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
+import { AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { canonical, writeStep, type WriteEvent, type WriteState } from "./decide.ts";
 import { signText } from "./signature.ts";
-import { defaultPorts, type Executor, type ReviewHook, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep } from "./types.ts";
+import { defaultPorts, type Executor, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
 
 type Refused = Extract<Verdict, { kind: "refused" }>;
 export type WriteDeps = {
@@ -16,6 +16,8 @@ export type WriteDeps = {
   taskWaits: TaskWaits;
   executor: Executor;
   review: ReviewHook;
+  // The recheck before `sending` for writes the owner did not approve; absent, every such write proceeds.
+  gate?: SendGate;
   ports?: ToolPorts;
   // Kernel-composed receipts that may be written with no attempt (a tool on any connection when `connection` is absent).
   systemTools?: readonly { connection?: string; tool: string }[];
@@ -57,6 +59,7 @@ const WriteRow = z.object({
   state: z.enum(["intent", "awaiting_decision", "sending", "delivered", "failed", "unknown", "refused", "cancelled"]),
   outcome: z.unknown(),
   updated_at: z.date(),
+  wait_task: TaskId.nullable(),
 });
 type WriteRow = z.infer<typeof WriteRow>;
 const DecisionRow = z.object({
@@ -91,7 +94,7 @@ const lockTask = (tx: Tx, ws: WorkspaceId, task: TaskId) => tx.query("select 1 f
 
 async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow> {
   const { rows } = await tx.query(
-    "select id, task_id, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at from core.writes where workspace_id = $1 and id = $2",
+    "select id, task_id, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, wait_task from core.writes where workspace_id = $1 and id = $2",
     [ws, id],
   );
   return WriteRow.parse(rows[0]);
@@ -131,6 +134,18 @@ function result(w: WriteRow): ToolResult {
     }
   }
 }
+
+const recordOf = (w: WriteRow): WriteRecord => ({
+  id: w.id,
+  connection: w.connection,
+  tool: w.tool,
+  ...(w.account ? { account: w.account } : {}),
+  args: w.args,
+  ...(w.rendered !== null ? { rendered: w.rendered } : {}),
+  digest: w.digest,
+  effectKey: w.effect_key,
+  authority: w.authority,
+});
 
 // The signature goes on the declared field before the digest, so a decision binds to exactly what is sent.
 function signed(args: unknown, field: string | null, template: string, agent: string): { kind: "signed"; args: unknown } | Refusal {
@@ -212,12 +227,20 @@ export function createWrites(d: WriteDeps) {
   // `recheck` runs in the claim's transaction, so the authority it checks is the authority the claim commits under.
   // `claimant`: the run asking. A recent claim made by anyone else (an unattended retry, another attempt of the item) is
   // left to its sender; only the claim's own run, whose earlier process the engine fenced, settles it at once.
-  async function send(ws: WorkspaceId, id: string, actor: Actor, recheck: (tx: Tx, w: WriteRow) => Promise<Refusal | undefined>, claimant: string | null): Promise<ToolResult> {
+  // `recheck` may also hand the write to the owner instead of claiming it (the gate); it then returns the decision.
+  async function send(
+    ws: WorkspaceId,
+    id: string,
+    actor: Actor,
+    recheck: (tx: Tx, w: WriteRow) => Promise<Refusal | { kind: "decision"; id: string } | undefined>,
+    claimant: string | null,
+  ): Promise<ToolResult | { kind: "decision"; id: string }> {
     const w = await store.tx((tx) => loadWrite(tx, ws, id));
     if (w.state === "intent") {
       const refused = await store.tx(async (tx) => {
         if (w.task_id) await lockTask(tx, ws, w.task_id);
         const v = await recheck(tx, w);
+        if (v?.kind === "decision") return v;
         // A caller that lost its fence leaves the shared intent for the run that now holds it.
         if (v?.code !== "stale_authority") await move(tx, ws, w, v ? { kind: "refuse" } : { kind: "claim" }, actor, v?.why);
         // The claimant, not the intent's author, owns the send: a successor that claims an older intent recovers its own claim.
@@ -243,6 +266,11 @@ export function createWrites(d: WriteDeps) {
         else await move(tx, ws, sending, { kind: "lost", status: "unknown" }, actor, { why: out.why, ...(out.sent ? { sent: out.sent } : {}) });
         return result(await loadWrite(tx, ws, id));
       });
+    }
+    if (w.state === "awaiting_decision") {
+      // The gate's escalation committed but its step did not checkpoint: the rerun finds the same decision.
+      const { rows } = await store.tx((tx) => tx.query("select id from core.decisions where workspace_id = $1 and write_id = $2 and digest = $3", [ws, w.id, w.digest]));
+      return { kind: "decision", id: z.string().parse(rows[0]?.id) };
     }
     const ownClaim = claimant !== null && w.claimed_by === claimant;
     if (w.state === "sending" && !ownClaim && Date.now() - w.updated_at.getTime() < ABANDONED_MS) return refuse("in_flight", "this write is being sent right now");
@@ -297,21 +325,7 @@ export function createWrites(d: WriteDeps) {
         if (before.decision) return { kind: "decision", id: before.decision };
         if (before.w.state !== "intent") return { kind: "go" };
         const w = before.w;
-        const verdict = await d.review({
-          write: {
-            id: w.id,
-            connection: w.connection,
-            tool: w.tool,
-            ...(w.account ? { account: w.account } : {}),
-            args: w.args,
-            ...(w.rendered !== null ? { rendered: w.rendered } : {}),
-            digest: w.digest,
-            effectKey: w.effect_key,
-            authority: w.authority,
-          },
-          authority: w.authority,
-          inputs: a.inputs,
-        });
+        const verdict = await d.review({ write: recordOf(w), authority: w.authority, inputs: a.inputs, ref });
         if (verdict.decision === "approve") return { kind: "go" };
         return store.tx(async (tx) => {
           await lockTask(tx, a.ws, a.task);
@@ -322,18 +336,40 @@ export function createWrites(d: WriteDeps) {
             await move(tx, a.ws, now, { kind: "refuse" }, agent, verdict.reason);
             return { kind: "refused", code: "rejected", why: verdict.reason };
           }
-          const { rows } = await tx.query(
-            `insert into core.decisions (workspace_id, task_id, write_id, wait_key, digest, reason, expires_at)
-             values ($1, $2, $3, $4, $5, $6, now() + make_interval(secs => $7)) returning id`,
-            [a.ws, a.task, id, a.origKey, now.digest, verdict.reason, d.decisionExpiry],
-          );
-          const decision = z.string().parse(rows[0]?.id);
-          await move(tx, a.ws, now, { kind: "escalate" }, agent);
-          await d.taskWaits.wait(tx, a.ws, a.task, { kind: "decision", run: a.runId, wait: `${a.origKey}:decision:${decision}`, decision });
-          await event(tx, a.ws, "decision.opened", decision, agent, a.task, { write: id, reason: verdict.reason });
-          return { kind: "decision", id: decision };
+          return { kind: "decision", id: await openDecision(tx, now, verdict.reason, false) };
         });
       });
+
+    // An owner decision on the write, in the caller's transaction. The run waits on it on its own task, or, detached, a
+    // self-task under that task holds it and no run waits.
+    async function openDecision(tx: Tx, w: WriteRow, reason: string, detach: boolean): Promise<string> {
+      const decision = randomUUID();
+      const wait = `${a.origKey}:decision:${decision}`;
+      let task = a.task;
+      if (detach) {
+        const held = await d.taskWaits.detach(tx, a.ws, {
+          parent: a.task,
+          agent: a.agent,
+          by: agent,
+          authority: w.authority,
+          title: `Decide on ${w.connection}.${w.tool}`,
+          wait: { kind: "decision", wait, decision, write: w.id },
+          effectKey: `decision:${w.id}`,
+          item: a.item,
+        });
+        task = held.task;
+        await tx.query("update core.writes set wait_task = $3 where workspace_id = $1 and id = $2", [a.ws, w.id, task]);
+      }
+      await tx.query(
+        `insert into core.decisions (workspace_id, id, task_id, write_id, wait_key, digest, reason, expires_at)
+         values ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8))`,
+        [a.ws, decision, task, w.id, a.origKey, w.digest, reason, d.decisionExpiry],
+      );
+      await move(tx, a.ws, w, { kind: "escalate" }, agent);
+      if (!detach) await d.taskWaits.wait(tx, a.ws, a.task, { kind: "decision", run: a.runId, wait, decision });
+      await event(tx, a.ws, "decision.opened", decision, agent, task, { write: w.id, reason });
+      return decision;
+    }
 
     // Waits for the owner's decision; the decision row, not the wake, is what counts, so a pruned or early event changes nothing.
     async function decided(name: string, id: string): Promise<ToolResult | "go"> {
@@ -378,7 +414,29 @@ export function createWrites(d: WriteDeps) {
       return result(await read());
     }
 
+    // The claim's recheck: the stored write is what will be sent, so it is what gets authorized, under the rules it was
+    // recorded and reviewed by; then the gate, for a write the owner did not approve.
+    const recheck = (f: Rules, detach: boolean) => async (tx: Tx, w: WriteRow): Promise<Refusal | { kind: "decision"; id: string } | undefined> => {
+      const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool });
+      if (v.kind === "refused") return v;
+      if (!sameRules(v, f) ) return changed();
+      if (!d.gate) return undefined;
+      const approved = await tx.query("select 1 from core.decisions where workspace_id = $1 and write_id = $2 and digest = $3 and state = 'approved'", [a.ws, w.id, w.digest]);
+      if (approved.rowCount || (await d.gate(tx, a.ws, recordOf(w))) === "proceed") return undefined;
+      return { kind: "decision", id: await openDecision(tx, w, "the install's autonomy setting holds this write for the owner", detach) };
+    };
+
+    // The detached disposition, as the model sees it: a typed error naming the self-task that holds the write.
+    const heldBy = async (id: string, why: "delivery_unknown" | "awaiting_owner"): Promise<ToolResult> => {
+      const { rows } = await store.tx((tx) =>
+        tx.query("select x.connection, x.tool, t.number from core.writes x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.wait_task where x.workspace_id = $1 and x.id = $2", [a.ws, id]),
+      );
+      const r = z.object({ connection: z.string(), tool: z.string(), number: z.coerce.number() }).parse(rows[0]);
+      return { kind: "failed", error: `${why}: ${r.connection}.${r.tool}; followed up on task ${r.number}` };
+    };
+
     return async (name, call) => {
+      const detach = call.detachDelivery === true;
       const f = await first(name, call);
       if (f.kind === "read") return f.result;
       if (f.kind === "refused") return f;
@@ -390,17 +448,46 @@ export function createWrites(d: WriteDeps) {
           if (go !== "go") return go;
         }
       }
-      const out = await a.step(`${name}:effect`, () =>
-        send(a.ws, f.id, agent, async (tx, w) => {
-          // The stored write is what will be sent, so it is what gets authorized, under the rules it was recorded and reviewed by.
-          const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool });
-          if (v.kind === "refused") return v;
-          if (!sameRules(v, f)) return changed();
-          return undefined;
-        }, a.attempt),
-      );
-      return out.kind === "unknown" ? delivery(f.id) : out;
+      let out = await a.step(`${name}:effect`, () => send(a.ws, f.id, agent, recheck(f, detach), a.attempt));
+      if (out.kind === "decision") {
+        if (detach) return heldBy(f.id, "awaiting_owner");
+        const go = await decided(`${name}:gate`, out.id);
+        if (go !== "go") return go;
+        out = await a.step(`${name}:effect:approved`, () => send(a.ws, f.id, agent, recheck(f, detach), a.attempt));
+        if (out.kind === "decision") throw new Error(`write ${f.id} was escalated again after the owner approved it`);
+      }
+      if (out.kind !== "unknown") return out;
+      if (!detach) return delivery(f.id);
+      await a.step(`${name}:detach`, () => store.tx((tx) => detachDelivery(tx, a.ws, f.id)));
+      return heldBy(f.id, "delivery_unknown");
     };
+  }
+
+  // A write whose delivery is unknown, held by a self-task under its task instead of a run's wait: the owner's
+  // `resolveUnknown` reopens the self-task with the outcome. Once per write; the write and its effect key never change.
+  async function detachDelivery(tx: Tx, ws: WorkspaceId, id: string): Promise<{ task: TaskId }> {
+    const w = await loadWrite(tx, ws, id);
+    if (w.wait_task) return { task: w.wait_task };
+    if (w.state !== "unknown") throw new Error(`write ${id} is ${w.state}, not unknown: only an unknown delivery is detached`);
+    const { rows } = await tx.query(
+      `select x.agent_id, x.task_id, a.work_item from core.writes x join core.attempts a on a.workspace_id = x.workspace_id and a.id = x.attempt_id
+       where x.workspace_id = $1 and x.id = $2`,
+      [ws, id],
+    );
+    const r = z.object({ agent_id: z.uuid(), task_id: TaskId, work_item: z.string() }).parse(rows[0]);
+    await lockTask(tx, ws, r.task_id);
+    const held = await d.taskWaits.detach(tx, ws, {
+      parent: r.task_id,
+      agent: AgentId.parse(r.agent_id),
+      by: { kind: "agent", agent: AgentId.parse(r.agent_id), attempt: AttemptId.parse(w.attempt_id) },
+      authority: w.authority,
+      title: `Confirm whether ${w.connection}.${w.tool} was delivered`,
+      wait: { kind: "delivery", wait: `write:${id}:delivery`, write: w.id },
+      effectKey: `delivery:${id}`,
+      item: r.work_item,
+    });
+    await tx.query("update core.writes set wait_task = $3 where workspace_id = $1 and id = $2", [ws, id, held.task]);
+    return { task: held.task };
   }
 
   // A write with no attempt: the same record, executor and effect key, once per key; no review hook.
@@ -418,7 +505,9 @@ export function createWrites(d: WriteDeps) {
     // The owner check runs again where the intent is recorded, so a session revoked meanwhile records nothing.
     const rec = await store.tx(async (tx) => (await check(tx)) ?? record(tx, ws, owner, key, r));
     if (rec.kind === "refused") return rec;
-    return send(ws, rec.id, actorOf(owner), check, null);
+    const out = await send(ws, rec.id, actorOf(owner), check, null);
+    if (out.kind === "decision") throw new Error(`write ${rec.id} with no attempt cannot wait on a decision`);
+    return out;
   }
 
   // A kernel-composed receipt: only tools on the runtime's allow-list; its args come from kernel code, never from a model.
@@ -456,7 +545,7 @@ export function createWrites(d: WriteDeps) {
     const dec = DecisionRow.parse(rows[0]);
     const system: Actor = { kind: "system" };
     await move(tx, ws, await loadWrite(tx, ws, dec.write_id), { kind: "decided", decision: "expired" }, system);
-    await d.taskWaits.resumed(tx, ws, dec.task_id, `${dec.wait_key}:decision:${dec.id}`, { decision: "expired" });
+    await d.taskWaits.resumed(tx, ws, dec.task_id, `${dec.wait_key}:decision:${dec.id}`, { decision: "expired" }, system);
     await d.engine.signal(tx, `${dec.wait_key}:decision:${dec.id}`, { decision: "expired" });
     await event(tx, ws, "notice.owner", `decision.expired:${dec.id}`, system, dec.task_id, { decision: dec.id, write: dec.write_id });
     return true;
@@ -501,7 +590,7 @@ export function createWrites(d: WriteDeps) {
     const dec = DecisionRow.parse(rows[0]);
     const actor: Actor = { kind: "user", user };
     await move(tx, ws, await loadWrite(tx, ws, dec.write_id), { kind: "decided", decision: b.decision }, actor);
-    await d.taskWaits.resumed(tx, ws, dec.task_id, `${dec.wait_key}:decision:${dec.id}`, { decision: b.decision });
+    await d.taskWaits.resumed(tx, ws, dec.task_id, `${dec.wait_key}:decision:${dec.id}`, { decision: b.decision }, actor);
     await d.engine.signal(tx, `${dec.wait_key}:decision:${dec.id}`, { decision: b.decision });
     await event(tx, ws, "decision.made", dec.id, actor, dec.task_id, { decision: b.decision, via: b.via });
     return { id: dec.id, state };
@@ -511,10 +600,12 @@ export function createWrites(d: WriteDeps) {
   async function resolveUnknown(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", by: Decider): Promise<{ id: string } | Refusal> {
     const user = await ownerOf(tx, ws, by);
     if (!user) return refuse("not_owner", "only the owner or the owner's paired device resolves a delivery");
-    const of = await tx.query("select task_id from core.writes where workspace_id = $1 and id = $2", [ws, id]);
+    // The write's task, then the self-task holding a detached delivery: parent before child, as closing a parent locks.
+    const of = await tx.query("select task_id, wait_task from core.writes where workspace_id = $1 and id = $2", [ws, id]);
     if (of.rows[0]?.task_id) await lockTask(tx, ws, TaskId.parse(of.rows[0].task_id));
+    if (of.rows[0]?.wait_task) await lockTask(tx, ws, TaskId.parse(of.rows[0].wait_task));
     const { rows } = await tx.query(
-      `select w.task_id, i.origin_key from core.writes w
+      `select w.task_id, w.wait_task, i.origin_key from core.writes w
        left join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
        left join core.work_items i on i.workspace_id = a.workspace_id and i.id = a.work_item
        where w.workspace_id = $1 and w.id = $2 and w.state = 'unknown' for update of w`,
@@ -522,12 +613,15 @@ export function createWrites(d: WriteDeps) {
     );
     if (!rows[0]) return refuse("not_unknown", "the write's delivery is not unknown");
     const task = TaskId.nullable().parse(rows[0].task_id);
+    const waitTask = TaskId.nullable().parse(rows[0].wait_task);
     const origKey = z.string().nullable().parse(rows[0].origin_key);
     const actor: Actor = { kind: "user", user };
     // The owner's word replaces the lost send's reason, so the run never reads that reason as the vendor's result.
     await move(tx, ws, { id, state: "unknown", task_id: task }, { kind: "resolved", outcome }, actor, outcome === "delivered" ? { resolvedBy: "owner" } : "the owner says it was not delivered");
-    // A write with no attempt has no run waiting on it; an attempt's run has two waits naming this write.
-    if (task && origKey) {
+    // A detached delivery reopens its self-task with the outcome; an attempt's run has two waits naming this write; a
+    // write with no attempt has no run waiting on it.
+    if (waitTask) await d.taskWaits.resumed(tx, ws, waitTask, `write:${id}:delivery`, { outcome }, actor);
+    else if (task && origKey) {
       await d.taskWaits.resumed(tx, ws, task, `${origKey}:delivery:${id}`, { outcome });
       await d.engine.signal(tx, `${origKey}:delivery:${id}`, { outcome });
       await d.engine.signal(tx, `${origKey}:delivery:${id}:escalated`, { outcome });
@@ -558,6 +652,6 @@ export function createWrites(d: WriteDeps) {
     }
   }
 
-  return { toolStep, systemWrite, ownerWrite, decide, resolveUnknown, reconcileSends };
+  return { toolStep, systemWrite, ownerWrite, decide, resolveUnknown, reconcileSends, detachDelivery };
 }
 export type Writes = ReturnType<typeof createWrites>;

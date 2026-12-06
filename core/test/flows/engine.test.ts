@@ -125,8 +125,29 @@ test("incompatible contract is resolved, never dropped", async () => {
   await until("successor ran", async () => (await marks(d.store, "ran:job:1")) === 1);
   const r = await d.store.tx((tx) => tx.query("select completed_payload from absurd.t_runs where task_id = $1", [old]));
   expect(r.rows[0].completed_payload).toMatchObject({ incompatible: true, from: 0 });
-  const succ = await d.store.tx((tx) => tx.query("select task_id from absurd.t_runs where params->>'key' = 'job:1:c1'"));
+  const succ = await d.store.tx((tx) => tx.query("select task_id from absurd.t_runs where params->>'key' = $1", [`job:1:c1:from:${old}`]));
   expect(moved).toEqual([[old, succ.rows[0].task_id]]);
+});
+
+test("a rollback to an earlier contract gets a fresh run, never the completed one", async () => {
+  const d = await db();
+  const ran: string[] = [];
+  const moved: [string, string][] = [];
+  // The item moves from contract 1 to 2 (that successor completes), then a contract-3 run meets contract-2 code again.
+  const engine = await engineOn(d.store, {
+    job: {
+      contract: 2,
+      run: async (_i, ctx) => void ran.push(ctx.origKey),
+      replaced: async (_tx, old, successor) => moved.push([old, successor]) > 0,
+    },
+  });
+  const a = await d.store.tx((tx) => engine.spawn(tx, { kind: "job", key: "job:r", input: {}, contract: 1 }));
+  await until("the contract-2 successor ran", async () => ran.length === 1);
+  const b = await d.store.tx((tx) => engine.spawn(tx, { kind: "job", key: "job:r:c3", input: {}, contract: 3, origKey: "job:r" }));
+  await until("the rollback successor ran", async () => ran.length === 2);
+  expect(ran).toEqual(["job:r", "job:r"]);
+  expect(moved.map(([old]) => old)).toEqual([a, b]);
+  expect(new Set(moved.map(([, s]) => s)).size).toBe(2);
 });
 
 test("wake latency (printed, not asserted)", async () => {
