@@ -17,9 +17,11 @@ test("every mode forwards every site to the one kernel listener, and keeps the t
     const text = renderCaddy(e);
     expect([name, text.startsWith("# written by aidenhq-updater; edits are replaced\n")]).toEqual([name, true]);
     expect(sites(text)).toEqual(expect.arrayContaining(["http://:3121", "http://:3130"]));
-    // Two snippets, one kernel upstream: the loopback sites keep the updater's probe header, every outside site drops it.
-    expect(text.match(/reverse_proxy /g)?.length).toBe(2);
+    // Four snippets, two upstreams (the kernel, and the apps gate): the loopback sites keep the updater's probe header, every
+    // outside site drops it.
+    expect(text.match(/reverse_proxy /g)?.length).toBe(4);
     expect(text).toContain("reverse_proxy kernel:3000");
+    expect(text).toContain("reverse_proxy gate:3130");
     // The Host header is never rewritten, so the kernel dispatches the board, the sign-in names and the apps by it.
     expect(text).not.toMatch(/header_up Host|\bhost_header\b/i);
   }
@@ -40,7 +42,7 @@ test("public serves the IP, the sign-in name and the app doors, certificates by 
   expect(text).toContain("default_sni 203.0.113.7");
   // No listener on 80: every ACME issuer disables the HTTP challenge.
   expect(text.match(/disable_http_challenge/g)?.length).toBe(3);
-  expect(text).toContain("ask http://kernel:3000/.aidenhq/door-ask");
+  expect(text).toContain("ask http://gate:3130/.aidenhq/door-ask");
 });
 
 test("tailscale serves the tailnet name", () => {
@@ -193,4 +195,17 @@ test("a completed switch leaves no marker", async () => {
   const store = exposureStore(mkdtempSync(join(tmpdir(), "ahq-exp-state-")));
   await switchExposure(w.ops, async () => ({ ok: true, url: "x", notes: [] }), store, modes.local!, modes.tailscale!);
   expect(store.interrupted()).toBeNull();
+});
+
+test("the apps go to the gate and everything else to the kernel, in every mode", () => {
+  const block = (text: string, site: string) => text.slice(text.indexOf(`${site} {`)).split(/\n\}\n/)[0] ?? "";
+  for (const e of Object.values(modes)) expect(block(renderCaddy(e), "http://:3130")).toContain("import gate_loop");
+  for (const e of Object.values(modes)) expect(block(renderCaddy(e), "http://:3121")).toContain("import upstream");
+  const pub = renderCaddy(modes.public!);
+  expect(block(pub, "https://*.203-0-113-7.sslip.io")).toContain("import gate_outside");
+  expect(block(pub, "https://203.0.113.7")).toContain("import outside");
+  expect(block(pub, "https://0-signin.203-0-113-7.sslip.io")).toContain("import outside");
+  const cf = renderCaddy(modes.cloudflare!);
+  expect(cf).toContain("@kernel host board.example.test signin.example.test");
+  expect(cf).toMatch(/handle @kernel \{\s+import outside\s+\}\s+handle \{\s+import gate_outside\s+\}/);
 });

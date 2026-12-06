@@ -15,6 +15,8 @@ const dashes = (ip: string) => ip.replaceAll(".", "-");
 /** The name a vendor that refuses an IP as its redirect host returns to: `0-signin.<ip-dashes>.sslip.io`. */
 export const signinHost = (ip: string) => `0-signin.${dashes(ip)}.sslip.io`;
 const KERNEL = "kernel:3000";
+// The apps gate is its own official container: app and door hosts, the loopback 3130 and the certificate question go to it.
+const GATE = "gate:3130";
 const CLOUDFLARE_PORT = 8080;
 
 // A DNS name: dot-separated labels of 1 to 63 letters, digits and inner hyphens, 253 characters at most.
@@ -86,6 +88,20 @@ const GLOBAL = `{
 		header_up X-Forwarded-Proto {scheme}
 	}
 }
+# The apps gate: the same hygiene as the kernel's snippets; from outside the probe header is dropped here too.
+(gate_loop) {
+	reverse_proxy ${GATE} {
+		import strip
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+(gate_outside) {
+	reverse_proxy ${GATE} {
+		import strip
+		header_up -X-Aidenhq-Probe
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
 (response) {
 	header {
 		Strict-Transport-Security "max-age=86400"
@@ -97,12 +113,12 @@ const GLOBAL = `{
 }
 `;
 
-// The loopback sites every mode keeps: 3121 is the board and the sign-in callbacks, 3130 the apps (the kernel tells them apart by Host).
+// The loopback sites every mode keeps: 3121 is the board and the sign-in callbacks (the kernel), 3130 the apps (the gate).
 const LOOPBACK = `http://:3121 {
 	import upstream
 }
 http://:3130 {
-	import upstream
+	import gate_loop
 }
 `;
 
@@ -123,7 +139,7 @@ export function renderCaddy(e: Exposure): string {
 		}
 	}
 `;
-      const global = GLOBAL.replace("	servers {", `	default_sni ${e.ip}\n	on_demand_tls {\n		ask http://${KERNEL}/.aidenhq/door-ask\n	}\n	servers {`);
+      const global = GLOBAL.replace("	servers {", `	default_sni ${e.ip}\n	on_demand_tls {\n		ask http://${GATE}/.aidenhq/door-ask\n	}\n	servers {`);
       // An app's door is one label under the sslip name; its certificate is ordered at the first handshake, only if the kernel says an app lives there.
       return `${HEAD}${global}${LOOPBACK}https://${e.ip} {
 ${tls}	import outside
@@ -141,7 +157,7 @@ https://*.${dashes(e.ip)}.sslip.io {
 			disable_http_challenge
 		}
 	}
-	import outside
+	import gate_outside
 	import response
 }
 `;
@@ -154,9 +170,16 @@ https://*.${dashes(e.ip)}.sslip.io {
 }
 `;
     case "cloudflare":
-      // The tunnel reaches Caddy over the compose network: no inbound port, and the Host the visitor used is what the kernel sees.
+      // The tunnel reaches Caddy over the compose network: no inbound port, and the Host the visitor used is what the upstream sees.
+      // The board and sign-in names go to the kernel; apps, doors and every other name under the domain go to the gate.
       return `${HEAD}${off(GLOBAL)}${LOOPBACK}http://:${CLOUDFLARE_PORT} {
-	import outside
+	@kernel host board.${e.domain} signin.${e.domain}
+	handle @kernel {
+		import outside
+	}
+	handle {
+		import gate_outside
+	}
 	import response
 }
 `;
