@@ -150,6 +150,15 @@ test("a new exposure is applied, verified and stored; settings are kept", async 
   expect(a.config.read()).toMatchObject({ auto_update: false, timezone: "Asia/Dubai", deadman_url: "https://ping.example.test/x", revision: "r1" });
 });
 
+test("an exposure the owner never set leaves the stored route alone", async () => {
+  const a = applier();
+  await a.push({ exposure: "tailscale" });
+  const before = a.calls.length;
+  expect(await a.push({ revision: "r2", exposure: null as unknown as string })).toEqual({ revision: "r2", state: "applied" });
+  expect(a.exposure.read()).toMatchObject({ mode: "tailscale" });
+  expect(a.calls.length).toBe(before);
+});
+
 test("a failed switch shows the old mode and tells the owner once", async () => {
   const a = applier({ verifyOk: (e) => e.mode !== "public" });
   const r = await a.push({ revision: "r2", exposure: "public" });

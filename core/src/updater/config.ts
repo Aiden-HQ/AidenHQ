@@ -75,7 +75,8 @@ function deadmanProblem(u: string): string | null {
 export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> {
   return async (c) => {
     const failed = (detail: string): ConfigResult => ({ revision: c.revision, state: "failed", detail });
-    const mode = typeof c.exposure === "string" ? c.exposure : "local";
+    // An exposure the owner never set leaves the route as it is: it is not a request to go local.
+    const mode = typeof c.exposure === "string" ? c.exposure : undefined;
     if (mode === "gateway") return failed("gateway runs on the hosted platform: it has no updater");
     const dead = typeof c.deadman_url === "string" && c.deadman_url ? deadmanProblem(c.deadman_url) : null;
     if (dead) return failed(dead);
@@ -87,7 +88,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
     try {
       let next: Exposure;
       try {
-        next = await d.resolve(mode, typeof c.domain === "string" && c.domain ? c.domain : undefined);
+        next = mode === undefined ? d.exposure.read() : await d.resolve(mode, typeof c.domain === "string" && c.domain ? c.domain : undefined);
       } catch (e) {
         return failed(e instanceof Error ? e.message : String(e));
       }
