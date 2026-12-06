@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { endsSigned } from "@aidenhq/core-sdk";
-import { argsDigest, canonicalJson, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer, type SendAuth } from "@aidenhq/core-sdk/adapter";
+import { argsDigest, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer, type SendAuth, writeDigest } from "@aidenhq/core-sdk/adapter";
 import { z } from "zod";
 import { WriteId, type TaskId } from "../../src/kinds/index.ts";
 import { adapterClient, fileVault, mcpCall } from "../../src/modhost/index.ts";
@@ -33,7 +33,7 @@ async function world() {
   const vault = fileVault(vaultDir);
   const dataDir = mkdtempSync(join(tmpdir(), "ahq-adapter-"));
   let url = "";
-  const client = adapterClient({ store: gw.db.store, ws: gw.ws, vault, locate: (c) => (c === "t" ? { service: "fake", url } : undefined), signature: () => DEFAULT_SIGNATURE });
+  const client = adapterClient({ store: gw.db.store, ws: gw.ws, vault, locate: (c) => (c === "t" ? { service: "fake", url } : undefined) });
   const { bearer } = client.keys("fake");
   let proc: ReturnType<typeof Bun.spawn> | undefined;
   const start = async () => {
@@ -68,19 +68,19 @@ async function world() {
   const send = async (args: unknown, token?: string, tool = "telegram_send") => SendAnswer.parse(await call(tool, args, token));
   // The worker's core sends to the adapter through the kernel's adapter client.
   const kernel = () => gw.start({ ADAPTER_URL: url, VAULT_DIR: vaultDir, WS: gw.ws });
-  // An owner's own action recorded as writes' `unattended` records it, already sending: the adapter client sends it.
-  const ownerWrite = async (args: unknown, account?: string) => {
+  // A write outside an attempt recorded as writes' `unattended` records it, already sending: the adapter client sends it.
+  const unattendedWrite = async (origin: Record<string, unknown>, args: unknown, o: { signed?: { field: string; signature: string }; account?: string } = {}) => {
     const id = randomUUID();
-    const effectKey = `owner:${id}`;
-    const digest = createHash("sha256").update(canonicalJson({ connection: "t", tool: "telegram_send", account, args, rendered: undefined })).digest("hex");
+    const effectKey = `${String(origin.kind)}:${id}`;
     await gw.db.owner.pool.query(
-      `insert into core.writes (workspace_id, id, origin, connection, tool, account, args, digest, effect_key, authority, state)
-       values ($1, $2, $3, 't', 'telegram_send', $7, $4, $5, $6, 'owner', 'sending')`,
-      [gw.ws, id, JSON.stringify({ kind: "owner", user: randomUUID() }), JSON.stringify(args), digest, effectKey, account ?? null],
+      `insert into core.writes (workspace_id, id, origin, connection, tool, account, args, digest, effect_key, authority, state, signed)
+       values ($1, $2, $3, 't', 'telegram_send', $7, $4, $5, $6, 'owner', 'sending', $8)`,
+      [gw.ws, id, JSON.stringify(origin), JSON.stringify(args), writeDigest({ connection: "t", tool: "telegram_send", account: o.account, args }), effectKey, o.account ?? null, o.signed ? JSON.stringify(o.signed) : null],
     );
     return client.execute({ ws: gw.ws, writeId: WriteId.parse(id), connection: "t", tool: "telegram_send", effectKey, args });
   };
-  return { g: gw, client, vault, auth, call, send, start, kill, kernel, ownerWrite };
+  const ownerWrite = (args: unknown, account?: string) => unattendedWrite({ kind: "owner", user: randomUUID() }, args, account ? { account } : {});
+  return { g: gw, client, vault, auth, call, send, start, kill, kernel, ownerWrite, unattendedWrite };
 }
 
 const writeIn = (task: TaskId, state: string) => until(`a ${state} write`, async () => (await g?.q("select * from core.writes where task_id = $1 and state = $2", [task, state]))?.[0], 30_000);
@@ -153,6 +153,13 @@ test("the kernel sends an owner's own action unsigned, and args the adapter's sc
   expect(await w.ownerWrite({ chat_id: "42", text: "hello from the owner" })).toEqual({ outcome: "delivered", result: { message_id: "m1" } });
   // Rejected before the handler ran: the key was never received, so its status closes the write as failed, not unknown.
   expect(await w.ownerWrite({ chat_id: "42" })).toMatchObject({ outcome: "failed" });
+  expect(await w.g.vendorCalls()).toBe(1);
+}, 60_000);
+
+test("the adapter checks the signature recorded at intent, not one rebuilt from the signer's name now", async () => {
+  const w = await world();
+  // Signed as Gate when it was recorded; the module that filed it is named otherwise.
+  expect(await w.unattendedWrite({ kind: "module", module: "renamed" }, SIGNED, { signed: { field: "text", signature: SIG } })).toEqual({ outcome: "delivered", result: { message_id: "m1" } });
   expect(await w.g.vendorCalls()).toBe(1);
 }, 60_000);
 

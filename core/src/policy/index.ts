@@ -10,6 +10,7 @@ export {
   interruptChildren,
   isEnvelope,
   modelStep,
+  openTaskSpend,
   PolicyRefused,
   reconcileSpend,
   releaseChild,

@@ -1,4 +1,4 @@
-# ADR 0021: The sandbox launcher and the coding tool
+# ADR 0022: The sandbox launcher and the coding tool
 
 Status: accepted (2026-12-07)
 

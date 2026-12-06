@@ -54,6 +54,8 @@ export type PriceCache = {
   refresh(): Promise<void>;
   /** In-memory only: `cold` before the first load (which it starts in the background), `unlisted` for an id a loaded list lacks. */
   lookup(id: string): CatalogModel | "cold" | "unlisted";
+  /** The loaded list (a refresh starts when none is loaded yet). */
+  list(): CatalogModel[] | "cold";
 };
 
 /** A provider's price list; a failed refresh keeps the last good list. The caller schedules refreshes. */
@@ -80,6 +82,11 @@ export function createPriceCache(p: Provider, log: Log): PriceCache {
     refresh,
     lookup(id) {
       if (list && key === p.catalogKey?.()) return list.get(id) ?? "unlisted";
+      void refresh();
+      return "cold";
+    },
+    list() {
+      if (list && key === p.catalogKey?.()) return [...list.values()];
       void refresh();
       return "cold";
     },

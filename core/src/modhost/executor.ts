@@ -1,5 +1,4 @@
-import { canonicalJson, endsSigned, fieldAt, type Connection } from "@aidenhq/core-sdk";
-import { createHash } from "node:crypto";
+import { endsSigned, fieldAt, writeDigest, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { AgentId, AttemptId, Authority, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
@@ -78,7 +77,6 @@ function encodeBody(req: PlanRequest, headers: Record<string, string>, fill: (v:
   return Buffer.from(JSON.stringify(f.value));
 }
 
-const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const failed = (error: string): Outcome => ({ outcome: "failed", error });
 const ToolAnswer = z.object({ content: z.array(z.unknown()) }).loose();
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
