@@ -25,7 +25,7 @@ type EvalOptions = {
   workload: Workload;
   from: string;
   to: string;
-  // The day files to read; default every store file from `from` to 7 days past `to` (the correction windows).
+  // The day files to read; default every store file from `from` to 3 days past `to` (the correction windows).
   files?: { day: string; path: string }[];
   // Model ids or role names; each runs in parallel. Default: the agent's default role pick.
   models?: string[];
@@ -135,8 +135,8 @@ const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00
 
 function defaultFiles(dir: string, from: string, to: string): { day: string; path: string }[] {
   const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
-  // The day before the window holds the open-task markers it starts from; the 8 days after it hold the correction windows
-  // (7 days, plus the day a correction made late on the 7th is captured).
+  // The day before the window holds the open-task markers it starts from; the 3 days after it hold the correction windows
+  // (48 hours, plus the day a correction made late on the 2nd day is captured).
   const first = shift(from, -1);
   const last = shift(to, CORRECTION_DAYS + 1);
   return readdirSync(dir)
@@ -171,7 +171,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const mature = (day: string) => addDays(day, CORRECTION_DAYS) <= lastDay;
   const ripe = built.cases.filter((c) => mature(c.day));
   const ripeDays = new Set(ripe.map((c) => c.day)).size;
-  if (ripeDays < MIN_DAYS && !o.allowSmall) throw new Error(`only ${ripeDays} day(s) in the window have a closed ${CORRECTION_DAYS}-day correction window; ${MIN_DAYS} are needed`);
+  if (ripeDays < MIN_DAYS && !o.allowSmall) throw new Error(`only ${ripeDays} day(s) in the window have a closed ${CORRECTION_DAYS * 24}-hour correction window; ${MIN_DAYS} are needed`);
   // `--limit` takes the first n eligible jobs by time, covered or not, so coverage keeps one denominator.
   const eligibleJobs = [...ripe.map((c) => ({ at: c.at, c })), ...built.uncovered.filter((u) => mature(u.day)).map((u) => ({ at: u.at, u }))].sort((a, b) => a.at - b.at);
   const chosen = o.limit ? eligibleJobs.slice(0, o.limit) : eligibleJobs;

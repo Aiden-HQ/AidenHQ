@@ -11,8 +11,8 @@ const AIDEN_SHARE_MIN = 0.5;
 const DELEGATION_MIN = 0.9;
 const MIN_INTAKE_ITEMS = 300;
 const MIN_AIDEN_RUNS = 100;
-export const MIN_DAYS = 5;
-export const CORRECTION_DAYS = 7;
+export const MIN_DAYS = 2;
+export const CORRECTION_DAYS = 2; // 48 hours: Intake's own correction rule
 const CANCEL_MS = 48 * 3_600_000;
 
 export const LABELS = ["nothing", "owner", "agent", "alert", "note"] as const;
@@ -40,9 +40,9 @@ function ruleLabel(action: string): Label | undefined {
 const byOwner = (by: string | null | undefined) => !!by && /^(account|user):/.test(by);
 
 /**
- * Each judged item's reference: the owner's correction within 7 days when one exists (an owner rule on its key; an
+ * Each judged item's reference: the owner's correction within 48 hours when one exists (an owner rule on its key; an
  * Intake-filed task for its conversation the owner cancelled within 48 h), else today's recorded decision. An item counts
- * only once its 7-day window has closed in the store.
+ * only once its 48-hour window has closed in the store.
  */
 export function intakeReferences(cases: readonly EvalCase[], outcomes: Store["outcomes"]): { items: ItemRef[]; open: number } {
   const newest = outcomes.reduce((d, o) => (o.day > d ? o.day : d), "");
