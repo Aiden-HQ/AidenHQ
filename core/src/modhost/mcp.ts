@@ -231,7 +231,8 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         if (!h) return { kind: "not_sent", why: `${connection} has no credential for account ${account}: connect it in Settings → Connections` };
         auth = h;
       }
-      const key = `${connection}\0${account}`;
+      // Bound to the endpoint, so a revision that moves it never reuses a session to the old one.
+      const key = `${connection}\0${account}\0${target.url}`;
       // A fresh wire record per attempt, ended by the call's deadline or end, or by its answer ending without a reply.
       const attempt = async <T>(withMethod: string | undefined, run: (w: Wire) => Promise<T>): Promise<{ w: Wire; value?: T; error?: unknown }> => {
         const ctrl = new AbortController();

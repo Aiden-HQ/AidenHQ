@@ -345,7 +345,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       return { ok: true };
     },
 
-    callbackPaths: () => [...new Set([...d.registry.modules.values()].flatMap((m) => (m.manifest.signins ?? []).map(pathOf)))].sort(),
+    // A switched-off module's paths too, so switching it on needs no restart for its vendor to return.
+    callbackPaths: () => [...new Set([...d.registry.modules.values(), ...d.registry.off.values()].flatMap((m) => (m.manifest.signins ?? []).map(pathOf)))].sort(),
     stop() {
       for (const r of devices.values()) r.cancel();
       devices.clear();

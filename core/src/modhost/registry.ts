@@ -17,8 +17,10 @@ export type Registry = {
   ws: WorkspaceId;
   modules: Map<string, LoadedModule>;
   refused: Map<string, string>;
-  // Modules read whose switch is off (`core.modules.enabled`), and every module folder with the digest last read there.
+  // Modules read whose switch is off (`core.modules.enabled`); modules read but refused at publish (a missing dependency,
+  // perhaps), retried when another module changes; and every module folder with the digest last read there.
   off: Map<string, LoadedModule>;
+  parked: Map<string, LoadedModule>;
   folders: Map<string, { dir: string; tier: Tier; digest: string }>;
   // Only a connection an official module declares `attests: true` can carry owner authority.
   attests(connection: string): boolean;
@@ -327,9 +329,11 @@ export async function applySwitches(store: Store, reg: Registry, o: LoadOpts): P
     await store.tx((tx) => switchOff(tx, ws, r.name));
     changed.push(r.name);
   }
-  const refuse = async (name: string, tier: Tier, why: string, digest: string) => {
+  const refuse = async (name: string, tier: Tier, why: string, digest: string, read?: LoadedModule) => {
     reg.modules.delete(name);
     reg.off.delete(name);
+    if (read) reg.parked.set(name, read);
+    else reg.parked.delete(name);
     reg.refused.set(name, why);
     await refuseModule(store, ws, name, tier, why, digest);
   };
@@ -342,6 +346,7 @@ export async function applySwitches(store: Store, reg: Registry, o: LoadOpts): P
     const off = reg.off.get(r.name);
     if (running ? running.digest === digest : !off && f.digest === digest) continue;
     changed.push(r.name);
+    reg.parked.delete(r.name);
     let m: LoadedModule | Refused;
     try {
       m = off && off.digest === digest ? off : await readModule(f.dir, f.tier, o.bundles, o.sandbox);
@@ -353,12 +358,18 @@ export async function applySwitches(store: Store, reg: Registry, o: LoadOpts): P
     else if (m.name !== r.name) await refuse(r.name, f.tier, `manifest name ${m.name} differs from module ${r.name}`, digest);
     else fresh.push(m);
   }
+  // A change may bring back what a parked module needed: it publishes again with the batch.
+  if (changed.length) for (const r of rows) {
+    const p = reg.parked.get(r.name);
+    if (r.enabled && p && !fresh.some((m) => m.name === p.name)) fresh.push(p);
+  }
   const all = new Map([...reg.modules, ...fresh.map((m) => [m.name, m] as const)]);
   for (const m of publishOrder(fresh)) {
     const pub = await publishModule(store, ws, m, { ...o.decl, all, admitted: reg.modules, settled: true });
     const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(m) : pub;
-    if ("refused" in prep) await refuse(m.name, m.tier, prep.refused, m.digest);
+    if ("refused" in prep) await refuse(m.name, m.tier, prep.refused, m.digest, m);
     else {
+      reg.parked.delete(m.name);
       reg.off.delete(m.name);
       reg.refused.delete(m.name);
       reg.modules.set(m.name, m);
@@ -433,8 +444,11 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
   };
   const read = new Map<string, LoadedModule>();
   const folderOf = new Map<string, { dir: string; tier: Tier; digest: string }>();
+  const parked = new Map<string, LoadedModule>();
   const refuse = async (name: string, tier: Tier, why: string, digest: string) => {
     refused.set(name, why);
+    const m = read.get(name);
+    if (m) parked.set(name, m);
     read.delete(name);
     await refuseModule(store, ws, name, tier, why, digest);
   };
@@ -500,7 +514,9 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
   // Grants seeded while a module that later refused was still in the load are retracted here.
   await store.tx(async (tx) => {
     await lockDeclarations(tx, ws);
-    const settled = { tx, ws, all: modules, admitted: modules, settled: true };
+    // A switched-off module's agents keep their grants: its declarations still count here.
+    const kept = new Map([...modules, ...off]);
+    const settled = { tx, ws, all: kept, admitted: kept, settled: true };
     await seedGrants(settled, o.decl.seed);
     await refreshRecipes(settled);
   });
@@ -511,6 +527,7 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     modules,
     refused,
     off,
+    parked,
     folders: folderOf,
     attests: (c) => {
       const m = ownerOf(c);

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { AgentId, Authority, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { check, lowest, type Access, type Verdict } from "./decide.ts";
-import { held, moduleOn } from "./held.ts";
+import { held, moduleOn, modulesOn } from "./held.ts";
 import { scopeOf } from "./scope.ts";
 import { spent, type Limits } from "./spend.ts";
 
@@ -25,6 +25,18 @@ const off: Refused = { kind: "refused", code: "not_granted", why: "the owner dis
 const moduleOff: Refused = { kind: "refused", code: "not_granted", why: "the module serving this connection is switched off" };
 // The owner's off switch on a connection, or on the module that owns it, holds for every grant on it.
 // The row is locked whatever its status, so a disable that races a claim waits for it or is seen.
+// The connection's module and the caller's (an attempt's agent, or a module calling as its agent), share-locked in name
+// order before any other row, so a module switch or publish and this call never take them in opposite orders.
+async function lockModules(tx: Tx, ws: WorkspaceId, connection: string, caller: { attempt: string } | { module: string }) {
+  const { rows } = await tx.query(
+    `select (select module from core.connections where workspace_id = $1 and name = $2) as connection_module,
+            (select g.module from core.attempts a join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where a.workspace_id = $1 and a.id = $3) as agent_module`,
+    [ws, connection, "attempt" in caller ? caller.attempt : null],
+  );
+  const M = z.string().nullable();
+  await modulesOn(tx, ws, [M.parse(rows[0]?.connection_module ?? null), "module" in caller ? caller.module : M.parse(rows[0]?.agent_module ?? null)]);
+}
+
 // The module row is locked before the connection row, the order a module publish writes them in.
 const disabled = async (tx: Tx, ws: WorkspaceId, connection: string): Promise<Refused | undefined> => {
   const owner = await tx.query("select module from core.connections where workspace_id = $1 and name = $2", [ws, connection]);
@@ -37,6 +49,7 @@ const disabled = async (tx: Tx, ws: WorkspaceId, connection: string): Promise<Re
 // The only caller of `check`: everything it decides on is read fresh and share-locked in the caller's transaction, so a
 // revocation either commits first and is seen, or waits until the caller's write is claimed.
 export async function authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string }, limits: Limits): Promise<Authorized | Refused> {
+  await lockModules(tx, ref.ws, call.connection, { attempt: ref.attempt });
   const r = await held(tx, ref);
   if (!r) return stale;
   const shut = await disabled(tx, ref.ws, call.connection);
@@ -69,6 +82,7 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: { connection: str
 // the caller carries, the agent enabled and spend, read the same way as `authorize` and decided by the same `check`.
 // The agent must be the module's own (the kernel's binding, never the manifest's word), so no module borrows another's grants.
 export async function authorizeAgent(tx: Tx, ws: WorkspaceId, by: { module: string; agent: string }, call: { connection: string; tool: string }, authority: Authority, limits: Limits): Promise<(Authorized & { agent: AgentId }) | Refused> {
+  await lockModules(tx, ws, call.connection, { module: by.module });
   const { rows } = await tx.query("select id, enabled, module from core.agents where workspace_id = $1 and key = $2 for share", [ws, by.agent]);
   if (!rows[0]) return { kind: "refused", code: "not_granted", why: `no agent ${by.agent} to make this module's calls` };
   if (rows[0].module !== by.module) return { kind: "refused", code: "not_granted", why: `agent ${by.agent} is not module ${by.module}'s own agent` };

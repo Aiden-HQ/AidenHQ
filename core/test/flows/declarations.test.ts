@@ -257,6 +257,15 @@ test("a switched-off module's agents stop and its connections refuse", async () 
   expect(x.calls.get(bot) ?? 0).toBe(0);
 }, 60_000);
 
+test("a module refused for a switched-off dependency loads when the dependency is switched on", async () => {
+  h = await hostWorld({ dirs: { official: root({}), local: root({ kit, peer: join(decl, "peer") }) }, off: ["kit"] });
+  const x = h;
+  expect(x.host.loaded()).not.toContain("peer");
+  await x.db.owner.tx((tx) => tx.query("update core.modules set enabled = true where workspace_id = $1 and name = 'kit'", [x.ws]));
+  await x.host.reconcile();
+  expect(x.host.loaded()).toEqual(expect.arrayContaining(["kit", "peer"]));
+}, 60_000);
+
 test("a contribution reaches only its point's module, and a bad one names its contributor", async () => {
   h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
   const bound = (c: string) => ({ bound: { connection: c, account: "default" } });

@@ -348,7 +348,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                from core.tasks t, core.agents g
                where a.workspace_id = $1 and a.id = $2 and a.state = 'running' and a.fence = $3
                  and t.workspace_id = a.workspace_id and t.id = a.task_id and t.assignee_agent_id = a.agent_id and t.status not in ('done', 'cancelled')
-                 and g.workspace_id = a.workspace_id and g.id = a.agent_id and g.enabled`,
+                 and g.workspace_id = a.workspace_id and g.id = a.agent_id and ${agentOn("g")}`,
               [w.ws, ref.attempt, ref.fence, w.now()],
             );
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: "stale_authority", actor });
@@ -392,7 +392,7 @@ async function superseded(w: W, ref: AttemptRef): Promise<boolean> {
 export async function itemOwner(tx: Tx, ws: WorkspaceId, item: string): Promise<{ live: boolean; ref: AttemptRef | null }> {
   const { rows } = await tx.query(
     `select p.live_run, a.id as attempt, a.fence, a.authority, a.agent_id, a.task_id,
-            (t.assignee_agent_id = p.agent_id and t.status not in ('done', 'cancelled') and g.enabled) as holds
+            (t.assignee_agent_id = p.agent_id and t.status not in ('done', 'cancelled') and ${agentOn("g")}) as holds
      from core.pending p
      join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
      join core.agents g on g.workspace_id = p.workspace_id and g.id = p.agent_id

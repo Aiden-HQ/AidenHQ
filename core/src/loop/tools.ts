@@ -5,7 +5,7 @@ import { append } from "../events/index.ts";
 import { AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note } from "../memory/index.ts";
 import { ModelError, modelCall, Turn, type Models, type Role, type TurnRequest } from "../models/index.ts";
-import { holds, PolicyRefused, releaseUnstarted, stampGeneration, TASK_USD, type BilledOpts } from "../policy/index.ts";
+import { agentOn, holds, PolicyRefused, releaseUnstarted, stampGeneration, TASK_USD, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import { toolView } from "./context.ts";
@@ -180,7 +180,7 @@ export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "bill
 }
 
 async function agentByKey(store: Store, ws: string, key: string) {
-  const { rows } = await store.tx((tx) => tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ws, key]));
+  const { rows } = await store.tx((tx) => tx.query(`select id from core.agents g where workspace_id = $1 and key = $2 and ${agentOn("g")}`, [ws, key]));
   return rows[0] ? AgentId.parse(rows[0].id) : undefined;
 }
 
@@ -224,7 +224,7 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       return ok("reported");
     }
     case "team": {
-      const rows = await read(async (tx) => (await tx.query("select key, name from core.agents where workspace_id = $1 and enabled order by key", [ws])).rows);
+      const rows = await read(async (tx) => (await tx.query(`select key, name from core.agents g where workspace_id = $1 and ${agentOn("g")} order by key`, [ws])).rows);
       return ok(z.array(z.object({ key: z.string(), name: z.string() })).parse(rows).map((r) => `- ${r.key}: ${r.name}`).join("\n") || "No agents.");
     }
     case "notify": {

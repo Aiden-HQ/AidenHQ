@@ -58,6 +58,7 @@ async function fileOwed(w: W): Promise<number> {
   const { rows } = await w.tx.query(
     `select id, agent_id, key, task_template, owed from core.schedules s where workspace_id = $1 and cardinality(owed) > 0 and not paused
        and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and ${agentOn("a")}) and ${MODULE_ON}
+       and not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = s.after_connect and not ${CONN_ON})
        and not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected' and ${CONN_ON}))
      order by id for update`,
     [w.ws],
@@ -148,7 +149,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
       });
     }
     // A routine's run is owed the first time its after_connect connection is connected; owed runs file once eligible.
-    const connectedSql = "exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = s.after_connect and c.status = 'connected')";
+    const connectedSql = `exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = s.after_connect and c.status = 'connected' and ${CONN_ON})`;
     const owing = await store.pool.query(
       `select distinct workspace_id from core.schedules s where cardinality(owed) > 0 or (${connectedSql} and not ${filedSql("after_connect")})`,
     );
