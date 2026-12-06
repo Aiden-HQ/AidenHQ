@@ -43,6 +43,7 @@ const SEND_AUTH_PUB = "send_auth_key.pub";
 const SERVICE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 // Longer than an adapter's own vendor wait (Telegram's send waits up to 60 s for its confirmation).
 const CALL_MS = 120_000;
+const SETTLE_POLL_MS = 1_000;
 
 const WriteRow = z.object({
   connection: z.string(),
@@ -152,15 +153,28 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
     return { at, row, token, bearer: bearer(at.service) };
   }
 
-  async function status(w: { connection: string; effectKey: string }): Promise<{ state: "delivered" | "failed" | "unknown"; result?: unknown }> {
+  async function status(w: { connection: string; effectKey: string }, budgetMs = timeoutMs): Promise<{ state: "delivered" | "failed" | "unknown" | "in_flight"; result?: unknown }> {
     const at = o.locate(w.connection);
     if (!at) throw new Error(`no adapter serves ${w.connection}`);
-    const r = await call({ url: at.url, bearer: bearer(at.service), tool: STATUS_TOOL, args: { workspace: o.ws, effectKey: w.effectKey }, timeoutMs });
+    const r = await call({ url: at.url, bearer: bearer(at.service), tool: STATUS_TOOL, args: { workspace: o.ws, effectKey: w.effectKey }, timeoutMs: budgetMs });
     if ("error" in r) throw new Error(`${w.connection}: status unavailable: ${r.error}`);
     const s = StatusAnswer.safeParse(answerText(r.result));
     if (!s.success) throw new Error(`${w.connection}: the adapter's status answer could not be read`);
-    if (s.data.state === "in_flight") throw new Error(`${w.connection}: the adapter is still sending ${w.effectKey}`);
     return { state: s.data.state, ...(s.data.result !== undefined ? { result: s.data.result } : {}) };
+  }
+
+  // The answer was lost, or the adapter is still sending: its ledger settles the outcome. Asking never resends; it asks
+  // again only while the ledger says the send is in flight, until the call's deadline. Anything else unproved is `unknown`.
+  async function settle(w: { connection: string; effectKey: string }, why: string): Promise<Awaited<ReturnType<Executor["execute"]>>> {
+    const until = now() + timeoutMs;
+    for (let left = timeoutMs; left > 0; left = until - now()) {
+      const s = await status(w, left).catch(() => undefined);
+      if (s?.state === "delivered") return { outcome: "delivered", result: s.result ?? null };
+      if (s?.state === "failed") return { outcome: "failed", error: `${why}; the adapter's ledger records a failure` };
+      if (s?.state !== "in_flight") break;
+      await Bun.sleep(Math.min(SETTLE_POLL_MS, Math.max(0, until - now())));
+    }
+    return { outcome: "unknown", why };
   }
 
   async function loadWrite(writeId: string) {
@@ -184,13 +198,7 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
       if ("error" in p) return { outcome: "failed", error: p.error };
       const r = await call({ url: p.at.url, bearer: p.bearer, tool: p.row.tool, args: p.row.args, meta: { [AUTH_META]: p.token }, timeoutMs });
       if (!r.sent) return { outcome: "failed", error: r.error };
-      if ("error" in r) {
-        // The answer was lost, not the effect: the adapter's ledger may already hold the outcome. Asking never resends.
-        const s = await status(w).catch(() => undefined);
-        if (s?.state === "delivered") return { outcome: "delivered", result: s.result ?? null };
-        if (s?.state === "failed") return { outcome: "failed", error: `the adapter's answer was lost, and its ledger records a failure: ${r.error}` };
-        return { outcome: "unknown", why: `the adapter's answer was lost: ${r.error}` };
-      }
+      if ("error" in r) return settle(w, `the adapter's answer was lost: ${r.error}`);
       const a = SendAnswer.safeParse(answerText(r.result));
       if (!a.success) return { outcome: "unknown", why: "the adapter's answer could not be read" };
       switch (a.data.outcome) {
@@ -203,7 +211,7 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
         case "unknown":
           return { outcome: "unknown", why: a.data.why };
         case "in_flight":
-          return { outcome: "unknown", why: "the adapter is already sending this write" };
+          return settle(w, "the adapter is still sending this write");
         default: {
           const never: never = a.data;
           return never;
@@ -213,6 +221,10 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
 
     // Throws when the adapter can't answer or is still sending, so the caller asks again later instead of recording a
     // delivered write as unknown.
-    status: async (w) => (await status(w)).state,
+    status: async (w) => {
+      const s = await status(w);
+      if (s.state === "in_flight") throw new Error(`${w.connection}: the adapter is still sending ${w.effectKey}`);
+      return s.state === "delivered" ? { state: "delivered", result: s.result ?? null } : s.state;
+    },
   };
 }

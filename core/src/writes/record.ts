@@ -299,13 +299,19 @@ export function createWrites(d: WriteDeps) {
     const ownClaim = claimant !== null && w.claimed_by === claimant;
     if (w.state === "sending" && !ownClaim && Date.now() - w.updated_at.getTime() < ABANDONED_MS) return refuse("in_flight", "this write is being sent right now");
     if (w.state === "sending") {
-      const status = d.executor.status ? await d.executor.status({ connection: w.connection, effectKey: w.effect_key }) : "unknown";
+      const s = await statusOf(w);
       return store.tx(async (tx) => {
-        await move(tx, ws, w, { kind: "lost", status }, actor);
+        await move(tx, ws, w, { kind: "lost", status: s.status }, actor, s.result);
         return result(await loadWrite(tx, ws, id));
       });
     }
     return result(w);
+  }
+
+  // What the executor proves about a claim no process is sending, with the vendor's result when it kept one.
+  async function statusOf(w: WriteRow): Promise<{ status: "delivered" | "failed" | "unknown"; result?: unknown }> {
+    const s = d.executor.status ? await d.executor.status({ connection: w.connection, effectKey: w.effect_key }) : "unknown";
+    return typeof s === "string" ? { status: s } : { status: s.state, result: s.result };
   }
 
   function toolStep(a: ToolAttempt): ToolStep {
@@ -766,8 +772,8 @@ export function createWrites(d: WriteDeps) {
       const ws = WorkspaceId.parse(r.workspace_id);
       try {
         const w = await store.tx((tx) => loadWrite(tx, ws, z.string().parse(r.id)));
-        const status = d.executor.status ? await d.executor.status({ connection: w.connection, effectKey: w.effect_key }) : "unknown";
-        await store.tx((tx) => move(tx, ws, w, { kind: "lost", status }, { kind: "system" }));
+        const s = await statusOf(w);
+        await store.tx((tx) => move(tx, ws, w, { kind: "lost", status: s.status }, { kind: "system" }, s.result));
       } catch (err) {
         // One vendor's failed status lookup never holds up the other writes; the next pass retries this one.
         console.error(`writes: reconciling ${String(r.id)} failed`, err);

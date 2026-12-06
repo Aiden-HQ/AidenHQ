@@ -163,7 +163,9 @@ test("kernel killed after the adapter delivered resolves delivered", async () =>
   await w.g.kill(first);
   await release();
   await w.kernel();
-  await writeIn(task, "delivered");
+  const write = await writeIn(task, "delivered");
+  // Recovered from the adapter's ledger: the vendor's result survives the kernel's death.
+  expect(write.outcome).toEqual({ message_id: "m1" });
   const calls = await w.g.q("select args from public.vendor_calls");
   expect(calls).toHaveLength(1);
   expect(endsSigned(SIG, JSON.parse(String(calls[0]?.args)).text)).toBe(true);
@@ -192,4 +194,8 @@ test("endsSigned is the rule signText signs by", () => {
   expect(signText(DEFAULT_SIGNATURE, "Gate", SIGNED.text)).toBe(SIGNED.text);
   for (const text of [`hello ${SIG}`, `hello\n${SIG}`, `<blockquote>\n\n${SIG}`, `x\n\n> ${SIG}`]) expect(endsSigned(SIG, text)).toBe(false);
   expect(endsSigned("", "hello")).toBe(false);
+  // A tag shown as code is not a quotation.
+  for (const text of ["Use `<blockquote>` for quotes.", "```\n<blockquote>\n```"]) expect(endsSigned(SIG, signText(DEFAULT_SIGNATURE, "Gate", text))).toBe(true);
+  // A real opener between backtick runs that are not fences still quotes the footer.
+  expect(endsSigned(SIG, `a \`\`\` <blockquote> \`\`\` b\n\n${SIG}`)).toBe(false);
 });
