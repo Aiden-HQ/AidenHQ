@@ -363,10 +363,15 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
   // A name a module of this load already owns stays its own: ownership is never moved by a load.
   const claims = new Map<string, string>();
   const owned = await store.pool.query(
-    "select 'connection ' || name as n, module from core.connections where workspace_id = $1 union all select 'agent ' || key, module from core.agents where workspace_id = $1 and module is not null",
+    "select 'connection' as kind, name as n, module from core.connections where workspace_id = $1 union all select 'agent', key, module from core.agents where workspace_id = $1 and module is not null",
     [ws],
   );
-  for (const r of owned.rows) if (read.has(String(r.module))) claims.set(String(r.n), String(r.module));
+  // Only a name the incumbent's new revision still declares: one it drops is free for another module in the same load.
+  for (const r of owned.rows) {
+    const m = read.get(String(r.module));
+    const decl = r.kind === "connection" ? m?.manifest.connections : m?.manifest.agents;
+    if (decl && Object.hasOwn(decl, String(r.n))) claims.set(`${String(r.kind)} ${String(r.n)}`, String(r.module));
+  }
   for (const m of [...read.values()].sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || a.name.localeCompare(b.name))) {
     const names = [...Object.keys(m.manifest.connections ?? {}).map((c) => `connection ${c}`), ...Object.keys(m.manifest.agents ?? {}).map((a) => `agent ${a}`)];
     const taken = names.find((n) => claims.has(n) && claims.get(n) !== m.name);
