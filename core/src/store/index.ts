@@ -130,8 +130,7 @@ export async function loginPool(databaseUrl: string, user: string, password: str
 
 const MIGRATE_LOCK = 7_204_118_001;
 
-// Files `NNNN_name.sql` apply in number order, each once: every unapplied file runs, even one numbered below the newest
-// applied (lanes merge in parallel), and an applied file's edit is refused. One run holds one advisory lock and one transaction, so a second
+// Order and edit refusal [R:core.migration-order]. One run holds one advisory lock and one transaction, so a second
 // runner waits and then finds everything applied, and a failed file leaves nothing half-applied.
 export async function migrate(store: Store, dir: URL): Promise<{ applied: string[] }> {
   const files = (await readdir(dir)).filter((f) => /^\d{4}_.+\.sql$/.test(f)).sort();
