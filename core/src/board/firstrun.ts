@@ -7,7 +7,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { Identity } from "../identity/index.ts";
-import type { Refusal, UserId, WorkspaceId } from "../kinds/index.ts";
+import { UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { refuse } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { setCookies } from "./auth-routes.ts";
@@ -39,7 +39,7 @@ export async function issueSetupLink(store: Store, ws: WorkspaceId, o: { now?: D
     // A recovery link replaced by a plain one stays a recovery link for the same account: the account's state is not forgotten.
     const open = (await tx.query("select pending_user, email from core.setup_tokens where workspace_id = $1 and consumed_at is null and recovery limit 1", [ws])).rows[0];
     if (open && o.pendingUser === undefined) {
-      o = { ...o, pendingUser: z.uuid().parse(open.pending_user) as UserId, ...(o.email === undefined && typeof open.email === "string" ? { email: open.email } : {}) };
+      o = { ...o, pendingUser: UserId.parse(open.pending_user), ...(o.email === undefined && typeof open.email === "string" ? { email: open.email } : {}) };
     }
     await tx.query("delete from core.setup_tokens where workspace_id = $1 and consumed_at is null", [ws]);
     await tx.query("insert into core.setup_tokens (workspace_id, hash, expires_at, email, pending_user, recovery) values ($1, $2, $3, $4, $5, $6)", [ws, hash, expiresAt, o.email?.toLowerCase() ?? null, o.pendingUser ?? null, o.pendingUser !== undefined]);
