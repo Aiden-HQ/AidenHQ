@@ -5,11 +5,10 @@ import { loadConfig, type Config } from "../config/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { adapterClient, detectSandbox, fileVault, type Registry } from "../modhost/index.ts";
-import { signatureOf } from "../settings/index.ts";
-import { DEFAULT_SIGNATURE } from "../writes/index.ts";
 import { createModels, createOpenRouter } from "../models/index.ts";
 import { startCore } from "../runtime/index.ts";
 import { migrate, openStore } from "../store/index.ts";
+import { computersOpts } from "./computers.ts";
 import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
@@ -97,11 +96,14 @@ export async function runKernel(env: Env): Promise<void> {
   mkdirSync(runDir, { recursive: true, mode: 0o700 });
   // The updater's socket (mounted in the release topology): host settings are pushed through it and updates asked of it.
   // The foreign-runtime adapters (Telegram, WhatsApp): the client signs each write and binds it to the account the adapter is signed
-  // in as. It finds its adapters in the module host's registry and the signature in the live settings, both set once the core is up.
-  let started: { registry: Registry | undefined; view: Parameters<typeof signatureOf>[0] } | undefined;
-  const adapter = adapterClient({ store: lcStore, ws, vault, locate: (c) => adapterAt(started?.registry, c), signature: (w) => (started ? signatureOf(started.view, w, DEFAULT_SIGNATURE) : DEFAULT_SIGNATURE) });
+  // in as. It finds its adapters in the module host's registry, set once the core is up.
+  let started: { registry: Registry | undefined } | undefined;
+  const adapter = adapterClient({ store: lcStore, ws, vault, locate: (c) => adapterAt(started?.registry, c) });
   const updater = socketClient(env.AIDENHQ_UPDATER_SOCKET ?? UPDATER_SOCKET);
+  const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
+  const computers = computersOpts(env, { vault, models, dataDir, agentsOrgs: () => [] });
   const core = await startCore(cfg, {
+    ...(computers ? { sandbox: computers } : {}),
     ...(updater ? { updater } : {}),
     loop: (x) => loop.build(x),
     secret,
@@ -112,7 +114,7 @@ export async function runKernel(env: Env): Promise<void> {
     board: { ws, stream: loop.stream, ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
     modules: { ws, adapter, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });
-  started = { registry: core.modules?.registry, view: core.view };
+  started = { registry: core.modules?.registry };
   if (!core.http) throw new Error("kernel: the listener did not start");
   mountLifecycle(core.http, lifecycle, { install: ws });
   lifecycle.markPrepared();

@@ -2,7 +2,7 @@
 // internal network (the service carries that name as an alias). Absent until the module host has loaded the manifests.
 import type { AdapterAt, Registry } from "../modhost/index.ts";
 
-export const ADAPTER_PORT = 8090;
+const ADAPTER_PORT = 8090;
 
 export function adapterAt(registry: Registry | undefined, connection: string): AdapterAt | undefined {
   for (const m of registry?.modules.values() ?? []) {

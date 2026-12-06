@@ -1,0 +1,203 @@
+// The host half of `aidenhq-updater install` (plan p7 Task 6): packages from their vendors' apt repositories at the exact versions in
+// host-pins.json (each signing key trusted only when the downloaded file holds exactly the pinned fingerprint), Docker's daemon
+// caps, runsc, the encrypted vault (gocryptfs, its password sealed to the TPM or a host key) and the two systemd units. Every step
+// is idempotent and throws on failure; a rerun converges.
+import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { mergeCaps } from "./daemon.ts";
+import { Paths, UID } from "./compose.ts";
+import { type Exec } from "./host.ts";
+import pins from "./host-pins.json" with { type: "json" };
+
+const PIN_KEYS = ["docker", "tailscale", "gvisor"] as const;
+const SEALED = "/etc/credstore.encrypted/aidenhq-vault";
+const RECOVERY = "/root/aidenhq-vault-recovery.txt";
+
+const VAULT_UNIT = (p: Paths) => `# AidenHQ secret vault: the plaintext view of the encrypted secrets (gocryptfs) at ${p.secrets}, owned by uid ${UID}.
+[Unit]
+Description=AidenHQ secret vault (gocryptfs view of ${p.secrets})
+After=local-fs.target
+Before=docker.service
+
+[Service]
+Type=simple
+LoadCredentialEncrypted=vault-pass:${SEALED}
+ExecStart=/usr/bin/gocryptfs -fg -allow_other -force_owner ${UID}:${UID} -passfile \${CREDENTIALS_DIRECTORY}/vault-pass ${p.data}/vault.enc ${p.secrets}
+ExecStartPost=/usr/bin/timeout 30 /bin/sh -c 'until /usr/bin/mountpoint -q ${p.secrets}; do sleep 0.2; done'
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+`;
+const DOCKER_NEEDS_VAULT = "# No container starts without its secrets.\n[Unit]\nRequires=aidenhq-vault.service\nAfter=aidenhq-vault.service\n";
+const UPDATER_UNIT = (bin: string) => `# The host program that installs, verifies and updates AidenHQ.
+[Unit]
+Description=AidenHQ updater
+After=docker.service aidenhq-vault.service
+Requires=docker.service
+
+[Service]
+Type=simple
+ExecStart=${bin} serve
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+`;
+
+const releases: Record<string, { distro: string; apt: Record<string, string> }> = pins.releases;
+export type Setup = ReturnType<typeof hostSetup>;
+
+export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void; tailscale?: boolean; mirror?: string }) {
+  const paths = o.paths ?? Paths;
+  const ok = async (argv: string[], what: string, x: { stdinFile?: string } = {}) => {
+    const r = await o.run(argv, { timeoutMs: 15 * 60_000, ...x });
+    if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 400)}`);
+    return r;
+  };
+  const apt = (...args: string[]) => ok(["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", ...args], `apt-get ${args[0] ?? ""}`);
+
+  async function codename(): Promise<{ codename: string; arch: string }> {
+    const osr = readFileSync("/etc/os-release", "utf8");
+    const get = (k: string) => new RegExp(`^${k}="?([^"\\n]*)`, "m").exec(osr)?.[1] ?? "";
+    const name = get("UBUNTU_CODENAME") || get("VERSION_CODENAME");
+    if (!(name in pins.releases)) throw new Error(`'${name || "unknown"}' is not supported: AidenHQ's host setup supports ${Object.keys(pins.releases).join(", ")}`);
+    const dpkg = await ok(["dpkg", "--print-architecture"], "reading the architecture");
+    const arch = dpkg.out.trim();
+    if (arch !== "amd64" && arch !== "arm64") throw new Error(`'${arch}' is not supported: amd64 and arm64 only`);
+    return { codename: name, arch };
+  }
+
+  // A vendor key is trusted only when the file holds exactly one primary key, the pinned fingerprint.
+  async function vendorKey(name: (typeof PIN_KEYS)[number], url: string, dest: string, dearmor: boolean) {
+    const tmp = join(paths.opt, `.key-${name}`);
+    mkdirSync(dirname(dest), { recursive: true });
+    await ok(["curl", "-fsSL", url, "-o", tmp], `downloading the ${name} key`);
+    const shown = await ok(["gpg", "--batch", "--show-keys", "--with-colons", tmp], `reading the ${name} key`);
+    const fprs: string[] = [];
+    let primary = false;
+    for (const line of shown.out.split("\n")) {
+      const f = line.split(":");
+      if (f[0] === "pub") primary = true;
+      else if (primary && f[0] === "fpr") {
+        fprs.push(f[9] ?? "");
+        primary = false;
+      }
+    }
+    if (fprs.length !== 1 || fprs[0] !== pins.keys[name]) {
+      rmSync(tmp, { force: true });
+      throw new Error(`the ${name} signing key at ${url} is not exactly the pinned key ${pins.keys[name]} (found ${fprs.join(" ") || "none"}); refusing to trust it`);
+    }
+    if (dearmor) await ok(["gpg", "--batch", "--yes", "--dearmor", "-o", dest, tmp], `preparing the ${name} key`);
+    else writeFileSync(dest, readFileSync(tmp));
+    chmodSync(dest, 0o644);
+    rmSync(tmp, { force: true });
+  }
+
+  return {
+    /** Docker, the compose plugin, runsc and the base tools, from the pinned repositories; returns runsc's path. */
+    async packages(): Promise<string> {
+      const { codename: cn, arch } = await codename();
+      const rel = releases[cn];
+      if (!rel) throw new Error(`no pins for ${cn}`);
+      const repo = (k: keyof typeof pins.repos) => pins.repos[k].replace("{distro}", rel.distro).replace("{codename}", cn);
+      mkdirSync(paths.opt, { recursive: true });
+      await apt("update");
+      await apt("install", "ca-certificates", "curl", "gnupg", "jq", "ufw", "fuse3", "gocryptfs", "apparmor", "apparmor-utils", "nftables", "iproute2");
+      await vendorKey("docker", `https://download.docker.com/linux/${rel.distro}/gpg`, "/etc/apt/keyrings/docker.asc", false);
+      writeFileSync("/etc/apt/sources.list.d/docker.list", `deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] ${repo("docker")}\n`);
+      await vendorKey("gvisor", "https://gvisor.dev/archive.key", "/usr/share/keyrings/gvisor-archive-keyring.gpg", true);
+      writeFileSync("/etc/apt/sources.list.d/gvisor.list", `deb [arch=${arch} signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] ${repo("gvisor")}\n`);
+      if (o.tailscale !== false) {
+        await vendorKey("tailscale", `https://pkgs.tailscale.com/stable/${rel.distro}/${cn}.noarmor.gpg`, "/usr/share/keyrings/tailscale-archive-keyring.gpg", false);
+        writeFileSync("/etc/apt/sources.list.d/tailscale.list", `deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] ${repo("tailscale")}\n`);
+      }
+      await apt("update");
+      // live-restore before the install that may restart dockerd, so a converged host keeps its containers.
+      await this.dockerCaps();
+      const exact = [...Object.entries(rel.apt).map(([k, v]) => `${k}=${v}`), `runsc=${pins.apt.runsc}`, ...(o.tailscale !== false ? [`tailscale=${pins.apt.tailscale}`] : [])];
+      await apt("install", "--allow-downgrades", "--allow-change-held-packages", ...exact);
+      await ok(["apt-mark", "hold", ...Object.keys(rel.apt), "runsc", ...(o.tailscale !== false ? ["tailscale"] : [])], "holding the pinned packages");
+      const which = await ok(["sh", "-c", "command -v runsc"], "finding runsc");
+      return which.out.trim();
+    },
+
+    /** Docker's host-wide caps where daemon.json has none; reloaded, never restarted under running containers. */
+    async dockerCaps(file = "/etc/docker/daemon.json"): Promise<void> {
+      mkdirSync(dirname(file), { recursive: true });
+      const before = existsSync(file) ? readFileSync(file, "utf8") : "";
+      const after = mergeCaps(before);
+      if (after === before) return;
+      writeFileSync(file, after, { mode: existsSync(file) ? undefined : 0o600 });
+      const active = (await o.run(["systemctl", "is-active", "--quiet", "docker"])).code === 0;
+      if (active) await ok(["systemctl", "reload", "docker"], "reloading docker");
+    },
+
+    /** The directories, owned by the containers' uid where a container writes. */
+    dirs(): void {
+      for (const d of [paths.opt, paths.data, paths.dumps, paths.run, `${paths.run}/updater`, `${paths.data}/postgres`, `${paths.data}/kernel`, `${paths.data}/caddy`, `${paths.data}/launcher`]) mkdirSync(d, { recursive: true });
+      chmodSync(paths.dumps, 0o700);
+      // The kernel reads and writes its own state, and the updater's socket lives in a directory it may enter and no one else.
+      for (const d of [`${paths.data}/kernel`]) chownSync(d, UID, UID);
+      // The launcher's control key: made once, read by the launcher (root) and, read-only, by the kernel (group uid).
+      const key = `${paths.data}/launcher/key`;
+      if (!existsSync(key)) writeFileSync(key, `${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")}\n`, { mode: 0o640 });
+      chownSync(key, 0, UID);
+      chmodSync(key, 0o640);
+      chownSync(`${paths.run}/updater`, 0, UID);
+      chmodSync(`${paths.run}/updater`, 0o750);
+    },
+
+    /** One time: the encrypted vault. Its password is sealed (TPM2 when present, else a host key) and never printed; the recovery key
+     * goes only to a root-only file. A rerun on an initialised vault only makes sure the unit runs. */
+    async vault(): Promise<{ created: boolean; sealed: "tpm2" | "host" | null }> {
+      const cipher = `${paths.data}/vault.enc`;
+      if (existsSync(join(cipher, "gocryptfs.conf"))) {
+        await ok(["systemctl", "enable", "--now", "aidenhq-vault.service"], "starting the vault");
+        return { created: false, sealed: null };
+      }
+      const tpm = (await o.run(["systemd-creds", "has-tpm2"])).out.split("\n")[0]?.trim() === "yes";
+      const key = tpm ? "tpm2" : "host";
+      const tmp = "/run/aidenhq-vault-init";
+      mkdirSync(tmp, { recursive: true, mode: 0o700 });
+      try {
+        const pass = join(tmp, "pass");
+        writeFileSync(pass, Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64"), { mode: 0o600 });
+        mkdirSync(dirname(SEALED), { recursive: true, mode: 0o700 });
+        await ok(["systemd-creds", "encrypt", `--with-key=${key}`, "--tpm2-pcrs=", "--name=vault-pass", pass, SEALED], "sealing the vault password");
+        chmodSync(SEALED, 0o600);
+        mkdirSync(cipher, { recursive: true, mode: 0o700 });
+        await ok(["gocryptfs", "-init", "-q", "-passfile", pass, cipher], "creating the encrypted folder");
+        // gocryptfs-xray reads the password from stdin; the recovery key goes only to a root-only file.
+        const xray = await ok(["gocryptfs-xray", "-dumpmasterkey", join(cipher, "gocryptfs.conf")], "deriving the recovery key", { stdinFile: pass });
+        if (xray.out.replace(/\s/g, "").length !== 64) throw new Error("the recovery key has an unexpected length");
+        writeFileSync(RECOVERY, xray.out, { mode: 0o600 });
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+      mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
+      writeFileSync("/etc/systemd/system/aidenhq-vault.service", VAULT_UNIT(paths));
+      mkdirSync("/etc/systemd/system/docker.service.d", { recursive: true });
+      writeFileSync("/etc/systemd/system/docker.service.d/aidenhq-vault.conf", DOCKER_NEEDS_VAULT);
+      await ok(["systemctl", "daemon-reload"], "reloading systemd");
+      await ok(["systemctl", "enable", "--now", "aidenhq-vault.service"], "starting the vault");
+      if (!(await o.run(["mountpoint", "-q", paths.secrets])).code) return { created: true, sealed: key };
+      throw new Error(`the vault did not mount at ${paths.secrets}`);
+    },
+
+    /** The updater's own unit: installed, enabled and started (it replaces this process on a rerun). */
+    async unit(bin: string, start: boolean): Promise<void> {
+      writeFileSync("/etc/systemd/system/aidenhq-updater.service", UPDATER_UNIT(bin));
+      await ok(["systemctl", "daemon-reload"], "reloading systemd");
+      await ok(["systemctl", "enable", ...(start ? ["--now"] : []), "aidenhq-updater.service"], "enabling the updater");
+    },
+
+    async removeUnit(): Promise<void> {
+      await o.run(["systemctl", "disable", "--now", "aidenhq-updater.service"]);
+      rmSync("/etc/systemd/system/aidenhq-updater.service", { force: true });
+      await o.run(["systemctl", "daemon-reload"]);
+    },
+  };
+}

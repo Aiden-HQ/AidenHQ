@@ -33,6 +33,9 @@ const APPS_PORT = 3130;
 const KERNEL_PORT = 3000;
 // The computers network's gateway: where the launcher binds its box listener (core/launcher/computer-net.sh's host-network route).
 const BOX_GATEWAY = "10.231.10.1";
+// The launcher's control listener: on the computers network's gateway address, where the kernel container reaches it and computer-net.sh's
+// rule (one allowed port, 8200) keeps every box out.
+const LAUNCHER_CONTROL_PORT = 8201;
 
 const RESERVED = new Set(["postgres", "kernel", "caddy", "cloudflared", "launcher", "gate"]);
 // The apps gate: its visitor door is Caddy's upstream (3130), its app door (3131) is reached over the app networks.
@@ -157,9 +160,9 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       user: `${UID}:${UID}`,
       depends_on: { postgres: { condition: "service_healthy" } },
       env_file: [`${paths.opt}/kernel.env`],
-      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e), ...(appOriginOf(e) ? { AIDENHQ_APP_ORIGIN: appOriginOf(e) } : {}) },
+      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e), AIDENHQ_DATA_DIR: `${paths.data}/kernel`, ...(appOriginOf(e) ? { AIDENHQ_APP_ORIGIN: appOriginOf(e) } : {}), ...(o.launcher && m.images.computer ? { AIDENHQ_COMPUTER_IMAGE: m.images.computer, AIDENHQ_LAUNCHER_URL: `http://${BOX_GATEWAY}:${LAUNCHER_CONTROL_PORT}`, AIDENHQ_LAUNCHER_BOX_URL: `http://${BOX_GATEWAY}:8200`, AIDENHQ_LAUNCHER_KEY_FILE: "/run/launcher/key" } : {}) },
       // The vault view and the updater's socket directory are the kernel process's alone: the worker's sandbox binds neither.
-      volumes: [`${paths.secrets}:${paths.secrets}`, `${paths.run}/updater:${paths.run}/updater`, `${paths.data}/kernel:${paths.data}/kernel`],
+      volumes: [`${paths.secrets}:${paths.secrets}`, `${paths.run}/updater:${paths.run}/updater`, `${paths.data}/kernel:${paths.data}/kernel`, ...(o.launcher && m.images.computer ? [`${paths.data}/launcher/key:/run/launcher/key:ro`] : [])],
       tmpfs: ["/run/kernel:uid=10001,gid=10001,mode=0700"],
       // What bubblewrap needs to build a worker's namespaces and a fresh /proc under Docker: a profile that allows `userns`, `mount`
       // and `pivot_root`, a seccomp profile that allows the namespace and mount calls, and an unmasked /proc. No added capability.
@@ -205,7 +208,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       network_mode: "host",
       user: "0:0",
       environment: {
-        LAUNCHER_LISTEN: "127.0.0.1:8201",
+        LAUNCHER_LISTEN: `${BOX_GATEWAY}:${LAUNCHER_CONTROL_PORT}`,
         LAUNCHER_BOX_LISTEN: `${BOX_GATEWAY}:8200`,
         LAUNCHER_STATE: `${paths.data}/launcher`,
         LAUNCHER_KEY_FILE: `${paths.data}/launcher/key`,

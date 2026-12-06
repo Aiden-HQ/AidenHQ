@@ -51,9 +51,9 @@ export default {
     {
       name: "updater-standalone",
       severity: "error",
-      comment: "core/src/updater is the host updater, compiled on its own: it imports only zod, core/src/kinds, its own files and runtime built-ins. Take anything else through the Host port. [R:code.module-entries]",
+      comment: "core/src/updater is the host updater, compiled on its own: it imports only zod, core/src/kinds, its own files, the launcher's computers-network script (embedded as text) and runtime built-ins. Take anything else through the Host port. [R:code.module-entries]",
       from: { path: "^core/src/updater/" },
-      to: { dependencyTypesNot: ["core"], pathNot: ["^core/src/updater/", "^core/src/kinds/index\\.ts$", "node_modules/zod/", "^zod$", "^bun:ffi$"] },
+      to: { dependencyTypesNot: ["core"], pathNot: ["^core/src/updater/", "^core/src/kinds/index\\.ts$", "^core/launcher/computer-net\\.sh$", "node_modules/zod/", "^zod$", "^bun:ffi$"] },
     },
     {
       name: "sdk-standalone",

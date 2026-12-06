@@ -6,10 +6,11 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, re
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { mergeDaemon } from "./daemon.ts";
-import { type CoreManifest } from "./decide.ts";
+import { CoreManifest } from "./decide.ts";
 import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure } from "./compose.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
+import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
 import type { Host } from "./run.ts";
 
 export type Result = { code: number; out: string; err: string };
@@ -92,7 +93,7 @@ const Services = z.object({ services: z.object({ kernel: z.object({ image: z.str
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
+export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; networkUp(): Promise<void>; rerender(e: Exposure, foreignEnabled?: string[]): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   const composeFile = join(paths.opt, "compose.yaml");
@@ -138,6 +139,27 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     return r.out.split("\n").map((s) => s.trim()).filter(Boolean);
   }
 
+  // The computers network and its firewall rule (core/launcher/computer-net.sh, carried inside this binary): before every `up`, at every
+  // install and upgrade, and when the updater service starts, so a reboot or a Docker restart gets the rule back. Idempotent.
+  async function networkUp(): Promise<void> {
+    const script = o.computerNet ?? join(paths.opt, "computer-net.sh");
+    if (!o.computerNet) writeWhole(script, computerNetScript, 0o755);
+    await ok(["bash", script], "the computers network");
+  }
+
+  // Provision the container-mounted vault files, learn the workspace an adapter needs, write the compose file and the manifest it is for.
+  async function render(release: CoreManifest, exposure: Exposure, enabled: string[], launcher: boolean) {
+    const plan = provisionPlan(release, enabled);
+    if (plan.gate || plan.adapters.length) {
+      const kernelImage = release.images.aidenhq;
+      if (!kernelImage) throw new Error(`${release.release} pins no kernel image`);
+      await ok(["docker", "run", "--rm", "--user", `${UID}:${UID}`, "-e", `AIDENHQ_SECRETS=${paths.secrets}`, "-v", `${paths.secrets}:${paths.secrets}`, kernelImage, "provision", ...(plan.gate ? ["--gate"] : []), ...plan.adapters], "provisioning the vault files");
+    }
+    const workspace = plan.adapters.length ? await workspaceId() : undefined;
+    writeWhole(join(paths.opt, "manifest.json"), `${JSON.stringify(release)}\n`);
+    writeWhole(composeFile, renderCompose(release, exposure, { launcher, foreignEnabled: enabled, ...(workspace ? { workspace } : {}) }, paths));
+  }
+
   // The install's one workspace row, read inside the postgres container.
   async function workspaceId(): Promise<string | undefined> {
     const r = await inPg(`psql -U ${USER} -d ${DB} -tAc "select id from core.workspaces order by created_at limit 1"`, "reading the workspace id");
@@ -155,6 +177,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
 
   return {
     installProfiles: loadProfiles,
+    networkUp,
 
     // runsc's `--overlay2=none` (and its path) merged into daemon.json; a changed file is reloaded without stopping a container
     // (SIGHUP carries `runtimes`). Returns whether it changed.
@@ -245,19 +268,18 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
 
     async up(release: CoreManifest) {
       const s = await o.state();
-      const enabled = s.foreignEnabled ?? [];
-      const plan = provisionPlan(release, enabled);
-      // The container-mounted vault files exist before Docker starts anything; an adapter also needs the install's workspace id.
-      if (plan.gate || plan.adapters.length) {
-        const kernelImage = release.images.aidenhq;
-        if (!kernelImage) throw new Error(`${release.release} pins no kernel image`);
-        await ok(["docker", "run", "--rm", "--user", `${UID}:${UID}`, "-e", `AIDENHQ_SECRETS=${paths.secrets}`, "-v", `${paths.secrets}:${paths.secrets}`, kernelImage, "provision", ...(plan.gate ? ["--gate"] : []), ...plan.adapters], "provisioning the vault files");
-      }
-      const workspace = plan.adapters.length ? await workspaceId() : undefined;
-      writeWhole(composeFile, renderCompose(release, s.exposure, { launcher: s.launcher, ...(s.foreignEnabled ? { foreignEnabled: s.foreignEnabled } : {}), ...(workspace ? { workspace } : {}) }, paths));
+      await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher);
       await loadProfiles();
-      if (s.launcher && o.computerNet) await ok(["bash", o.computerNet], "the computers network");
+      if (s.launcher) await networkUp();
       await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${release.release}`);
+    },
+
+    /** The compose file again for the running release (written by the last `up`) and another exposure: a mode switch or a changed
+     * foreign module set. The caller starts what changed. */
+    async rerender(e: Exposure, foreignEnabled?: string[]) {
+      const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
+      const s = await o.state();
+      await render(running, e, foreignEnabled ?? s.foreignEnabled ?? [], s.launcher);
     },
 
     async prepared(timeoutMs) {

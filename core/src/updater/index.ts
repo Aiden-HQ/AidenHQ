@@ -12,3 +12,5 @@ export { hostProbe, verifyRoute, type Probe, type Reply, type RouteResult } from
 export { Config, createApi, serveSocket, type Available, type ApiDeps, type ConfigResult, type LastRun } from "./api.ts";
 export { applyConfig, configStore, DEFAULTS, type ApplyDeps, type StoredConfig } from "./config.ts";
 export { createHealth, publicPing, startHealth, type HealthDeps } from "./health.ts";
+export { install, type InstallDeps, type InstallFlags } from "./install.ts";
+export { seedFiles } from "./seed.ts";
