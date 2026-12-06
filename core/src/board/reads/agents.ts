@@ -206,15 +206,27 @@ export async function chatsOf(tx: Tx, ws: WorkspaceId, key: string): Promise<{ c
   };
 }
 
-/** The teammate Get started recommends: the first enabled agent, by key, holding a tool on a connected source. */
-export async function recommended(tx: Tx, ws: WorkspaceId, connected: string[]): Promise<{ key: string; name: string; ran: boolean } | undefined> {
+/** Teammate keys in Get started's order: a declared `first` rank, then by key. Undefined without a registry. */
+export function teammateOrder(reg: Registry | undefined): string[] | undefined {
+  if (!reg) return undefined;
+  const decls = [...reg.modules.values()].flatMap((m) => Object.entries(m.manifest.agents ?? {}).flatMap(([key, a]) => {
+    const t = teammateOf(a.teammate);
+    return t ? [{ key, first: t.first ?? Number.MAX_SAFE_INTEGER }] : [];
+  }));
+  return decls.sort((a, b) => a.first - b.first || a.key.localeCompare(b.key)).map((d) => d.key);
+}
+
+/** The teammate Get started recommends: an enabled agent holding a tool on a connected source, the first in `order`
+ * (teammates only, by rank), else the first by key when no registry gives an order. */
+export async function recommended(tx: Tx, ws: WorkspaceId, connected: string[], order?: string[]): Promise<{ key: string; name: string; ran: boolean } | undefined> {
   const { rows } = await tx.query(
     `select g.key, g.name, exists (select 1 from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id) as ran from core.agents g
-     where g.workspace_id = $1 and g.enabled and exists (select 1 from core.grants x where x.workspace_id = g.workspace_id and x.agent_id = g.id and x.connection = any($2)) order by g.key limit 1`,
-    [ws, connected],
+     where g.workspace_id = $1 and g.enabled and exists (select 1 from core.grants x where x.workspace_id = g.workspace_id and x.agent_id = g.id and x.connection = any($2))
+       and ($3::text[] is null or g.key = any($3)) order by g.key`,
+    [ws, connected, order ?? null],
   );
-  const t = z.object({ key: z.string(), name: z.string(), ran: z.boolean() }).safeParse(rows[0]);
-  return t.success ? t.data : undefined;
+  const eligible = rows.map((r) => z.object({ key: z.string(), name: z.string(), ran: z.boolean() }).parse(r));
+  return order ? order.map((k) => eligible.find((e) => e.key === k)).find((e) => e !== undefined) : eligible[0];
 }
 
 const TIER_ORDER = { official: 0, local: 1, "third-party": 2 } as const;
@@ -234,20 +246,25 @@ export async function teammates(tx: Tx, ws: WorkspaceId, reg: Registry | undefin
       return [{ ref: `${m.name}:${key}`, key, name: a.name, job: t.job, sample: t.sample, module: m.name, onTeam: Boolean(g?.enabled && g.module === m.name), connections, face: t.face, staff: t.staff }];
     }),
   );
-  const pick = await recommended(tx, ws, conns.filter((c) => c.status === "connected").map((c) => c.name));
+  const pick = await recommended(tx, ws, conns.filter((c) => c.status === "connected").map((c) => c.name), teammateOrder(reg));
   return { rows, first: rows.find((r) => r.key === pick?.key)?.ref ?? null };
 }
 
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
-/** One agent's last 7 days in the owner's zone against the 7 before: tasks done (a closed task's time is its last
- * update, as the board reads it), cards filed and rejected, failed runs, and its billed spend. */
+/** One agent's last 7 days in the owner's zone against the 7 before: tasks done (when their latest `task.done` event
+ * landed), cards filed and rejected, failed runs, and its spend. */
 export async function scorecard(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { now: Date; tz: string }): Promise<Scorecard> {
   await tx.query("select set_config('timezone', $1, true)", [validZone(o.tz) ? o.tz : "UTC"]);
   const day = z.object({ today: z.string(), from: z.date() }).parse((await tx.query("select ($1::timestamptz)::date::text as today, (($1::timestamptz)::date - 6)::timestamptz as from", [o.now])).rows[0]);
   const week = addDays(day.today, -6);
   const prior = addDays(day.today, -13);
   const done = (
-    await tx.query("select id, number, title, updated_at::date::text as day from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and status = 'done' and merged_into is null and updated_at::date >= $3::date order by updated_at desc", [ws, agent, prior])
+    await tx.query(
+      `select t.id, t.number, t.title, max(l.at)::date::text as day from events.log l join core.tasks t on t.workspace_id = l.workspace_id and t.id = l.task_id
+       where l.workspace_id = $1 and l.kind = 'task.done' and l.at >= $3::date::timestamptz and t.assignee_agent_id = $2 and t.status = 'done' and t.merged_into is null
+       group by t.id, t.number, t.title order by max(l.at) desc`,
+      [ws, agent, prior],
+    )
   ).rows.map((x) => z.object({ id: z.string(), number: Num, title: z.string(), day: z.string() }).parse(x));
   const cards = (
     await tx.query(
@@ -258,11 +275,11 @@ export async function scorecard(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { no
   const failed = Num.parse((await tx.query("select count(*) as n from core.attempts where workspace_id = $1 and agent_id = $2 and state = 'failed' and started_at::date >= $3::date", [ws, agent, week])).rows[0]?.n);
   const spend = (
     await tx.query(
-      `select s.at::date::text as day, coalesce(sum(s.cost_usd), 0) as usd, bool_and(s.status = 'settled') as billed from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
+      `select s.at::date::text as day, coalesce(sum(s.cost_usd), 0) as usd from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
        where s.workspace_id = $1 and a.agent_id = $2 and s.at::date >= $3::date and s.status <> 'reserved' and not ${isEnvelope("s")} group by 1`,
       [ws, agent, prior],
     )
-  ).rows.map((x) => z.object({ day: z.string(), usd: Num, billed: z.boolean() }).parse(x));
+  ).rows.map((x) => z.object({ day: z.string(), usd: Num }).parse(x));
   const inWeek = (d: string) => d >= week;
   const usd = (keep: (d: string) => boolean) => spend.filter((s) => keep(s.day)).reduce((n, s) => n + s.usd, 0);
   const thisWeek = done.filter((t) => inWeek(t.day));
@@ -273,7 +290,7 @@ export async function scorecard(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { no
     done: { count: thisWeek.length, prior: done.length - thisWeek.length, tasks: thisWeek.slice(0, 20).map((t) => ({ id: t.id, identifier: identifier(t.number), title: t.title })) },
     approvals: { filed: weekCards.length, rejected: weekCards.filter((c) => c.state === "rejected").length, priorRejected: cards.filter((c) => !inWeek(c.day) && c.state === "rejected").length },
     runsFailed: failed,
-    cost: { usd: weekUsd, prior: usd((d) => !inWeek(d)), perDone: thisWeek.length ? weekUsd / thisWeek.length : null, billed: spend.filter((s) => inWeek(s.day)).every((s) => s.billed) },
+    cost: { usd: weekUsd, prior: usd((d) => !inWeek(d)), perDone: thisWeek.length ? weekUsd / thisWeek.length : null },
     daily: Array.from({ length: 7 }, (_, k) => {
       const d = addDays(week, k);
       return { day: d, done: thisWeek.filter((t) => t.day === d).length, usd: usd((x) => x === d) };

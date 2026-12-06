@@ -354,26 +354,18 @@ export type TeammateRow = z.infer<typeof TeammateRow>;
 /** `first`: the teammate Get started recommends. */
 export const Teammates = z.object({ rows: z.array(TeammateRow), first: z.string().nullable() });
 export type Teammates = z.infer<typeof Teammates>;
-/** `trial: false` skips the teammate's first look at the owner's data. */
-export const TeammateStart = z.object({ trial: z.boolean().default(true) });
-/** How many first-look runs were filed now (0 when they already ran or are still owed). */
-export const TeammateStarted = z.object({ trials: z.number() });
-/** `on`: in use; `needs`: set up but not working yet; `off`: not set up. `manage` is the module page that sets it up. */
-export const ReachRow = z.object({ id: z.string(), label: z.string(), kind: z.enum(["app", "address"]), state: z.enum(["on", "needs", "off"]), detail: z.string(), address: z.array(z.string()).optional(), manage: z.object({ module: z.string(), page: z.string().optional() }) });
-export type ReachRow = z.infer<typeof ReachRow>;
-/** `address`: some way is on with an address; `bot`: the channel's own bot is connected. */
-export const TeammateReach = z.object({ rows: z.array(ReachRow), address: z.boolean(), bot: z.boolean() });
-export type TeammateReach = z.infer<typeof TeammateReach>;
+/** Setting a teammate up resumed this many paused routines (its own and its staff's in its module). */
+export const TeammateStarted = z.object({ resumed: z.number() });
 /** The agent's live memory, newest first; `updated`: its last change (a note or a forget). */
 export const AgentMemory = z.object({ facts: z.array(z.object({ date: z.string(), src: z.string(), fact: z.string() })), updated: At.nullable() });
 export type AgentMemory = z.infer<typeof AgentMemory>;
-/** One agent's last 7 owner days against the 7 before. `cost.billed`: every charge in the week carried its real price. */
+/** One agent's last 7 owner days against the 7 before. */
 export const Scorecard = z.object({
   window: z.object({ from: z.string(), days: z.number() }),
   done: z.object({ count: z.number(), prior: z.number(), tasks: z.array(TaskRef) }),
   approvals: z.object({ filed: z.number(), rejected: z.number(), priorRejected: z.number() }),
   runsFailed: z.number(),
-  cost: z.object({ usd: z.number(), prior: z.number(), perDone: z.number().nullable(), billed: z.boolean() }),
+  cost: z.object({ usd: z.number(), prior: z.number(), perDone: z.number().nullable() }),
   daily: z.array(z.object({ day: z.string(), done: z.number(), usd: z.number() })),
 });
 export type Scorecard = z.infer<typeof Scorecard>;

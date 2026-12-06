@@ -111,8 +111,8 @@ async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since
   return { position: h.position, from, clamped, total: clamped ? null : total, items };
 }
 
-async function getStarted(tx: Tx, ws: WorkspaceId, f: StatusFacts): Promise<GetStarted> {
-  const t = await recommended(tx, ws, f.connected);
+async function getStarted(tx: Tx, ws: WorkspaceId, f: StatusFacts, order: string[] | undefined): Promise<GetStarted> {
+  const t = await recommended(tx, ws, f.connected, order);
   const steps = [
     { id: "model" as const, state: f.model.ready ? ("done" as const) : ("todo" as const) },
     { id: "teammate" as const, state: t?.ran ? ("done" as const) : ("todo" as const) },
@@ -122,7 +122,7 @@ async function getStarted(tx: Tx, ws: WorkspaceId, f: StatusFacts): Promise<GetS
   return { phase: finished || steps.every((s) => s.state === "done") ? "done" : "open", steps, model: f.model, teammate: t ? { key: t.key, name: t.name } : null, reach: f.reach };
 }
 
-type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined };
+type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined; order?: string[] | undefined };
 export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
   const n = await needs(tx, i.ws, i.user, i.now);
   const team = (await roster(tx, i.ws)).filter((a) => a.state !== "paused").map((a) => ({ agent: { key: a.key, name: a.name }, state: a.state }));
@@ -133,7 +133,7 @@ export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
     waiting: await waiting(tx, i.ws, i.user, i.now),
     since: await since(tx, i.ws, i.user),
     ...(i.today ? { today: i.today } : {}),
-    ...(i.status ? { getStarted: await getStarted(tx, i.ws, i.status) } : {}),
+    ...(i.status ? { getStarted: await getStarted(tx, i.ws, i.status, i.order) } : {}),
     team,
   };
 }

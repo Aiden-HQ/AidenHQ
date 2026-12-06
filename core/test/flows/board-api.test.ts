@@ -522,7 +522,6 @@ test("every route's output parses with its contract", async () => {
     ["/api/agents/:key/memory", { params: { key: "mailer" } }],
     ["/api/agents/:key/scorecard", { params: { key: "mailer" } }],
     ["/api/teammates", {}],
-    ["/api/teammates/:key/reach", { params: { key: "mailer" } }],
     ["/api/modules/:name/contents", { params: { name: "probe" } }],
     ["/api/writes", {}],
     ["/api/writes/:id", { params: { id: write } }],
@@ -538,8 +537,8 @@ test("every route's output parses with its contract", async () => {
   expect(new Set(table.map(([p]) => p))).toEqual(new Set(gets));
   for (const [path, c] of table) {
     const r = await x.call("GET", path, c);
-    // `/api/why` and reach are not wired in this world: each answers its refusal, which is still the route's shape.
-    expect([path, r.status]).toEqual([path, path === "/api/why" || path === "/api/teammates/:key/reach" ? 422 : 200]);
+    // `/api/why` is not wired in this world: it answers its refusal, which is still the route's shape.
+    expect([path, r.status]).toEqual([path, path === "/api/why" ? 422 : 200]);
   }
   const costs = await x.call("GET", "/api/costs");
   expect(costs.body).toMatchObject({ totals: { usd: 0.25, calls: 1, input: 10, cached: 2, output: 5 }, models: [{ model: "m/one" }], agents: [{ name: "mailer" }] });

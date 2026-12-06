@@ -140,6 +140,10 @@ const Running = z.object({ agent_id: AgentId, task_id: TaskId, fence: z.number()
  * (A6, P4), so its item stays retryable; its engine run is cancelled with its pending cards and parked writes. False when
  * it no longer runs. */
 export async function stopRun(w: W, attempt: string, by: Actor): Promise<boolean> {
+  const task = TaskId.safeParse((await w.tx.query("select task_id from core.attempts where workspace_id = $1 and id = $2", [w.ws, attempt])).rows[0]?.task_id);
+  if (!task.success) return false;
+  // Under the task's lock the attempt's state and fence hold still: what is read here is what `end` transitions.
+  await lockTask(w.tx, { ws: w.ws, task: task.data });
   const { rows } = await w.tx.query("select agent_id, task_id, fence, authority from core.attempts where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, attempt]);
   const r = Running.safeParse(rows[0]);
   if (!r.success) return false;

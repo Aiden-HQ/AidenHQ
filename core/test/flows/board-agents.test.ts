@@ -3,8 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { AgentPage, Agents, ModuleContents, Scorecard, Teammates } from "../../src/board/contract.ts";
-import type { BoardPorts } from "../../src/board/index.ts";
+import { AgentPage, Agents, ModuleContents, Scorecard, Teammates, type BoardPorts } from "../../src/board/index.ts";
 import type { AgentId, WorkspaceId } from "../../src/kinds/index.ts";
 import type { LoadedModule, Registry } from "../../src/modhost/index.ts";
 import { close } from "../../src/work/index.ts";
@@ -57,7 +56,7 @@ test("agent reads carry each field's and grant's revision, and pausing every age
   ]);
 });
 
-test("teammates come from manifests: the list, the roster's card, a first look run once, and reach refuses unwired", async () => {
+test("teammates come from manifests: the list, the roster's card, and start resumes their paused routines", async () => {
   let reg: Registry | undefined;
   const x = await open({ modules: { registry: () => reg } });
   await moduleRow(x, "probe");
@@ -80,6 +79,9 @@ test("teammates come from manifests: the list, the roster's card, a first look r
   await x.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'probe_mail', 'probe', '{}', 'needs_connect'), ($1, 'probe_chat', 'probe', '{}', 'connected')", [x.ws]);
   await x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'probe_chat', 'read', 'read')", [x.ws]);
   await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe_chat', 'read')", [x.ws, aide]);
+  // Hidden staff sorts first by key and holds a connected tool too: Get started still picks a teammate.
+  const staff = await x.agent("aaa-staff", false, "probe");
+  await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe_chat', 'read')", [x.ws, staff]);
 
   const list = Teammates.parse((await x.call("GET", "/api/teammates")).body);
   expect(list.rows).toEqual([
@@ -92,23 +94,26 @@ test("teammates come from manifests: the list, the roster's card, a first look r
   expect(roster.find((r) => r.key === "aide")?.teammate).toMatchObject({ job: "Follow-up chaser", staff: ["scan"] });
   expect(roster.find((r) => r.key === "scan")?.teammate).toBeNull();
 
-  // Its first look: the routine declared `trial` files once, and a second start files nothing.
-  await x.q("insert into core.schedules (workspace_id, agent_id, task_template, next_at, module, key, trial) values ($1, $2, $3, 'infinity', 'probe', 'probe.first-look', true)", [x.ws, aide, JSON.stringify({ title: "First look" })]);
-  const start = () => x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:aide" }, input: {} });
-  expect(await start()).toEqual({ status: 200, body: { trials: 1 } });
-  expect(await start()).toEqual({ status: 200, body: { trials: 0 } });
-  expect(await x.q("select count(*)::int as n from core.tasks where workspace_id = $1 and title = 'First look'", [x.ws])).toEqual([{ n: 1 }]);
-  expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:shy" }, input: {} })).body).toMatchObject({ code: "not_on_team" });
-  expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:nobody" }, input: {} })).status).toBe(404);
-  expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:aide" }, input: {}, user: null })).status).toBe(403);
+  // Setting it up resumes its own and its staff's paused routines in its module, once; another module's stay paused.
+  const scan = (await x.q("select id from core.agents where key = 'scan'", []))[0].id;
+  const routine = (agent: string, module: string, key: string) =>
+    x.q("insert into core.schedules (workspace_id, agent_id, task_template, next_at, module, key, paused) values ($1, $2, '{\"title\":\"r\"}', 'infinity', $3, $4, true)", [x.ws, agent, module, key]);
+  await moduleRow(x, "other");
+  await routine(aide, "probe", "probe.own");
+  await routine(scan, "probe", "probe.staff");
+  await routine(aide, "other", "other.elsewhere");
+  const start = () => x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:aide" } });
+  expect(await start()).toEqual({ status: 200, body: { resumed: 2 } });
+  expect(await x.q("select key, paused from core.schedules where workspace_id = $1 order by key", [x.ws])).toEqual([
+    { key: "other.elsewhere", paused: true },
+    { key: "probe.own", paused: false },
+    { key: "probe.staff", paused: false },
+  ]);
+  expect(await start()).toEqual({ status: 200, body: { resumed: 0 } });
+  expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:shy" } })).body).toMatchObject({ code: "not_on_team" });
+  expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:nobody" } })).status).toBe(404);
+  expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:aide" }, user: null })).status).toBe(403);
 
-  expect(await x.call("GET", "/api/teammates/:key/reach", { params: { key: "aide" } })).toMatchObject({ status: 422, body: { code: "not_wired" } });
-});
-
-test("reach answers through its port", async () => {
-  const card = { rows: [{ id: "slack:dm", label: "Slack DM", kind: "app" as const, state: "on" as const, detail: "Connected as its own app", manage: { module: "slack" } }], address: false, bot: true };
-  const x = await open({ reach: { reach: async (_ws, agent) => (agent === "aide" ? card : { rows: [], address: false, bot: false }) } });
-  expect(await x.call("GET", "/api/teammates/:key/reach", { params: { key: "aide" } })).toEqual({ status: 200, body: card });
 });
 
 test("memory shows the live facts newest first, and the scorecard counts the week against the one before", async () => {
@@ -124,13 +129,15 @@ test("memory shows the live facts newest first, and the scorecard counts the wee
   // Two tasks done this week, one the week before; spend this week and before.
   const done = [await x.task(a, { title: "Recent one" }), await x.task(a, { title: "Recent two" }), await x.task(a, { title: "Older" })];
   for (const t of done) await x.tx((c) => close(c, t, "done", x.owner));
-  await x.q("update core.tasks set updated_at = now() - interval '9 days' where id = $1", [done[2]]);
+  await x.q("update events.log set at = now() - interval '9 days' where task_id = $1 and kind = 'task.done'", [done[2]]);
+  // A later edit of a done task doesn't move it into this week.
+  await x.q("update core.tasks set updated_at = now() where id = $1", [done[2]]);
   const attempt = await until("an attempt", async () => (await x.q("select id from core.attempts where agent_id = $1 limit 1", [a]))[0]?.id as string | undefined);
   await x.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, model, at) values ($1, $2, 's1', 'model:1', 'settled', 0.5, 'm', now()), ($1, $2, 's2', 'model:2', 'settled', 0.25, 'm', now() - interval '10 days')", [x.ws, attempt]);
   const card = Scorecard.parse((await x.call("GET", "/api/agents/:key/scorecard", { params: { key: "keeper" } })).body);
   expect(card.done).toMatchObject({ count: 2, prior: 1 });
   expect(card.done.tasks.map((t) => t.title).sort()).toEqual(["Recent one", "Recent two"]);
-  expect(card.cost).toEqual({ usd: 0.5, prior: 0.25, perDone: 0.25, billed: true });
+  expect(card.cost).toEqual({ usd: 0.5, prior: 0.25, perDone: 0.25 });
   expect(card.daily).toHaveLength(7);
   expect(card.daily.reduce((n, d) => n + d.done, 0)).toBe(2);
   expect(card.window.days).toBe(7);

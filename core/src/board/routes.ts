@@ -4,14 +4,14 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, close, comment, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, snooze, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, close, comment, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, snooze, stopRun, type Plan, type W } from "../work/index.ts";
 import {
   Agents, AgentPage as AgentPageOut, Board, ChatMessage, HomeSeen, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
-  AgentMemory, AgentStop, AgentStopped, ModuleContents, Scorecard, Teammates, TeammateReach, TeammateStart, TeammateStarted,
+  AgentMemory, AgentStop, AgentStopped, ModuleContents, Scorecard, Teammates, TeammateStarted,
 } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
-import { agentPageRest, attention, chatsOf, roster, scorecard, teammates } from "./reads/agents.ts";
+import { agentPageRest, attention, chatsOf, roster, scorecard, teammateOrder, teammates } from "./reads/agents.ts";
 import { moduleContents } from "./reads/contents.ts";
 import { Day, identifier, Num } from "./reads/common.ts";
 import { costLedger } from "./reads/ledger.ts";
@@ -512,33 +512,33 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       output: Teammates,
       handle: async (ctx) => (ctx.user ? store.tx((tx) => teammates(tx, ctx.ws, registry(ctx.ws))) : noOwner),
     }),
-    // Setting a teammate up: once its module is on, its first look at the owner's data runs once (`trial: false` skips it).
+    // Setting a teammate up: once it is on the team, its own paused routines and its staff's in its module resume, as the
+    // owner's one settings save (Undo pauses them again).
     route({
       method: "POST",
       path: "/api/teammates/:ref/start",
       auth: "session",
-      input: TeammateStart,
+      input: NoInput,
       output: TeammateStarted,
-      handle: (ctx) =>
-        asOwner(ctx, async (tx) => {
+      async handle(ctx): Promise<unknown> {
+        if (!ctx.user) return noOwner;
+        const user = ctx.user;
+        const found = await store.tx(async (tx) => {
           const row = (await teammates(tx, ctx.ws, registry(ctx.ws))).rows.find((r) => r.ref === ctx.params.ref);
           if (!row) return notFound("teammate");
           if (!row.onTeam) return refuse("not_on_team", `${row.name} isn't on the team yet: turn on ${row.module} first`);
-          const id = await agentIdOf(tx, ctx.ws, row.key);
-          if (!id || !ctx.input.trial) return { trials: 0 };
-          return { trials: await runTrial(w(tx, ctx.ws), id) };
-        }),
-    }),
-    route({
-      method: "GET",
-      path: "/api/teammates/:key/reach",
-      auth: "session",
-      input: NoInput,
-      output: TeammateReach,
-      async handle(ctx) {
-        if (!ctx.user) return noOwner;
-        const port = ports?.reach;
-        return port ? port.reach(ctx.ws, ctx.params.key ?? "") : refuse("not_wired", "how to reach a teammate is not available in this build");
+          const { rows } = await tx.query(
+            `select s.id, coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || s.id || ':paused'), 0) as rev
+             from core.schedules s join core.agents g on g.workspace_id = s.workspace_id and g.id = s.agent_id
+             where s.workspace_id = $1 and s.module = $2 and s.paused and g.key = any($3) order by s.key`,
+            [ctx.ws, row.module, [row.key, ...row.staff]],
+          );
+          return rows.map((r) => z.object({ id: z.string(), rev: z.coerce.number() }).parse(r));
+        });
+        if (!Array.isArray(found)) return found;
+        if (!found.length) return { resumed: 0 };
+        const saved = await settings.ownerSave(ctx.ws, user, found.map((s) => ({ subject: { kind: "schedule" as const, schedule: s.id, field: "paused" as const }, value: false, base: s.rev })), ctx.via);
+        return "kind" in saved ? saved : { resumed: found.length };
       },
     }),
     route({
@@ -568,7 +568,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const today = await ports?.today?.today(ctx.ws, i.user).catch(() => undefined);
         return store.tx(async (tx) => {
           await tx.query("set transaction isolation level repeatable read read only");
-          return homeRead(tx, { ws: ctx.ws, user: i.user, now: i.now, status, today });
+          return homeRead(tx, { ws: ctx.ws, user: i.user, now: i.now, status, today, order: teammateOrder(registry(ctx.ws)) });
         });
       },
     }),

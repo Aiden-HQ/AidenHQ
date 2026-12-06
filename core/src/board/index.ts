@@ -1,10 +1,10 @@
 export { InputError, isRaw, isRefusal, NoInput, refusalBody, route, statusOf, type AnyRoute, type Ctx, type Method, type RawRoute, type Route, type RouteAuth, type Via } from "./route.ts";
 export { boardRoutes } from "./routes.ts";
 export { laneOf } from "./reads/tasks.ts";
-export type { AfterSetupPort, BoardDeps, BoardPorts, PageKeysPort, ReachPort, RegistryPort, SourcesPort, StatusFacts, StatusPort, TodayPort } from "./ports.ts";
+export type { AfterSetupPort, BoardDeps, BoardPorts, PageKeysPort, RegistryPort, SourcesPort, StatusFacts, StatusPort, TodayPort } from "./ports.ts";
 export { boardEventOf, sseRoutes, startHub, type BoardEvent, type StreamBus } from "./sse.ts";
 export { authRoutes, type AuthDeps } from "./auth-routes.ts";
 export { DEVICE_HEADER, SECURITY_HEADERS, serveBoard, type Gate } from "./http.ts";
 export { boardListen, mountBoard, type BoardMountDeps } from "./serve.ts";
 export { buildDoc, indexTask, queryVector, search, searchTasks, startSearchIndexer, type Embedded, type SearchPorts, type SearchRow } from "./search.ts";
-export { SearchResult, type WhyHit } from "./contract.ts";
+export { AgentPage, Agents, ModuleContents, Scorecard, SearchResult, Teammates, type WhyHit } from "./contract.ts";
