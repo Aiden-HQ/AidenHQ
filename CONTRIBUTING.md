@@ -49,8 +49,7 @@ get its permission first. Pull requests without the box ticked fail the `communi
 
 ## Language
 
-New code is TypeScript (`.ts`/`.tsx`), run directly by Node 24 with `.ts` import specifiers. The few JavaScript files that stay
-are files something loads by a fixed `.js`/`.mjs` name.
+TypeScript: `[R:code.typescript]`.
 
 ## Running the tests
 
@@ -98,7 +97,8 @@ docs use neutral examples (`acme`, `acme-agents`, `alice`, `example.com`, `<tail
 
 ## Supply chain
 
-Supply chain: unless it is a security fix, never adopt or upgrade to a dependency, library, package or image version published less than 7 days ago. Pin versions, and state the release date of any image or action you bump.
+The rule is `[R:safety.supply-chain]`; the working detail:
+
 Pin everything: lockfiles, images by digest (`name:tag@sha256:…`, the tag kept for reading), GitHub Actions by commit
 SHA with the tag in a comment, apt packages from vendor repos as `name=version` (held), `npm i -g name@1.2.3`,
 `pip install name==1.2.3`, downloads by checksum, never `curl … | sh`. Pick a version with

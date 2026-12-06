@@ -3,19 +3,16 @@
 Part 3 of 3; [conventions-code.md](conventions-code.md) (rule ids, how to cite them) and
 [conventions-design.md](conventions-design.md) come first.
 
-- **[R:safety.inbound]** Every route on the kernel's admin listener (3120) and the board (3121) needs a signed-in admin,
-  because every host process shares loopback and the exposure mode's front door is the only way in. Every agent job and
-  check runs in an agent computer (gVisor box, `services/computer/`): no process on the host runs repo code, and a box
-  sees only its workspace, engine home and out folder, never the secrets dir, the data dir or the Docker socket. A job
-  box's only credential is its kernel job token (`ahqj_`). Detail, the open routes and the two exceptions below:
-  [docs/design/access.md](design/access.md); run `scripts/verify-security.sh` on the host after exposure changes.
-- **[R:safety.job-box-github-token]** _Legacy core only:_ an agent job's box (never a check job's) asks the kernel for a
-  one-hour GitHub App installation token narrowed to one repo, contents and pull requests (`git-credential-aidenhq`,
-  `POST /v1/jobtools/git-token`), so plain `git push` and `gh` work outside the kernel's records. The owner's token never
-  enters a box. _New core: phase 6._
-- **[R:safety.claude-login-mount]** _Legacy core only:_ a job on an engine that calls its vendor itself (engine-claude, on
-  the Claude provider) gets the owner's Claude login folder read-write at `/claude-login`; never a check job. _New core:
-  phases 2 and 6._
+- **[R:safety.inbound]** Treat every route on the kernel's admin listener (3120) and the board (3121) as admin-only: sign-in
+  is the open path and the host's shared loopback is no trust boundary. Run each agent job and check inside an agent
+  computer (gVisor, `services/computer/`), never as a host process; a box mounts its workspace, engine home and out folder
+  and holds one credential, its kernel job token (`ahqj_`). Detail and the open routes: [access.md](design/access.md);
+  run `scripts/verify-security.sh` on the host after exposure changes.
+- **[R:safety.job-box-github-token]** _Legacy core only:_ an agent job's box (not a check job's) may request a one-hour
+  GitHub App token for one repo (contents and pull requests), so plain `git push` and `gh` work outside the kernel's
+  records. The owner's own token never enters a box. _New core: phase 6._
+- **[R:safety.claude-login-mount]** _Legacy core only:_ engine-claude jobs mount the owner's Claude login folder
+  read-write (a refresh rewrites it); check jobs never do. _New core: phases 2 and 6._
 - **[R:safety.utc-times]** Times are UTC instants; people see their own zone. What is stored or exchanged (databases, APIs,
   task text and markers, tool inputs and outputs, logs, files) is an instant: ISO 8601 with `Z` (or the offset it came
   with) or epoch ms.

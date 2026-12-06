@@ -1,8 +1,8 @@
 // Which test suites a change needs (ci.yml's checks job), from the map in areas.json, both read from the tested tree.
 // No dependencies: it runs before anything is installed.
 //
-// A file counts unless it is under docs/ or is Markdown outside the map's `markdown` list (Markdown the tests read). A
-// counted file under `everything` (CI's own definition, shared code) or under no suite's paths selects every suite. A suite's
+// A file counts when it is under an entry of the map's `markdown` list (Markdown and docs the checks read), or is neither under
+// docs/ nor Markdown. A counted file under `everything` (CI's own definition, shared code) or under no suite's paths selects every suite. A suite's
 // `ignore` lists files and folders under its paths that it does not need (another suite's tests, say).
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -16,7 +16,7 @@ const under = (f: string, p: string) => f === p || f.startsWith(`${p}/`);
 // names test files does not need another suite's, whatever directory of its own paths they sit in.
 const testFiles = (s: Suite) => [...(s.run ?? "").matchAll(/(?:^|\s)\.\/(test\/\S+\.ts)(?=\s|$)/g)].map((m) => `${s.dir ?? s.name}/${m[1]}`);
 const paths = (s: Suite) => [...s.paths, ...testFiles(s)];
-const counted = (map: AreaMap, f: string) => !under(f, "docs") && (!f.endsWith(".md") || map.markdown.some((p) => under(f, p)));
+const counted = (map: AreaMap, f: string) => map.markdown.some((p) => under(f, p)) || (!under(f, "docs") && !f.endsWith(".md"));
 
 /** { all, why, names }: the suites these changed files need. */
 export function suitesFor(map: AreaMap, files: string[]): Selection {

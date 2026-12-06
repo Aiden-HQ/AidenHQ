@@ -1,0 +1,104 @@
+// Rule ids (docs/conventions-*.md): every cited [R:id] exists, no id is defined twice or malformed, and no file restates a rule's
+// text instead of citing its id. Run by `bun run lint`; `bun scripts/lint/rule-ids.ts` prints the same failures alone.
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { SHARED } from "../sync-shared.ts";
+import { check, failures, read, root } from "./lib.ts";
+
+export const AREAS = ["code", "design", "safety", "delivery"];
+const ID = new RegExp(`^(${AREAS.join("|")})\\.[a-z0-9-]+$`);
+const WINDOW = 12;
+const TEXT = /\.(md|ts|tsx|mjs|yaml)$/;
+
+const git = (...args: string[]) => execFileSync("git", ["-C", fileURLToPath(root), ...args], { encoding: "utf8", maxBuffer: 64 << 20 });
+const files = git("ls-files").split("\n").filter(Boolean);
+const docs = files.filter((f) => /^docs\/conventions-[^/]+\.md$/.test(f));
+// A synced copy of a conventions doc is the same text on purpose: sync-shared.ts is the one list of them.
+const copies = new Set(Object.entries(SHARED).filter(([from]) => docs.includes(from)).flatMap(([, to]) => to));
+const skipCites = (f: string) => !TEXT.test(f) || /^docs\/superpowers\//.test(f) || /(^|\/)(test|fixtures)\//.test(f) || copies.has(f);
+const skipCopies = (f: string) => skipCites(f) || docs.includes(f) || f.startsWith("docs/adr/");
+
+const defined: string[] = [];
+export const ruleIds = new Map<string, string>();
+
+check("rule-ids: every definition is well formed and unique", () => {
+  const bad: string[] = [];
+  for (const f of docs) {
+    let current: string | undefined;
+    read(f).split("\n").forEach((line, i) => {
+      const m = /^- \*\*\[R:([^\]]*)\]\*\*\s*(.*)$/.exec(line);
+      if (m) {
+        const id = m[1]!;
+        current = id;
+        if (!ID.test(id)) bad.push(`${f}:${i + 1} defines [R:${id}], which does not match <${AREAS.join("|")}>.<lowercase-slug>`);
+        else if (ruleIds.has(id)) bad.push(`${f}:${i + 1} defines [R:${id}] a second time; ids are unique, rename one and update its citations`);
+        else ruleIds.set(id, m[2]!);
+        defined.push(id);
+      } else if (/^- /.test(line)) current = undefined;
+      else if (current && /^\s+\S/.test(line) && ruleIds.has(current)) ruleIds.set(current, `${ruleIds.get(current)} ${line.trim()}`);
+    });
+  }
+  if (bad.length) throw new Error(bad.join("\n"));
+});
+
+const distance = (a: string, b: string) => {
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length]!;
+};
+
+check("rule-ids: every cited id is defined", () => {
+  const bad: string[] = [];
+  for (const f of files.filter((f) => !skipCites(f))) {
+    read(f).split("\n").forEach((line, i) => {
+      for (const m of line.matchAll(/\[R:([^\]\s<>]+)\]/g)) {
+        const id = m[1]!;
+        if (ruleIds.has(id)) continue;
+        const closest = [...ruleIds.keys()].sort((a, b) => distance(id, a) - distance(id, b))[0];
+        bad.push(`${f}:${i + 1} cites [R:${id}], which no conventions doc defines${closest ? ` (closest: [R:${closest}])` : ""}`);
+      }
+    });
+  }
+  if (bad.length) throw new Error(bad.join("\n"));
+});
+
+const words = (text: string) => text.toLowerCase().replace(/\[r:[^\]]*\]/g, " ").split(/[^a-z0-9]+/).filter(Boolean);
+
+check("rule-ids: no file restates a rule", () => {
+  // first three words -> the rules' windows that start with them (a cheap filter before comparing all 12)
+  const starts = new Map<string, { id: string; window: string }[]>();
+  for (const [id, text] of ruleIds) {
+    const w = words(text);
+    for (let i = 0; i + WINDOW <= w.length; i++) {
+      const key = w.slice(i, i + 3).join(" ");
+      (starts.get(key) ?? starts.set(key, []).get(key)!).push({ id, window: w.slice(i, i + WINDOW).join(" ") });
+    }
+  }
+  const bad: string[] = [];
+  for (const f of files.filter((f) => !skipCopies(f))) {
+    const found = new Set<string>();
+    const w: string[] = [];
+    const at: number[] = [];
+    read(f).split("\n").forEach((line, i) => { for (const word of words(line)) (w.push(word), at.push(i + 1)); });
+    for (let i = 0; i + WINDOW <= w.length; i++) {
+      const hits = starts.get(`${w[i]} ${w[i + 1]} ${w[i + 2]}`);
+      if (!hits) continue;
+      const window = w.slice(i, i + WINDOW).join(" ");
+      for (const h of hits) {
+        if (h.window !== window || found.has(h.id)) continue;
+        found.add(h.id);
+        bad.push(`${f}:${at[i]} repeats [R:${h.id}] (${WINDOW} words); cite [R:${h.id}] instead of copying it`);
+      }
+    }
+  }
+  if (bad.length) throw new Error(bad.join("\n"));
+});
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (failures.length) { console.error(failures.join("\n")); process.exit(1); }
+  console.log(`rule-ids: ${ruleIds.size} rules, all citations resolve`);
+}
