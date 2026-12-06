@@ -1,0 +1,283 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { Actor, Input, type AttemptRef, type UserId } from "../kinds/index.ts";
+import { view as memoryView } from "../memory/index.ts";
+import { isOwnerPrincipal, scopeOf } from "../policy/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+import type { AttemptCtx } from "../work/index.ts";
+import type { Prompts } from "./prompts.ts";
+import { PromptApplies, render, TOOL_NAME, ToolView, type Context, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
+import type { SkillIndex } from "./skills.ts";
+
+// The context shell: one read transaction loads what a work item's first attempt renders, and the rendered text is
+// persisted once per work item, so every attempt of the item (engine retries, P5, a contract successor) sends the same
+// bytes. [R:core.context-per-item]
+
+export const THREAD_MAX = 40;
+export const CHAT_HISTORY = 20;
+const CHAT_WINDOW_MS = 86_400_000;
+
+export type ContextDeps = {
+  prompts: Prompts;
+  skills(): SkillIndex;
+  facts(): Facts;
+  // The names of the loaded modules, for prompts' `modules` selector; phase 3a binds it to its module rows.
+  modules(): string[];
+  // The core tools (connection `core`), always offered unless a recipe scope leaves them out.
+  coreTools(): ToolView[];
+  attests(connection: string): boolean;
+  now(): Date;
+  log(msg: string, fields?: Record<string, unknown>): void;
+};
+type Ref = Pick<AttemptRef, "ws" | "agent" | "task" | "attempt">;
+
+const AgentRow = z.object({
+  key: z.string(),
+  name: z.string(),
+  model: z.string(),
+  effort: z.string().nullable(),
+  enabled: z.boolean(),
+  settler: z.boolean(),
+  max_parallel: z.number(),
+  handbook: z.string(),
+  skills: z.array(z.string()),
+  chat_task: z.string().nullable(),
+});
+const ToolRow = z.object({
+  connection: z.string(),
+  tool: z.string(),
+  description: z.string(),
+  input_schema: z.record(z.string(), z.unknown()),
+  access: z.enum(["read", "write", "destructive"]),
+  fenced: z.boolean(),
+});
+const PromptRow = z.object({ module: z.string(), id: z.string(), text: z.string(), applies: z.unknown(), first: z.boolean() });
+const TaskRow = z.object({ title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable() });
+const ItemRow = z.object({ work_item: z.string(), from_rev: z.coerce.bigint(), to_rev: z.coerce.bigint() });
+const CommentRow = z.object({ author: Actor, body: z.string(), kind: z.enum(["comment", "notice"]), from_task: z.string().nullable() });
+const Named = z.object({ id: z.string(), name: z.string() });
+const UserRow = Named.extend({ role: z.enum(["owner", "member"]) });
+const Persisted = z.object({ instructions: z.string(), tools: z.array(ToolView), tail: z.array(z.record(z.string(), z.unknown())), at: z.date() });
+const Said = z.object({ kind: z.literal("comment"), body: z.string() });
+
+async function itemOf(tx: Tx, ref: Ref) {
+  const { rows } = await tx.query(
+    `select a.work_item, wi.from_rev, wi.to_rev from core.attempts a join core.work_items wi on wi.workspace_id = a.workspace_id and wi.id = a.work_item
+     where a.workspace_id = $1 and a.id = $2`,
+    [ref.ws, ref.attempt],
+  );
+  return ItemRow.parse(rows[0]);
+}
+
+/** Everything a work item's context renders, read in the caller's transaction. */
+export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<{ context: Context; chat: boolean }> {
+  const item = await itemOf(tx, ref);
+  const agent = AgentRow.parse(
+    (
+      await tx.query(
+        "select key, name, model, effort, enabled, settler, max_parallel, handbook, skills, chat_task from core.agents where workspace_id = $1 and id = $2",
+        [ref.ws, ref.agent],
+      )
+    ).rows[0],
+  );
+  const chat = agent.chat_task === ref.task;
+
+  const granted = (
+    await tx.query(
+      `select t.connection, t.tool, t.description, t.input_schema, t.access, t.fenced from core.grants g
+       join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+       where g.workspace_id = $1 and g.agent_id = $2 order by t.connection, t.tool`,
+      [ref.ws, ref.agent],
+    )
+  ).rows.map((r) => {
+    const t = ToolRow.parse(r);
+    return toolView(t.connection, t.tool, { description: t.description, parameters: t.input_schema, access: t.access, fenced: t.fenced });
+  });
+  const scope = await scopeOf(tx, ref.ws, item.work_item);
+  const tools = [...granted, ...d.coreTools()].filter((t) => scope === null || scope.includes(`${t.connection}.${t.tool}`));
+  const names = new Set<string>();
+  for (const t of tools) {
+    if (names.has(t.name)) throw new Error(`two tools are offered as ${t.name}`);
+    names.add(t.name);
+  }
+
+  const modulePrompts: ModulePrompt[] = (await tx.query("select module, id, text, applies, first from core.module_prompts where workspace_id = $1", [ref.ws])).rows.flatMap((r) => {
+    const p = PromptRow.parse(r);
+    const applies = PromptApplies.safeParse(p.applies);
+    // The loader refuses such a row first; one that slipped through drops only its own prompt, loudly.
+    if (!applies.success) {
+      d.log("context: module prompt skipped, its when/unless selectors are invalid", { prompt: `${p.module}.${p.id}`, error: applies.error.message });
+      return [];
+    }
+    return [{ module: p.module, id: p.id, text: p.text, first: p.first, applies: applies.data }];
+  });
+
+  const t = TaskRow.parse(
+    (
+      await tx.query(
+        `select t.title, t.body, p.title as ptitle, p.body as pbody from core.tasks t
+         left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id where t.workspace_id = $1 and t.id = $2`,
+        [ref.ws, ref.task],
+      )
+    ).rows[0],
+  );
+
+  // Who wrote what, from the verified author: only the owner principal is a user turn, never an agent that inherits
+  // owner authority (a comment's `authority` column says what it may do, not who it is).
+  const users = new Map((await tx.query("select id, name, role from core.users where workspace_id = $1 and disabled_at is null", [ref.ws])).rows.map((r) => {
+    const u = UserRow.parse(r);
+    return [u.id, u];
+  }));
+  const agents = new Map((await tx.query("select id, name from core.agents where workspace_id = $1", [ref.ws])).rows.map((r) => {
+    const a = Named.parse(r);
+    return [a.id, a.name];
+  }));
+  const owned = (a: Actor) => isOwnerPrincipal(a, { userRole: (u: UserId) => users.get(u)?.role, attests: d.attests });
+  // Who sent it: a fixed kind outside the fence, and the sender's own name or id (sender-controlled) inside it.
+  const sender = (a: Actor): Pick<Line, "label" | "sender"> => {
+    switch (a.kind) {
+      case "user":
+        return { label: "a person", sender: users.get(a.user)?.name ?? "a former user" };
+      case "agent":
+        return { label: "an agent", sender: agents.get(a.agent) ?? a.agent };
+      case "connector":
+        return { label: a.connection, sender: a.externalId };
+      case "schedule":
+        return { label: "a schedule", sender: a.schedule };
+      case "system":
+        return { label: "the system", sender: "" };
+      default: {
+        const never: never = a;
+        return never;
+      }
+    }
+  };
+
+  // The thread by revision: a comment that is input to this agent past the item's start is never thread. The item's own
+  // ones render once, last, as its inputs; later ones are the next item's. A reply committed before this item spawned
+  // is in it, however late it committed.
+  const thread = (
+    await tx.query(
+      `select c.author, c.body, c.kind, a.task_id as from_task from core.comments c
+       left join core.attempts a on a.workspace_id = c.workspace_id and a.id = c.author->>'attempt'
+       where c.workspace_id = $1 and c.task_id = $2
+         and not exists (select 1 from core.inputs n where n.workspace_id = c.workspace_id and n.agent_id = $3 and n.task_id = c.task_id
+                         and n.comment_id = c.id and n.revision > $4)
+         and ($5::timestamptz is null or c.at >= $5)
+       order by c.at desc, c.id desc limit $6`,
+      [ref.ws, ref.task, ref.agent, item.from_rev.toString(), chat ? new Date(at.getTime() - CHAT_WINDOW_MS) : null, chat ? CHAT_HISTORY : THREAD_MAX],
+    )
+  ).rows
+    .map((r): Line => {
+      const c = CommentRow.parse(r);
+      // Its own reply on this task is the agent's history; its words from another task, or from an attempt retention
+      // pruned (so no longer provably this task's), are data like anyone's.
+      const self = c.kind === "comment" && c.author.kind === "agent" && c.author.agent === ref.agent && c.from_task === ref.task;
+      return { from: owned(c.author) ? "owner" : self ? "self" : "other", ...sender(c.author), text: c.body };
+    })
+    .reverse();
+
+  const inputs = (
+    await tx.query(
+      `select n.sender, n.authority, n.body, n.comment_id from core.inputs n where n.workspace_id = $1 and n.agent_id = $2 and n.task_id = $3
+       and n.revision > $4 and n.revision <= $5 order by n.revision`,
+      [ref.ws, ref.agent, ref.task, item.from_rev.toString(), item.to_rev.toString()],
+    )
+  ).rows.map((r): Line => {
+    const n = Input.parse(r);
+    // Only the owner's own posted comment is a user turn; any other envelope (an event, an assignment, a decision) is data,
+    // whoever it is attributed to.
+    const said = Said.safeParse(n.body);
+    return { from: said.success && owned(n.sender) ? "owner" : "other", ...sender(n.sender), text: said.success ? said.data.body : JSON.stringify(n.body) };
+  });
+
+  const index = d.skills();
+  const skills = agent.skills.flatMap((id) => {
+    const s = index.get(id);
+    return s ? [{ id, summary: s.summary }] : [];
+  });
+  // Every agent on this loop is a crew agent (Engineers run through the coding harness), so `profile` is `crew`.
+  const fields = { profile: "crew", key: agent.key, name: agent.name, model: agent.model, effort: agent.effort, enabled: agent.enabled, settler: agent.settler, max_parallel: agent.max_parallel };
+  return {
+    chat,
+    context: {
+      prompts: d.prompts,
+      handbook: agent.handbook,
+      fields,
+      modules: d.modules(),
+      modulePrompts,
+      skills,
+      tools,
+      facts: d.facts(),
+      now: at,
+      memory: await memoryView(tx, ref.ws, ref.agent),
+      task: { title: t.title, body: t.body, ...(t.ptitle !== null ? { parent: { title: t.ptitle, body: t.pbody ?? "" } } : {}) },
+      thread,
+      inputs,
+    },
+  };
+}
+
+/** A tool as offered under its model-facing name; a name the model cannot carry is refused, naming the tool. */
+export function toolView(connection: string, tool: string, o: Pick<ToolView, "description" | "parameters" | "access" | "fenced">): ToolView {
+  const name = `${connection}__${tool}`;
+  if (!TOOL_NAME.test(name)) throw new Error(`tool ${connection}.${tool}: its model name ${name} is not 1-64 of a-z, A-Z, 0-9, _ and -`);
+  return { name, connection, tool, ...o };
+}
+
+/**
+ * The item's persisted context, written by its first attempt: an existing row is returned unchanged; otherwise the
+ * context is loaded and rendered at `now`, its prefix stored once per distinct text, and the first row wins a race.
+ */
+export async function ensureContext(tx: Tx, ref: Ref, d: ContextDeps): Promise<{ prefixRev: string; at: string }> {
+  const item = await itemOf(tx, ref);
+  const stored = async () => {
+    const { rows } = await tx.query("select prefix_rev, at from core.contexts where workspace_id = $1 and work_item = $2", [ref.ws, item.work_item]);
+    const r = rows[0] ? z.object({ prefix_rev: z.string(), at: z.date() }).parse(rows[0]) : undefined;
+    return r && { prefixRev: r.prefix_rev, at: r.at.toISOString() };
+  };
+  const had = await stored();
+  if (had) return had;
+  const at = d.now();
+  const { context, chat } = await loadContext(tx, ref, d, at);
+  const r = render(context, { chat });
+  const tools = canonical(r.tools);
+  const rev = createHash("sha256").update(r.instructions).update(tools).digest("hex");
+  await tx.query("insert into core.context_prefixes (workspace_id, rev, instructions, tools) values ($1, $2, $3, $4) on conflict do nothing", [ref.ws, rev, r.instructions, tools]);
+  await tx.query("insert into core.contexts (workspace_id, work_item, prefix_rev, tail, at) values ($1, $2, $3, $4, $5) on conflict do nothing", [
+    ref.ws,
+    item.work_item,
+    rev,
+    JSON.stringify(r.input),
+    at,
+  ]);
+  const won = await stored();
+  if (!won) throw new Error(`context for ${item.work_item} was not stored`);
+  return won;
+}
+
+/** Step `context`: the work item's persisted context, journaled as `{ prefixRev, at }`. */
+export async function contextStep(a: AttemptCtx, store: Store, d: ContextDeps): Promise<{ prefixRev: string; at: string }> {
+  const out = await a.step("context", () => store.tx((tx) => ensureContext(tx, a, d)));
+  return z.object({ prefixRev: z.string(), at: z.string() }).parse(out);
+}
+
+/** The persisted request parts of a work item: never changes once written. */
+export async function readContext(tx: Tx, ref: Ref): Promise<{ instructions: string; tools: ToolView[]; input: Item[]; at: Date }> {
+  const workItem = (await itemOf(tx, ref)).work_item;
+  const { rows } = await tx.query(
+    `select p.instructions, p.tools, c.tail, c.at from core.contexts c join core.context_prefixes p on p.workspace_id = c.workspace_id and p.rev = c.prefix_rev
+     where c.workspace_id = $1 and c.work_item = $2`,
+    [ref.ws, workItem],
+  );
+  if (!rows[0]) throw new Error(`no context for ${workItem}`);
+  const r = Persisted.parse(rows[0]);
+  return { instructions: r.instructions, tools: r.tools, input: r.tail, at: r.at };
+}
+
+// JSON with object keys sorted at every level: the prefix rev hashes content, never key order.
+function canonical(v: unknown): string {
+  return JSON.stringify(v, (_k, x: unknown) =>
+    x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x,
+  );
+}
