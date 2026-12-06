@@ -147,7 +147,7 @@ function classify(src: Source, f: Findings): Map<string, Svc> {
 // the legacy entry has that shape cannot carry is noted, and what only a person knows is left as a step.
 const SERVICE_NOT_CARRIED: Record<string, string> = {
   entrypoint: "a service runs its image's entrypoint: put the arguments in command", user: "the placement picks the service's user",
-  read_only: "the placement decides the root filesystem", egress: "the placement decides a service's network", tmp: "the placement gives every service a /tmp",
+  read_only: "the placement decides the root filesystem", egress: "outbound is open by design for every placed service, which gets its own network instead of this switch", tmp: "the placement gives every service a /tmp",
   healthcheck: "the image's own healthcheck runs", on_demand: "a placed service runs while its module is on", share: "a service is reached only by its own module",
   when: "a service runs while its module is on", ui_port: "a service is reached only by its own module through services.call",
 };

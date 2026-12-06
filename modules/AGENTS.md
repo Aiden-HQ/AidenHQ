@@ -144,7 +144,9 @@ legacy `module.yaml`; `bun core/scripts/port-module.ts <m>` writes one ([core/AG
   `uses.core`, a run closes its own task with `task_close`, which every run is offered, so a recipe never lists it there (listing it lets the run close other tasks), and a prompt selects on `core.<tool>`. `requires` only orders loading: name no retired module there. A routine description's `{{date}}`, `{{timestamp}}` and `${settings.<key>}` are filled in when its run is filed.
 - **Services** (a foreign runtime the module runs itself, open to every tier): `services.<name>` gives `image` pinned by
   digest, `port`, optional `command`, `env` (literals or `${settings.<key>}` of the module's own settings, never a
-  secret), `volume: true` for its own data volume, and `limits: { memory, cpus, pids? }`. The container sees no vault,
-  credential or Docker socket and can reach the internet; it runs under gVisor (runsc), which a third-party module's service
-  requires, while a local one falls back to runc. Only the module's own worker reaches it, with
+  secret), `volume: true` for its own data volume, and `limits: { memory, cpus, pids? }`. Outbound is open by design
+  ([concepts.md](../docs/concepts.md)), so placement gives each placed service its own network with outbound instead of
+  the legacy per-service `egress` switch (owner decision 6). The sandbox that remains is the verified one: the container
+  sees no vault, credential or Docker socket; it runs under gVisor (runsc), which a third-party module's service requires,
+  while a local one falls back to runc; and only the module's own worker reaches it, with
   `ctx.services.call("<name>", { method, path, headers, body })`.

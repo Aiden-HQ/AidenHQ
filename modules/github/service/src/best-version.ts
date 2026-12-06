@@ -409,7 +409,7 @@ export async function publishedAt(kind: string, name: string, { version, digest,
       } catch (e) { if ((e as FetchError).status !== 404) throw e; }
     }
     // The tag has moved on: another tag (or for ghcr, the package version) that still holds this digest.
-    const hit = (await imageVersions(host, repo, "", digest)).filter((t) => t.digest === digest).sort((a, b) => Date.parse(a.published) - Date.parse(b.published)).at(-1);
+    const hit = (await imageVersions(host, repo, "", digest)).filter((t) => t.digest === digest).sort((a, b) => Date.parse(a.published) - Date.parse(b.published)).at(0);
     if (!hit) throw undated(`${name}@${digest}: ${UNDATED}`);
     return { published: hit.published, via: `${hit.via} (as ${hit.version})` };
   }
