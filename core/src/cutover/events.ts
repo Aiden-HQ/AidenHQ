@@ -164,8 +164,10 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
   if (!summons.length && !lines.length) return counts;
   if (!work) throw new Error("the routing import needs the core's work deps (the engine spawns each pending claim's settle run)");
   const account = accountOf(ctx, [...summons.map((s) => s.connection), ...lines.map((l) => l.connection)]);
-  // The newest claim of each legacy conversation: where its pending lines go.
-  const byConv = new Map<string, { id: string; task: string | null; state: string }>();
+  // Each legacy conversation's claims in order: where its pending lines go. An agent's open claim is its newest (legacy
+  // supersedes a filed summons when its successor files), so an older open one of the same conversation and agent closes.
+  type Held = { id: string; task: string | null; state: string; agent: string; key: string };
+  const byConv = new Map<string, Held[]>();
   for (const s of summons) {
     const state = claimState(s.state);
     if (typeof state !== "string") throw new Error(state.why);
@@ -177,25 +179,34 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
       const final = state === "filed" && !task ? "closed" : state;
       if (final !== state) await listed(tx, ws, "tail", { kind: "summons", ref: String(s.id), why: "closed: its task was not carried" });
       const acct = account(s.connection);
-      const flat = s.entry ? s.entry : undefined;
-      const conversation = conversationKey(s.connection, acct, s.resource, s.thread ?? undefined, flat);
+      const conversation = conversationKey(s.connection, acct, s.resource, s.thread ?? undefined, s.entry ? s.entry : undefined);
       const positions: bigint[] = [];
       for (const e of s.events) {
         const p = await positionOf(tx, ws, s.connection, eventSourceId(acct, e));
         if (p !== undefined) positions.push(p);
+      }
+      // A pending claim settles from the logged lines alone: one the log lacks would be filed without the owner's words.
+      if (final === "pending" && positions.length !== s.events.length) throw new Error(`pending summons ${s.id} has ${s.events.length - positions.length} lines missing from the event log`);
+      const agentId = AgentId.parse(agent.rows[0]?.id);
+      if (final === "pending" || final === "filed") {
+        const own = await mapped(tx, ws, "summons", String(s.id));
+        await tx.query("update core.summon_claims set state = 'closed' where workspace_id = $1 and connection = $2 and conversation = $3 and agent_id = $4 and state in ('pending', 'filed') and id <> $5", [ws, s.connection, conversation, agentId, own ?? "00000000-0000-0000-0000-000000000000"]);
+        for (const h of byConv.get(s.conv) ?? []) if (h.agent === s.agent && h.state !== "released") h.state = "closed";
       }
       const made = await upsertMapped(tx, ws, "summons", String(s.id), async () => {
         const { rows } = await tx.query(
           `insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, task_id, reacted_at, react_result, opened_at, released_at)
            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning id`,
           [
-            ws, s.connection, conversation, s.message, AgentId.parse(agent.rows[0]?.id), acct, final, positions.map(String), task, s.reacted ? s.at : null,
+            ws, s.connection, conversation, s.message, agentId, acct, final, positions.map(String), task, s.reacted ? s.at : null,
             s.reacted ? JSON.stringify("delivered") : null, final === "pending" ? new Date(ctx.now().getTime() + REOPEN_GRACE_MS) : s.at, final === "released" ? (s.closed_at ?? s.at) : null,
           ],
         );
         return z.uuid().parse(rows[0]?.id);
       });
-      byConv.set(s.conv, { id: made.id, task, state: final });
+      byConv.set(s.conv, [...(byConv.get(s.conv) ?? []), { id: made.id, task, state: final, agent: s.agent, key: String(s.id) }]);
+      // The conversation's task by the marker a settle run files under: a claim that already made its task reuses it.
+      if (task && (final === "pending" || final === "filed")) await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `summon:${s.connection}:${conversation}:${s.agent}`, task]);
       // Routes: a pending claim's lines are the claim's own, a filed claim's are its task's.
       for (const p of positions) if (final === "pending" || final === "filed") await tx.query("update core.event_routes set route = $3, task_id = $4 where workspace_id = $1 and position = $2", [ws, p.toString(), final === "pending" ? "pending" : "held", final === "filed" ? task : null]);
       if (final === "released") {
@@ -215,28 +226,38 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
     });
     counts.imported++;
   }
-  // A line the summon path had not forwarded when ingress stopped: a held comment on the conversation's open task, or a
-  // released copy when it has none. Keyed by the legacy line, so a re-run adds nothing.
+  // A line the summon path had not forwarded when ingress stopped goes where legacy would have sent it: a held comment on
+  // each task the conversation filed, else onto the claim still filing (settlement holds it with the rest), else a released
+  // copy. Keyed by the legacy line, so a re-run adds nothing.
   for (const l of lines) {
     await store.tx(async (tx) => {
-      const held = byConv.get(l.conv);
-      const claim = held?.state === "filed" ? held : undefined;
-      const ev = z.looseObject({ id: z.string(), revision: z.string().optional(), text: z.string().optional(), from_owner: z.boolean().optional() }).parse(JSON.parse(l.event));
+      const held = byConv.get(l.conv) ?? [];
+      const filed = held.filter((h) => h.state === "filed" && h.task);
+      const pending = held.filter((h) => h.state === "pending");
+      const ev = z.looseObject({ id: z.string(), revision: z.string().optional() }).parse(JSON.parse(l.event));
       const acct = account(l.connection);
       const key = `import:summon-line:${l.id}`;
-      if (claim?.task) {
+      const original = await positionOf(tx, ws, l.connection, eventSourceId(acct, ev));
+      if (filed.length) {
         const by: Actor = { kind: "connector", connection: l.connection, externalId: l.author ?? "", attestedOwner: l.owner === 1 };
-        await comment({ ...work, tx, ws }, TaskId.parse(claim.task), { body: l.text, by, effect: { key, item: key }, hold: true });
+        for (const h of filed) {
+          const task = TaskId.parse(h.task);
+          // Legacy marks each post, so a line whose post landed before the freeze is already on the task.
+          const posted = await tx.query("select 1 from core.comments where workspace_id = $1 and task_id = $2 and body like $3", [ws, task, `%<!-- summon-line:${l.id} -->%`]);
+          if (!posted.rowCount) await comment({ ...work, tx, ws }, task, { body: l.text, by, effect: { key: `${key}:${h.key}`, item: key }, hold: true });
+        }
+      } else if (pending.length && original !== undefined) {
+        for (const h of pending) await tx.query("update core.summon_claims set events = case when events @> array[$3::bigint] then events else array_append(events, $3::bigint) end where workspace_id = $1 and id = $2", [ws, h.id, original.toString()]);
+        await setRoute(tx, ws, original, "pending");
       } else {
-        const original = await positionOf(tx, ws, l.connection, eventSourceId(acct, ev));
-        const sourceId = eventSourceId(acct, ev);
-        const r = await append(tx, ws, { source: `release:${l.connection}`, sourceId, kind: "message", actor: { kind: "system" }, body: { ...ev, connection: l.connection, account: acct }, at: l.at });
+        const r = await append(tx, ws, { source: `release:${l.connection}`, sourceId: eventSourceId(acct, ev), kind: "message", actor: { kind: "system" }, body: { ...ev, connection: l.connection, account: acct }, at: l.at });
+        const link = held.at(-1);
         if ("position" in r) {
           await setRoute(tx, ws, r.position, "released");
-          if (original !== undefined && held) await tx.query("insert into core.summon_releases (workspace_id, claim_id, original_position, copy_position) values ($1, $2, $3, $4) on conflict do nothing", [ws, held.id, original.toString(), r.position.toString()]);
+          if (original !== undefined && link) await tx.query("insert into core.summon_releases (workspace_id, claim_id, original_position, copy_position) values ($1, $2, $3, $4) on conflict do nothing", [ws, link.id, original.toString(), r.position.toString()]);
         }
       }
-      await obligation(tx, ws, { key, store: KERNEL, state: "summon_lines.pending", disposition: "imported", task: claim?.task ?? null });
+      await obligation(tx, ws, { key, store: KERNEL, state: "summon_lines.pending", disposition: "imported", task: filed[0]?.task ?? null });
     });
     counts.imported++;
   }

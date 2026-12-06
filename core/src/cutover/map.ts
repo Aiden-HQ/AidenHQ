@@ -137,7 +137,7 @@ export const REQUESTER_KINDS = ["run", "module", "runner", "kernel", "app"] as c
 export const EVENT_RELEASES = ["", "reoffer"] as const;
 
 /** Legacy event-log reader names: a module subscriber (`module:<m>:<selector>`) or an event routine (`routine:<key>`). */
-export const READER = /^(?:module:(?<module>[a-z0-9-]+):.+|routine:(?<routine>[a-z0-9-]+))$/;
+export const READER = /^(?:module:(?<module>[a-z0-9-]+):.+|routine:(?<routine>[a-z0-9_-]+))$/;
 
 /** Schemas of the legacy warehouse and who carries them (Task 4): `src_*` and `src_meta` by the reconciliation, `app_*` with their data. */
 export const WAREHOUSE_SCHEMAS = /^(?:src_[a-z0-9_]+|app_[a-z0-9_]+)$/;

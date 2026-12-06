@@ -156,7 +156,7 @@ export type SeqMap = readonly { legacy: number; position: bigint }[];
  */
 export function translateOffset(seqmap: SeqMap, acked: number, oldest: number, prunedThrough: bigint): { position: bigint; gap: boolean; clamped: boolean } {
   const last = seqmap.at(-1);
-  if (!last) return { position: prunedThrough, gap: false, clamped: false };
+  if (!last) return { position: prunedThrough, gap: acked < oldest - 1, clamped: false };
   let lo = 0;
   let hi = seqmap.length;
   while (lo < hi) {

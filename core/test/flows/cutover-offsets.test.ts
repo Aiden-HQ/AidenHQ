@@ -3,7 +3,7 @@ import { pgDumpSchema, eventsTail, readerPositions, routingTail, sourceScopes, t
 import { census } from "../../src/cutover/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
+import { syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
@@ -130,11 +130,22 @@ describe("cutover offsets", () => {
   test("reader below retention gets a visible gap", async () => {
     const s = await setup();
     for (let i = 0; i < 3; i++) evt(s, { seq: 880 + i, id: `m${i}` });
+    s.mini.insert(EVENTS, "meta", { k: "pruned_through", v: 879 });
     reader(s, 100);
     await tail(s);
     const [d] = await s.w.q("select outcome, why from core.dispositions where subject_kind = 'subscription'");
     expect(d.outcome).toBe("window_expired");
     expect((await s.w.q("select ref from cutover.report where kind = 'reader'")).length).toBe(1);
+  });
+
+  test("a routine reader finds its module-qualified subscription", async () => {
+    const s = await setup();
+    for (let i = 0; i < 3; i++) evt(s, { seq: 1 + i, id: `m${i}` });
+    const [sched] = await s.w.q("insert into core.schedules (workspace_id, agent_id, task_template, next_at, module, key) values ($1, $2, $3, $4, 'inbox-zero', 'inbox-zero.triage_mail') returning id", [s.w.ws, s.ada, JSON.stringify({ title: "t", body: "b" }), new Date(8.64e15)]);
+    await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "inbox-zero.triage_mail", agent: s.ada, filter: { connection: CONN, resource: "*" }, schedule: sched.id }));
+    s.mini.insert(EVENTS, "readers", { reader: "routine:triage_mail", sel: "{}", acked: 2, at: Date.now() });
+    await tail(s);
+    expect((await s.w.q("select position from core.subscriptions where routine = 'inbox-zero.triage_mail'"))[0].position).toBe("2");
   });
 
   test("a reader with no subscription stops the import by name", async () => {
@@ -246,6 +257,46 @@ describe("cutover offsets", () => {
     expect((await s.w.q("select body from core.comments where task_id = $1", [task])).map((c) => c.body)).toEqual(["late line"]);
     expect((await s.w.q("select route from core.event_routes r join events.log l on l.position = r.position where l.source like 'release:%'")).map((r) => r.route)).toEqual(["released"]);
     expect((await s.w.q("select count(*)::int n from cutover.obligations where key like 'import:summon-line:%'"))[0].n).toBe(2);
+  });
+
+  test("a re-summon over a filed summons leaves one open claim and keeps the task", async () => {
+    const s = await setup();
+    const task = await s.w.task(s.ada, { title: "held" });
+    await s.w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'task', 'pc-task', $2)", [s.w.ws, task]);
+    evt(s, { seq: 1, id: "m1", held: true, owner: true });
+    evt(s, { seq: 2, id: "m2", held: true, owner: true });
+    summons(s, { id: 1, message: "m1", state: "filed", task: "pc-task", events: [{ id: "m1", connection: CONN, resource: "D1", kind: "message" }] });
+    summons(s, { id: 2, message: "m2", state: "claimed", reacted: 0, events: [{ id: "m2", connection: CONN, resource: "D1", kind: "message" }] });
+    await tail(s);
+    expect((await s.w.q("select state from core.summon_claims order by opened_at")).map((c) => c.state).sort()).toEqual(["closed", "pending"]);
+    expect((await s.w.q("select 1 from core.task_markers where marker like 'summon:%' and task_id = $1", [task])).length).toBe(1);
+  });
+
+  test("a pending line joins the claim still filing, and a landed post is not repeated", async () => {
+    const s = await setup();
+    const task = await s.w.task(s.ada, { title: "held" });
+    await s.w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'task', 'pc-task', $2)", [s.w.ws, task]);
+    await s.w.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, '{\"kind\":\"system\"}', 'external', 'x <!-- summon-line:1 -->')", [s.w.ws, task]);
+    evt(s, { seq: 1, id: "m1", held: true, owner: true });
+    evt(s, { seq: 2, id: "m2", held: true, owner: true });
+    evt(s, { seq: 3, id: "m3", held: true, owner: true });
+    summons(s, { id: 1, message: "m1", state: "filed", task: "pc-task", events: [{ id: "m1", connection: CONN, resource: "D1", kind: "message" }] });
+    summons(s, { id: 2, message: "m2", state: "claimed", reacted: 0, thread: "t2", events: [{ id: "m2", connection: CONN, resource: "D1", kind: "message", thread: "t2" }] });
+    const line = (id: number, conv: string, ev: string) => s.mini.insert(KERNEL, "summon_lines", { id, connection: CONN, conv, owner: 1, author: "UOWNER", text: `line ${id}`, event: JSON.stringify({ id: ev, connection: CONN, resource: "D1", kind: "message" }), state: "pending", at: Date.now() });
+    line(1, "legacy-1", "m1");
+    line(2, "legacy-2", "m3");
+    await tail(s);
+    expect((await s.w.q("select body from core.comments where task_id = $1", [task])).length).toBe(1);
+    const [pending] = await s.w.q("select events from core.summon_claims where state = 'pending'");
+    expect(pending.events).toContain("3");
+  });
+
+  test("an unrestricted scope carries as an account with no approved list", async () => {
+    const s = await setup();
+    s.mini.insert(KERNEL, "event_scopes", { connection: CONN, resources: JSON.stringify("*"), at: Date.now() });
+    await s.w.q("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'test', 'watcher', 'src_test', now()) on conflict do nothing", [s.w.ws]);
+    await sourceScopes(s.ctx);
+    expect((await s.w.q("select approved from core.source_accounts where source = 'test'"))[0].approved).toBeNull();
   });
 
   test("accounts import not live with their approved scopes", async () => {
