@@ -1,34 +1,26 @@
-import type { SourceDecl } from "@aidenhq/core-sdk";
+import type { Json, SourceDecl } from "@aidenhq/core-sdk";
+import { compareMappers, portedEvents, tableRows, type Diff, type Output } from "./compare-mappers.ts";
 import type { SourceWorld } from "./source-world.ts";
 
-// What the legacy module's ingest wrote on a synthetic scenario (rows per table and the event ids it posted), committed
-// beside the port as `<scenario>.legacy.json`, so CI compares the port against it without any legacy code.
-export type Golden = { tables: Record<string, Record<string, unknown>[]>; events: string[] };
+// A ported run against what the legacy module's ingest wrote on the same synthetic scenario (a committed golden,
+// `<scenario>.legacy.json`, so CI needs no legacy code), compared as complete sets by the phase's comparator.
 
-const keyOf = (key: string[], row: Record<string, unknown>) => key.map((k) => String(row[k])).join("\u0000");
+export const EMPTY: Diff = { tables: {}, events: { missing: [], extra: [] } };
 
-// Complete key sets in both directions and every vendor column of every row; empty means equal.
-export async function diffGolden(decl: SourceDecl, w: SourceWorld, golden: Golden): Promise<string[]> {
-  const out: string[] = [];
-  for (const t of decl.tables) {
-    const got = new Map((await w.rows(t.name)).map((r) => [keyOf(t.key, r), r]));
-    const want = new Map((golden.tables[t.name] ?? []).map((r) => [keyOf(t.key, r), r]));
-    for (const k of want.keys()) if (!got.has(k)) out.push(`${t.name}: missing ${k.replaceAll("\u0000", "/")}`);
-    for (const k of got.keys()) if (!want.has(k)) out.push(`${t.name}: extra ${k.replaceAll("\u0000", "/")}`);
-    for (const [k, r] of want) {
-      const g = got.get(k);
-      if (!g) continue;
-      for (const c of Object.keys(t.cols)) {
-        // The store holds a time as Postgres reads it, so the legacy file's offset spellings compare as the same instant.
-        const norm = (v: unknown) => (t.cols[c] === "timestamptz" && typeof v === "string" && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : (v ?? null));
-        const a = JSON.stringify(norm(g[c]));
-        const b = JSON.stringify(norm(r[c]));
-        if (a !== b) out.push(`${t.name} ${k.replaceAll("\u0000", "/")} ${c}: ${a} (port) vs ${b} (legacy)`);
-      }
-    }
-  }
-  const events = (await w.events()).map((e) => String(e.source_id)).sort();
-  for (const e of golden.events) if (!events.includes(e)) out.push(`event missing ${e}`);
-  for (const e of events) if (!golden.events.includes(e)) out.push(`event extra ${e}`);
-  return out;
+// Times as Postgres spells them and as a vendor does are the same instant: both sides are written as ISO text.
+function normalize(decl: SourceDecl, out: Output): Output {
+  const times = new Map(decl.tables.map((t) => [t.name, Object.entries(t.cols).filter(([, type]) => type === "timestamptz").map(([c]) => c)]));
+  const fix = (v: Json): Json => (typeof v === "string" && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : v);
+  return {
+    events: out.events,
+    tables: Object.fromEntries(
+      Object.entries(out.tables).map(([name, t]) => [name, { key: t.key, rows: t.rows.map((r) => Object.fromEntries(Object.entries(r).map(([c, v]) => [c, times.get(name)?.includes(c) ? fix(v) : v]))) }]),
+    ),
+  };
+}
+
+export async function diffLegacy(decl: SourceDecl, w: SourceWorld, legacy: Output): Promise<Diff> {
+  const q = w.w.db.owner.pool;
+  const ported: Output = { tables: await tableRows(q, `src_${decl.name}`, decl.tables, w.w.ws), events: await portedEvents(q, w.w.ws, w.connection) };
+  return compareMappers(normalize(decl, legacy), normalize(decl, ported));
 }

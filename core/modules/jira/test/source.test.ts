@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
+import { readGolden } from "../../../test/fixtures/compare-mappers.ts";
 import { portSuite, withWorld, type PortSuite } from "../../../test/fixtures/port-suite.ts";
 import relations from "./tapes/relations.legacy.json" with { type: "json" };
-import golden from "./tapes/scenario.legacy.json" with { type: "json" };
+
 import { jira } from "../src/source.ts";
 import { jiraVendor, T0 } from "./vendor.ts";
 
+const golden = readGolden(new URL("./tapes/scenario.legacy.json", import.meta.url).pathname);
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
 const suite: PortSuite<ReturnType<typeof jiraVendor>> = {
@@ -73,6 +75,8 @@ test("the changelog queue reads an issue whose updated moved, once", () =>
     v.fill(4);
     await w.connect();
     await w.settle();
+    // The queue runs beside the issues scope, so a pass later it holds what the issues scope wrote.
+    await w.advance(20 * MIN);
     const reads = (key: string) => w.requests.filter((r) => r.tool === "listJiraIssueChangelogs" && r.args.issueIdOrKey === key).length;
     expect([reads("BULK-1"), reads("BULK-2")]).toEqual([1, 1]);
     v.touch("BULK-1", 5 * MIN);

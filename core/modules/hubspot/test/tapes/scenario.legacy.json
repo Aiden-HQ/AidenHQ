@@ -1,158 +1,193 @@
 {
  "tables": {
-  "users": [
-   {
-    "user_id": "11",
-    "display_name": "Ann Lee",
-    "email": "ann@acme.com",
-    "is_bot": false
-   },
-   {
-    "user_id": "12",
-    "display_name": "Bo",
-    "email": null,
-    "is_bot": false
-   }
-  ],
-  "pipeline": [
-   {
-    "pipeline_id": "p1",
-    "label": "Sales",
-    "display_order": 0
-   }
-  ],
-  "deal_stage": [
-   {
-    "stage_id": "s1",
-    "label": "Qualified",
-    "pipeline": "p1",
-    "display_order": 0,
-    "probability": 0.2,
-    "is_closed": false,
-    "is_won": false
-   },
-   {
-    "stage_id": "s2",
-    "label": "Closed won",
-    "pipeline": "p1",
-    "display_order": 1,
-    "probability": 1,
-    "is_closed": true,
-    "is_won": true
-   }
-  ],
-  "contact": [
-   {
-    "contact_id": "2",
-    "email": "c2@x.com",
-    "first_name": "F2",
-    "last_name": "L",
-    "job_title": "CTO",
-    "lifecycle_stage": "lead",
-    "lead_status": null,
-    "owner_id": "11",
-    "company_ids": [],
-    "created_at_src": "2026-11-25T12:00:00.000Z",
-    "source_updated_at": "2026-11-26T12:00:00.000Z",
-    "url": "https://app.hubspot.com/contacts/1/contacts/2"
-   },
-   {
-    "contact_id": "1",
-    "email": "c1@x.com",
-    "first_name": "F1",
-    "last_name": "L",
-    "job_title": "CTO",
-    "lifecycle_stage": "customer",
-    "lead_status": null,
-    "owner_id": "11",
-    "company_ids": [],
-    "created_at_src": "2026-12-05T12:30:00.000Z",
-    "source_updated_at": "2026-12-06T12:30:00.000Z",
-    "url": "https://app.hubspot.com/contacts/1/contacts/1"
-   },
-   {
-    "contact_id": "4",
-    "email": "c4@x.com",
-    "first_name": "F4",
-    "last_name": "L",
-    "job_title": "CTO",
-    "lifecycle_stage": "lead",
-    "lead_status": null,
-    "owner_id": "11",
-    "company_ids": [],
-    "created_at_src": "2026-12-05T12:40:00.000Z",
-    "source_updated_at": "2026-12-06T12:40:00.000Z",
-    "url": "https://app.hubspot.com/contacts/1/contacts/4"
-   }
-  ],
-  "company": [
-   {
-    "company_id": "7",
-    "name": "Acme",
-    "domain": "acme.com",
-    "industry": "SAAS",
-    "lifecycle_stage": null,
-    "owner_id": "11",
-    "employees": 250,
-    "annual_revenue": 1500000,
-    "created_at_src": "2026-09-07T12:00:00.000Z",
-    "source_updated_at": "2026-12-04T12:00:00.000Z",
-    "url": "https://app.hubspot.com/contacts/1/companies/7"
-   }
-  ],
-  "deal": [
-   {
-    "deal_id": "21",
-    "name": "Deal 21",
-    "pipeline": "p1",
-    "stage": "s2",
-    "amount": 1200.5,
-    "currency": "USD",
-    "close_date": "2027-01-05T12:00:00.000Z",
-    "owner_id": "11",
-    "company_ids": [],
-    "contact_ids": [],
-    "created_at_src": "2026-12-05T12:50:00.000Z",
-    "source_updated_at": "2026-12-06T12:50:00.000Z",
-    "url": "https://app.hubspot.com/contacts/1/deals/21"
-   }
-  ],
-  "activity": [
-   {
-    "activity_id": "notes:31",
-    "type": "note",
-    "subject": null,
-    "body": "Note 31",
-    "body_truncated": false,
-    "direction": null,
-    "status": null,
-    "owner_id": "11",
-    "occurred_at": "2026-12-04T12:00:00.000Z",
-    "contact_ids": [],
-    "company_ids": [],
-    "deal_ids": [],
-    "created_at_src": "2026-12-04T12:00:00.000Z",
-    "source_updated_at": "2026-12-04T12:00:00.000Z",
-    "url": "https://app.hubspot.com/contacts/1/notes/31"
-   },
-   {
-    "activity_id": "tasks:41",
-    "type": "task",
-    "subject": "Call back",
-    "body": null,
-    "body_truncated": false,
-    "direction": null,
-    "status": "NOT_STARTED",
-    "owner_id": "11",
-    "occurred_at": "2026-12-05T12:00:00.000Z",
-    "contact_ids": [],
-    "company_ids": [],
-    "deal_ids": [],
-    "created_at_src": "2026-12-05T12:00:00.000Z",
-    "source_updated_at": "2026-12-05T12:00:00.000Z",
-    "url": "https://app.hubspot.com/contacts/1/tasks/41"
-   }
-  ]
+  "activity": {
+   "key": [
+    "activity_id"
+   ],
+   "rows": [
+    {
+     "activity_id": "notes:31",
+     "type": "note",
+     "subject": null,
+     "body": "Note 31",
+     "body_truncated": false,
+     "direction": null,
+     "status": null,
+     "owner_id": "11",
+     "occurred_at": "2026-12-04T12:00:00.000Z",
+     "contact_ids": [],
+     "company_ids": [],
+     "deal_ids": [],
+     "created_at_src": "2026-12-04T12:00:00.000Z",
+     "source_updated_at": "2026-12-04T12:00:00.000Z",
+     "url": "https://app.hubspot.com/contacts/1/notes/31"
+    },
+    {
+     "activity_id": "tasks:41",
+     "type": "task",
+     "subject": "Call back",
+     "body": null,
+     "body_truncated": false,
+     "direction": null,
+     "status": "NOT_STARTED",
+     "owner_id": "11",
+     "occurred_at": "2026-12-05T12:00:00.000Z",
+     "contact_ids": [],
+     "company_ids": [],
+     "deal_ids": [],
+     "created_at_src": "2026-12-05T12:00:00.000Z",
+     "source_updated_at": "2026-12-05T12:00:00.000Z",
+     "url": "https://app.hubspot.com/contacts/1/tasks/41"
+    }
+   ]
+  },
+  "company": {
+   "key": [
+    "company_id"
+   ],
+   "rows": [
+    {
+     "company_id": "7",
+     "name": "Acme",
+     "domain": "acme.com",
+     "industry": "SAAS",
+     "lifecycle_stage": null,
+     "owner_id": "11",
+     "employees": 250,
+     "annual_revenue": 1500000,
+     "created_at_src": "2026-09-07T12:00:00.000Z",
+     "source_updated_at": "2026-12-04T12:00:00.000Z",
+     "url": "https://app.hubspot.com/contacts/1/companies/7"
+    }
+   ]
+  },
+  "contact": {
+   "key": [
+    "contact_id"
+   ],
+   "rows": [
+    {
+     "contact_id": "1",
+     "email": "c1@x.com",
+     "first_name": "F1",
+     "last_name": "L",
+     "job_title": "CTO",
+     "lifecycle_stage": "customer",
+     "lead_status": null,
+     "owner_id": "11",
+     "company_ids": [],
+     "created_at_src": "2026-12-05T12:30:00.000Z",
+     "source_updated_at": "2026-12-06T12:30:00.000Z",
+     "url": "https://app.hubspot.com/contacts/1/contacts/1"
+    },
+    {
+     "contact_id": "2",
+     "email": "c2@x.com",
+     "first_name": "F2",
+     "last_name": "L",
+     "job_title": "CTO",
+     "lifecycle_stage": "lead",
+     "lead_status": null,
+     "owner_id": "11",
+     "company_ids": [],
+     "created_at_src": "2026-11-25T12:00:00.000Z",
+     "source_updated_at": "2026-11-26T12:00:00.000Z",
+     "url": "https://app.hubspot.com/contacts/1/contacts/2"
+    },
+    {
+     "contact_id": "4",
+     "email": "c4@x.com",
+     "first_name": "F4",
+     "last_name": "L",
+     "job_title": "CTO",
+     "lifecycle_stage": "lead",
+     "lead_status": null,
+     "owner_id": "11",
+     "company_ids": [],
+     "created_at_src": "2026-12-05T12:40:00.000Z",
+     "source_updated_at": "2026-12-06T12:40:00.000Z",
+     "url": "https://app.hubspot.com/contacts/1/contacts/4"
+    }
+   ]
+  },
+  "deal": {
+   "key": [
+    "deal_id"
+   ],
+   "rows": [
+    {
+     "deal_id": "21",
+     "name": "Deal 21",
+     "pipeline": "p1",
+     "stage": "s2",
+     "amount": 1200.5,
+     "currency": "USD",
+     "close_date": "2027-01-05T12:00:00.000Z",
+     "owner_id": "11",
+     "company_ids": [],
+     "contact_ids": [],
+     "created_at_src": "2026-12-05T12:50:00.000Z",
+     "source_updated_at": "2026-12-06T12:50:00.000Z",
+     "url": "https://app.hubspot.com/contacts/1/deals/21"
+    }
+   ]
+  },
+  "deal_stage": {
+   "key": [
+    "stage_id"
+   ],
+   "rows": [
+    {
+     "stage_id": "s1",
+     "label": "Qualified",
+     "pipeline": "p1",
+     "display_order": 0,
+     "probability": 0.2,
+     "is_closed": false,
+     "is_won": false
+    },
+    {
+     "stage_id": "s2",
+     "label": "Closed won",
+     "pipeline": "p1",
+     "display_order": 1,
+     "probability": 1,
+     "is_closed": true,
+     "is_won": true
+    }
+   ]
+  },
+  "pipeline": {
+   "key": [
+    "pipeline_id"
+   ],
+   "rows": [
+    {
+     "pipeline_id": "p1",
+     "label": "Sales",
+     "display_order": 0
+    }
+   ]
+  },
+  "users": {
+   "key": [
+    "user_id"
+   ],
+   "rows": [
+    {
+     "user_id": "11",
+     "display_name": "Ann Lee",
+     "email": "ann@acme.com",
+     "is_bot": false
+    },
+    {
+     "user_id": "12",
+     "display_name": "Bo",
+     "email": null,
+     "is_bot": false
+    }
+   ]
+  }
  },
  "events": []
 }

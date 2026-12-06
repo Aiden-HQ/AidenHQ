@@ -1,6 +1,7 @@
 import type { SourceImpl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
-import { diffGolden, type Golden } from "./golden.ts";
+import type { Output } from "./compare-mappers.ts";
+import { diffLegacy, EMPTY } from "./golden.ts";
 import { sourceWorld, type SourceWorld, type Vendor } from "./source-world.ts";
 
 // The tests every ported source meets (plan phase 4, Tasks 8-13): its relations match the legacy DDL's, a scripted
@@ -15,7 +16,7 @@ export type PortSuite<V extends { answer(tool: string, args: Record<string, unkn
   at: Date;
   // The scenario: connects, lets passes run and changes the vendor between them.
   play(w: SourceWorld, v: V): Promise<void>;
-  golden: Golden;
+  golden: Output;
   relations: Relations;
   features?: string[];
   settings?: Record<string, string>;
@@ -40,7 +41,7 @@ export function portSuite<V extends { answer(tool: string, args: Record<string, 
   test("same input, same rows and events as legacy", () =>
     withWorld(s, async (w, v) => {
       await s.play(w, v);
-      expect(await diffGolden(decl, w, s.golden)).toEqual([]);
+      expect(await diffLegacy(decl, w, s.golden)).toEqual(EMPTY);
     }), 120_000);
   test("second replay changes nothing", () =>
     withWorld(s, async (w, v) => {
@@ -59,7 +60,7 @@ export function portSuite<V extends { answer(tool: string, args: Record<string, 
       async (w, v) => {
         await s.play(w, v);
         expect(calls).toBeGreaterThan(7);
-        expect(await diffGolden(decl, w, s.golden)).toEqual([]);
+        expect(await diffLegacy(decl, w, s.golden)).toEqual(EMPTY);
       },
       { wrap: (vendor) => (tool, args) => (++calls === 7 ? (() => { throw new Error("the vendor connection dropped"); })() : vendor(tool, args)) },
     );

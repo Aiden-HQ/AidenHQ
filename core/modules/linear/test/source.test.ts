@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
+import { readGolden } from "../../../test/fixtures/compare-mappers.ts";
 import { portSuite, withWorld, type PortSuite } from "../../../test/fixtures/port-suite.ts";
 import relations from "./tapes/relations.legacy.json" with { type: "json" };
-import golden from "./tapes/scenario.legacy.json" with { type: "json" };
+
 import { linear } from "../src/source.ts";
 import { linearVendor, T0 } from "./vendor.ts";
 
+const golden = readGolden(new URL("./tapes/scenario.legacy.json", import.meta.url).pathname);
 const MIN = 60_000;
 const suite: PortSuite<ReturnType<typeof linearVendor>> = {
   module: "linear",
@@ -32,7 +34,7 @@ test("with bulk ingest off, only what Intake and the people matching need is kep
     expect((await w.rows("users")).length).toBe(2);
     expect(await w.rows("project")).toEqual([]);
     expect(await w.rows("cycle")).toEqual([]);
-    expect((await w.events()).map((e) => String(e.source_id)).sort()).toEqual(golden.events);
+    expect((await w.events()).map((e) => `linear:${String(e.source_id)}`).sort()).toEqual(golden.events);
   }, { bulk: false }), 120_000);
 
 test("with only the apps platform enabled, people are kept and no table else", () =>
@@ -41,5 +43,5 @@ test("with only the apps platform enabled, people are kept and no table else", (
     expect((await w.rows("users")).length).toBe(2);
     expect(await w.rows("issue")).toEqual([]);
     // Events for subscribers do not depend on which tables are kept.
-    expect((await w.events()).map((e) => String(e.source_id)).sort()).toEqual(golden.events);
+    expect((await w.events()).map((e) => `linear:${String(e.source_id)}`).sort()).toEqual(golden.events);
   }, { bulk: false }), 120_000);

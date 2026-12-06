@@ -1,10 +1,12 @@
 import { test, expect } from "bun:test";
+import { readGolden } from "../../../test/fixtures/compare-mappers.ts";
 import { portSuite, withWorld, type PortSuite } from "../../../test/fixtures/port-suite.ts";
 import relations from "./tapes/relations.legacy.json" with { type: "json" };
-import golden from "./tapes/scenario.legacy.json" with { type: "json" };
+
 import { notion } from "../src/source.ts";
 import { notionVendor, T0 } from "./vendor.ts";
 
+const golden = readGolden(new URL("./tapes/scenario.legacy.json", import.meta.url).pathname);
 const MIN = 60_000;
 const suite: PortSuite<ReturnType<typeof notionVendor>> = {
   module: "notion",

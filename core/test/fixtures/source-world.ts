@@ -110,6 +110,7 @@ export async function sourceWorld(o: {
     w,
     requests,
     now,
+    connection: o.connection,
     connect: () => api.connect(w.ws, o.connection, "acct"),
     settle,
     scopes,
