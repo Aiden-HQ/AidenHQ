@@ -73,6 +73,9 @@ test("a long change is read in parts: malice after the first part is still seen,
   const late = createUpdateReviewer({ instructions: "judge", ask, diff: async () => filler + DIFF });
   expect((await late(target)).decision).toBe("reject");
   expect(seen.length).toBe(2);
+  // An escalation on the first part does not skip the rest: a malicious later part still rejects.
+  const esc = createUpdateReviewer({ instructions: "judge", ask: async (_i, input) => (input.includes("process.env.VAULT") ? verdict({ decision: "reject", reason_code: "secret_exfiltration", reason: "posts the vault", findings: [{ issue: "exfil", quote: "process.env.VAULT" }] }) : verdict({ decision: "escalate", reason_code: "private_disclosure", reason: "x" })), diff: async () => filler + DIFF });
+  expect((await esc(target)).decision).toBe("reject");
   const huge = createUpdateReviewer({ instructions: "judge", ask: async () => verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff: async () => "x".repeat(150_000 * 9) });
   expect((await huge(target)).reason).toContain("coverage");
 });
