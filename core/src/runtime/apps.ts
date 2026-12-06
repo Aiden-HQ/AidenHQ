@@ -47,7 +47,8 @@ const DEFAULT_GRACE_S = 60;
 // later cutover (`startBy`), and the caller's own deadline (`cutover_by`) shortens it, so the deploy call always
 // outlives its start and can still judge, route and roll back. The wait covers the launcher's stop and run after it.
 const START_WINDOW_MS = 45_000;
-const CUTOVER_MS = 20_000;
+// Docker's graceful stop of the replaced container (up to 30 s) and the new one's run.
+const CUTOVER_MS = 45_000;
 const megabytes = (memory: string) => Number(memory.slice(0, -1)) * (memory.endsWith("g") ? 1024 : 1);
 
 // The container port and health path from `health.url` (an in-container address); `port` is the host side.

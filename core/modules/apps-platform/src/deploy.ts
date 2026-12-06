@@ -17,13 +17,13 @@ const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : nu
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const POLL_MS = 2_000;
 // One operation's budget inside its 180 s tool call. A generation must cut over, and finish its health wait, early enough
-// to leave `reserveS` (RESERVE_S for a rollback after it; ROUTE_S to route or stop it); a rollback needs ROLLBACK_MIN_S.
+// to leave `reserveS`: RESERVE_S for a rollback after it, CLEANUP_S to route or stop it (a stop may take 30 s) and record
+// the outcome. A slow pull eats into the first wait; deploys that build or pull large images belong in their own step.
 const BUDGET_MS = 170_000;
-const RESERVE_S = 60;
-const ROUTE_S = 5;
-const ROLLBACK_MIN_S = 20;
+const RESERVE_S = 80;
+const CLEANUP_S = 35;
 // The kernel's start may run this long past its cutover deadline (the launcher's stop and run).
-const CUTOVER_S = 20;
+const CUTOVER_S = 45;
 // A claim older than this belongs to a call that is long gone (a tool call lasts at most 180 s).
 const CLAIM_STALE_S = 300;
 
@@ -133,8 +133,8 @@ async function recover(ctx: HostApi, name: string, failed: Outcome, o: { shorter
   if (!failed.started) return { ok: false, app: name, gen: failed.gen, detail: failed.detail };
   const good = await healthy(ctx, name, failed.gen);
   // Too little of the call left to judge a rollback: the failed generation stops and the incident says so.
-  const time = (o.endsAt - Date.now()) / 1000 >= ROLLBACK_MIN_S;
-  const back = good && time ? await run(ctx, name, { image: good.image, sha: good.sha, kind: "rollback", ...o, reserveS: ROUTE_S }) : undefined;
+  const time = (o.endsAt - Date.now()) / 1000 >= CLEANUP_S + CUTOVER_S + 5;
+  const back = good && time ? await run(ctx, name, { image: good.image, sha: good.sha, kind: "rollback", ...o, reserveS: CLEANUP_S }) : undefined;
   if (!back?.healthy) {
     // The last generation that started: a rollback the launcher refused leaves the failed one in place.
     const last = back?.started ? back : failed;
