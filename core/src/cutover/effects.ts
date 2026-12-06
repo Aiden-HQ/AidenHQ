@@ -5,9 +5,9 @@ import { waitName } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
 import { AgentId, TaskId, WriteId, type Actor, type Authority, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
-import { createTask, enqueue, remind, wake, type W } from "../work/index.ts";
+import { createTask, enqueue, remind, wake, type W, type WorkDeps } from "../work/index.ts";
 import type { ImportedWrite, PreparedWrite } from "../writes/index.ts";
-import { approvalCarries, decidedByOwner, isKernelRecord, mappedKind, spendCutoff } from "./decide.ts";
+import { approvalCarries, decidedByOwner, decodeRecord, isKernelRecord, mappedKind, spendCutoff } from "./decide.ts";
 import { KIND, listed, mapped } from "./idmap.ts";
 import { TOOL_RENAMES } from "./map.ts";
 import { legacyTime, openSqlite, type Sqlite } from "./legacy.ts";
@@ -24,6 +24,7 @@ const LANES = ["data/modules/chat-lane/lane/lane.sqlite", "data/modules/owner-ch
 // Legacy filed a record for a week: decided within it or not at all.
 const TTL_MS = 7 * 86_400_000;
 const REMINDER = "This is a reminder carried over from before the cutover. Post what it says on the task this is part of with core__report, then close this task with core__task_close and end with exactly NO_REPLY.";
+const OWED = "You owe the owner an answer to the question below, asked before the cutover. Answer it now with core__report on this task, then close this task with core__task_close and end with exactly NO_REPLY.";
 const SYSTEM: Actor = { kind: "system" };
 const json = <T extends z.ZodType>(schema: T) => z.string().transform((s) => schema.parse(JSON.parse(s)));
 
@@ -32,11 +33,12 @@ const Record = z.object({
   id: z.string(),
   kind: z.string(),
   args: json(z.unknown()),
-  targets: json(z.looseObject({ account: z.string().optional() })),
+  targets: json(z.record(z.string(), z.unknown())),
   requester: json(Requester),
   task: z.string(),
   state: z.string(),
   review: z.string().nullable(),
+  decided_at: z.string().nullable().transform((x) => (x === null ? null : new Date(x))),
   decided_by: z.string().nullable(),
   via: z.string().nullable(),
   outcome: z.string().nullable().transform((s) => (s === null ? null : z.looseObject({ ok: z.boolean().optional(), text: z.string().optional() }).parse(JSON.parse(s)))),
@@ -44,11 +46,15 @@ const Record = z.object({
   updated_at: z.string().transform((s) => new Date(s)),
 });
 type LegacyRecord = z.infer<typeof Record>;
+const accountOf = (r: LegacyRecord): string | undefined => (typeof r.targets["account"] === "string" ? r.targets["account"] : undefined);
+const Fact = z.object({ actor: z.string() });
+const JobAuthority = z.object({ scope: z.unknown().optional(), tools: z.record(z.string(), z.array(z.string())).optional() });
 const Wake = z.object({ key: z.string(), task: z.string(), agent: z.string(), cause: z.string(), at: legacyTime, state: z.string(), job: z.string().nullable(), until: legacyTime.nullable() });
-const Job = z.object({ id: z.string(), task: z.string(), agent: z.string(), state: z.string(), authority: z.string().nullable(), progress: z.string() });
+const Job = z.object({ id: z.string(), task: z.string(), agent: z.string(), state: z.string(), wake: z.string().nullable(), authority: z.string().nullable(), progress: z.string() });
+const Envelope = z.object({ kind: z.string(), text: z.string(), task: z.string().optional() });
 const Notify = z.object({ id: z.number(), msg: z.string() });
 const Move = z.object({ issue_id: z.string(), date: z.string() });
-const Lane = z.object({ id: z.number(), agent: z.string().nullable(), due_at: legacyTime.nullable(), note: z.string().nullable() });
+const Lane = z.object({ id: z.number(), agent: z.string().nullable(), due_at: legacyTime.nullable(), note: z.string().nullable(), task: z.string().nullable() });
 const Owed = z.object({ id: z.number(), agent: z.string().nullable(), kind: z.string().nullable(), ask: z.string().nullable(), due_at: legacyTime.nullable(), task: z.string().nullable() });
 
 const needWork = (ctx: StepCtx) => {
@@ -83,7 +89,7 @@ const authorityOf = (decidedBy: string | null): Authority => (decidedByOwner(dec
 /** The request of a terminal record, as history: no ports, no signing, nothing to send. */
 const historyRequest = (connection: string, tool: string, r: LegacyRecord): PreparedWrite => {
   const args: unknown = r.args;
-  const account = r.targets.account;
+  const account = accountOf(r);
   return { kind: "request", call: { connection, tool, args }, account, args, rendered: undefined, digest: writeDigest({ connection, tool, account, args }), signed: null };
 };
 
@@ -114,14 +120,18 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
   });
   const { agent, task } = refs;
   if (!agent || !task) return void (await store.tx((tx) => drop(tx, "its task or agent was not carried")()));
-  const kind = mappedKind(r.kind, TOOL_RENAMES);
+  const mappedTo = mappedKind(r.kind, TOOL_RENAMES);
   const lost = (why: string) => `A write you had asked about before the cutover (${r.kind}) could not be carried over: ${why}. Nothing was sent.`;
-  if ("kind" in kind) return void (await store.tx((tx) => drop(tx, kind.why, lost(kind.why))()));
-  const call = { connection: kind.connection, tool: kind.tool };
-  const expires = new Date(r.created_at.getTime() + TTL_MS);
+  // A write that may have been sent is reconciled whatever the new core can do with its tool now, so it needs no sendable request.
+  const delivery = r.state === "claimed" || r.state === "unknown";
+  const history = LAST_TERMINAL.has(r.state);
+  if ("kind" in mappedTo && !delivery && !history) return void (await store.tx((tx) => drop(tx, mappedTo.why, lost(mappedTo.why))()));
+  const call = "kind" in mappedTo ? { connection: "legacy", tool: r.kind } : mappedTo;
+  // The deadline is the legacy store's: a week from the last decision, else from filing.
+  const expires = new Date((r.decided_at ?? r.created_at).getTime() + TTL_MS);
   const now = ctx.now();
   // History: a finished record keeps its place as a terminal write; no work, no decision.
-  if (LAST_TERMINAL.has(r.state)) {
+  if (history) {
     if (r.updated_at.toISOString().slice(0, 10) < spendCutoff(now)) return void (counts.dropped["history older than the ledger window"] = (counts.dropped["history older than the ledger window"] ?? 0) + 1);
     await store.tx(async (tx) => {
       const state = r.state === "done" ? "delivered" : r.state === "failed" ? "failed" : "cancelled";
@@ -131,12 +141,13 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
     return void counts.imported++;
   }
   // The request exactly as the new core would send it, built outside any transaction (the ports may call the module host).
-  const prep = await writes.prepareImported(ws, { ...call, args: r.args, agentName: refs.name });
+  const prep = delivery ? historyRequest(call.connection, call.tool, r) : await writes.prepareImported(ws, { ...call, args: r.args, agentName: refs.name });
   if (prep.kind === "refused") return void (await store.tx((tx) => drop(tx, prep.why, lost(prep.why))()));
-  const carries = r.state === "approved" ? approvalCarries({ tool: r.kind, args: r.args, account: r.targets.account, expiresAt: expires }, { tool: `${call.connection}.${call.tool}`, args: prep.args, account: prep.account }, now, TOOL_RENAMES) : undefined;
+  const carries = r.state === "approved" ? approvalCarries({ tool: r.kind, args: r.args, targets: r.targets, account: accountOf(r), expiresAt: expires }, { tool: `${call.connection}.${call.tool}`, args: prep.args, account: prep.account }, now, TOOL_RENAMES) : undefined;
   // `claimed` and `unknown` may have reached the vendor: never sent again. Everything the owner was asked about stays asked; an approval carries only when it provably covers this request.
   // A record the legacy reviewer had not decided is reviewed now by the AI, like any write without an attempt; one the owner was asked about stays asked.
-  const plan = r.state === "claimed" || r.state === "unknown" ? ("delivery" as const) : r.state === "review" ? ("review" as const) : carries === true ? ("resume" as const) : ("decision" as const);
+  // An approval by the reviewer is not the owner's consent: it is reviewed again now, as an unreviewed record is.
+  const plan = delivery ? ("delivery" as const) : r.state === "review" || (r.state === "approved" && !decidedByOwner(r.decided_by)) ? ("review" as const) : carries === true ? ("resume" as const) : ("decision" as const);
   const id = WriteId.parse(randomUUID());
   const decisionId = randomUUID();
   const freshAsk = r.state === "approved" || expires.getTime() <= now.getTime();
@@ -172,7 +183,7 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
       authority,
       state: plan === "delivery" ? "unknown" : plan === "resume" || plan === "review" ? "intent" : "awaiting_decision",
       ...(decision ? { decision } : {}),
-      legacyRequest: { kind: r.kind, ...(r.review ? { reviewReason: r.review } : {}), account: r.targets.account, decidedBy: r.decided_by, via: r.via, expiresAt: expires.toISOString(), state: r.state, carried: carries === undefined ? undefined : carries === true ? true : carries.why },
+      legacyRequest: { kind: r.kind, ...(r.review ? { reviewReason: r.review } : {}), account: accountOf(r), decidedBy: r.decided_by, via: r.via, expiresAt: expires.toISOString(), state: r.state, carried: carries === undefined ? undefined : carries === true ? true : carries.why },
       at: r.created_at,
     });
     await obligation(tx, ws, { key, store: KERNEL, state: `records.${r.state}`, disposition: "imported", task: self, payload: { kind: "write", plan, write: id } });
@@ -198,11 +209,14 @@ async function kernelRecord(ctx: StepCtx, r: LegacyRecord): Promise<void> {
 }
 
 async function importRecords(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<void> {
-  const rows = db.rows(Record, "select id, kind, args, targets, requester, task, state, review, decided_by, via, outcome, created_at, updated_at from records order by created_at, id");
+  const rows = db.rows(Record, "select id, kind, args, targets, requester, task, state, review, decided_at, decided_by, via, outcome, created_at, updated_at from records order by created_at, id");
   counts.legacy += rows.length;
   for (const r of rows) {
     if (isKernelRecord(r.requester)) await kernelRecord(ctx, r);
-    else await importRecord(ctx, r, counts);
+    else {
+      const d = decodeRecord(r);
+      await importRecord(ctx, { ...r, kind: d.kind, args: d.args, targets: d.targets }, counts);
+    }
   }
 }
 
@@ -213,21 +227,26 @@ async function importOwed(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<voi
   const { store, ws } = ctx;
   const now = ctx.now();
   const wakes = db.rows(Wake, "select key, task, agent, cause, at, state, job, until from wakes order by at");
-  const jobs = db.rows(Job, "select id, task, agent, state, authority, progress from jobs where state in ('admitted', 'running') order by at");
+  const jobs = db.rows(Job, "select id, task, agent, state, wake, authority, progress from jobs where state in ('admitted', 'running') order by at");
   counts.legacy += wakes.length + jobs.length;
   if (wakes.length + jobs.length) needWork(ctx);
   for (const wk of wakes) {
-    if (!(wk.state === "open" || (wk.state === "claimed" && wk.job === null))) continue;
     const key = `import:wake:${wk.key}`;
+    // A claimed wake whose job is live is covered by that job's own interruption.
+    if (wk.state === "claimed" && wk.job !== null) {
+      await store.tx((tx) => obligation(tx, ws, { key, store: KERNEL, state: "wakes.claimed", disposition: "history", payload: { why: "covered by its job" } }));
+      continue;
+    }
+    if (wk.state !== "open" && wk.state !== "claimed") continue;
     await store.tx(async (tx) => {
       const agent = await agentOf(tx, ws, wk.agent);
       const task = await taskOf(tx, ws, wk.task);
       if (!agent || !task) return void (await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "history", payload: { why: "its task or agent was not carried" } }));
-      const authority: Authority = wk.cause.startsWith("owner") ? "owner" : "external";
+      const authority = await wakeAuthority(tx, ws, db, wk.key);
       const w: W = { ...needWork(ctx), tx, ws };
       // A timed wake keeps its time: it never fires early. Any other is owed now.
-      if (wk.until && wk.until.getTime() > now.getTime()) await wake(w, { agent, task, due: wk.until, note: wk.cause, key, sender: SYSTEM, authority });
-      else await enqueue(w, { agent, task, key, input: { sender: SYSTEM, authority, body: { kind: "import.wake", cause: wk.cause } } });
+      // One delivery path whenever the tail runs: a wake with no time, or one already due, fires at once after reopen.
+      await wake(w, { agent, task, due: wk.until && wk.until.getTime() > now.getTime() ? wk.until : now, note: wk.cause, key, sender: SYSTEM, authority });
       await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "imported", task, payload: { due: wk.until?.toISOString() ?? null } });
       counts.imported++;
     });
@@ -238,7 +257,11 @@ async function importOwed(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<voi
       const agent = await agentOf(tx, ws, j.agent);
       const task = await taskOf(tx, ws, j.task);
       if (!agent || !task) return void (await obligation(tx, ws, { key, store: KERNEL, state: `jobs.${j.state}`, disposition: "history" }));
-      await enqueue({ ...needWork(ctx), tx, ws }, { agent, task, key, input: { sender: SYSTEM, authority: j.authority === "owner" ? "owner" : "external", body: { ...interrupted("a run was interrupted by the cutover"), job: j.id, progress: j.progress } } });
+      // The job's frozen scope (a recipe's tools) stays its scope; its sender's authority is its waking wake's.
+      const frozen = JobAuthority.safeParse(j.authority === null ? {} : JSON.parse(j.authority));
+      const scope = frozen.success && frozen.data.scope !== undefined ? Object.entries(frozen.data.tools ?? {}).flatMap(([c, ts]) => ts.map((t) => `${c}.${t}`)) : undefined;
+      const authority = j.wake ? await wakeAuthority(tx, ws, db, j.wake) : "external";
+      await enqueue({ ...needWork(ctx), tx, ws }, { agent, task, key, ...(scope ? { tools: scope } : {}), input: { sender: SYSTEM, authority, body: { ...interrupted("a run was interrupted by the cutover"), job: j.id, progress: j.progress } } });
       await obligation(tx, ws, { key, store: KERNEL, state: `jobs.${j.state}`, disposition: "imported", task });
       counts.imported++;
     });
@@ -253,11 +276,36 @@ async function importOwed(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<voi
   counts.legacy += notices.length;
   for (const n of notices) {
     await store.tx(async (tx) => {
-      await recordNotice(tx, ws, { source: "import", key: `notify:${n.id}`, actor: SYSTEM, notice: { kind: "info", text: n.msg.slice(0, 4_000) } });
+      // The queue holds each notice as the kernel's JSON envelope: its words, its urgency and the task it was about.
+      const env = Envelope.parse(JSON.parse(n.msg));
+      const text = env.text;
+      const task = env.task ? await taskOf(tx, ws, env.task) : undefined;
+      await recordNotice(tx, ws, { source: "import", key: `notify:${n.id}`, actor: SYSTEM, ...(task ? { task } : {}), notice: { kind: env.kind === "alert" ? "alert" : "info", text: text.slice(0, 4_000) } });
       await obligation(tx, ws, { key: `import:notify:${n.id}`, store: KERNEL, state: "owner_notify.unsent", disposition: "imported" });
       counts.imported++;
     });
   }
+}
+
+/** A wake is the owner's when its opening fact names an account the import carried (only the owner's), else external. */
+async function wakeAuthority(tx: Tx, ws: WorkspaceId, db: Sqlite, key: string): Promise<Authority> {
+  const fact = db.rows(Fact, "select actor from facts where type = 'wake.opened' and subject = ? order by seq desc limit 1", `wake:${key}`)[0];
+  const account = fact?.actor.startsWith("account:") ? fact.actor.slice("account:".length) : undefined;
+  return account && (await mapped(tx, ws, KIND.user, account)) ? "owner" : "external";
+}
+
+/** The agent's chat task, made (waiting on the owner, as a chat is) when the cutover is the first to need it. */
+async function chatOf(tx: Tx, ws: WorkspaceId, work: WorkDeps, agent: AgentId): Promise<TaskId> {
+  const { rows } = await tx.query("select key, chat_task from core.agents where workspace_id = $1 and id = $2", [ws, agent]);
+  const have = rows[0]?.chat_task;
+  if (have) return TaskId.parse(have);
+  const key = z.string().parse(rows[0]?.key);
+  const chat = await createTask({ ...work, tx, ws }, {
+    title: "Chat", assignee: { agent }, by: SYSTEM, authority: "owner", markers: [`chat:${key}`], effect: { key: `import:chat:${agent}`, item: `import:chat:${agent}` },
+    waiting: { kind: "reply", wait: "import:chat", requester: { kind: "owner" } },
+  });
+  await tx.query("update core.agents set chat_task = $3 where workspace_id = $1 and id = $2", [ws, agent, chat]);
+  return chat;
 }
 
 /** The owner's planned days carried by the Board's scheduled moves: the task's `plan_on`. */
@@ -291,20 +339,20 @@ async function importLanes(ctx: StepCtx, counts: Counts): Promise<void> {
     try {
       const cols = (t: string) => new Set(db.rows(z.object({ name: z.string() }), `select name from pragma_table_info('${t}')`).map((c) => c.name));
       // The chat lane marks a wake finished with `done_at`; the owner channel's older lane has only `fired_at`.
-      const wakes = db.rows(Lane, `select id, agent, due_at, note from lane_wakes where ${cols("lane_wakes").has("done_at") ? "done_at" : "fired_at"} is null`);
+      const wakes = db.rows(Lane, `select id, agent, due_at, note, task from lane_wakes where ${cols("lane_wakes").has("done_at") ? "done_at" : "fired_at"} is null`);
       const owed = db.rows(Owed, `select id, agent, kind, ask, due_at, ${cols("lane_owed").has("task") ? "task" : "null as task"} from lane_owed where done_at is null`);
       counts.legacy += wakes.length + owed.length;
-      const remindOn = async (tx: Tx, key: string, ref: string | null, due: Date | null, note: string, taskRef?: string | null) => {
+      const remindOn = async (tx: Tx, o: { key: string; state: string; ref: string | null; due: Date | null; note: string; body?: string; taskRef?: string | null }) => {
+        const { key, ref, due, note, taskRef } = o;
         const agent = await agentOf(tx, ws, ref);
         const named = await taskOf(tx, ws, taskRef);
-        const chat = agent ? (await tx.query("select chat_task from core.agents where workspace_id = $1 and id = $2", [ws, agent])).rows[0]?.chat_task : undefined;
-        const parent = named ?? (chat ? TaskId.parse(chat) : undefined);
-        if (!agent || !parent) return void (await obligation(tx, ws, { key, store: rel, state: "lane", disposition: "history", payload: { why: "no chat or task to remind on" } }));
-        await remind({ ...needWork(ctx), tx, ws }, { agent, parent, due: due ?? now, note, key, body: `${REMINDER}\n\nThe reminder: ${note}`, check: parent, by: SYSTEM, authority: "owner" });
-        await obligation(tx, ws, { key, store: rel, state: "lane", disposition: "imported", task: parent });
+        const parent = named ?? (agent ? await chatOf(tx, ws, needWork(ctx), agent) : undefined);
+        if (!agent || !parent) return void (await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "history", payload: { why: "no chat or task to remind on" } }));
+        await remind({ ...needWork(ctx), tx, ws }, { agent, parent, due: due ?? now, note, key, body: o.body ?? `${REMINDER}\n\nThe reminder: ${note}`, check: parent, by: SYSTEM, authority: "owner" });
+        await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "imported", task: parent });
         counts.imported++;
       };
-      for (const w of wakes) await store.tx((tx) => remindOn(tx, `import:lane-wake:${n}:${w.id}`, w.agent, w.due_at, w.note ?? "A reminder from before the cutover"));
+      for (const w of wakes) await store.tx((tx) => remindOn(tx, { key: `import:lane-wake:${n}:${w.id}`, state: "lane_wakes.open", ref: w.agent, due: w.due_at, note: w.note ?? "A reminder from before the cutover", taskRef: w.task }));
       for (const o of owed) {
         const key = `import:lane-owed:${n}:${o.id}`;
         await store.tx(async (tx) => {
@@ -312,13 +360,17 @@ async function importLanes(ctx: StepCtx, counts: Counts): Promise<void> {
             const text = (o.ask ?? "").slice(0, 4_000) || "A message from before the cutover";
             // A scheduled message keeps its time: the agent is woken at `due_at` to say it. One already due is sent now.
             const agent = await agentOf(tx, ws, o.agent);
-            const chat = agent ? (await tx.query("select chat_task from core.agents where workspace_id = $1 and id = $2", [ws, agent])).rows[0]?.chat_task : undefined;
+            const chat = agent ? await chatOf(tx, ws, needWork(ctx), agent) : undefined;
             if (agent && chat && o.due_at && o.due_at.getTime() > now.getTime())
-              await wake({ ...needWork(ctx), tx, ws }, { agent, task: TaskId.parse(chat), due: o.due_at, note: `Tell the owner now, exactly as written, with core__notify: ${text}`, key, sender: SYSTEM, authority: "owner" });
+              await wake({ ...needWork(ctx), tx, ws }, { agent, task: chat, due: o.due_at, note: `Tell the owner now, exactly as written, with core__notify: ${text}`, key, sender: SYSTEM, authority: "owner" });
             else await recordNotice(tx, ws, { source: "import", key: `lane:${n}:${o.id}`, actor: SYSTEM, notice: { kind: "info", text } });
             await obligation(tx, ws, { key, store: rel, state: "lane_owed.open", disposition: "imported", payload: { due: o.due_at?.toISOString() ?? null } });
             counts.imported++;
-          } else await remindOn(tx, key, o.agent, o.due_at, o.ask ?? "A follow-up from before the cutover", o.kind === "task" ? o.task : null);
+          } else {
+            const ask = o.ask ?? "A follow-up from before the cutover";
+            // A continuation is an answer still owed: the agent finishes it. A task check looks in on the named task.
+            await remindOn(tx, { key, state: "lane_owed.open", ref: o.agent, due: o.due_at, note: ask, taskRef: o.kind === "task" ? o.task : null, ...(o.kind === "continue" ? { body: `${OWED}\n\nThe question: ${ask}` } : {}) });
+          }
         });
       }
     } finally {

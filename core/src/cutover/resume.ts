@@ -34,10 +34,10 @@ const WAITING = new Set(["awaiting_owner", "expired", "not_approved", "in_flight
 /** The loop body for every task but an import self-task, which runs its obligation instead. */
 export function importBody(store: Store, loop: AttemptBody): AttemptBody {
   return async (a) => {
-    const marker = await store.pool.query("select marker from core.task_markers where workspace_id = $1 and task_id = $2 and marker like $3", [a.ws, a.task, `${MARKER}%`]);
-    if (!marker.rows[0]) return loop(a);
-    const row = await store.pool.query("select payload from cutover.obligations where workspace_id = $1 and key = $2", [a.ws, `import:write:${String(marker.rows[0].marker).slice(MARKER.length)}`]);
-    const payload = Payload.parse(row.rows[0]?.payload);
+    // The self-task's own obligation, by its task id: a task a caller marked `import:write:` is an ordinary task.
+    const row = await store.pool.query("select payload from cutover.obligations where workspace_id = $1 and task_id = $2 and key like $3", [a.ws, a.task, `${MARKER}%`]);
+    if (!row.rows[0]) return loop(a);
+    const payload = Payload.parse(row.rows[0].payload);
     const out = await a.tool("import:resume", { resume: WriteId.parse(payload.write) });
     const parent = await store.pool.query("select parent_id from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task]);
     const on = TaskId.safeParse(parent.rows[0]?.parent_id);

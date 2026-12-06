@@ -155,15 +155,37 @@ describe("cutover effects", () => {
 
   test("carried approval expires at the claim", async () => {
     const s = await setup();
-    // Seven days less two seconds old: it carries at import and is past its deadline by the claim.
-    rec(s, { id: "e1", state: "approved", decided_by: "account:owner", created: new Date(Date.now() - 7 * 86_400_000 + 2_000).toISOString() });
+    rec(s, { id: "e1", state: "approved", decided_by: "account:owner" });
     await importObligations(s.ctx);
     expect((await writeOf(s, "e1")).state).toBe("intent");
-    await new Promise((r) => setTimeout(r, 2_500));
+    // The deadline passes after the import and before the claim.
+    await s.w.q("update core.decisions set expires_at = now() - interval '1 second' where write_id = $1", [(await writeOf(s, "e1")).id]);
     await s.reopen();
     await until("the owner is asked again", async () => (await writeOf(s, "e1")).state === "awaiting_decision");
     expect(s.calls).toEqual([]);
     expect((await s.w.q("select state from core.decisions where write_id = $1", [(await writeOf(s, "e1")).id]))[0].state).toBe("pending");
+  });
+
+  test("an ordinary connection write is unwrapped, and a bound revision needs a fresh decision", async () => {
+    const s = await setup();
+    const env = (extra: object) => ({ connection: "chat", tool: "send", arguments: { text: SIGNED }, ...extra });
+    rec(s, { id: "c1", kind: "conn.tool", args: env({}), state: "approved", decided_by: "account:owner" });
+    rec(s, { id: "c2", kind: "conn.tool", args: env({ revision: "r7" }), state: "approved", decided_by: "account:owner" });
+    await importObligations(s.ctx);
+    expect([(await writeOf(s, "c1")).connection, (await writeOf(s, "c1")).tool, (await writeOf(s, "c1")).state]).toEqual(["chat", "send", "intent"]);
+    expect((await writeOf(s, "c2")).state).toBe("awaiting_decision");
+  });
+
+  test("an approval by the reviewer is reviewed again, and an uncertain delivery survives a vanished tool", async () => {
+    const s = await setup();
+    rec(s, { id: "rv2", state: "approved", decided_by: "reviewer:ai" });
+    rec(s, { id: "gone", state: "claimed", kind: "old.thing" });
+    await importObligations(s.ctx);
+    const [dec] = await s.w.q("select 1 from core.decisions where write_id = $1", [(await writeOf(s, "rv2")).id]);
+    expect(dec).toBeUndefined();
+    expect((await writeOf(s, "rv2")).origin.request.state).toBe("approved");
+    expect((await writeOf(s, "gone")).state).toBe("unknown");
+    expect(s.calls).toEqual([]);
   });
 
   test("kernel records are never carried", async () => {
@@ -197,13 +219,13 @@ describe("cutover effects", () => {
     s.mini.insert(KERNEL, "wakes", { key: "w2", task: "pc-task", agent: "pc-ada", cause: "hold:pc-task", at, state: "open", until: at + 86_400_000 });
     s.mini.insert(KERNEL, "wakes", { key: "w3", task: "pc-task", agent: "pc-ada", cause: "done", at, state: "done" });
     s.mini.insert(KERNEL, "wait_holds", { task: "pc-task", agent: "pc-ada", until: at + 86_400_000, at });
-    s.mini.insert(KERNEL, "owner_notify", { id: 1, msg: "heads up", at, taken: null });
+    s.mini.insert(KERNEL, "owner_notify", { id: 1, msg: JSON.stringify({ kind: "alert", text: "heads up" }), at, taken: null });
     s.mini.insert(BOARD, "scheduled_moves", { issue_id: "pc-task", date: "2026-12-20", bucket: "today", position: "1", created_at: "x", parked: 1 });
     await importObligations(s.ctx);
     await importObligations(s.ctx);
     const [timed] = await s.w.q("select due_at from core.wakes where key = 'import:wake:w2'");
     expect(timed.due_at.getTime()).toBeGreaterThan(Date.now() + 80_000_000);
-    expect((await s.w.q("select 1 from core.inputs where key = 'import:wake:w1'")).length).toBe(1);
+    expect((await s.w.q("select 1 from core.wakes where key = 'import:wake:w1'")).length).toBe(1);
     expect((await s.w.q("select plan_on::text p from core.tasks where id = $1", [s.task]))[0].p).toBe("2026-12-20");
     const rows = await s.w.q("select disposition, legacy_state from cutover.obligations order by key");
     expect(rows.every((r) => r.disposition !== null)).toBe(true);

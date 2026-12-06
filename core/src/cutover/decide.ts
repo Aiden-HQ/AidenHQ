@@ -150,9 +150,29 @@ export function parentsFirst<T extends { id: string; parent: string | null }>(ro
 /** JSON with sorted keys, so two equal values compare equal however their keys were ordered. */
 const canon = (v: unknown): string => {
   if (Array.isArray(v)) return `[${v.map(canon).join(",")}]`;
-  if (v && typeof v === "object") return `{${Object.keys(v).sort().flatMap((k) => ((v as Record<string, unknown>)[k] === undefined ? [] : [`${JSON.stringify(k)}:${canon((v as Record<string, unknown>)[k])}`])).join(",")}}`;
+  if (v && typeof v === "object")
+    return `{${Object.entries(v)
+      .filter(([, x]) => x !== undefined)
+      .sort(([x], [y]) => (x < y ? -1 : 1))
+      .map(([k, x]) => `${JSON.stringify(k)}:${canon(x)}`)
+      .join(",")}}`;
   return JSON.stringify(v ?? null);
 };
+
+/** The legacy kind of an ordinary connection tool call: its real connection, tool and arguments travel inside `args`. */
+export const CONN_TOOL = "conn.tool";
+const ConnTool = z.object({ connection: z.string(), tool: z.string(), arguments: z.unknown().optional() }).loose();
+/**
+ * A legacy record as the call it asked for: an ordinary connection write unwrapped from its `conn.tool` envelope, with
+ * the bindings the envelope carried (a connection revision, an upstream destination) as `targets`.
+ */
+export function decodeRecord(r: { kind: string; args: unknown; targets: Record<string, unknown> }): { kind: string; args: unknown; targets: Record<string, unknown> } {
+  if (r.kind !== CONN_TOOL) return r;
+  const c = ConnTool.safeParse(r.args);
+  if (!c.success) return r;
+  const { connection, tool, arguments: args, ...bound } = c.data;
+  return { kind: `${connection}.${tool}`, args: args ?? {}, targets: { ...r.targets, ...bound } };
+}
 
 /** The new tool a legacy write kind (`<connection>.<tool>`) maps to, through `TOOL_RENAMES`. */
 export const mappedKind = (kind: string, renames: Record<string, string>): { connection: string; tool: string } | Refusal => {
@@ -177,7 +197,9 @@ export function approvalCarries(
   if (legacy.expiresAt.getTime() <= now.getTime()) return { why: "expired" };
   if ((renames[legacy.tool] ?? legacy.tool) !== prepared.tool) return { why: legacy.tool in renames ? "tool" : "unprovable" };
   if (canon(legacy.args ?? null) !== canon(prepared.args ?? null)) return { why: "args" };
-  // The new core binds a write's targets inside its arguments, so they are compared only when both sides name them.
+  // A binding beyond the account (a target revision, a destination) has no counterpart in the new request: it cannot be proved equal.
+  const bound = Object.keys(legacy.targets ?? {}).filter((k) => k !== "account");
+  if (bound.length && prepared.targets === undefined) return { why: "unprovable" };
   if (legacy.targets !== undefined && prepared.targets !== undefined && canon(legacy.targets) !== canon(prepared.targets)) return { why: "targets" };
   if ((legacy.account ?? "") !== (prepared.account ?? "")) return { why: "account" };
   return true;

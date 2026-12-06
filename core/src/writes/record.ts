@@ -74,7 +74,7 @@ const WriteRow = z.object({
   id: WriteId,
   task_id: TaskId.nullable(),
   agent_id: AgentId.nullable(),
-  origin: z.object({ kind: z.string() }).loose().nullable(),
+  origin: z.object({ kind: z.string(), request: z.object({ state: z.string().optional(), reviewReason: z.string().optional() }).loose().optional() }).loose().nullable(),
   attempt_id: z.string().nullable(),
   claimed_by: z.string().nullable(),
   connection: z.string(),
@@ -496,6 +496,14 @@ export function createWrites(d: WriteDeps) {
     const recheck = (f: Rules, detach: boolean) => async (tx: Tx, w: WriteRow): Promise<Refusal | { kind: "decision"; id: string } | undefined> => {
       // A write a self-task holds is claimed only by that task's attempt; any other caller leaves it untouched.
       if (w.wait_task && w.wait_task !== ref.task) return refuse("stale_authority", "a self-task holds this write");
+      // An imported write is sent only while its legacy task still holds it and any carried approval is still in date,
+      // checked under the claim, not only when the resume began.
+      if (w.origin?.kind === "import") {
+        const own = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status in ('open', 'waiting_owner') for share", [a.ws, w.task_id, w.agent_id]);
+        if (!own.rowCount) return refuse("stale_authority", "the task this write was approved on has been reassigned or closed");
+        const lapsed = await tx.query("select 1 from core.decisions where workspace_id = $1 and write_id = $2 and digest = $3 and state = 'approved' and expires_at <= now()", [a.ws, w.id, w.digest]);
+        if (lapsed.rowCount) return refuse("stale_authority", "the approval carried from before the cutover has expired");
+      }
       const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool });
       if (v.kind === "refused") return v;
       if (!sameRules(v, f)) return changed();
@@ -557,7 +565,7 @@ export function createWrites(d: WriteDeps) {
             const ok = await tx.query("select 1 from core.decisions where workspace_id = $1 and write_id = $2 and digest = $3 and state = 'approved'", [a.ws, id, w.digest]);
             if (!ok.rowCount) {
               const asked = await tx.query("select 1 from core.decisions where workspace_id = $1 and write_id = $2", [a.ws, id]);
-              const unreviewed = imported && (w.origin as { request?: { state?: unknown } } | null)?.request?.state === "review" && !asked.rowCount;
+              const unreviewed = imported && w.origin?.request?.state === "review" && !asked.rowCount;
               if (!unreviewed) return refuse("not_approved", "the owner has not approved this write");
               return { kind: "review", ...(w.rules ?? { access: v.access, review: v.review, ...(v.rule ? { rule: v.rule } : {}), signs: v.signs }) };
             }
@@ -587,10 +595,10 @@ export function createWrites(d: WriteDeps) {
             store.tx(async (tx) => {
               const w = await loadWrite(tx, a.ws, id);
               const t = await tx.query("select title, body from core.tasks where workspace_id = $1 and id = $2", [a.ws, w.task_id]);
-              const reason = (w.origin as { request?: { reviewReason?: unknown } } | null)?.request?.reviewReason;
+              const reason = w.origin?.request?.reviewReason;
               return { w, task: t.rows[0], reason };
             }).then(({ w, task, reason }) =>
-              d.review({ write: recordOf(w), authority: w.authority, inputs: [{ sender: { kind: "system" }, authority: w.authority, body: { kind: "import.review", task, ...(typeof reason === "string" ? { legacyReason: reason } : {}) } }], ref }),
+              d.review({ write: recordOf(w), authority: w.authority, inputs: [{ sender: { kind: "system" }, authority: w.authority, body: { kind: "import.review", task, ...(reason ? { legacyReason: reason } : {}) } }], ref }),
             ),
           ),
         );
@@ -619,8 +627,16 @@ export function createWrites(d: WriteDeps) {
           return ToolResultOut.parse(outcome);
         }
       }
-      const out = await a.step(`${name}:effect`, () => send(a.ws, id, agent, recheck(f, false), a.attempt));
-      if (out.kind === "decision") throw new Error(`write ${id} was escalated again after the owner approved it`);
+      let out = await a.step(`${name}:effect`, () => send(a.ws, id, agent, recheck(f, false), a.attempt));
+      if (out.kind === "decision") {
+        // Only an imported write that never had an owner decision can be held by the current autonomy here (an AI approval
+        // under a stricter setting): the self-task's run waits for the owner like any run, then sends.
+        if (f.kind !== "review") throw new Error(`write ${id} was escalated again after the owner approved it`);
+        const go = await decided(`${name}:gate`, out.id);
+        if (go !== "go") return go;
+        out = await a.step(`${name}:effect:approved`, () => send(a.ws, id, agent, recheck(f, false), a.attempt));
+        if (out.kind === "decision") throw new Error(`write ${id} was escalated again after the owner approved it`);
+      }
       if (out.kind !== "unknown") return out;
       // Its delivery is unknown: this self-task now holds that, and the owner's word reopens it. A resolution that won the
       // race is the result instead.
