@@ -1,4 +1,4 @@
-// The board's page structure, as axe reads it: a tablist holds only tabs, the Modules page has a main landmark
+// The board's page structure, as axe reads it: the Modules page has a main landmark
 // with the tile grid under an h2 (never an h3 straight under the h1), and the Agents list carries no table roles, so no
 // aria-level sits on a role="row" outside a treegrid and every cell is a direct child of its row.
 import { afterEach, describe, expect, it, vi } from "bun:test";
@@ -6,7 +6,6 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { CrewView } from "../src/Agents";
 import { ModulesView } from "../src/Modules";
-import { BoardTabs, type TaskBoard } from "../src/TaskTools";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -46,13 +45,6 @@ const server = (routes: Record<string, unknown>) =>
     return { ok: hit !== undefined, status: hit ? 200 : 404, text: async () => JSON.stringify(hit ? hit[1] : { error: `no route ${path}` }) };
   });
 
-const savedBoard = () =>
-  ({
-    tab: "day", setTab: () => {}, layout: "day", setLayout: () => {}, filters: {}, setFilters: () => {}, groupBy: "none", setGroupBy: () => {},
-    views: [{ id: "v1", name: "Mine", rev: 1, spec: { layout: "day", filters: {}, groupBy: "none" } }],
-    view: null, select: () => {}, dirty: false, saveNew: async () => {}, update: async () => {}, rename: async () => {},
-    remove: async () => {}, conflict: null, reload: () => {}, spec: { layout: "day", filters: {}, groupBy: "none" },
-  }) as unknown as TaskBoard;
 
 const module = {
   name: "github", title: "GitHub", description: "Repos and pull requests.", agents: [], requires: [], marketplace: "official", tier: "official", state: "on",
@@ -75,21 +67,6 @@ const expectTableSemanticsHonest = (el: HTMLElement) => {
 };
 
 describe("the board's page structure", () => {
-  it("a tablist holds only tabs: + Save board sits beside the strip, inside the boards row", async () => {
-    const el = await mount(createElement(BoardTabs, { tb: savedBoard(), ready: true, mobile: false, saveSignal: 0, counts: { mine: 0, work: 0 } }));
-    const tablist = el.querySelector('[role="tablist"]')!;
-    expect(tablist).not.toBeNull();
-    // Every child is a tab, whether the tab is the element itself or sits inside a wrapper.
-    expect([...tablist.children].length).toBeGreaterThan(0);
-    for (const child of tablist.children) expect(child.matches('[role="tab"], [role="tab"] *') || child.querySelector('[role="tab"]')).toBeTruthy();
-    expect(tablist.querySelectorAll('[role="tab"]').length).toBeGreaterThan(0);
-    const add = [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => /Save board/.test(b.textContent ?? ""))!;
-    expect(add).toBeTruthy();
-    expect(tablist.contains(add)).toBe(false);
-    expect(add.closest(".tt-boards")).toBe(el.querySelector(".tt-boards"));
-    expectTableSemanticsHonest(el);
-  });
-
   it("ModulesView is a main landmark, and the tile grid sits under an h2, not straight under the h1", async () => {
     stubGlobal("EventSource", FakeEventSource);
     stubGlobal("fetch", server({

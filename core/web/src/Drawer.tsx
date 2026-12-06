@@ -1,1349 +1,234 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { usePoll } from "./settings-ui";
-import { FeatureCostStrip } from "./FeatureCost";
-import { LineageStrip, useLineage } from "./Lineage";
-import { api, asIssue } from "./api";
-import { QUERIES, useQuery } from "./queries";
-import { Avatar, Chips, CloseIcon, CrewAvatar, MergeMenu, MoveMenu, Plan, SnoozeMenu, memberIssue } from "./components";
-import { Markdown } from "./markdown";
-import { SkeletonLines } from "./Skeleton";
-import { BUCKETS, BUCKET_NAMES, type Assignee, type Board, type Bucket, type CommentView, type CrewState, type IssueView, type Label, type Milestone, type Models, type Update } from "./types";
-import { MAX_FILE, PRIORITIES, PRIORITY_NAMES, ago, dayDate, elapsed, fileSize, runTime, handleOf, shortName, todayIn, when, stampOpts } from "./util";
+// The task page (#/t/<id or identifier>): a task's actions, facts, description, sub-tasks, the cards waiting on it, files, its
+// repeat, attempts and the thread with a comment box. Over the page it was opened from; Escape or the close button goes back.
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ApprovalCard } from "./ApprovalCard";
+import { AssignPicker } from "./AssignPicker";
+import { AssignTrigger } from "./AssignTrigger";
+import { CloseIcon } from "./components";
+import { useEvents } from "./events";
+import { BUCKETS, prefixOf, tasksApi, type Board, type IssueView, type TaskPlan } from "./kernel-tasks";
+import { assignable, personOf, shortName } from "./own-tasks";
 import { ScheduleField, specFromWords } from "./ScheduleField";
-import { DEFAULT_TIME } from "@aidenhq/sdk/schedule";
-import { ModelPicker, StatusDot, safeHref, type StatusTone } from "./ui";
-import { bare, prefixOf, shortId } from "./shared/model-catalog";
-import { useModelCatalog } from "./useModelCatalog";
+import { cronText } from "./settings-format";
+import { LaterButton, MergeButton, TaskBody } from "./Tasks";
+import type { TasksState, Toast } from "./tasks-state";
+import { Button } from "./ui";
+import { Icon } from "./ui/icons";
+import { ago, fileSize, when } from "./util";
 
-const signedOut = () => undefined;
+const MAX_FILE = 25 * 1024 * 1024;
+const DEFAULT_TIME = 9 * 60;
 
-interface Props {
-  refId: string;
-  /** An agent's part of the task to open on. */
-  focus?: string;
-  board: Board;
-  onClose: () => void;
-  onChanged: () => void;
-  onMove: (id: string, bucket: Bucket) => Promise<void>;
-  /** Into Backlog now, back on top of Today on the date. */
-  onSnooze: (id: string, date: string) => Promise<void>;
-  toast: (text: string, action?: { label: string; run: () => void }) => void;
-}
-
-export function Drawer({ refId, focus, board, onClose, onChanged, onMove, onSnooze, toast }: Props) {
+export function TaskPage({ refId, t, onClose, toast, mobile }: { refId: string; t: TasksState; onClose: () => void; toast: Toast; mobile: boolean }) {
   const [issue, setIssue] = useState<IssueView | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const live = useRef(true);
-  // The board refreshes every few seconds with a new assignees list; reading it through a ref keeps
-  // `load` (and the effect below) stable, so the open task isn't blanked and rebuilt on every refresh.
-  const assignees = useRef(board.assignees);
-  assignees.current = board.assignees;
-
-  const load = useCallback(async () => {
-    try {
-      const v = await api.issue(refId);
-      if (!live.current) return;
-      // An agent's part of a task opens as that agent's tab on the task.
-      if (v.parent && assignees.current.some((a) => a.kind !== "me" && a.key === v.assignee)) {
-        location.replace(`#/t/${v.parent.identifier}/${v.identifier}`);
-        return;
-      }
-      setIssue(v), setError("");
-    } catch (e) {
-      if (live.current) setError((e as Error).message);
-    }
-  }, [refId]);
-
+  const [assign, setAssign] = useState<HTMLElement | null>(null);
+  // A task the board holds is read by its id at once; any other reference (an old link) is looked up first.
+  const known = t.board ? [...BUCKETS.flatMap((b) => t.board!.buckets[b]), ...t.board.work, ...t.board.done].find((c) => c.id === refId || c.identifier === refId)?.id : undefined;
+  const load = useCallback(() => (known ? tasksApi.task(known) : tasksApi.find(refId)).then((v) => (setIssue(v), setError("")), (e: Error) => setError(e.message)), [refId, known]);
+  useEffect(() => void load(), [load]);
+  useEvents(["tasks", "approvals"], load, issue?.id);
+  // Opening a task reads it: its unread mark goes.
+  const id = issue?.id;
+  useEffect(() => void (id && tasksApi.read(id).catch(() => {})), [id]);
+  const ref = useRef<HTMLElement>(null);
   useEffect(() => {
-    live.current = true;
-    setIssue(null);
-    void load();
-    return () => {
-      live.current = false;
+    ref.current?.focus({ preventScroll: true });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open], .popover, .ap-scrim")) return;
+      const el = e.target as HTMLElement;
+      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") return el.blur();
+      e.preventDefault();
+      onClose();
     };
-  }, [load]);
-  usePoll(load, 6000);
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
-  /** Saves a change to the task; false when it failed (the toast says why). */
-  async function update(u: Update, note?: string): Promise<boolean> {
-    if (!issue) return false;
+  const board = t.board;
+  const run = async (what: string, f: () => Promise<unknown>, said?: string) => {
     setBusy(true);
     try {
-      setIssue(asIssue(await api.update(issue.id, u)));
-      onChanged();
-      if (note) toast(note);
-      return true;
+      await f();
+      if (said) toast(said);
+      await load();
+      void t.reload();
     } catch (e) {
-      toast(`Couldn't save: ${(e as Error).message}`);
-      return false;
+      toast(`Couldn't ${what}: ${(e as Error).message}`);
     } finally {
       setBusy(false);
     }
-  }
-
-  async function setStatus(status: "todo" | "in_progress" | "done" | "cancelled") {
-    if (!issue) return;
-    const before = issue.status;
-    if (!(await update({ status }))) return;
-    if (status === "done" || status === "cancelled") {
-      toast(`${issue.identifier} ${status === "done" ? "done" : "cancelled"}`, { label: "Undo", run: () => void api.update(issue.id, { status: before === "in_progress" ? "in_progress" : "todo" }).then(onChanged, (e) => toast(`Couldn't undo: ${(e as Error).message}`)) });
-      onClose();
-    }
-  }
-
+  };
+  const open = !!issue && assignable(issue);
+  const owner = issue && board ? personOf(board.assignees, issue.assignee) : undefined;
+  const failed = !!issue && !!board?.work.find((c) => c.id === issue.id)?.failed;
+  const mine = issue?.assignee === "me";
   return (
     <div className="drawer-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-      <aside className="drawer task-drawer" role="dialog" aria-label="Task">
-        {!issue ? (
-          <>
-            {/* Loading or a failed read: the phone has no bottom bar here, so the close control is the only way back. */}
-            <header className="drawer-head">
-              <button className="icon-btn" aria-label="Close" title="Close (Esc)" onClick={onClose}>
-                <CloseIcon />
-              </button>
-              <span className="ident">{refId}</span>
-            </header>
-            <div className="drawer-loading">{error ? `Couldn't load ${refId}: ${error}` : <SkeletonLines lines={6} />}</div>
-          </>
-        ) : (
-          <IssueBody issue={issue} focus={focus} board={board} busy={busy} update={update} setStatus={setStatus} onClose={onClose} onMove={onMove} onSnooze={onSnooze} reload={load} onChanged={onChanged} toast={toast} setIssue={setIssue} />
-        )}
+      <aside ref={ref} tabIndex={-1} className="drawer task-drawer tp-page" role="dialog" aria-label={issue?.title ?? "Task"}>
+        <header className="drawer-head">
+          <span className="ident" title="The task's reference">{issue?.identifier ?? refId}</span>
+          <span className="spacer" />
+          {issue && open && (
+            <>
+              <Button variant="primary" disabled={busy} onClick={() => void run("update", () => tasksApi.close(issue.id, "done"), "Done")}><Icon name="check" size={14} /> Done</Button>
+              {mine && board && <LaterButton card={issue} t={t} board={board} />}
+              {mine && board && <MergeButton card={issue} targets={BUCKETS.flatMap((b) => board.buckets[b])} onPick={(into) => void t.actions.merge(issue, into).then(onClose)} />}
+              {failed && <Button disabled={busy} onClick={() => void run("retry", () => tasksApi.retry(issue.id), "Trying again")}>Try again</Button>}
+              <Button disabled={busy} onClick={() => void run("dismiss", () => tasksApi.close(issue.id, "cancelled"), "Dismissed")}>Dismiss</Button>
+            </>
+          )}
+          {issue && !open && !issue.mergedInto && <Button disabled={busy} onClick={() => void run("reopen", () => tasksApi.reopen(issue.id), "Reopened")}>Reopen</Button>}
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><CloseIcon /></button>
+        </header>
+        <div className="drawer-scroll">
+          {error && <p className="alert">{error}</p>}
+          {!issue && !error && <p className="drawer-loading">Loading…</p>}
+          {issue && (
+            <div className="tk-d">
+              <h2 className="tk-title">{issue.title}</h2>
+              {issue.mergedInto && <p className="tk-dwait calm">Merged into <a href={`#/t/${issue.mergedInto.identifier}`}>{issue.mergedInto.title}</a></p>}
+              {issue.waiting?.toOwner && <p className="tk-dwait">{issue.waiting.kind === "decision" ? "A card waits on you" : issue.waiting.kind === "delivery" ? "Did it arrive? Say on Home" : "Waiting on your reply"} · {ago(issue.waiting.since)}</p>}
+              <dl className="tk-fields">
+                <div><dt>Assignee</dt><dd>{owner && open ? <AssignTrigger who={owner} open={!!assign} label={`Reassign, now ${shortName(owner)}`} onOpen={setAssign} /> : owner ? shortName(owner) : "Nobody"}</dd></div>
+                {issue.scheduled && <div><dt>Planned</dt><dd>{new Date(`${issue.scheduled.date}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</dd></div>}
+                <div><dt>Created</dt><dd>{when(issue.createdAt)}</dd></div>
+              </dl>
+              {open && <Fields issue={issue} busy={busy} plan={(p) => run("save", () => tasksApi.plan(issue.id, p), "Saved")} />}
+              {issue.decisions.length > 0 && (
+                <section className="tk-area">
+                  <h3>Waiting on your decision</h3>
+                  <ul className="approval-list">{issue.decisions.map((d) => <ApprovalCard key={d.id} d={d} open={(task) => (location.hash = `#/t/${task}`)} inline unfold />)}</ul>
+                </section>
+              )}
+              {issue.assignee !== "me" && issue.assignee && board && <Repeats issue={issue} zone={board.timezone} busy={busy} save={(cron, tz) => run("save", () => tasksApi.recurring(issue.id, cron, tz), "Repeats saved")} />}
+              {open && board && <SubTask issue={issue} board={board} busy={busy} add={(title, to) => run("add", () => tasksApi.create({ title, assignee: to, parent: issue.id }), "Sub-task added")} />}
+              <Files issue={issue} busy={busy} attach={(f) => run("attach", () => tasksApi.attach(issue.id, f), `Attached ${f.name}`)} />
+              {issue.attempts.length > 0 && (
+                <section className="tk-area">
+                  <h3>Runs</h3>
+                  <ul className="tk-runs">
+                    {issue.attempts.map((a) => (
+                      <li key={a.id}>
+                        <a href={`#/r/${a.id}`}>{a.agent}</a> <span className={a.state === "failed" ? "bad" : undefined}>{a.state}</span> <small>{ago(a.startedAt)}</small>
+                        {a.why && <small className="tk-why">{a.why}</small>}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              <TaskBody issue={issue} prefix={prefixOf(board)} toast={toast} onChanged={() => void load().then(() => t.reload())} />
+            </div>
+          )}
+        </div>
       </aside>
+      {assign && issue && board && <AssignPicker card={issue} anchor={assign} board={board} mobile={mobile} onAssign={(to, note) => void t.actions.assign(issue, to, note).then(load)} onClose={() => setAssign(null)} />}
     </div>
   );
 }
 
-interface BodyProps {
-  issue: IssueView;
-  focus?: string;
-  board: Board;
-  busy: boolean;
-  update: (u: Update, note?: string) => Promise<boolean>;
-  setStatus: (s: "todo" | "in_progress" | "done" | "cancelled") => Promise<void>;
-  onClose: () => void;
-  onMove: (id: string, bucket: Bucket) => Promise<void>;
-  onSnooze: Props["onSnooze"];
-  reload: () => Promise<void>;
-  onChanged: () => void;
-  toast: Props["toast"];
-  setIssue: (v: IssueView) => void;
-}
+const PRIORITIES = [["none", "No priority"], ["low", "Low"], ["medium", "Normal"], ["high", "High"], ["urgent", "Urgent"]] as const;
 
-type Member = IssueView["crew"][number];
-
-/**
- * The task: an Overview (description, files, the crew, and the team chat that stays on the task) and a tab per
- * agent with a direct chat. Settings live behind Details.
- */
-function IssueBody({ issue, focus, board, busy, update, setStatus, onClose, onMove, onSnooze, reload, onChanged, toast, setIssue }: BodyProps) {
-  const closed = issue.status === "done" || issue.status === "cancelled";
-  const editable = issue.editable;
-  const mine = issue.assignee === "me";
-  const lineage = useLineage(issue.identifier, signedOut);
-  const [bucket, setBucket] = useState<Bucket | null>(issue.bucket);
-  useEffect(() => setBucket(issue.bucket), [issue.bucket]);
-  const focused = focus && issue.crew.find((m) => m.issues.some((i) => i.identifier === focus))?.agent;
-  // A task an agent owns opens on that agent's conversation (its replies live there, not on the Overview).
-  const owner = !mine && (issue.crew.find((m) => m.agent === issue.assignee) ?? issue.crew[0])?.agent;
-  const [tab, setTab] = useState<string>(focused || owner || "overview");
-  useEffect(() => {
-    if (focused) setTab(focused);
-  }, [focused]);
-  const [details, setDetails] = useState(false);
-  const [adding, setAdding] = useState(false);
-  const member = issue.crew.find((m) => m.agent === tab);
-  const pick = (t: string, crew = issue.crew) => {
-    setTab(t);
-    setAdding(false);
-    history.replaceState(null, "", t === "overview" ? `#/t/${issue.identifier}` : `#/t/${issue.identifier}/${memberIssue(crew.find((m) => m.agent === t)!)}`);
-  };
-  const who = (key: string) => board.assignees.find((a) => a.key === key);
-  // A message that @-mentioned another agent went to their chat: open it once the crew shows it.
-  const [moving, setMoving] = useState<string | null>(null);
-  useEffect(() => {
-    const m = moving && issue.crew.find((x) => x.issues.some((i) => i.identifier === moving));
-    if (m) setMoving(null), pick(m.agent);
-  }, [moving, issue.crew]);
-  const moved = (identifier: string) => {
-    setMoving(identifier);
-    void reload();
-  };
-
-  return (
-    <>
-      <header className="drawer-head">
-        <button className="icon-btn" aria-label="Close" title="Close (Esc)" onClick={onClose}>
-          <CloseIcon />
-        </button>
-        <span className="ident">{issue.identifier}</span>
-        <span className="spacer" />
-        {editable && !closed && !issue.recurring && !issue.parent && (
-          <SnoozeMenu
-            timezone={board.timezone}
-            label="Snooze"
-            onPick={(date) => {
-              void onSnooze(issue.id, date).then(reload);
-            }}
-          />
-        )}
-        {editable && !closed && !issue.recurring && !issue.parent && (
-          <MoveMenu
-            current={bucket ?? undefined}
-            label={bucket ? BUCKET_NAMES[bucket] : "Move to"}
-            onPick={(b) => {
-              setBucket(b);
-              void onMove(issue.id, b);
-            }}
-          />
-        )}
-        {editable && !closed && mine && !issue.recurring && !issue.parent && (
-          <MergeMenu
-            card={issue}
-            label="Merge"
-            targets={BUCKETS.flatMap((b) => board.buckets[b]).filter((c) => c.assignee === "me" && !c.recurring)}
-            onPick={(into) =>
-              void api.merge(issue.id, into.identifier).then(
-                (r) => (toast(`${r.merged} merged into ${r.into}`, { label: "Open", run: () => (location.hash = `#/t/${r.into}`) }), onClose(), onChanged()),
-                (e) => toast(`Couldn't merge: ${(e as Error).message}`),
-              )
-            }
-          />
-        )}
-        <button className={`btn${details ? " on" : ""}`} onClick={() => setDetails(!details)} title="Priority, labels, schedule, repeat">
-          Details
-        </button>
-        {editable && !closed && (
-          <button className="btn primary" disabled={busy} onClick={() => void setStatus("done")}>
-            Done
-          </button>
-        )}
-        {editable && closed && (
-          <button
-            className={`btn settle-btn${issue.settled ? " on" : ""}`}
-            title={issue.settled ? "Settled: bring it back to the active list" : "Move this finished task to Settled"}
-            onClick={() =>
-              void api.settle(issue.identifier, !issue.settled).then(
-                () => (toast(issue.settled ? `${issue.identifier} is back in the active list` : `${issue.identifier} settled`), onChanged(), void reload()),
-                (e: Error) => toast(`Couldn't settle: ${e.message}`),
-              )
-            }
-          >
-            {issue.settled ? "◆ Settled · Unsettle" : "◆ Settle"}
-          </button>
-        )}
-        {editable && closed && (
-          <button className="btn primary" disabled={busy} onClick={() => void update({ status: "todo" }, `${issue.identifier} reopened`)}>
-            Reopen
-          </button>
-        )}
-      </header>
-      {issue.parent && (
-        <div className="part-of">
-          Part of <a href={`#/t/${issue.parent.identifier}`}>{issue.parent.identifier}{issue.parent.title ? `: ${issue.parent.title}` : ""}</a>
-        </div>
-      )}
-      <div className="task-top">
-        <Title issue={issue} editable={editable} save={(title) => update({ title })} />
-        <div className="head-chips">
-          <Chips card={{ ...issue, working: null, state: issue.crew.length ? null : issue.state }} full />
-          {issue.priority !== "medium" && (
-            <button className={`chip prio-${issue.priority}`} onClick={() => setDetails(true)}>
-              {PRIORITY_NAMES[issue.priority]}
-            </button>
-          )}
-          {issue.placed && issue.bucket && (
-            <span className="chip" title={`Placed by ${issue.placed.by}. Move it anywhere: your move replaces this.`}>
-              {BUCKET_NAMES[issue.bucket]} · {issue.placed.reason}
-            </span>
-          )}
-          {issue.scheduled && (
-            <button className="chip" onClick={() => setDetails(true)}>
-              ↑ {BUCKET_NAMES[issue.scheduled.bucket]} {dayDate(issue.scheduled.date)}
-            </button>
-          )}
-          {issue.recurring && (
-            <button className="chip" onClick={() => setDetails(true)}>
-              ↻ {issue.recurring.summary}
-            </button>
-          )}
-        </div>
-      </div>
-      <LineageStrip data={lineage} refId={issue.identifier} title={issue.title} agent={(issue.assignee && who(issue.assignee)?.name) || "you"} crew={board.assignees} prefix={board.prefix} href={(id) => `#/t/${id}`} onSignIn={signedOut} />
-      <FeatureCostStrip refId={issue.identifier} />
-      {(issue.crew.length > 0 || (mine && editable && !closed)) && (
-        <nav className="task-tabs" aria-label="The crew on this task">
-          <button className={`task-tab${tab === "overview" ? " on" : ""}`} onClick={() => pick("overview")}>
-            Overview
-          </button>
-          {issue.crew.map((m) => (
-            <button key={m.agent} className={`task-tab${tab === m.agent ? " on" : ""}`} onClick={() => pick(m.agent)}>
-              <CrewAvatar member={m} assignee={who(m.agent)} size={20} />
-              {shortName(who(m.agent))}
-              {m.issues.length > 1 && <span className="fan">{m.finished ?? 0}/{m.issues.length}</span>}
-            </button>
-          ))}
-          {mine && editable && !closed && (
-            <button className="task-tab add" onClick={() => (setAdding(!adding), setDetails(false))}>
-              + Add agent
-            </button>
-          )}
-        </nav>
-      )}
-      <div className="task-body">
-        <div className="task-main">
-          {adding && (
-            <AddAgent
-              issue={issue}
-              board={board}
-              onCancel={() => setAdding(false)}
-              onAdded={(v, agent) => {
-                setIssue(v);
-                setAdding(false);
-                onChanged();
-                pick(agent, v.crew);
-                toast(`${shortName(who(agent))} is on it`);
-              }}
-              toast={toast}
-            />
-          )}
-          {member ? (
-            <AgentPane key={member.agent} task={issue} member={member} focus={focus} board={board} reload={reload} onChanged={onChanged} toast={toast} moved={moved} />
-          ) : (
-            <Overview issue={issue} board={board} editable={editable} update={update} reload={reload} toast={toast} pick={pick} onAdd={() => setAdding(true)} moved={moved} />
-          )}
-        </div>
-        {details && (
-          <aside className="task-details">
-            <div className="details-head">
-              <h3>Details</h3>
-              <button className="icon-btn subtle" aria-label="Close details" onClick={() => setDetails(false)}>
-                <CloseIcon />
-              </button>
-            </div>
-            <DetailSection title="Priority">
-              <div className="seg seg-fill" role="radiogroup" aria-label="Priority">
-                {PRIORITIES.map((p) => (
-                  <button key={p} role="radio" aria-checked={issue.priority === p} className={`prio-${p}${issue.priority === p ? " on" : ""}`} disabled={!editable || busy} onClick={() => issue.priority !== p && void update({ priority: p })}>
-                    {PRIORITY_NAMES[p]}
-                  </button>
-                ))}
-              </div>
-            </DetailSection>
-            <DetailSection title="Labels">
-              <Labels all={board.labels} selected={issue.labelIds} disabled={!editable || busy} save={(labelIds) => update({ labelIds })} />
-            </DetailSection>
-            {editable && !closed && !issue.recurring && !issue.parent && (
-              <DetailSection title="Bring back" hint="Moves it to the top of a column on a date.">
-                <BringBack issue={issue} board={board} done={() => (void reload(), onChanged())} toast={toast} />
-              </DetailSection>
-            )}
-            {editable && !closed && (issue.recurring || mine) && (
-              <DetailSection title="Repeats" hint={issue.recurring ? undefined : "Runs its description on a schedule; each run lands on top of Today."}>
-                <Repeats issue={issue} board={board} done={() => (void reload(), onChanged())} toast={toast} />
-              </DetailSection>
-            )}
-            <footer className="details-foot">
-              <span className="muted small">Created {when(issue.createdAt)}</span>
-              {editable && !closed && (
-                <button className="btn danger" disabled={busy} onClick={() => void setStatus("cancelled")}>
-                  Cancel task
-                </button>
-              )}
-            </footer>
-          </aside>
-        )}
-      </div>
-    </>
-  );
-}
-
-/** The task itself: what it's about, its files, who's on it, and the team chat (kept on the task until an agent is named). */
-function Overview({ issue, board, editable, update, reload, toast, pick, onAdd, moved }: { issue: IssueView; board: Board; editable: boolean; update: (u: Update) => Promise<boolean>; reload: () => Promise<void>; toast: Props["toast"]; pick: (t: string) => void; onAdd: () => void; moved: (identifier: string) => void }) {
-  const mine = issue.assignee === "me";
-  const closed = issue.status === "done" || issue.status === "cancelled";
-  const assistant = board.assignees.find((a) => a.kind === "assistant");
-  // The overview opens at the top, on what the task is about; it follows the chat only once you're there.
-  const scroll = useFollow(issue.comments, false);
-  return (
-    <>
-      <div className="drawer-scroll" {...scroll}>
-        <DoneMeans grade={issue.grade} />
-        <Description issue={issue} prefix={board.prefix} editable={editable} save={(description) => update({ description })} />
-        <Files issue={issue} />
-        {issue.crew.length > 0 ? (
-          <section className="crew-rows">
-            {issue.crew.map((m) => {
-              const a = board.assignees.find((x) => x.key === m.agent);
-              return (
-                <button key={m.agent} className="crew-row" onClick={() => pick(m.agent)}>
-                  <CrewAvatar member={m} assignee={a} size={28} />
-                  <span className="crew-row-text">
-                    <span>
-                      <b>{shortName(a)}</b> <StatusDot tone={CREW_TONE[m.state]}>{STATE_PILLS[m.state]}{m.issues.length > 1 ? ` · ${m.finished ?? 0}/${m.issues.length}` : ""}</StatusDot>
-                    </span>
-                    {m.said && <span className="crew-said">{m.said.text}</span>}
-                  </span>
-                  {m.said && <span className="muted small">{ago(m.said.at)}</span>}
-                </button>
-              );
-            })}
-          </section>
-        ) : (
-          mine &&
-          editable &&
-          !closed && (
-            <div className="crew-empty">
-              <span>Nobody's on this yet. It's yours, or hand it to someone.</span>
-              <button className="btn" onClick={onAdd}>
-                + Add agent
-              </button>
-            </div>
-          )
-        )}
-        {(mine || !issue.crew.length) && <Thread issue={issue} board={board} prefix={board.prefix} title={mine && assistant ? "Team chat" : "Activity"} />}
-      </div>
-      {/* A plain message here is stored on the task; only the agents it @-mentions get it, so the box names no reader. */}
-      {editable && (mine || !issue.crew.length) && <Composer issue={issue} reload={reload} toast={toast} crew={mine ? board.assignees : []} moved={moved} />}
-    </>
-  );
-}
-
-const STATE_PILLS: Record<CrewState, string> = { needs: "needs you", failed: "no result", working: "working", queued: "queued", waiting: "waiting", done: "done" };
-const CREW_TONE: Record<CrewState, StatusTone> = { needs: "needs", failed: "failed", working: "working", queued: "idle", waiting: "idle", done: "done" };
-const ENGINE_NAMES: Record<string, string> = { codex: "Codex", claude: "Claude Code", openrouter: "OpenRouter" };
-
-/** One agent's part of the task: who they are, where they stand, and a direct chat with them. */
-function AgentPane({ task, member, focus, board, reload, onChanged, toast, moved }: { task: IssueView; member: Member; focus?: string; board: Board; reload: () => Promise<void>; onChanged: () => void; toast: Props["toast"]; moved: (identifier: string) => void }) {
-  const agent = board.assignees.find((a) => a.key === member.agent);
-  const name = shortName(agent);
-  const [selected, setSelected] = useState(() => member.issues.find((i) => i.identifier === focus)?.identifier ?? memberIssue(member));
-  const self = selected === task.identifier;
-  const [part, setPart] = useState<IssueView | null>(self ? task : null);
-  const [busy, setBusy] = useState(false);
-  const live = useRef(true);
-  const load = useCallback(async () => {
-    try {
-      const v = await api.issue(selected);
-      // A late answer for a part the owner has since left must not replace the one on screen.
-      if (live.current && v.identifier === selected) setPart(v);
-    // ignore: the part keeps its last view; the next refresh reads again
-    } catch {}
-  }, [selected]);
-  // The task itself is the part: follow the task's own reloads.
-  useEffect(() => {
-    if (self) setPart(task);
-  }, [self, task]);
-  // A sub-task: its own poll. Not keyed on `task`, which reloads every few seconds.
-  useEffect(() => {
-    if (self) return;
-    live.current = true;
-    setPart(null);
-    void load();
-    return () => {
-      live.current = false;
-    };
-  }, [load, self]);
-  const pollPart = useCallback(() => void (self || load()), [self, load]);
-  usePoll(pollPart, 6000);
-  // The working line and what the agent says sit under the chat: keep them in view as they change.
-  const scroll = useFollow(part?.comments ?? [], true, part?.working ? JSON.stringify([part.working.queued, part.working.said, part.working.plan]) : "");
-  const sub = member.issues.find((i) => i.identifier === selected);
-  const state = sub?.state ?? member.state;
-  const fan = member.issues.length > 1;
-  // "Hand to" the careful one, unless it is the one whose run ended without a result.
-  const engineers = board.assignees.filter((a) => a.kind === "engineer" && a.key !== member.agent);
-  const next = engineers.find((a) => a.engine === "claude") ?? engineers[0];
-
-  /** Cancel this part (the task itself when the card is the part); the parent stays open. Undo reopens it. */
-  async function dismiss(p: IssueView) {
-    const refresh = () => Promise.all([onChanged(), reload(), self ? Promise.resolve() : load()]);
-    setBusy(true);
-    try {
-      await api.update(p.id, { status: "cancelled" });
-      toast(`${p.identifier} dismissed`, { label: "Undo", run: () => void api.update(p.id, { status: p.status === "in_progress" ? "in_progress" : "todo" }).then(refresh, (e) => toast(`Couldn't undo: ${(e as Error).message}`)) });
-      await refresh();
-    } catch (e) {
-      toast(`Couldn't do that: ${(e as Error).message}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function act(run: () => Promise<unknown>, note: string) {
-    setBusy(true);
-    try {
-      await run();
-      toast(note);
-      onChanged();
-      await Promise.all([reload(), self ? Promise.resolve() : load()]);
-    } catch (e) {
-      toast(`Couldn't do that: ${(e as Error).message}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <>
-      <div className="drawer-scroll" {...scroll}>
-        <div className="agent-head">
-          <CrewAvatar member={{ state, since: member.since }} assignee={agent} size={44} />
-          <div>
-            <div className="agent-name">
-              {name} <StatusDot tone={CREW_TONE[state]}>{STATE_PILLS[state]}</StatusDot>
-            </div>
-            <div className="muted small">{agent?.kind === "assistant" ? "Researcher · research and drafts" : agent?.kind === "agent" ? "Agent" : `Engineer · ${ENGINE_NAMES[agent?.engine ?? ""] ?? agent?.name}`}</div>
-          </div>
-        </div>
-        {fan && (
-          <section className="fan-list">
-            <div className="fan-head">
-              <b>
-                {member.finished ?? 0} of {member.issues.length} finished
-              </b>
-            </div>
-            {member.issues.map((i) => (
-              <button key={i.id} className={`fan-row${i.identifier === selected ? " on" : ""}`} onClick={() => setSelected(i.identifier)}>
-                <StatusDot tone={CREW_TONE[i.state]}>{STATE_PILLS[i.state]}</StatusDot>
-                <span className="fan-title">{i.title}</span>
-                <span className="ident">{i.identifier}</span>
-              </button>
-            ))}
-          </section>
-        )}
-        {state === "failed" && part && (
-          <div className="crew-banner failed">
-            <div className="banner-text">
-              <b>The last run on this task ended without a result.</b>
-              <span className="muted small">{name} isn't stuck: only this task's run stopped short. Try again, or dismiss it if you no longer need it.</span>
-            </div>
-            <div className="banner-actions">
-              <button className="btn" disabled={busy} onClick={() => void act(() => api.comment(part.id, "Try again."), `${name} is trying again`)}>
-                Try again
-              </button>
-              {next && task.assignee === "me" && !self && (
-                <button className="btn primary" disabled={busy} onClick={() => void act(() => api.handOver(task.id, part.id, next.key), `${shortName(next)} picked it up`)}>
-                  Hand to {shortName(next)}
-                </button>
-              )}
-              <button className="btn" disabled={busy || part.identifier !== selected} onClick={() => void dismiss(part)}>
-                Dismiss
-              </button>
-            </div>
-          </div>
-        )}
-        {part && <DoneMeans grade={part.grade} />}
-        {part && agent?.kind === "engineer" && <ModelLine part={part} agent={agent} toast={toast} reload={self ? reload : load} />}
-        {part && !self && part.description && (
-          <details className="instructions" open={!part.comments.length}>
-            <summary>Instructions</summary>
-            <Markdown text={part.description} prefix={board.prefix} />
-          </details>
-        )}
-        {part && !self && <Files issue={part} />}
-        {part ? <Thread issue={part} board={board} prefix={board.prefix} agent={agent} title="Chat" /> : <p className="muted">Loading…</p>}
-        {part?.working && (
-          <div className="working-tail">
-            <div className={`working-line${part.working.queued ? " queued" : ""}`}>
-              {part.working.queued ? `Queued: ${name} starts when a slot frees up.` : `${name} is working on this${part.working.since ? ` · ${elapsed(part.working.since)}` : ""}.`}
-              {!part.working.queued && (
-                <button className="btn" disabled={busy} onClick={() => void act(() => api.stop(selected), "Stopped")}>
-                  Stop
-                </button>
-              )}
-            </div>
-            {!part.working.queued && (part.working.said || part.working.plan) && (
-              <div className="progress">
-                {part.working.said && (
-                  <p className="progress-said">
-                    {part.working.said}
-                    {part.working.saidAt && <span className="muted small"> · {ago(part.working.saidAt)}</span>}
-                  </p>
-                )}
-                {part.working.plan && <Plan items={part.working.plan} />}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-      {part && part.editable && part.identifier === selected && <Composer issue={part} reload={self ? reload : load} toast={toast} to={agent ? { assignee: agent, label: `Direct to ${name}; @name brings in someone else` } : undefined} crew={task.assignee === "me" && !self ? board.assignees : []} moved={moved} />}
-    </>
-  );
-}
-
-/** An Engineer's model and effort for this part, out of the way until needed. */
-function ModelLine({ part, agent, toast, reload }: { part: IssueView; agent: Assignee; toast: Props["toast"]; reload: () => Promise<void> }) {
-  const [open, setOpen] = useState(false);
-  const label = [part.executor?.model ?? agent.defaultModel?.replace(/^openrouter\//, "") ?? "default model", part.executor?.effort && `${part.executor.effort} effort`].filter(Boolean).join(" · ");
-  const update = async (u: Update) => {
-    try {
-      await api.update(part.id, u);
-      await reload();
-    } catch (e) {
-      toast(`Couldn't save: ${(e as Error).message}`);
-    }
+/** Priority and labels: the task's own fields, saved through plan. */
+function Fields({ issue, busy, plan }: { issue: IssueView; busy: boolean; plan: (p: TaskPlan) => Promise<void> }) {
+  const [labels, setLabels] = useState(issue.labels.map((l) => l.name).join(", "));
+  useEffect(() => setLabels(issue.labels.map((l) => l.name).join(", ")), [issue.labels]);
+  const save = () => {
+    const next = [...new Set(labels.split(",").map((l) => l.trim()).filter(Boolean))];
+    if (next.join() !== issue.labels.map((l) => l.name).join()) void plan({ labels: next });
   };
   return (
-    <div className="model-line">
-      <span className="muted small">{label}</span>
-      <button className="link-btn" onClick={() => setOpen(!open)}>
-        {open ? "Done" : "Change"}
-      </button>
-      {open && (
-        <section className="props">
-          <Executor issue={part} assignee={agent} update={update} />
-        </section>
-      )}
+    <div className="tp-fields">
+      <label className="tk-sel">
+        <select aria-label="Priority" value={issue.priority} disabled={busy} onChange={(e) => void plan({ priority: e.target.value as IssueView["priority"] })}>
+          {PRIORITIES.map(([v, name]) => <option key={v} value={v}>{name}</option>)}
+        </select>
+        <Icon name="chevron" size={12} />
+      </label>
+      <input aria-label="Labels" placeholder="Labels, comma-separated" value={labels} disabled={busy} onChange={(e) => setLabels(e.target.value)} onBlur={save} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), save())} />
     </div>
   );
 }
 
-/** Bring someone onto the task with instructions: they see the description and what the others found. */
-function AddAgent({ issue, board, onCancel, onAdded, toast }: { issue: IssueView; board: Board; onCancel: () => void; onAdded: (v: IssueView, agent: string) => void; toast: Props["toast"] }) {
-  const crew = board.assignees.filter((a) => a.kind !== "me");
-  const present = new Set(issue.crew.map((m) => m.agent));
-  const [pick, setPick] = useState<string | null>(null);
+/** Hands part of the task to someone: a sub-task under it, for you or an agent. */
+function SubTask({ issue, board, busy, add }: { issue: IssueView; board: Board; busy: boolean; add: (title: string, to: string) => Promise<void> }) {
+  const [title, setTitle] = useState("");
+  const [to, setTo] = useState(board.assignees.find((a) => a.kind === "agent")?.key ?? "me");
+  return (
+    <form className="tp-sub" onSubmit={(e) => (e.preventDefault(), title.trim() && void add(title.trim(), to).then(() => setTitle("")))}>
+      <input aria-label={`Add a sub-task to ${issue.title}`} placeholder="Add a sub-task" value={title} disabled={busy} onChange={(e) => setTitle(e.target.value)} />
+      <label className="tk-sel">
+        <select aria-label="Who takes the sub-task" value={to} onChange={(e) => setTo(e.target.value)}>
+          {board.assignees.map((a) => <option key={a.key} value={a.key}>{a.kind === "me" ? "You" : a.name}</option>)}
+        </select>
+        <Icon name="chevron" size={12} />
+      </label>
+      <Button size="sm" type="submit" disabled={busy || !title.trim()}>Add</Button>
+    </form>
+  );
+}
+
+/** An agent's task can repeat: set once here; its time, pause and Run now are the schedule's, on Tasks › Scheduled. */
+function Repeats({ issue, zone, busy, save }: { issue: IssueView; zone: string; busy: boolean; save: (cron: string, tz: string) => Promise<void> }) {
+  const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  async function assign() {
-    if (!pick || !text.trim()) return;
-    setBusy(true);
-    try {
-      onAdded(await api.addAgent(issue.id, pick, text.trim()), pick);
-    } catch (e) {
-      toast(`Couldn't add: ${(e as Error).message}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <div className="add-agent">
-      <h3>Add someone to this task</h3>
-      <CrewPicker crew={crew} present={present} pick={pick} setPick={setPick} />
-      <textarea
-        autoFocus
-        value={text}
-        placeholder={pick ? `What should ${shortName(crew.find((a) => a.key === pick))} do? They see the description and what the others have found.` : "Pick someone first."}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.preventDefault(), void assign();
-          if (e.key === "Escape") e.stopPropagation(), onCancel();
-        }}
-      />
-      <div className="row-end">
-        <button className="btn" onClick={onCancel}>
-          Cancel
-        </button>
-        <button className="btn primary" disabled={!pick || !text.trim() || busy} onClick={() => void assign()}>
-          {pick ? `Assign to ${shortName(crew.find((a) => a.key === pick))}` : "Assign"}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-/** The crew as big portraits to pick from; someone already on the task can't be picked twice. */
-export function CrewPicker({ crew, present, pick, setPick, me }: { crew: Assignee[]; present?: Set<string>; pick: string | null; setPick: (k: string | null) => void; me?: boolean }) {
-  return (
-    <div className="crew-picker">
-      {me && (
-        <button type="button" className={`pick${!pick ? " on" : ""}`} onClick={() => setPick(null)}>
-          <span className="avatar avatar-me pick-me">Y</span>
-          <b>Just me</b>
-          <span>A todo for you</span>
-        </button>
-      )}
-      {crew.map((a) => (
-        <button key={a.key} type="button" className={`pick${pick === a.key ? " on" : ""}`} disabled={present?.has(a.key)} onClick={() => setPick(a.key)}>
-          <Avatar assignee={a} size={40} />
-          <b>{shortName(a)}</b>
-          <span>{present?.has(a.key) ? "already on it" : a.kind === "assistant" ? "Researcher" : a.kind === "agent" ? "Agent" : `Engineer · ${ENGINE_NAMES[a.engine ?? ""] ?? ""}`}</span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-/** Open on the latest comment, and follow new ones while the reader is at the end (or just replied). */
-function useFollow(comments: CommentView[], openAtEnd = true, tail = "") {
-  const ref = useRef<HTMLDivElement>(null);
-  const atEnd = useRef(openAtEnd);
-  const seen = useRef<string | undefined>(undefined);
-  const latest = comments.at(-1);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    const last = el && [...el.querySelectorAll<HTMLElement>(".thread > .comment")].at(-1);
-    if (!el || !last || latest?.id === seen.current) return;
-    const first = seen.current === undefined;
-    seen.current = latest?.id;
-    if (first ? !openAtEnd : !atEnd.current && latest?.author.kind !== "me") return;
-    const top = last.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
-    el.scrollTop = last.offsetHeight > el.clientHeight - 24 ? top - 12 : el.scrollHeight;
-  }, [latest]);
-  // Something under the last comment changed (a running agent's progress): stay at the end if you were there.
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (el && tail && atEnd.current) el.scrollTop = el.scrollHeight;
-  }, [tail]);
-  return { ref, onScroll: (e: React.UIEvent<HTMLDivElement>) => (atEnd.current = e.currentTarget.scrollHeight - e.currentTarget.scrollTop - e.currentTarget.clientHeight < 80) };
-}
-
-/** The latest comments stay open; older ones fold into one-line rows that open on a click. */
-const OPEN_COMMENTS = 2;
-
-type Entry = { at: string } & ({ comment: CommentView } | { milestone: Milestone });
-
-function Thread({ issue, board, prefix, title = "Activity" }: { issue: IssueView; board: Board; agent?: Assignee; prefix: string; title?: string }) {
-  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-  // Comments and the task's recorded milestones, oldest first; only comments fold (a milestone is already one line).
-  const entries: Entry[] = [...issue.comments.map((comment) => ({ at: comment.createdAt, comment })), ...issue.milestones.map((milestone) => ({ at: milestone.at, milestone }))].sort((a, b) => a.at.localeCompare(b.at));
-  const comments = issue.comments;
-  const older = comments.slice(0, Math.max(0, comments.length - OPEN_COMMENTS));
-  const olderIds = new Set(older.map((c) => c.id));
-  const allOpen = older.every((c) => open.has(c.id));
-  const toggle = (id: string) => setOpen((s) => (s.has(id) ? new Set([...s].filter((x) => x !== id)) : new Set([...s, id])));
-  // Agents by their crew name.
-  const who = (c: CommentView) => {
-    if (c.author.kind === "agent") return shortName(board.assignees.find((a) => a.name === c.author.name)) || c.author.name;
-    return c.author.name;
+  const [problem, setProblem] = useState("");
+  const r = issue.recurring;
+  if (r)
+    return (
+      <section className="tk-area">
+        <h3>Repeats</h3>
+        <p>{cronText(r.cron)} · {r.tz}{r.paused ? " · paused" : r.nextRunAt ? ` · next ${when(r.nextRunAt)}` : ""}</p>
+        <a href="#/tasks/scheduled">Change it in Scheduled</a>
+      </section>
+    );
+  if (!editing) return <Button disabled={busy || !assignable(issue)} onClick={() => setEditing(true)}>Make it repeat…</Button>;
+  const submit = () => {
+    const typed = specFromWords(text, zone, DEFAULT_TIME);
+    const crons = typed?.crons ?? [];
+    if (crons.length !== 1) return setProblem("Try one rule, like \"every weekday at 9am\".");
+    void save(crons[0]!, zone).then(() => setEditing(false));
   };
-  const time = (at: string) => (
-    <span className="muted small" title={new Date(at).toLocaleString(undefined, stampOpts())}>
-      {ago(at)}
-    </span>
-  );
   return (
-    <section className="thread">
-      <div className="thread-head">
-        <h3>{title}</h3>
-        {older.length > 0 && (
-          <button className="link-btn" onClick={() => setOpen(allOpen ? new Set() : new Set(older.map((c) => c.id)))}>
-            {allOpen ? "Fold earlier" : `Show all ${comments.length}`}
-          </button>
-        )}
+    <section className="tk-area">
+      <h3>Repeats</h3>
+      <ScheduleField value={text} onChange={(v) => (setText(v), setProblem(""))} zone={zone} defaultTime={DEFAULT_TIME} />
+      {problem && <p className="alert">{problem}</p>}
+      <div className="tk-acts">
+        <Button variant="primary" disabled={busy || !text.trim()} onClick={submit}>Save</Button>
+        <Button onClick={() => setEditing(false)}>Cancel</Button>
       </div>
-      {entries.length === 0 && <p className="muted small">No activity yet.</p>}
-      {entries.map((e, i) => {
-        if ("milestone" in e) {
-          const m = e.milestone;
-          const link = m.runId ? `#/r/${m.runId}` : m.href;
-          return (
-            <div key={`m${i}`} className={`milestone milestone-${m.kind}`}>
-              {time(m.at)}
-              <span className="milestone-text">{m.text}</span>
-              {link && (
-                <a href={link.startsWith("#/") ? link : safeHref(link)} {...(link.startsWith("http") ? { target: "_blank", rel: "noopener noreferrer" } : {})}>
-                  {m.runId ? "Run ›" : "Open ›"}
-                </a>
-              )}
-            </div>
-          );
-        }
-        const c = e.comment;
-        const old = olderIds.has(c.id);
-        if (old && !open.has(c.id))
-          return (
-            <button key={c.id} className={`comment folded comment-${c.author.kind}`} title="Show the whole comment" onClick={() => toggle(c.id)}>
-              <span className={`who who-${c.author.kind}`}>{who(c)}</span>
-              <span className="preview">{preview(c.body)}</span>
-              {time(c.createdAt)}
-            </button>
-          );
-        return (
-          <article key={c.id} className={`comment comment-${c.author.kind}`}>
-            <div className={`comment-head${old ? " foldable" : ""}`} title={old ? "Fold" : undefined} onClick={old ? () => toggle(c.id) : undefined}>
-              <span className={`who who-${c.author.kind}`}>{who(c)}</span>
-              {c.by && <span className="by">by {c.by}</span>}
-              {time(c.createdAt)}
-            </div>
-            <Markdown text={c.body} prefix={prefix} />
-          </article>
-        );
-      })}
     </section>
   );
 }
 
-const rubricWords = (grade: IssueView["grade"]): [StatusTone, string] => {
-  const open = grade.rubric.filter((r) => r.met === "no").length;
-  return grade.state === "met" ? ["ok", "Rubric check: met"]
-    : grade.state === "unmet" ? ["needs", `Rubric check: ${open} ${open === 1 ? "item" : "items"} not done`]
-    : grade.state === "failed" ? ["idle", "Rubric check not made"]
-    : grade.state === "unavailable" ? ["idle", "Rubric check unavailable"]
-    : ["idle", "Checked after close"];
-};
-const MET: Record<string, [StatusTone, string]> = { yes: ["ok", "Met"], no: ["needs", "Not done"] };
-const DELIVERABLE = { pr: "PR", app: "App", apply: "Apply", file: "File", report: "Report", issue: "Issue" };
-
-/** The task's rubric and its one check after close: each criterion met or not done with the reason, and the deliverable. */
-function DoneMeans({ grade }: { grade: IssueView["grade"] }) {
-  if (grade.state === "none") return null;
-  const [tone, word] = rubricWords(grade);
-  const d = grade.deliverable;
+function Files({ issue, busy, attach }: { issue: IssueView; busy: boolean; attach: (f: { name: string; mime: string; data: string }) => Promise<void> }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [tooBig, setTooBig] = useState(false);
+  const pick = (f: File | undefined) => {
+    if (!f) return;
+    setTooBig(f.size > MAX_FILE);
+    if (f.size > MAX_FILE) return;
+    const r = new FileReader();
+    r.onload = () => void attach({ name: f.name, mime: f.type || "application/octet-stream", data: String(r.result).replace(/^data:[^,]*,/, "") });
+    r.readAsDataURL(f);
+  };
   return (
-    <section className="done-means" aria-label="Rubric">
-      <div className="dm-head">
-        <h3>Rubric</h3>
-        <StatusDot tone={tone}>{word}</StatusDot>
-        {grade.checkedAt && (
-          <span className="muted small" title={new Date(grade.checkedAt).toLocaleString(undefined, stampOpts())}>
-            {ago(grade.checkedAt)}
-          </span>
-        )}
-        {d && (
-          <span className="dm-deliverable small">
-            {d.href ? (
-              <a href={d.href.startsWith("#/") ? d.href : safeHref(d.href)} {...(d.href.startsWith("http") ? { target: "_blank", rel: "noopener noreferrer" } : {})}>
-                {DELIVERABLE[d.kind]}: {d.ref} ›
-              </a>
-            ) : (
-              <span className="muted">{d.ref || (d.kind === "pr" ? "PR: the task's own" : `${DELIVERABLE[d.kind]} not ready yet`)}</span>
-            )}
-          </span>
-        )}
-      </div>
-      {grade.state === "unavailable" && <p className="muted small">The grading module can't be read, so this task's rubric check is not known.</p>}
-      {grade.state === "failed" && grade.reason && <p className="muted small">{grade.reason}</p>}
-      {grade.rubric.length > 0 && (
-        <ul className="dm-rubric">
-          {grade.rubric.map((r, i) => (
-            <li key={i}>
-              {r.met && <StatusDot tone={MET[r.met]![0]}>{MET[r.met]![1]}</StatusDot>}
-              <span className="dm-text">{r.text}</span>
-              {r.reason && <span className="dm-evidence muted small">{r.reason}</span>}
+    <section className="tk-area files">
+      <h3>Files</h3>
+      {issue.files.length > 0 && (
+        <ul>
+          {issue.files.map((f) => (
+            <li key={f.id}>
+              <a href={tasksApi.fileHref(issue.id, f.id)} download={f.name}>{f.name}</a> <span className="muted small">{fileSize(f.size)}</span>
             </li>
           ))}
         </ul>
       )}
+      <input ref={input} type="file" hidden onChange={(e) => (pick(e.target.files?.[0]), (e.target.value = ""))} />
+      <div className="tk-acts"><Button size="sm" disabled={busy} onClick={() => input.current?.click()}>Attach a file…</Button></div>
+      {tooBig && <p className="alert" role="alert">A file is at most 25 MB.</p>}
     </section>
-  );
-}
-
-/** One line of a comment's text for its folded row. */
-function preview(md: string): string {
-  return md
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/```[\s\S]*?```/g, " … ")
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/[#>*_`~|]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-/** One setting in the Details panel, under its own heading. */
-function DetailSection({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <section className="detail-section">
-      <h4>{title}</h4>
-      {hint && <p className="detail-hint">{hint}</p>}
-      {children}
-    </section>
-  );
-}
-
-/** The task's title, edited in place. An edit in progress is the owner's: a refresh that changes the title meanwhile never replaces it. */
-export function Title({ issue, editable, save }: { issue: IssueView; editable: boolean; save: (t: string) => Promise<boolean> }) {
-  // null: not edited, so the task's own title shows (and follows refreshes).
-  const [draft, setDraft] = useState<string | null>(null);
-  // Escape blurs too: the blur that follows must drop the draft, not save it (its handler still sees this render's draft).
-  const cancelled = useRef(false);
-  const commit = () => {
-    const t = cancelled.current ? undefined : draft?.trim();
-    cancelled.current = false;
-    // Once saved, the draft gives way to the task's title, unless the owner has typed on since (a newer draft stays). A failed
-    // save keeps it, for another try.
-    if (t && t !== issue.title) void save(t).then((ok) => ok && setDraft((d) => (d === draft ? null : d)));
-    else setDraft(null);
-  };
-  return (
-    <textarea
-      className="title-input"
-      rows={1}
-      value={draft ?? issue.title}
-      readOnly={!editable}
-      onChange={(e) => setDraft(e.target.value.replace(/\n/g, " "))}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          (e.target as HTMLTextAreaElement).blur();
-        }
-        if (e.key === "Escape") {
-          cancelled.current = true;
-          e.stopPropagation();
-          (e.target as HTMLTextAreaElement).blur();
-        }
-      }}
-      ref={(el) => {
-        if (el) (el.style.height = "auto"), (el.style.height = `${el.scrollHeight}px`);
-      }}
-    />
-  );
-}
-
-function Executor({ issue, assignee, update }: { issue: IssueView; assignee: Assignee; update: (u: Update) => Promise<unknown> }) {
-  const [models, setModels] = useState<Models | null>(null);
-  const [catalog, refreshCatalog] = useModelCatalog();
-  useEffect(() => {
-    let live = true;
-    api.models(assignee.key).then((m) => live && setModels(m), () => {});
-    return () => {
-      live = false;
-    };
-  }, [assignee.key]);
-  // The agent's engine stores its models with a prefix (openrouter/…): the picker works in catalog ids and adds it back.
-  const model = issue.executor?.model ?? "";
-  const prefix = prefixOf(model || assignee.defaultModel || "");
-  return (
-    <>
-      <div className="prop-name">Model</div>
-      <div className="prop-value">
-        <ModelPicker
-          label="Task model"
-          value={bare(model, prefix)}
-          catalog={catalog}
-          recommended={(models?.models ?? []).map((m) => bare(m, prefix))}
-          accepts={{ tools: true }}
-          own={assignee.engine === "claude" || assignee.engine === "codex"}
-          none={`Default${assignee.defaultModel ? ` (${shortId(bare(assignee.defaultModel, prefix))})` : ""}`}
-          onOpen={refreshCatalog}
-          onChange={(m) => void update({ model: m && prefix + m })}
-        />
-      </div>
-      {(assignee.efforts?.length ?? 0) > 0 && (
-        <>
-          <div className="prop-name">Effort</div>
-          <div className="prop-value">
-            <div className="seg">
-              {["", ...(assignee.efforts ?? [])].map((e) => (
-                <button key={e || "default"} className={(issue.executor?.effort ?? "") === e ? "on" : ""} onClick={() => void update({ effort: e })}>
-                  {e || "Default"}
-                </button>
-              ))}
-            </div>
-          </div>
-        </>
-      )}
-    </>
-  );
-}
-
-// Machine labels, and waiting-on (no longer used: only your own actions become tasks).
-const HIDDEN_LABELS = new Set(["daily-brief", "system-error", "waiting-on"]);
-
-function Labels({ all, selected, disabled, save }: { all: Label[]; selected: string[]; disabled: boolean; save: (ids: string[]) => Promise<unknown> }) {
-  const set = new Set(selected);
-  return (
-    <div className="label-picker">
-      {all
-        .filter((l) => !HIDDEN_LABELS.has(l.name) || set.has(l.id))
-        .map((l) => (
-          <button
-            key={l.id}
-            disabled={disabled}
-            className={`tag toggle${set.has(l.id) ? " on" : ""}`}
-            onClick={() => void save(set.has(l.id) ? selected.filter((x) => x !== l.id) : [...selected, l.id])}
-          >
-            <i style={{ background: l.color }} />
-            {l.name}
-          </button>
-        ))}
-    </div>
-  );
-}
-
-/** The task's description. A failed save keeps the editor open with the draft, for another try. */
-function Description({ issue, prefix, editable, save }: { issue: IssueView; prefix: string; editable: boolean; save: (d: string) => Promise<boolean> }) {
-  const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState(issue.description);
-  useEffect(() => {
-    if (!editing) setValue(issue.description);
-  }, [issue.description, editing]);
-  if (editing)
-    return (
-      <section className="desc">
-        <textarea
-          className="desc-input"
-          autoFocus
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void save(value).then((ok) => ok && setEditing(false));
-            if (e.key === "Escape") e.stopPropagation(), setEditing(false);
-          }}
-        />
-        <div className="row-end">
-          <span className="muted small">Markdown · ⌘↵ to save</span>
-          <button className="btn" onClick={() => setEditing(false)}>
-            Cancel
-          </button>
-          <button className="btn primary" onClick={() => void save(value).then((ok) => ok && setEditing(false))}>
-            Save
-          </button>
-        </div>
-      </section>
-    );
-  return (
-    <section className={`desc${editable ? " editable" : ""}`} onDoubleClick={() => editable && setEditing(true)}>
-      {issue.description ? <Markdown text={issue.description} prefix={prefix} /> : <p className="muted">No description.</p>}
-      {editable && (
-        <button className="link-btn" onClick={() => setEditing(true)}>
-          Edit description
-        </button>
-      )}
-    </section>
-  );
-}
-
-/** Files on the task. A PDF's text version is for the agents and isn't listed. */
-function Files({ issue }: { issue: IssueView }) {
-  const files = issue.files.filter((f) => !f.textOf);
-  if (!files.length) return null;
-  return (
-    <section className="files">
-      <h3>Files</h3>
-      <ul>
-        {files.map((f) => (
-          <li key={f.id}>
-            <a href={`/api/issues/${encodeURIComponent(issue.id)}/files/${f.id}`} target="_blank" rel="noopener noreferrer">
-              {f.name}
-            </a>
-            <span className="muted small" title={new Date(f.createdAt).toLocaleString(undefined, stampOpts())}>
-              {fileSize(f.size)} ·{f.by === "me" ? "you" : "agent"} · {ago(f.createdAt)}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-function Composer({ issue, reload, toast, to, crew = [], moved }: { issue: IssueView; reload: () => Promise<void>; toast: Props["toast"]; to?: { assignee: Assignee; label: string }; crew?: Assignee[]; moved?: (identifier: string) => void }) {
-  // @-mentions offer teammates only (the server ignores a mention of a hidden agent: it works through its teammate).
-  const roster = useQuery(QUERIES.roster).data?.roster;
-  const mates = new Set((roster ?? []).filter((r) => r.teammate).map((r) => r.key));
-  crew = crew.filter((a) => mates.has(a.seed));
-  const key = `draft:${issue.id}`;
-  const [text, setText] = useState(() => {
-    try {
-      return localStorage.getItem(key) ?? "";
-    } catch {
-      return "";
-    }
-  });
-  const [files, setFiles] = useState<File[]>([]);
-  const [sending, setSending] = useState(false);
-  const picker = useRef<HTMLInputElement>(null);
-  const box = useRef<HTMLTextAreaElement>(null);
-  // @-mentions: the agents with a name, offered while a word starting with @ is typed.
-  const [caret, setCaret] = useState(0);
-  const typed = crew.length ? /(?:^|\s)@([A-Za-z]*)$/.exec(text.slice(0, caret)) : null;
-  const offers = typed ? crew.filter((a) => a.kind !== "me" && handleOf(a).toLowerCase().startsWith(typed[1]!.toLowerCase())) : [];
-  function mention(a: Assignee) {
-    const start = caret - typed![1]!.length;
-    const next = `${text.slice(0, start)}${handleOf(a)} ${text.slice(caret)}`;
-    setText(next);
-    const at = start + handleOf(a).length + 1;
-    setCaret(at);
-    requestAnimationFrame(() => box.current?.setSelectionRange(at, at));
-  }
-  useEffect(() => {
-    try {
-      if (text) localStorage.setItem(key, text);
-      else localStorage.removeItem(key);
-    // ignore: no storage: the draft isn't kept
-    } catch {}
-  }, [key, text]);
-  function add(list: FileList | null | undefined) {
-    const picked = [...(list ?? [])];
-    const big = picked.filter((f) => f.size > MAX_FILE);
-    if (big.length) toast(`${big.map((f) => f.name).join(", ")} ${big.length > 1 ? "are" : "is"} over 10 MB`);
-    setFiles((now) => [...now, ...picked.filter((f) => f.size <= MAX_FILE && f.size > 0)]);
-  }
-  // Not right acts on this conversation.
-  const [fixing, setFixing] = useState(false);
-  const [fix, setFix] = useState("");
-  async function sendFix() {
-    if (!fix.trim()) return;
-    setSending(true);
-    try {
-      await api.notRight(issue.identifier, fix.trim());
-      toast("Sent back as a correction");
-      setFix("");
-      setFixing(false);
-    } catch (e) {
-      toast(`Couldn't send: ${(e as Error).message}`);
-    } finally {
-      setSending(false);
-      await reload();
-    }
-  }
-  async function send() {
-    if ((!text.trim() && !files.length) || sending) return;
-    setSending(true);
-    try {
-      // Files first, so whoever reads the comment finds them on the task.
-      const names: string[] = [];
-      for (const f of files) {
-        await api.attach(issue.id, f);
-        names.push(f.name);
-        setFiles((now) => now.filter((x) => x !== f));
-      }
-      if (text.trim()) {
-        const view = await api.comment(issue.id, names.length ? `${text.trimEnd()}\n\nAttached: ${names.map((n) => `\`${n.replace(/`/g, "")}\``).join(", ")}` : text);
-        setText((now) => (now === text ? "" : now));
-        if (view.movedTo && moved) {
-          toast(`Sent to ${view.movedTo}`);
-          moved(view.movedTo);
-          return;
-        }
-      } else toast(`Attached ${names.length === 1 ? names[0] : `${names.length} files`}`);
-      await reload();
-    } catch (e) {
-      toast(`Couldn't send: ${(e as Error).message}`);
-      await reload();
-    } finally {
-      setSending(false);
-    }
-  }
-  return (
-    <footer
-      className="composer"
-      onDragOver={(e) => e.dataTransfer.types.includes("Files") && e.preventDefault()}
-      onDrop={(e) => {
-        if (!e.dataTransfer.files.length) return;
-        e.preventDefault();
-        add(e.dataTransfer.files);
-      }}
-    >
-      {offers.length > 0 && (
-        <div className="mention-offers" role="listbox" aria-label="Mention an agent">
-          {offers.map((a) => (
-            <button key={a.key} className="mention-offer" role="option" aria-selected={a === offers[0]} onMouseDown={(e) => (e.preventDefault(), mention(a))}>
-              <Avatar assignee={a} size={16} />
-              {handleOf(a)}
-            </button>
-          ))}
-        </div>
-      )}
-      <textarea
-        ref={box}
-        placeholder={`${to ? `Message ${shortName(to.assignee)}…` : "Reply…"} (⌘↵ to send; paste or drop files to attach)`}
-        value={text}
-        rows={2}
-        onChange={(e) => (setText(e.target.value), setCaret(e.target.selectionStart))}
-        onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
-        onPaste={(e) => {
-          if (!e.clipboardData.files.length) return;
-          e.preventDefault();
-          add(e.clipboardData.files);
-        }}
-        onKeyDown={(e) => {
-          if (offers.length && (e.key === "Tab" || (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.shiftKey))) return e.preventDefault(), mention(offers[0]!);
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.preventDefault(), void send();
-          if (e.key === "Escape") (e.target as HTMLTextAreaElement).blur();
-        }}
-      />
-      {files.length > 0 && (
-        <div className="attach-list">
-          {files.map((f, i) => (
-            <span key={`${f.name}-${i}`} className="attach-chip" title={fileSize(f.size)}>
-              {f.name}
-              <button className="icon-btn subtle" aria-label={`Remove ${f.name}`} disabled={sending} onClick={() => setFiles((now) => now.filter((x) => x !== f))}>
-                <CloseIcon />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
-      <div className="row-end">
-        {to ? (
-          <span className="reply-to muted small">
-            <Avatar assignee={to.assignee} size={16} />
-            {to.label}
-          </span>
-        ) : (
-          <span className="muted small">{issue.replyTarget}</span>
-        )}
-        <input
-          ref={picker}
-          type="file"
-          multiple
-          hidden
-          onChange={(e) => {
-            add(e.target.files);
-            e.target.value = "";
-          }}
-        />
-        <button className="btn" disabled={sending} title="Tell the agent its last reply was wrong (recorded as a correction)" onClick={() => setFixing(!fixing)}>
-          Not right
-        </button>
-        <button className="btn" disabled={sending} title="Attach files as context for the agents" onClick={() => picker.current?.click()}>
-          Attach
-        </button>
-        <button className="btn primary" disabled={(!text.trim() && !files.length) || sending} onClick={() => void send()}>
-          {sending ? (files.length ? "Uploading…" : "Sending…") : "Send"}
-        </button>
-      </div>
-      {fixing && (
-        <div className="not-right">
-          <input autoFocus placeholder="What's not right, in one line" value={fix} maxLength={500} onChange={(e) => setFix(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void sendFix()} aria-label="What's not right" />
-          <button className="btn primary" disabled={!fix.trim() || sending} onClick={() => void sendFix()}>
-            Send
-          </button>
-        </div>
-      )}
-    </footer>
-  );
-}
-
-// ---------------------------------------------------------------- scheduled moves and recurring tasks
-
-
-interface AutoProps {
-  issue: IssueView;
-  board: Board;
-  done: () => void;
-  toast: Props["toast"];
-}
-
-/** Move the task to a column on a date (default: the top of Today). */
-function BringBack({ issue, board, done, toast }: AutoProps) {
-  const [date, setDate] = useState("");
-  const [bucket, setBucket] = useState<Bucket>("today");
-  const [busy, setBusy] = useState(false);
-  const today = todayIn(board.timezone);
-  async function save(body: { date: string; bucket: Bucket } | { clear: true }) {
-    setBusy(true);
-    try {
-      const r = await api.schedule(issue.id, body);
-      toast(r.movedNow ? `Moved to ${BUCKET_NAMES[bucket]}` : r.scheduled ? `Back on top of ${BUCKET_NAMES[r.scheduled.bucket]} on ${dayDate(r.scheduled.date)}` : "No longer scheduled");
-      setDate("");
-      done();
-    } catch (e) {
-      toast(`Couldn't schedule: ${(e as Error).message}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-  if (issue.scheduled)
-    return (
-      <div className="detail-state">
-        <span>
-          Top of {BUCKET_NAMES[issue.scheduled.bucket]} on <b>{dayDate(issue.scheduled.date)}</b>
-        </span>
-        <button className="btn" disabled={busy} onClick={() => void save({ clear: true })}>
-          Clear
-        </button>
-      </div>
-    );
-  return (
-    <div className="auto-block">
-      <input type="date" min={today} value={date} onChange={(e) => setDate(e.target.value)} aria-label="Date" />
-      <div className="auto-row">
-        <select value={bucket} onChange={(e) => setBucket(e.target.value as Bucket)} aria-label="Column">
-          {BUCKETS.filter((b) => b !== "triage").map((b) => (
-            <option key={b} value={b}>
-              {BUCKET_NAMES[b]}
-            </option>
-          ))}
-        </select>
-        <button className="btn" disabled={busy || !date} onClick={() => void save({ date, bucket })}>
-          Schedule
-        </button>
-      </div>
-    </div>
-  );
-}
-
-/** Run the task's instructions on a schedule; each run lands on top of Today as its own task. */
-function Repeats({ issue, board, done, toast }: AutoProps) {
-  const r = issue.recurring;
-  const [editing, setEditing] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [schedule, setSchedule] = useState(r?.schedule ?? "");
-  const [repos, setRepos] = useState((r?.repos ?? []).join(", "));
-  useEffect(() => {
-    if (editing || !r) return;
-    setSchedule(r.schedule);
-    setRepos(r.repos.join(", "));
-  }, [r, editing]);
-
-  async function act(body: Parameters<typeof api.recurring>[1], note: (v: IssueView["recurring"]) => string) {
-    setBusy(true);
-    try {
-      const res = await api.recurring(issue.id, body);
-      toast(note(res.recurring));
-      setEditing(false);
-      done();
-    } catch (e) {
-      toast(`Couldn't save: ${(e as Error).message}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-  // A repeat the owner gave a zone keeps it (the drawer is where they see and edit that zone), not the board's.
-  const zone = r?.zone ?? board.timezone;
-  // A run time is an instant, shown in the viewer's zone; the schedule's own zone is named beside it ([R:safety.utc-times]).
-  const viewer = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  // Both clocks are named when the repeat's zone and the viewer's differ, so "8:00 AM" and "4:00 AM" can't be read as one clock.
-  const when = (iso: string) => `${runTime(iso, viewer)}${zone !== viewer ? ` ${viewer} (the repeat runs in ${zone})` : ""}`;
-  const save = () => {
-    // The board validates structure only: this parser turns the owner's words into the spec, in the repeat's zone.
-    const typed = specFromWords(schedule, zone, DEFAULT_TIME);
-    if (!typed) return toast("That schedule can't be read: see the preview under the field.");
-    const { words, ...spec } = typed;
-    return act({ action: "set", schedule: spec, words, repos: repos.split(/[\s,]+/).filter(Boolean) }, (v) => `${v?.summary} (${zone}). Next: ${v?.nextRunAt ? when(v.nextRunAt) : "—"}`);
-  };
-
-  if (!r && !editing)
-    return (
-      <button className="btn" onClick={() => setEditing(true)}>
-        Make recurring…
-      </button>
-    );
-
-  if (r && !editing)
-    return (
-      <div className="auto-block">
-        <div className="detail-state stacked">
-          <div>
-            <b>{r.summary}</b>
-            {r.paused && <span className="muted"> · paused</span>}
-          </div>
-          {!r.paused && r.nextRunAt && <div className="muted small">Next: {when(r.nextRunAt)}</div>}
-          {r.repos.length > 0 && <div className="muted small">GitHub: {r.repos.join(", ")}</div>}
-        </div>
-        <div className="auto-row">
-          <button className="btn" disabled={busy} onClick={() => setEditing(true)}>
-            Edit
-          </button>
-          <button className="btn" disabled={busy || r.paused} onClick={() => void act({ action: "run_now" }, () => "Running now: the result lands on top of Today")}>
-            Run now
-          </button>
-          <button className="btn" disabled={busy} onClick={() => void act({ action: r.paused ? "resume" : "pause" }, () => (r.paused ? "Resumed" : "Paused"))}>
-            {r.paused ? "Resume" : "Pause"}
-          </button>
-          <button className="btn" disabled={busy} onClick={() => void act({ action: "stop" }, () => `${issue.identifier} no longer repeats`)}>
-            Stop
-          </button>
-        </div>
-      </div>
-    );
-
-  return (
-    <div className="auto-block">
-      <ScheduleField value={schedule} onChange={setSchedule} zone={zone} defaultTime={DEFAULT_TIME} />
-      <input placeholder="GitHub repos (owner/name, comma-separated)" value={repos} onChange={(e) => setRepos(e.target.value)} aria-label="GitHub repositories" />
-      <div className="auto-row">
-        <button className="btn primary" disabled={busy || !schedule.trim()} onClick={() => void save()}>
-          Save
-        </button>
-        <button className="btn" disabled={busy} onClick={() => setEditing(false)}>
-          Cancel
-        </button>
-      </div>
-    </div>
   );
 }

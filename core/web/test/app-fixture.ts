@@ -12,7 +12,7 @@ export const board = {
   buckets: { triage: [], today: [], tomorrow: [], later: [], backlog: [] },
   work: [], asOf: "2026-11-26T00:00:00Z", incomplete: false, projects: [], brief: null, done: [], recurring: [],
   assignees: [], labels: [], prefix: "WOR", timezone: "UTC", slackTeams: {}, rollsOn: "2026-11-27", rollsTomorrow: false,
-  agentsActive: 0, google: null, signIns: [],
+  agentsActive: 0, google: null, signIns: [], schedules: [], timeFormat: "24h", spend: null,
 };
 
 const face = (key: string, name: string, job: string) => ({ key, name, job, face: null, state: "needs" as const });

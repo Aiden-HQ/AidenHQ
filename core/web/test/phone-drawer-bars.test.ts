@@ -10,16 +10,15 @@ import { stubGlobal, unstubAllGlobals } from "./stubs";
 
 const board = {
   buckets: { triage: [], today: [], tomorrow: [], later: [], backlog: [] },
-  work: [], asOf: "2026-11-26T00:00:00Z", incomplete: false, projects: [], brief: null, done: [], recurring: [],
-  assignees: [], labels: [], prefix: "WOR", timezone: "UTC", slackTeams: {}, rollsOn: "2026-11-27", rollsTomorrow: false,
-  agentsActive: 0, google: null, signIns: [],
+  work: [], done: [], schedules: [], assignees: [{ key: "me", kind: "me", name: "Mudit" }], labels: [], projects: [],
+  asOf: "2026-11-26T00:00:00Z", timezone: "UTC", timeFormat: "24h", agentsActive: 0, spend: null,
 };
 
+const ID = "00000000-0000-4000-8000-000000000790";
 const issue = {
-  id: "i-790", identifier: "WOR-790", title: "Ship the invoices app's export", description: "", status: "todo", bucket: "today",
-  assignee: "me", editable: true, labelIds: [], replyTarget: "", scheduled: null, recurring: null, comments: [], files: [],
-  parent: null, crew: [], milestones: [], grade: { state: "none", rubric: [] }, priority: "medium", createdAt: "2026-11-20T00:00:00Z",
-  updatedAt: "2026-11-25T00:00:00Z", labels: [], project: null, settled: false, working: null,
+  id: ID, identifier: "WOR-790", title: "Ship the invoices app's export", status: "open", priority: "medium", labels: [], assignee: "me", assigneeName: "You",
+  filedBy: null, unread: false, createdAt: "2026-11-20T00:00:00Z", activityAt: "2026-11-25T00:00:00Z", projectId: null, parent: null,
+  description: "", bucket: "today", lane: null, comments: [], files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null,
 };
 
 const run = {
@@ -33,9 +32,9 @@ const fetchFor = (failIssue = false) =>
   vi.fn(async (path: string) => {
     if (path === "/api/session") return answer({ mode: "lan", account: { id: "u1", email: "m@example.com", name: "Mudit", role: "admin", owner: true } });
     if (path === "/api/board") return answer(board);
-    if (path === "/api/issues/WOR-790") return failIssue ? answer({ error: "the kernel didn't answer" }, 502) : answer(issue);
-    if (path === "/api/issues/WOR-790/lineage") return answer({ nodes: [] });
-    if (path === "/api/issues/WOR-790/feature-cost") return answer({ cost: null });
+    if (path.startsWith("/api/search")) return answer({ rows: [{ id: ID, identifier: "WOR-790", title: issue.title, status: "open" }], semantic: true });
+    if (path === `/api/tasks/${ID}`) return failIssue ? answer({ code: "unavailable", why: "the kernel didn't answer" }, 502) : answer(issue);
+    if (path === `/api/tasks/${ID}/read`) return answer({ ok: true });
     if (path === "/api/needs-you") return answer({ approvals: 0, items: [], counts: { needs_you: 0, failed: 0, unexplained_idle: 0 } });
     if (path === "/api/apps") return answer({ apps: [] });
     if (path === "/api/pages") return answer({ pages: [] });
@@ -80,7 +79,7 @@ describe("a phone's task drawer", () => {
   // With the bar hidden, a failed read used to leave the whole screen with no way back to the board.
   it("keeps a close control when the task fails to load, and it returns to the board", async () => {
     const el = await mount("#/t/WOR-790", true);
-    expect(el.textContent).toContain("Couldn't load WOR-790");
+    expect(el.textContent).toContain("the kernel didn't answer");
     expect(el.querySelector(".bottombar")).toBeNull();
     const close = el.querySelector<HTMLButtonElement>('.drawer-head button[aria-label="Close"]');
     expect(close).not.toBeNull();

@@ -41,7 +41,8 @@ const AGENTS = "Agents";
 /** The five doors; a door's groups are its own pages, listed on its left when it has more than one. Settings keeps its own category nav. */
 export const SECTIONS: { name: string; groups: { label?: string; views: NavView[] }[] }[] = [
   { name: "Home", groups: [{ views: ["home"] }] },
-  { name: "Tasks", groups: [{ views: ["tasks", "scheduled"] }] },
+  // Scheduled is a tab of Tasks (Tasks.tsx TasksTabs), so the door has no sidebar.
+  { name: "Tasks", groups: [{ views: ["tasks"] }] },
   {
     name: AGENTS,
     groups: [
@@ -57,7 +58,7 @@ const viewsOf = (sec: (typeof SECTIONS)[number]) => sec.groups.flatMap((g) => g.
 /** A module's page (board.pages) lives under Agents. */
 export const pageHref = (p: { id: string }) => `#/agents/m/${p.id}`;
 /** A view's door; a module page's view is "page", under Agents. */
-const sectionOf = (view: string) => SECTIONS.find((s) => viewsOf(s).includes(view as NavView) || (view === "page" && s.name === AGENTS));
+const sectionOf = (view: string) => SECTIONS.find((s) => viewsOf(s).includes(view as NavView) || (view === "page" && s.name === AGENTS) || (view === "scheduled" && s.name === "Tasks"));
 const iconOf = (p: PageRow): IconName => (isIcon(p.icon) ? p.icon : "modules");
 const byOrder = (pages: PageRow[]) => [...pages].sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
 

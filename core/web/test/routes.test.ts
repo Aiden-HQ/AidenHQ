@@ -70,7 +70,7 @@ describe("sidebar", () => {
     expect(sidebarOf("page", [page("ship", "Ship", 20)], "ship")!.at(-1)!.links[0]).toMatchObject({ href: "#/agents/m/ship", icon: "modules", on: true });
   });
   it("lists only a door's own pages elsewhere, and none for a door of one page", () => {
-    expect(sidebarOf("scheduled", [page("ship", "Ship", 1)])!.flatMap((g) => g.links.map((l) => `${l.name}${l.on ? "*" : ""}`))).toEqual(["Tasks", "Scheduled*"]);
+    expect(sidebarOf("scheduled", [page("ship", "Ship", 1)])).toBeNull();
     for (const v of ["home", "connections", "settings"]) expect(sidebarOf(v, [page("ship", "Ship", 1)])).toBeNull();
   });
 });
