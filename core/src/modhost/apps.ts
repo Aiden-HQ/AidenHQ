@@ -125,8 +125,9 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     return token;
   }
 
-  // The credential for the generation about to start: staged beside the serving one, reused when that generation's start
-  // is retried (the launcher keeps a generation's first spec), activated by `activate` or by its first use.
+  // The credential for the generation about to start: staged beside the serving one (both answer), reused when that
+  // generation's start is retried (the launcher keeps a generation's first spec). `activate` makes it the only one once the
+  // generation is healthy; `discard` withdraws it when the generation is abandoned.
   async function stage(app: string, gen: number): Promise<string> {
     const { rows } = await o.store.pool.query("select next, next_gen from core.app_tokens where workspace_id = $1 and app = $2", [o.ws, app]);
     if (!rows[0]) return mint(app);
@@ -218,8 +219,6 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
       );
       const r = found[0];
       if (!r || typeof r.owner_module !== "string") return undefined;
-      // The new generation's first call makes its credential the app's only one.
-      await q.query("update core.app_tokens set hash = next, next = null, next_gen = null where workspace_id = $1 and next = $2", [o.ws, hash]);
       const decl = z.record(z.string(), z.unknown()).parse(r.decl);
       return { app: String(r.name), module: String(r.module), owner: String(r.owner), ownerModule: r.owner_module, calls: callsOf(decl) };
     },
@@ -237,7 +236,7 @@ export type AppCalls = {
   // Whether the connection lets apps call the tool: its `tools.app` list when it declares one, else every tool.
   open(connection: string, tool: string): boolean;
   // A read as the owner agent (its grants), outside any attempt.
-  read(by: { module: string; agent: string }, call: ToolCall): Promise<ToolResult>;
+  read(by: { module: string; agent: string; app: string }, call: ToolCall): Promise<ToolResult>;
   // The core's module write (`writes.moduleWrite`), as the owner agent with `external` authority.
   write(w: ToolCall & { module: string; agent: string; authority: "external"; key: string; app: { name: string; live(tx: Tx): Promise<Refusal | undefined> } }): Promise<ToolResult>;
   effectKey(app: string, request: string): string;
@@ -287,7 +286,7 @@ export function mountAppCalls(http: Http, d: AppCalls): void {
     let out: ToolResult;
     const headers: Record<string, string> = {};
     if (access === "read") {
-      out = await d.read(by, call);
+      out = await d.read({ ...by, app: who.app }, call);
       const after = await live();
       if (after) return rpcError(id, after.why);
     } else {

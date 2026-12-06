@@ -55,7 +55,7 @@ afterEach(async () => {
   h = undefined;
 }, 30_000);
 
-async function runWorld() {
+async function runWorld(o: { launcher?: boolean } = {}) {
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-run-"));
   cpSync(join(RUN, "official"), official, { recursive: true });
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
@@ -67,19 +67,19 @@ async function runWorld() {
       return { image: digest(built), sha: sha ?? "a".repeat(40) };
     },
   };
-  const w = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(RUN, "local") }, apps: { port: fake.port, images, toolsUrl: "http://gate:3130/apps/v1" } });
+  const w = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { apps: { port: fake.port, images, toolsUrl: "http://gate:3130/apps/v1" } }) });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
   let n = 0;
   // The app builder's own write, through its grants, the write record and the executor, as any module write.
-  const write = async (tool: string, args: Record<string, unknown>) => {
-    const r = await w.core.writes.moduleWrite(w.ws, { module: "apps-platform", agent: "app-maintainer", authority: "external", key: `t${n++}`, connection: "apps", tool, args });
+  const write = async (tool: string, args: Record<string, unknown>, as = { module: "apps-platform", agent: "app-maintainer" }) => {
+    const r = await w.core.writes.moduleWrite(w.ws, { ...as, authority: "external", key: `t${n++}`, connection: "apps", tool, args });
     if (r.kind !== "ok") throw new Error(`${tool}: ${JSON.stringify(r)}`);
     return r.result;
   };
-  const read = async (tool: string, args: Record<string, unknown>) => {
-    const r = await w.host.readAs({ module: "apps-platform", agent: "app-maintainer" }, { connection: "apps", tool, args }, "external");
+  const read = async (tool: string, args: Record<string, unknown>, as = { module: "apps-platform", agent: "app-maintainer" }) => {
+    const r = await w.host.readAs(as, { connection: "apps", tool, args }, "external");
     if (r.kind !== "ok") throw new Error(`${tool}: ${JSON.stringify(r)}`);
     return r.result;
   };
@@ -104,6 +104,7 @@ test("an app declared by a local module deploys with the spec the kernel assembl
       health: "/api/health?deep=1",
       limits: { memoryMb: 1024, cpus: 2, pids: 300 },
       stateful: true,
+      startBy: expect.any(Number),
       env: { AIDENHQ_APP: "dash", AIDENHQ_TOOLS_URL: "http://gate:3130/apps/v1" },
       secrets: {
         DASH_SALT: "salt-value",
@@ -117,7 +118,7 @@ test("an app declared by a local module deploys with the spec the kernel assembl
   expect(await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: "10.232.0.2:8080", gen: 1 }]);
   expect(await a.events("app.deployed")).toHaveLength(1);
   expect(await a.read("app_status", { name: "dash" })).toMatchObject({ name: "dash", status: { gen: 1, healthy: true }, deploys: [{ gen: 1, image: digest(1), kind: "deploy", state: "healthy" }] });
-  expect(await a.read("app_list", {})).toMatchObject([{ name: "dash", module: "dash", owner: "dash-bot", status: { gen: 1 } }]);
+  expect(await a.read("app_list", {})).toMatchObject([{ name: "dash", module: "dash", owner: "dash-bot", status: { gen: 1 } }, { name: "pad", owner: "pad-bot", status: null }]);
   expect(await a.read("app_logs", { name: "dash" })).toEqual({ log: "dash log" });
 
   // A restart is the same image at the next generation, with a fresh credential: the old one stops working once the new
@@ -163,17 +164,20 @@ test("a failed generation keeps the serving credential and route, and a second o
   // generation (the last one that started) was stopped.
   expect(await a.host.apps.caller(undefined, serving)).toMatchObject({ app: "dash" });
   expect(await a.host.apps.caller(undefined, a.vault.vault.get(appTokenSecret("dash")) ?? "")).toBeUndefined();
+  expect(await a.host.apps.caller(undefined, a.fake.starts[1]?.spec.secrets.AIDENHQ_APP_TOKEN ?? "")).toBeUndefined();
   expect(a.fake.stops).toEqual([["dash", 2]]);
   expect(await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: null }]);
-  // A replacement and its rollback both refused at start leave the serving generation running, routed at its new address.
+  // A replacement the launcher refuses leaves the serving generation running, routed at the address it restarted on.
   a.fake.refused.clear();
   a.fake.bad.clear();
   await a.write("app_deploy", { name: "dash", image: digest(1) });
   const routed = await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws]);
   expect(routed).toEqual([{ address: "10.232.0.2:8080", gen: 4 }]);
-  a.fake.refused.add(digest(1));
   a.fake.refused.add(digest(5));
-  expect(await a.write("app_deploy", { name: "dash", image: digest(5) })).toMatchObject({ ok: false, rolled_back: { healthy: false } });
+  // A start that never ran replaced nothing: no rollback, no incident.
+  const incidents = (await a.events("app.incident")).length;
+  expect(await a.write("app_deploy", { name: "dash", image: digest(5) })).toEqual({ ok: false, app: "dash", gen: 5, detail: `docker refused ${digest(5)}` });
+  expect(await a.events("app.incident")).toHaveLength(incidents);
   expect(await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: "10.232.0.9:8080", gen: 4 }]);
   expect(a.fake.stops).toEqual([["dash", 2]]);
   // An operation already running on the app (its claim is fresh) turns the next one away before anything starts.
@@ -204,4 +208,28 @@ test("a missing secret or a disabled app starts nothing, a switched-off app stop
   // apps_host is product-only.
   const r = parseManifest({ protocol: 2, name: "m", title: "M", description: "A module.", apps_host: true }, "local");
   expect(r.ok ? [] : r.errors).toEqual(["apps_host: true is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it"]);
+}, 60_000);
+
+test("an agent acts only on the apps it owns, an app only on itself", async () => {
+  const a = await runWorld();
+  h = a;
+  const dashBot = { module: "dash", agent: "dash-bot" };
+  // No health path: proven by staying up through its grace (shortened here).
+  expect(await a.write("app_deploy", { name: "pad", grace_sec: 1 })).toMatchObject({ ok: true, app: "pad" });
+  const starts = a.fake.starts.length;
+  // dash-bot holds app_restart and app_status, but pad is pad-bot's.
+  expect(await a.write("app_restart", { name: "pad" }, dashBot)).toMatchObject({ ok: false, detail: expect.stringContaining("only app pad's owner (pad-bot)") });
+  await expect(a.read("app_status", { name: "pad" }, dashBot)).rejects.toThrow("only app pad's owner (pad-bot)");
+  expect(await a.read("app_status", { name: "dash" }, dashBot)).toMatchObject({ name: "dash" });
+  // A write filed for an app (an app's own call) acts on that app alone.
+  const asApp = await a.core.writes.moduleWrite(a.ws, { ...dashBot, authority: "external", key: "app-call", connection: "apps", tool: "app_restart", args: { name: "pad" }, app: { name: "dash", live: async () => undefined } });
+  expect(asApp).toMatchObject({ kind: "ok", result: { ok: false, detail: expect.stringContaining("app dash acts only on itself") } });
+  expect(a.fake.starts).toHaveLength(starts);
+}, 60_000);
+
+test("an install with no deploy port answers a deploy without starting anything", async () => {
+  const a = await runWorld({ launcher: false });
+  h = a;
+  expect(await a.write("app_deploy", { name: "dash", image: digest(1) })).toMatchObject({ ok: false, app: "dash", detail: expect.stringContaining("apps.status") });
+  expect(a.fake.starts).toEqual([]);
 }, 60_000);

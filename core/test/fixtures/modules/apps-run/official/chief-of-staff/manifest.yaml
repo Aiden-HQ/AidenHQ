@@ -6,3 +6,7 @@ agents:
   chief-of-staff:
     name: Aiden
     description: Stands in for Aiden.
+    # As the real one: the chief of staff reads apps while the apps platform is loaded (optional, so the app builder,
+    # which reports to it, and it never wait on each other).
+    connections:
+      apps?: [app_list]

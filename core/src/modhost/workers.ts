@@ -12,7 +12,9 @@ import { GIB, type Sandbox } from "./sandbox.ts";
 // `no_handler`: the module defines nothing for the op, which an optional hook may leave out.
 type InvokeError = "timeout" | "worker_restarted" | "refused" | "cancelled" | "failed" | "no_handler";
 export type InvokeResult = { ok: true; value: unknown } | { error: InvokeError; why: string };
-type InvokeOpts = { ref?: AttemptRef; bound?: Bound; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal };
+/** The agent a call outside any attempt acts as (a module's own write, or a read as an agent's grants). */
+export type CallBy = { module: string; agent: string; app?: string };
+type InvokeOpts = { ref?: AttemptRef; by?: CallBy; bound?: Bound; execute?: { effectKey: string }; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal };
 
 // The kernel's record of one invoke in flight: every host call acts with these values, never ones the worker names.
 export type LiveCall = {
@@ -23,6 +25,7 @@ export type LiveCall = {
   op: string;
   deadline: number;
   ref?: AttemptRef;
+  by?: CallBy;
   bound?: Bound;
   // Set when the executor runs the module's own write tool.
   execute?: { effectKey: string };
@@ -311,6 +314,7 @@ export function startWorkers(d: WorkersDeps): Workers {
           op,
           deadline,
           ...(o.ref ? { ref: o.ref } : {}),
+          ...(o.by ? { by: o.by } : {}),
           ...(o.bound ? { bound: o.bound } : {}),
           ...(o.execute ? { execute: o.execute } : {}),
           renewable: Boolean(o.renew),

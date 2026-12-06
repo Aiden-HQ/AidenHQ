@@ -16,8 +16,9 @@ const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
 const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const POLL_MS = 2_000;
-// Two health waits (a generation and its rollback) fit one 180 s tool call with room to record the outcome.
-const MAX_WAIT_S = 75;
+// A start (at most 55 s, the kernel's start window) and two health waits (a generation and its rollback) fit one 180 s
+// tool call.
+const MAX_WAIT_S = 50;
 // A claim older than this belongs to a call that is long gone (a tool call lasts at most 180 s).
 const CLAIM_STALE_S = 300;
 
@@ -76,8 +77,14 @@ export async function logs(input: unknown, ctx: HostApi): Promise<unknown> {
 // Starts `image` as the app's next generation and waits for it to prove itself: recorded either way, routed when healthy.
 async function run(ctx: HostApi, name: string, { image, sha, kind, shorter }: Gen): Promise<Outcome> {
   const { rows } = await ctx.db.query("select coalesce(max(gen), 0) + 1 as gen from deploys where app = $1", [name]);
+  let running: Status | null;
+  try {
+    running = await status(ctx, name);
+  } catch (err) {
+    return { gen: num(rows[0]?.gen ?? 1), healthy: false, started: false, detail: message(err) };
+  }
   // The running generation may be ahead of this table (a start whose record was lost): never reuse a generation.
-  const gen = Math.max(num(rows[0]?.gen ?? 1), ((await status(ctx, name))?.gen ?? 0) + 1);
+  const gen = Math.max(num(rows[0]?.gen ?? 1), (running?.gen ?? 0) + 1);
   await ctx.db.query("insert into deploys (app, gen, image, sha, kind, state) values ($1, $2, $3, $4, $5, 'starting')", [name, gen, image, sha, kind]);
   const fail = async (detail: string, started = true): Promise<Outcome> => {
     await ctx.db.query("update deploys set state = 'failed', detail = $3 where app = $1 and gen = $2", [name, gen, detail.slice(0, 2000)]);
@@ -113,8 +120,10 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, shorter }: Ge
 }
 
 // A failed generation goes back to the last healthy image. When that fails too, or there is none, the last generation
-// (if it started) is stopped, its data kept, and an incident raised.
+// (if it started) is stopped, its data kept, and an incident raised. A generation that never started replaced nothing:
+// the running one still serves, so there is nothing to recover.
 async function recover(ctx: HostApi, name: string, failed: Outcome, shorter?: number): Promise<unknown> {
+  if (!failed.started) return { ok: false, app: name, gen: failed.gen, detail: failed.detail };
   const good = await healthy(ctx, name, failed.gen);
   const back = good ? await run(ctx, name, { image: good.image, sha: good.sha, kind: "rollback", shorter }) : undefined;
   if (!back?.healthy) {
@@ -133,6 +142,13 @@ async function recover(ctx: HostApi, name: string, failed: Outcome, shorter?: nu
 
 // One deploy, restart or rollback per app at a time: a second caller is told the app is busy.
 async function exclusive(ctx: HostApi, name: string, op: () => Promise<unknown>): Promise<unknown> {
+  // An unknown or switched-off app, or no deploy port on this install: refused before anything starts, an answer and
+  // never an unknown write.
+  try {
+    await ctx.host("apps.status", { name });
+  } catch (err) {
+    return { ok: false, app: name, detail: message(err) };
+  }
   const { rows } = await ctx.db.query(
     "insert into ops (app) values ($1) on conflict (app) do update set since = now() where ops.since < now() - make_interval(secs => $2) returning app",
     [name, CLAIM_STALE_S],

@@ -1,11 +1,16 @@
 protocol: 2
 name: dash
 title: Dash
-description: A local module with one app that has a database, a secret and calls.
+description: A local module with an app that has a database, a secret and calls, and a second app another agent owns.
 agents:
   dash-bot:
     name: Dash bot
     description: Owns the dash app.
+    connections:
+      apps: [app_status, app_restart]
+  pad-bot:
+    name: Pad bot
+    description: Owns the pad app.
 apps:
   - name: dash
     description: A dashboard whose container listens on 8080 while its host port is 8081.
@@ -18,3 +23,7 @@ apps:
     secrets: [DASH_SALT]
     calls: { apps: [app_list] }
     limits: { memory: 1g, cpus: 2, pids: 300 }
+  - name: pad
+    description: A second app with no health path, owned by another agent.
+    owner: pad-bot
+    port: 8090

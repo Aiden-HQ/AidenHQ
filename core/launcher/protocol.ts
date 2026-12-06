@@ -93,6 +93,9 @@ export const AppSpec = z
     env: z.record(EnvName, z.string()),
     // The app's own secrets, AIDENHQ_APP_TOKEN included, read by the caller from the vault: each is the file /run/secrets/<NAME>.
     secrets: z.record(EnvName, z.string()),
+    // The latest time (epoch ms) this generation may replace the running one. An image pull that ends later is refused
+    // (`too_late`): the image is kept, the running generation untouched, and the next start is quick.
+    startBy: z.number().int().positive().optional(),
   })
   .strict();
 export type AppSpec = z.infer<typeof AppSpec>;

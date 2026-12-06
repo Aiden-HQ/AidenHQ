@@ -34,6 +34,7 @@ type Deps = {
   adapter?: Executor;
 };
 
+const ModuleOrigin = z.object({ kind: z.literal("module"), module: z.string(), agent: z.string(), app: z.string().optional() }).loose();
 const Row = z.object({
   id: z.string(),
   origin: z.object({ kind: z.string() }).loose().nullable(),
@@ -184,8 +185,10 @@ export function createExecutor(d: Deps): Executor {
     if (done) return { outcome: "delivered", result: capped(done.result, r) };
     const c = r.claimant;
     const ref: AttemptRef | undefined = c ? { ws: d.ws, agent: AgentId.parse(c.agent), task: TaskId.parse(c.task), attempt: AttemptId.parse(c.attempt), fence: c.fence, authority: c.authority } : undefined;
+    // A module's own write outside an attempt acts as the agent it was filed for.
+    const filed = ModuleOrigin.safeParse(r.origin);
     const out = await d.workers.invoke(m.name, `tool:${r.connection}.${r.tool}`, r.args, d.timeoutOf(r.connection), {
-      ...(ref ? { ref } : {}),
+      ...(ref ? { ref } : filed.success ? { by: { module: filed.data.module, agent: filed.data.agent, ...(filed.data.app ? { app: filed.data.app } : {}) } } : {}),
       bound: { connection: r.connection, account: r.account ?? "default" },
       execute: { effectKey: r.effect_key },
     });
