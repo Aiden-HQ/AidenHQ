@@ -113,11 +113,14 @@ it("mail feed: mail from before the first connect is never posted; new mail beco
   expect(posted.map((e) => [e.data.message_id, e.data.automated])).toEqual([["m2", "list"]]);
 });
 
-it("drive feed: starts at the latest token, then a changed file is a drive_file event", async () => {
+it("drive feed: starts at the latest token, then a changed file is a drive_file event; a lost delta link re-lists the drive for recent changes", async () => {
   let latest = true;
   const s = await signedIn({
     "GET /me": () => ({ mail: OWNER }),
-    "GET /me/drive/root/delta": () => (latest
+    "GET /me/drive/root/delta": (url) => url.searchParams.get("token") === "gone" ? (() => { throw { status: 410, code: "resyncRequired" }; })() : !url.searchParams.get("token") ? { value: [
+      { id: "f2", name: "Old.txt", eTag: "o", file: {}, lastModifiedDateTime: "2026-01-01T00:00:00Z" },
+      { id: "f3", name: "New.txt", eTag: "n", file: {}, lastModifiedDateTime: new Date().toISOString() },
+    ], "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=t3" } : (latest
       ? { value: [], "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=t1" }
       : { value: [{ id: "f1", name: "Plan.docx", eTag: "e0" }, { id: "f1", name: "Plan.docx", eTag: "e1", webUrl: "https://onedrive.example/f1", file: { mimeType: "application/msword" }, lastModifiedDateTime: "2026-12-06T10:00:00Z" }, { id: "d1", name: "Docs", folder: {} }], "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=t2" }),
   });
@@ -128,23 +131,37 @@ it("drive feed: starts at the latest token, then a changed file is a drive_file 
   latest = false;
   await feeds.pollDrive();
   expect(posted).toMatchObject([{ kind: "drive_file", resource: OWNER, text: "Plan.docx", data: { file_id: "f1", mime_type: "application/msword" } }]);
+  s.state.data.delta.drive = "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=gone";
+  posted.length = 0;
+  await feeds.pollDrive();
+  expect(posted.map((e) => e.text)).toEqual(["New.txt"]);
+  expect(s.state.data.delta.drive).toContain("token=t3");
 });
 
 it("outlook_send stamps a recorded token on the message and sends it; a reply goes through a reply draft to the given recipients", async () => {
   const s = await signedIn({
+    "GET /me": () => ({ mail: OWNER }),
+    "GET /me/calendarView": () => ({ value: [{ id: "e1", subject: "Standup" }], "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/calendarView?$skiptoken=x" }),
     "POST /me/messages": () => ({ id: "d1" }),
     "POST /me/messages/m9/createReplyAll": () => ({ id: "d2" }),
     "POST /me/messages/d1/send": () => undefined,
     "POST /me/messages/d2/send": () => undefined,
   });
-  const send = tools({ call: s.call, auth: s.auth, state: s.state }).find((t) => t.name === "outlook_send")!;
+  const all = tools({ call: s.call, auth: s.auth, state: s.state });
+  const send = all.find((t) => t.name === "outlook_send")!;
   const caller = { agent: "a", roles: [] };
-  expect(await send.run({ to: ["dana@acme.com"], subject: "Hi", body: "Hello\n\n— Aria, AidenHQ" }, caller)).toEqual({ sent: true });
+  // A write approved for another mailbox never runs on the connected one.
+  await expect(send.run({ account: "work@example.com", to: ["dana@acme.com"], body: "Hi" }, caller)).rejects.toThrow(/now connected as owner@example.com/);
+  expect(await send.run({ account: OWNER, to: ["dana@acme.com"], subject: "Hi", body: "Hello\n\n— Aria, AidenHQ" }, caller)).toEqual({ sent: true });
   const created = s.calls.find((c) => c.method === "POST" && c.url.pathname.endsWith("/me/messages"))!.body;
   expect(created).toMatchObject({ subject: "Hi", body: { contentType: "Text", content: "Hello\n\n— Aria, AidenHQ" }, toRecipients: [{ emailAddress: { address: "dana@acme.com" } }] });
   expect(s.state.data.tokens).toContain(created.internetMessageHeaders[0].value);
-  await send.run({ reply_to: "m9", to: ["dana@acme.com"], body: "Done." }, caller);
+  await send.run({ account: OWNER, reply_to: "m9", to: ["dana@acme.com"], body: "Done." }, caller);
   // A reply goes to exactly the reviewed recipients, never Outlook's own reply-all list.
   expect(s.calls.find((c) => c.url.pathname.endsWith("/createReplyAll"))!.body).toMatchObject({ comment: "Done.", message: { toRecipients: [{ emailAddress: { address: "dana@acme.com" } }], ccRecipients: [], internetMessageHeaders: [{ name: "X-AidenHQ-Token" }] } });
   expect(s.calls.filter((c) => c.url.pathname.endsWith("/send")).length).toBe(2);
+  // A list's cursor is followed only by the tool that issued it.
+  const page = (await all.find((t) => t.name === "calendar_list_events")!.run({ start: "2026-12-07T00:00:00Z", end: "2026-12-08T00:00:00Z" }, caller)) as { account: string; next_cursor: string };
+  expect(page.account).toBe(OWNER);
+  await expect(all.find((t) => t.name === "outlook_search")!.run({ cursor: page.next_cursor }, caller)).rejects.toThrow(/cursor/);
 });

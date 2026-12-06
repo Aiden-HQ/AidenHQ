@@ -100,8 +100,12 @@ The `microsoft_365` connection, tagged in `module.yaml`. It grants no agent anyt
 - **One way to send.** A new message and a reply both create a draft carrying the header, then send it. Graph takes custom
   headers only when a message is created.
   - A reply goes to the call's own `to` and `cc`, set on the reply draft, so the reviewer approves exactly who receives it.
-- **Read paging.** List cursors are Graph's next links, followed only under the issuing tool's own Graph path, so a cursor
-  never reads another tool's data. `outlook_read_thread` pages a long conversation by `offset` within the reply budget.
+- **One mailbox per write.** Every read answers `account`, the connected mailbox. Every write names it, and execution
+  refuses another, so a record approved before the owner reconnected a different mailbox never runs on it.
+- **Read paging.** Every list answers within the reply budget. Its cursor is opaque: it names the issuing tool, a Graph page
+  and how far into it the answer got. It is followed only by that tool and only to that tool's own Graph path, checked after
+  URL normalisation, so a cursor never reads another tool's data. A long message body says `body_truncated` and reads on by
+  `body_offset`; a feed event whose text was clipped carries `truncated`. `outlook_read_thread` pages a long conversation by `offset` within the reply budget.
   `onedrive_read_file` reads text files up to 2 MB and checks the download's status.
 - **Calendar edits.** `calendar_update_event` refuses a description change on an online meeting, because its body holds
   the join details.
@@ -138,7 +142,8 @@ The `microsoft_365` connection, tagged in `module.yaml`. It grants no agent anyt
   - Each changed file (not a folder, not deleted; an item listed twice in one round counts once, its last listing) is one
     `drive_file` event. Its id carries the eTag, since business drives omit the cTag in delta. `text` is its name, `url`
     its link, and `data` holds `file_id`, `mime_type` and `modified_time`.
-  - A drive delta link Graph rejects restarts at `token=latest` and records a gap.
+  - A drive delta link Graph rejects lists the whole drive again and posts the files changed since 10 minutes before the
+    last good poll, then logs the gap.
 - **Readers.**
   - Intake subscribes to every event, so Outlook mail is triaged like Gmail. Its source table gains
     `microsoft_365: Email (outlook)`, and `intake.rules` leaves `drive_file`.

@@ -14,7 +14,7 @@ const TEXT_MAX = 2000, OVERLAP_MS = 10 * 60_000, PAGES_MAX = 500;
 
 export type FeedEvent = {
   connection: "microsoft_365"; resource: string; id: string; kind: "message" | "drive_file"; author?: string; author_name?: string;
-  text?: string; thread?: string; url?: string; bot: false; data: Record<string, string | boolean>;
+  text?: string; truncated?: true; thread?: string; url?: string; bot: false; data: Record<string, string | boolean>;
 };
 interface DriveItem {
   id: string; name?: string; webUrl?: string; cTag?: string; eTag?: string; lastModifiedDateTime?: string; deleted?: unknown; folder?: unknown;
@@ -180,7 +180,8 @@ export class Feeds {
       connection: "microsoft_365", resource: account, id: `msg:${hash(account, m.id)}`, kind: "message", bot: false,
       ...(from ? { author: from } : {}),
       ...(m.from?.emailAddress?.name ? { author_name: String(m.from.emailAddress.name).slice(0, 200) } : {}),
-      ...(text ? { text: text.slice(0, TEXT_MAX) } : {}),
+      // A clipped text says so: the reader opens the whole message with outlook_read_thread.
+      ...(text ? { text: text.slice(0, TEXT_MAX), ...(text.length > TEXT_MAX ? { truncated: true as const } : {}) } : {}),
       thread: short(m.conversationId, 200) ?? `conv:${hash(String(m.conversationId ?? m.id))}`,
       ...(short(m.webLink, 500) ? { url: m.webLink } : {}),
       data: {
@@ -207,17 +208,20 @@ export class Feeds {
       return this.o.state.save();
     }
     let pages: { items: DriveItem[]; delta: string };
+    let since = 0;
     try {
       pages = await this.drain<DriveItem>(s.delta.drive);
     } catch (err) {
       if (!lostDelta(err)) throw err;
-      await this.o.gap("drive", "Graph dropped the OneDrive delta link; changes since the last poll are not posted");
-      delete s.delta.drive;
-      return this.o.state.save();
+      // Graph dropped the delta link: list the whole drive again and post the files changed since shortly before the last good poll.
+      since = (s.lastDrivePoll ?? this.now()) - OVERLAP_MS;
+      await this.o.gap("drive", `Graph dropped the OneDrive delta link; re-listed the drive for changes since ${new Date(since).toISOString()}`);
+      pages = await this.drain<DriveItem>("/me/drive/root/delta");
     }
-    // An item changed twice in one round is listed twice: its last listing stands.
     if (!run.same()) return;
-    const files = [...new Map(pages.items.filter((i) => i.id).map((i) => [i.id, i])).values()].filter((i) => i.file && !i.deleted && !i.folder);
+    // An item changed twice in one round is listed twice: its last listing stands.
+    const files = [...new Map(pages.items.filter((i) => i.id).map((i) => [i.id, i])).values()]
+      .filter((i) => i.file && !i.deleted && !i.folder && (!since || Date.parse(i.lastModifiedDateTime ?? "") >= since));
     if (files.length) {
       await this.o.post(files.map((i) => ({
         connection: "microsoft_365", resource: account, id: `file:${hash(account, i.id, i.eTag ?? i.cTag ?? i.lastModifiedDateTime ?? "")}`, kind: "drive_file", bot: false,
@@ -229,6 +233,7 @@ export class Feeds {
       })));
     }
     s.delta.drive = pages.delta;
+    s.lastDrivePoll = this.now();
     this.o.state.save();
   }
 }

@@ -23,7 +23,8 @@ export type GraphCall = <T = any>(path: string, init?: { method?: string; body?:
 export function graph(auth: Auth, fetchImpl: typeof fetch = fetch): GraphCall {
   return async (path, init = {}) => {
     const url = path.startsWith("https://") ? path : `${GRAPH}${path}`;
-    if (!url.startsWith(`${GRAPH}/`)) throw new Error("refused: not a Microsoft Graph address");
+    // Checked as fetch will send it (dot segments resolved): a path that leaves /v1.0/ is refused, an encoded dot too.
+    if (!url.startsWith(`${GRAPH}/`) || !new URL(url).href.startsWith(`${GRAPH}/`) || /%2e/i.test(url.split("?")[0]!)) throw new Error("refused: not a Microsoft Graph address");
     for (let refreshed = false, waited = false; ; ) {
       const res = await fetchImpl(url, {
         method: init.method ?? "GET",

@@ -15,6 +15,8 @@ interface FeedState {
   tokens: string[];
   /** When the last mail poll finished (epoch ms): a lost delta link re-reads from shortly before it. */
   lastPoll?: number;
+  /** When the last drive poll finished (epoch ms): a lost delta link re-lists the drive for changes since shortly before it. */
+  lastDrivePoll?: number;
 }
 
 const SEEN_MAX = 5000, TOKENS_MAX = 1000;

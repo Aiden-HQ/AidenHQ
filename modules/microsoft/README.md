@@ -28,7 +28,8 @@ The `microsoft_365` connection, as you, times in UTC.
 
 - **Read:** `outlook_search`, `outlook_read_thread` (one page at a time: pass `next_offset` back as `offset`), `calendar_list_events`, `calendar_get_event`, `onedrive_search`,
   `onedrive_read_file`. Text formats come back as text; Word, Excel and PowerPoint files come back as their link.
-- **Destructive** (named grants only, each a record the AI reviewer decides first; skill `microsoft.outlook-writes`):
+- **Destructive** (named grants only, each a record the AI reviewer decides first; skill `microsoft.outlook-writes`). Each
+  names `account`, the connected mailbox every read answers, and is refused on another:
   - `outlook_send`, a new message or a reply in a conversation, always to the call's own `to` and `cc`: code appends the agent's signature, and setting
     `microsoft_send_needs_owner` sends each one to you instead;
   - `outlook_draft`, `calendar_create_event`, `calendar_update_event`, `calendar_delete_event`, `calendar_respond`.
