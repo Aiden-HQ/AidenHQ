@@ -114,7 +114,7 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
       const input = { ws: w.ws, agent, task, item: fx.item };
       liveRun = await w.engine.spawn(w.tx, { kind: "attempt", key: fx.key, input, contract: ATTEMPT_CONTRACT, origKey: fx.origKey });
     } else if (fx.kind === "event") {
-      await emit(w, fx.event, { task, body: { agent }, ...(o.actor ? { actor: o.actor } : {}) });
+      await emit(w, fx.event, { task, body: { agent, ...fx.body }, ...(o.actor ? { actor: o.actor } : {}) });
     } else {
       const never: never = fx;
       return never;
@@ -241,7 +241,7 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
       // A task's end and a reassignment name its number too, for subscribers that track tasks by the number people see;
       // a reassignment also names its new assignee (an agent's key, or the owner) and the task's markers.
       const end = fx.event === "task.done" || fx.event === "task.cancelled";
-      if (!end && fx.event !== "task.assigned") return void (await emit(w, fx.event, { task, ...(actor ? { actor } : {}) }));
+      if (!end && fx.event !== "task.assigned") return void (await emit(w, fx.event, { task, ...(actor ? { actor } : {}), ...(fx.body ? { body: fx.body } : {}) }));
       const { rows } = await w.tx.query(
         `select t.number, a.key as agent, array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id order by m.marker) as markers
          from core.tasks t left join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id where t.workspace_id = $1 and t.id = $2`,

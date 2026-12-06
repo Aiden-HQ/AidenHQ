@@ -189,7 +189,7 @@ export function createBody(d: BodyDeps): AttemptBody {
               kind: "notice.owner",
               actor: { kind: "agent", agent: a.agent, attempt: a.attempt },
               taskId: a.task,
-              body: { kind: "model_paused", reason: out.paused, text: `Model calls are paused (${out.message}). Runs pick up again by themselves every 5 minutes.` },
+              body: { kind: "model_paused", notice: "alert", reason: out.paused, text: `Model calls are paused (${out.message}). Runs pick up again by themselves every 5 minutes.` },
             }),
           );
           await a.sleepUntil(`pause:${label}:${n}`, new Date(d.now().getTime() + (d.pauseMs ?? PAUSE_MS)));

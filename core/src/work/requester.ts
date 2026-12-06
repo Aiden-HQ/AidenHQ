@@ -40,7 +40,8 @@ export async function requesterOf(w: W, task: TaskId): Promise<Route> {
 export async function tellRequester(
   w: W,
   task: TaskId,
-  o: { key: string; item: string; title: string; body: unknown; by: Actor; authority: Authority; noticeDirectOwner: boolean },
+  // `notice`: what the owner reads when the notice reaches them (the `notice.owner` body's kind and text).
+  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { notice: "decision" | "alert"; text: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean },
 ): Promise<Requester> {
   const r = await requesterOf(w, task);
   const input = { sender: o.by, authority: o.authority, body: o.body };
@@ -60,7 +61,7 @@ export async function tellRequester(
       return { kind: "agent", agent: r.agent, task: settle };
     }
     case "owner":
-      if (o.noticeDirectOwner || r.fallthrough) await emit(w, "notice.owner", { actor: o.by, task, body: o.body, sourceId: `notice.owner:${o.key}` });
+      if (o.noticeDirectOwner || r.fallthrough) await emit(w, "notice.owner", { actor: o.by, task, body: { ...o.body, ...o.notice }, sourceId: `notice.owner:${o.key}` });
       return { kind: "owner" };
     default: {
       const never: never = r;

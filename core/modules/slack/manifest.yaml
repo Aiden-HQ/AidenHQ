@@ -7,6 +7,9 @@ replaces:
   - channel-slack
 requires:
   - board
+worker:
+  entry: src/main.ts
+migrations: true
 connections:
   slack:
     transport:
@@ -150,21 +153,65 @@ connections:
         header: authorization
         secret: slack_live_bot_token
         prefix: "Bearer "
+    # Slack answers a refused call with 200 and `"ok": false`: nothing was posted.
+    no_effect:
+      - status: [200]
+        error: '^\s*\{\s*"ok"\s*:\s*false'
+        doc: https://docs.slack.dev/apis/web-api/#responses
     tools:
       read: []
       write:
-        - slack_post
         - send_notice
-      destructive: []
+      # Every agent post is read by the AI reviewer before it goes, as today.
+      destructive:
+        - slack_post
       app:
         - slack_post
     sends:
       slack_post:
         signs: text
+        verify:
+          format: json
+          recipient:
+            arg: channel
+            at: /channel
+          content:
+            arg: text
+            at: /text
+          fixed:
+            /unfurl_links: false
       send_notice:
         none: notices to the owner's own command channel
+        verify:
+          format: json
+          fixed:
+            /unfurl_links: false
+            /unfurl_media: false
     channel:
       send: send_notice
+  # The owner's App Configuration Token (pasted in the setup flow): only the owner's own setup action uses it.
+  slack_config:
+    transport:
+      kind: http
+      base: https://slack.com/api
+      auth:
+        header: authorization
+        secret: slack_config_token
+        prefix: "Bearer "
+    no_effect:
+      - status: [200]
+        error: '^\s*\{\s*"ok"\s*:\s*false'
+        doc: https://docs.slack.dev/apis/web-api/#responses
+    tools:
+      read: []
+      write:
+        - create_app
+      destructive: []
+    sends:
+      create_app:
+        none: creates the owner's own Slack app from the shipped manifest; it messages no one
+        verify:
+          format: json
 settings:
   slack_events:
     title: Slack events
@@ -190,9 +237,12 @@ setup_flows:
   - id: slack
     label: Slack
     steps:
+      - id: slack_config_token
+        kind: paste
+        secret: slack_config_token
       - id: create_app
         kind: action
-        op: setup:slack.create_app
+        op: setup:slack_config.create_app
       - id: slack_client_id
         kind: paste
         secret: slack_client_id
@@ -228,6 +278,13 @@ contributes:
       setting: slack_agent_apps
       secret_map: slack_agent_apps
 secrets:
+  slack_config_token:
+    header: authorization
+    prefix: "Bearer "
+    hosts:
+      - slack.com
+    shape:
+      pattern: ^xoxe\.xoxp-[A-Za-z0-9-]{20,400}$
   slack_live_bot_token:
     header: authorization
     prefix: "Bearer "

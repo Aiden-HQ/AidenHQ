@@ -689,7 +689,7 @@ export function createWrites(d: WriteDeps) {
     await move(tx, ws, await loadWrite(tx, ws, dec.write_id), { kind: "decided", decision: "expired" }, system);
     await d.taskWaits.resumed(tx, ws, dec.task_id, `${dec.wait_key}:decision:${dec.id}`, { decision: "expired" }, system);
     await d.engine.signal(tx, `${dec.wait_key}:decision:${dec.id}`, { decision: "expired" });
-    await event(tx, ws, "notice.owner", `decision.expired:${dec.id}`, system, dec.task_id, { decision: dec.id, write: dec.write_id });
+    await event(tx, ws, "notice.owner", `decision.expired:${dec.id}`, system, dec.task_id, { decision: dec.id, write: dec.write_id, notice: "fyi", text: "A decision you were asked for expired before you answered, so its write was cancelled." });
     return true;
   }
 

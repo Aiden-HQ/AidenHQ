@@ -126,8 +126,10 @@ const Connection = z
     no_effect: z
       .array(
         z
-          .strictObject({ status: z.array(z.number().int().min(400).max(599)).optional(), error: Regex.optional(), doc: text })
-          .refine((n) => n.status !== undefined || n.error !== undefined, "give a status list, an error pattern or both"),
+          .strictObject({ status: z.array(z.number().int().min(200).max(599)).optional(), error: Regex.optional(), doc: text })
+          .refine((n) => n.status !== undefined || n.error !== undefined, "give a status list, an error pattern or both")
+          // A vendor that answers a refusal with a success status (Slack's `{"ok":false}`) is matched by its body alone.
+          .refine((n) => !n.status?.some((s) => s < 400) || n.error !== undefined, "a success status needs an error pattern for the refusal's body"),
       )
       .optional(),
   })

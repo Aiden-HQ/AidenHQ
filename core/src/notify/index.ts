@@ -12,12 +12,19 @@ import type { ToolCall, ToolResult } from "../writes/index.ts";
 // try is a kernel-composed system write of that channel's `send` tool, so a try is recorded, keyed and reconciled like
 // every vendor write, and a restart re-files the same try instead of sending again. The first channel that delivers
 // wins, a failure moves on, an unknown outcome stops (never a second channel for an uncertain first), and a notice every
-// channel failed waits and retries with backoff until one delivers.
+// channel failed waits and retries with backoff until one delivers. Routine notices (`done`, `fyi`) wait for the owner's
+// 9:00 digest instead; the channel the owner last wrote from goes first.
 
 export const NOTICE_KINDS = ["decision", "done", "fyi", "alert", "report"] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 /** The body every `notice.owner` event carries (beside any fields of its own): what the owner reads, and how urgent. */
-export const NoticeBody = z.object({ notice: z.enum(NOTICE_KINDS), text: z.string().trim().min(1).max(4000), dedupe_key: z.string().min(1).max(200).optional() });
+// `questions`: options the owner may pick from, which a channel may render (one-tap answers are a later lane's).
+export const NoticeBody = z.object({
+  notice: z.enum(NOTICE_KINDS),
+  text: z.string().trim().min(1).max(4000),
+  dedupe_key: z.string().min(1).max(200).optional(),
+  questions: z.array(z.string().trim().min(1).max(200)).min(1).max(5).optional(),
+});
 export type NoticeBody = z.infer<typeof NoticeBody>;
 type Notice = NoticeBody & { source: string; task?: TaskId };
 /** A channel module's notice transport: its connection's declared `channel.send` tool. */
@@ -28,7 +35,9 @@ type Deps = {
   ws: WorkspaceId;
   // The channels whose connection is connected now.
   channels(): Promise<Channel[]>;
-  // A core setting's live value (`channels`, `notify_fyi`).
+  // The module that owns a connection (the owner's words name the connection they came in on).
+  moduleOf(connection: string): string | undefined;
+  // A core setting's live value (`channels`, `notify_fyi`, `timezone`).
   setting(key: string): unknown;
   systemWrite: SystemWrite;
   now?: () => Date;
@@ -40,16 +49,24 @@ const LEASE_MS = 2 * 60_000;
 const BACKOFF_MS = { first: 60_000, max: 30 * 60_000 };
 const RECENT_DAYS = 14;
 const BATCH = 100;
-/** Today's order (owner-channel's notify_transports) when the setting holds none. */
+// The digest: once a day at this owner-local hour, in messages of at most DIGEST_MAX characters, a line per notice.
+const DIGEST_HOUR = 9;
+const DIGEST_MAX = 3000;
+const LINE_MAX = 300;
+/** The kinds that wait for the digest; a decision, an alert and a scheduled report go at once. */
+const ROUTINE: readonly NoticeKind[] = ["done", "fyi"];
+/** The `channels` setting's default (owner-channel's notify_transports), when it holds no list. */
 export const DEFAULT_CHANNELS = ["slack", "channel-telegram", "channel-push", "whatsapp"];
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const Row = z.object({ id: z.string(), kind: z.enum(NOTICE_KINDS), text: z.string(), task_id: z.string().nullable(), channels: z.array(z.string()), at: z.number(), attempts: z.number() });
+const Row = z.object({ id: z.string(), kind: z.enum(NOTICE_KINDS), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), at: z.number(), attempts: z.number() });
 const Cursor = z.coerce.bigint();
 
-/** The order to try: the owner's channel setting among the connected channels, silent ones last for what needs the owner now. */
-export function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind): Channel[] {
-  const order = Array.isArray(setting) && setting.every((x) => typeof x === "string") ? setting : DEFAULT_CHANNELS;
+/** The order to try: the channel the owner last wrote from, then the owner's channel setting, among the connected
+ *  channels; silent ones go last for what needs the owner now. */
+export function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind, last?: string | null): Channel[] {
+  const listed = Array.isArray(setting) && setting.every((x) => typeof x === "string") ? setting : DEFAULT_CHANNELS;
+  const order = last && listed.includes(last) ? [last, ...listed.filter((m) => m !== last)] : listed;
   const to = order.flatMap((m) => connected.filter((c) => c.module === m));
   return kind === "decision" || kind === "alert" ? [...to.filter((c) => !c.silent), ...to.filter((c) => c.silent)] : to;
 }
@@ -57,48 +74,100 @@ export function channelOrder(setting: unknown, connected: Channel[], kind: Notic
 /** What the owner was told in the last 14 days (`core__notify_recent`). */
 export async function recentNotices(tx: Tx, ws: WorkspaceId, now: Date): Promise<{ at: string; kind: string; text: string; task?: string; state: string; channel?: string }[]> {
   const { rows } = await tx.query(
-    `select created_at, kind, text, task_id, state, channel from core.notices where workspace_id = $1 and created_at > $2 and state in ('queued', 'delivered', 'unknown') order by created_at desc limit 200`,
+    `select created_at, kind, text, task_id, state, channel from core.notices where workspace_id = $1 and created_at > $2 and state in ('queued', 'delivered', 'unknown', 'digest', 'digested', 'muted') order by created_at desc limit 200`,
     [ws, new Date(now.getTime() - RECENT_DAYS * 86_400_000)],
   );
   return rows.map((r) => ({ at: new Date(String(r.created_at)).toISOString(), kind: String(r.kind), text: String(r.text), ...(r.task_id ? { task: String(r.task_id) } : {}), state: String(r.state), ...(r.channel ? { channel: String(r.channel) } : {}) }));
 }
 
+const clip = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
+
+/** The owner's local date (YYYY-MM-DD) and hour; an unknown zone reads as UTC. */
+function ownerClock(zone: string, at: Date): { date: string; hour: number } {
+  let f: Intl.DateTimeFormat;
+  try {
+    f = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "numeric", hourCycle: "h23" });
+  } catch {
+    f = new Intl.DateTimeFormat("en-CA", { timeZone: "UTC", year: "numeric", month: "2-digit", day: "2-digit", hour: "numeric", hourCycle: "h23" });
+  }
+  const p = Object.fromEntries(f.formatToParts(at).map((x) => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };
+}
+
 export function createNotices(d: Deps) {
   const now = d.now ?? (() => new Date());
 
-  // Records a notice once per source: queued for delivery, muted (an fyi while the owner mutes them) or a duplicate (the
-  // same key, by default the same words about the same task, within 10 minutes).
-  async function record(tx: Tx, n: Notice): Promise<void> {
+  // Records a notice once per source: queued for delivery, held for the digest (routine), muted (an fyi while the owner
+  // mutes them) or a duplicate (the same key, by default the same words about the same task, within 10 minutes).
+  async function record(tx: Tx, n: Notice, last: string | null): Promise<void> {
     const key = n.dedupe_key ?? sha256(`${n.task ?? ""}\n${n.text}`);
     // One writer per key at a time, so two notices with the same words can't both pass the dedupe.
     await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`core.notices:${d.ws}:${key}`]);
     const muted = n.notice === "fyi" && d.setting("notify_fyi") === "mute";
-    const dup = !muted && (await tx.query("select 1 from core.notices where workspace_id = $1 and dedupe_key = $2 and state in ('queued', 'delivered', 'unknown') and created_at > $3", [d.ws, key, new Date(now().getTime() - DEDUPE_MS)])).rowCount !== 0;
-    const order = channelOrder(d.setting("channels"), await d.channels(), n.notice).map((c) => c.module);
+    const dup = !muted && (await tx.query("select 1 from core.notices where workspace_id = $1 and dedupe_key = $2 and state in ('queued', 'delivered', 'unknown', 'digest', 'digested') and created_at > $3", [d.ws, key, new Date(now().getTime() - DEDUPE_MS)])).rowCount !== 0;
+    // A notice with options waits for no digest: the owner is asked something.
+    const routine = ROUTINE.includes(n.notice) && !n.questions;
+    const state = muted ? "muted" : dup ? "duplicate" : routine ? "digest" : "queued";
+    const order = channelOrder(d.setting("channels"), await d.channels(), n.notice, last).map((c) => c.module);
     await tx.query(
-      `insert into core.notices (workspace_id, source, task_id, kind, text, dedupe_key, state, channels) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (workspace_id, source) do nothing`,
-      [d.ws, n.source, n.task ?? null, n.notice, n.text, key, muted ? "muted" : dup ? "duplicate" : "queued", order],
+      `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (workspace_id, source) do nothing`,
+      [d.ws, n.source, n.task ?? null, n.notice, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order],
     );
   }
 
-  // Follows the log from its own cursor: each `notice.owner` event becomes a notice in the cursor's transaction.
+  // Follows the log from its own cursor, in the cursor's transaction: each `notice.owner` event becomes a notice, and
+  // each message from the owner (attested by its connection) marks the channel module they last wrote from.
   async function intake(): Promise<boolean> {
     return d.store.tx(async (tx) => {
       await tx.query("insert into core.notice_cursor (workspace_id) values ($1) on conflict do nothing", [d.ws]);
-      const locked = await tx.query("select position from core.notice_cursor where workspace_id = $1 for update skip locked", [d.ws]);
+      const locked = await tx.query("select position, last_channel from core.notice_cursor where workspace_id = $1 for update skip locked", [d.ws]);
       if (!locked.rowCount) return false;
-      const { rows, gap, prunedThrough } = await read(tx, d.ws, Cursor.parse(locked.rows[0]?.position), { kinds: ["notice.owner"], limit: BATCH });
-      if (gap) console.error(`notify: notices up to event ${prunedThrough} were pruned before they were delivered`);
+      let last: string | null = typeof locked.rows[0]?.last_channel === "string" ? locked.rows[0].last_channel : null;
+      const { rows, gap, prunedThrough } = await read(tx, d.ws, Cursor.parse(locked.rows[0]?.position), { limit: BATCH });
+      if (gap) console.error(`notify: events up to ${prunedThrough} were pruned before the notice intake read them`);
       for (const e of rows) {
+        if (e.actor.kind === "connector" && e.actor.attestedOwner) last = d.moduleOf(e.actor.connection) ?? last;
+        if (e.kind !== "notice.owner") continue;
         const b = NoticeBody.safeParse(e.body);
         // A producer that wrote no notice body is a bug in that producer: say so, and keep the queue moving.
         if (!b.success) console.error(`notify: event ${e.position} (${e.source}) is not a notice: ${b.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
-        else await record(tx, { ...b.data, source: `event:${e.position}`, ...(e.taskId ? { task: e.taskId } : {}) });
+        else await record(tx, { ...b.data, source: `event:${e.position}`, ...(e.taskId ? { task: e.taskId } : {}) }, last);
       }
-      const last = rows.at(-1)?.position;
-      const to = last !== undefined && last > prunedThrough ? last : gap ? prunedThrough : last;
-      if (to !== undefined) await tx.query("update core.notice_cursor set position = $2 where workspace_id = $1", [d.ws, to.toString()]);
+      const end = rows.at(-1)?.position;
+      const to = end !== undefined && end > prunedThrough ? end : gap ? prunedThrough : end;
+      if (to !== undefined) await tx.query("update core.notice_cursor set position = $2, last_channel = $3 where workspace_id = $1", [d.ws, to.toString(), last]);
       return rows.length === BATCH;
+    });
+  }
+
+  // Once a day at 9:00 owner-local, the routine notices held since the last digest go as one or more digest notices
+  // through the ordinary queue; the held rows become `digested` in the same transaction, so each is in one digest.
+  async function digest(): Promise<void> {
+    const zone = d.setting("timezone");
+    const local = ownerClock(typeof zone === "string" ? zone : "UTC", now());
+    if (local.hour < DIGEST_HOUR) return;
+    await d.store.tx(async (tx) => {
+      const c = await tx.query("select digest_date, last_channel from core.notice_cursor where workspace_id = $1 for update", [d.ws]);
+      if (!c.rowCount || c.rows[0]?.digest_date === local.date) return;
+      const held = await tx.query("select id, text from core.notices where workspace_id = $1 and state = 'digest' order by created_at for update", [d.ws]);
+      const lines = held.rows.map((r) => `- ${clip(String(r.text).replace(/\s+/g, " ").trim(), LINE_MAX)}`);
+      const batches: string[][] = [];
+      for (const l of lines) {
+        const b = batches.at(-1);
+        if (b && [...b, l].join("\n").length <= DIGEST_MAX) b.push(l);
+        else batches.push([l]);
+      }
+      const last = typeof c.rows[0]?.last_channel === "string" ? c.rows[0].last_channel : null;
+      const order = channelOrder(d.setting("channels"), await d.channels(), "report", last).map((ch) => ch.module);
+      for (const [i, b] of batches.entries()) {
+        const head = `Digest${batches.length > 1 ? ` (${i + 1}/${batches.length})` : ""}: ${b.length} update${b.length > 1 ? "s" : ""}`;
+        await tx.query(
+          `insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, channels) values ($1, $2, 'report', $3, $2, 'queued', $4) on conflict (workspace_id, source) do nothing`,
+          [d.ws, `digest:${local.date}:${i}`, `${head}\n\n${b.join("\n")}`, order],
+        );
+      }
+      if (held.rowCount) await tx.query("update core.notices set state = 'digested' where workspace_id = $1 and id = any($2::uuid[])", [d.ws, held.rows.map((r) => r.id)]);
+      await tx.query("update core.notice_cursor set digest_date = $2 where workspace_id = $1", [d.ws, local.date]);
     });
   }
 
@@ -112,7 +181,8 @@ export function createNotices(d: Deps) {
       if (!c) continue;
       const run = `notice:${n.id}:${module}:${n.attempts}`;
       await d.store.pool.query("update core.notices set at = $3, channel = $4 where workspace_id = $1 and id = $2", [d.ws, n.id, i, module]);
-      const r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args: { kind: n.kind, text: n.text, ...(n.task_id ? { task: n.task_id } : {}) }, run, name: "send" });
+      const args = { kind: n.kind, text: n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.questions ? { questions: n.questions } : {}) };
+      const r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args, run, name: "send" });
       const write = (await d.store.pool.query("select id from core.writes where workspace_id = $1 and origin->>'run' = $2", [d.ws, run])).rows[0]?.id ?? null;
       if (r.kind === "ok" || r.kind === "unknown") {
         await d.store.pool.query("update core.notices set state = $3, write_id = $4 where workspace_id = $1 and id = $2", [d.ws, n.id, r.kind === "ok" ? "delivered" : "unknown", write]);
@@ -130,7 +200,7 @@ export function createNotices(d: Deps) {
     for (;;) {
       const claimed = await d.store.tx(async (tx) => {
         const { rows } = await tx.query(
-          `select id, kind, text, task_id, channels, at, attempts from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
+          `select id, kind, text, task_id, questions, channels, at, attempts from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
           [d.ws, now()],
         );
         if (!rows[0]) return undefined;
@@ -144,6 +214,7 @@ export function createNotices(d: Deps) {
 
   const pass = async () => {
     while (await intake());
+    await digest();
     await deliver();
   };
   let loop: ReturnType<typeof serialPass> | undefined;

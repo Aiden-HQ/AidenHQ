@@ -128,7 +128,14 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
         sourceId: `notice.owner:host-failed:${r.id}`,
         kind: "notice.owner",
         actor: { kind: "system" },
-        body: { revision: r.id, detail, undone: current, ...(rollback ? { rollback: true } : {}) },
+        body: {
+          revision: r.id,
+          detail,
+          undone: current,
+          ...(rollback ? { rollback: true } : {}),
+          notice: "alert",
+          text: `${rollback ? "Undoing a settings change" : "A settings change"} failed on the server: ${detail.slice(0, 500)}.${current ? " It was undone." : rollback ? "" : " A newer change stands."}`,
+        },
       });
     });
   }

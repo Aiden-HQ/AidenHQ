@@ -9,8 +9,11 @@ create table core.notices (
   task_id uuid,
   kind text not null check (kind in ('decision', 'done', 'fyi', 'alert', 'report')),
   text text not null,
+  -- Options the owner may pick from, which a channel may render.
+  questions jsonb,
   dedupe_key text not null,
-  state text not null check (state in ('queued', 'delivered', 'unknown', 'muted', 'duplicate')),
+  -- digest: a routine notice waiting for the owner's 9:00 digest; digested: in one.
+  state text not null check (state in ('queued', 'delivered', 'unknown', 'muted', 'duplicate', 'digest', 'digested')),
   -- The channel modules to try, in order, and the index of the next one; `channel` is the one that delivered or was last tried.
   channels text[] not null default '{}',
   at int not null default 0,
@@ -26,11 +29,15 @@ create index notices_due on core.notices (workspace_id, next_at) where state = '
 create index notices_dedupe on core.notices (workspace_id, dedupe_key, created_at);
 grant select, insert, update on core.notices to aidenhq_app;
 
--- How far the notice intake has read the event log's `notice.owner` events. An install that already has a log starts at
+-- How far the notice intake has read the event log. An install that already has a log starts at
 -- its head, so the notices it held before this table existed are not all sent at once; a new workspace starts at 0.
+-- `last_channel`: the channel module the owner last wrote from (it goes first); `digest_date`: the owner-local day of
+-- the last digest.
 create table core.notice_cursor (
   workspace_id uuid primary key references core.workspaces,
-  position bigint not null default 0
+  position bigint not null default 0,
+  last_channel text,
+  digest_date text
 );
 insert into core.notice_cursor (workspace_id, position) select workspace_id, position from events.heads;
 grant select, insert, update on core.notice_cursor to aidenhq_app;

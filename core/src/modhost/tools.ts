@@ -9,6 +9,7 @@ import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
+import { ownerOnly } from "./setup.ts";
 import { normaliseToolSchema } from "./tool-schema.ts";
 import type { InvokeResult, LiveCall, Workers } from "./workers.ts";
 
@@ -148,6 +149,8 @@ export function createToolHost(d: Deps): ToolHost {
     if (!rows[0]) return refuse("unknown_tool", `${c.connection}.${c.tool} is not offered`);
     const row = ToolRow.parse(rows[0]);
     if (row.sends?.refuse !== undefined) return refuse("tool_refuses", row.sends.refuse);
+    // An agent never presses the owner's setup action; the executor holds the same line for every other origin.
+    if (ref && ownerOnly(o.m, c.connection, c.tool)) return refuse("owner_only", `${c.connection}.${c.tool} is the owner's own setup action`);
     if (typeof rows[0].drift === "string") return refuse("tool_disabled", rows[0].drift);
     if (rows[0].status === "needs_connect") return refuse("not_connected", `${c.connection} is not connected: connect it in Settings → Connections`);
     let args = c.args;

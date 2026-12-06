@@ -122,7 +122,7 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   if (before.rows[0]?.live_run === ref.attempt) {
     const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
     const body = { kind: "child.failed", child: ref.task, why };
-    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, by: actor, authority: ref.authority, noticeDirectOwner: true });
+    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { notice: "alert", text: `A task failed: ${String(why).slice(0, 1000)}` }, by: actor, authority: ref.authority, noticeDirectOwner: true });
   }
   // A5/P4 runs only after the engine's last retry, so the failure reply is posted once per failed attempt.
   const reply = state === "failed" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
@@ -306,7 +306,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 if (claim.fresh) {
                   const asked = await comment(w, i.task, { body: question, by: actor });
                   const body = { kind: "child.needs", child: i.task, question };
-                  const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, by: actor, authority: ref.authority, noticeDirectOwner: false });
+                  const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { notice: "decision", text: question.slice(0, 4000) }, by: actor, authority: ref.authority, noticeDirectOwner: false });
                   rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
                   await recordEffect(w, k.key, asked, rec);
                 } else rec = AskRecord.parse(claim.result);

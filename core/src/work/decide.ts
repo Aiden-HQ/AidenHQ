@@ -30,7 +30,7 @@ export type TaskEffect =
   | { kind: "signal"; wait: string; payload: unknown }
   | { kind: "supersede"; run: string }
   | { kind: "retire_pending"; agent: AgentId }
-  | { kind: "event"; event: string };
+  | { kind: "event"; event: string; body?: Record<string, unknown> };
 
 const agentOf = (a: Assignee): AgentId | undefined => ("agent" in a ? a.agent : undefined);
 const closed = (s: Status) => s === "done" || s === "cancelled";
@@ -76,7 +76,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
     }
     case "wait_expired": {
       if (t.waiting?.wait !== e.wait) return { state: t, effects: [] };
-      return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "event", event: "notice.owner" }] };
+      return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "event", event: "notice.owner", body: { notice: "fyi", text: "A question waiting for an answer ran out of time, so the agent carried on without one." } }] };
     }
     case "close": {
       const effects: TaskEffect[] = t.run ? [{ kind: "supersede", run: t.run }] : [];
@@ -129,7 +129,7 @@ type PendingEffect =
   | { kind: "spawn"; key: string; item: string; origKey: string }
   | { kind: "open_item"; item: Item }
   | { kind: "end_item"; item: string; as: "done" | "abandoned" }
-  | { kind: "event"; event: string };
+  | { kind: "event"; event: string; body?: Record<string, unknown> };
 
 export const spawnKey = (agent: AgentId, task: TaskId, seq: number) => `attempt:${agent}:${task}:${seq}`;
 

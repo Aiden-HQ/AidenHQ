@@ -11,6 +11,7 @@ import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { pointerGet, pushRequest, Rendered, targetOf, type PlanRequest } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
+import { ownerOnly } from "./setup.ts";
 import { capped, mcpText } from "./tools.ts";
 import type { Workers } from "./workers.ts";
 
@@ -341,6 +342,11 @@ export function createExecutor(d: Deps): Executor {
         if (i === 0 && (res.status === 401 || res.status === 403 || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
         return { outcome: "unknown", why: `the vendor answered ${res.status} to request ${i}: ${shown}`, sent };
       }
+      // A refusal some vendors send with a success status: only a `no_effect` that names that status and its body's pattern.
+      if ((c.no_effect ?? []).some((n) => n.status?.includes(res.status) && n.error !== undefined && new RegExp(n.error).test(text))) {
+        const shown = redact(text).slice(0, 300);
+        return i === 0 ? failed(`the vendor refused the write: ${shown}`) : { outcome: "unknown", why: `the vendor refused request ${i} after earlier ones took effect: ${shown}`, sent };
+      }
       try {
         answers.push(JSON.parse(text));
       } catch {
@@ -357,6 +363,8 @@ export function createExecutor(d: Deps): Executor {
       if (r.connection !== w.connection || r.tool !== w.tool) return failed("the write names another tool than its record");
       const o = owner(r.connection);
       if (!o) return failed(`no loaded module serves ${r.connection}`);
+      // A setup action runs only as the owner's own press (an owner write), whoever else filed it.
+      if (ownerOnly(o.m, r.connection, r.tool) && r.origin?.kind !== "owner") return failed(`${r.connection}.${r.tool} is the owner's own setup action`);
       const bad = unsound(r) ?? (await accountGone(r));
       if (bad) return failed(bad);
       const call = { writeId: w.writeId, connection: r.connection, tool: r.tool, ...(r.account ? { account: r.account } : {}), args: r.args, ...(r.rendered !== null ? { rendered: r.rendered } : {}), effectKey: r.effect_key };

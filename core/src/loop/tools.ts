@@ -4,6 +4,7 @@ import { z } from "zod";
 import { append } from "../events/index.ts";
 import { AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note } from "../memory/index.ts";
+import { NoticeBody, recentNotices } from "../notify/index.ts";
 import { ModelError, modelCall, Turn, type Models, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, PolicyRefused, releaseUnstarted, stampGeneration, TASK_USD, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -62,7 +63,8 @@ const Schemas = {
   task_comment: z.object({ task: Num.optional(), body: z.string().min(1).max(20_000) }),
   report: z.object({ body: z.string().min(1).max(20_000) }),
   team: z.object({}),
-  notify: z.object({ kind: z.enum(["alert", "info"]), text: z.string().min(1).max(4_000) }),
+  notify: NoticeBody.pick({ text: true, dedupe_key: true, questions: true }).extend({ kind: NoticeBody.shape.notice }),
+  notify_recent: z.object({}),
   task_assign: z.object({ task: Num, to: z.string().min(1) }),
   ask: z.object({ question: z.string().min(1).max(4_000) }),
   task_list: z.object({ mine: z.boolean().optional(), due: z.boolean().optional() }),
@@ -85,7 +87,12 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   task_comment: { access: "write", fenced: false, text: "Comment on a task (by number; this task when omitted). The task's agent reads it as new input." },
   report: { access: "write", fenced: false, text: "Report on the task this one is part of (its parent), without waking anyone: how a reminder, check or follow-up delivers its note." },
   team: { access: "read", fenced: false, text: "The enabled agents, by key and name." },
-  notify: { access: "write", fenced: false, text: "Tell the owner directly: `alert` for something that needs them now, `info` otherwise." },
+  notify: {
+    access: "write",
+    fenced: false,
+    text: "Tell the owner directly, on the first of their channels that delivers it. `kind`: `decision` needs their call, `alert` something wrong now, `report` one they scheduled (these go at once); `done` a finished result and `fyi` news wait for their 9:00 digest. The same words about the same task within 10 minutes go once (`dedupe_key` names that sameness yourself). `questions`: up to 5 options for a decision, the recommended one first.",
+  },
+  notify_recent: { access: "read", fenced: true, text: "What the owner was told in the last 14 days, from any agent or task, and what waits in their next digest: each notice's time, kind, text, task and state." },
   task_assign: { access: "write", fenced: false, text: "Reassign this task, or a task under it, to another agent by key." },
   ask: { access: "write", fenced: false, text: "Ask whoever decides this task a question, and wait for the answer." },
   task_list: { access: "read", fenced: true, text: "Open tasks: `mine` for those assigned to you, `due` for your own reminders and checks still to come." },
@@ -232,11 +239,16 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       await a.step(name, () =>
         store.tx(async (tx) => {
           if (!(await holds(tx, refOf(a)))) throw stale();
-          await append(tx, ws, { source: "core", sourceId: a.effectKey(name), kind: "notice.owner", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { kind: p.kind, text: p.text } });
+          const body = { notice: p.kind, text: p.text, ...(p.dedupe_key ? { dedupe_key: p.dedupe_key } : {}), ...(p.questions ? { questions: p.questions } : {}) };
+          await append(tx, ws, { source: "core", sourceId: a.effectKey(name), kind: "notice.owner", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body });
           return true;
         }),
       );
-      return ok("the owner was told");
+      return ok(p.kind === "done" || p.kind === "fyi" ? "queued for the owner's next digest" : "queued for the owner's channels");
+    }
+    case "notify_recent": {
+      Schemas.notify_recent.parse(raw);
+      return ok(JSON.stringify(await read((tx) => recentNotices(tx, ws, e.now()))));
     }
     case "task_assign": {
       const p = Schemas.task_assign.parse(raw);
