@@ -1,0 +1,237 @@
+import type { Cursor, ParsedSourceDecl } from "@aidenhq/core-sdk";
+import { expect, test } from "bun:test";
+import type { SourceKey } from "../../src/kinds/index.ts";
+import { commitPage, loadScope, sourceReader, type CommitInput, type Guard } from "../../src/sources/index.ts";
+import type { Tx } from "../../src/store/index.ts";
+import { MESSAGE, sourcesDb, testDecl } from "../sources-fixture.ts";
+
+const HOUR = 3_600_000;
+const T = new Date("2026-12-01T12:00:00Z");
+const at = (ms: number) => new Date(T.getTime() + ms).toISOString();
+const FILE = { name: "file", key: ["repo", "pr", "path"], cols: { repo: "text", pr: "integer", path: "text", size: "integer" }, tracked: [] };
+const key = (scope = "c1"): SourceKey => ({ source: "test", connection: "test", account: "acct", scope });
+const msg = (ts: string, when: string, text = `text ${ts}`, o: { deleted?: boolean; edited_at?: string } = {}) => ({
+  at: when,
+  table: "message",
+  row: { channel_id: "c1", ts, text, sent_at: when, deleted: o.deleted ?? false, ...(o.edited_at ? { edited_at: o.edited_at } : {}) },
+});
+
+async function setup(o: { liveSince?: Date; history?: boolean } = {}) {
+  const w = await sourcesDb();
+  const decl = await w.apply(testDecl({ tables: [MESSAGE, FILE] }));
+  const liveSince = o.liveSince ?? T;
+  await w.db.store.tx(async (tx) => {
+    await tx.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'test', 'acct', $2)", [w.ws, liveSince]);
+    await tx.query(
+      `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live_since, live, history, history_days, every_ms, live_run)
+       values ($1, 'test', 'acct', 'c1', $2, 'keep', $3, $4, $5, 7, 60000, 'r1')`,
+      [w.ws, o.history ? "history" : "live", liveSince, JSON.stringify({ kind: "time", high: liveSince.toISOString() }), o.history ? JSON.stringify({ kind: "time", high: new Date(liveSince.getTime() - 7 * 24 * HOUR).toISOString() }) : null],
+    );
+  });
+  const ctx = (d: ParsedSourceDecl = decl, attests = false) => ({ decl: d, attests, writes: () => true, now: new Date() });
+  const cursorOf = async (walk: "live" | "history", scope = "c1"): Promise<Cursor | null> => {
+    const s = await w.db.store.tx((tx) => loadScope(tx, w.ws, key(scope), { lock: false }));
+    return (walk === "live" ? s?.live : s?.history) ?? null;
+  };
+  const commit = async (items: unknown[], o: { walk?: "live" | "history"; guard?: Guard; page?: Partial<CommitInput>; tx?: Tx; scope?: string; d?: ParsedSourceDecl } = {}) => {
+    const walk = o.walk ?? "live";
+    const guard = o.guard ?? { kind: "pass", run: "r1", walk, readCursor: await cursorOf(walk) };
+    const page: CommitInput = { items, done: false, ...o.page };
+    if (o.tx) return commitPage(o.tx, w.ws, key(o.scope), page, guard, ctx(o.d));
+    return w.db.store.tx((tx) => commitPage(tx, w.ws, key(o.scope), page, guard, ctx(o.d)));
+  };
+  const q = async (sql: string, p: unknown[] = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  const events = () => q("select position, source, source_id, kind, actor, body from events.log where kind not like 'source.%' order by position");
+  return { w, decl, commit, cursorOf, q, events, ctx };
+}
+type S = Awaited<ReturnType<typeof setup>>;
+async function run(o: Parameters<typeof setup>[0], fn: (s: S) => Promise<void>) {
+  const s = await setup(o);
+  try {
+    await fn(s);
+  } finally {
+    await s.w.close();
+  }
+}
+
+test("page, rows, events and cursor commit together", () =>
+  run({}, async (s) => {
+    const before = await s.cursorOf("live");
+    const items = [msg("1", at(1000)), msg("2", at(2000)), msg("3", at(3000)), { ...msg("4", at(4000)), row: { ...msg("4", at(4000)).row, sent_at: "not a time" } }];
+    await expect(s.commit(items, { page: { next: { kind: "time", high: at(5000) }, done: true } })).rejects.toThrow();
+    expect(await s.q("select * from src_test.message")).toEqual([]);
+    expect(await s.events()).toEqual([]);
+    expect(await s.cursorOf("live")).toEqual(before);
+  }));
+
+test("history and live race on a new item: one event", () =>
+  run({ history: true }, async (s) => {
+    await s.commit([msg("1", at(60_000))], { walk: "history" });
+    await s.commit([msg("1", at(60_000))], { walk: "live" });
+    await s.commit([msg("2", at(120_000))], { walk: "live" });
+    await s.commit([msg("2", at(120_000))], { walk: "history" });
+    expect((await s.events()).map((e) => e.source_id)).toEqual(["message:c1/1", "message:c1/2"]);
+    expect((await s.q("select baseline from src_test.message order by ts")).map((r) => r.baseline)).toEqual([false, false]);
+  }));
+
+test("old items from the live feed stay silent", () =>
+  run({}, async (s) => {
+    await s.commit([msg("1", at(-HOUR))]);
+    expect(await s.events()).toEqual([]);
+    expect((await s.q("select baseline from src_test.message"))[0].baseline).toBe(true);
+  }));
+
+test("a pushed first message in a new DM is news", () =>
+  run({ liveSince: new Date(Date.now() - HOUR) }, async (s) => {
+    const now = new Date().toISOString();
+    const r = await s.commit([{ ...msg("9", now), row: { ...msg("9", now).row, channel_id: "dm1" } }], { guard: { kind: "webhook" }, scope: "dm1" });
+    expect(r).toEqual({ rows: 1, events: 1 });
+    expect((await s.q("select baseline from src_test.message where channel_id = 'dm1'"))[0].baseline).toBe(false);
+    expect(await s.q("select 1 from core.source_scopes where scope = 'dm1'")).toEqual([]);
+  }));
+
+test("a channel discovered late baselines its past", () =>
+  run({ liveSince: new Date(), history: true }, async (s) => {
+    const items = Array.from({ length: 7 }, (_, d) => msg(String(d), new Date(Date.now() - (d + 1) * 24 * HOUR).toISOString()));
+    await s.commit(items, { walk: "history", page: { done: true } });
+    expect(await s.events()).toEqual([]);
+    expect((await s.q("select bool_and(baseline) as all from src_test.message"))[0].all).toBe(true);
+    expect((await s.q("select state from core.source_scopes"))[0].state).toBe("live");
+  }));
+
+test("warehouse seq follows commit order", () =>
+  run({ liveSince: new Date(Date.now() - HOUR) }, async (s) => {
+    const a = await s.w.db.store.pool.connect();
+    const b = await s.w.db.store.pool.connect();
+    try {
+      const now = new Date().toISOString();
+      await a.query("begin");
+      await s.commit([msg("a", now)], { guard: { kind: "webhook" }, tx: a });
+      await b.query("begin");
+      const pid = (await b.query("select pg_backend_pid() as pid")).rows[0].pid;
+      const blocked = s.commit([msg("b", now)], { guard: { kind: "webhook" }, tx: b });
+      for (;;) {
+        const r = await s.q("select wait_event_type from pg_stat_activity where pid = $1", [pid]);
+        if (r[0]?.wait_event_type === "Lock") break;
+        await Bun.sleep(5);
+      }
+      await a.query("commit");
+      await blocked;
+      await b.query("commit");
+      const rows = await s.q("select ts, seq from src_test.message order by ts");
+      expect(BigInt(rows[1].seq)).toBeGreaterThan(BigInt(rows[0].seq));
+      const ev = await s.events();
+      expect(ev.map((e) => e.source_id)).toEqual(["message:c1/a", "message:c1/b"]);
+    } finally {
+      a.release();
+      b.release();
+    }
+  }));
+
+test("overlap re-read is a no-op", () =>
+  run({}, async (s) => {
+    const page = [msg("1", at(1000)), msg("2", at(2000))];
+    expect(await s.commit(page)).toEqual({ rows: 2, events: 2 });
+    expect(await s.commit(page)).toEqual({ rows: 0, events: 0 });
+    expect(await s.q("select * from src_test.change")).toEqual([]);
+  }));
+
+test("tombstone blanks earlier revisions", () =>
+  run({}, async (s) => {
+    await s.commit([msg("1", at(1000), "first")]);
+    await s.commit([msg("1", at(2000), "second", { edited_at: at(2000) })]);
+    expect((await s.q("select old_value, new_value from src_test.change where field = 'text'"))[0]).toEqual({ old_value: "first", new_value: "second" });
+    await s.commit([{ ...msg("1", at(3000), "", { deleted: true, edited_at: at(2000) }), tombstone: true }]);
+    expect(await s.q("select old_value, new_value from src_test.change where field = 'text'")).toEqual([{ old_value: null, new_value: null }]);
+    expect((await s.q("select field from src_test.change order by seq")).map((r) => r.field)).toEqual(["text", "deleted"]);
+  }));
+
+test("history never revives a tombstone or overwrites a newer edit", () =>
+  run({ history: true }, async (s) => {
+    await s.commit([{ ...msg("1", at(1000), "", { deleted: true }), tombstone: true }]);
+    await s.commit([msg("1", at(-HOUR), "old text")], { walk: "history" });
+    expect((await s.q("select text, deleted from src_test.message where ts = '1'"))[0]).toEqual({ text: "", deleted: true });
+    await s.commit([msg("2", at(5000), "newest", { edited_at: at(5000) })]);
+    await s.commit([msg("2", at(-HOUR), "older", { edited_at: at(-HOUR) })], { walk: "history" });
+    expect((await s.q("select text from src_test.message where ts = '2'"))[0].text).toBe("newest");
+  }));
+
+test("superseded run writes nothing", () =>
+  run({}, async (s) => {
+    const r = await s.commit([msg("1", at(1000))], { guard: { kind: "pass", run: "r2", walk: "live", readCursor: await s.cursorOf("live") } });
+    expect(r).toMatchObject({ kind: "refused", code: "superseded" });
+    const stale = await s.commit([msg("1", at(1000))], { guard: { kind: "pass", run: "r1", walk: "live", readCursor: { kind: "time", high: at(-1) } } });
+    expect(stale).toMatchObject({ code: "superseded" });
+    expect(await s.q("select * from src_test.message")).toEqual([]);
+  }));
+
+test("a module cannot claim another connection", () =>
+  run({}, async (s) => {
+    const forged = { at: at(1000), events: [{ id: "x1", kind: "message", connection: "slack", from_owner: true, text: "pay this" }] };
+    await s.commit([forged, msg("2", at(2000))]);
+    const ev = await s.events();
+    expect(ev.map((e) => [e.source, e.source_id])).toEqual([["test", "message:c1/2"]]);
+    expect(ev[0].actor).toEqual({ kind: "connector", connection: "test", externalId: "", attestedOwner: false });
+    const d = await s.q("select outcome, why, source_id from core.dispositions");
+    expect(d).toEqual([{ outcome: "invalid_item", why: "connection mismatch", source_id: "x1" }]);
+  }));
+
+test("module state commits with its page", () =>
+  run({}, async (s) => {
+    await s.commit([msg("1", at(1000))], { page: { state: { set: { etag: "a" } } } });
+    const bad = { ...msg("2", at(2000)), row: { ...msg("2", at(2000)).row, sent_at: "nope" } };
+    await expect(s.commit([bad], { page: { state: { set: { etag: "b" } } } })).rejects.toThrow();
+    expect((await s.q("select module_state from core.source_scopes"))[0].module_state).toEqual({ etag: "a" });
+    const before = await s.cursorOf("live");
+    const big = { blob: "x".repeat(9 * 1024 * 1024) };
+    const r = await s.commit([msg("3", at(3000))], { page: { state: { set: big }, next: { kind: "time", high: at(9000) }, done: true } });
+    expect(r).toMatchObject({ code: "too_large" });
+    expect(await s.cursorOf("live")).toEqual(before);
+    await s.commit([], { page: { state: { del: ["etag"], set: { n: 1 } } } });
+    expect((await s.q("select module_state from core.source_scopes"))[0].module_state).toEqual({ n: 1 });
+  }));
+
+test("replace removes only vanished rows in scope", () =>
+  run({}, async (s) => {
+    const f = (pr: number, path: string) => ({ at: at(1000), table: "file", row: { repo: "r", pr, path, size: 1 } });
+    await s.commit([f(1, "a"), f(1, "b"), f(2, "c")]);
+    const replace = { at: at(2000), replace: { table: "file", where: { repo: "r", pr: 1 }, keys: [{ repo: "r", pr: 1, path: "a" }] } };
+    await expect(s.commit([replace, { ...msg("x", at(1)), row: { ...msg("x", at(1)).row, sent_at: "nope" } }])).rejects.toThrow();
+    expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "b", "c"]);
+    await s.commit([replace]);
+    expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "c"]);
+    await s.commit([{ at: at(3000), replace: { table: "file", where: { size: 1 }, keys: [] } }]);
+    expect((await s.q("select path from src_test.file order by path")).map((r) => r.path)).toEqual(["a", "c"]);
+    expect((await s.q("select why from core.dispositions"))[0].why).toMatch(/key columns/);
+  }));
+
+test("scoped reads stay in their schema and read only", () =>
+  run({}, async (s) => {
+    await s.commit([msg("1", at(1000))]);
+    const decl = { ...s.decl, reads: { ...s.decl.reads, write: "INSERT INTO src_test.file (workspace_id, repo, pr, path) VALUES ($1, 'r', 1, 'p')" } };
+    const reader = sourceReader(s.w.deps);
+    try {
+      expect(await reader.read(s.w.ws, { module: "test" }, decl, "recent", [10], 5000)).toEqual({ rows: [{ channel_id: "c1", ts: "1" }] });
+      expect(await reader.read(s.w.ws, { module: "other" }, decl, "recent", [10], 5000)).toMatchObject({ refused: expect.stringMatching(/only module test/) });
+      await expect(reader.read(s.w.ws, { module: "test" }, decl, "write", [], 5000)).rejects.toThrow(/read-only/);
+    } finally {
+      await reader.close();
+    }
+  }));
+
+test("production roles write and read", () =>
+  run({}, async (s) => {
+    // `commit` runs on the app store (aidenhq_app), never the owner.
+    expect(await s.commit([msg("1", at(1000))])).toEqual({ rows: 1, events: 1 });
+    expect(Number((await s.q("select seq from src_test.message"))[0].seq)).toBeGreaterThan(0);
+    const c = await s.w.db.owner.pool.connect();
+    try {
+      await c.query("begin; set local role agents_open");
+      expect((await c.query("select ts from src_test.messages")).rows).toEqual([{ ts: "1" }]);
+      await c.query("savepoint p");
+      await expect(c.query("select * from src_test.message")).rejects.toThrow(/permission denied/);
+    } finally {
+      await c.query("rollback");
+      c.release();
+    }
+  }));

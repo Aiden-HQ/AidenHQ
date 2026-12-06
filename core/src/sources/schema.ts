@@ -283,3 +283,42 @@ export async function grantSourceReads(admin: Store, ws: WorkspaceId, role: stri
     }
   });
 }
+
+const READ_ROWS = 10_000;
+
+// `sources.read`: a source's declared read, on its own schema login, in a read-only transaction bounded by the call's
+// deadline, returning at most 10,000 rows. `$1` is always the workspace. Only the source's own module may run it.
+export function sourceReader(d: Pick<SchemaDeps, "databaseUrl" | "store" | "vault">) {
+  const pools = new Map<string, Promise<pg.Pool>>();
+  return {
+    async read(ws: WorkspaceId, caller: { module: string }, decl: ParsedSourceDecl, name: string, params: unknown[], deadlineMs: number): Promise<{ rows: Record<string, unknown>[] } | { refused: string }> {
+      const owner = await d.store.pool.query("select module from core.source_schemas where workspace_id = $1 and source = $2", [ws, decl.name]);
+      if (owner.rows[0]?.module !== caller.module) return { refused: `only module ${String(owner.rows[0]?.module ?? "(none)")} may read source ${decl.name}` };
+      if (!Object.hasOwn(decl.reads, name)) return { refused: `source ${decl.name} declares no read ${name}` };
+      const sql = decl.reads[name] ?? "";
+      let pool = pools.get(decl.name);
+      if (!pool) {
+        pool = schemaLogin(d, decl.name);
+        pools.set(decl.name, pool);
+        pool.catch(() => pools.delete(decl.name));
+      }
+      const c = await (await pool).connect();
+      try {
+        await c.query("begin transaction read only");
+        await c.query(`set local statement_timeout = ${Math.max(1, Math.floor(deadlineMs))}`);
+        const q: pg.QueryConfig & { queryMode: "extended" } = { text: sql, values: [ws, ...params], queryMode: "extended" };
+        const r = await c.query(q);
+        await c.query("commit");
+        return { rows: r.rows.slice(0, READ_ROWS) };
+      } catch (err) {
+        await c.query("rollback").catch(() => undefined);
+        throw err;
+      } finally {
+        c.release();
+      }
+    },
+    async close() {
+      await Promise.all([...pools.values()].map((p) => p.then((x) => x.end(), () => undefined)));
+    },
+  };
+}

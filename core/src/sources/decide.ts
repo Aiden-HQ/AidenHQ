@@ -1,0 +1,231 @@
+import type { Cursor, FetchFrom, Item, Json, Row, SourceEvent, Table } from "@aidenhq/core-sdk";
+
+// The source runner's pure rules: news or history, derived events, which cursor a pass reads and from where, backoff,
+// which streams bulk-off keeps, and the scope lifecycle (S1-S11). The shells load rows, call these and apply the result.
+
+export type Up = "new" | "changed" | "same" | "none";
+export type Walk = "live" | "history";
+const HOUR = 3_600_000;
+const DAY = 86_400_000;
+
+// A silent page (a resync walk) announces nothing and writes baseline. Otherwise an item is news iff its vendor time is
+// at or after `liveSince`, and it announces only when it changed something (or is an event-only item). A history walk
+// classifies exactly like the live feed, so whichever walk commits a new item first, it is announced once.
+export function classify(item: Pick<Item, "at" | "events">, up: Up, liveSince: Date, silent: boolean): { baseline: boolean; announce: boolean } {
+  if (silent) return { baseline: true, announce: false };
+  const news = Date.parse(item.at) >= liveSince.getTime();
+  const changed = up === "new" || up === "changed" || (up === "none" && (item.events?.length ?? 0) > 0);
+  return { baseline: !news, announce: news && changed };
+}
+
+// One event per news row of a table that declares `announce`. A changed row carries its vendor time as the revision,
+// so an edit announces again while an overlap re-read dedupes.
+export function deriveEvent(table: Table, row: Row, at: string, up: Up): SourceEvent | undefined {
+  if (!table.announce) return undefined;
+  const id = `${table.name}:${table.key.map((k) => String(row[k] ?? "")).join("/")}`;
+  const resource = row[table.announce.resource];
+  return {
+    id,
+    kind: table.announce.kind,
+    object: table.name,
+    ...(resource == null ? {} : { resource: String(resource) }),
+    ...(up === "changed" ? { revision: at } : {}),
+    data: row,
+  };
+}
+
+// A stream is written with bulk ingest off only when an enabled feature needs it, or an enabled app declares its source.
+export function required(requiredBy: readonly string[] | undefined, o: { bulk: boolean; features: ReadonlySet<string>; appSource: boolean }): boolean {
+  return o.bulk || o.appSource || (requiredBy ?? []).some((f) => o.features.has(f));
+}
+
+export function backoff(fails: number, everyMs: number, retryAfterMs?: number): number {
+  const exp = Math.min(Math.max(everyMs, 1000) * 2 ** Math.max(0, fails - 1), HOUR);
+  return Math.max(retryAfterMs ?? 0, exp);
+}
+
+export type ScopeState = {
+  state: "starting" | "history" | "live" | "needs_resync" | "retired";
+  retire: "keep" | "purge";
+  liveSince: Date | null;
+  live: Cursor | null;
+  history: Cursor | null;
+  highCommitted: Date | null;
+  polledAt: Date | null;
+  repairedFrom: Cursor | null;
+  historyDays: number;
+  everyMs: number;
+  resync: { from: string; to: string } | null;
+  nextAt: Date | null;
+  liveRun: string | null;
+  fails: number;
+  lastError: string | null;
+  repairs: number;
+  retiredAt: Date | null;
+};
+
+type SourceShape = { cursor: "time" | "token"; overlapMs: number };
+
+// Which walk a pass step reads: the live cursor until its walk is done this pass, then the history cursor.
+export function walkOf(s: Pick<ScopeState, "state">, liveDone: boolean): Walk | undefined {
+  if (!liveDone) return "live";
+  return s.state === "history" ? "history" : undefined;
+}
+
+export function fetchFrom(s: ScopeState, src: SourceShape, walk: Walk): FetchFrom {
+  if (walk === "history") {
+    const page = s.history?.page;
+    const range = s.resync ?? { from: new Date((s.liveSince?.getTime() ?? 0) - s.historyDays * DAY).toISOString(), to: (s.liveSince ?? new Date(0)).toISOString() };
+    return { since: range.from, until: range.to, ...(page === undefined ? {} : { page }) };
+  }
+  const c = s.live;
+  if (!c) throw new Error("a live walk needs a live cursor");
+  if (c.kind === "time") return { since: new Date(Date.parse(c.high) - src.overlapMs).toISOString(), ...(c.page === undefined ? {} : { page: c.page }) };
+  if (c.repair) return { token: c.token, repair: { since: c.repair.since, ...(c.repair.page === undefined ? {} : { page: c.repair.page }) } };
+  return { token: c.token, ...(c.page === undefined ? {} : { page: c.page }) };
+}
+
+// S4: where a dead live cursor's replacement starts. A time cursor re-reads from the newest committed time less the
+// overlap; a token cursor lists everything since the last good poll less the overlap (the connect time if never polled).
+export function repairSince(s: ScopeState, src: SourceShape): Date {
+  const liveSince = s.liveSince?.getTime() ?? 0;
+  if (src.cursor === "time") return new Date((s.highCommitted?.getTime() ?? liveSince) - src.overlapMs);
+  return new Date(Math.max(liveSince, s.polledAt ? s.polledAt.getTime() - src.overlapMs : liveSince));
+}
+
+export type Disposition = { outcome: "window_expired" | "repaired" | "retired" | "resynced"; why: string; detail: Record<string, Json> };
+export type ScopeEffect =
+  | { kind: "disposition"; d: Disposition }
+  | { kind: "event"; event: "source.resync_needed" | "source.resynced"; body: Record<string, Json> }
+  | { kind: "ingest_run"; status: "gap" | "retired" | null; detail?: string; error?: string; finished?: boolean }
+  | { kind: "purge" }
+  | { kind: "resolve_window"; from: string; to: string };
+
+export type ScopeEvent =
+  // S1 / S11: `scopes()` declares it (a retired scope restarts).
+  | { kind: "declared"; retire: "keep" | "purge"; historyDays: number; everyMs: number }
+  // S2: the pass's first step took the live cursor (and the history cursor when history is wanted).
+  | { kind: "started"; run: string; live: Cursor; history: Cursor | null }
+  // S3 (+ S6b): a page of `walk` committed.
+  | { kind: "committed"; run: string; walk: Walk; next: Cursor | undefined; done: boolean; high: Date | null; lost?: { from: string; to: string } }
+  // S4: a dead cursor was replaced (a live replacement from `start`, or a history listing restarted).
+  | { kind: "repaired"; run: string; walk: Walk; cursor: Cursor }
+  // S5: an error, a rate limit or a deadline.
+  | { kind: "failed"; run: string; error: string; retryAfterMs?: number }
+  // S6: the vendor can no longer list from where we need, or a repair failed twice.
+  | { kind: "expired"; earliest: string; why: string }
+  // S7: an owner's resync, with the cursors the shell took.
+  | { kind: "resync"; live: Cursor | null; history: Cursor; from: string; to: string }
+  // S8: no longer declared, or the account disconnected; `purge` only when the source asked for it.
+  | { kind: "retired"; purge: boolean }
+  // S9: the pass ended; `unfinished` when a walk stopped before `done`.
+  | { kind: "ended"; run: string; unfinished: boolean; finished: boolean }
+  // S10: the run died without ending the pass.
+  | { kind: "lost"; run: string };
+
+export type Step = { state: ScopeState; effects: ScopeEffect[] } | { refused: string };
+
+const running = (s: ScopeState) => s.state === "starting" || s.state === "history" || s.state === "live";
+
+export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): Step {
+  if (e.kind === "declared") {
+    if (s && s.state !== "retired") return { state: { ...s, retire: e.retire, historyDays: e.historyDays, everyMs: e.everyMs }, effects: [] };
+    return {
+      state: {
+        state: "starting", retire: e.retire, liveSince: null, live: null, history: null, highCommitted: null, polledAt: null, repairedFrom: null,
+        historyDays: e.historyDays, everyMs: e.everyMs, resync: null, nextAt: now, liveRun: null, fails: 0, lastError: null, repairs: 0, retiredAt: null,
+      },
+      effects: [],
+    };
+  }
+  if (!s) return { refused: "no such scope" };
+  const mine = "run" in e && s.liveRun === e.run;
+  switch (e.kind) {
+    case "started": {
+      if (!mine || s.state !== "starting") return { refused: "the scope is not starting under this run" };
+      const history = s.historyDays > 0 ? e.history : null;
+      return { state: { ...s, state: history ? "history" : "live", live: e.live, history, liveSince: now }, effects: [] };
+    }
+    case "committed": {
+      if (!mine || !running(s)) return { refused: "superseded" };
+      const effects: ScopeEffect[] = [];
+      let next = { ...s, fails: 0, lastError: null, repairedFrom: null };
+      if (e.walk === "live") {
+        const cursor = e.next ?? (s.live && e.done ? dropPage(s.live) : s.live);
+        next = { ...next, live: cursor, highCommitted: maxDate(s.highCommitted, e.high), ...(e.done ? { polledAt: now } : {}) };
+      } else if (e.done) {
+        if (s.resync) {
+          effects.push({ kind: "event", event: "source.resynced", body: { from: s.resync.from, to: s.resync.to } }, { kind: "resolve_window", from: s.resync.from, to: s.resync.to });
+          effects.push({ kind: "disposition", d: { outcome: "resynced", why: `resynced ${s.resync.from} to ${s.resync.to}`, detail: { from: s.resync.from, to: s.resync.to } } });
+        }
+        next = { ...next, state: "live", history: null, resync: null };
+      } else {
+        next = { ...next, history: e.next ?? s.history };
+      }
+      if (e.lost) {
+        effects.push({ kind: "disposition", d: { outcome: "window_expired", why: `the vendor can no longer list ${e.lost.from} to ${e.lost.to}`, detail: { from: e.lost.from, to: e.lost.to } } });
+        effects.push({ kind: "event", event: "source.resync_needed", body: { from: e.lost.from, to: e.lost.to } });
+      }
+      return { state: next, effects };
+    }
+    case "repaired": {
+      if (!mine || !running(s)) return { refused: "superseded" };
+      const old = e.walk === "live" ? s.live : s.history;
+      const effects: ScopeEffect[] = [
+        { kind: "disposition", d: { outcome: "repaired", why: `the ${e.walk} cursor was refused and replaced`, detail: { walk: e.walk } } },
+        { kind: "ingest_run", status: "gap", detail: `${e.walk} cursor refused; re-reading from the replacement` },
+      ];
+      const patch = e.walk === "live" ? { live: e.cursor } : { history: e.cursor };
+      return { state: { ...s, ...patch, repairedFrom: old, repairs: s.repairs + 1 }, effects };
+    }
+    case "failed": {
+      if (!mine || !running(s)) return { refused: "superseded" };
+      const fails = s.fails + 1;
+      return { state: { ...s, fails, lastError: e.error.slice(0, 500), liveRun: null, nextAt: new Date(now.getTime() + backoff(fails, s.everyMs, e.retryAfterMs)) }, effects: [{ kind: "ingest_run", status: null, error: e.error.slice(0, 500) }] };
+    }
+    case "expired": {
+      if (s.state === "retired") return { refused: "retired" };
+      const to = (s.liveSince ?? now).toISOString();
+      return {
+        state: { ...s, state: "needs_resync", liveRun: null, nextAt: null, history: null },
+        effects: [
+          { kind: "disposition", d: { outcome: "window_expired", why: e.why, detail: { from: e.earliest, to } } },
+          { kind: "event", event: "source.resync_needed", body: { from: e.earliest, to } },
+        ],
+      };
+    }
+    case "resync": {
+      if (s.state === "needs_resync") {
+        if (!e.live) return { refused: "a resync from needs_resync takes a fresh live cursor" };
+        return { state: { ...s, state: "history", live: e.live, liveSince: now, history: e.history, resync: { from: e.from, to: now.toISOString() }, nextAt: now, fails: 0, repairedFrom: null }, effects: [] };
+      }
+      if (!running(s) || s.state === "starting") return { refused: "nothing to resync" };
+      return { state: { ...s, state: "history", history: e.history, resync: { from: e.from, to: e.to }, nextAt: now }, effects: [] };
+    }
+    case "retired": {
+      if (s.state === "retired") return { refused: "already retired" };
+      const effects: ScopeEffect[] = [
+        { kind: "disposition", d: { outcome: "retired", why: e.purge ? "no longer declared; its rows were removed" : "no longer declared", detail: { purge: e.purge } } },
+        { kind: "ingest_run", status: "retired" },
+      ];
+      if (e.purge) effects.push({ kind: "purge" });
+      return { state: { ...s, state: "retired", retiredAt: now, liveRun: null, nextAt: null, history: null }, effects };
+    }
+    case "ended": {
+      if (!mine) return { refused: "superseded" };
+      const nextAt = e.unfinished ? now : s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
+      return { state: { ...s, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, finished: e.finished }] };
+    }
+    case "lost": {
+      if (!mine) return { refused: "superseded" };
+      const fails = s.fails + 1;
+      return { state: { ...s, liveRun: null, fails, lastError: "the pass's run ended without finishing", nextAt: new Date(now.getTime() + backoff(fails, s.everyMs)) }, effects: [] };
+    }
+  }
+}
+
+const dropPage = (c: Cursor): Cursor => {
+  const { page: _page, ...rest } = c;
+  return rest;
+};
+const maxDate = (a: Date | null, b: Date | null) => (a && b ? (a > b ? a : b) : (a ?? b));
