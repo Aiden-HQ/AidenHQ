@@ -57,5 +57,7 @@ test("a suite with noClaim runs for its paths but does not make a stray file kno
 });
 
 test("a docs-only or contributor-markdown change selects the lint suite, which runs the rule-ids check", () => {
-  for (const f of ["docs/design/access.md", "CLAUDE.md", "GLOSSARY.md"]) assert.deepEqual(suitesFor(map, [f]), { all: false, names: ["lint"] }, f);
+  for (const f of ["docs/design/access.md", "CLAUDE.md", "GLOSSARY.md", "README.md"]) assert.deepEqual(suitesFor(map, [f]), { all: false, names: ["lint"] }, f);
+  // Handbook sections are runtime text the compiler suites assert, so they run those too.
+  assert.ok(suitesFor(map, ["scripts/prompts/untrusted.md"]).names.includes("lint"));
 });

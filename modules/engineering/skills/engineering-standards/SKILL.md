@@ -10,8 +10,9 @@ The rules live in the conventions, each as a bullet with a stable id (`[R:code.n
 ## Read
 
 1. `references/conventions-code.md`, in full: it applies to every code change in every repository.
-2. In the AidenHQ product repository, also `docs/conventions-design.md` and `docs/conventions-safety-delivery.md` (the
-   `aidenhq-product` skill points there). Another repository's own CLAUDE.md or AGENTS.md adds to these and never replaces them.
+2. `references/conventions-design.md` when a `design` rule id is cited to you and before a design decision: `design.one-way`
+   and `design.simplest` apply in every repository. In the AidenHQ product repository also read `docs/conventions-safety-delivery.md`
+   (the `aidenhq-product` skill points there). Another repository's own CLAUDE.md or AGENTS.md adds to these and never replaces them.
 3. For work under `core/`, also `references/conventions-core.md` once it exists.
 
 ## Apply

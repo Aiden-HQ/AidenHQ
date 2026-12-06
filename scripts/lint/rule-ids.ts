@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { SHARED } from "../sync-shared.ts";
+import { existsSync } from "node:fs";
 import { check, failures, read, root } from "./lib.ts";
 
 const AREAS = ["code", "design", "safety", "delivery"];
@@ -11,11 +12,14 @@ const WINDOW = 12;
 const TEXT = /\.(md|ts|tsx|mjs|yaml)$/;
 
 const git = (...args: string[]) => execFileSync("git", ["-C", fileURLToPath(root), ...args], { encoding: "utf8", maxBuffer: 64 << 20 });
-const files = git("ls-files").split("\n").filter(Boolean);
+// The files as they are on disk now: tracked and new, never a path deleted or renamed since it was staged.
+const files = git("ls-files", "--cached", "--others", "--exclude-standard").split("\n").filter((f) => f && existsSync(new URL(f, root)));
+// Markdown is scanned where CI selects the lint suite for a Markdown change (areas.json `markdown`), so a check that fails here fails there too.
+const markdown: string[] = JSON.parse(read(".github/ci/areas.json")).markdown;
 const docs = files.filter((f) => /^docs\/conventions-[^/]+\.md$/.test(f));
 // A synced copy of a conventions doc is the same text on purpose: sync-shared.ts is the one list of them.
 const copies = new Set(Object.entries(SHARED).filter(([from]) => docs.includes(from)).flatMap(([, to]) => to));
-const skipCites = (f: string) => !TEXT.test(f) || f.startsWith("scripts/lint/") || /^docs\/superpowers\//.test(f) || /(^|\/)(test|fixtures)\//.test(f) || copies.has(f);
+const skipCites = (f: string) => !TEXT.test(f) || (f.endsWith(".md") && !markdown.some((m) => f === m || f.startsWith(`${m}/`))) || f.startsWith("scripts/lint/") || /^docs\/superpowers\//.test(f) || /(^|\/)(test|fixtures)\//.test(f) || copies.has(f);
 const skipCopies = (f: string) => skipCites(f) || docs.includes(f) || f.startsWith("docs/adr/");
 
 const defined: string[] = [];
