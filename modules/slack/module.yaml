@@ -41,7 +41,12 @@ contributes:
         label: App Configuration Token
         pattern: '^xoxe\.xoxp-[A-Za-z0-9-]{20,400}$'
         console_url: https://api.slack.com/apps
-        help: "Open [Your Apps](https://api.slack.com/apps) in Slack. Under **Your App Configuration Tokens**, press **Generate Token**, pick your workspace and copy the **Access Token** (it starts xoxe.xoxp-). It lasts 12 hours; AidenHQ uses it once to make your app and keeps nothing."
+        help: |
+          1. Open [Slack's app page](https://api.slack.com/apps) and sign in to your workspace if it asks.
+          2. Scroll past your list of apps to **Your App Configuration Tokens** and press **Generate Token**.
+          3. Pick your workspace and press **Generate**, then **Copy** the **Access Token** (it starts xoxe.xoxp-) and paste it into the **App Configuration Token** box.
+
+          It lasts 12 hours. AidenHQ uses it once to make your app and keeps nothing.
       steps: |
         Connect starts with the recommended reads: agents see only what you can see. To let them act as you too (every post, reaction or change is reviewed first), add the **User Token Scopes** you want under **OAuth & Permissions** in your app (`chat:write`, `reactions:write`, `channels:write`, `groups:write`, `im:write`, `mpim:write`, `files:write`, `canvases:write`, `lists:write`), then use **Change access** on the Slack connection in Settings, Connections.
     - order: 31

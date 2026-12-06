@@ -312,7 +312,7 @@ Slack is one module (`slack`) with two parts, both served by one Slack app made 
 1. Add `slack` to `modules:` in `instance.yaml` and apply.
 2. Open the board's Slack setup (`#/setup/slack`) [human] and pick **Read Slack as you**. With an organisation's app
    (Settings, Connections, Your organisation) there is nothing to make. Otherwise paste a Slack App Configuration Token
-   (api.slack.com/apps, Your App Configuration Tokens, Generate Token; it is used once and never kept): slack-live makes
+   (api.slack.com/apps, scroll below your apps to Your App Configuration Tokens, Generate Token; it is used once and never kept): slack-live makes
    the app from `modules/slack/slack-app-manifest.yml` (`apps.manifest.create`) and the board saves its Client ID. A
    workspace that requires admin approval queues the install for an admin. The app is PKCE with the loopback redirect
    `http://localhost:3121/slack/callback`, so there is no client secret.

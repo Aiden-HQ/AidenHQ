@@ -594,7 +594,7 @@ const slackFlow = () => {
     secrets: ["slack_client_id"], fields: [{ secret: "slack_client_id", label: "Slack app Client ID", pattern: "^[0-9]{6,20}\\.[0-9]{6,20}$" }], signin: "slack",
     app: {
       label: "App Configuration Token", pattern: "^xoxe\\.xoxp-[A-Za-z0-9-]{20,400}$", console_url: "https://api.slack.com/apps",
-      help: "Open [Your Apps](https://api.slack.com/apps) in Slack. Under **Your App Configuration Tokens**, press **Generate Token**, pick your workspace and copy the **Access Token** (it starts xoxe.xoxp-). It lasts 12 hours; AidenHQ uses it once to make your app and keeps nothing.",
+      help: "1. Open [Slack's app page](https://api.slack.com/apps) and sign in to your workspace if it asks.\n2. Scroll past your list of apps to **Your App Configuration Tokens** and press **Generate Token**.\n3. Pick your workspace and press **Generate**, then **Copy** the **Access Token** (it starts xoxe.xoxp-) and paste it into the **App Configuration Token** box.\n\nIt lasts 12 hours. AidenHQ uses it once to make your app and keeps nothing.",
       status: k === "full" ? { app_id: "A0ACME0001", part: "advanced", current: true, url: "https://api.slack.com/apps/A0ACME0001" } : k === "signin" ? { app_id: "A0ACME0001", part: "basic", current: true, url: "https://api.slack.com/apps/A0ACME0001" } : { app_id: null, part: null, current: false, url: null },
       org_secrets: k === "org" ? ["slack_client_id"] : [],
     },
