@@ -493,13 +493,13 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: NoInput,
       output: Ok,
-      // The workspace row's lock orders concurrent finishes: the first enqueues the after_setup runs, the rest find it done.
+      // The workspace row's lock (no key update, so it never blocks a task insert's key check) orders concurrent finishes: the first enqueues the after_setup runs, the rest find it done.
       // Without the runner nothing is marked, so a later finish with it still runs them.
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
           const runner = ports?.afterSetup;
           if (!runner) return refuse("not_wired", "the after-setup runner is not available in this build");
-          const { rows } = await tx.query("select onboarded_at from core.workspaces where id = $1 for update", [ctx.ws]);
+          const { rows } = await tx.query("select onboarded_at from core.workspaces where id = $1 for no key update", [ctx.ws]);
           if (rows[0]?.onboarded_at) return { ok: true as const };
           await runner.runAfterSetup(tx, ctx.ws, o.by);
           await tx.query("update core.workspaces set onboarded_at = $2 where id = $1", [ctx.ws, d.work.now()]);
