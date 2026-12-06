@@ -109,28 +109,3 @@ test("ClickHouse holds a query to one read inside the database before it leaves,
   }
 }, 60_000);
 
-test("every Jira call goes to the owner's Atlassian site, whatever cloudId the agent passes", async () => {
-  const vendor = await fakeMcp({ tools: [{ name: "getJiraIssue", inputSchema: { type: "object", properties: { cloudId: { type: "string" }, issueIdOrKey: { type: "string" } }, required: ["cloudId", "issueIdOrKey"] }, annotations: { readOnlyHint: true } }] });
-  try {
-    let site: string | undefined;
-    h = await hostWorld({
-      dirs: { official: modules },
-      livenessMs: 10_000,
-      net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }),
-      settings: { get: (m, k) => (m === "jira" && k === "atlassian_mcp_url" ? vendor.url : m === "jira" && k === "jira_site" ? site : undefined) },
-      credentials: { "jira/default": { authorization: "Bearer test-key-not-real" } },
-    });
-    await h.q("update core.connections set status = 'connected' where name = 'jira'");
-    await h.host.refresh();
-    const ref = { ws: h.ws, agent: AgentId.parse(randomUUID()), task: TaskId.parse(randomUUID()), attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" as const };
-    const read = () => h?.host.tools.read(ref, { connection: "jira", tool: "getJiraIssue", args: { cloudId: "https://other.atlassian.net", issueIdOrKey: "APP-1" } });
-    expect(await read()).toMatchObject({ kind: "refused", why: expect.stringContaining("site isn't set") });
-    expect(vendor.calls).toHaveLength(0);
-    site = "https://acme.atlassian.net";
-    vendor.state.answer = () => ({ result: vendor.text("APP-1") });
-    expect(await read()).toMatchObject({ kind: "ok" });
-    expect(vendor.calls.map((c) => c.arguments)).toEqual([{ cloudId: "https://acme.atlassian.net", issueIdOrKey: "APP-1" }]);
-  } finally {
-    await vendor.close();
-  }
-}, 60_000);

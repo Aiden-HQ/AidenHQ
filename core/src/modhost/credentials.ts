@@ -76,8 +76,9 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const own = destination(connection);
     const others = borrowers(connection).slice(1);
     if (!others.length || !own.endpoint) return own;
-    // The token goes to every borrower's destination too: a borrower added or moved needs a new sign-in.
-    const where = others.map((n) => [n, destination(n).endpoint ?? "", destination(n).tenant ?? ""]).sort();
+    // The token goes to every borrower's destination and declared hosts too: a borrower added, moved or widened needs a
+    // new sign-in.
+    const where = others.map((n) => [n, destination(n).endpoint ?? "", destination(n).tenant ?? "", ...[...(connOf(n)?.hosts ?? [])].sort()]).sort();
     return { ...own, tenant: createHash("sha256").update(JSON.stringify([own.tenant ?? "", where])).digest("hex") };
   };
   const destination = (connection: string): Binding => {
