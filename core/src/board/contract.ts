@@ -19,7 +19,8 @@ export const McpClient = z.object({ id: z.string(), client: z.string(), name: z.
 export const McpClients = z.object({ clients: z.array(McpClient) });
 export const BackupCodesInput = z.object({ password: z.string().max(1024) });
 export const BackupCodes = z.object({ codes: z.array(z.string()) });
-export const DeviceDecision = z.object({ digest: z.string(), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional() });
+// `stale`: a reject clearing a stale or duplicate decision, which never counts as the owner's veto.
+export const DeviceDecision = z.object({ digest: z.string(), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional(), stale: z.boolean().optional() });
 export const Decided = z.object({ id: z.string(), state: z.enum(["approved", "rejected"]) });
 export const ConsentInput = z.object({ accept: z.boolean(), oauth_query: z.string() });
 

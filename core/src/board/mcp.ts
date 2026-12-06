@@ -28,16 +28,18 @@ const INSTRUCTIONS =
 // --- Ports for interfaces of phases that have not merged (faked in tests). Absent, the tool refuses `not_wired`. ---
 
 export type ModuleRow = { name: string; description: string; tier: "official" | "local" | "third_party"; enabled: boolean; state: "loaded" | "refused" | "off"; why?: string };
-/** 3a's `Registry` and Task 7's catalog: the installed modules. */
-export type ModulesPort = { list(ws: WorkspaceId): Promise<ModuleRow[]> };
+/** A module a saved marketplace lists at its pin (the Library's listing, `GET /api/modules`' `library`). */
+export type LibraryRow = { name: string; marketplace: string; title: string; description: string; sha: string };
+/** 3a's `Registry` and Task 7's catalog: the installed modules, and the saved marketplaces' modules to browse. */
+export type ModulesPort = { list(ws: WorkspaceId): Promise<ModuleRow[]>; browse?(ws: WorkspaceId): Promise<LibraryRow[]> };
 export type ConnectRow = { module: string; connection: string; title: string; status: "connected" | "needs_connect" | "problem" | "disabled"; problem?: string };
 /** Task 9's connection tiles (`GET /api/connections`) over 3a's `core.connections`. */
 export type ConnectPort = { tiles(ws: WorkspaceId): Promise<ConnectRow[]> };
 export type TeammateRow = { ref: string; name: string; job: string; module: string; onTeam: boolean; connections: string[] };
-/** Teammates from manifests' `teammate:` (Task 7) and 3a's `runTrial` (a teammate's first look, once). */
+/** Teammates from manifests' `teammate:` (Task 7), and starting one (the agents door's teammate start). */
 export type TeammatesPort = {
   list(ws: WorkspaceId): Promise<{ rows: TeammateRow[]; first: string | null }>;
-  runTrial(ws: WorkspaceId, ref: string, o: { trial: boolean }, by: Actor): Promise<{ trials: string[] } | Refusal>;
+  start(ws: WorkspaceId, ref: string, by: Actor): Promise<{ ok: true } | Refusal>;
 };
 /** Phase 7's updater: Update now. */
 export type UpdaterPort = { update(ws: WorkspaceId, to: string, by: Actor): Promise<{ said: string } | Refusal> };
@@ -499,13 +501,13 @@ function boardTools(): OwnerTool[] {
     }),
     ownerTool({
       name: "decide",
-      description: "Approve or reject decisions, each by its decision id plus the digest read in approvals (the decision binds to that exact request). Optional reason. One outcome per decision: one that changed since it was read fails alone, the rest still go through.",
-      input: z.object({ decisions: z.array(z.object({ id: z.uuid(), digest: z.string().min(8).max(128), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional() })).min(1).max(20) }),
+      description: "Approve or reject decisions, each by its decision id plus the digest read in approvals (the decision binds to that exact request). Optional reason. `stale: true` on a reject clears a stale or duplicate decision: it never counts as the owner's veto. One outcome per decision: one that changed since it was read fails alone, the rest still go through.",
+      input: z.object({ decisions: z.array(z.object({ id: z.uuid(), digest: z.string().min(8).max(128), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional(), stale: z.boolean().optional() })).min(1).max(20) }),
       access: "destructive",
       async run(c, a) {
         const outcomes: Record<string, unknown>[] = [];
         for (const d of a.decisions) {
-          const r = await c.call("POST", "/api/decisions/:id/decide", { params: { id: d.id }, input: { digest: d.digest, decision: d.decision, ...(d.reason ? { reason: d.reason } : {}) } });
+          const r = await c.call("POST", "/api/decisions/:id/decide", { params: { id: d.id }, input: { digest: d.digest, decision: d.decision, ...(d.reason ? { reason: d.reason } : {}), ...(d.stale ? { stale: true } : {}) } });
           outcomes.push(fail(r) ? { id: d.id, ok: false, code: r.code, error: `${r.why}; call approvals again to read it as it is now` } : { id: d.id, ok: true, state: z.object({ state: z.string() }).parse(r).state });
         }
         return { text: `${outcomes.filter((o) => o.ok).length} of ${outcomes.length} decided.`, data: { outcomes } };
@@ -529,10 +531,21 @@ function boardTools(): OwnerTool[] {
     }),
     ownerTool({
       name: "modules",
-      description: "Installed modules (name, description, tier, on or off). With `name`: that module's row and its settings, each with its declaration, current value and revision (what change_settings takes as `base`); `name: \"core\"` reads the instance's own settings.",
-      input: z.object({ name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}(?:@[a-z0-9_-]{1,63})?$/).optional() }),
+      description: "Installed modules (name, description, tier, on or off). With `browse` (search text, may be empty): the modules the saved marketplaces offer, each with its marketplace and whether it is installed. With `name`: that module's row and its settings, each with its declaration, current value and revision (what change_settings takes as `base`); `name: \"core\"` reads the instance's own settings.",
+      input: z.object({ name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}(?:@[a-z0-9_-]{1,63})?$/).optional(), browse: z.string().max(100).optional(), ...cursorIn }),
       access: "read",
       async run(c, a) {
+        if (a.browse !== undefined) {
+          const port = c.ports.modules;
+          if (!port?.browse) return unwired("the marketplace listing");
+          const installed = new Set((await port.list(c.ws)).map((m) => m.name));
+          const text = a.browse.trim().toLowerCase();
+          const all = (await port.browse(c.ws))
+            .filter((m) => !text || `${m.name} ${m.title} ${m.description}`.toLowerCase().includes(text))
+            .map((m) => ({ ...m, installed: installed.has(m.name) }));
+          const p = page(all, a.cursor, a.limit);
+          return { text: `${p.items.length} of ${all.length} marketplace modules.`, data: { modules: p.items, next_cursor: p.next_cursor } };
+        }
         if (a.name === "core") {
           const s = await c.call("GET", "/api/settings", { input: { scope: "core" } });
           return fail(s) ? s : { text: "The instance's settings.", data: { settings: Obj.parse(s) } };
@@ -586,14 +599,14 @@ function boardTools(): OwnerTool[] {
     }),
     ownerTool({
       name: "set_up_teammate",
-      description: "After its module is on and its connections are ready (or skipped): run the teammate's first look at the owner's data once (`trial: false` skips it). Safe to call again: the first look never runs twice.",
-      input: z.object({ ref: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}(?:@[a-z0-9-]{1,63})?:[a-z0-9][a-z0-9-]{0,62}$/).describe("From teammates"), trial: z.boolean().default(true) }),
+      description: "Start a teammate once its module is on and its connections are ready (or skipped). Safe to call again.",
+      input: z.object({ ref: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}(?:@[a-z0-9-]{1,63})?:[a-z0-9][a-z0-9-]{0,62}$/).describe("From teammates") }),
       access: "write",
       async run(c, a) {
         const port = c.ports.teammates;
         if (!port) return unwired("teammates");
-        const r = await port.runTrial(c.ws, a.ref, { trial: a.trial }, c.by);
-        return fail(r) ? r : { text: `Ran ${r.trials.length}.`, data: r };
+        const r = await port.start(c.ws, a.ref, c.by);
+        return fail(r) ? r : { text: `Started ${a.ref}.`, data: r };
       },
     }),
     ownerTool({

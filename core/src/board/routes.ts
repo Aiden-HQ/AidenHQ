@@ -371,7 +371,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const id = uuid(ctx.params.id);
         if (!ctx.user || !id) return ctx.user ? notFound("decision") : noOwner;
         const user = ctx.user;
-        return store.tx((tx) => writes.decide(tx, ctx.ws, id, { digest: ctx.input.digest, decision: ctx.input.decision, by: { user }, via: ctx.via, ...(ctx.input.reason ? { reason: ctx.input.reason } : {}) }));
+        return store.tx((tx) => writes.decide(tx, ctx.ws, id, { digest: ctx.input.digest, decision: ctx.input.decision, by: { user }, via: ctx.via, ...(ctx.input.reason ? { reason: ctx.input.reason } : {}), ...(ctx.input.stale ? { stale: true } : {}) }));
       },
     }),
     route({
