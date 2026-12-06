@@ -79,3 +79,33 @@ export function placement(spec: Pick<ModuleServiceSpec, "tier">, host: { runsc: 
   if (spec.tier === "third-party") return { disabled: "install gVisor (runsc) to run this module's service; see the install guide" };
   return { runtime: "runc" };
 }
+
+/** A tool's name as a model calls it: `<connection>__<tool>`, 1-64 of a-z, A-Z, 0-9, _ and -. */
+export const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
+export const modelToolName = (connection: string, tool: string) => `${connection}__${tool}`;
+
+// One converted validator per distinct schema text, so a schema is compiled once however often its tool is called.
+const validators = new Map<string, z.ZodType | { unreadable: string }>();
+/** The validator for a tool's JSON input schema, or why it cannot be read. The loop and the module host share it. */
+export function inputValidator(schema: Record<string, unknown>): z.ZodType | { unreadable: string } {
+  const key = JSON.stringify(schema);
+  let v = validators.get(key);
+  if (v === undefined) {
+    try {
+      v = z.fromJSONSchema(schema);
+    } catch (err) {
+      v = { unreadable: `its input schema cannot be read (${err instanceof Error ? err.message.slice(0, 200) : "unreadable"})` };
+    }
+    validators.set(key, v);
+  }
+  return v;
+}
+
+/** Why a catalog tool can't be offered to a model, if it can't: its model name, or an input schema it has but can't be read. */
+export function toolUnavailable(connection: string, tool: string, schema: unknown): string | undefined {
+  const name = modelToolName(connection, tool);
+  if (!TOOL_NAME.test(name)) return `tool ${tool}: its model name ${name} is not 1-64 of a-z, A-Z, 0-9, _ and -`;
+  if (typeof schema !== "object" || schema === null || Array.isArray(schema)) return undefined;
+  const v = inputValidator(Object.fromEntries(Object.entries(schema)));
+  return "unreadable" in v ? `tool ${tool}: ${v.unreadable}` : undefined;
+}

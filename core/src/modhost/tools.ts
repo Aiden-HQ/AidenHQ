@@ -1,6 +1,6 @@
 import { toolsOf, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { refuse, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { inputValidator, refuse, toolUnavailable, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
 import type { CredentialStore } from "./credentials.ts";
@@ -64,20 +64,11 @@ export function mcpText(result: unknown): string {
   return content.map((c) => (isMap(c) && c.type === "text" && typeof c.text === "string" ? c.text : JSON.stringify(c))).join("\n");
 }
 
-// One schema check per distinct schema: a schema zod cannot read is left to the vendor, which validates anyway.
-const schemas = new Map<string, z.ZodType | null>();
+// The loop's own check of a tool's arguments; a tool with no schema yet is left to the vendor, which validates anyway.
 function argsError(schema: unknown, args: unknown): string | undefined {
-  const key = JSON.stringify(schema);
-  let s = schemas.get(key);
-  if (s === undefined) {
-    try {
-      s = isMap(schema) ? z.fromJSONSchema(schema) : null;
-    } catch {
-      s = null;
-    }
-    schemas.set(key, s);
-  }
-  if (!s) return undefined;
+  if (!isMap(schema)) return undefined;
+  const s = inputValidator(schema);
+  if ("unreadable" in s) return s.unreadable;
   const r = s.safeParse(args);
   return r.success ? undefined : r.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ");
 }
@@ -322,8 +313,9 @@ export function createToolHost(d: Deps): ToolHost {
       // At start the vendor's last complete list is checked against today's manifest before anything is served.
       const listed = listedLive ?? (!live && vendor && prev.rows[0]?.checked_at ? before : undefined);
       if (listed) {
-        const heldRows = await tx.query("select tool, drift from core.tools where workspace_id = $1 and connection = $2", [d.ws, name]);
+        const heldRows = await tx.query("select tool, drift, input_schema from core.tools where workspace_id = $1 and connection = $2", [d.ws, name]);
         const held = new Map(heldRows.rows.map((r) => [String(r.tool), typeof r.drift === "string" ? r.drift : null]));
+        const stored = new Map(heldRows.rows.map((r): [string, unknown] => [String(r.tool), r.input_schema]));
         if (vendor && listedLive) await tx.query("update core.connections set tools_seen = $3, checked_at = now() where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(listed)]);
         for (const t of toolsOf(c)) {
           const up = listed.find((l) => l.name === t.tool);
@@ -340,10 +332,18 @@ export function createToolHost(d: Deps): ToolHost {
             const own = isMap(props.account) ? Object.fromEntries(Object.entries(props.account).filter(([k]) => k !== "x-aidenhq")) : props.account;
             schema = { ...schema, properties: { ...props, account: vendorOwn ? own : SELECTOR } };
           }
+          // A tool a model can't call (its name, or a schema that can't be read) is unavailable, with the reason.
+          const off = why ?? toolUnavailable(name, t.tool, schema ?? stored.get(t.tool));
           await tx.query(
             "update core.tools set drift = $4, description = $5, input_schema = coalesce($6, input_schema) where workspace_id = $1 and connection = $2 and tool = $3",
-            [d.ws, name, t.tool, why ?? null, [lead, up?.description].filter(Boolean).join("\n\n"), schema === undefined ? null : JSON.stringify(schema)],
+            [d.ws, name, t.tool, off ?? null, [lead, up?.description].filter(Boolean).join("\n\n"), schema === undefined ? null : JSON.stringify(schema)],
           );
+        }
+      } else {
+        // With no list to read, a tool's name alone can still make it uncallable.
+        for (const t of toolsOf(c)) {
+          const off = toolUnavailable(name, t.tool, undefined);
+          if (off) await tx.query("update core.tools set drift = $4 where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, name, t.tool, off]);
         }
       }
       await showDrift(tx, name);

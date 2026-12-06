@@ -2,7 +2,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import type { AttemptRef } from "../kinds/index.ts";
+import { modelToolName, toolUnavailable, type AttemptRef } from "../kinds/index.ts";
 import { authorize, scopeOf, type Limits } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
@@ -20,7 +20,6 @@ export type ReadTools = {
   call(ref: AttemptRef, connection: string, tool: string, args: unknown): Promise<ToolResult>;
 };
 
-const NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 // The connections a box never reaches: the agent's own core tools and the coding tool itself.
 const CORE = ["core", "code"];
 const Row = z.object({ connection: z.string(), tool: z.string(), description: z.string().nullable(), input_schema: z.unknown(), fenced: z.boolean() });
@@ -44,11 +43,10 @@ export function readTools(store: Store, ports: Pick<ToolPorts, "read">, limits: 
       const scope = typeof item === "string" ? await scopeOf(tx, ref.ws, item) : null;
       return rows.flatMap((r) => {
         const t = Row.parse(r);
-        const name = `${t.connection}__${t.tool}`;
-        if (!NAME.test(name) || (scope !== null && !scope.includes(`${t.connection}.${t.tool}`))) return [];
+        if (toolUnavailable(t.connection, t.tool, t.input_schema) || (scope !== null && !scope.includes(`${t.connection}.${t.tool}`))) return [];
         const schema = t.input_schema;
         const inputSchema = typeof schema === "object" && schema !== null && !Array.isArray(schema) ? Object.fromEntries(Object.entries(schema)) : { type: "object" };
-        return [{ name, connection: t.connection, tool: t.tool, description: t.description ?? "", inputSchema, fenced: t.fenced }];
+        return [{ name: modelToolName(t.connection, t.tool), connection: t.connection, tool: t.tool, description: t.description ?? "", inputSchema, fenced: t.fenced }];
       });
     });
   return {
