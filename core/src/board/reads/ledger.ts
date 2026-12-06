@@ -4,7 +4,7 @@ import type { Tx } from "../../store/index.ts";
 import type { CostLedger } from "../contract.ts";
 import { isEnvelope, type Limits } from "../../policy/index.ts";
 import { validZone } from "../../settings/index.ts";
-import { Day, iso, Num } from "./common.ts";
+import { Day, identifier, iso, Num } from "./common.ts";
 import { spendNow } from "./tasks.ts";
 
 const USD = "case when s.status = 'reserved' then s.reserved_usd else s.cost_usd end";
@@ -16,7 +16,7 @@ const M = z.object({ usd: Num, calls: Num, input: Num, cached: Num, output: Num 
 export async function costLedger(tx: Tx, ws: WorkspaceId, o: { now: Date; days: number; limits: Limits | undefined; tz: string }): Promise<CostLedger> {
   const from = new Date(o.now.getTime() - o.days * Day);
   // The cap meters first, in policy's own zone, before the ledger's zone is set.
-  const limits = o.limits ? await spendNow(tx, ws, o.limits) : null;
+  const limits = o.limits ? await spendNow(tx, ws, o.limits, o.now) : null;
   // Days are cut from each row's time in the zone the daily cap resets in (the database's when the limits name none), as
   // policy cuts them, so the total and its cap agree and a zone change re-buckets past spend.
   const zone = o.limits ? o.limits.timezone : validZone(o.tz) ? o.tz : "UTC";
@@ -32,6 +32,11 @@ export async function costLedger(tx: Tx, ws: WorkspaceId, o: { now: Date; days: 
     [ws, from, today],
   );
   const features = await one(`select coalesce(s.component, 'agents') as feature, ${METRICS} ${base} group by 1 order by usd desc`, [ws, from]);
+  // The costliest tasks: agent calls billed to an attempt on the task.
+  const tasks = await one(
+    `select t.id, t.number, t.title, coalesce(sum(${USD}), 0) as usd, count(*) as calls ${base.replace("where s.workspace_id", "join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id where s.workspace_id")} group by t.id, t.number, t.title order by usd desc limit 10`,
+    [ws, from],
+  );
   const series = await one(`select to_char(s.at::date, 'YYYY-MM-DD') as t, coalesce(s.model, 'unknown') as model, coalesce(sum(${USD}), 0) as usd, count(*) as calls ${base} group by 1, 2 order by 1, 2`, [ws, from]);
   const period = async (days: number) => {
     const cur = await one(`select coalesce(sum(${USD}), 0) as usd, count(*) as calls from core.spend s where s.workspace_id = $1 and s.at >= $2 and s.status <> 'reserved' and not ${isEnvelope("s")}`, [ws, new Date(o.now.getTime() - days * Day)]);
@@ -62,6 +67,7 @@ export async function costLedger(tx: Tx, ws: WorkspaceId, o: { now: Date; days: 
     models: models.map((r) => ({ ...metrics(r), model: z.string().parse(r.model) })),
     agents: agents.map((r) => ({ ...metrics(r), agentId: z.string().parse(r.agent_id), name: z.string().parse(r.name), model: z.string().parse(r.model), today: Num.parse(r.today) })),
     features: features.map((r) => ({ ...metrics(r), feature: z.string().parse(r.feature) })),
+    tasks: tasks.map((r) => z.object({ id: z.string(), number: Num, title: z.string(), usd: Num, calls: Num }).parse(r)).map((r) => ({ task: { id: r.id, identifier: identifier(r.number), title: r.title }, usd: r.usd, calls: r.calls })),
     series: series.map((r) => z.object({ t: z.string(), model: z.string(), usd: Num, calls: Num }).parse(r)),
   };
 }

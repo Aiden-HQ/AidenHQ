@@ -209,7 +209,7 @@ test("a local source pin saves through the module kind", async () => {
   expect(await x.q("select enabled, source from core.modules where name = 'roadmap'")).toEqual([{ enabled: true, source: pin }]);
   expect((await x.events("module.changed"))[0].body).toEqual({ module: "roadmap", on: true, source: pin });
   // A marketplace pin is a third-party module's form, not a local one's.
-  const wrong = { on: true, source: { marketplace: "aidenhq", sha: "c".repeat(40) } };
+  const wrong = { on: true, source: { marketplace: "aidenhq", url: "https://github.com/acme/m.git", path: "roadmap", sha: "c".repeat(40) } };
   expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject, value: wrong, base: 1 }], "board")).toMatchObject({ code: "invalid" });
 });
 

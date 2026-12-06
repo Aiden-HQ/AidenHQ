@@ -17,7 +17,7 @@ test("startCore with the board serves sign-in, the session, Home, Settings and t
   if (!http) throw new Error("the board option starts the listener");
   // The fixture's owner has no password; this one signs in for real.
   await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
-  if (typeof (await w.core.identity.signUpOwner(w.ws, owner)) !== "string") throw new Error("sign-up failed");
+  if (typeof (await w.core.identity.signUp(w.ws, owner)) !== "string") throw new Error("sign-up failed");
   const enrolled = await w.core.identity.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
   const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
@@ -53,6 +53,11 @@ test("startCore with the board serves sign-in, the session, Home, Settings and t
   await reader.cancel().catch(() => undefined);
   // Nothing the Board doesn't serve is answered by it as a page.
   expect((await at("/c/glean/auth/status", { headers: { cookie } })).status).toBe(404);
+  // The owner MCP is mounted behind its bearer gate; the session cookie never opens it.
+  const mcp = await at("/mcp", { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: "{}" });
+  expect([mcp.status, mcp.headers.get("www-authenticate")?.startsWith("Bearer ")]).toEqual([401, true]);
+  // Module pages answer from the session; no page is offered until manifests declare them.
+  expect((await at("/api/pages/kit/frame", { headers: { cookie } })).status).toBe(404);
 });
 
 test("startCore without the board starts no listener", async () => {

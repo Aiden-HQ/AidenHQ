@@ -119,23 +119,18 @@ async function reserve(store: Store, ref: AttemptRef, name: string, key: string,
   });
 }
 
+// What a task has spent toward its cap: its live spend since `since` (a standing task's day; null for its whole life), and
+// for a whole-life cap what retention pruned and what the legacy install spent on it. `$1` is the workspace.
+const taskSpent = (task: string, since: string) => `((select coalesce(sum(${HELD}), 0) from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
+     where s.workspace_id = $1 and a.task_id = ${task} and (${since} is null or s.at >= ${since}))
+  + case when ${since} is null then coalesce((select usd from core.task_spend_pruned where workspace_id = $1 and task_id = ${task}), 0)
+      + coalesce((select sum(usd) from core.spend_imported where workspace_id = $1 and task_id = ${task}), 0) else 0 end)`;
+
 // Phase 2's per-task cap, under the caller's spend lock: the refusal when `usd` more would pass it, else undefined.
 async function taskOver(tx: Tx, ws: WorkspaceId, task: string, usd: number, limits: Limits, since?: Date): Promise<Refusal | undefined> {
   const cap = limits.taskUsd ?? TASK_USD;
   const { rows } = await tx.query(
-    `with live as (
-       select coalesce(sum(${HELD}), 0) as usd
-       from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
-       where s.workspace_id = $1 and a.task_id = $2 and ($3::timestamptz is null or s.at >= $3)
-     ), pruned as (
-       -- What retention pruned counts for a whole-life cap; a standing task's window is newer than any of it.
-       select case when $3::timestamptz is null then usd else 0 end as usd from core.task_spend_pruned where workspace_id = $1 and task_id = $2
-     )
-     , imported as (
-       select case when $3::timestamptz is null then coalesce(sum(usd), 0) else 0 end as usd from core.spend_imported where workspace_id = $1 and task_id = $2
-     )
-     select (live.usd + coalesce(pruned.usd, 0) + imported.usd)::float8 as spent, live.usd + coalesce(pruned.usd, 0) + imported.usd + $4::numeric <= $5::numeric as fits
-     from live left join pruned on true cross join imported`,
+    `with x as (select ${taskSpent("$2::uuid", "$3::timestamptz")} as usd) select usd::float8 as spent, usd + $4::numeric <= $5::numeric as fits from x`,
     [ws, task, since ?? null, usd, cap],
   );
   if (rows[0]?.fits === true) return undefined;
@@ -144,6 +139,33 @@ async function taskOver(tx: Tx, ws: WorkspaceId, task: string, usd: number, limi
     "task_limit",
     `Task spend cap reached: this task's calls have spent $${was} of $${cap.toFixed(2)} (settings.task_usd), so its agent stops here. Split what is left into new tasks, or the owner can raise task_usd in Settings.`,
   );
+}
+
+/**
+ * The open tasks that have spent the most toward their cap, counted as `taskSpent` counts it (a standing task, an agent's
+ * chat or a task a subscription feeds, from the start of the owner's day at `now`; any other for its whole life with its
+ * pruned and imported spend), aggregated over the ledger in one pass before ranking.
+ */
+export async function openTaskSpend(tx: Tx, ws: WorkspaceId, o: { now: Date; timezone: string; limit: number }): Promise<{ task: string; spent: number }[]> {
+  const { rows } = await tx.query(
+    `with o as (
+       select t.id, case when coalesce(g.chat_task = t.id, false) or exists (select 1 from core.subscriptions b where b.workspace_id = t.workspace_id and b.task_id = t.id)
+         then date_trunc('day', $3::timestamptz at time zone $4) at time zone $4 end as since
+       from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
+       where t.workspace_id = $1 and t.status not in ('done', 'cancelled')),
+     live as (
+       select o.id, coalesce(sum(${HELD}) filter (where o.since is null or s.at >= o.since), 0) as usd
+       from o join core.attempts a on a.workspace_id = $1 and a.task_id = o.id join core.spend s on s.workspace_id = a.workspace_id and s.attempt_id = a.id
+       group by o.id),
+     before as (
+       select o.id, coalesce(max(p.usd), 0) + coalesce((select sum(i.usd) from core.spend_imported i where i.workspace_id = $1 and i.task_id = o.id), 0) as usd
+       from o left join core.task_spend_pruned p on p.workspace_id = $1 and p.task_id = o.id where o.since is null group by o.id)
+     select o.id as task, (coalesce(live.usd, 0) + coalesce(before.usd, 0))::float8 as spent
+     from o left join live on live.id = o.id left join before on before.id = o.id
+     where coalesce(live.usd, 0) + coalesce(before.usd, 0) > 0 order by spent desc, o.id limit $2`,
+    [ws, o.limit, o.now, o.timezone],
+  );
+  return rows.map((r) => z.object({ task: z.string(), spent: z.number() }).parse(r));
 }
 
 // Steps 0-4 of a paid call: the stored output, closing an earlier try's reservation, the reservation, the call, then
