@@ -182,9 +182,10 @@ function folders(dirs: ModuleDirs): { dir: string; tier: Tier; pin?: string; ref
       : [];
   return [
     ...children(dirs.official).map((dir) => ({ dir, tier: "official" as const })),
+    // A pinned source (or why it can't be had) claims its name before any unpinned folder of the same name.
+    ...(dirs.pinned ?? []).map((p) => ("refused" in p ? { dir: "", tier: p.tier, pin: p.name, refused: p.refused } : { dir: p.dir, tier: p.tier, pin: p.name })),
     ...children(dirs.local).map((dir) => ({ dir, tier: "local" as const })),
     ...(dirs.thirdParty ?? []).map((dir) => ({ dir, tier: "third-party" as const })),
-    ...(dirs.pinned ?? []).map((p) => ("refused" in p ? { dir: "", tier: p.tier, pin: p.name, refused: p.refused } : { dir: p.dir, tier: p.tier, pin: p.name })),
   ];
 }
 
@@ -369,8 +370,12 @@ export const KERNEL_DIGEST = "kernel";
 export async function seedKernelModule(store: Store, ws: WorkspaceId, name: string, connections: readonly string[]): Promise<void> {
   await store.tx(async (tx) => {
     await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', $3, 'loaded') on conflict do nothing", [ws, name, KERNEL_DIGEST]);
+    const mod = await tx.query("select digest from core.modules where workspace_id = $1 and name = $2", [ws, name]);
+    if (mod.rows[0]?.digest !== KERNEL_DIGEST) throw new Error(`modhost: a module named ${name} holds the kernel's own name`);
     for (const c of connections) {
       await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, '{\"kind\":\"kernel\"}', 'needs_connect') on conflict do nothing", [ws, c, name]);
+      const own = await tx.query("select module from core.connections where workspace_id = $1 and name = $2", [ws, c]);
+      if (own.rows[0]?.module !== name) throw new Error(`modhost: module ${String(own.rows[0]?.module)} holds the kernel's connection ${c}`);
     }
   });
 }
@@ -440,11 +445,14 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     if ("refused" in prep) await refuse(m.name, m.tier, prep.refused, m.digest);
     else modules.set(m.name, m);
   }
-  // Nothing still recorded reaches a module that is off, wherever its folder is.
-  await store.pool.query(
-    "delete from core.tools t using core.connections c, core.modules m where m.workspace_id = $1 and not m.enabled and c.workspace_id = m.workspace_id and c.module = m.name and t.workspace_id = c.workspace_id and t.connection = c.name",
-    [ws],
-  );
+  // Nothing still recorded reaches a module that is off, wherever its folder is: no tools, schedules, prompts or agents.
+  await store.tx(async (tx) => {
+    await tx.query(
+      "delete from core.tools t using core.connections c, core.modules m where m.workspace_id = $1 and not m.enabled and c.workspace_id = m.workspace_id and c.module = m.name and t.workspace_id = c.workspace_id and t.connection = c.name",
+      [ws],
+    );
+    for (const name of off) await retractDeclarations(tx, ws, name);
+  });
   // A module loaded before whose folder is gone is refused too, so its connections and tools show it.
   const { rows } = await store.pool.query("select name, tier from core.modules where workspace_id = $1 and state = 'loaded' and enabled and digest <> $2", [ws, KERNEL_DIGEST]);
   for (const row of rows) {

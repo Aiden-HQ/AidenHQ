@@ -93,7 +93,10 @@ type Joined = { name: string; row: z.infer<typeof Row>; decl: ConnectionDecl | u
 export function bannerRows(rows: Joined[]): { connection: string; name: string }[] {
   const owed = rows.flatMap((j) => {
     const v = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, j.decl ?? {});
-    return j.row.last_ok_at && j.row.status !== "connected" && v.action?.kind === "reconnect" ? [{ connection: j.name, name: j.decl?.short ?? j.decl?.title ?? j.name }] : [];
+    // Device and QR sign-ins and optional extra access are reconnected from their tile, never the banner.
+    const si = j.decl?.signin;
+    const tileOnly = si && (si.mode === "device" || si.mode === "qr" || si.offer);
+    return j.row.last_ok_at && j.row.status !== "connected" && v.action?.kind === "reconnect" && !tileOnly ? [{ connection: j.name, name: j.decl?.short ?? j.decl?.title ?? j.name }] : [];
   });
   return dedupe(owed, (r) => r.name);
 }

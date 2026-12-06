@@ -249,6 +249,10 @@ describe("connectionView", () => {
       row("lightdash", "connected", at, d("lightdash")),
       row("github_official", "problem", at, d("github_official", undefined, false)),
       row("glean", "problem", at, d("glean")),
+      // Device and QR sign-ins and optional extra access are reconnected from their tile.
+      row("tv", "needs_connect", at, { ...d("tv"), signin: { ...redirect, mode: "device" } }),
+      row("phone", "needs_connect", at, { ...d("phone"), signin: { ...redirect, mode: "qr" } }),
+      row("drive", "needs_connect", at, { ...d("drive"), signin: { ...redirect, offer: true } }),
     ];
     expect(bannerRows(rows)).toEqual([{ connection: "slack", name: "Slack" }, { connection: "glean", name: "glean long" }]);
   });

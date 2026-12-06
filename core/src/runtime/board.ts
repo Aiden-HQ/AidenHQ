@@ -37,6 +37,8 @@ type Parts = {
 
 // The model providers' connections belong to the kernel: their rows hang off a module row with no folder.
 const PROVIDERS_MODULE = "models";
+/** Reserves the providers' module and connection names; runs before any module loads, so none can take them. */
+export const seedProviders = (store: Store, ws: WorkspaceId) => seedKernelModule(store, ws, PROVIDERS_MODULE, PROVIDER_CONNECTIONS);
 
 // What each module's manifest says of its connections and sign-ins. The route is the one for the board's own address;
 // 3a's sign-in decides each attempt's own route from the request it starts with.
@@ -58,7 +60,6 @@ function declsOf(registry: Registry, board: URL | undefined): ConnectionDecl[] {
 /** The Board on the kernel's listener: sign-in, sessions, the owner MCP's OAuth server, the live streams, Connections and Modules. */
 export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ close(): Promise<void> }> {
   const { store, settings } = p;
-  await seedKernelModule(store, o.ws, PROVIDERS_MODULE, PROVIDER_CONNECTIONS);
   const origin = o.origin ?? http.url;
   const https = origin.startsWith("https:") ? new URL(origin) : undefined;
   const hub = startHub(store, o.pingMs === undefined ? {} : { pingMs: o.pingMs });

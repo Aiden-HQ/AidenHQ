@@ -68,6 +68,7 @@ function relPath(p: unknown, where: string): string {
 
 function remoteOf(src: unknown, where: string, sha?: unknown): Where {
   if (!isMap(src)) throw new Error(`${where}: source must be a relative path or a { source, ..., sha } object`);
+  if (src.source !== "github" && src.source !== "git-subdir" && src.source !== "url") throw new Error(`${where}: source ${JSON.stringify(src.source)} is not supported`);
   const at = typeof src.sha === "string" ? src.sha : typeof sha === "string" ? sha : "";
   if (!SHA.test(at)) throw new Error(`${where}: a remote source needs a 40-character sha (a ref alone is refused)`);
   const url = (u: unknown) => {
@@ -80,8 +81,7 @@ function remoteOf(src: unknown, where: string, sha?: unknown): Where {
     return { url: `https://github.com/${src.repo}.git`, path: "", sha: at };
   }
   if (src.source === "git-subdir") return { url: url(src.url), path: relPath(src.path, where), sha: at };
-  if (src.source === "url") return { url: url(src.url), path: "", sha: at };
-  throw new Error(`${where}: source ${JSON.stringify(src.source)} is not supported`);
+  return { url: url(src.url), path: "", sha: at };
 }
 
 /** A source as a marketplace or the owner's settings write it. `within`: the marketplace a relative `./<folder>` is in (it keeps that marketplace's `owned`). `owned`: the owner wrote it; otherwise a remote source must be https on THIRD_PARTY_HOSTS. */
@@ -112,14 +112,10 @@ export function marketplacesOf(list: unknown): Marketplace[] {
   });
 }
 
-/** A marketplace.json's entries, checked where the kernel uses them; other fields are ignored. */
+/** A marketplace.json's named entries; other fields are ignored. An entry without a kebab-case name is left out, and its source is checked (`sourceOf`) only where it is used, so one bad entry never hides the others. */
 export function marketplaceEntries(json: unknown, where: string): { name: string; source: unknown }[] {
   if (!isMap(json) || !Array.isArray(json.plugins)) throw new Error(`${where}: plugins must be a list`);
-  return json.plugins.map((p, i) => {
-    if (!isMap(p) || typeof p.name !== "string" || !NAME.test(p.name)) throw new Error(`${where}: plugins[${i}] needs a kebab-case name`);
-    if (isMap(p.source) && ["npm", "archive", "command"].includes(String(p.source.source))) throw new Error(`${where}: ${p.name}: ${String(p.source.source)} sources are refused`);
-    return { name: p.name, source: p.source };
-  });
+  return json.plugins.flatMap((p) => (isMap(p) && typeof p.name === "string" && NAME.test(p.name) ? [{ name: p.name, source: p.source }] : []));
 }
 
 const cacheRepo = (url: string, f: FetchOpts) => join(f.cacheDir, "git", `${short(url)}.git`);
@@ -384,7 +380,8 @@ export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: stri
           const fetched = await fetchLocal(o.fetch, o.root, o.instance, name, s.sha);
           if ("refused" in fetched) return fetched;
         }
-        if (!existsSync(at) || digestOf(at) !== s.digest) return { refused: `${name}: its files at ${s.sha.slice(0, 12)} differ from the approved digest` };
+        const have = existsSync(at) ? (() => { try { return digestOf(at); } catch (e) { return message(e); } })() : "missing";
+        if (have !== s.digest) return { refused: `${name}: its files at ${s.sha.slice(0, 12)} differ from the approved digest` };
         return { name, tier: "local", dir: join(at, "module") };
       }
       if (tier !== "third-party") return { refused: `${name} is ${tier}: a marketplace pin is a third-party module's` };

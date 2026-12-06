@@ -140,7 +140,11 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
   async function chatgptTest(ws: WorkspaceId): Promise<z.infer<typeof ConnectionTested> | Refusal> {
     const p = pending.get(ws);
     if (!p) {
-      if (!chatgptUsable(readChatgptTokens(d.credentials))) return refuse("not_connected", "Sign in to ChatGPT first.");
+      // A saved login that was revoked or removed reads as signed out.
+      if (!chatgptUsable(readChatgptTokens(d.credentials))) {
+        await report(ws, "chatgpt", { status: "needs_connect" });
+        return refuse("not_connected", "Sign in to ChatGPT first.");
+      }
       const r = await chatgptCheck(ws, undefined, () => true);
       return "kind" in r ? r : { state: "connected", account: r.account };
     }
@@ -235,8 +239,11 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
       })(),
     );
     const s = j.success ? j.data : {};
-    if (!s.loggedIn) return refuse("signin_failed", "Claude isn't signed in on this server. Sign in with Connect Claude.");
-    if (s.authMethod !== "claude.ai") return refuse("signin_failed", "Claude signed in, but not with a Claude plan. Start again and choose your Claude account.");
+    // What the box holds is the login: none, or one that isn't a plan's, reads as signed out.
+    if (!s.loggedIn || s.authMethod !== "claude.ai") {
+      await report(ws, "claude", { status: "needs_connect" });
+      return refuse("signin_failed", s.loggedIn ? "Claude signed in, but not with a Claude plan. Start again and choose your Claude account." : "Claude isn't signed in on this server. Sign in with Connect Claude.");
+    }
     const p = createClaude({ spawn: b.spawn, startBox: b.startBox, log: d.log, now: d.now });
     const r = await probe(p, "sonnet").finally(() => p.close?.());
     if (r !== true) {
@@ -311,11 +318,18 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     async disconnect(ws, id) {
       if (id === "chatgpt") {
         pending.delete(ws);
+        // A check of an approved sign-in still in flight can no longer save it.
+        generation++;
         d.credentials.saveSecret(CHATGPT_TOKENS, "");
       } else {
+        const b = box();
+        if (!b) return refuse("not_wired", "the Claude box isn't available on this install");
         logins.get(ws)?.child.kill("SIGKILL");
         logins.delete(ws);
-        await command(["claude", "auth", "logout"]);
+        await b.startBox().catch(() => undefined);
+        // The plan login lives in the box: it is forgotten here only once the box has let it go.
+        const out = await command(["claude", "auth", "logout"]);
+        if (out.code !== 0) return refuse("signout_failed", `Claude didn't sign out: ${said(out.out) || "no answer"}. Try again.`);
         d.credentials.saveSecret(CLAUDE_ACCOUNT, "");
       }
       await report(ws, id, { status: "needs_connect", account: null, forget: true });

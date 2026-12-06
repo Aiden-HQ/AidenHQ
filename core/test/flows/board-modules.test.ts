@@ -147,6 +147,32 @@ test("a local module loads from the instance sha", async () => {
   expect(await w.tools("kit")).toEqual([]);
 });
 
+test("a pin claims its name before an unpinned folder, and a module turned off keeps no agent", async () => {
+  const w = await modulesWorld();
+  const repo = fakeRepo();
+  const instance = { url: repo.dir };
+  const c1 = repo.commit(kitFiles("Pinned handbook."));
+  const pinned = await fetchLocal(w.fetch, w.root, instance, "kit", c1);
+  if ("refused" in pinned) throw new Error(pinned.refused);
+  // A checkout of the same module, not the approved revision.
+  const local = temp("ahq-local-");
+  mkdirSync(join(local, "kit", "agents", "kit-bot"), { recursive: true });
+  writeFileSync(join(local, "kit", "manifest.yaml"), kitFiles("")["modules/kit/manifest.yaml"]);
+  writeFileSync(join(local, "kit", "agents", "kit-bot", "AGENTS.md"), "Checkout handbook.");
+  await w.load({ local, pinned: [{ name: "kit", tier: "local", dir: pinned.dir }] });
+  await w.pin("kit", { on: true, source: { repo: "acme/instance", path: "modules/kit", sha: c1, digest: pinned.digest } });
+  const reg = await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance }) });
+  expect(reg.modules.get("kit")?.dir).toBe(pinned.dir);
+  const enabled = async () => (await w.q("select enabled from core.agents where workspace_id = $1 and key = 'kit-bot'", [w.ws]))[0]?.enabled;
+  expect(await enabled()).toBe(true);
+
+  expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "kit" })).status).toBe(200);
+  const off = await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance }) });
+  expect(off.modules.has("kit")).toBe(false);
+  expect(await enabled()).toBe(false);
+  expect(await w.tools("kit")).toEqual([]);
+});
+
 test("approving one module leaves another on its pin", async () => {
   const w = await modulesWorld();
   const repo = fakeRepo();
@@ -189,6 +215,8 @@ function fakeMarketplace(): { url: string; sha: string } {
         { name: "linky", source: "./linky" },
         { name: "subby", source: "./subby" },
         { name: "imposter", source: "./gadget" },
+        { name: "packaged", source: { source: "npm", package: "gadget" } },
+        { name: "Not A Name", source: "./gadget" },
       ],
     }),
     "gadget/manifest.yaml": manifest("gadget"),
@@ -249,6 +277,7 @@ test("a pinned module installs from its sha", async () => {
     ["linky", "symlinks and submodules are refused"],
     ["subby", "symlinks and submodules are refused"],
     ["imposter", "its manifest names gadget, not imposter"],
+    ["packaged", "is not supported"],
   ];
   for (const [name, why] of refusals) {
     const r = await w.call("POST", "/api/library/install", { marketplace: "acme", name });
