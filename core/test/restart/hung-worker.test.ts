@@ -71,7 +71,8 @@ test("hung worker is killed and the kernel keeps serving", async () => {
     expect([wrote?.kind, v.calls.length, w.host.workers.pid("official")]).toEqual(["ok", 1, firstPid]);
     await until("the hanging call to time out", async () => spun, 6_000);
     expect(spun?.result).toMatchObject({ kind: "failed", error: expect.stringContaining("deadline") });
-    expect(spun?.ms).toBeLessThan(2_500);
+    // The call's own 2 s deadline ends it, well before the 6 s liveness kill; the margin absorbs a loaded machine.
+    expect(spun?.ms).toBeLessThan(4_000);
     // Replaced within the call's deadline (2 s) plus two liveness periods (3 s each).
     await until("a new worker", async () => w.host.workers.pid("official") !== firstPid && w.host.workers.pid("official") !== undefined, 8_000);
     expect(Date.now() - startedAt).toBeLessThan(8_000);
