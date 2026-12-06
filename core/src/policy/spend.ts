@@ -43,7 +43,8 @@ const KEYED_ABANDONED = "15 minutes";
 const SPEND_LOCK = "select pg_advisory_xact_lock(hashtext('core.spend.limits'))";
 const HELD = "case when status = 'reserved' then reserved_usd else cost_usd end";
 
-// The day and month windows (and a new reservation's `day`) follow the owner's zone for the rest of the transaction.
+// The day and month windows follow the owner's zone for the rest of the transaction; they are cut from each row's `at`,
+// so a timezone change re-buckets past spend instead of leaving it in its old day.
 async function inZone(tx: Tx, l: Limits): Promise<void> {
   if (l.timezone) await tx.query("select set_config('timezone', $1, true)", [l.timezone]);
 }
@@ -52,8 +53,8 @@ async function inZone(tx: Tx, l: Limits): Promise<void> {
 export async function spent(tx: Tx, _ws: WorkspaceId, l: Limits): Promise<PolicyInput["spend"]> {
   await inZone(tx, l);
   const { rows } = await tx.query(
-    `select coalesce(sum(${HELD}) filter (where day = current_date), 0) as day, coalesce(sum(${HELD}), 0) as month
-     from core.spend where day >= date_trunc('month', current_date)`,
+    `select coalesce(sum(${HELD}) filter (where at::date = current_date), 0) as day, coalesce(sum(${HELD}), 0) as month
+     from core.spend where at >= date_trunc('month', now())`,
   );
   const s = Sums.parse(rows[0]);
   return { spentDay: s.day, spentMonth: s.month, limitDay: l.dayUsd, limitMonth: l.monthUsd };
@@ -66,9 +67,9 @@ async function fitsInstall(tx: Tx, usd: number, l: Limits): Promise<boolean> {
   await tx.query(SPEND_LOCK);
   await inZone(tx, l);
   const { rows } = await tx.query(
-    `select coalesce(sum(${HELD}) filter (where day = current_date), 0) + $1::numeric <= $2::numeric
+    `select coalesce(sum(${HELD}) filter (where at::date = current_date), 0) + $1::numeric <= $2::numeric
         and coalesce(sum(${HELD}), 0) + $1::numeric <= $3::numeric as fits
-     from core.spend where day >= date_trunc('month', current_date)`,
+     from core.spend where at >= date_trunc('month', now())`,
     [usd, l.dayUsd, l.monthUsd],
   );
   return rows[0]?.fits === true;

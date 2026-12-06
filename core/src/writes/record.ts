@@ -656,6 +656,8 @@ export function createWrites(d: WriteDeps) {
       if (v.kind === "refused") return v;
       if (v.access === "read") return refuse("not_a_write", `${w.connection} ${w.tool} is a read`);
       if (v.access === "destructive") return refuse("needs_review", `${w.connection} ${w.tool} is destructive: an agent's attempt makes it, where it is reviewed`);
+      // No owner can be asked here: while the install's autonomy holds reversible writes, a module's own write waits for an agent's attempt.
+      if (d.route && (await d.route(tx, ws, "write")) !== "run") return refuse("autonomy_holds", `the install's autonomy holds ${w.connection} ${w.tool} for the owner: an agent's attempt makes it`);
       return undefined;
     };
     return unattended(ws, owner, sha256(`module:${w.module}:${w.key}`), call, check);
