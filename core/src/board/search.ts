@@ -70,13 +70,14 @@ function fields(d: DocInput, extra: Extra): [marker: string, text: string][] {
   put("labels", d.labels.join(", "));
   put("project", d.project ?? "");
   put("agent", d.agent ?? "");
-  for (const l of d.links.slice(0, LINKS)) put("link", `${l.title} ${l.url}`);
-  put("files", d.paths.slice(0, PATHS).join(" "));
   put("summary", extra?.summary ?? "");
   put("tags", (extra?.tags ?? []).join(", "));
   put("", head(d.description.trim(), DESCRIPTION));
   put("outcome", head(d.final.trim(), FINAL));
   put("comments", tail(d.comments.map((c) => c.trim()).filter(Boolean).join("\n---\n"), COMMENTS));
+  // A write's links and paths come last: the embedding cut drops them before the task's own words; keywords keep them all.
+  for (const l of d.links.slice(0, LINKS)) put("link", `${l.title} ${l.url}`);
+  put("files", d.paths.slice(0, PATHS).join(" "));
   return out;
 }
 
@@ -86,8 +87,10 @@ export const embedText = (doc: string) => head(doc, EMBED_CHARS);
 // What an embedding was made from: a row is embedded when its `embed_hash` equals this.
 export const contentHash = (doc: string, model: string) => createHash("sha256").update(`${model}\n${embedText(doc)}`).digest("hex");
 
-// What a delivered write's result names for search (the SDK's `searchable`); a malformed part is left out.
-const searchableOf = (result: unknown): Searchable => SearchableResult.safeParse(result).data?.searchable ?? {};
+// What a delivered write's result names for search (the SDK's `searchable`), directly or in an MCP result's
+// `structuredContent`; a malformed part is left out.
+const McpResult = z.looseObject({ structuredContent: SearchableResult });
+const searchableOf = (result: unknown): Searchable => SearchableResult.safeParse(result).data?.searchable ?? McpResult.safeParse(result).data?.structuredContent.searchable ?? {};
 
 const TaskRow = z.object({ number: z.coerce.number(), title: z.string(), body: z.string(), status: z.string(), labels: z.array(z.string()), project: z.string().nullable(), agent: z.string().nullable() });
 const WriteRow = z.object({ outcome: z.unknown() });

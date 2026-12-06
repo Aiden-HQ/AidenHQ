@@ -88,9 +88,9 @@ test("meaning finds a task with no shared word", async () => {
 });
 
 test("a write's searchable paths and links find its task, whatever the code host", async () => {
-  // The module's tool says what it changed and made; core reads no vendor's answer shape.
+  // The tool says what it changed and made (here in an MCP result's structured part); core reads no vendor's answer shape.
   const searchable = { paths: ["kernel/src/jobs.ts"], links: [{ title: "Faster jobs", url: "https://git.example.org/acme/app/-/merge_requests/7" }] };
-  w = await world({ executor: { execute: async () => ({ outcome: "delivered", result: { id: 7, searchable } }) }, review: async () => ({ decision: "approve", reason: "fine" }) });
+  w = await world({ executor: { execute: async () => ({ outcome: "delivered", result: { content: [], structuredContent: { id: 7, searchable } } }) }, review: async () => ({ decision: "approve", reason: "fine" }) });
   await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'git', 'commit', 'write')", [w.ws]);
   const agent = await w.agent("coder");
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'git', 'commit')", [w.ws, agent]);
