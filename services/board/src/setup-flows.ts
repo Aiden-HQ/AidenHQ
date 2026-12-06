@@ -74,6 +74,12 @@ export function flowGuide(f: SetupFlowPoint, orgListed = false) {
     page,
     ...(f.console_url ? { console_url: f.console_url } : {}),
     secrets: f.secrets ?? [],
+    ...(f.admin ? { admin: f.admin } : {}),
+    // A flow that makes the vendor app from a pasted token: its steps come first, the token is entered on the page (never in chat).
+    ...(f.app ? { first: { token: f.app.label, steps: fill(f.app.help), ...(f.app.console_url ? { console_url: f.app.console_url } : {}) } } : {}),
+    // The bot's steps link the app made on the page, so Aiden only points there.
+    ...(f.advanced ? { advanced: { title: f.advanced.title, why: f.advanced.why, effort: f.advanced.effort, page: `${page}?path=advanced` } } : {}),
+    ...(orgListed && !f.ways?.some((w) => w.organisation) ? { organisation_app: `an organisation's shared app is listed: when the owner's work address belongs to it there is nothing to make; send them to ${page} and its "Use my organisation's app instead"` } : {}),
     steps: fill(f.steps),
     ways: (f.ways ?? []).filter((w) => !w.organisation || orgListed).map((w) => ({ id: w.id, title: w.title, detail: w.detail, ...(w.effort ? { effort: w.effort } : {}), ...(w.domains ? { for_addresses_ending: w.domains } : {}), ...(w.steps ? { steps: fill(w.steps) } : {}) })),
   };
