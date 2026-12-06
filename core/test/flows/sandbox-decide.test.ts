@@ -194,7 +194,7 @@ test("a session spec declares every check its computer.yaml has", () => {
     computerFrom: HEAD,
     declared: ["test"],
     deadlineAt: "2026-12-06T12:00:00Z",
-    kernelUrl: "http://10.231.2.1:8200",
+    kernelUrl: "http://10.231.10.1:8200",
   };
   expect(SessionSpec.safeParse(spec).success).toBe(false);
   expect(SessionSpec.safeParse({ ...spec, declared: ["typecheck", "test"] }).success).toBe(true);
