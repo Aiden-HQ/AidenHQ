@@ -166,6 +166,15 @@ test("schedule change recomputes next_at in the same transaction", async () => {
   expect("why" in fast ? fast.why : "").toContain("15 minutes");
 });
 
+test("a routine with no cron line resumes", async () => {
+  const x = await open();
+  const agent = await x.agent("watcher");
+  const [row] = await x.q("insert into core.schedules (workspace_id, agent_id, task_template, next_at, paused) values ($1, $2, '{\"title\":\"events\"}', $3, true) returning id", [x.ws, agent, new Date(8.64e15)]);
+  const paused = { kind: "schedule" as const, schedule: row.id, field: "paused" as const };
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject: paused, value: false, base: 0 }], "board")).toMatchObject({ rev: { [`schedule:${row.id}:paused`]: 1 } });
+  expect((await x.q("select paused, cron from core.schedules where id = $1", [row.id]))[0]).toEqual({ paused: false, cron: null });
+});
+
 test("a repeated effect key returns the stored revision", async () => {
   const x = await open();
   const b = { changes: [setting("summon", "off", 0)], by: x.owner, authority: "owner" as const, via: "import" as const, effectKey: "import:summon" };
