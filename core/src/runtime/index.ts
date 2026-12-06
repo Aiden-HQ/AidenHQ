@@ -1,5 +1,6 @@
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
+import { boardListen } from "../board/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import type { AttemptRef, Refusal, WorkspaceId } from "../kinds/index.ts";
@@ -10,6 +11,9 @@ import { applySchema, connectAccount, disconnectAccount, dueSources, reconcileAl
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type WorkDeps } from "../work/index.ts";
+import { startBoard, type BoardOpts } from "./board.ts";
+
+export type { BoardOpts } from "./board.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
@@ -27,6 +31,8 @@ type CoreDeps = {
   modules?: ModuleHostOpts;
   // The kernel's HTTP listener (sign-in routes and callbacks); absent, none is started.
   http?: { port: number; hostname?: string };
+  // The Board on that same listener (it brings its own listen options, so not beside `http`); absent, no Board runs.
+  board?: BoardOpts;
   // Tool ports for a build without the module host; absent, no tools are wired.
   tools?: ToolPorts;
   // The vendor side of every write; absent, a write fails as unwired.
@@ -111,12 +117,17 @@ export async function startCore(
   } finally {
     await owner.close();
   }
+  if (deps.board && deps.http) throw new Error("runtime: the Board brings the listener: pass board.listen, not http");
+  if (deps.board && deps.modules && deps.board.ws !== deps.modules.ws) throw new Error("runtime: the Board and the module host serve different workspaces");
+  // The module host's sign-ins return to the board's https address, when it has one.
+  const boardHttps = deps.board?.origin?.startsWith("https:") ? deps.board.origin : undefined;
   const store = openStore(cfg);
   const identity = createIdentity(store, deps.secret);
   // Forwarded to the module host before `settings` exists, and called only after it is built, below.
   const limits: LimitsOf = (tx, ws) => (deps.limits ?? settings.limits)(tx, ws);
   const modules = deps.modules
     ? await startModuleHost(store, {
+        ...(boardHttps ? { board: boardHttps } : {}),
         ...deps.modules,
         databaseUrl: cfg.databaseUrl,
         admin: () => openStore(cfg, { role: "owner" }),
@@ -231,8 +242,13 @@ export async function startCore(
   });
   const consumer = startConsumer(store, work);
   const hostApply = startHostApply(store, ports, deps.updater, { now: base.now });
-  const http = deps.http ? startHttp(deps.http) : undefined;
+  const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
+  const http = listen ? startHttp(listen) : undefined;
   if (http && modules) mountSignin(http, modules.signin, { ws: modules.registry.ws, session: identity.session });
+  const board =
+    http && deps.board
+      ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(modules ? { modules } : {}), ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board)
+      : undefined;
   return {
     store,
     identity,
@@ -252,6 +268,7 @@ export async function startCore(
       await hostApply.close();
       await view.close();
       await http?.stop();
+      await board?.close();
       await consumer.close();
       await scheduler.close();
       await sourcesReconciling;

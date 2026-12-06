@@ -3,7 +3,7 @@
 // module from the `module.changed` event, never from here.
 import { z } from "zod";
 import { refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
-import { browse, fetchListed, marketplacesOf, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
+import { browse, fetchListed, KERNEL_DIGEST, marketplacesOf, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import { LibraryInstall, ModuleRow, ModulesList, ModuleToggle, PagesList, SettingsSaved } from "./contract.ts";
@@ -50,7 +50,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       output: ModulesList,
       async handle(ctx) {
         if (!ctx.user) return noOwner;
-        const { rows } = await d.store.pool.query("select name, tier, state, why, enabled, source from core.modules where workspace_id = $1 order by name", [ctx.ws]);
+        const { rows } = await d.store.pool.query("select name, tier, state, why, enabled, source from core.modules where workspace_id = $1 and digest <> $2 order by name", [ctx.ws, KERNEL_DIGEST]);
         const mods = rows.map((r) => Row.parse(r));
         const revs = new Map((await d.settings.read(ctx.ws, mods.map((m) => subject(m.name)))).map((r) => [r.key, r.rev]));
         const reg = d.modules.registry(ctx.ws);

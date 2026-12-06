@@ -120,8 +120,8 @@ export function connectionStatusPort(store: Store, o: { reach?: (ws: WorkspaceId
 export type ConnectionDeps = {
   store: Store;
   settings: Pick<Settings, "read" | "checkSecret">;
-  /** 3a's sign-in for the module host's workspace. */
-  signin: Pick<Signin, "start" | "check" | "disconnect">;
+  /** 3a's sign-in for the module host's workspace; absent (no module host), a module connection refuses `not_wired`. */
+  signin?: Pick<Signin, "start" | "check" | "disconnect">;
   connections: ConnectionsPort;
   /** The AI-model providers' labels and terms (phase 2's `Provider.terms`), in the order shown. */
   providers: ProviderInfo[];
@@ -218,6 +218,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       if (!localPath(ctx.input.returnTo)) return refuse("invalid", "return to a page on this board");
       if (id === "chatgpt" || id === "claude") return d.provider ? d.provider.connect(ctx.ws, id) : notWired("plan sign-in");
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
+      if (!d.signin) return notWired("sign-in");
       const r = await d.signin.start(id, { host: new URL(ctx.req.url).host, returnTo: ctx.input.returnTo, ...(ctx.input.account ? { account: ctx.input.account } : {}) });
       return "kind" in r ? r : "url" in r ? { url: r.url } : { device: r.device };
     },
@@ -234,7 +235,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const id = ctx.params.id ?? "";
       if (id === "chatgpt" || id === "claude") return d.provider ? d.provider.disconnect(ctx.ws, id) : notWired("plan sign-in");
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
-      return d.signin.disconnect(id, "default");
+      return d.signin ? d.signin.disconnect(id, "default") : notWired("sign-in");
     },
   });
 
@@ -251,6 +252,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const id = ctx.params.id ?? "";
       if (isProvider(id)) return d.provider ? d.provider.test(ctx.ws, id, ctx.input.code) : notWired("model sign-in");
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
+      if (!d.signin) return notWired("sign-in");
       const r = await d.signin.check(id);
       return r.ok ? { state: "checked" as const, status: "connected" } : { state: "checked" as const, status: "problem", problem: r.problem };
     },

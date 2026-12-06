@@ -278,6 +278,18 @@ async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: T
   });
 }
 
+// The kernel's own connections (the model providers) hang off a module row that has no folder: its digest marks it, so
+// the loader never takes it for a module whose folder is gone.
+export const KERNEL_DIGEST = "kernel";
+export async function seedKernelModule(store: Store, ws: WorkspaceId, name: string, connections: readonly string[]): Promise<void> {
+  await store.tx(async (tx) => {
+    await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', $3, 'loaded') on conflict do nothing", [ws, name, KERNEL_DIGEST]);
+    for (const c of connections) {
+      await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, '{\"kind\":\"kernel\"}', 'needs_connect') on conflict do nothing", [ws, c, name]);
+    }
+  });
+}
+
 async function isOff(store: Store, ws: WorkspaceId, name: string): Promise<boolean> {
   const { rows } = await store.pool.query("select enabled from core.modules where workspace_id = $1 and name = $2", [ws, name]);
   return rows[0]?.enabled === false;
@@ -328,7 +340,7 @@ export async function loadModules(
     [ws],
   );
   // A module loaded before whose folder is gone is refused too, so its connections and tools show it.
-  const { rows } = await store.pool.query("select name, tier from core.modules where workspace_id = $1 and state = 'loaded' and enabled", [ws]);
+  const { rows } = await store.pool.query("select name, tier from core.modules where workspace_id = $1 and state = 'loaded' and enabled and digest <> $2", [ws, KERNEL_DIGEST]);
   for (const row of rows) {
     const name = String(row.name);
     if (modules.has(name) || refused.has(name)) continue;

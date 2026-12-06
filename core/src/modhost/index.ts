@@ -22,7 +22,7 @@ export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { publishModule, type LoadedModule, type ModuleDirs, type Registry } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
-export { loadModules, type PinnedDir } from "./registry.ts";
+export { KERNEL_DIGEST, loadModules, seedKernelModule, type PinnedDir } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, listedAt, marketplacesOf, pinnedRoots, SHA, sourceOf, THIRD_PARTY_HOSTS, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 export { mountSignin, type Signin } from "./signin.ts";

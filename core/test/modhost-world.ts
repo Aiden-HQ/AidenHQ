@@ -24,13 +24,14 @@ function testVault() {
   return { dir, vault: fileVault(dir), put };
 }
 
-export async function hostWorld(o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; http?: boolean; board?: string } = {}) {
+export async function hostWorld(o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; http?: boolean; board?: string; withBoard?: boolean } = {}) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
   const w = await world({
     ...(o.attempts ? { attempts: o.attempts } : {}),
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.http ? { http: { port: 0 } } : {}),
+    ...(o.withBoard ? { board: { listen: { port: 0 } } } : {}),
     modules: {
       dirs: { official: join(fixtures, "official"), ...o.dirs },
       runDir,
