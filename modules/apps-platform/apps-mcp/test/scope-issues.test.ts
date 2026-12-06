@@ -164,3 +164,18 @@ it("a gap is never the scope's last good pass: failures after a good pass still 
   expect(recovered.failing.map((r) => r.scope)).toEqual([]);
   expect(await sourceHealth(deps)).toEqual([{ source: "github", last_ok: expect.any(Date), failing: false }]);
 });
+
+it("a security pass failure stays failing through a newer Zero Wire success, and a target row is not the pass", async () => {
+  const { run, deps } = await setup();
+  // Grype's database update failed but the feed came back: the Zero Wire row is newer and has no error. A watcher keyed on
+  // the newest security scope would read the scanner healthy; the CVE `pass` row is what decides.
+  await run("pass", 2, { source: "security", error: "failed: no target scanned (1 targets: grype db update)" });
+  await run("zerowire", 1, { source: "security", total: 5, fetched: 5 });
+  const [security] = (await sourceHealth(deps)).filter((r) => r.source === "security");
+  expect(security).toEqual({ source: "security", last_ok: null, failing: true });
+
+  // A target's own row ("absent from this pass's SBOM inventory") is a finding, not a failed pass: a clean `pass` recovers it.
+  await run("pass", 0.5, { source: "security", total: 3, fetched: 3 });
+  await run("image:acme/board:local", 0.4, { source: "security", error: "absent from this pass's SBOM inventory: findings unverified" });
+  expect((await sourceHealth(deps)).filter((r) => r.source === "security")).toEqual([{ source: "security", last_ok: expect.any(Date), failing: false }]);
+});

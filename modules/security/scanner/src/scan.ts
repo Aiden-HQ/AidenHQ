@@ -24,6 +24,10 @@ export const FINDING: Table = {
 
 const common = "baseline, first_seen_at, ingested_at, seq";
 export const DDL = `${tableDdl("src_security", FINDING)}
+CREATE TABLE IF NOT EXISTS src_security.scan_attempt (
+  target text PRIMARY KEY,
+  attempted_at timestamptz NOT NULL DEFAULT now()
+);
 ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS resolved_reason text;
 ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS kev boolean;
 ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS kev_added date;
@@ -264,6 +268,55 @@ export interface PassDeps {
 
 export class Skip extends Error {}
 
+/** A total failure with the writes it committed before it: run() records the error, the caller keeps the count. */
+export class PassFailure extends Error {
+  readonly written: number;
+  constructor(message: string, written: number) {
+    super(message);
+    this.written = written;
+  }
+}
+
+const ABSENT = "absent from this pass's SBOM inventory: findings unverified";
+
+/** One skip's reason with its target stripped, so the same reason at other targets groups into one count. */
+function failureReason(msg: string): string {
+  const floor = /under the (\d+) GB floor/.exec(msg);
+  if (floor) return `under the ${floor[1]!} GB floor`;
+  if (msg.includes(ABSENT)) return ABSENT;
+  // "host could not inventory <target>: <why>" and "grype on <target>: <why>" repeat the target the count already names.
+  const why = /^(?:host could not inventory|grype on) \S+: (.+)$/s.exec(msg)?.[1] ?? msg;
+  // Node puts "Command failed: <argv>" first and the tool's own diagnostic after it; group on that, not the per-target argv.
+  const lines = why.split("\n").map((l) => l.trim()).filter(Boolean);
+  // A quiet failure (a timeout with no stderr) leaves only the argv line: group on the cause, never the SBOM path.
+  const diagnostic = lines.find((l) => !/^Command failed:/.test(l)) ?? "the command failed";
+  return capText(diagnostic, 100).text ?? "";
+}
+
+/** The pass row's failure text: how many targets failed and why, the distinct reasons grouped and truncated. */
+function failureSummary(failures: string[]): string {
+  const counts = new Map<string, number>();
+  for (const f of failures) {
+    const why = failureReason(f);
+    counts.set(why, (counts.get(why) ?? 0) + 1);
+  }
+  const parts = [...counts].sort((a, b) => b[1] - a[1]).map(([why, n]) => `${n} ${why}`);
+  return `${failures.length} targets: ${capText(parts.join(", "), 300).text ?? ""}`;
+}
+
+/** When each target was last attempted, success or failure: the retry order's own clock, so a target that keeps failing does not sort ahead of one the budget never reached. */
+async function attemptedAt(store: SourceStore): Promise<Map<string, number>> {
+  const r = await store.pool.query<{ target: string; attempted_at: string | Date }>(`SELECT target, attempted_at FROM src_security.scan_attempt`);
+  return new Map(r.rows.map((x) => [x.target, new Date(x.attempted_at).getTime()]));
+}
+
+async function recordAttempt(store: SourceStore, target: string, now: Date): Promise<void> {
+  await store.pool.query(
+    `INSERT INTO src_security.scan_attempt (target, attempted_at) VALUES ($1, $2) ON CONFLICT (target) DO UPDATE SET attempted_at = EXCLUDED.attempted_at`,
+    [target, now],
+  );
+}
+
 const NO_REPLACEMENT_REASON = "retired: no container runs this image and no configured image names it";
 
 /** The security pass's own deadline, measured from its start: the 20-minute DB update, the 50-minute start cutoff, and a grouped
@@ -379,11 +432,17 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
   }
   const clean = new Map<string, Row[]>(); // targets scanned cleanly this pass, with the rows that scan wrote
   const synced = await store.scopesByPrefix("");
-  const order = [...batch.targets].sort((a, b) => (synced.get(a.target)?.syncedAt ?? 0) - (synced.get(b.target)?.syncedAt ?? 0));
+  const attempted = await attemptedAt(store);
+  // Least recently touched first, an attempt counting like a sync: a target that failed keeps its old syncedAt, so sorting on syncs alone would keep retrying it first and starve the targets the budget never reached.
+  const touched = (t: string) => Math.max(attempted.get(t) ?? 0, synced.get(t)?.syncedAt ?? 0);
+  const order = [...batch.targets].sort((a, b) => touched(a.target) - touched(b.target));
   // A batch can list several SBOMs for one target (two containers on one image index, or a configured tag naming what a container runs): reconciled as one inventory, since syncing each as a full scan would resolve the other's findings as gone; a failed member leaves the target unverified.
   const groups = new Map<string, Batch["targets"]>();
   for (const t of order) groups.set(t.target, [...(groups.get(t.target) ?? []), t]);
   let written = 0;
+  // A listed target this pass skipped or failed, and a present target the batch did not list: both carry their reason here.
+  const skipped: string[] = [];
+  const absent: string[] = [];
   // The budget bounds starting work; a group starts as one unit and must run to completion, because a partial inventory would
   // resolve findings the missing member still reports. Every grype call gets only the time left to the pass deadline, so a
   // grouped scan cannot be carried past it, and a member that cannot fit ends the group (recorded failed, retried whole).
@@ -396,6 +455,8 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
       written += await retireTarget(store, target, null, [], new Date(now()), outOfScope);
       continue;
     }
+    // Recorded before the scan, so an attempt that fails (or hangs to the deadline) still moves behind unattempted targets on the next pass.
+    await recordAttempt(store, target, new Date(now()));
     try {
       written += await store.run("security", target, async () => {
         const byKey = new Map<string, Row>();
@@ -424,6 +485,7 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
       await store.saveScope(target, new Date(now()).toISOString(), true);
     } catch (err) {
       if (!(err instanceof Skip)) throw err;
+      skipped.push(err.message);
     }
   }
   // A present target this batch did not enumerate was not scanned clean. Settled by kind (README "How a scan pass settles findings"): `image:` retires only in a batch that listed every configured image (imagesComplete) and with no failed image row that could be it; `host`, `repo:*` and `app:*` stay present and unverified with an ingest_run error row.
@@ -440,7 +502,8 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
         const attempted = batch.targets.some((t) => t.target === mapped);
         if (attempted || !target.startsWith("image:")) {
           // ignore: run() records the failure it is given; its rethrow is the expected signal
-          await store.run("security", target, async () => { throw new Skip("absent from this pass's SBOM inventory: findings unverified"); }).catch(() => undefined);
+          await store.run("security", target, async () => { throw new Skip(ABSENT); }).catch(() => undefined);
+          absent.push(ABSENT);
           continue;
         }
       }
@@ -448,7 +511,8 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
       // Every image retirement, mapped renames included, needs a batch that proved it listed every image: a short batch can't be trusted to have listed the replacement.
       if (target.startsWith("image:") && batch.imagesComplete !== true) {
         // ignore: run() records the failure it is given; its rethrow is the expected signal
-        await store.run("security", target, async () => { throw new Skip("absent from this pass's SBOM inventory: findings unverified"); }).catch(() => undefined);
+        await store.run("security", target, async () => { throw new Skip(ABSENT); }).catch(() => undefined);
+        absent.push(ABSENT);
         continue;
       }
       if (!replacement && target.startsWith("image:")) {
@@ -457,7 +521,8 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
         // An image row the batch attempted but did not scan clean may be this image under another name: keep the absent row until a pass inventories every image it listed.
         if (failedAt(batch, clean)) {
           // ignore: run() records the failure it is given; its rethrow is the expected signal
-          await store.run("security", target, async () => { throw new Skip("absent from this pass's SBOM inventory: findings unverified"); }).catch(() => undefined);
+          await store.run("security", target, async () => { throw new Skip(ABSENT); }).catch(() => undefined);
+          absent.push(ABSENT);
           continue;
         }
         if (scoped) {
@@ -473,10 +538,21 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
         // ignore: a failed retirement is recorded as absent below and retried next pass
         ? await retireTarget(store, target, replacement, replacement ? clean.get(replacement)! : [], new Date(now())).catch(() => undefined)
         : undefined;
-      // ignore: run() records the failure it is given; its rethrow is the expected signal
-      if (retired == null) await store.run("security", target, async () => { throw new Skip("absent from this pass's SBOM inventory: findings unverified"); }).catch(() => undefined);
-      else written += retired;
+      if (retired == null) {
+        // ignore: run() records the failure it is given; its rethrow is the expected signal
+        await store.run("security", target, async () => { throw new Skip(ABSENT); }).catch(() => undefined);
+        absent.push(ABSENT);
+      } else {
+        written += retired;
+      }
     }
+  }
+  // A fresh batch that listed targets and scanned none cleanly is a total failure, not a clean pass with nothing to report:
+  // the pass row is what watchers read, so it carries the failure. A partial pass keeps error NULL.
+  if (fresh && clean.size === 0 && skipped.length > 0) {
+    // A pass whose entire scan failed still retires targets it settled: their writes count for the scan_done event, while the
+    // pass row stays failed so the next tick retries.
+    throw new PassFailure(`failed: no target scanned (${failureSummary([...skipped, ...absent])})`, written);
   }
   return written;
 }

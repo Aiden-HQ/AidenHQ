@@ -95,9 +95,11 @@ cite them) for any change under `core/`.
   upstream is held off (`core.tools.drift`: never offered, refused by `authorize`) with the connection's problem naming
   it, and is never called unsigned. Enforced by: `core/sdk/test/manifest.test.ts`, `core/test/flows/executor.test.ts`.
 - **[R:core.zdr-one-builder]** One provider-neutral builder, `models` `buildRequest`, makes every model request body,
-  for every caller; a provider's `send` only finishes that body for its vendor. The OpenRouter provider is the only place
-  an OpenRouter body is finished, and it always sets `provider: { zdr: true, ignore: IGNORED_UPSTREAMS }`. Enforced by:
-  `core/test/flows/models.test.ts`, `core/test/flows/providers.test.ts`.
+  for every caller; a provider's `send` only finishes that body for its vendor. The routing every OpenRouter body carries
+  is one value, `models` `ZDR_ROUTING` (`{ zdr: true, ignore: IGNORED_UPSTREAMS }`): the OpenRouter provider writes it
+  last, and the sandbox gateway, which passes a box's harness requests through unbuilt, overwrites any `provider` the box
+  sent with it. Enforced by: `core/test/flows/models.test.ts`, `core/test/flows/providers.test.ts`,
+  `core/test/flows/sandbox-gateway.test.ts`.
 - **[R:core.stable-prefix]** A model request's prefix is byte-stable per agent: the rules and loop (or chat) prompt, the
   `first` module prompts, the handbook, the other module prompts that apply, the skills index and the tools sorted by
   name, each sorted in byte order. Everything that varies (the time, memory, the task, the thread, the inputs) follows as
@@ -157,7 +159,7 @@ cite them) for any change under `core/`.
   verified against the `core.sandboxes` row on every call: valid only while the row is at that generation and launching
   or running, and, for a session, while its work item is live. It never names an attempt, so it survives lease
   reclaims, retries and contract successors and dies with a relaunch. No vendor credential ever enters a box. Enforced
-  by: `core/test/flows/identity.test.ts`.
+  by: `core/test/flows/identity.test.ts`, `core/test/flows/sandbox-gateway.test.ts`.
 - **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own
   `.aidenhq/computer.yaml`, read at launch from the default-branch head; the core assumes no repo, toolchain or host.
   Enforced by: `core/test/flows/sandbox-decide.test.ts`.
