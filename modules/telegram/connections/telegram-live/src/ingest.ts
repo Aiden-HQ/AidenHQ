@@ -130,9 +130,12 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
   /** Whether a mapped update's message is one this module stores: never an excluded chat's or one it never kept. */
   const kept = (u: TdUpdate) => {
     // as: the mapped updates' ids, read only where TDLib's types put them (tdlib-types.ts)
-    const x = u as unknown as { message?: { chat_id?: unknown; id?: unknown }; chat_id?: unknown; message_id?: unknown; message_ids?: unknown[] };
-    const chat = x.message?.chat_id ?? x.chat_id, id = x.message?.id ?? x.message_id ?? x.message_ids?.[0];
-    return typeof chat === "number" && typeof id === "number" && !settings.exclude.has(chat) && Boolean(isIngested(chat, id));
+    const x = u as unknown as { message?: { chat_id?: unknown; id?: unknown }; chat_id?: unknown; message_id?: unknown; message_ids?: unknown[]; is_permanent?: boolean; from_cache?: boolean };
+    const chat = x.message?.chat_id ?? x.chat_id;
+    if (typeof chat !== "number" || settings.exclude.has(chat)) return false;
+    // A delete batch counts when it tombstoned any stored message, as `process` does.
+    const ids = u._ === "updateDeleteMessages" ? (x.is_permanent && !x.from_cache ? x.message_ids ?? [] : []) : [x.message?.id ?? x.message_id];
+    return ids.some((id) => typeof id === "number" && Boolean(isIngested(chat, id)));
   };
   const checkpoint = (c: number) => (q.cp.get(c) as { id: number } | undefined)?.id;
   const push = (target: "warehouse" | "kernel", payload: unknown) => {

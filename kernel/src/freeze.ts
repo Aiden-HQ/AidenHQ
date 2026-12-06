@@ -20,7 +20,7 @@ export function createFreeze(marker: string) {
 
 export function setFrozen(dataDir: string, on: boolean, now = () => new Date()): void {
   const marker = freezeMarker(dataDir);
-  if (on) writeFileSync(marker, `${now().toISOString()}\n`, { mode: 0o644 });
+  if (on) { if (!existsSync(marker)) writeFileSync(marker, `${now().toISOString()}\n`, { mode: 0o644 }); }
   else rmSync(marker, { force: true });
 }
 
