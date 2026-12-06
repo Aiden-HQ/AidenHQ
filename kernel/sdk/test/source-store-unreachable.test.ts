@@ -20,14 +20,14 @@ test("an unreachable warehouse is retried on a bounded interval, not per poll, a
     const { pool, attempts } = unreachable();
     let at = 1_000_000;
     const store = new SourceStore("src_x", pool as unknown as pg.Pool, { now: () => at });
-    // A pass that does no warehouse work of its own still lands (its own rows are observation only): the poll neither throws
-    // nor writes, and its retry is the store's to pace.
-    const poll = () => store.run("gmail_feed", "me@x.com", async () => 0);
+    // The pass still rejects (feedHealth relies on that to not advance its state), but it is not logged per poll: the store
+    // said so once and paces the retry itself.
+    const poll = () => store.run("gmail_feed", "me@x.com", async () => 0).catch(() => "down");
 
     // 20 s polls across the first minute: one attempt reaches the pool, every poll after it is short-circuited, and the
     // writer's own start/finish rows do not each log a failure.
     for (let i = 0; i < 3; i++) {
-      assert.equal(await poll(), 0);
+      assert.equal(await poll(), "down");
       at += 20_000;
     }
     assert.equal(attempts.length, 1);
@@ -37,18 +37,18 @@ test("an unreachable warehouse is retried on a bounded interval, not per poll, a
     // Its interval passed: the next poll probes once (and fails again), then the polls after it stay off the pool. The
     // writer's rows are bounded client-side (10 s), so the probe's own attempt is what the pool counts.
     at += 41_000;
-    assert.equal(await poll(), 0);
+    assert.equal(await poll(), "down");
     assert.equal(attempts.length, 2);
     assert.equal(warned.length, 1, "a repeated probe is not warned a second time");
     at += 20_000;
-    assert.equal(await poll(), 0);
+    assert.equal(await poll(), "down");
     assert.equal(attempts.length, 2);
 
     // The polls' own cached rejections do not push the probe deadline further out: at most one interval elapses before one
     // probe runs, and the polls after it stay off the pool again.
     for (let i = 0; i < 6; i++) {
       at += 10_000;
-      assert.equal(await poll(), 0);
+      assert.equal(await poll(), "down");
     }
     assert.equal(attempts.length, 3);
 
@@ -60,14 +60,14 @@ test("an unreachable warehouse is retried on a bounded interval, not per poll, a
     await poll();
     assert.equal(attempts.length, 4);
     release();
-    assert.equal(await slow, 0);
+    assert.equal(await slow, "down");
 
     // The warehouse comes up after at least one more failed probe (each warns no more than the first): the next probe reaches
     // it, and the writer resumes.
     let live = false;
     pool.connect = async () => (attempts.push("connect"), live ? { query: async () => ({ rows: [] }), release: () => undefined } : Promise.reject(Object.assign(new Error("getaddrinfo ENOTFOUND app-warehouse-postgres-1"), { code: "ENOTFOUND" })));
     at += 61_000;
-    assert.equal(await poll(), 0);
+    assert.equal(await poll(), "down");
     assert.equal(warned.length, 1);
     at += 61_000;
     live = true;
@@ -152,7 +152,7 @@ test("a refused warehouse backs off the same way, and a statement-level failure 
     const pool = { query: async () => (tries++, Promise.reject(refused)), connect: async () => { tries++; throw refused; }, on: () => undefined };
     let at = 1_000_000;
     const store = new SourceStore("src_x", pool as unknown as pg.Pool, { now: () => at });
-    assert.equal(await store.run("x", "scope", async () => 0), 0, "an unreachable warehouse does not fail a pass that needs nothing from it");
+    await assert.rejects(store.run("x", "scope", async () => 0), (err: { code?: string }) => (assert.equal(err.code, "ECONNREFUSED"), true));
     await assert.rejects(store.scope("all"), (err: Error) => (assert.match(err.message, /warehouse unreachable \(ECONNREFUSED\)/), true));
     assert.equal(tries, 1);
     assert.equal(store.down, true);

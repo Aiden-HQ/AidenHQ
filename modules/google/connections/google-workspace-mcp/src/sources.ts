@@ -30,6 +30,13 @@ function isDocumentRefusal(err: unknown): boolean {
 const SHARED_FIELD = /^(model|reasoning|reasoning\.effort|effort|instructions|tools|text|stream|store|include|max_output_tokens|schema|temperature|top_p|service_tier|metadata|user|parallel_tool_calls)$/;
 const SUMMARISABLE = ["application/vnd.google-apps.document", "application/vnd.google-apps.presentation"];
 
+/** A connect-level failure: the warehouse is not deployed (or not up) yet; SourceStore itself backs off and warns once. */
+const UNREACHABLE = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"]);
+const isUnreachable = (err: unknown) => {
+  const code = err && typeof err === "object" && "code" in err ? err.code : undefined;
+  return typeof code === "string" && UNREACHABLE.has(code);
+};
+
 const DOC: Table = {
   name: "doc",
   key: ["source", "doc_id"],
@@ -82,8 +89,12 @@ const FOLDER = "application/vnd.google-apps.folder";
  */
 export function docsSink(store: SourceStore, drive: Pick<Drive, "modifiedSince">, log?: Logger) {
   let relisted = 0, baselined = false;
+  /** Whether the warehouse is known not to be deployed: a fresh install's sink is a quiet no-op until it comes up, leaving
+   * the Drive token where it is so the next poll after it writes everything since. SourceStore warns once for the outage. */
+  let unreachable = false;
   const sink = async (files: DriveFile[], rebaseline: boolean, now = Date.now()): Promise<number> => {
     if (!files.length && !rebaseline && baselined && now - relisted < RELIST_MINUTES * 60_000) return 0;
+    if (unreachable) return 0;
     return store.run("docs", "drive", async () => {
       await store.migrate(DDL);
       const st = await store.scope("drive");
@@ -111,11 +122,27 @@ export function docsSink(store: SourceStore, drive: Pick<Drive, "modifiedSince">
       }
       await store.saveScope("drive", null, true);
       baselined = true;
+      unreachable = false;
       return written;
+    }).catch((err: unknown) => {
+      if (!isUnreachable(err)) throw err;
+      // No mark: the drive rows did not land, so the next poll that can write them starts from the unchanged token.
+      unreachable = true;
+      return 0;
     });
   };
   /** The page token the warehouse's own sync (before this reader took over) saved: the reader starts from it once, so the changes since the last warehouse pass are not skipped. */
-  const cursor = async (): Promise<string | null> => (await store.migrate(DDL), (await store.scope("drive")).cursor);
+  const cursor = async (): Promise<string | null> => {
+    if (unreachable) return null;
+    try {
+      await store.migrate(DDL);
+      return (await store.scope("drive")).cursor;
+    } catch (err) {
+      if (!isUnreachable(err)) throw err;
+      unreachable = true;
+      return null;
+    }
+  };
   return { sync: sink, cursor };
 }
 

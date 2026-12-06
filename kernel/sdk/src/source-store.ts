@@ -524,14 +524,13 @@ export class SourceStore {
         }
       } catch (insert) {
         const why = String((insert as Error)?.message ?? insert).slice(0, 300);
-        // A failed insert never masks the pass's own error. A pass that succeeded throws it, except when the warehouse simply
-        // did not answer the row: the pass did its work, so a lost finish row is logged and the writer carries on.
-        // An unreachable warehouse warned once when the store backed off; a row it cannot take then is not news, and a pass
-        // that did its own work (nothing in it touched the warehouse) still counts as done rather than failing every poll.
-        const unreachable = unreachableCode(insert) !== undefined;
+        // A failed insert never masks the pass's own error. A pass that succeeded throws it, unless the warehouse
+        // simply did not answer the row. An unreachable warehouse warned once when the store backed off, so that case is not
+        // logged here again — but it is still thrown, so a caller that reads a resolved pass as "its row landed" (feedHealth)
+        // is not misled into advancing its state.
         // as: a caught value may be anything thrown; read only the `timedOut` flag `withTimeout` sets on its own error.
-        if (error !== null || (insert as { timedOut?: boolean }).timedOut || unreachable) {
-          if (!unreachable) console.warn(`ingest_run row not written for ${source}/${scope}: ${why}`);
+        if (error !== null || (insert as { timedOut?: boolean }).timedOut) {
+          if (!unreachableCode(insert)) console.warn(`ingest_run row not written for ${source}/${scope}: ${why}`);
         } else throw insert;
       }
     }

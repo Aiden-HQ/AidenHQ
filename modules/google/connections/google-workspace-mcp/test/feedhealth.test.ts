@@ -65,6 +65,38 @@ describe("feed health rows", () => {
     expect(passes).toEqual(["gmail_feed:me@x.com"]);
   });
 
+  it("a warehouse that is not deployed yet is quiet and does not clear a gap", async () => {
+    let at = 1_000_000;
+    const state = new Map<string, { at?: number; gap?: true }>();
+    const warns: string[] = [], marks: string[] = [];
+    const down = () => Object.assign(new Error("getaddrinfo ENOTFOUND app-warehouse-postgres-1"), { code: "ENOTFOUND" });
+    const health = feedHealth({
+      sources: { gap: async () => Promise.reject(down()), run: async () => Promise.reject(down()) },
+      state: {
+        lastPass: (k) => state.get(k)?.at,
+        gapOpen: (k) => state.get(k)?.gap === true,
+        markGap: (k) => void (marks.push(`gap:${k}`), state.set(k, { gap: true })),
+        markPass: (k, t) => void (marks.push(`pass:${k}`), state.set(k, { at: t })),
+      },
+      log: { warn: () => void warns.push("warn") },
+      now: () => at,
+    });
+    state.set("gmail_feed\0me@x.com", { gap: true }); // a gap was recorded before the warehouse went away
+    await health.pass("gmail_feed", "me@x.com");
+    // Its recovery row did not land, so the gap stays open and the state is not advanced; no failure log per poll either.
+    expect(state.get("gmail_feed\0me@x.com")).toEqual({ gap: true });
+    expect(marks).toEqual([]);
+    expect(warns).toEqual([]);
+    at += 5 * 60_000;
+
+    // A warehouse that answers reports its own failures as before.
+    const refused = Object.assign(new Error("boom"), { code: "42P01" });
+    const loud = feedHealth({ sources: { gap: async () => Promise.reject(refused), run: async () => Promise.reject(refused) }, state: { lastPass: () => undefined, gapOpen: () => false, markGap: () => {}, markPass: () => {} }, log: { warn: () => void warns.push("loud") }, now: () => at });
+    await loud.pass("gmail_feed", "me@x.com");
+    await loud.gap("gmail_feed", "me@x.com", "why");
+    expect(warns).toEqual(["loud", "loud", "loud"]); // the pass's failure, then the gap's own line and its failed row
+  });
+
   it("no warehouse store makes every call a no-op", async () => {
     const state = new Map<string, { at?: number; gap?: true }>();
     const health = feedHealth({
