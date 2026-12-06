@@ -38,7 +38,7 @@ async function world() {
   let proc: ReturnType<typeof Bun.spawn> | undefined;
   const start = async () => {
     const p = Bun.spawn(["bun", fakeAdapter], {
-      env: { ...process.env, DATABASE_URL: gw.db.url, DATA_DIR: dataDir, PUBLIC_KEY_FILE: join(vaultDir, "send_auth_key.pub"), BEARER_FILE: join(vaultDir, "adapter_fake_key"), WORKSPACE: gw.ws },
+      env: { ...process.env, DATABASE_URL: gw.db.url, DATA_DIR: dataDir, PUBLIC_KEY_FILE: join(vaultDir, "send_auth_key.pub"), BEARER_FILE: join(vaultDir, "adapter_fake_key"), WORKSPACE: gw.ws, ACCOUNT: "acct-1" },
       stdout: "pipe",
       stderr: "inherit",
     });
@@ -69,17 +69,17 @@ async function world() {
   // The worker's core sends to the adapter through the kernel's adapter client.
   const kernel = () => gw.start({ ADAPTER_URL: url, VAULT_DIR: vaultDir, WS: gw.ws });
   // A write outside an attempt recorded as writes' `unattended` records it, already sending: the adapter client sends it.
-  const unattendedWrite = async (origin: Record<string, unknown>, args: unknown, signed: { field: string; signature: string } | null = null) => {
+  const unattendedWrite = async (origin: Record<string, unknown>, args: unknown, o: { signed?: { field: string; signature: string }; account?: string } = {}) => {
     const id = randomUUID();
     const effectKey = `${String(origin.kind)}:${id}`;
     await gw.db.owner.pool.query(
-      `insert into core.writes (workspace_id, id, origin, connection, tool, args, digest, effect_key, authority, state, signed)
-       values ($1, $2, $3, 't', 'telegram_send', $4, $5, $6, 'owner', 'sending', $7)`,
-      [gw.ws, id, JSON.stringify(origin), JSON.stringify(args), writeDigest({ connection: "t", tool: "telegram_send", args }), effectKey, signed && JSON.stringify(signed)],
+      `insert into core.writes (workspace_id, id, origin, connection, tool, account, args, digest, effect_key, authority, state, signed)
+       values ($1, $2, $3, 't', 'telegram_send', $7, $4, $5, $6, 'owner', 'sending', $8)`,
+      [gw.ws, id, JSON.stringify(origin), JSON.stringify(args), writeDigest({ connection: "t", tool: "telegram_send", account: o.account, args }), effectKey, o.account ?? null, o.signed ? JSON.stringify(o.signed) : null],
     );
     return client.execute({ writeId: WriteId.parse(id), connection: "t", tool: "telegram_send", effectKey, args });
   };
-  const ownerWrite = (args: unknown) => unattendedWrite({ kind: "owner", user: randomUUID() }, args);
+  const ownerWrite = (args: unknown, account?: string) => unattendedWrite({ kind: "owner", user: randomUUID() }, args, account ? { account } : {});
   return { g: gw, client, vault, auth, call, send, start, kill, kernel, ownerWrite, unattendedWrite };
 }
 
@@ -104,6 +104,24 @@ test("adapter refuses an altered send", async () => {
   expect(await w.send(SIGNED, w.auth(SIGNED, { connection: "whatsapp" }))).toEqual({ outcome: "refused", why: "altered" });
   expect(await w.send(SIGNED, w.auth(SIGNED, { workspace: "another-workspace" }))).toEqual({ outcome: "refused", why: "altered" });
   expect(await w.g.vendorCalls()).toBe(0);
+}, 60_000);
+
+test("a write approved for one account never goes out from another", async () => {
+  const w = await world();
+  expect(await w.send(SIGNED, w.auth(SIGNED, { account: "acct-2" }))).toEqual({ outcome: "refused", why: "wrong_account" });
+  expect(await w.g.vendorCalls()).toBe(0);
+  expect((await w.send(SIGNED, w.auth(SIGNED, { account: "acct-1" }))).outcome).toBe("delivered");
+  // Through the kernel: the account is fixed at intent (the write row), so a relink while it waited is refused, not sent.
+  const words = { chat_id: "42", text: "hello from the owner" };
+  expect(await w.ownerWrite(words, "acct-2")).toMatchObject({ outcome: "failed", error: expect.stringContaining("wrong_account") });
+  expect((await w.ownerWrite({ ...words, text: "again" }, "acct-1")).outcome).toBe("delivered");
+  expect(await w.g.vendorCalls()).toBe(2);
+}, 60_000);
+
+test("the kernel learns the account an adapter is signed in as, to tie a write to it at intent", async () => {
+  const w = await world();
+  expect(await w.client.account("t")).toBe("acct-1");
+  expect(await w.client.account("unplaced")).toBeUndefined();
 }, 60_000);
 
 test("adapter refuses an expired send", async () => {
@@ -141,7 +159,7 @@ test("the kernel sends an owner's own action unsigned, and args the adapter's sc
 test("the adapter checks the signature recorded at intent, not one rebuilt from the signer's name now", async () => {
   const w = await world();
   // Signed as Gate when it was recorded; the module that filed it is named otherwise.
-  expect(await w.unattendedWrite({ kind: "module", module: "renamed" }, SIGNED, { field: "text", signature: SIG })).toEqual({ outcome: "delivered", result: { message_id: "m1" } });
+  expect(await w.unattendedWrite({ kind: "module", module: "renamed" }, SIGNED, { signed: { field: "text", signature: SIG } })).toEqual({ outcome: "delivered", result: { message_id: "m1" } });
   expect(await w.g.vendorCalls()).toBe(1);
 }, 60_000);
 
