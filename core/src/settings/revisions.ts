@@ -93,7 +93,7 @@ async function stale(tx: Tx, ws: WorkspaceId, c: Change, locked: Locked, ctx: Ki
 
 /** A subject the updater applies: one of its settings, or a module that runs a foreign-runtime service. */
 export function hostSubject(s: Subject, ws: WorkspaceId, ports: SettingsPorts): boolean {
-  if (s.kind === "setting") return HOST_KEYS.some((k) => k === s.key);
+  if (s.kind === "setting") return HOST_KEYS.some((k) => k === s.key) || ports.modules(ws).some((m) => m.foreign && m.tier !== "official" && (m.serviceSettings ?? []).includes(s.key));
   if (s.kind === "module") {
     const name = s.module;
     return ports.modules(ws).some((m) => m.name === name && m.foreign);

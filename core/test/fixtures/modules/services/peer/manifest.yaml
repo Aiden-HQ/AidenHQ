@@ -1,0 +1,14 @@
+protocol: 2
+name: peer
+title: Peer module
+description: Another local module with a service of the same name, which must never reach svc's.
+connections:
+  peer:
+    transport: { kind: worker }
+    tools: { read: [peer_call] }
+services:
+  echo:
+    image: registry.example/echo@sha256:2222222222222222222222222222222222222222222222222222222222222222
+    port: 8080
+    limits: { memory: 128m, cpus: 0.25, pids: 64 }
+worker: { entry: src/main.ts }
