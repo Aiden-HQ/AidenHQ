@@ -11,8 +11,9 @@ export type Supervised = {
 };
 type SuperviseSpec = {
   name: string;
-  argv: string[];
-  env: Record<string, string>;
+  // Functions are called before every start, so a restart can carry a fresh value (a new capability token).
+  argv: string[] | (() => string[]);
+  env: Record<string, string> | (() => Record<string, string>);
   cwd: string;
   livenessMs: number;
   backoff: { firstMs: number; maxMs: number };
@@ -50,9 +51,10 @@ export function supervise(spec: SuperviseSpec): Supervised {
   const start = () => {
     lastSeen = Date.now();
     const startedAt = Date.now();
-    const c = spawn(spec.argv[0] ?? "", spec.argv.slice(1), {
+    const argv = typeof spec.argv === "function" ? spec.argv() : spec.argv;
+    const c = spawn(argv[0] ?? "", argv.slice(1), {
       cwd: spec.cwd,
-      env: spec.env,
+      env: typeof spec.env === "function" ? spec.env() : spec.env,
       detached: true,
       stdio: spec.ipc === "node" ? ["ignore", "inherit", "inherit", "ipc"] : ["ignore", "inherit", "inherit"],
     });
