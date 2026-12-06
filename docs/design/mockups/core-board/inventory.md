@@ -7,7 +7,7 @@ mockup is in [frame.html](frame.html) and its captures are in [after/](after/).
 - **Source:** `services/board/web` at `07acf8270`, run with its mock API (`node web/dev/mock-api.ts` plus `bun run dev:web`,
   with neutral fixtures for Alex at Acme).
 - **Today's captures:** [before/](before/). Every page and overlay is captured at 1512x982 and at 390 wide, light and dark,
-  named `<page>-<width>-<theme>.png`. The 1512 shots are full height.
+  named `<page>-<width>-<theme>.png`. Today's Board scrolls inside its own frame, so each shot shows the first screen (982px at 1512). The page content below the fold comes from the source.
 - **Door names used below:**
   - **Home**.
   - **Tasks**.
@@ -35,7 +35,8 @@ mockup is in [frame.html](frame.html) and its captures are in [after/](after/).
 ## Page by page
 
 Each row is one action or fact today, or a group of them that move together. A row marked **weak** names today's problem,
-and the next column says what the new screen does about it.
+and the next column says what the new screen does about it. Fixes for pages the mockup doesn't draw (Autonomy labels,
+the waiting-on sort, Scheduled copy, the brief title and similar) are **proposals** for Tasks 15 and 16, not decisions.
 
 ### Frame: top bar, phone bars, reconnect banner, ⌘K, keys
 
@@ -52,7 +53,7 @@ and the next column says what the new screen does about it.
 | SubNav: a left list for a section with several pages | Agents and Settings sidebars, with group labels. Tasks keeps its tabs | **Weak:** Team's list mixes its own pages with module pages under no label. → Groups: no label (Teammates, All agents, Hire) · "Add to your team" · "How it's going" · "Features" |
 | Apps SubNav: pinned app panels (open in a new tab) | Agents › Apps page (→ 3b) | — |
 | Phone top bar: title and a search icon; the board's inline Search and New task | Phone top bar: mark, title, search icon. Tasks keeps its own Search and New task | — |
-| Phone More sheet: 13 flat items (Apps, Sessions, Costs, Flow, Decisions, All agents, Modules, Library, Scheduled, Settings, module pages, panels) | More: Connections (with the reconnect line), Settings · Features (the module pages, two columns) · Today's brief, Search. Agents' own pages are on the Agents tab's page strip; Scheduled and Decisions are Tasks tabs | **Weak:** no grouping, Settings sits in the middle of the list, Scheduled is listed twice. → Grouped, nothing listed twice, and the two doors that lost a tab come first |
+| Phone More sheet: 13 flat items (Apps, Sessions, Costs, Flow, Decisions, All agents, Modules, Library, Scheduled, Settings, module pages, panels) | More: Connections (with the reconnect line), Settings · Features (the module pages, two columns) · Pinned apps (today's app panels, such as Roadmap ↗, which open in a new tab) · Today's brief, Search. Agents' own pages are on the Agents tab's page strip; Scheduled and Decisions are Tasks tabs | **Weak:** no grouping, Settings sits in the middle of the list, Scheduled is listed twice. → Grouped, nothing listed twice, and the two doors that lost a tab come first |
 | Reconnect banner: "<Name> needs reconnecting. Agents can't use it until you do." Reconnect, or a link to Connections when there are several; Slack has its own wording | The same banner on every door, inside the content column, with the impact named ("Max and Mia can't review or maintain your repos"). On the Connections door the banner gives way to the GitHub tile at the top of Needs you, which carries the same facts and the screen's primary Reconnect | **Weak:** it sits full-bleed on some pages and inside the content on others; on Settings › Connections it says the same fact three times (banner, tile, sidebar dot); the sidebar dot also breaks the guide's own "no dot on the gear" rule. → One place, one statement |
 | Offline banner, new-build banner | Unchanged, in the banner slot | — |
 | ⌘K entries: Ask Aiden; New task; theme switches; My tasks; Delegated; saved boards; Save board; every page; module pages; Settings and its categories; teammates; agents; Today's brief; chats; apps; modules (raw id); Keyboard shortcuts | ⌘K, with the same entries under the new door names. Modules are labelled by title, not id. Chats become each agent's chat, plus earlier chats (R13) | **Weak:** module entries show the raw id, and the empty list cuts off at 14. → Titles; the order is unchanged |
@@ -142,7 +143,7 @@ and the next column says what the new screen does about it.
 | Today: action or fact | New home | Weak today → fix |
 | --- | --- | --- |
 | Settings › Connections title, sub, Check again, Add connection | Connections door. "Add connection" is a secondary button; it becomes the primary when nothing needs reconnecting. "Check again" stays, as a quiet button | **Weak:** two filled buttons on one screen (Add connection and a tile's Reconnect). → One primary at a time |
-| Sections Added by you, Needs you, Connected, Not connected yet, Built in, Warehouse sources | AI model · Needs you · Connected (form-added tiles carry an "Added by you" tag) · Not connected yet (a compact list with Connect). Built in and Warehouse sources go in a "Built in" fold at the foot | **Weak:** "Added by you" is a group split by origin rather than by state, and a connected Notion sat above a broken GitHub. → Grouped by what needs Alex |
+| Sections Added by you, Needs you, Connected, Not connected yet, Built in, Warehouse sources | AI model · Needs you · Connected (form-added tiles carry an "Added by you" tag) · Not checked yet (state Unknown, kept unknown) · Not connected yet (a compact list with Connect). Built in and Warehouse sources go in a "Built in" fold at the foot | **Weak:** "Added by you" is a group split by origin rather than by state, and a connected Notion sat above a broken GitHub. → Grouped by what needs Alex |
 | Tile: name, state word (Connected, Not connected yet, Not connected, Signed out, Error, Unknown), reason, "N agents", "r read, w write tools", module name in the foot, one action | Tile: name, state word only when it isn't fine, one line saying who uses it ("Used by Nora and Aiden") or what is wrong. A broken tile is wider and holds its Reconnect. Tool counts ("22 read, 11 write tools"), transport and module go in the detail dialog | **Weak:** raw module names in the foot ("engineering", "core"); "Unknown" plus "Not checked yet"; "Connected" printed on every healthy tile. → Teammate names, one state phrase, no word on healthy tiles |
 | Tile dialog: Test, Disconnect (confirm), See its tools, Make primary, Reconnect, Add a Google account, setup link, Advanced, facts (read and write, granted to, tools, health, module) | Connections, the same dialog. The module row goes in a details fold | — |
 | Accounts on a connection: Reconnect, Change access, Disconnect, Connect it again, Add a Slack workspace | Connections | — |
@@ -196,7 +197,7 @@ and the next column says what the new screen does about it.
 | Open Scheduled | Tasks, then Scheduled (2) | Same (2) | — |
 | Rename a teammate | Team, then the tile's Rename (2) | Agents, ⋯, Rename (3) | One more, rare. It removes nine repeated buttons |
 | Phone: open Settings | More, then Settings (2) | Same (2), now at the top of More | — |
-| Phone: open Costs | More, then Costs (2) | Agents tab, then the Costs chip (2) | Same |
+| Phone: open Costs | More, then Costs (2) | Agents tab, swipe the page strip, then Costs (2 taps and a swipe) | Slightly worse. The More sheet could list Costs too if the owner prefers |
 
 Placement alternative A (Decisions under Agents › How it's going) gives Decisions back its Insight neighbours but costs the
 same two clicks. Alternative B (Library and Modules under Connections) makes adding a capability one door, but splits Hire
@@ -238,6 +239,12 @@ Evidence is code size and overlap from the source. Usage is **not measured**, be
   status dots are never the only signal.
 - **Viewports.** The mockup was captured at 1512x982, 1920x1080, 2560x1440, 1024, 768 and 390, light and dark. Nothing
   scrolls sideways at any width (the capture script checks `scrollWidth`).
+- **Contrast check.** A negative control (light grey text on white) is flagged at 1.92:1, so the check does catch failures.
+- **Non-text contrast (a token issue shared with today's Board).** Control borders use `--border-strong`: 1.55:1 on a light
+  surface and 1.66:1 on a dark one, against the 3:1 floor. Inputs, secondary buttons and checkboxes in the mockup and on
+  today's Board use that token. The focus ring passes (5.29:1 light, 7.92:1 dark). The amber needs-you dot is 2.16:1 on
+  white, but it always comes with a word. The fix is a token change in `tokens.css`, for the coordinator to schedule;
+  the mockup keeps tokens as they are.
 - **Primaries.** One primary per screen; see the table above.
 - **Fresh-eyes critique.** A separate reviewer saw only the before and after pairs and the guidelines. Fixed:
   - the New and Upcoming links on Your day, and Select on Needs you, which had been dropped;

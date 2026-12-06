@@ -575,7 +575,7 @@ function home() {
   </div>
   <div class="grid2">
     <section class="card"><div class="card-h"><h2>Since you last looked</h2><span class="meta">Since 6:04 AM</span><a href="#" class="end link" style="font-size:var(--text-sm)">All 9 →</a></div>${since.map(([w, t, m]) => `<div class="row">${face(w)}<span class="txt">${t} <span style="color:var(--faint)">${m}</span></span></div>`).join("")}</section>
-    <section class="card"><div class="card-h"><h2>Your team</h2><span class="meta">4 working</span><a href="#" class="end link" style="font-size:var(--text-sm)">See the team →</a></div>${[["Max", "PR reviewer", "Reviewing PR #821 in aidenhq-distro"], ["Nora", "Meeting notes", "Summarising the leadership sync"], ["Iris", "App builder", "Building the Hiring pipeline app"]].map(([n, j, s]) => `<div class="row">${face(n)}<span class="txt"><b>${n}</b> · ${s}</span><span class="age">${j}</span></div>`).join("")}</section>
+    <section class="card"><div class="card-h"><h2>Your team</h2><span class="meta">2 working</span><a href="#" class="end link" style="font-size:var(--text-sm)">See the team →</a></div>${[["Max", "PR reviewer", "Reviewing PR #821 in aidenhq-distro"], ["Nora", "Meeting notes", "Summarising the leadership sync"], ["Mia", "Repo maintainer", "Idle for 1h"]].map(([n, j, s]) => `<div class="row">${face(n)}<span class="txt"><b>${n}</b> · ${s}</span><span class="age">${j}</span></div>`).join("")}</section>
   </div>`;
 }
 
@@ -598,7 +598,7 @@ function agents() {
   const tile = ([n, j, s, w, f, ring]) => `<a href="#" class="card mate">${face(n, ring)}<span class="who">${n} <span>· ${j}</span></span><button class="menu" aria-label="More for ${n}: rename, pause">${ic("dots")}</button><span class="what">${what(s, w)}</span>${f === "Works on its own" ? "" : `<span class="foot">${f}</span>`}</a>`;
   const nav = AGENT_NAV[placement];
   return `<div class="frame side">${sidenav(nav)}<main class="main">${phoneSub(nav)}${banner(false)}
-    <div class="page-head"><div class="t"><h1>Teammates</h1><p class="sub">9 teammates · 4 working now. Talk to them by name; the agents behind them do the rest.</p></div><a href="#" class="btn primary">${ic("plus")}Hire a teammate</a></div>
+    <div class="page-head"><div class="t"><h1>Teammates</h1><p class="sub">9 teammates · 2 working now. Talk to them by name; the agents behind them do the rest.</p></div><a href="#" class="btn primary">${ic("plus")}Hire a teammate</a></div>
     <div class="tiles">
       <a href="#" class="card mate"><span class="mono big tone-5">SR</span><span class="who">Security reviewer <span>· being hired</span></span><span></span><span class="stages"><i class="on"></i><i></i><i></i><i></i></span><span class="stage-l"><span style="color:var(--accent);font-weight:600">Plan ready for you</span><span><b style="color:var(--text)">Plan</b> · Design · Build · Live</span></span></a>
       ${mates.map(tile).join("")}
@@ -619,15 +619,18 @@ function connections() {
       <div class="card conn broken"><span class="logo tone-2">Gi</span><span class="name">GitHub</span><span class="st needs">Signed out</span><span class="line">Since Sunday 3:04 PM. Max and Mia can't review or maintain your repos until you reconnect.</span><a href="#" class="btn primary">Reconnect</a></div>
       ${t("Ji", 1, "Jira", "Not set up", "needs", "Engineering needs it to read and file issues")}
     </div>
-    <div class="sec-h"><h2>Connected</h2><span class="meta">7</span></div>
+    <div class="sec-h"><h2>Connected</h2><span class="meta">5</span></div>
     <div class="tiles">
       ${t("Go", 0, "Google", "", "", "alex@acme.example · Gmail, Calendar, Drive")}
       ${t("Sl", 6, "Slack", "", "", "Acme workspace · read as you, sent as Aiden")}
       ${t("No", 4, "Notion", "", "", "Used by Nora and Aiden", '<span class="tag yours">Added by you</span>')}
       ${t("Bi", 3, "Billing API", "", "", "Used by Aiden", '<span class="tag yours">Added by you</span>')}
       ${t("Gl", 5, "Glean", "", "", "Company search for every agent")}
-      ${t("Li", 3, "Lightdash", "Not checked yet", "", "Checked on its first use")}
-      ${t("Tb", 7, "Tasks bridge", "Not checked yet", "", "Built in · lets agents file and update tasks")}
+    </div>
+    <div class="sec-h"><h2>Not checked yet</h2><span class="meta">Unknown until an agent uses them, or you press Check again</span></div>
+    <div class="tiles">
+      ${t("Li", 3, "Lightdash", "Unknown", "", "Dashboards · no agent has used it yet")}
+      ${t("Tb", 7, "Tasks bridge", "Unknown", "", "Built in · lets agents file and update tasks")}
     </div>
     <div class="sec-h"><h2>Not connected yet</h2><span class="meta">Optional: connect one when you want agents to use it</span></div>
     <div class="card notyet">${[["Li", 1, "Linear", "Issues and projects"], ["Te", 0, "Telegram", "Your own chats, and where agents reach you"], ["Ch", 6, "Chatapp", "Team chat"]].map(([l, tn, n, w]) => `<div class="row"><span class="logo tone-${tn}" style="width:28px;height:28px;border-radius:7px;grid-row:auto">${l}</span><span class="txt"><b>${n}</b> <span style="color:var(--muted)">· ${w}</span></span><a href="#" class="btn sm">Connect</a></div>`).join("")}</div>
@@ -644,7 +647,7 @@ function settings() {
   return `<div class="frame side">${sidenav(nav)}<main class="main">${phoneSub(nav)}${banner(false)}
     <div class="page-head"><div class="t"><h1>Spend</h1><p class="sub">New AI work stops when a limit is reached. Days and months follow your timezone, Asia/Dubai.</p></div></div>
     <section class="card set-card">
-      ${row("Daily limit", "Across every agent, per day.", "80", "$3.42 of $80 today", 4, saved ? "" : "stale", saved ? "" : "Now $120")}
+      ${row("Daily limit", "Across every agent, per day.", "80", saved ? "$3.42 of $80 today" : "$3.42 of $120 today", 4, saved ? "" : "stale", saved ? "" : "Now $120")}
       ${row("Monthly limit", "Across every agent, per calendar month.", "1,000", "$61.20 of $1,000 this month", 6)}
       ${row("Per-task limit", "One task and the work it delegates.", "20", "Costliest task this week: $4.10", 21)}
       ${saved
@@ -663,6 +666,8 @@ function more() {
     <div class="sep"></div>
     <h3>Features</h3>
     <div class="two">${MODULE_PAGES.map(([n, i]) => a(n, i)).join("")}</div>
+    <h3>Pinned apps</h3>
+    <div class="two">${a("Roadmap ↗", "apps")}</div>
     <div class="sep"></div>
     <div class="two">${a("Today's brief", "brief")}${a("Search", "search")}</div>
   </div>`;
