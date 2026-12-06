@@ -21,6 +21,7 @@ export const Verify = z.object({
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   // The pins hold only on requests whose body value at `at` is one of `in` (Drive takes sendNotificationEmail only on
   // a user or group grant, the only kinds that mail anyone).
+  routes: z.array(z.string()).optional(),
   fixed_when: z.object({ at: z.string(), in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }).optional(),
 });
 type Pointer = z.infer<typeof Pointer>;
@@ -184,25 +185,24 @@ async function decode(v: Verify, req: PlanRequest): Promise<{ doc: unknown } | {
       const boundary = /boundary="?([^";]+)"?/i.exec(header(req.headers, "content-type") ?? "")?.[1];
       if (!type.startsWith("multipart/related") || !boundary) return "a related request is sent as multipart/related with a boundary";
       if (req.body_base64 === undefined) return "a related request carries its parts as `body_base64`";
-      const raw = Buffer.from(req.body_base64, "base64");
-      const sep = Buffer.from(`--${boundary}`);
-      const parts: Buffer[] = [];
-      let at = raw.indexOf(sep);
-      if (at !== 0) return "a related body starts with its boundary";
-      while (at >= 0) {
-        const next = raw.indexOf(sep, at + sep.length);
-        if (next < 0) break;
-        parts.push(raw.subarray(at + sep.length, next));
-        at = next;
-      }
-      if (raw.subarray(at + sep.length).toString("latin1").replace(/\r\n$/, "") !== "--") return "a related body ends with its closing boundary";
-      if (parts.length !== 2) return "a related body has exactly a metadata part and a media part";
-      const split = (p: Buffer) => {
-        const end = p.indexOf("\r\n\r\n");
-        return end < 0 ? undefined : { head: p.subarray(0, end).toString("latin1").toLowerCase(), body: p.subarray(end + 4, p.length - 2) };
+      // Exactly `--B CRLF part CRLF --B CRLF part CRLF --B--` (an optional CRLF after): one framing, so what is checked
+      // is what Drive reads.
+      const raw = Buffer.from(req.body_base64, "base64").toString("latin1");
+      const open = `--${boundary}\r\n`;
+      const mid = `\r\n--${boundary}\r\n`;
+      const close = `\r\n--${boundary}--`;
+      const end = raw.endsWith(`${close}\r\n`) ? raw.length - close.length - 2 : raw.endsWith(close) ? raw.length - close.length : -1;
+      if (!raw.startsWith(open) || end < 0) return "a related body is framed by its boundary lines";
+      const inner = raw.slice(open.length, end);
+      const parts = inner.split(mid);
+      if (parts.length !== 2 || parts.some((p) => p.includes(`--${boundary}`))) return "a related body has exactly a metadata part and a media part";
+      const split = (p: string) => {
+        const at = p.indexOf("\r\n\r\n");
+        return at < 0 ? undefined : { head: p.slice(0, at).toLowerCase(), body: Buffer.from(p.slice(at + 4), "latin1") };
       };
       const [meta, media] = parts.map(split);
-      if (!meta || !media || !/content-type:\s*application\/json/.test(meta.head)) return "a related body's first part is its JSON metadata";
+      if (!meta || !media || !/^content-type:\s*application\/json\b[^\r\n]*$/.test(meta.head)) return "a related body's first part is its JSON metadata, with one Content-Type header";
+      if (!/^content-type:[^\r\n]+$/.test(media.head)) return "a related body's media part has one Content-Type header";
       try {
         return { doc: { metadata: JSON.parse(meta.body.toString("utf8")), media: media.body.toString("base64") } };
       } catch {
@@ -246,7 +246,7 @@ async function decode(v: Verify, req: PlanRequest): Promise<{ doc: unknown } | {
 const same = (a: unknown, b: unknown, asText = false) => (asText && scalar(a) && scalar(b) ? String(a) === String(b) : isDeepStrictEqual(a, b));
 
 /** A problem with the request against the signed args and the declaration, or undefined. */
-async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, unknown>): Promise<string | undefined> {
+async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, unknown>, url: URL): Promise<string | undefined> {
   const names = Object.keys(req.headers ?? {}).map((k) => k.toLowerCase());
   if (new Set(names).size !== names.length) return "a header is named twice";
   for (const k of names) if (!PLAN_HEADERS.has(k)) return `header ${k} is the kernel's to set`;
@@ -257,6 +257,11 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
   const bodiless = req.body === undefined && req.body_base64 === undefined;
   for (const [name, pt] of [...recipients(v).map((p) => ["recipient", p] as const), ["content", v.content] as const]) {
     if (!pt) continue;
+    // Content the agent left out is sent nowhere: the request holds none at its place either.
+    if (name === "content" && !Object.hasOwn(args, pt.arg)) {
+      if (!bodiless && pointerGet(d.doc, pt.at) !== undefined) return `the content (${pt.at}) is in the request, and the agent gave no ${pt.arg}`;
+      continue;
+    }
     if (!Object.hasOwn(args, pt.arg)) return `${name}: the tool has no argument ${pt.arg}`;
     const got = pointerGet(d.doc, pt.at);
     if (!same(got, args[pt.arg], v.format === "form")) return `the ${name} in the request (${pt.at}) is not the argument ${pt.arg} the agent gave`;
@@ -266,10 +271,17 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
   // A pin holds on every request that carries content: `?name` is a query parameter (text on the wire), anything else a
   // pointer into the body. A bodiless request (a DELETE, a POST action) creates nothing a pin could guard.
   if (bodiless) return undefined;
-  if (v.fixed_when && !v.fixed_when.in.some((x) => same(pointerGet(d.doc, v.fixed_when?.at ?? ""), x, v.format === "form"))) return undefined;
+  if (v.fixed_when) {
+    const sel = pointerGet(d.doc, v.fixed_when.at);
+    // The condition is decided now, so the body may not wait on a value an earlier response fills in at send time.
+    if (hasRef(d.doc)) return `${v.fixed_when.at} decides which pins hold, so the body may hold no response reference`;
+    if (!v.fixed_when.in.some((x) => same(sel, x, v.format === "form"))) return undefined;
+  }
   for (const [at, want] of Object.entries(v.fixed ?? {})) {
     if (at.startsWith("?")) {
-      if (req.query?.[at.slice(1)] !== String(want)) return `query parameter ${at.slice(1)} must be ${JSON.stringify(String(want))} in the request`;
+      // The URL as it will be sent: a parameter written into the path counts too, and exactly once.
+      const got = url.searchParams.getAll(at.slice(1));
+      if (got.length !== 1 || got[0] !== String(want)) return `query parameter ${at.slice(1)} must be ${JSON.stringify(String(want))}, once, in the request`;
     } else if (!same(pointerGet(d.doc, at), want, v.format === "form")) return `${at} must be ${JSON.stringify(want)} in the request`;
   }
   return undefined;
@@ -281,6 +293,10 @@ function checkMime(v: Verify, m: Awaited<ReturnType<typeof PostalMime.parse>>, a
   if (m.attachments?.length) return "a mime message carries no attachments";
   const headerOf = (name: string) => m.headers.find((h) => h.key === name.toLowerCase())?.value;
   const count = (name: string) => m.headers.filter((h) => h.key === name.toLowerCase()).length;
+  // One text/plain part: a multipart message could show its reader an alternative the check never compared.
+  if (!/^text\/plain\b/i.test(headerOf("content-type") ?? "text/plain")) return "a mime message is a single text/plain part";
+  // Where replies go is part of who the message reaches: only a pinned Reply-To may be set.
+  if (count("reply-to") > 0 && !Object.keys(v.fixed ?? {}).some((k) => k.toLowerCase() === "reply-to")) return "the message has a Reply-To the tool does not declare";
   for (const h of [...RECIPIENTS, "from", "subject"]) if (count(h) > 1) return `the message has the ${h} header more than once`;
   const want = new Set<string>();
   for (const [name, pt] of [...recipients(v).map((p) => ["recipient", p] as const), ["content", v.content] as const]) {
@@ -345,7 +361,10 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     }
     const target = targetOf(c, req, { allowHttp: o.allowHttp });
     if (typeof target === "string") return `request ${i}: ${target}`;
-    const bad = await checkRequest(verify, req, args);
+    // The routes a tool may write to: its review and access are decided from its name, so it may reach only its own.
+    const route = `${req.method} ${target.pathname}`;
+    if (verify.routes && !verify.routes.some((r) => new RegExp(`^(?:${r})$`).test(route))) return `request ${i}: ${route} is not one of the tool's routes`;
+    const bad = await checkRequest(verify, req, args, target);
     if (bad) return `request ${i}: ${bad}`;
   }
   return undefined;

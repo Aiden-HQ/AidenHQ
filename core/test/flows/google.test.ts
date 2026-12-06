@@ -64,15 +64,28 @@ test("google sends as the named account, signed, exactly as checked", async () =
   expect(m.text?.replace(/\r\n/g, "\n").trimEnd()).toBe(`See you at five.\n\n${SIGNATURE}`);
 }, 60_000);
 
-test("a calendar move keeps the agenda, signs it and is bound to the event as read", async () => {
+test("a calendar move with no description sends none and is bound to the event as read", async () => {
   g = await googleWorld();
   const event = { id: "ev1", etag: '"e-7"', summary: "Sync", description: "Agenda: roadmap", start: { dateTime: "2026-12-10T10:00:00Z" }, end: { dateTime: "2026-12-10T10:30:00Z" } };
-  g.vendor.state.answer = (r) => (r.method === "GET" && path(r).endsWith("/events") ? { status: 200, body: { items: [], timeZone: "UTC" } } : { status: 200, body: event });
+  g.vendor.state.answer = (r) => {
+    if (r.method === "GET" && path(r).endsWith("/events")) return { status: 200, body: { items: [], timeZone: "UTC" } };
+    if (path(r).endsWith("/users/me/profile")) return { status: 200, body: { emailAddress: "owner@example.test" } };
+    return { status: 200, body: event };
+  };
   const r = await g.call("calendar_update_event", { id: "ev1", start: "2026-12-10T11:00:00Z", end: "2026-12-10T11:30:00Z", send_updates: "none" });
   expect(r).toMatchObject({ kind: "ok" });
   const [patch] = writes(g);
   expect(patch).toMatchObject({ method: "PATCH", headers: { "if-match": '"e-7"' } });
-  expect((json(patch) as { description: string }).description).toBe(`Agenda: roadmap\n\n${SIGNATURE}`);
+  expect(json(patch)).not.toHaveProperty("description");
+}, 60_000);
+
+test("a notified title change with no description is refused with nothing sent", async () => {
+  g = await googleWorld();
+  const event = { id: "ev1", etag: '"e-7"', summary: "Sync", description: "Agenda: roadmap", start: { dateTime: "2026-12-10T10:00:00Z" }, end: { dateTime: "2026-12-10T10:30:00Z" } };
+  g.vendor.state.answer = () => ({ status: 200, body: event });
+  const r = await g.call("calendar_update_event", { id: "ev1", title: "Roadmap sync", send_updates: "all" });
+  expect(r).toMatchObject({ kind: "refused" });
+  expect(writes(g)).toHaveLength(0);
 }, 60_000);
 
 test("archive acts on exactly the messages read, and a thread that changed since is refused with nothing sent", async () => {

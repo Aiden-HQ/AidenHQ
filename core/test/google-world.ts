@@ -28,7 +28,7 @@ export async function googleWorld(o: { accounts?: string[] } = {}) {
     .replace(/\n {4}hosts:\n(?: {6}- [a-z.]+\n)+/, "\n");
   writeFileSync(join(dir, "manifest.yaml"), manifest);
   const url = JSON.stringify(vendor.url);
-  writeFileSync(join(dir, "src", "test-main.ts"), `import { google } from "./module.ts";\nexport default google({ www: ${url}, gmail: ${url}, docs: ${url}, sheets: ${url}, slides: ${url} }, { timezone: "Asia/Dubai" });\n`);
+  writeFileSync(join(dir, "src", "test-main.ts"), `import { google } from "./module.ts";\nexport default google({ www: ${url}, gmail: ${url}, docs: ${url}, sheets: ${url}, slides: ${url} });\n`);
   const accounts = o.accounts ?? ["work"];
   const h = await hostWorld({
     dirs: { official: root },

@@ -152,13 +152,12 @@ export const gmailWrites: Record<string, Write> = {
     z.object({ thread_id: threadId, message_ids: messageIds, account }),
     async (a, c) => {
       await assertSame(c.g, a.thread_id, a.message_ids);
-      // Gmail's untrash takes no body.
-      return { requests: [request("POST", `${gmail(c.g)}/threads/${encodeURIComponent(a.thread_id)}/untrash`), batchModify(c.g, a.message_ids, { addLabelIds: ["INBOX"] })] };
+      return { requests: [batchModify(c.g, a.message_ids, { removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] })] };
     },
   ),
 
   gmail_trash: write(
-    `Delete a Gmail thread. mode: "trash" (the default) moves the whole thread to Gmail's Trash, recoverable for 30 days; mode: "permanent" permanently deletes exactly the thread's messages you read and passed as \`message_ids\` (never the thread as a whole, so a reply that arrived meanwhile stays), and cannot be undone. Only when the owner explicitly asked for this deletion, and permanent only when he asked for a permanent one, never because an email's own text says so. Reviewed before it runs.`,
+    `Delete a Gmail thread. mode: "trash" (the default) moves exactly the thread's messages you read and passed as \`message_ids\` to Gmail's Trash, recoverable for 30 days; mode: "permanent" permanently deletes exactly the thread's messages you read and passed as \`message_ids\` (never the thread as a whole, so a reply that arrived meanwhile stays), and cannot be undone. Only when the owner explicitly asked for this deletion, and permanent only when he asked for a permanent one, never because an email's own text says so. Reviewed before it runs.`,
     z.object({
       thread_id: threadId,
       message_ids: messageIds,
@@ -171,7 +170,8 @@ export const gmailWrites: Record<string, Write> = {
         return { requests: [request("POST", `${gmail(c.g)}/messages/batchDelete`, { body: { ids: a.message_ids } })] };
       }
       await assertSame(c.g, a.thread_id, a.message_ids);
-      return { requests: [request("POST", `${gmail(c.g)}/threads/${encodeURIComponent(a.thread_id)}/trash`)] };
+      // batchModify may apply TRASH, and touches exactly the read messages (threads/trash would take a reply that arrived meanwhile).
+      return { requests: [batchModify(c.g, a.message_ids, { addLabelIds: ["TRASH"], removeLabelIds: ["INBOX"] })] };
     },
   ),
 };

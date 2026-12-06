@@ -41,7 +41,7 @@ const DriveCreate = z.object({
 function upload(url: string, metadata: unknown, media: Buffer, mime: string): PlanResult {
   const meta = JSON.stringify(metadata);
   const boundary = `aiden_${sha(meta).slice(0, 16)}${createHash("sha256").update(media).digest("hex").slice(0, 16)}`;
-  const body = Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: ${mime}\r\n\r\n`), media, Buffer.from(`\r\n--${boundary}--\r\n`)]);
+  const body = Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: ${mime}\r\n\r\n`), media, Buffer.from(`\r\n--${boundary}--`)]);
   return { requests: [{ ...request("POST", url, { query: { uploadType: "multipart", fields: "id,name,webViewLink", supportsAllDrives: true }, headers: { "content-type": `multipart/related; boundary=${boundary}` } }), body_base64: body.toString("base64") }] };
 }
 

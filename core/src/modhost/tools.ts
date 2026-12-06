@@ -1,6 +1,6 @@
 import { toolsOf, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { refuse, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { refuse, TOOL_RESULT_MAX, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
 import type { CredentialStore } from "./credentials.ts";
@@ -193,6 +193,11 @@ export function createToolHost(d: Deps): ToolHost {
     const o = owner(c.connection);
     const named = isMap(c.args) && c.args.account !== undefined;
     if (!o || named || o.c.accounts !== "many" || !o.c.tools.sweep?.includes(c.tool)) return readOne(ref, c, b);
+    // A vendor tool whose own `account` is not the kernel's selector could not be pointed at each account.
+    if (o.c.transport.kind === "mcp") {
+      const { rows } = await d.store.pool.query("select input_schema from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, c.connection, c.tool]);
+      if (!isSelector(rows[0]?.input_schema)) return readOne(ref, c, b);
+    }
     const accounts = await d.creds.accounts(c.connection).catch(() => []);
     if (accounts.length < 2) return readOne(ref, c, b);
     const end = new AbortController();
@@ -201,8 +206,14 @@ export function createToolHost(d: Deps): ToolHost {
     const each = await Promise.all(accounts.map(async ({ account }) => ({ account, r: await readOne(ref, { ...c, args: { ...args, account } }, shared) })));
     const first = each[0]?.r;
     if (first?.kind === "refused" && each.every((e) => e.r.kind === "refused" && e.r.code === first.code)) return first;
+    // No account answering is a failure, so a check reading the sweep never takes all-failed as healthy.
+    if (each.every((e) => e.r.kind !== "ok")) return { kind: "failed", error: each.map(({ account, r }) => `${account}: ${r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : "unknown"}`).join("; ") };
     const rows = each.map(({ account, r }) => (r.kind === "ok" ? { account, result: r.result } : { account, error: r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : "the answer is unknown" }));
-    return { kind: "ok", result: capped({ accounts: rows }, c) };
+    // Every account keeps its label and a way to continue: past the model's share, an account's answer is replaced by how
+    // to read it alone, never cut off with the accounts after it.
+    const share = Math.floor(TOOL_RESULT_MAX / rows.length) - 200;
+    const fitted = sizeOf(rows) <= TOOL_RESULT_MAX - 200 ? rows : rows.map((x) => ("result" in x && sizeOf(x.result) > share ? { account: x.account, more: `this account's answer is ${sizeOf(x.result)} bytes, more than fits beside the others: call again with account "${x.account}" to read it` } : x));
+    return { kind: "ok", result: capped({ accounts: fitted }, c) };
   };
 
   // The transport call, then the module's `hook:result`, then the cap.

@@ -13,13 +13,23 @@ import { gmailWrites } from "./gmail-writes.ts";
 
 export const CONNECTION = "google_workspace";
 
-/** The owner's clock, for `day` bounds and today's events; the module's setting once phase 5 binds live values. */
-const TIMEZONE = "UTC";
+const Profile = z.object({ emailAddress: z.string() }).loose();
+const ZoneList = z.object({ timeZone: z.string() }).loose();
 
-export function google(api: Api, o: { timezone?: string } = {}): ModuleDef {
+export function google(api: Api): ModuleDef {
   const reads: Record<string, Read> = { ...calendarReads, ...gmailReads, ...docsReads };
   const writes: Record<string, Write> = { ...calendarWrites, ...gmailWrites, ...fileWrites };
-  const ctxOf = (ctx: HostApi): Ctx => ({ g: client(ctx, api), ctx, timezone: o.timezone ?? TIMEZONE });
+  const ctxOf = (ctx: HostApi): Ctx => {
+    const g = client(ctx, api);
+    const once = <T>(f: () => Promise<T>) => {
+      let p: Promise<T> | undefined;
+      return () => (p ??= f());
+    };
+    const owner = once(async () => (await g.get(Profile, `${api.gmail}/gmail/v1/users/me/profile`)).emailAddress);
+    // UTC when Google will not say (scope missing, setting unreadable): a clock is better late than a refused read.
+    const zone = once(() => g.get(ZoneList, `${api.www}/calendar/v3/calendars/primary/events`, { maxResults: 1, fields: "timeZone" }).then((s) => s.timeZone, () => "UTC"));
+    return { g, ctx, zone, owner };
+  };
   // A refusal is the agent's to read; Google's own errors pass through with their status in the words.
   const words = async <T>(f: () => Promise<T>): Promise<T> => {
     try {

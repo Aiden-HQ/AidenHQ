@@ -20,8 +20,8 @@ const timezone = z
   .max(64)
   .refine((zone) => validZone(zone), "not an IANA time zone")
   .optional()
-  .describe("The owner's IANA time zone (e.g. Asia/Dubai); UTC when left out");
-const ownerZone = (a: { timezone?: string | undefined }, c: Ctx) => a.timezone ?? c.timezone;
+  .describe("The owner's IANA time zone (e.g. Asia/Dubai); the Google account's own Calendar time zone when left out");
+const ownerZone = async (a: { timezone?: string | undefined }, c: Ctx) => a.timezone ?? (await c.zone());
 
 const EventsPage = z.object({ items: z.array(GEvent).optional(), nextPageToken: z.string().optional() }).loose();
 
@@ -68,7 +68,7 @@ const httpUrl = (u?: string) => {
 const CALL_HOST = /(?:^|\.)(?:zoom\.us|zoomgov\.com|meet\.google\.com|teams\.microsoft\.com|teams\.live\.com|teams\.cloud\.microsoft)$/i;
 const inText = (text?: string) => (text?.match(/https?:\/\/[^\s<>"')\],;]+/gi) ?? []).map((u) => u.replace(/[.,;:!?]+$/, "")).find((u) => httpUrl(u) && CALL_HOST.test(new URL(u).hostname));
 /** Where a click on the event goes: its video call (Meet link or conference entry, else a Zoom/Meet/Teams URL in the location), else its calendar page. */
-export const callUrl = (e: Pick<NormalizedEvent, "meet_link" | "location" | "html_link">) => httpUrl(e.meet_link) ?? inText(e.location) ?? httpUrl(e.html_link);
+const callUrl = (e: Pick<NormalizedEvent, "meet_link" | "location" | "html_link">) => httpUrl(e.meet_link) ?? inText(e.location) ?? httpUrl(e.html_link);
 
 /** The owner's day on the primary calendar: declined and cancelled events left out. */
 export async function calendarToday(c: Ctx, zone: string, now = Date.now()) {
@@ -157,7 +157,7 @@ type LocalIn = FindTimesArgs["attendees_local"];
  * An unreadable calendar (external, missing scope, failed call) is `not_visible`/`not_granted`, never an error. Hours: the caller's, else inferred from the last 28 days of busy time, else the defaults.
  */
 async function personViews(c: Ctx, emails: string[], localIn: LocalIn, win: [string, string], now: number, d: { default_hours?: [string, string] | undefined; default_stretch?: [string, string] | undefined; stretch_hours?: number | undefined }): Promise<PersonView[]> {
-  const name = c.ctx.call.bound?.account ?? "";
+  const name = await c.owner();
   const listed = [...new Map(emails.map((e) => [e.toLowerCase(), e])).values()];
   const isSelf = (e: string) => e.toLowerCase() === name.toLowerCase();
   const others = listed.filter((e) => !isSelf(e));
@@ -217,22 +217,21 @@ const summary = (views: PersonView[]): AttendeeFreebusy => {
   return all.every((x) => x === "used") ? "used" : all.includes("not_granted") ? "not_granted" : "not_visible";
 };
 
-const selfOf = (c: Ctx) => c.ctx.call.bound?.account ?? "";
-
 async function findTimesView(c: Ctx, args: FindTimesArgs, now = Date.now()) {
   const [from, to] = windowOf(args);
   const horizon = to + ((args.weeks ?? 1) - 1) * 7 * DAY_MS;
   const { events, timeZone } = await rawEvents(c.g, new Date(from - LOOKBACK_MS).toISOString(), new Date(horizon + DAY_MS).toISOString());
   const optional = (args.optional ?? []).filter((o) => !args.required.some((r) => r.toLowerCase() === o.toLowerCase()));
+  const name = await c.owner();
   const views = await personViews(c, [...args.required, ...optional], args.attendees_local, [args.window_start, new Date(horizon + DAY_MS).toISOString()], now, args);
   const isOptional = (v: PersonView) => optional.some((o) => o.toLowerCase() === v.email.toLowerCase());
-  const people = views.flatMap((v) => inputOf(v, !isOptional(v), selfOf(c)));
+  const people = views.flatMap((v) => inputOf(v, !isOptional(v), name));
   const attendees: AttendeeStatus[] = views.map((v) => ({ email: v.email, freebusy: v.freebusy, timezone_known: !!v.timezone, ...(v.hours ? { hours: { core: v.hours.core, source: v.hours.source } } : {}), ...(isOptional(v) ? { optional: true as const } : {}) }));
   return { slots: findTimes(args, events, people, now, timeZone), attendee_freebusy: summary(views), attendees };
 }
 
 async function freeBusyView(c: Ctx, a: { people: string[]; window_start: string; window_end: string; people_local?: LocalIn }, now = Date.now()) {
-  const name = selfOf(c);
+  const name = await c.owner();
   windowOf(a);
   const views = await personViews(c, a.people, a.people_local, [a.window_start, a.window_end], now, {});
   const self = views.find((v) => v.email.toLowerCase() === name.toLowerCase());
@@ -264,8 +263,9 @@ async function checkTimesView(c: Ctx, a: { candidates: { start: string; end: str
   const [lo, hi] = [Math.min(...spans.map((x) => x[0])), Math.max(...spans.map((x) => x[1]))];
   if (hi - lo > 62 * DAY_MS) throw new Error("the candidates span more than 62 days: check them in groups");
   const { events, timeZone } = await rawEvents(c.g, new Date(lo - DAY_MS).toISOString(), new Date(hi + DAY_MS).toISOString());
+  const name = await c.owner();
   const views = await personViews(c, a.people, a.people_local, [new Date(lo).toISOString(), new Date(hi).toISOString()], now, {});
-  return { candidates: checkTimes(a.candidates, events, views.flatMap((v) => inputOf(v, true, selfOf(c))), timeZone), attendee_freebusy: summary(views) };
+  return { candidates: checkTimes(a.candidates, events, views.flatMap((v) => inputOf(v, true, name)), timeZone), attendee_freebusy: summary(views) };
 }
 
 const DESCRIPTION_NOTE = "its `description` (the event's agenda or notes; `\"\"` when Google holds none; calendar_update_event replaces it whole)";
@@ -292,7 +292,7 @@ export const calendarReads: Record<string, Read> = {
       account,
     }),
     async (a, c) => {
-      const zone = ownerZone(a, c);
+      const zone = await ownerZone(a, c);
       if (a.day) {
         const [start, end] = dayBounds(a.day, zone);
         return listEvents(c, zone, { start, end, max: a.max_results });
@@ -304,17 +304,17 @@ export const calendarReads: Record<string, Read> = {
   calendar_today: read(
     "Today's events on the primary calendar, in the owner's timezone (declined and cancelled ones left out): id, start, end, owner_start (the start in the owner's timezone, a date for an all-day event), title, all_day.",
     z.object({ timezone, account }),
-    (a, c) => calendarToday(c, ownerZone(a, c)),
+    async (a, c) => calendarToday(c, await ownerZone(a, c)),
   ),
   calendar_search_events: read(
     `Search calendar events by free text between two ISO-8601 times, each with ${DESCRIPTION_NOTE}.`,
     z.object({ query: z.string().min(1).max(200), start: z.string(), end: z.string(), account }),
-    (a, c) => listEvents(c, c.timezone, { start: a.start, end: a.end, query: a.query, max: 50 }),
+    async (a, c) => listEvents(c, await c.zone(), { start: a.start, end: a.end, query: a.query, max: 50 }),
   ),
   calendar_get_event: read(
     `Get one calendar event by ID, with ${DESCRIPTION_NOTE}. Its \`etag\` is what calendar_update_event takes to refuse a change if the event moved on.`,
     z.object({ id: z.string().min(1).max(1024), account }),
-    async (a, c) => normalizeEvent(await c.g.get(GEvent, eventsUrl(c.g, a.id)), c.timezone),
+    async (a, c) => normalizeEvent(await c.g.get(GEvent, eventsUrl(c.g, a.id)), await c.zone()),
   ),
   calendar_find_occurrence: read(
     "Find one occurrence of an event by its iCalUID and, for a recurring event, the occurrence's original start (an invitation reply's `uid` and `recurrence_id`; leave it out for a single event): its `id` and `etag` (calendar_update_event takes both), whether the owner organizes it (`organizer_self`), attendees with their answers, start and end (UTC), status; or `{ none: true }`. Searches every account unless one is given.",

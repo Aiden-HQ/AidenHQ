@@ -87,7 +87,7 @@ const Create = z.object({
   end: time,
   attendees: guests.optional(),
   meet: z.boolean().optional(),
-  description: z.string().min(1).max(SIGNED_DESCRIPTION_CHARS).describe("The event's agenda or notes; the agent signature is added to it by code"),
+  description: z.string().min(1).max(SIGNED_DESCRIPTION_CHARS).optional().describe("The event's agenda or notes; when given, the agent signature is added to it by code"),
   location,
   timezone,
   recurrence,
@@ -116,12 +116,14 @@ const Update = z.object({
 
 export const calendarWrites: Record<string, Write> = {
   calendar_create_event: write(
-    "Create an event on your calendar and invite attendees (Google emails them per send_updates). description is required: it is the event's agenda or notes, and code appends the agent signature to it. meet: add a Google Meet link. recurrence (an RRULE and the like) makes it a recurring series; start and end are its first occurrence, and a timed series needs timezone. A time another event holds is refused (nothing is created) unless allow_conflict: for a series this checks the first occurrence, not later ones. request_key makes a retried call create one event: the same key names the same event. Reviewed before it runs.",
+    "Create an event on your calendar and invite attendees (Google emails them per send_updates). description (optional) is the event's agenda or notes; when given, code appends the agent signature to it. meet: add a Google Meet link. recurrence (an RRULE and the like) makes it a recurring series; start and end are its first occurrence, and a timed series needs timezone. A time another event holds is refused (nothing is created) unless allow_conflict: for a series this checks the first occurrence, not later ones. request_key makes a retried call create one event: the same key names the same event. Reviewed before it runs. With attendees and send_updates other than none, description is required (it carries the signature).",
     Create,
     async (a, c) => {
       const id = eventIdFor("primary", a.request_key);
       // Google expands a timed series from its zone, so it takes one where a single event could do with the offset alone.
       if (a.recurrence?.length && a.start.includes("T") && !a.timezone) throw new Refused("a recurring event with a time needs timezone (an IANA zone, e.g. Asia/Dubai): Google expands the series from it");
+      // Guests are emailed with the agent's own words: those words carry the signature, which goes on the description.
+      if (a.attendees?.length && a.send_updates !== "none" && a.description === undefined) throw new Refused("an invitation that notifies guests needs a description (the agent signature goes on it): add one, or set send_updates to none");
       await assertFree(c, a, id, a.allow_conflict);
       const body = {
         id,
@@ -134,10 +136,13 @@ export const calendarWrites: Record<string, Write> = {
   ),
 
   calendar_update_event: write(
-    "Change an event: move it (start and end), rename it, change its description, location or recurrence, add or remove attendees. A `description` passed replaces the whole existing one (read it first with calendar_get_event to keep it); left out, the current one is kept, and either way code appends the agent signature to it (an event with no description needs one passed). An id from calendar_list_events (one occurrence) changes only that occurrence, so passing a series master's id (recurringEventId, or the id calendar_get_event of the master returned) with recurrence changes the rule for the series. A new time another event holds is refused unless allow_conflict. Pass the `etag` you read the event with and the change is refused if the event changed since. Reviewed before it runs.",
+    "Change an event: move it (start and end), rename it, change its description, location or recurrence, add or remove attendees. A `description` passed replaces the whole existing one (read it first with calendar_get_event to keep it); left out, the description is not touched (and nothing is signed); when passed, code appends the agent signature to it. An id from calendar_list_events (one occurrence) changes only that occurrence, so passing a series master's id (recurringEventId, or the id calendar_get_event of the master returned) with recurrence changes the rule for the series. A new time another event holds is refused unless allow_conflict. Pass the `etag` you read the event with and the change is refused if the event changed since. Reviewed before it runs. With send_updates other than none, changing title, location or add_attendees needs a description (it carries the signature).",
     Update,
     async (a, c) => {
-      if (a.description === undefined || a.description === "") throw new Refused("a description is required: give the event's description in full (the agent signature goes on it)");
+      const other = [a.title, a.start, a.end, a.add_attendees, a.remove_attendees, a.location, a.recurrence, a.description].some((v) => v !== undefined);
+      if (!other) throw new Refused("nothing to change: pass a new title, time, description, location, recurrence or attendees");
+      // A notified change to the title, location or guests is the agent's own words to guests: it must carry the signature.
+      if (a.send_updates !== "none" && a.description === undefined && (a.title !== undefined || a.location !== undefined || a.add_attendees?.length)) throw new Refused("a change to the title, location or guests that notifies guests needs a description (the agent signature goes on it): add one, or set send_updates to none");
       const body = eventFields(a);
       const held = await c.g.get(GEvent, eventsUrl(c.g, a.id));
       if (a.etag && held.etag && a.etag !== held.etag) throw new Refused(CHANGED);
@@ -167,14 +172,6 @@ export const calendarWrites: Record<string, Write> = {
       }
       // The change applies only to the version it was checked against: Google answers 412 when the event moved on before the send.
       return { requests: [request("PATCH", eventsUrl(c.g, a.id), { query: { sendUpdates: a.send_updates }, body, ...(held.etag ? { headers: { "if-match": held.etag } } : {}) })] };
-    },
-    async (a, c) => {
-      const other = [a.title, a.start, a.end, a.add_attendees, a.remove_attendees, a.location, a.recurrence].some((v) => v !== undefined);
-      if (!other && !a.description) throw new Refused("nothing to change: pass a new title, time, description, location, recurrence or attendees");
-      if (a.description) return a;
-      const held = await c.g.get(GEvent, eventsUrl(c.g, a.id));
-      if (!held.description) throw new Refused("this event has no description yet: give one in `description` (the agent signature goes on it)");
-      return { ...a, description: held.description };
     },
   ),
 

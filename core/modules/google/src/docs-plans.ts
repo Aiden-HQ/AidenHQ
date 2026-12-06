@@ -42,11 +42,30 @@ type SectionBlock = { text: string; namedStyle?: "HEADING_1" | "HEADING_2" | "HE
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** Whether a raw documents.batchUpdate request targets `tabId`: a location/range `tabId`, or `tabsCriteria.tabIds` (replaceAllText). */
-function targetsTab(value: unknown, tabId: string): boolean {
-  if (Array.isArray(value)) return value.some((v) => targetsTab(v, tabId));
-  if (!isMap(value)) return false;
-  return Object.entries(value).some(([k, v]) => (k === "tabId" && v === tabId) || (k === "tabIds" && Array.isArray(v) && v.includes(tabId)) || targetsTab(v, tabId));
+// tableCellLocation holds its tab in the nested tableStartLocation, which is the target found when walking into it.
+const TARGET_KEYS = ["range", "location", "endOfSegmentLocation", "tableStartLocation"];
+
+/** What a raw documents.batchUpdate request edits, as the refusal for a tab-scoped URL: undefined when every target names the tab. Hyperlink destinations (`link`) are never read as targets. */
+function tabProblem(request: Record<string, unknown>, tabId: string): string | undefined {
+  let found = 0;
+  let stray = false;
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (!isMap(v)) return;
+    for (const [k, x] of Object.entries(v)) {
+      if (k === "link") continue;
+      if (TARGET_KEYS.includes(k) && isMap(x)) {
+        found++;
+        if (x.tabId !== tabId) stray = true;
+      } else if (k === "tabsCriteria" && isMap(x)) {
+        found++;
+        if (!Array.isArray(x.tabIds) || x.tabIds.length !== 1 || x.tabIds[0] !== tabId) stray = true;
+      } else walk(x);
+    }
+  };
+  walk(request);
+  if (!found) return `${Object.keys(request)[0] ?? "a request"} names no location, range or tabsCriteria`;
+  return stray ? `${Object.keys(request)[0] ?? "a request"} does not name only that tab` : undefined;
 }
 
 /** Google's enum calls an ordinary paragraph NORMAL_TEXT; the tool's `NORMAL` (and no style at all) is that. */
@@ -126,8 +145,9 @@ export async function docsPlan(o: DocsChange, c: Ctx): Promise<PlanResult> {
     // Google's own documents.batchUpdate requests, untouched. Every request must name the tab, not just one: a request without
     // one is applied to the document's first tab, which a tab-scoped URL did not ask for.
     if (urlTab) {
-      const stray = o.requests.findIndex((r) => !targetsTab(r, urlTab));
-      if (stray >= 0) throw new Refused(`the document URL names tab ${urlTab}, but request ${stray + 1} of ${o.requests.length} does not carry it: add tabId: "${urlTab}" to each request's location/range (or tabsCriteria), or use a URL without ?tab= if it means the first tab (docs_read lists the tabs)`);
+      const problems = o.requests.map((r) => tabProblem(r, urlTab));
+      const stray = problems.findIndex((p) => p);
+      if (stray >= 0) throw new Refused(`the document URL names tab ${urlTab}, but request ${stray + 1} of ${o.requests.length} (${problems[stray]}): add tabId: "${urlTab}" to each request's location/range (or tabsCriteria), or use a URL without ?tab= if it means the first tab (docs_read lists the tabs)`);
     }
     const writeControl = o.write_mode || o.revision_id ? { ...(o.write_mode ? { writeMode: o.write_mode } : {}), ...(o.revision_id ? { requiredRevisionId: o.revision_id } : {}) } : undefined;
     return { requests: [request("POST", url, { body: { requests: o.requests, ...(writeControl ? { writeControl } : {}) } })] };

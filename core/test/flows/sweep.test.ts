@@ -93,3 +93,12 @@ test("a named account, or a read not declared a sweep, runs once as one account"
   expect(one.kind).toBe("ok");
   expect(v.seen).toHaveLength(2);
 }, 30_000);
+
+test("a merged sweep too long for the model keeps every account's label and says how to read each alone", async () => {
+  const { v, call } = await setup();
+  v.state.answer = () => ({ status: 200, body: { mailbox: "x".repeat(12_000) } });
+  const r = await call("search", {});
+  const rows = r.kind === "ok" ? (r.result as { accounts: { account: string; more?: string }[] }).accounts : [];
+  expect(rows.map((x) => x.account).sort()).toEqual(["home", "work"]);
+  for (const x of rows) expect(x.more).toContain(`account "${x.account}"`);
+}, 30_000);

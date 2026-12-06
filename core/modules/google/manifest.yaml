@@ -103,6 +103,8 @@ connections:
       calendar_create_event:
         signs: description
         verify:
+          routes:
+          - "POST /calendar/v3/calendars/primary/events"
           format: json
           content:
             arg: description
@@ -110,6 +112,8 @@ connections:
       calendar_update_event:
         signs: description
         verify:
+          routes:
+          - "PATCH /calendar/v3/calendars/primary/events/[^/]+"
           format: json
           content:
             arg: description
@@ -117,16 +121,25 @@ connections:
       calendar_delete_event:
         none: cancelling sends Google's standard notice, which carries no text of the agent's
         verify:
+          routes:
+          - "DELETE /calendar/v3/calendars/primary/events/[^/]+"
           format: json
       calendar_respond:
         none: accepting or declining an invite carries no message text
         verify:
+          routes:
+          - "PATCH /calendar/v3/calendars/primary/events/[^/]+"
           format: json
       gmail_draft:
         none: a draft stays in the owner's own Drafts until the owner sends it; it reaches no one
         verify:
+          routes:
+          - "POST /gmail/v1/users/me/drafts"
           format: mime
           raw: /message/raw
+          content:
+            arg: body
+            at: text
           recipient:
             - arg: to
               at: To
@@ -137,6 +150,8 @@ connections:
       gmail_send:
         signs: body
         verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/send"
           format: mime
           raw: /raw
           recipient:
@@ -152,46 +167,73 @@ connections:
       gmail_label:
         none: changes labels or folders only; it sends no message
         verify:
+          routes:
+          - "POST /gmail/v1/users/me/threads/[^/]+/modify"
           format: json
       gmail_mark_read:
         none: changes labels or folders only; it sends no message
         verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/batchModify"
           format: json
       gmail_archive:
         none: changes labels or folders only; it sends no message
         verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/batchModify"
           format: json
       gmail_restore_to_inbox:
         none: changes labels or folders only; it sends no message
         verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/batchModify"
           format: json
       gmail_trash:
         none: changes labels or folders only; it sends no message
         verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/(batchModify|batchDelete)"
           format: json
       gmail_untrash:
         none: changes labels or folders only; it sends no message
         verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/batchModify"
           format: json
       docs_write:
         none: edits the owner's own document or file; it sends no message to a person
         verify:
+          routes:
+          - "POST /v1/documents"
+          - "POST /v1/documents/[^/]+:batchUpdate"
           format: json
       drive_create_file:
         none: edits the owner's own document or file; it sends no message to a person
         verify:
+          routes:
+          - "POST /upload/drive/v3/files"
           format: related
       sheets_write:
         none: edits the owner's own document or file; it sends no message to a person
         verify:
+          routes:
+          - "POST /v4/spreadsheets"
+          - "PUT /v4/spreadsheets/[^/]+/values/[^/]+"
+          - "POST /v4/spreadsheets/[^/]+/values/[^/]+:append"
           format: json
       slides_write:
         none: edits the owner's own document or file; it sends no message to a person
         verify:
+          routes:
+          - "POST /v1/presentations"
+          - "POST /v1/presentations/[^/]+:batchUpdate"
           format: json
       sheets_share:
         none: grants access; no message field, and the share never mails the person
         verify:
+          routes:
+          - "POST /drive/v3/files/[^/]+/permissions"
+          - "DELETE /drive/v3/files/[^/]+/permissions/[^/]+"
           format: json
           fixed:
             "?sendNotificationEmail": "false"
@@ -202,6 +244,11 @@ connections:
               - group
     attests: true
     accounts: many
+    no_effect:
+      - status:
+          - 412
+        doc: https://developers.google.com/workspace/calendar/api/guides/version-resources
+
     hosts:
       - gmail.googleapis.com
       - docs.googleapis.com
