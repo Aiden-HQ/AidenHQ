@@ -614,19 +614,20 @@ describe("Gmail writes", () => {
     expect(g.calls.some((c) => c.url.pathname === `${GM}/threads/t1/untrash`)).toBe(false);
   });
 
-  it("puts an archived thread back in the Inbox with an INBOX-only modify, and reads the labels back", async () => {
+  it("puts an archived thread back in the Inbox with an INBOX-only modify on each reviewed message, and reads the labels back", async () => {
     let modified = false;
     const g = google({ ...search("m1", "m2") });
     const impl = (async (input: string | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       const method = init?.method ?? "GET";
-      if (url.pathname === `${GM}/threads/t1` || url.pathname === `${GM}/threads/t1/modify`) {
-        g.calls.push({ method, url, ...(init?.body ? { body: JSON.parse(String(init.body)) as Record<string, unknown> } : {}) });
-        if (method === "POST") {
-          modified = true;
-          return Response.json({});
-        }
+      if (url.pathname === `${GM}/threads/t1`) {
+        g.calls.push({ method, url });
         return Response.json({ id: "t1", messages: [{ id: "m1" }, { id: "m2" }] });
+      }
+      if (url.pathname === `${GM}/messages/m1/modify` || url.pathname === `${GM}/messages/m2/modify`) {
+        g.calls.push({ method, url, ...(init?.body ? { body: JSON.parse(String(init.body)) as Record<string, unknown> } : {}) });
+        modified = true;
+        return Response.json({});
       }
       // The read-back reads each reviewed message's own labels: only after the modify does one carry INBOX.
       if (url.pathname === `${GM}/messages/m1` || url.pathname === `${GM}/messages/m2`) {
@@ -639,18 +640,25 @@ describe("Gmail writes", () => {
 
     expect(await ws.gmailRestoreToInbox("t1", ["m2", "m1"])).toMatchObject({ thread_id: "t1", restored: true });
 
-    const call = g.calls.find((c) => c.method === "POST")!;
-    expect(call.url.pathname).toBe(`${GM}/threads/t1/modify`);
-    // Adds INBOX only: TRASH, UNREAD and every other label stay as they are.
-    expect(call.body).toEqual({ addLabelIds: ["INBOX"] });
+    const writes = g.calls.filter((c) => c.method === "POST");
+    expect(writes.map((c) => c.url.pathname)).toEqual([`${GM}/messages/m2/modify`, `${GM}/messages/m1/modify`]);
+    // Adds INBOX only to each reviewed message: TRASH, UNREAD and every other label stay as they are. No threads.modify, which
+    // Gmail accepts on an archived thread without moving it.
+    expect(writes.map((c) => c.body)).toEqual([{ addLabelIds: ["INBOX"] }, { addLabelIds: ["INBOX"] }]);
+    expect(g.calls.some((c) => c.url.pathname === `${GM}/threads/t1/modify`)).toBe(false);
     const readBack = g.calls.filter((c) => c.method === "GET" && c.url.pathname.startsWith(`${GM}/messages/m`)).map((c) => c.url.pathname);
     expect(readBack).toEqual([`${GM}/messages/m2`, `${GM}/messages/m1`]);
-    expect(g.calls.filter((c) => c.url.pathname.startsWith(`${GM}/messages/m`)).every((c) => c.url.searchParams.get("format") === "metadata")).toBe(true);
+    expect(g.calls.filter((c) => c.method === "GET" && c.url.pathname.startsWith(`${GM}/messages/m`)).every((c) => c.url.searchParams.get("format") === "metadata")).toBe(true);
   });
 
   it("fails when the read-back shows the modify did not put INBOX back, rather than report a restore", async () => {
-    // Gmail answers threads.modify with 200 while leaving an archived thread archived; the read-back is what decides.
-    const g = google({ ...search("m1", "m2"), [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] }, [`POST ${GM}/threads/t1/modify`]: {} });
+    // Gmail answers a modify with 200 while leaving an archived thread archived; the read-back is what decides.
+    const g = google({
+      ...search("m1", "m2"),
+      [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] },
+      [`POST ${GM}/messages/m1/modify`]: {},
+      [`POST ${GM}/messages/m2/modify`]: {},
+    });
     const impl = (async (input: string | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       // Every reviewed message reads back without INBOX: the thread is still archived.
@@ -667,7 +675,12 @@ describe("Gmail writes", () => {
   });
 
   it("refuses a restore of a thread that gained a message since it was read", async () => {
-    const g = google({ ...search("m1", "m2"), [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] }, [`POST ${GM}/threads/t1/modify`]: {} });
+    const g = google({
+      ...search("m1", "m2"),
+      [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] },
+      [`POST ${GM}/messages/m1/modify`]: {},
+      [`POST ${GM}/messages/m2/modify`]: {},
+    });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
 
     await expect(ws.gmailRestoreToInbox("t1", ["m1"])).rejects.toThrow(/thread changed since you read it/);
