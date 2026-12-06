@@ -125,8 +125,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     } catch (err) {
       await host.apps.discard(a.name, a.gen);
       const now = prev?.address ? await d.port.status(a.name).catch(() => null) : null;
-      if (now && now.gen === prev?.gen && now.state === "running") {
-        await d.store.pool.query("update core.apps set address = $3 where workspace_id = $1 and name = $2 and gen = $4 and address is null", [d.ws, a.name, prev.address, prev.gen]);
+      if (now?.address && now.gen === prev?.gen && now.state === "running") {
+        await d.store.pool.query("update core.apps set address = $3 where workspace_id = $1 and name = $2 and gen = $4 and address is null", [d.ws, a.name, now.address, now.gen]);
       }
       throw err;
     }
@@ -162,13 +162,17 @@ export async function retireApps(d: Pick<AppsHost, "ws" | "store" | "port">): Pr
   for (const r of rows) {
     const name = String(r.name);
     const s = await d.port.status(name);
-    if (s?.state === "running") await d.port.stop(name, s.gen);
-    // Only while the app is still switched off, and never past the generation just stopped (a re-enabled app may have
-    // deployed a newer one meanwhile).
+    if (s?.state === "running") {
+      await d.port.stop(name, s.gen);
+      // The stopped generation leaves the gate, never a newer one a re-enabled app deployed meanwhile.
+      await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen <= $3", [d.ws, name, s.gen]);
+      continue;
+    }
+    // Nothing running: a leftover route goes, while the app is still switched off.
     await d.store.pool.query(
-      `update core.apps a set address = null where a.workspace_id = $1 and a.name = $2 and a.address is not null and ($3::int is null or a.gen <= $3)
+      `update core.apps a set address = null where a.workspace_id = $1 and a.name = $2 and a.address is not null
          and (not a.enabled or not exists (select 1 from core.modules m where m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled))`,
-      [d.ws, name, s?.gen ?? null],
+      [d.ws, name],
     );
   }
 }
