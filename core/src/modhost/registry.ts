@@ -30,7 +30,9 @@ export type Registry = {
   attests(connection: string): boolean;
   ownerOf(connection: string): LoadedModule | undefined;
 };
-export type ModuleDirs = { official: string; local?: string; thirdParty?: string[] };
+/** A module folder fetched at its pinned source (fetch.ts `pinnedRoots`), its manifest naming `name`; or why its source can't be had. */
+export type PinnedDir = { name: string; tier: "local" | "third-party" } & ({ dir: string } | { refused: string });
+export type ModuleDirs = { official: string; local?: string; thirdParty?: string[]; pinned?: PinnedDir[] };
 export type Bundles = { lib: string; out: string; sdk: string; builder: string };
 type Refused = { refused: string };
 
@@ -180,7 +182,7 @@ async function readModule(dir: string, tier: Tier, b: Bundles, sandbox: Sandbox 
   return typeof bundle === "string" ? { ...base, bundle } : bundle;
 }
 
-function folders(dirs: ModuleDirs): { dir: string; tier: Tier }[] {
+function folders(dirs: ModuleDirs): { dir: string; tier: Tier; pin?: string; refused?: string }[] {
   // Entries are read without following links: a link (even a broken one) is refused on its own, never aborting the rest.
   const children = (root: string | undefined) =>
     root && existsSync(root)
@@ -190,6 +192,7 @@ function folders(dirs: ModuleDirs): { dir: string; tier: Tier }[] {
     ...children(dirs.official).map((dir) => ({ dir, tier: "official" as const })),
     ...children(dirs.local).map((dir) => ({ dir, tier: "local" as const })),
     ...(dirs.thirdParty ?? []).map((dir) => ({ dir, tier: "third-party" as const })),
+    ...(dirs.pinned ?? []).map((p) => ("refused" in p ? { dir: "", tier: p.tier, pin: p.name, refused: p.refused } : { dir: p.dir, tier: p.tier, pin: p.name })),
   ];
 }
 
@@ -275,6 +278,11 @@ async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: T
   });
 }
 
+async function isOff(store: Store, ws: WorkspaceId, name: string): Promise<boolean> {
+  const { rows } = await store.pool.query("select enabled from core.modules where workspace_id = $1 and name = $2", [ws, name]);
+  return rows[0]?.enabled === false;
+}
+
 // Validates every manifest; one module's failure is its own status row and never stops the others.
 export async function loadModules(
   store: Store,
@@ -295,11 +303,14 @@ export async function loadModules(
   };
   for (const f of folders(dirs)) {
     const folder = f.dir.split("/").pop() ?? f.dir;
-    const r = await own(() => readModule(f.dir, f.tier, o.bundles, o.sandbox));
-    const name = "refused" in r ? folder : r.name;
+    const r = f.refused !== undefined ? { refused: f.refused } : await own(() => readModule(f.dir, f.tier, o.bundles, o.sandbox));
+    const name = "refused" in r ? (f.pin ?? folder) : r.name;
     let why = "refused" in r ? r.refused : undefined;
-    if (!why && "name" in r && r.name !== folder && f.tier !== "third-party") why = `manifest name ${r.name} differs from its folder ${folder}`;
+    if (!why && "name" in r && f.pin !== undefined && r.name !== f.pin) why = `manifest name ${r.name} differs from its pin ${f.pin}`;
+    if (!why && "name" in r && f.pin === undefined && r.name !== folder && f.tier !== "third-party") why = `manifest name ${r.name} differs from its folder ${folder}`;
     if (!why && (modules.has(name) || refused.has(name))) why = `another module is already named ${name}`;
+    // A module turned off (the settings `module` subject) is not started; its tools are retracted below.
+    if (!why && "name" in r && (await isOff(store, ws, name))) continue;
     if (!why && "name" in r) {
       const pub = await publishModule(store, ws, r);
       const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(r) : { ok: true as const };
@@ -308,11 +319,16 @@ export async function loadModules(
     }
     if (why) {
       refused.set(name, why);
-      if (!modules.has(name)) await refuseModule(store, ws, name, f.tier, why, "name" in r ? r.digest : sha256(f.dir));
+      if (!modules.has(name)) await refuseModule(store, ws, name, f.tier, why, "name" in r ? r.digest : sha256(f.dir || name));
     }
   }
+  // Nothing still recorded reaches a module that is off, wherever its folder is.
+  await store.pool.query(
+    "delete from core.tools t using core.connections c, core.modules m where m.workspace_id = $1 and not m.enabled and c.workspace_id = m.workspace_id and c.module = m.name and t.workspace_id = c.workspace_id and t.connection = c.name",
+    [ws],
+  );
   // A module loaded before whose folder is gone is refused too, so its connections and tools show it.
-  const { rows } = await store.pool.query("select name, tier from core.modules where workspace_id = $1 and state = 'loaded'", [ws]);
+  const { rows } = await store.pool.query("select name, tier from core.modules where workspace_id = $1 and state = 'loaded' and enabled", [ws]);
   for (const row of rows) {
     const name = String(row.name);
     if (modules.has(name) || refused.has(name)) continue;
