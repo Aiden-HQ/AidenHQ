@@ -38,6 +38,13 @@ test("every tool is described with its input schema, and every write declares a 
   }
 }, 60_000);
 
+test("the health check reads only /me, so it holds when mail access is declined", async () => {
+  m = await microsoftWorld();
+  m.vendor.state.answer = (r) => (path(r) === "/v1.0/me" ? { status: 200, body: { displayName: "Owner", mail: "owner@example.test" } } : { status: 403, body: { error: { code: "ErrorAccessDenied" } } });
+  expect(await m.call("account_info", {})).toMatchObject({ kind: "ok", result: { name: "Owner", email: "owner@example.test" } });
+  expect(await m.h.q("select tool from core.tools where connection = $1 and tool = 'account_info' and access = 'read'", [CONN])).toHaveLength(1);
+}, 60_000);
+
 test("a search reads Graph with the connection's credential and answers the mapped messages", async () => {
   m = await microsoftWorld();
   m.vendor.state.answer = () => ({ status: 200, body: { value: [{ id: "m1", conversationId: "c1", subject: "Lunch", from: { emailAddress: { address: "ann@example.test", name: "Ann" } }, receivedDateTime: "2026-12-01T10:00:00Z", bodyPreview: "lunch?" }] } });
