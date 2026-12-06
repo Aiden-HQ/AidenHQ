@@ -50,6 +50,12 @@ const Auth = z.union([
       scopes: z.strictObject({ always: z.array(z.string()), optional: z.record(z.string(), z.array(z.string())).optional() }),
       resource: z.boolean().optional(),
       device: z.boolean().optional(),
+      // A vendor's own sign-in dialect: how its scopes are joined (default a space), extra authorization parameters
+      // (Google's `access_type: offline` asks for a refresh token) and where its token answer nests the user's token
+      // (Slack's `authed_user`).
+      scope_separator: z.enum([" ", ","]).optional(),
+      authorize_params: z.record(z.string(), z.string()).optional(),
+      token_in: z.literal("authed_user").optional(),
       // Fixed endpoints for a vendor that publishes no discovery metadata (GitHub's device flow, Google over http);
       // without them they are discovered from the MCP address (RFC 9728, then RFC 8414).
       endpoints: z.strictObject({ authorize: z.url({ protocol: /^https$/ }), token: z.url({ protocol: /^https$/ }), device: z.url({ protocol: /^https$/ }).optional() }).optional(),

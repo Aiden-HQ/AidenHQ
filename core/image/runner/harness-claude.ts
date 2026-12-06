@@ -7,9 +7,11 @@ import { saveSession, startProcess, type Harness, type HarnessOpts, type Harness
 const TOOLS = ["Task", "Bash", "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep", "Skill", "ToolSearch", "TodoWrite"];
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
-// The prompt goes on stdin. The MCP config names the token by its env var, so no token is written to disk.
+// The prompt goes on stdin as a stream-json user line (the protocol that also takes steering messages mid-turn, which
+// `--replay-user-messages` acknowledges when consumed). The MCP config names the token by its env var, so no token is
+// written to disk.
 export function claudeArgv(spec: SessionSpec, mcpConfig: string, resume: string | null): string[] {
-  return ["claude", "-p", "--output-format", "stream-json", "--verbose", "--mcp-config", mcpConfig, "--strict-mcp-config", "--setting-sources", "",
+  return ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--replay-user-messages", "--verbose", "--mcp-config", mcpConfig, "--strict-mcp-config", "--setting-sources", "",
     "--tools", TOOLS.join(","), "--permission-mode", "bypassPermissions", "--model", spec.model, ...(EFFORTS.includes(spec.effort) ? ["--effort", spec.effort] : []), ...(resume ? ["--resume", resume] : [])];
 }
 
@@ -20,7 +22,7 @@ export const claude: Harness = {
   async run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> {
     const mcp = join(o.stateDir, "mcp.json");
     writeFileSync(mcp, JSON.stringify({ mcpServers: { aidenhq: { type: "http", url: `${spec.kernelUrl}/mcp`, headers: { Authorization: "Bearer ${AIDENHQ_SANDBOX_TOKEN}" } } } }), { mode: 0o600 });
-    const env = { ...process.env, CLAUDE_CONFIG_DIR: o.stateDir, ANTHROPIC_BASE_URL: `${spec.kernelUrl}/api`, ANTHROPIC_AUTH_TOKEN: o.token, AIDENHQ_SANDBOX_TOKEN: o.token, DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" };
+    const env = { ...process.env, CLAUDE_CONFIG_DIR: o.stateDir, ANTHROPIC_BASE_URL: `${spec.kernelUrl}/api`, ANTHROPIC_AUTH_TOKEN: o.token, AIDENHQ_SANDBOX_TOKEN: o.token, DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_MAX_RETRIES: "20" };
     let session: string | null = o.resume;
     const outcome: { r: { final: string; error: boolean } | null } = { r: null };
     const proc = startProcess(claudeArgv(spec, mcp, o.resume), {
@@ -35,13 +37,17 @@ export const claude: Harness = {
           return;
         }
         if (e.type === "system" && e.subtype === "init" && e.session_id) saveSession(o.stateDir, (session = e.session_id));
-        if (e.type === "result") outcome.r = { final: String(e.result ?? "") || (e.errors ?? []).map(String).join("; "), error: e.is_error === true || e.subtype !== "success" };
+        if (e.type === "result") {
+          // The turn is over: closing stdin ends the stream-json session so the process exits.
+          proc.child.stdin?.end();
+          outcome.r = { final: String(e.result ?? "") || (e.errors ?? []).map(String).join("; "), error: e.is_error === true || e.subtype !== "success" };
+        }
         if (e.type === "assistant") {
           for (const c of e.message?.content ?? []) if (c.type === "tool_use" && c.name) o.progress(c.name);
         }
       },
     });
-    proc.child.stdin?.end(o.prompt);
+    proc.child.stdin?.write(`${JSON.stringify({ type: "user", message: { role: "user", content: o.prompt } })}\n`);
     const code = await proc.exited;
     if (proc.timedOut()) return { exit: "timeout", final: "", session };
     if (outcome.r === null) return { exit: "failed", final: `claude exited (${code}) without a result`, session };

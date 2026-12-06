@@ -1,17 +1,18 @@
 import { normalize, resolve, sep } from "node:path";
 
-// The kernel's one HTTP listener (one origin): modules register routes on it (sign-in, webhooks), then the web's static
-// files answer, then the Board's handler takes everything else. It binds loopback by default. Bodies are capped per
-// path, and an unexpected error answers 500 without detail.
+// The kernel's one HTTP listener (one origin): modules register routes on it (sign-in, webhooks in phase 4, the
+// sandbox's box routes), then the web's static files answer, then the Board's handler takes everything else. It binds
+// loopback by default. A registered route's body is capped (64 KiB unless the route asks for more); what reaches the
+// static files or the catch-all is capped per path. An unexpected error answers 500 without detail.
 
 export type HttpOptions = {
   port: number;
   hostname?: string;
   // The built web (`core/web/dist`); absent or unbuilt, only routes and the catch-all answer.
   webDir?: string;
-  // Request bodies above this many bytes are refused before a handler reads them.
+  // Request bodies the catch-all takes are refused above this many bytes before a handler reads them.
   maxBodyBytes?: number;
-  // Paths that take a larger body (uploads), each with its own bound.
+  // Catch-all paths that take a larger body (uploads), each with its own bound.
   largeBodies?: { path: RegExp; maxBytes: number }[];
   // Seconds a quiet connection is kept (Bun's default 10); an event stream is never cut for being quiet.
   idleTimeout?: number;
@@ -21,9 +22,13 @@ export type HttpOptions = {
   headers?: Record<string, string>;
 };
 export type Handler = (req: Request, params: Record<string, string>) => Response | Promise<Response>;
+export type Method = "GET" | "POST" | "DELETE";
+// `maxBody`: the route's body limit in bytes. `stream`: the answer may stay silent for long stretches (a model's
+// reasoning), so the connection's idle timeout is off for it.
+type RouteOpts = { maxBody?: number; stream?: boolean };
 type CatchAll = (req: Request) => Promise<Response>;
 export type Http = {
-  route(method: "GET" | "POST", pattern: string, h: Handler): void;
+  route(method: Method, pattern: string, h: Handler, o?: RouteOpts): void;
   // What answers a request no route or static file took; one per listener.
   catchAll(h: CatchAll): void;
   readonly port: number;
@@ -32,9 +37,13 @@ export type Http = {
   stop(): Promise<void>;
 };
 
-const MAX_BODY = 1024 * 1024;
+const MAX_BODY = 64 * 1024;
+// The most any registered route may ask for: a box's model call (the launcher's own limit).
+const SERVER_MAX = 32 * 1024 * 1024;
+// What the catch-all takes unless its path is a large one.
+const CATCH_ALL_BODY = 1024 * 1024;
 const NOT_STATIC = /^\/(?:api|v1|mcp|oauth2|\.well-known|c)\//;
-type Route = { method: string; parts: string[]; h: Handler };
+type Route = { method: string; parts: string[]; h: Handler; maxBody: number; stream: boolean };
 
 // `/c/:connection/auth/start`: a `:name` segment matches one non-empty path segment.
 function match(parts: string[], path: string): Record<string, string> | undefined {
@@ -51,19 +60,21 @@ function match(parts: string[], path: string): Record<string, string> | undefine
   return params;
 }
 
-// The request with its body read up to `max` bytes, or undefined past it. A declared length is checked unread.
-async function within(req: Request, max: number): Promise<Request | undefined> {
+const tooLarge = (max: number) => new Response(`a request to this route is at most ${max} bytes`, { status: 413 });
+
+// The request with its body held to `max`: a declared length is checked up front, a chunked body is read up to it.
+async function capped(req: Request, max: number): Promise<Request | Response> {
   const declared = req.headers.get("content-length");
-  if (declared !== null) return Number(declared) <= max ? req : undefined;
+  if (declared !== null) return Number(declared) > max ? tooLarge(max) : req;
   if (!req.body) return req;
   const chunks: Uint8Array[] = [];
-  let n = 0;
+  let size = 0;
   for await (const c of req.body) {
-    n += c.byteLength;
-    if (n > max) return undefined;
+    size += c.byteLength;
+    if (size > max) return tooLarge(max);
     chunks.push(c);
   }
-  return new Request(req, { body: Buffer.concat(chunks) });
+  return new Request(req.url, { method: req.method, headers: req.headers, body: Buffer.concat(chunks), signal: req.signal });
 }
 
 export function startHttp(o: HttpOptions): Http {
@@ -83,27 +94,14 @@ export function startHttp(o: HttpOptions): Http {
     const f = Bun.file(file);
     return (await f.exists()) ? new Response(f, { headers: o.headers ?? {} }) : undefined;
   };
-  const routed = async (req: Request, path: string): Promise<Response | undefined> => {
-    for (const r of routes) {
-      if (r.method !== req.method) continue;
-      let params;
-      try {
-        params = match(r.parts, path);
-      } catch {
-        return new Response("bad path", { status: 400 });
-      }
-      if (params) return r.h(req, params);
-    }
-    return undefined;
-  };
-  const small = o.maxBodyBytes ?? MAX_BODY;
+  const small = o.maxBodyBytes ?? CATCH_ALL_BODY;
   const large = o.largeBodies ?? [];
   const slow = o.slowPaths ?? [];
   const hostname = o.hostname ?? "127.0.0.1";
   const server = Bun.serve({
     port: o.port,
     hostname,
-    maxRequestBodySize: Math.max(small, ...large.map((l) => l.maxBytes)),
+    maxRequestBodySize: Math.max(SERVER_MAX, small, ...large.map((l) => l.maxBytes)),
     ...(o.idleTimeout === undefined ? {} : { idleTimeout: o.idleTimeout }),
     async fetch(req, srv) {
       const path = new URL(req.url).pathname;
@@ -111,9 +109,23 @@ export function startHttp(o: HttpOptions): Http {
         // Set before the handler runs: the idle cut also counts while a reply is being worked out.
         const seconds = slow.find((l) => l.path.test(path))?.seconds;
         if (seconds !== undefined) srv.timeout(req, seconds);
-        const bounded = await within(req, large.find((l) => l.path.test(path))?.maxBytes ?? small);
-        if (!bounded) return Response.json({ code: "too_large", why: "the request body is too large" }, { status: 413 });
-        const res = (await routed(bounded, path)) ?? (await asset(bounded, path)) ?? (rest ? await rest(bounded) : new Response("not found", { status: 404 }));
+        for (const r of routes) {
+          if (r.method !== req.method) continue;
+          let params;
+          try {
+            params = match(r.parts, path);
+          } catch {
+            return new Response("bad path", { status: 400 });
+          }
+          if (!params) continue;
+          const held = await capped(req, r.maxBody);
+          if (held instanceof Response) return held;
+          if (r.stream) srv.timeout(req, 0);
+          return await r.h(held, params);
+        }
+        const held = await capped(req, large.find((l) => l.path.test(path))?.maxBytes ?? small);
+        if (held instanceof Response) return Response.json({ code: "too_large", why: "the request body is too large" }, { status: 413 });
+        const res = (await asset(held, path)) ?? (rest ? await rest(held) : new Response("not found", { status: 404 }));
         // Its own pings keep it alive; the listener's idle cut would end it before the first.
         if (res.headers.get("content-type")?.startsWith("text/event-stream")) srv.timeout(req, 0);
         return res;
@@ -125,10 +137,12 @@ export function startHttp(o: HttpOptions): Http {
   });
   const port = server.port ?? o.port;
   return {
-    route(method, pattern, h) {
+    route(method, pattern, h, opts = {}) {
       const parts = pattern.split("/");
       if (routes.some((r) => r.method === method && r.parts.join("/") === parts.join("/"))) throw new Error(`http: ${method} ${pattern} is already registered`);
-      routes.push({ method, parts, h });
+      const maxBody = opts.maxBody ?? MAX_BODY;
+      if (maxBody > SERVER_MAX) throw new Error(`http: ${pattern} asks for ${maxBody} bytes, over the listener's ${SERVER_MAX}`);
+      routes.push({ method, parts, h, maxBody, stream: opts.stream === true });
     },
     catchAll(h) {
       if (rest) throw new Error("http: the catch-all is already set");
