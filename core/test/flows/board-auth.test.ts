@@ -226,6 +226,7 @@ test("a native MCP client authorizes and calls a tool", async () => {
   // A second consent row for the same client (overlapping first approvals) goes with it.
   await b.w.db.owner.tx((tx) => tx.query(`insert into auth.oauth_consent ("clientId", "userId", scopes, "createdAt", "updatedAt") select "clientId", "userId", scopes, now(), now() from auth.oauth_consent`));
   expect((await b.post(`/api/mcp-clients/${clients[0].id}`, cookie, {}, "DELETE")).status).toBe(200);
+  expect((await (await b.at("/api/mcp-clients", { headers: { cookie } })).json()).clients).toEqual([]);
   expect((await callMcp(b, token)).status).toBe(401);
   // A code consented to before the client was revoked gets no use after it.
   const late = await mcpToken(b, cookie, async () => {
