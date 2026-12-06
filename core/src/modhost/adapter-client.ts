@@ -5,11 +5,11 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { argsDigest, AUTH_META, SEND_AUTH_TTL_MS, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer } from "@aidenhq/core-sdk/adapter";
+import { argsDigest, AUTH_META, canonicalJson, SEND_AUTH_TTL_MS, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer } from "@aidenhq/core-sdk/adapter";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { agentSignature, canonical, SYSTEM_SIGNER, type Executor } from "../writes/index.ts";
+import { agentSignature, SYSTEM_SIGNER, type Executor } from "../writes/index.ts";
 import type { Vault } from "./moddb.ts";
 
 /** Where a connection's adapter listens; the updater places adapters in phase 7, tests and the dev host pass their own. */
@@ -135,7 +135,7 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
     // The adapter runs the logical args itself; a write approved as a rendered request would run something else.
     if (row.rendered !== null) return { error: `${w.connection} sends the signed args, not a rendered request: nothing was sent` };
     const digest = createHash("sha256")
-      .update(canonical({ connection: row.connection, tool: row.tool, account: undefined, args: row.args, rendered: undefined }))
+      .update(canonicalJson({ connection: row.connection, tool: row.tool, account: undefined, args: row.args, rendered: undefined }))
       .digest("hex");
     if (digest !== row.digest) return { error: "the write changed after it was recorded: nothing was sent" };
     // The signer the write was signed as (writes' `request`), so the adapter checks the signed field independently; an

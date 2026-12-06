@@ -17,7 +17,8 @@
     "test:sandbox": "bun test --timeout 180000 ./test/sandbox/",
     "test:modules": "bun test ./scripts/ ./test/gate/",
     "bench": "bun test ./test/bench/",
-    "eval": "bun run evals/run.ts"
+    "eval": "bun run evals/run.ts",
+    "parity": "bun run evals/parity.ts"
   },
   "dependencies": {
     "@aidenhq/core-sdk": "workspace:*",
