@@ -70,8 +70,9 @@ test("a module off at start starts when the owner turns it on", async () => {
   expect(host.registry.modules.has("probe")).toBe(false);
   const now = (await second.settings.read(w.ws, [subject]))[0];
   await second.settings.ownerSave(w.ws, w.ownerId, [{ subject, value: { on: true }, base: now?.rev ?? 0 }], "board");
-  await until("the module starts", async () => host.workers.workerOf("probe") === "official" && host.registry.modules.has("probe"));
+  const subs = async () => (await w.q("select handler from core.subscriptions where workspace_id = $1 and module = 'probe'", [w.ws])).map((x) => x.handler);
+  await until("the module starts", async () => host.workers.workerOf("probe") === "official" && host.registry.modules.has("probe") && (await subs()).length === 1);
   const r = await host.workers.invoke("probe", "tool:probe.run", { steps: [] }, 10_000, { bound: { connection: "probe", account: "default" } });
   expect(r).toMatchObject({ ok: true });
-  expect((await w.q("select handler from core.subscriptions where workspace_id = $1 and module = 'probe'", [w.ws])).map((x) => x.handler)).toEqual(["on_note"]);
+  expect(await subs()).toEqual(["on_note"]);
 }, 60_000);

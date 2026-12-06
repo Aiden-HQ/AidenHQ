@@ -56,9 +56,10 @@ export function workerSourceCalls(host: ModuleHost): SourceCalls {
 
 // Every source a loaded module declares, read through its `decl` op (untrusted: `applySchema` validates it) and applied.
 // A module whose declaration is refused is logged and left out; the rest load.
-export async function hostSources(host: ModuleHost, schema: SchemaDeps, ws: WorkspaceId): Promise<LoadedSource[]> {
+export async function hostSources(host: ModuleHost, schema: SchemaDeps, ws: WorkspaceId, only?: string[]): Promise<LoadedSource[]> {
   const out: LoadedSource[] = [];
   for (const m of host.registry.modules.values()) {
+    if (only && !only.includes(m.name)) continue;
     for (const [name, entry] of Object.entries(m.manifest.sources ?? {})) {
       try {
         const r = DeclResult.parse(ok(`source ${name}.decl`, await host.workers.invoke(m.name, `source:${name}.decl`, {}, DECL_MS)));

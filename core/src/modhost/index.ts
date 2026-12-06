@@ -1,7 +1,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { recordNotice, type OwnerNotice } from "../events/index.ts";
+import { read as readEvents, recordNotice, type OwnerNotice } from "../events/index.ts";
 import type { AttemptRef, Authority, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { authorize, authorizeAgent, holds, type LimitsOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
@@ -15,7 +15,7 @@ import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
-import { codeRefused, KERNEL_DIGEST, loadModules, readNamed, refuseModule, publishModule, retractModule, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { codeRefused, loadModules, publishOrder, readNamed, refuseModule, publishModule, retractModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
@@ -229,6 +229,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // Where modules are read from now: the folders, with every enabled module's saved pin ahead of them.
   const dirsNow = async (): Promise<ModuleDirs> => ({ ...o.dirs, pinned: [...(await pinnedNow()), ...(o.dirs.pinned ?? [])] });
   const bundles = { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname };
+  // Where the event log stood before the load: a module revision from here on is applied live (`converge`).
+  const headBefore = z.coerce.bigint().parse((await store.pool.query("select coalesce((select position from events.heads where workspace_id = $1), 0) as p", [o.ws])).rows[0]?.p);
   const registry = await loadModules(store, o.ws, await dirsNow(), {
     settings: o.settings ?? declared,
     bundles,
@@ -287,58 +289,100 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     publishing = run.catch(() => undefined);
     return run;
   };
-  // A module turned off: its code leaves its worker (the rest of that worker keeps serving), and nothing recorded
-  // reaches it any more, as for a module off at start.
+  // A module turned off: nothing recorded reaches it any more, as for a module off at start, and its code leaves its
+  // worker (the rest of that worker keeps serving). Leaving the registry last, so a failed step is redone on a retry.
   const unpublish = (m: LoadedModule) => {
     const run = publishing.then(async () => {
+      await store.tx((tx) => retractModule(tx, o.ws, m.name));
+      const rest = new Map([...registry.modules].filter(([n]) => n !== m.name));
+      await settleDeclarations(store, o.ws, rest, decl.seed);
       const { bundle: _code, ...bare } = m;
       const code = await workers.stage(bare);
       if ("refused" in code) throw new Error(`modhost: stopping module ${m.name}'s code failed: ${code.refused}`);
       code.commit();
       registry.modules.delete(m.name);
       skills = skillIndex();
-      await store.tx((tx) => retractModule(tx, o.ws, m.name));
       await apps.reconcile();
     });
     publishing = run.catch(() => undefined);
     return run;
   };
-  // The owner's on/off and pin (the `module` subject a `module.changed` revision writes): the host converges on its
-  // rows. A module whose row changed since this host last read it is stopped, or read again from its folder or pin
-  // as a load reads it and published; one refused keeps its reason on its row. Answers the modules it changed.
-  const rowKey = (r: { enabled: unknown; source: unknown }) => JSON.stringify([r.enabled === true, r.source ?? null]);
-  const ModRow = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), enabled: z.boolean(), source: z.unknown() });
-  const modRows = async () => (await store.pool.query("select name, tier, enabled, source from core.modules where workspace_id = $1 and digest <> $2", [o.ws, KERNEL_DIGEST])).rows.map((r) => ModRow.parse(r));
-  const seen = new Map((await modRows()).map((r) => [r.name, rowKey(r)]));
+  // The owner's on/off and pin (`module.changed`, which every `module` revision appends): the host reads those events
+  // from where it stood before its load and converges each named module on its row now. A module turned on, or pinned
+  // elsewhere, is read again as a load reads it and published (several in the loader's order); one refused keeps its
+  // reason on its row, and a refused new pin leaves the running revision as it was. A module with a foreign runtime
+  // (`services`) changes at the next start, beside its container. Answers the modules it started or stopped; one that
+  // failed is tried again on the next pass.
+  const ModRow = z.object({ tier: z.enum(["official", "local", "third-party"]), enabled: z.boolean(), source: z.unknown() });
+  const pinKey = (source: unknown) => JSON.stringify(source ?? null);
+  const loadedPin = new Map<string, string>();
+  for (const r of (await store.pool.query("select name, source from core.modules where workspace_id = $1 and name = any($2)", [o.ws, [...registry.modules.keys()]])).rows) loadedPin.set(String(r.name), pinKey(r.source));
+  let cursor = headBefore;
+  const retry = new Set<string>();
   let converging: Promise<unknown> = Promise.resolve();
   const converge = () => {
     const run = converging.then(async () => {
-      const changed: string[] = [];
-      for (const r of await modRows()) {
-        if (seen.get(r.name) === rowKey(r)) continue;
-        seen.set(r.name, rowKey(r));
-        changed.push(r.name);
-        const live = registry.modules.get(r.name);
-        if (!r.enabled) {
-          if (live) await unpublish(live);
-          continue;
+      const names = new Set(retry);
+      retry.clear();
+      for (;;) {
+        const page = await store.tx((tx) => readEvents(tx, o.ws, cursor, { kinds: ["module.changed"], limit: 500 }));
+        for (const e of page.rows) {
+          const m = z.object({ module: z.string() }).safeParse(e.body);
+          if (m.success) names.add(m.data.module);
+          cursor = e.position;
         }
-        // Turned on, or pinned elsewhere: read from disk again, never a cached revision; a refused new pin leaves the
-        // running revision as it was.
-        const found = await readNamed(store, o.ws, await dirsNow(), r.name, { bundles, sandbox });
-        const why = !found ? "no module folder or pinned source holds it" : found.why;
-        const res = found?.module && !why ? await publish(found.module) : { refused: why ?? "it could not be read" };
-        if (!("refused" in res)) registry.refused.delete(r.name);
-        else if (live) console.error(`modhost: module ${r.name}'s new source is refused, its running revision stays: ${res.refused}`);
-        else {
-          registry.refused.set(r.name, res.refused);
-          await refuseModule(store, o.ws, r.name, found?.tier ?? r.tier, res.refused, found?.digest);
+        if (page.rows.length < 500) break;
+      }
+      const changed: string[] = [];
+      const starting: LoadedModule[] = [];
+      for (const name of [...names].sort()) {
+        try {
+          const row = ModRow.safeParse((await store.pool.query("select tier, enabled, source from core.modules where workspace_id = $1 and name = $2", [o.ws, name])).rows[0]);
+          const live = registry.modules.get(name);
+          if (live?.manifest.services) continue;
+          if (!row.success || !row.data.enabled) {
+            if (live) {
+              await unpublish(live);
+              loadedPin.delete(name);
+              changed.push(name);
+            }
+            continue;
+          }
+          if (live && loadedPin.get(name) === pinKey(row.data.source)) continue;
+          const found = await readNamed(store, o.ws, await dirsNow(), name, { bundles, sandbox });
+          if (found?.module?.manifest.services) continue;
+          if (found?.module && !found.why) starting.push(found.module);
+          else await refused(name, found?.tier ?? row.data.tier, found?.why ?? "no module folder or pinned source holds it", found?.digest);
+        } catch (err) {
+          retry.add(name);
+          console.error(`modhost: module ${name} did not converge on its row; it is tried again`, err);
+        }
+      }
+      for (const m of publishOrder(starting)) {
+        try {
+          const res = await publish(m);
+          if ("refused" in res) await refused(m.name, m.tier, res.refused, m.digest);
+          else {
+            const row = (await store.pool.query("select source from core.modules where workspace_id = $1 and name = $2", [o.ws, m.name])).rows[0];
+            loadedPin.set(m.name, pinKey(row?.source));
+            registry.refused.delete(m.name);
+            changed.push(m.name);
+          }
+        } catch (err) {
+          retry.add(m.name);
+          console.error(`modhost: module ${m.name} did not start; it is tried again`, err);
         }
       }
       return changed;
     });
     converging = run.catch(() => undefined);
     return run;
+  };
+  // A module that can't start: a running one keeps its revision, one not running records why on its row.
+  const refused = async (name: string, tier: LoadedModule["tier"], why: string, digest?: string) => {
+    if (registry.modules.has(name)) return console.error(`modhost: module ${name}'s new source is refused, its running revision stays: ${why}`);
+    registry.refused.set(name, why);
+    await refuseModule(store, o.ws, name, tier, why, digest);
   };
   const fns = new Map<string, HostFn>();
   const ops = opNamespaces();

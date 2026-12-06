@@ -1,0 +1,32 @@
+import type { ModuleHost } from "../modhost/index.ts";
+import type { Store } from "../store/index.ts";
+
+/**
+ * The owner's module on/off applied while the kernel runs: each settings notice (and the scheduler's pass, the
+ * backstop) has the host converge on the `module.changed` revisions since its load, then `changed` gets the modules it
+ * started or stopped. One pass at a time; the first runs as soon as the listener is up, so nothing saved during the
+ * load is missed. `close` waits for the pass in flight.
+ */
+export async function startModuleConvergence(store: Store, host: ModuleHost, changed: (modules: string[]) => Promise<void>) {
+  let running: Promise<void> = Promise.resolve();
+  let closed = false;
+  const pass = async () => {
+    if (closed) return;
+    const names = await host.converge();
+    if (names.length) await changed(names);
+  };
+  const kick = (): Promise<void> => {
+    running = running.then(pass).catch((err: unknown) => console.error("modhost: converging the modules on their revisions failed", err));
+    return running;
+  };
+  const sub = await store.listen("core_settings", { notify: (ws) => void (ws === host.registry.ws && kick()), reconnected: () => void kick() });
+  void kick();
+  return {
+    kick,
+    async close() {
+      closed = true;
+      await sub.close();
+      await running;
+    },
+  };
+}

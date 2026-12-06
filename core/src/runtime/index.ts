@@ -18,6 +18,7 @@ import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type Revi
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import { bindSourceHostFns, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
+import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
 
 export type { BoardOpts } from "./board.ts";
@@ -118,7 +119,7 @@ const loadedModules: SourceNeeds = {
     return rows[0]?.bulk_ingest === true;
   },
   async enabled(tx, ws) {
-    const { rows } = await tx.query("select name from core.modules where workspace_id = $1 and state = 'loaded' and enabled", [ws]);
+    const { rows } = await tx.query("select name from core.modules where workspace_id = $1 and state = 'loaded'", [ws]);
     return { features: rows.map((r) => String(r.name)), appSources: await appSources(tx, ws) };
   },
 };
@@ -333,13 +334,17 @@ export async function startCore(
         )
       : undefined;
   if (host) await syncSubscribers(store, host.registry.ws, host);
-  // A module turned on or off (a `module.changed` revision) starts or stops on the next settings notice, and its
-  // subscriptions follow; the scheduler's reconcile pass is the backstop.
-  const convergeModules = async () => {
-    if (host && (await host.converge()).length) await syncSubscribers(store, host.registry.ws, host);
+  // A module the owner turned on or off: its subscriptions follow, and its sources where a source runner runs.
+  const modulesChanged = async (changed: string[]) => {
+    if (!host) return;
+    await syncSubscribers(store, host.registry.ws, host);
+    if (!runSources || !schemaDeps || deps.sources) return;
+    for (const [k, s] of sourceList) if (changed.includes(s.module)) sourceList.delete(k);
+    for (const l of await hostSources(host, schemaDeps, host.registry.ws, changed)) {
+      const { summon, ...rest } = l;
+      sourceList.set(l.decl.name, summon && !reactionAllowed(host, l) ? rest : l);
+    }
   };
-  const converging = () => void convergeModules().catch((err: unknown) => console.error("modhost: converging the modules on their rows failed", err));
-  const modulesSub = host ? await store.listen("core_settings", { notify: (ws) => ws === host.registry.ws && converging(), reconnected: converging }) : undefined;
   const router = startRouter({ ...work, store, summonOf, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE) });
   // The lease keeper starts a source's `listen`, which takes vendor traffic: a held kernel starts none (it opens with the writers).
   const gatedListeners = sd ? gateListeners(sd) : undefined;
@@ -348,6 +353,7 @@ export async function startCore(
     const scheduler = startScheduler(store, work, {
       reconcile: async () => {
         await reconcileSpend(store, deps.trueUp);
+        await modulesLive?.kick();
         await w.reconcileSends();
         // A module the owner switched off or on: its apps' source grants and credentials follow on this pass (its app
         // calls stopped at once); hourly as well, as a backstop.
@@ -356,7 +362,6 @@ export async function startCore(
           const seen = String(rows[0]?.f);
           if (modulesSeen === undefined) modulesSeen = seen;
           else if (seen !== modulesSeen || Date.now() - lastAppsReconcile >= SOURCES_RECONCILE_MS) {
-            if (seen !== modulesSeen) await convergeModules().catch((err: unknown) => console.error("modhost: converging the modules on their rows failed", err));
             // Recorded only once it succeeds, so a failed pass is retried on the next one.
             const ok = await host.apps.reconcile().then(
               () => true,
@@ -391,11 +396,24 @@ export async function startCore(
     const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()] }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) } });
     return { scheduler, consumer, hostApply: startHostApply(store, ports, deps.updater, { now: base.now }) };
   };
+  // Behind the reopen gate with the other writers: a held kernel starts or stops no module.
+  let modulesLive: Awaited<ReturnType<typeof startModuleConvergence>> | undefined;
+  const startModulesLive = async () => {
+    if (host && !closing) modulesLive = await startModuleConvergence(store, host, modulesChanged);
+  };
   // Held: no scheduler pass, no reconcile (it settles sends) and no subscription position moves until the reopen row exists.
   let writers: ReturnType<typeof startWriters> | undefined;
   let closing = false;
-  if (deps.reopen) void opened.then(() => void (!closing && (writers = startWriters())), (err: unknown) => console.error("runtime: waiting for the reopen failed", err));
-  else writers = startWriters();
+  if (deps.reopen)
+    void opened.then(async () => {
+      if (closing) return;
+      writers = startWriters();
+      await startModulesLive();
+    }).catch((err: unknown) => console.error("runtime: waiting for the reopen failed", err));
+  else {
+    writers = startWriters();
+    await startModulesLive();
+  }
   const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
   const http = listen ? startHttp({ ...listen, ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}) }) : undefined;
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session, ...(deps.probeKey ? { probeKey: deps.probeKey } : {}) });
@@ -478,7 +496,7 @@ export async function startCore(
       await writers?.scheduler.close();
       await sourcesReconciling;
       await started.close();
-      await modulesSub?.close();
+      await modulesLive?.close();
       await host?.stop();
       await reader?.close();
       await store.close();

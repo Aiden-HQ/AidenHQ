@@ -293,7 +293,7 @@ export async function refuseModule(store: Store, ws: WorkspaceId, name: string, 
 // connection, a contribution's point), names in order otherwise; a cycle falls back to name order.
 const TIER_RANK: Record<Tier, number> = { official: 0, local: 1, "third-party": 2 };
 
-function publishOrder(mods: LoadedModule[]): LoadedModule[] {
+export function publishOrder(mods: LoadedModule[]): LoadedModule[] {
   const owner = new Map<string, string>();
   for (const m of mods) {
     for (const k of Object.keys(m.manifest.agents ?? {})) owner.set(`agent:${k}`, m.name);
@@ -417,9 +417,21 @@ export async function readNamed(store: Store, ws: WorkspaceId, dirs: ModuleDirs,
     const claims = f.pin ?? (f.tier === "third-party" ? undefined : (f.dir.split("/").pop() ?? f.dir));
     if (claims !== undefined && claims !== name) continue;
     const got = await readFolder(f, o, kernel);
+    // The folder that claims the name decides, even when its manifest names another module.
+    if (claims === name) return got.name === name ? got : { ...got, name, why: got.why ?? `its folder holds module ${got.name}` };
     if (got.name === name) return got;
   }
   return undefined;
+}
+
+/** Every module agent's grants and the recipes seeded again against the modules running now: none reach a module that left. */
+export async function settleDeclarations(store: Store, ws: WorkspaceId, modules: Map<string, LoadedModule>, seed: DeclOpts["seed"]): Promise<void> {
+  await store.tx(async (tx) => {
+    await lockDeclarations(tx, ws);
+    const settled = { tx, ws, all: modules, admitted: modules, settled: true };
+    await seedGrants(settled, seed);
+    await refreshRecipes(settled);
+  });
 }
 
 /** A module turned off keeps nothing that reaches it: no tools, schedules, prompts or agents. */
@@ -491,12 +503,7 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     await refuseModule(store, ws, name, TierName.parse(row.tier), "its folder is gone");
   }
   // Grants seeded while a module that later refused was still in the load are retracted here.
-  await store.tx(async (tx) => {
-    await lockDeclarations(tx, ws);
-    const settled = { tx, ws, all: modules, admitted: modules, settled: true };
-    await seedGrants(settled, o.decl.seed);
-    await refreshRecipes(settled);
-  });
+  await settleDeclarations(store, ws, modules, o.decl.seed);
   // Read from the live map, so a published revision's connections are served at once.
   const ownerOf = (c: string) => {
     const m = [...modules.values()].find((x) => x.manifest.connections && Object.hasOwn(x.manifest.connections, c));
