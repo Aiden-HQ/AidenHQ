@@ -1,0 +1,5 @@
+*
+!sdk
+!modules/telegram/adapter
+**/node_modules
+**/test
