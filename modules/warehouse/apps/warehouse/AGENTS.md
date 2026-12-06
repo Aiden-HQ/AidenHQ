@@ -34,9 +34,9 @@ apps-mcp's `sql/sources.sql` (idempotent; it runs it from each source module's `
 - A warehouse deployed before the scheduled dumps were removed keeps its `backup` container and its old dumps until its
   next approved redeploy. The old sidecar and its volume are retired only on a host that still has
   `app-warehouse_backups`: the one-time cleanup in `docs/operations/migrate-host.md` (section 0) checks the volume first,
-  then takes a dump with `ops/warehouse-dump.sh`, checks that its file is in `data/dumps/`, and removes the sidecar and
-  the volume. Skip the dump when the volume is already gone, because publishing it would delete older `warehouse*.dump`
-  files that are then the only local recovery point.
+  takes a dump in `ops/warehouse-dump.sh`'s non-rotating `take` mode (the default publish deletes older
+  `warehouse*.dump` files, which on a host whose volume is gone are the only local recovery point), keeps it in
+  `data/dumps/`, then removes the sidecar and the volume.
 - Restore (stateful; needs the owner's "apply"). Dump first, then from the checkout:
   first start the warehouse once on the new host (init creates the base roles) and let apps-mcp's first tick run, so each
   source's writer and each app's login exist (a dump carries no cluster roles), then

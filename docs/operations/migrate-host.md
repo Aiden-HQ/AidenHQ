@@ -75,21 +75,24 @@ Not moved:
 - **Pick the window.** Pick a time when no long Engineer job or app deploy is expected, and tell the people who use
   the apps.
 - **One-time: remove the warehouse's retired backup sidecar and volume** (since #2898, before step 6 copies the app
-  volumes, so the old dumps are not carried over). Check the retired volume first. `ops/warehouse-dump.sh` publishes
-  the dump and rotates, deleting the older `warehouse*.dump` files, so on a host where the volume is already gone it
-  would replace the local recovery point for nothing. Only a host that still has `app-warehouse_backups` takes the
-  fresh dump, confirms the file this run wrote is in `data/dumps/`, then stops the sidecar and removes its volume:
+  volumes, so the old dumps are not carried over). Check the retired volume first. The default `ops/warehouse-dump.sh`
+  publishes and rotates, deleting the older `warehouse*.dump` files, so on a host where the volume is already gone it
+  would replace the local recovery point for nothing (and even on a host that still has the volume it would replace
+  the pre-upgrade dump this migration may need). Only a host that still has `app-warehouse_backups` takes a fresh dump
+  in the script's non-rotating `take` mode, keeps it in `data/dumps/`, then stops the sidecar and removes its volume:
 
   ```sh
   cd ~/aidenhq
   set -a; . ./.env; set +a   # a bare shell has not exported AIDENHQ_SECRETS_DIR
   if docker volume inspect app-warehouse_backups >/dev/null 2>&1; then
-    dump=$(ops/warehouse-dump.sh)
-    file=${dump#warehouse dump: }
-    if [ -s "$file" ]; then
+    part="data/dumps/.warehouse-cleanup.$$.part"
+    dump="data/dumps/warehouse-cleanup.$$.dump"
+    if ops/warehouse-dump.sh take "$part" && [ -s "$part" ]; then
+      mv -- "$part" "$dump"
       docker rm -f app-warehouse-backup-1
       docker volume rm app-warehouse_backups
     else
+      rm -f -- "$part"
       echo "no fresh dump in data/dumps/: not removing the retired backups" >&2
     fi
   else
