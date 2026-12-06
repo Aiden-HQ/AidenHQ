@@ -42,6 +42,23 @@ describe("manifest", () => {
     expect(inherited.join("\n")).toContain("add sends.toString");
   });
 
+  test("an unfinished port step is refused naming the key and the fix", () => {
+    const raw = base({ settings: { s: { writers: ["TODO(port): name the write tool that saves s"] } }, worker: { entry: "TODO(port): write src/worker.ts" } });
+    expect(errorsOf(raw)).toEqual([
+      "settings.s.writers.0: unfinished port step: name the write tool that saves s",
+      "worker.entry: unfinished port step: write src/worker.ts",
+    ]);
+  });
+
+  test("shared YAML aliases are scanned once", () => {
+    let shared: unknown = "TODO(port): finish me";
+    for (let i = 0; i < 40; i++) shared = [shared, shared];
+    const started = performance.now();
+    // The innermost list holds the marker twice; the 2^40 paths above it are one shared list, walked once.
+    expect(errorsOf(base({ prompts: shared }))).toHaveLength(2);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   test("third-party may not attest", () => {
     const raw = base({ connections: { demo: conn({ attests: true }) } });
     expect(errorsOf(raw, "official")).toEqual([]);

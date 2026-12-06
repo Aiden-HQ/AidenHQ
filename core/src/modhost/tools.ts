@@ -26,7 +26,8 @@ type Prepared = { args: unknown; account?: string };
 type ToolHost = {
   ports: ToolPorts;
   // A read module code makes as its caller: prepared and capped like an agent's, within the caller's own call.
-  readFor(ref: AttemptRef | undefined, c: ToolCall, parent: LiveCall): Promise<ToolResult>;
+  // `parent` absent: a read on its own (a sign-in's probe), bounded by the connection's timeout only.
+  readFor(ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall): Promise<ToolResult>;
   // Every connection's tool list into the catalog, with the drift rule. `live: false` reads the lists stored last time
   // instead of asking vendors, so a start applies a known drift before it serves anything.
   refresh(o?: { live: boolean }): Promise<void>;
@@ -223,7 +224,9 @@ export function createToolHost(d: Deps): ToolHost {
   };
 
   // A read module code makes lives within its caller's call: never started after it, ended the moment it ends.
-  const readFor = async (ref: AttemptRef | undefined, c: ToolCall, parent: LiveCall): Promise<ToolResult> => {
+  // With no caller (a sign-in's probe), the read runs on its own with the connection's timeout.
+  const readFor = async (ref: AttemptRef | undefined, c: ToolCall, parent?: LiveCall): Promise<ToolResult> => {
+    if (!parent) return readIn(ref, c);
     if (parent.ended || Date.now() >= parent.deadline) return cancelled();
     const stop = new AbortController();
     const hook = () => stop.abort();

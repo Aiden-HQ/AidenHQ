@@ -42,11 +42,25 @@ export default {
       to: { dependencyTypes: ["local", "aliased"], pathNot: "^core/" },
     },
     {
+      name: "updater-standalone",
+      severity: "error",
+      comment: "core/src/updater is the host updater, compiled on its own: it imports only zod, core/src/kinds, its own files and runtime built-ins. Take anything else through the Host port. [R:code.module-entries]",
+      from: { path: "^core/src/updater/" },
+      to: { dependencyTypesNot: ["core"], pathNot: ["^core/src/updater/", "^core/src/kinds/index\\.ts$", "node_modules/zod/", "^zod$", "^bun:ffi$"] },
+    },
+    {
       name: "sdk-standalone",
       severity: "error",
       comment: "core/sdk is the MIT module SDK: it imports only zod and its own files, never core/src (AGPL). Move the shared part into core/sdk and import it from there. [R:core.side-by-side]",
       from: { path: "^core/sdk/" },
       to: { path: "^core/(src|test|modules)/" },
+    },
+    {
+      name: "core-not-modules",
+      severity: "error",
+      comment: "core/src never imports core/modules: a module's behaviour is a declaration or worker code the host loads, so move shared code into core/src or the module's own folder. Fix: delete the import. [R:core.side-by-side]",
+      from: { path: "^core/src/" },
+      to: { path: "^core/modules/" },
     },
     {
       name: "proc-leaf",

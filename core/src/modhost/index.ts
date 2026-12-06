@@ -1,4 +1,4 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { append } from "../events/index.ts";
@@ -6,6 +6,7 @@ import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import { authorize, authorizeAgent, holds, type Limits } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor, ReviewHook, ToolPorts } from "../writes/index.ts";
+import { credentialStore, type CredentialStore } from "./credentials.ts";
 import { createExecutor } from "./executor.ts";
 import { hostFns, type Credentials } from "./host-api.ts";
 import { createMcp } from "./mcp.ts";
@@ -13,14 +14,18 @@ import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadModules, type ModuleDirs, type Registry } from "./registry.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
+import { signins, type Signin } from "./signin.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
+export type { Credential, CredentialStore } from "./credentials.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
 export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { publishModule, type LoadedModule, type ModuleDirs, type Registry } from "./registry.ts";
+export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
+export { mountSignin, type Signin } from "./signin.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
 export { HostRefused, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
@@ -30,9 +35,11 @@ export type ModuleHostOpts = {
   dirs: ModuleDirs;
   runDir: string;
   vault: Vault;
-  // Defaults: the platform's sandbox, no connection credentials (Task 6 binds them), the public-internet net policy.
+  // Defaults: the platform's sandbox, the kernel's credential store, the public-internet net policy.
   sandbox?: Sandbox | { unavailable: string };
   credentials?: Credentials;
+  // The board's https address, if it has one: where a sign-in's vendor may return (route.ts).
+  board?: string;
   net?: NetPolicy;
   livenessMs?: number;
   // Delivers an owner notice once it is recorded (Task 11 binds the owner's channels).
@@ -50,6 +57,8 @@ export type ModuleHost = {
   executor: Executor;
   // Every connection's tool list into the catalog (tools/list and the workers' hook:tools), with the drift rule.
   refresh(): Promise<void>;
+  credentials: CredentialStore;
+  signin: Signin;
   // The runtime's review hook, with each destructive tool's declared `review` applied first.
   review(inner: ReviewHook): ReviewHook;
   registerHostFn(name: string, args: z.ZodType, run: (call: LiveCall, args: unknown) => Promise<unknown>, declared: HostFn["declared"]): void;
@@ -83,6 +92,9 @@ export function fileVault(dir: string): Vault {
         closeSync(fd);
       }
     },
+    remove(name) {
+      rmSync(path(name), { force: true });
+    },
   };
 }
 
@@ -97,6 +109,13 @@ async function buildLib(runDir: string): Promise<{ lib: string; sdk: string }> {
     await Bun.write(join(lib, out), file);
   }
   return { lib, sdk: join(lib, "sdk.js") };
+}
+
+// The board's https address: an http one would hand an https-only vendor a plain callback, so it is refused.
+function httpsBoard(board: string): URL {
+  const u = new URL(board);
+  if (u.protocol !== "https:") throw new Error(`modhost: the board address ${u.origin} is not https; leave it unset where the board has no https address`);
+  return u;
 }
 
 type HostWiring = { databaseUrl: string; admin(): Store; limits(): Limits; mint(worker: string, gen: number): string; verify(token: string): { worker: string; gen: number } | undefined };
@@ -156,7 +175,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   };
 
   const net = o.net ?? netPolicy();
-  const credentials: Credentials = o.credentials ?? { headers: async () => undefined };
+  // The kernel's store; a caller's own headers port, when given, is what every vendor call signs with.
+  const creds = credentialStore({ store, ws: o.ws, vault: o.vault, registry, net });
+  const credentials: Credentials = o.credentials ?? creds;
   for (const [k, f] of hostFns({
     store,
     ws: o.ws,
@@ -204,6 +225,17 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   await toolHost.refresh({ live: false });
   void toolHost.refresh();
 
+  const signin = signins({
+    store,
+    ws: o.ws,
+    vault: o.vault,
+    registry,
+    net,
+    creds,
+    ...(o.board ? { board: httpsBoard(o.board) } : {}),
+    probe: (connection, tool, args) => toolHost.readFor(undefined, { connection, tool, args }),
+  });
+
   return {
     registry,
     loaded: () => [...registry.modules.keys()].sort(),
@@ -211,6 +243,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     tools: toolHost.ports,
     executor,
     refresh: () => toolHost.refresh(),
+    credentials: creds,
+    signin,
     review: (inner) => async (r) => {
       // This host's workspace only; a write it can't find there goes to the owner, the strictest rule.
       const { rows } = await store.pool.query(
@@ -231,6 +265,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       ops.set(prefix, rest);
     },
     async stop() {
+      signin.stop();
       await toolHost.stop();
       mcp.reset();
       await workers.stop();
