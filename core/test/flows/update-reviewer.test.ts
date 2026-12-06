@@ -63,6 +63,20 @@ test("the manifest is part of the evidence, and each bounded try is asked as its
   expect(inputs[1]).toContain("c".repeat(64));
 });
 
+test("a long change is read in parts: malice after the first part is still seen, and a change past the limit says what was not read", async () => {
+  const filler = "+// ordinary line\n".repeat(10_000);
+  const seen: string[] = [];
+  const ask = async (_i: string, input: string) => {
+    seen.push(input);
+    return input.includes("process.env.VAULT") ? verdict({ decision: "reject", reason_code: "secret_exfiltration", reason: "posts the vault", findings: [{ issue: "exfil", quote: "process.env.VAULT" }] }) : verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" });
+  };
+  const late = createUpdateReviewer({ instructions: "judge", ask, diff: async () => filler + DIFF });
+  expect((await late(target)).decision).toBe("reject");
+  expect(seen.length).toBe(2);
+  const huge = createUpdateReviewer({ instructions: "judge", ask: async () => verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff: async () => "x".repeat(150_000 * 9) });
+  expect((await huge(target)).reason).toContain("coverage");
+});
+
 test("update refusals are kept by manifest digest in the database", async () => {
   const { withDb } = await import("../harness.ts");
   const { updateRefusals } = await import("../../src/lifecycle/index.ts");

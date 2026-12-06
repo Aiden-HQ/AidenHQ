@@ -118,6 +118,8 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       refused.add(a.manifest_sha256);
       return `${a.release} was refused: ${verdict.refused}`;
     }
+    // The owner may have turned automatic updates off, or the night ended, while the review ran: only "Update now" bypasses them.
+    if (!now && !(d.autoUpdate() && inNightWindow(d.now(), d.timezone()))) return "waiting for the night window";
     const r = await d.client.update({ release: a.release, review: { manifest_sha256: a.manifest_sha256, verdict: "approved" } });
     return "started" in r ? `updating to ${r.started}` : `the updater did not start ${a.release}: ${r.refused}`;
   }

@@ -111,6 +111,24 @@ test("outside the window, or with auto-update off, nothing is reviewed or starte
   expect(all).toEqual([TARGET.release, TARGET.release]);
 });
 
+test("auto-update turned off while the review runs: nothing is started", async () => {
+  const started: string[] = [];
+  const p = pair({ updateStarted: started });
+  let auto = true;
+  const l = createUpdateLoop({
+    client: p.client,
+    review: async () => ((auto = false), { decision: "approve", reason: "clean" }),
+    owner: { once: async () => {} },
+    refusals: { has: async () => false, add: async () => {} },
+    autoUpdate: () => auto,
+    timezone: () => "Asia/Dubai",
+    now: () => new Date("2026-12-07T03:00:00+04:00"),
+  });
+  await l.tick();
+  await p.api.idle();
+  expect(started).toEqual([]);
+});
+
 test("a malice verdict refuses the update, tells the owner once and is not reviewed again", async () => {
   const started: string[] = [];
   const p = pair({ updateStarted: started });

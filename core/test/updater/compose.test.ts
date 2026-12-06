@@ -79,6 +79,8 @@ test("the kernel is told the origin the Board is reached at in each mode", () =>
   expect(env(exposures.public!)).toBe("https://203.0.113.7");
   expect(env(exposures.tailscale!)).toBe("https://host.tailnet.ts.net");
   expect(env(exposures.cloudflare!)).toBe("https://board.example.test");
+  // The LAN variant is browsed at its address, which is what the Board's CSRF check compares an authenticated write's Origin with.
+  expect(env({ mode: "local", lan: true, ip: "192.168.1.20" })).toBe("http://192.168.1.20:3121");
 });
 
 test("the kernel names app doors by an origin template, none on a tailnet", () => {

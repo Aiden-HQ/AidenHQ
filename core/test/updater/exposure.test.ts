@@ -185,11 +185,14 @@ test("a switch cut short is undone at the next start, and the marker stays until
   store.write(modes.local!);
   // The updater died after it began the switch: only the marker remains.
   store.begin(modes.local!, modes.public!);
+  store.write(modes.public!);
   expect(store.interrupted()).toEqual({ previous: modes.local!, next: modes.public! });
   expect(await recoverExposure(w.ops, async () => ({ ok: false, hop: "local: down" }), store)).toEqual({ undone: "public", restored: false });
   expect(store.interrupted()).not.toBeNull();
   expect(await recoverExposure(w.ops, async () => ({ ok: true, url: "x", notes: [] }), store)).toEqual({ undone: "public", restored: true });
   expect(store.interrupted()).toBeNull();
+  // The stored exposure is the live one again, even if the cut came after the new one was written.
+  expect(store.read()).toEqual(modes.local!);
   expect(readFileSync(join(w.opt, "Caddyfile"), "utf8")).toBe(renderCaddy(modes.local!));
   expect(await recoverExposure(w.ops, async () => ({ ok: true, url: "x", notes: [] }), store)).toBeNull();
 });

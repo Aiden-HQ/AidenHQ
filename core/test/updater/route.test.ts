@@ -40,6 +40,17 @@ test("route table: local", async () => {
   expect(await hop(local, probe({ replies: { "http://127.0.0.1:3121/ready": { error: "connect ECONNREFUSED" } } }))).toBe("local: the board did not answer on 127.0.0.1:3121");
 });
 
+test("a kernel still starting is waited for before the route is judged", async () => {
+  const p = probe();
+  const get = p.get;
+  p.get = async (url) => (url === "http://127.0.0.1:3121/ready" && p.clock.t < 6_000 ? { error: "connect ECONNREFUSED" } : get(url));
+  expect((await verifyRoute(ts, p, { waitMs: 15_000 })).ok).toBe(false);
+  const q = probe({ replies: { "http://127.0.0.1:3121/ready": READY } });
+  const qget = q.get;
+  q.get = async (url) => (url === "http://127.0.0.1:3121/ready" && q.clock.t < 6_000 ? { error: "connect ECONNREFUSED" } : qget(url));
+  expect(await verifyRoute(local, q, { waitMs: 15_000 })).toMatchObject({ ok: true });
+});
+
 test("route table: LAN-published 3121 says sign-ins finish by paste-back, and never accepts every interface", async () => {
   const lan: Exposure = { mode: "local", lan: true, ip: "192.168.1.20" };
   const replies = { "http://127.0.0.1:3121/ready": READY };

@@ -39,7 +39,8 @@ const RESERVED = new Set(["postgres", "kernel", "caddy", "cloudflared", "launche
 export function originOf(e: Exposure): string {
   switch (e.mode) {
     case "local":
-      return `http://localhost:${BOARD_PORT}`;
+      // The LAN variant is browsed at the LAN address, so that is the origin its CSRF check and cookies name.
+      return e.lan ? `http://${e.ip}:${BOARD_PORT}` : `http://localhost:${BOARD_PORT}`;
     case "public":
       return `https://${e.ip}`;
     case "tailscale":

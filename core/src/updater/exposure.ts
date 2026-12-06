@@ -371,7 +371,10 @@ export async function switchExposure(
     hop = `${hop}; putting ${previous.mode} back failed too (${e instanceof Error ? e.message : String(e)})`;
   }
   // The marker stays when the old mode did not come back, so the next start tries again.
-  if (restored) store.end();
+  if (restored) {
+    store.write(previous);
+    store.end();
+  }
   return { ok: false, hop, restored };
 }
 
@@ -391,6 +394,10 @@ export async function recoverExposure(
   } catch {
     // ignore: the marker stays, and the next start tries again
   }
-  if (restored) store.end();
+  if (restored) {
+    // The stored exposure is the one now live, whether or not the cut came after it was written.
+    store.write(cut.previous);
+    store.end();
+  }
   return { undone: cut.next.mode, restored };
 }

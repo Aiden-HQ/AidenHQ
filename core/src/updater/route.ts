@@ -68,7 +68,7 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
   const fail = (hop: string): RouteResult => ({ ok: false, hop });
   // What this kernel itself answers at /ready (its release and install id): a name that points at another AidenHQ's tunnel or
   // host would answer with that one's, so a route counts only when it returns exactly this body.
-  const local = e.mode === "local" ? undefined : await probe.get("http://127.0.0.1:3121/ready");
+  const local = e.mode === "local" ? undefined : await waitReady(probe, "http://127.0.0.1:3121/ready", wait);
   if (local !== undefined && !ready(local)) return fail(`${e.mode}: this kernel does not answer on 127.0.0.1:3121`);
   const elsewhere = (mode: string, name: string) => `${mode}: ${name} answers, but as another AidenHQ install: it is not this one`;
   const ours = (r: Reply) => ready(r) && (local === undefined || (answered(local) && answered(r) && r.body === local.body));
@@ -84,7 +84,7 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
         if (wide.length) return fail(`local: ${port} is bound to ${wide[0]}, expected 127.0.0.1`);
         if (port === 3121 && e.lan && !on.includes(e.ip)) return fail(`local: 3121 is not published on the LAN address ${e.ip}`);
       }
-      if (!ready(await probe.get("http://127.0.0.1:3121/ready"))) return fail("local: the board did not answer on 127.0.0.1:3121");
+      if (!ready(await waitReady(probe, "http://127.0.0.1:3121/ready", wait))) return fail("local: the board did not answer on 127.0.0.1:3121");
       const bh = await boardHop(probe, "http://127.0.0.1:3121", "local");
       if (bh) return fail(bh);
       const gh = await gateHop(probe, "local");
