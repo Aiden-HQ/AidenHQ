@@ -4,4 +4,5 @@ export { conversationKey, settleSummon, spawnSettle, startRouter, type RouterDep
 export { connectAccount, disconnectAccount, dueSources, reconcileAll, reconcileScopes, resync, sourceHandler, sourcesRetention, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type SourceWebhook } from "./pass.ts";
 export { mountWebhooks, push, replayEnvelopes, startListeners, type Listeners, type PushDeps, type Via, type WebhookDeps } from "./push.ts";
 export { applySchema, grantSourceReads, schemaLogin, schemaOf, sourceReader, tableDdl, validateDecl, type SchemaDeps, type Vault } from "./schema.ts";
+export { maskUrl, openTape, readTape, requestKey, scrub, withTape, type Tape, type TapeMode } from "./tape.ts";
 export { whyNot, type WhyNot } from "./why.ts";
