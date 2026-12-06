@@ -22,6 +22,9 @@ export const Verify = z.object({
   // The pins hold only on requests whose body value at `at` is one of `in` (Drive takes sendNotificationEmail only on
   // a user or group grant, the only kinds that mail anyone).
   routes: z.array(z.string()).optional(),
+  // The values a body field may hold: a scalar, or each item of a list, must match one of the patterns (whole match);
+  // an absent field passes, and `[]` allows only an absent or empty one.
+  allowed: z.record(z.string(), z.array(z.string())).optional(),
   fixed_when: z.object({ at: z.string(), in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }).optional(),
 });
 type Pointer = z.infer<typeof Pointer>;
@@ -260,6 +263,8 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
     // Content the agent left out is sent nowhere: the request holds none at its place either.
     if (name === "content" && !Object.hasOwn(args, pt.arg)) {
       if (!bodiless && pointerGet(d.doc, pt.at) !== undefined) return `the content (${pt.at}) is in the request, and the agent gave no ${pt.arg}`;
+      // A response reference could fill it in at send time, unsigned.
+      if (hasRef(d.doc)) return `the agent gave no ${pt.arg}, so the request may hold no response reference that could fill it`;
       continue;
     }
     if (!Object.hasOwn(args, pt.arg)) return `${name}: the tool has no argument ${pt.arg}`;
@@ -267,6 +272,13 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
     if (!same(got, args[pt.arg], v.format === "form")) return `the ${name} in the request (${pt.at}) is not the argument ${pt.arg} the agent gave`;
     // A response reference inside a checked value is replaced at send time, so what was checked is not what is sent.
     if (hasRef(got)) return `the ${name} (${pt.at}) may not hold a response reference`;
+  }
+  for (const [at, patterns] of Object.entries(v.allowed ?? {})) {
+    const got = pointerGet(d.doc, at);
+    if (got === undefined) continue;
+    const items = Array.isArray(got) ? got : [got];
+    const fits = (x: unknown) => scalar(x) && patterns.some((p) => new RegExp(`^(?:${p})$`).test(String(x)));
+    if (!items.every(fits)) return `${at} holds a value the tool may not set`;
   }
   // A pin holds on every request that carries content: `?name` is a query parameter (text on the wire), anything else a
   // pointer into the body. A bodiless request (a DELETE, a POST action) creates nothing a pin could guard.
@@ -297,7 +309,7 @@ function checkMime(v: Verify, m: Awaited<ReturnType<typeof PostalMime.parse>>, a
   if (!/^text\/plain\b/i.test(headerOf("content-type") ?? "text/plain")) return "a mime message is a single text/plain part";
   // Where replies go is part of who the message reaches: only a pinned Reply-To may be set.
   if (count("reply-to") > 0 && !Object.keys(v.fixed ?? {}).some((k) => k.toLowerCase() === "reply-to")) return "the message has a Reply-To the tool does not declare";
-  for (const h of [...RECIPIENTS, "from", "subject"]) if (count(h) > 1) return `the message has the ${h} header more than once`;
+  for (const h of [...RECIPIENTS, "from", "subject", "reply-to", "content-type", "content-transfer-encoding"]) if (count(h) > 1) return `the message has the ${h} header more than once`;
   const want = new Set<string>();
   for (const [name, pt] of [...recipients(v).map((p) => ["recipient", p] as const), ["content", v.content] as const]) {
     if (!pt) continue;

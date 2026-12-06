@@ -170,36 +170,79 @@ connections:
           routes:
           - "POST /gmail/v1/users/me/threads/[^/]+/modify"
           format: json
+          allowed:
+            /addLabelIds:
+              - Label_[A-Za-z0-9_]+
+            /removeLabelIds:
+              - Label_[A-Za-z0-9_]+
       gmail_mark_read:
         none: changes labels or folders only; it sends no message
         verify:
           routes:
           - "POST /gmail/v1/users/me/messages/batchModify"
           format: json
+          recipient:
+            arg: message_ids
+            at: /ids
+          allowed:
+            /addLabelIds:
+              - UNREAD
+            /removeLabelIds:
+              - UNREAD
       gmail_archive:
         none: changes labels or folders only; it sends no message
         verify:
           routes:
           - "POST /gmail/v1/users/me/messages/batchModify"
           format: json
+          recipient:
+            arg: message_ids
+            at: /ids
+          allowed:
+            /addLabelIds: []
+            /removeLabelIds:
+              - INBOX
       gmail_restore_to_inbox:
         none: changes labels or folders only; it sends no message
         verify:
           routes:
           - "POST /gmail/v1/users/me/messages/batchModify"
           format: json
+          recipient:
+            arg: message_ids
+            at: /ids
+          allowed:
+            /addLabelIds:
+              - INBOX
+            /removeLabelIds: []
       gmail_trash:
         none: changes labels or folders only; it sends no message
         verify:
           routes:
           - "POST /gmail/v1/users/me/messages/(batchModify|batchDelete)"
           format: json
+          recipient:
+            arg: message_ids
+            at: /ids
+          allowed:
+            /addLabelIds:
+              - TRASH
+            /removeLabelIds:
+              - INBOX
       gmail_untrash:
         none: changes labels or folders only; it sends no message
         verify:
           routes:
           - "POST /gmail/v1/users/me/messages/batchModify"
           format: json
+          recipient:
+            arg: message_ids
+            at: /ids
+          allowed:
+            /addLabelIds:
+              - INBOX
+            /removeLabelIds:
+              - TRASH
       docs_write:
         none: edits the owner's own document or file; it sends no message to a person
         verify:
@@ -213,6 +256,9 @@ connections:
           routes:
           - "POST /upload/drive/v3/files"
           format: related
+          content:
+            arg: content
+            at: /media
       sheets_write:
         none: edits the owner's own document or file; it sends no message to a person
         verify:

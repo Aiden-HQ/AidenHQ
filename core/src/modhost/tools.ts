@@ -212,7 +212,13 @@ export function createToolHost(d: Deps): ToolHost {
     // Every account keeps its label and a way to continue: past the model's share, an account's answer is replaced by how
     // to read it alone, never cut off with the accounts after it.
     const share = Math.floor(TOOL_RESULT_MAX / rows.length) - 200;
-    const fitted = sizeOf(rows) <= TOOL_RESULT_MAX - 200 ? rows : rows.map((x) => ("result" in x && sizeOf(x.result) > share ? { account: x.account, more: `this account's answer is ${sizeOf(x.result)} bytes, more than fits beside the others: call again with account "${x.account}" to read it` } : x));
+    // Measured as the model reads it: serialized, escapes included.
+    const len = (v: unknown) => JSON.stringify(v ?? null).length;
+    const fit = (x: (typeof rows)[number]) => {
+      if (!("result" in x)) return len(x) > share ? { account: x.account, error: `${x.error.slice(0, Math.max(0, Math.floor(share / 2)))} [cut]` } : x;
+      return len(x) > share ? { account: x.account, more: `this account's answer is ${len(x.result)} characters, more than fits beside the others: call again with account "${x.account}" to read it` } : x;
+    };
+    const fitted = len({ accounts: rows }) <= TOOL_RESULT_MAX ? rows : rows.map(fit);
     return { kind: "ok", result: capped({ accounts: fitted }, c) };
   };
 

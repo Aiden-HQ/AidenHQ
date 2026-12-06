@@ -84,6 +84,8 @@ const Verify = z.strictObject({
   raw: text.optional(),
   // `METHOD /path` patterns (regular expressions, whole match) each request must fit: a tool reaches only its own routes.
   routes: z.array(Regex).min(1).optional(),
+  // Patterns (regular expressions, whole match) for the values a body field may hold: a scalar or each item of a list.
+  allowed: z.record(z.string(), z.array(Regex)).optional(),
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   // The pins hold only on requests whose body value at `at` is one of `in`.
   fixed_when: z.strictObject({ at: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }).optional(),

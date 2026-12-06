@@ -43,7 +43,7 @@ type SectionBlock = { text: string; namedStyle?: "HEADING_1" | "HEADING_2" | "HE
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // tableCellLocation holds its tab in the nested tableStartLocation, which is the target found when walking into it.
-const TARGET_KEYS = ["range", "location", "endOfSegmentLocation", "tableStartLocation"];
+const TARGET_KEYS = ["range", "location", "endOfSegmentLocation", "tableStartLocation", "sectionBreakLocation"];
 
 /** What a raw documents.batchUpdate request edits, as the refusal for a tab-scoped URL: undefined when every target names the tab. Hyperlink destinations (`link`) are never read as targets. */
 function tabProblem(request: Record<string, unknown>, tabId: string): string | undefined {
@@ -63,6 +63,13 @@ function tabProblem(request: Record<string, unknown>, tabId: string): string | u
       } else walk(x);
     }
   };
+  // An operation that names its tab directly (updateDocumentStyle, deleteTab and the like) targets that tab.
+  for (const op of Object.values(request)) {
+    if (isMap(op) && Object.hasOwn(op, "tabId")) {
+      found++;
+      if (op.tabId !== tabId) stray = true;
+    }
+  }
   walk(request);
   if (!found) return `${Object.keys(request)[0] ?? "a request"} names no location, range or tabsCriteria`;
   return stray ? `${Object.keys(request)[0] ?? "a request"} does not name only that tab` : undefined;
@@ -162,6 +169,8 @@ export async function docsPlan(o: DocsChange, c: Ctx): Promise<PlanResult> {
   const byTitle = wanted ? tabs.filter((t) => t.title.toLowerCase() === wanted.toLowerCase()) : [];
   const found = wanted ? (tabs.find((t) => t.id === wanted) ?? (byTitle.length === 1 ? byTitle[0] : undefined)) : tabs[0];
   if (!found) throw new Refused(`${byTitle.length > 1 ? `several tabs are titled "${wanted}": use tab_id` : `no tab "${wanted}" in this document`} (docs_read lists the tabs)`);
+  // The URL's tab and tab_id must agree: a stale argument never moves the edit to another tab.
+  if (urlTab && o.tab_id !== undefined && found.id !== urlTab) throw new Refused(`the document URL names tab ${urlTab} and tab_id names ${found.id}: pass one of them, or make them agree`);
   if (o.op === "insert_section") {
     const starts = paragraphStarts(found.tab.documentTab?.body?.content);
     // The index was chosen from a read of one revision: a document changed since can hold a different paragraph there.
