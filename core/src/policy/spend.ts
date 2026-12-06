@@ -411,7 +411,8 @@ export async function interruptChildren(tx: Tx, env: SpendRef, o: { trueUp?: Tru
     [env.ws, env.id, o.before ?? null],
   );
   for (const r of rows.map((x) => Reserved.parse(x))) {
-    const cost = r.generation_id && o.trueUp ? await o.trueUp(r.generation_id) : undefined;
+    // A lookup that fails settles at the estimate, as one that returns no cost does.
+    const cost = r.generation_id && o.trueUp ? await o.trueUp(r.generation_id).catch(() => undefined) : undefined;
     await tx.query("update core.spend set status = $3, cost_usd = $4 where workspace_id = $1 and id = $2 and status = 'reserved'", [
       r.workspace_id,
       r.id,

@@ -145,8 +145,9 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const want = desiredRun({ kind: r.kind, stopReason: r.stop_reason, deadlineAt: r.deadline_at }, owner, now);
     apply({ kind: "desired", run: want.run, why: want.why });
     // A finished or vanished run is read once for its result and latest checkpoint.
-    const ended = view ? view.gen === s.gen && view.state !== "running" : s.state !== "launching";
-    const read = ended ? await d.launcher.result(r.id) : undefined;
+    // A session launching with no container may have run and been removed by Docker: its generation's result is read too.
+    const ended = view ? view.gen === s.gen && view.state !== "running" : s.state !== "launching" || r.kind === "session";
+    const read = ended ? await d.launcher.result(r.id, r.kind === "session" ? s.gen : undefined) : undefined;
     apply({ kind: "observed", view, result: completion(r.kind, read?.result), checkpoint: read?.checkpoint?.n ?? null });
     if (s.state === "launching" && !view && now.getTime() - r.queued_at.getTime() > queuedExpiryMs) apply({ kind: "queued_expired" });
 

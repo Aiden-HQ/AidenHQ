@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, createReadStream, createWriteStream, fstatSync, mkdirSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, createReadStream, createWriteStream, existsSync, fstatSync, mkdirSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -248,7 +248,13 @@ export function controlServer(cfg: Config, runtime: string) {
     const folder = b ? dir(b) : newestOut(id);
     if (!folder) throw new Problem(404, "not_found");
     // With no container left, a run's latest checkpoint still answers, so a relaunch resumes from it.
-    if (sub === "result") return json(res, 200, b ? await resultOf(b) : { result: null, checkpoint: checkpoint(folder) });
+    // A session's own result stays in its generation's folder: `gen` reads it when Docker has removed the container.
+    if (sub === "result") {
+      const gen = z.coerce.number().int().positive().optional().catch(undefined).parse(url.searchParams.get("gen") ?? undefined);
+      if (b && (gen === undefined || b.gen === gen)) return json(res, 200, await resultOf(b));
+      const out = gen === undefined ? undefined : outDir(cfg.state, id, gen);
+      return json(res, 200, { result: out && existsSync(out) ? readConfinedJson(out, "result.json") : null, checkpoint: checkpoint(folder) });
+    }
     if (sub === "progress") {
       if (!b) throw new Problem(404, "not_found");
       return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));

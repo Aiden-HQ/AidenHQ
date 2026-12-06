@@ -118,6 +118,14 @@ test("closing an envelope settles open children", async () => {
   expect(rows.get(released.id)).toMatchObject({ status: "settled", cost: 0 });
   expect(rows.get(env.id)).toMatchObject({ status: "settled", cost: 0 });
   expect([...rows.values()].some((r) => r.status === "reserved")).toBe(false);
+
+  // A cost lookup that fails settles at the estimate and never blocks the close.
+  const y = await setup();
+  const env2 = await y.envelope(5, limits);
+  const failing = await y.child(env2, 1, limits);
+  await stampChild(y.db.store, failing, "gen-fake-2");
+  await y.db.store.tx((tx) => closeEnvelope(tx, env2, { trueUp: async () => Promise.reject(new Error("timeout")) }));
+  expect((await y.q("select status, cost_usd::float8 as cost from core.spend where id = $1", [failing.id]))[0]).toMatchObject({ status: "estimated", cost: 1 });
 });
 
 test("only the sandbox reconciler settles a live box's spend", async () => {

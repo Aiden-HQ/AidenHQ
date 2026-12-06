@@ -17,6 +17,7 @@ import { SHA, type GitCache } from "./git.ts";
 // survives every restart; collect reads the result and evidence once, attaches them and returns a CodeResult.
 
 export const CODE = "code";
+const EXITED_MEANWHILE = Symbol("exited meanwhile");
 // Stable across retries, contract successors and every restart: it comes from the work item and the step, never the run.
 export const sandboxIdOf = (workItem: string, step: string): SandboxId => SandboxId.parse(`sbx_${effectKey(workItem, step).slice(0, 24)}`);
 export const CodeSessionArgs = z
@@ -185,7 +186,7 @@ export function codeSession(d: SessionDeps): CodeSession {
     }
     if (args.base && !(await d.git.has(args.repo, args.base))) return refuse("bad_base", `${args.base} is not a commit of ${args.repo}`);
     const foreign = args.base !== undefined && !(await d.git.reachable(args.repo, args.base));
-    const branchTip = args.branch !== defaultBranch && (await d.git.has(args.repo, `refs/heads/${args.branch}`)) ? await d.git.resolve(args.repo, `refs/heads/${args.branch}`) : undefined;
+    const branchTip = (await d.git.has(args.repo, `refs/heads/${args.branch}`)) ? await d.git.resolve(args.repo, `refs/heads/${args.branch}`) : undefined;
 
     const out = await store.tx(async (tx): Promise<{ id: SandboxId; deadline: string } | Refusal> => {
       const limits = await d.limits(tx, a.ws);
@@ -250,18 +251,27 @@ export function codeSession(d: SessionDeps): CodeSession {
       const az = await authorize(tx, ref, { connection: CODE, tool: "code_session" }, { ...(await d.limits(tx, a.ws)), dayUsd: Infinity, monthUsd: Infinity, taskUsd: Infinity });
       return az.kind === "refused" ? refuse(az.code, az.why) : undefined;
     };
+    // Evidence is read for the state the row was in; a box that exits while that read runs is read again, once exited.
+    for (;;) {
+      const out = await collectOnce(a, name, id, allowed);
+      if (out !== EXITED_MEANWHILE) return out;
+    }
+  }
+
+  async function collectOnce(a: AttemptCtx, name: string, id: SandboxId, allowed: (tx: Tx) => Promise<Refusal | undefined>): Promise<CodeResult | Refusal | typeof EXITED_MEANWHILE> {
     const first = await store.tx(async (tx) => (await allowed(tx)) ?? (await loadRow(tx, a.ws, id)) ?? refuse("lost", "the session's record is gone"));
     if ("kind" in first) return first;
     if (first.code_result) return CodeResult.parse(first.code_result);
     const files = first.state === "exited" ? await evidenceFiles(id, first.result) : [];
     // The box went unobserved past both waits: the latest checkpoint the launcher can still show, if it answers.
     const lostCheckpoint = first.state === "exited" ? null : ((await d.launcher.result(id).catch(() => undefined))?.checkpoint?.n ?? null);
-    return store.tx(async (tx): Promise<CodeResult | Refusal> => {
+    return store.tx(async (tx): Promise<CodeResult | Refusal | typeof EXITED_MEANWHILE> => {
       const no = await allowed(tx);
       if (no) return no;
       const row = await loadRow(tx, a.ws, id, true);
       if (!row) return refuse("lost", "the session's record is gone");
       if (row.code_result) return CodeResult.parse(row.code_result);
+      if (row.state === "exited" && first.state !== "exited") return EXITED_MEANWHILE;
       const spec = SessionSpec.parse(row.spec);
       let result: SessionResult | Synthesized;
       if (row.state === "exited") result = completionOf(row.result);
