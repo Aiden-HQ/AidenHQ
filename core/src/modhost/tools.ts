@@ -192,7 +192,7 @@ export function createToolHost(d: Deps): ToolHost {
     switch (o.c.transport.kind) {
       case "worker":
       case "http": {
-        const r = await d.workers.invoke(o.m.name, `tool:${c.connection}.${c.tool}`, p.args, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...signal });
+        const r = await d.workers.invoke(o.m.name, `tool:${c.connection}.${c.tool}`, p.args, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...signal, read: true });
         out = "ok" in r ? { kind: "ok", result: r.value } : invokeFailure(r);
         break;
       }
@@ -313,10 +313,10 @@ export function createToolHost(d: Deps): ToolHost {
       const before = z.array(Listed).catch([]).parse(prev.rows[0]?.tools_seen);
       // At start the vendor's last complete list is checked against today's manifest before anything is served.
       const listed = listedLive ?? (!live && vendor && prev.rows[0]?.checked_at ? before : undefined);
+      const heldRows = await tx.query("select tool, drift, input_schema from core.tools where workspace_id = $1 and connection = $2", [d.ws, name]);
+      const held = new Map(heldRows.rows.map((r) => [String(r.tool), typeof r.drift === "string" ? r.drift : null]));
+      const stored = new Map(heldRows.rows.map((r): [string, unknown] => [String(r.tool), r.input_schema]));
       if (listed) {
-        const heldRows = await tx.query("select tool, drift, input_schema from core.tools where workspace_id = $1 and connection = $2", [d.ws, name]);
-        const held = new Map(heldRows.rows.map((r) => [String(r.tool), typeof r.drift === "string" ? r.drift : null]));
-        const stored = new Map(heldRows.rows.map((r): [string, unknown] => [String(r.tool), r.input_schema]));
         if (vendor && listedLive) await tx.query("update core.connections set tools_seen = $3, checked_at = now() where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(listed)]);
         for (const t of toolsOf(c)) {
           const up = listed.find((l) => l.name === t.tool);
@@ -333,18 +333,23 @@ export function createToolHost(d: Deps): ToolHost {
             const own = isMap(props.account) ? Object.fromEntries(Object.entries(props.account).filter(([k]) => k !== "x-aidenhq")) : props.account;
             schema = { ...schema, properties: { ...props, account: vendorOwn ? own : SELECTOR } };
           }
+          // A vendor's last schema stands while it lists none; a worker's complete list is the whole truth, and a tool it
+          // lists with no schema takes the catalog's default.
+          const current = vendor ? (schema ?? stored.get(t.tool)) : (schema ?? { type: "object" });
           // A tool a model can't call (its name, or a schema that can't be read) is unavailable, with the reason.
-          const off = why ?? toolUnavailable(name, t.tool, schema ?? stored.get(t.tool));
+          const off = why ?? toolUnavailable(name, t.tool, current);
           await tx.query(
-            "update core.tools set drift = $4, description = $5, input_schema = coalesce($6, input_schema) where workspace_id = $1 and connection = $2 and tool = $3",
-            [d.ws, name, t.tool, off ?? null, [lead, up?.description].filter(Boolean).join("\n\n"), schema === undefined ? null : JSON.stringify(schema)],
+            "update core.tools set drift = $4, description = $5, input_schema = $6 where workspace_id = $1 and connection = $2 and tool = $3",
+            [d.ws, name, t.tool, off ?? null, [lead, up?.description].filter(Boolean).join("\n\n"), JSON.stringify(current ?? { type: "object" })],
           );
         }
       } else {
-        // With no list to read, a tool's name alone can still make it uncallable.
+        // With no list to read: a worker connection whose module has no worker can't be called, and a tool's name or
+        // stored schema can still make it uncallable. A vendor's own drift stands until its next list.
+        const noWorker = c.transport.kind === "worker" && !m.manifest.worker ? `module ${m.name} has no worker yet: its tools are not implemented` : undefined;
         for (const t of toolsOf(c)) {
-          const off = toolUnavailable(name, t.tool, undefined);
-          if (off) await tx.query("update core.tools set drift = $4 where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, name, t.tool, off]);
+          const off = noWorker ?? toolUnavailable(name, t.tool, stored.get(t.tool));
+          if (off || !vendor) await tx.query("update core.tools set drift = $4 where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, name, t.tool, off ?? null]);
         }
       }
       await showDrift(tx, name);
@@ -362,7 +367,8 @@ export function createToolHost(d: Deps): ToolHost {
     for (const m of d.registry.modules.values()) {
       if (only !== undefined && m.name !== only) continue;
       for (const [name, c] of Object.entries(m.manifest.connections ?? {})) {
-        if (only !== undefined && c.transport.kind !== "worker") continue;
+        // Only the connections whose tools the revision's worker lists; vendors' lists stay on the background refresh.
+        if (only !== undefined && (c.transport.kind === "mcp" || c.transport.kind === "adapter")) continue;
         try {
           await refreshOne(name, m, c, live);
         } catch (err) {

@@ -189,7 +189,13 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if ("refused" in code) return code;
       let r: Awaited<ReturnType<typeof publishModule>> | undefined;
       try {
-        r = await publishModule(store, o.ws, m, { ...decl, all: registry.modules, admitted: registry.modules, settled: true });
+        const opts = { ...decl, all: registry.modules, admitted: registry.modules, settled: true };
+        const published = await publishModule(store, o.ws, m, opts);
+        // Its own schema is migrated before its code can be reached, as at load. A migration that fails puts the
+        // previous revision's rows back, so its running code keeps its own declarations.
+        r = "refused" in published ? published : await db.provision(m);
+        const before = registry.modules.get(m.name);
+        if ("refused" in r && !("refused" in published) && before) await publishModule(store, o.ws, before, opts);
       } finally {
         if (!r || !("ok" in r)) await code.abort();
       }

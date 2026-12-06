@@ -69,6 +69,9 @@ test("a worker connection declared with no worker stays visibly unavailable", as
   expect(await h.host.publish({ ...rest, digest: "declared", manifest })).toEqual({ ok: true });
   expect(await h.q("select status, problem from core.connections where name = 'probe'")).toEqual([{ status: "problem", problem: expect.stringContaining("not implemented") }]);
   expect(await probe(h, [])).toEqual({ error: "refused", why: "module probe has no running code" });
+  // Its tools are held off with the reason, so no agent is offered them.
+  expect(await h.q("select distinct drift from core.tools where connection = 'probe'")).toEqual([{ drift: expect.stringContaining("not implemented") }]);
+  expect(h.host.workers.workerOf("probe")).toBeUndefined();
 }, 30_000);
 
 const callIdStep = { fn: "db.query", args: { sql: "insert into notes (id, body) values (1, $1)", params: ["call"] } };
