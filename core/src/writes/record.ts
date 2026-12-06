@@ -18,11 +18,15 @@ export type WriteDeps = {
   review: ReviewHook;
   // The recheck before `sending` for writes the owner did not approve; absent, every such write proceeds.
   gate?: SendGate;
+  // How a write goes at intent, read in the intent transaction (settings binds it to autonomy): run it, have the
+  // reviewer decide, or have the reviewer read it and the owner decide. Absent, only destructive writes are reviewed.
+  route?(tx: Tx, ws: WorkspaceId, access: "write" | "destructive"): Promise<Route>;
   ports?: ToolPorts;
   // Kernel-composed receipts that may be written with no attempt (a tool on any connection when `connection` is absent).
   systemTools?: readonly { connection?: string; tool: string }[];
   authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string }): Promise<Authorized | Refused>;
-  signature: string;
+  // The signature template, per workspace (settings binds it to `agent_signature`).
+  signature(ws: WorkspaceId): string;
   // Seconds.
   decisionExpiry: number;
   deliveryExpiry: number;
@@ -92,7 +96,8 @@ type Request = { kind: "request"; call: ToolCall; account: string | undefined; a
 type Rules = { access: string; review: string; signs: string | null };
 const sameRules = (a: Rules, b: Rules) => a.access === b.access && a.review === b.review && a.signs === b.signs;
 const changed = (): Refusal => refuse("policy_changed", "the tool's access, review or signing rule changed since this write was recorded");
-type First = { kind: "read"; result: ToolResult } | ({ kind: "write"; id: WriteId; review: "none" | "destructive" } & Rules) | Refusal;
+export type Route = "run" | "review" | "review_then_owner";
+type First = { kind: "read"; result: ToolResult } | ({ kind: "write"; id: WriteId; review: "none" | "destructive"; route?: Route } & Rules) | Refusal;
 type Gate = { kind: "go" } | { kind: "decision"; id: string } | Refusal;
 // Who a write's intent belongs to: an attempt (its row's attempt, task and agent), an allow-listed system receipt, or
 // an action the owner started from their own session.
@@ -191,17 +196,17 @@ export function createWrites(d: WriteDeps) {
 
   // prepare, then sign, then render, outside any transaction (the ports may call the module host); the digest covers the
   // logical args and the exact request, so the reviewer and a decision see what the vendor will get.
-  async function request(ref: AttemptRef | undefined, call: ToolCall, signs: string | null, signer: string): Promise<Request | Refusal> {
+  async function request(ws: WorkspaceId, ref: AttemptRef | undefined, call: ToolCall, signs: string | null, signer: string): Promise<Request | Refusal> {
     const prepared = await ports.prepare(ref, call);
     if ("kind" in prepared) return prepared;
-    const s = signed(prepared.args, signs, d.signature, signer);
+    const s = signed(prepared.args, signs, d.signature(ws), signer);
     if (s.kind === "refused") return s;
     const account = prepared.account;
     const rendered = ports.render ? await ports.render(ref, { connection: call.connection, tool: call.tool, args: s.args, ...(account ? { account } : {}) }) : undefined;
     if (rendered && "kind" in rendered) return rendered;
     // Hashed in the form it is stored and sent, so the digest names exactly the request that executes.
     const args: unknown = JSON.parse(JSON.stringify(s.args));
-    const sent: unknown = rendered === undefined ? undefined : JSON.parse(JSON.stringify(rendered.rendered));
+    const sent: unknown = rendered === undefined || rendered.rendered === undefined ? undefined : JSON.parse(JSON.stringify(rendered.rendered));
     const digest = sha256(canonical({ connection: call.connection, tool: call.tool, account, args, rendered: sent }));
     return { kind: "request", call, account, args, rendered: sent, digest };
   }
@@ -316,7 +321,7 @@ export function createWrites(d: WriteDeps) {
           const after = await store.tx(async (tx) => (await lockTask(tx, ref.ws, ref.task), d.authorize(tx, ref, call)));
           return after.kind === "refused" ? after : { kind: "read", result };
         }
-        const r = await request(ref, call, v.signs, a.agentName);
+        const r = await request(ref.ws, ref, call, v.signs, a.agentName);
         if (r.kind === "refused") return r;
         // The ports ran outside any transaction, so the intent is recorded only under the same authority and rules.
         const rec = await store.tx(async (tx) => {
@@ -324,13 +329,16 @@ export function createWrites(d: WriteDeps) {
           const now = await d.authorize(tx, ref, call);
           if (now.kind === "refused") return now;
           if (!sameRules(now, v)) return changed();
-          return record(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, v);
+          const route: Route = d.route && now.access !== "read" ? await d.route(tx, ref.ws, now.access) : v.review === "destructive" ? "review" : "run";
+          const out = await record(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, v);
+          return out.kind === "write" ? { ...out, route } : out;
         });
         return rec.kind === "write" ? { ...rec, review: v.review, access: v.access, signs: v.signs } : rec;
       });
 
-    // A destructive write is reviewed once; an escalation opens a decision the run then waits on until its deadline.
-    const review = (name: string, id: string, detach: boolean) =>
+    // A write is reviewed once; an escalation opens a decision the run then waits on until its deadline. `thenOwner`: the
+    // install's autonomy has the reviewer read it and the owner decide, so an approve becomes the owner's decision.
+    const review = (name: string, id: string, detach: boolean, thenOwner: boolean) =>
       a.step(`${name}:review`, async (): Promise<Gate> => {
         const before = await store.tx(async (tx) => {
           const w = await loadWrite(tx, a.ws, id);
@@ -340,7 +348,8 @@ export function createWrites(d: WriteDeps) {
         if (before.decision) return { kind: "decision", id: before.decision };
         if (before.w.state !== "intent") return { kind: "go" };
         const w = before.w;
-        const verdict = await d.review({ write: recordOf(w), authority: w.authority, inputs: a.inputs, ref });
+        const said = await d.review({ write: recordOf(w), authority: w.authority, inputs: a.inputs, ref });
+        const verdict = thenOwner && said.decision === "approve" ? { decision: "escalate" as const, reason: `the install's autonomy has the owner decide this write; the reviewer approved: ${said.reason}` } : said;
         if (verdict.decision === "approve") return { kind: "go" };
         return store.tx(async (tx) => {
           await lockTask(tx, a.ws, a.task);
@@ -522,8 +531,9 @@ export function createWrites(d: WriteDeps) {
       const f = await first(name, call);
       if (f.kind === "read") return f.result;
       if (f.kind === "refused") return f;
-      if (f.review === "destructive") {
-        const gate = await review(name, f.id, detach);
+      const route = f.route ?? (f.review === "destructive" ? "review" : "run");
+      if (route !== "run" || f.review === "destructive") {
+        const gate = await review(name, f.id, detach, route === "review_then_owner");
         if (gate.kind === "refused") return gate;
         if (gate.kind === "decision") {
           if (detach) return heldBy(f.id, "awaiting_owner");
@@ -582,7 +592,7 @@ export function createWrites(d: WriteDeps) {
       return { kind: "signs" as const, field: owner.kind === "system" ? z.string().nullable().parse(tool.rows[0]?.signs ?? null) : null };
     });
     if (signs.kind === "refused") return signs;
-    const r = await request(undefined, call, signs.field, SYSTEM_SIGNER);
+    const r = await request(ws, undefined, call, signs.field, SYSTEM_SIGNER);
     if (r.kind === "refused") return r;
     // The owner check runs again where the intent is recorded, so a session revoked meanwhile records nothing.
     const rec = await store.tx(async (tx) => (await check(tx)) ?? record(tx, ws, owner, key, r));

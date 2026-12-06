@@ -49,13 +49,13 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     }
   };
 
-  // Every missed slot fires once: the schedule row is locked, each slot files one task, and the cursor moves with it.
+  // Every missed slot fires once (a paused schedule files nothing): the schedule row is locked, each slot files one task, and the cursor moves with it.
   const schedules = async () => {
     const now = deps.now();
-    const { rows } = await store.pool.query("select workspace_id, id from core.schedules where next_at <= $1", [now]);
+    const { rows } = await store.pool.query("select workspace_id, id from core.schedules where next_at <= $1 and not paused", [now]);
     for (const r of rows.map((x) => Key.pick({ workspace_id: true }).extend({ id: z.uuid() }).parse(x))) {
       await inWs(r.workspace_id, async (w) => {
-        const locked = await w.tx.query("select * from core.schedules where workspace_id = $1 and id = $2 and next_at <= $3 for update skip locked", [w.ws, r.id, now]);
+        const locked = await w.tx.query("select * from core.schedules where workspace_id = $1 and id = $2 and next_at <= $3 and not paused for update skip locked", [w.ws, r.id, now]);
         if (!locked.rowCount) return;
         const s = Schedule.parse(locked.rows[0]);
         const cron = new Cron(s.cron, { timezone: s.tz });

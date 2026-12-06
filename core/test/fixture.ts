@@ -5,6 +5,7 @@ import { startCore } from "../src/runtime/index.ts";
 import type { Tx } from "../src/store/index.ts";
 import type { AttemptRef } from "../src/kinds/index.ts";
 import type { Limits } from "../src/policy/index.ts";
+import type { SettingsPorts, UpdaterClient } from "../src/settings/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolPorts } from "../src/writes/index.ts";
 import { createAgent, createTask, type AttemptBody, type W } from "../src/work/index.ts";
 import { withDb } from "./harness.ts";
@@ -24,6 +25,8 @@ type WorldOpts = {
   systemTools?: { connection?: string; tool: string }[];
   limits?: Limits;
   gate?: SendGate;
+  modules?: SettingsPorts;
+  updater?: UpdaterClient;
   failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>;
 };
 export async function world(o: WorldOpts = {}) {
@@ -49,7 +52,10 @@ export async function world(o: WorldOpts = {}) {
     leaseSeconds: 30,
     retry: { attempts: o.attempts ?? 2, baseSeconds: 0 },
     ...(o.replyExpiryMs ? { replyExpiryMs: o.replyExpiryMs } : {}),
-    limits: () => o.limits ?? { dayUsd: 100, monthUsd: 1000 },
+    // Absent, the settings rows decide (their declared defaults until a save).
+    ...(o.limits ? { limits: () => o.limits ?? { dayUsd: 100, monthUsd: 1000 } } : {}),
+    ...(o.modules ? { modules: o.modules } : {}),
+    ...(o.updater ? { updater: o.updater } : {}),
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.failedReply ? { failedReply: o.failedReply } : {}),
     ...(o.executor ? { executor: o.executor } : {}),

@@ -21,7 +21,9 @@ export type ModelStep = <T>(name: string, o: BilledOpts<T>) => Promise<T>;
 // The engine's journaled step, passed in so policy stays below the engine.
 type Step = <T>(name: string, fn: () => Promise<T>) => Promise<T>;
 export type ModelAttempt = { ref: AttemptRef; item: string; step: Step; effectKey(name: string): string };
-export type BillingDeps = { store: Store; limits(): Limits; trueUp?: TrueUp; effectKey(item: string, name: string): string };
+// Read inside the reservation's transaction, after the spend lock, so a committed settings save binds the next call.
+export type LimitsOf = (tx: Tx, ws: WorkspaceId) => Limits | Promise<Limits>;
+export type BillingDeps = { store: Store; limits: LimitsOf; trueUp?: TrueUp; effectKey(item: string, name: string): string };
 
 // A model call policy refused: the attempt ends with this code, never retried.
 export class PolicyRefused extends Error {
@@ -77,11 +79,13 @@ async function close(store: Store, rows: z.infer<typeof Reserved>[], trueUp: Tru
   }
 }
 
-async function reserve(store: Store, ref: AttemptRef, name: string, key: string, o: { estimateUsd: number; taskSince?: Date }, limits: Limits): Promise<string> {
+async function reserve(store: Store, ref: AttemptRef, name: string, key: string, o: { estimateUsd: number; taskSince?: Date }, limitsOf: LimitsOf): Promise<string> {
   const usd = o.estimateUsd;
   return store.tx(async (tx) => {
     // Only an attempt that still holds its task may spend: a superseded worker gets no new paid call.
     if (!(await holds(tx, ref))) throw new PolicyRefused("stale_authority", "this attempt no longer holds the task");
+    await tx.query(SPEND_LOCK);
+    const limits = await limitsOf(tx, ref.ws);
     if (!(await fitsInstall(tx, usd, limits))) throw new PolicyRefused("spend_limit", "the install's spend limit would be exceeded by this model call");
     const cap = limits.taskUsd ?? TASK_USD;
     const { rows: task } = await tx.query(
@@ -125,7 +129,7 @@ async function bill<T>(d: BillingDeps, ref: AttemptRef, item: string, name: stri
     tx.query("select workspace_id, id, reserved_usd, generation_id from core.spend where workspace_id = $1 and effect_key = $2 and status = 'reserved'", [ws, key]),
   );
   await close(store, earlier.rows.map((r) => Reserved.parse(r)), d.trueUp);
-  const id = await reserve(store, ref, name, key, o, d.limits());
+  const id = await reserve(store, ref, name, key, o, d.limits);
   const out = await o.call(new AbortController().signal, key, id);
   const r = out.receipt;
   // An output that fails its schema still costs money: the receipt settles first, and only a valid output is kept.
@@ -160,7 +164,7 @@ export async function billedCall<T>(ref: AttemptRef, step: string, o: BilledOpts
 }
 
 // The attempt's journaled model call: one engine step around `billedCall`'s path.
-export function modelStep(store: Store, a: ModelAttempt, d: { limits(): Limits; trueUp?: TrueUp }): ModelStep {
+export function modelStep(store: Store, a: ModelAttempt, d: { limits: LimitsOf; trueUp?: TrueUp }): ModelStep {
   const deps: BillingDeps = { store, limits: d.limits, ...(d.trueUp ? { trueUp: d.trueUp } : {}), effectKey: (_item, name) => a.effectKey(name) };
   return (name, o) => a.step(name, () => bill(deps, a.ref, a.item, name, o));
 }

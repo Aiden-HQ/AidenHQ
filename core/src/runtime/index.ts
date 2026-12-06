@@ -2,7 +2,8 @@ import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import { createIdentity } from "../identity/index.ts";
 import type { AttemptRef, Refusal, WorkspaceId } from "../kinds/index.ts";
-import { authorize, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type Limits, type Receipt, type TrueUp } from "../policy/index.ts";
+import { authorize, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
+import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type WorkDeps } from "../work/index.ts";
@@ -21,13 +22,17 @@ type CoreDeps = {
   executor?: Executor;
   // The reviewer of destructive writes; absent, each escalates to the owner.
   review?: ReviewHook;
-  // The recheck before `sending` for writes the owner did not approve (phase 5 binds it to autonomy); absent, all proceed.
+  // The recheck before `sending` for writes the owner did not approve; absent, the install's autonomy decides.
   gate?: SendGate;
+  // The loaded modules and their grant ceilings (phase 3a's registry); absent, the core alone.
+  modules?: SettingsPorts;
+  // Phase 7's updater, to which host settings are pushed; absent, host revisions wait.
+  updater?: UpdaterClient;
   // The reply A6/P4 posts on the task after the engine's last retry (the loop's, for a chat task).
   failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>;
-  // The install-wide spend limits and the per-task cap (phase 5 binds them to settings), and the provider's cost lookup
-  // for interrupted calls.
-  limits(): Limits;
+  // The install-wide spend limits and the per-task cap; absent, the settings rows, read in each reservation's
+  // transaction. The provider's cost lookup for interrupted calls.
+  limits?: LimitsOf;
   trueUp?: TrueUp;
   // Kernel-composed receipts allowed as system writes, such as the summon reaction.
   systemTools?: readonly { connection?: string; tool: string }[];
@@ -54,7 +59,7 @@ export type Billing = {
 export async function startCore(
   cfg: Config,
   deps: CoreDeps,
-): Promise<{ store: Store; engine: Engine; writes: Writes; billing: Billing; pass(): Promise<void>; close(): Promise<void> }> {
+): Promise<{ store: Store; engine: Engine; writes: Writes; billing: Billing; settings: Settings; view: SettingsView; pass(): Promise<void>; close(): Promise<void> }> {
   const owner = openStore(cfg, { role: "owner" });
   try {
     await migrate(owner, migrations);
@@ -64,7 +69,22 @@ export async function startCore(
   const store = openStore(cfg);
   const identity = createIdentity(store, deps.secret);
   const base = { now: deps.now ?? (() => new Date()), attests: deps.attests ?? (() => false), ...(deps.failedReply ? { failedReply: deps.failedReply } : {}) };
-  const { limits } = deps;
+  const ports = deps.modules ?? NO_MODULES;
+  const settings = createSettings(store, ports, base.now);
+  const view = await startSettingsView(store, settings.catalog);
+  const limits: LimitsOf = deps.limits ?? settings.limits;
+  // The `core` connection (settings changes) beside the module host's tools and executor.
+  const hostTools = deps.tools;
+  const tools: ToolPorts = {
+    prepare: (ref, c) => (c.connection === CORE_CONNECTION ? settings.tools.prepare(ref, c) : hostTools ? hostTools.prepare(ref, c) : Promise.resolve({ args: c.args })),
+    read: (ref, c) => (c.connection === CORE_CONNECTION ? settings.tools.read(ref, c) : hostTools ? hostTools.read(ref, c) : Promise.resolve({ kind: "refused", code: "not_wired", why: "no module host serves reads in this build" })),
+    ...(hostTools?.render ? { render: (ref, c) => (c.connection === CORE_CONNECTION || !hostTools.render ? Promise.resolve({ rendered: undefined }) : hostTools.render(ref, c)) } : {}),
+  };
+  const vendor = deps.executor ?? unwired;
+  const executor: Executor = {
+    execute: (w) => (w.connection === CORE_CONNECTION ? settings.executor.execute(w) : vendor.execute(w)),
+    status: (w) => (w.connection === CORE_CONNECTION ? (settings.executor.status?.(w) ?? Promise.resolve("unknown")) : (vendor.status?.(w) ?? Promise.resolve("unknown"))),
+  };
   let writes: Writes | undefined;
   const started = await startEngine(
     store,
@@ -74,13 +94,14 @@ export async function startCore(
         store,
         engine,
         taskWaits: taskWaits(work),
-        executor: deps.executor ?? unwired,
-        review: deps.review ?? escalate,
-        ...(deps.gate ? { gate: deps.gate } : {}),
-        ...(deps.tools ? { ports: deps.tools } : {}),
+        executor,
+        review: reviewWrapper(deps.review ?? escalate),
+        gate: deps.gate ?? settings.gate,
+        route: settings.route,
+        ports: tools,
         ...(deps.systemTools ? { systemTools: deps.systemTools } : {}),
-        authorize: (tx, ref, call) => authorize(tx, ref, call, limits()),
-        signature: DEFAULT_SIGNATURE,
+        authorize: async (tx, ref, call) => authorize(tx, ref, call, await limits(tx, ref.ws)),
+        signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
         decisionExpiry: deps.decisionExpiry ?? 7 * DAY,
         deliveryExpiry: deps.deliveryExpiry ?? DAY,
         now: base.now,
@@ -111,10 +132,11 @@ export async function startCore(
     },
   });
   const consumer = startConsumer(store, work);
+  const host = startHostApply(store, ports, deps.updater, { now: base.now });
   const billingDeps = { store, limits, effectKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) };
   const billing: Billing = {
     billedCall: (ref, step, o) => billedCall(ref, step, o, billingDeps),
-    reserveKeyed: (tx, ws, o) => reserveKeyed(tx, ws, o, limits()),
+    reserveKeyed: async (tx, ws, o) => reserveKeyed(tx, ws, o, await limits(tx, ws)),
     settleKeyed,
   };
   return {
@@ -122,11 +144,15 @@ export async function startCore(
     engine: started.engine,
     writes,
     billing,
+    settings,
+    view,
     async pass() {
       await consumer.pass();
       await scheduler.pass();
     },
     async close() {
+      await host.close();
+      await view.close();
       await consumer.close();
       await scheduler.close();
       await started.close();
