@@ -147,7 +147,7 @@ function classify(src: Source, f: Findings): Map<string, Svc> {
 // the legacy entry has that shape cannot carry is noted, and what only a person knows is left as a step.
 const SERVICE_NOT_CARRIED: Record<string, string> = {
   entrypoint: "a service runs its image's entrypoint: put the arguments in command", user: "the placement picks the service's user",
-  read_only: "the placement decides the root filesystem", egress: "outbound network is always allowed", tmp: "the placement gives every service a /tmp",
+  read_only: "the placement decides the root filesystem", egress: "the placement decides a service's network", tmp: "the placement gives every service a /tmp",
   healthcheck: "the image's own healthcheck runs", on_demand: "a placed service runs while its module is on", share: "a service is reached only by its own module",
   when: "a service runs while its module is on", ui_port: "a service is reached only by its own module through services.call",
 };
@@ -252,7 +252,9 @@ function mapConnection(name: string, c: Obj, ctx: Ctx, signinFor: Obj | undefine
   for (const k of ["named", "app"] as const) if (strs(tools[k]).length) out[k] = strs(tools[k]);
   const review: Obj = {};
   for (const t of strs(tools.unreviewed)) review[t] = "none";
+  // `owner` is a list of tools every call of which waits for the owner, or a map from a tool to a setting that decides it.
   for (const t of strs(tools.owner)) review[t] = "owner";
+  for (const [t, v] of entries(tools.owner)) review[t] = typeof v === "string" && /^\$\{settings\.[A-Za-z0-9_.-]+\}$/.test(v) ? v : "owner";
   if (Object.keys(review).length) out.review = review;
   conn.tools = out;
   const sends: Obj = {};

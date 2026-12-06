@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseFeed } from "../src/zerowire.js";
 import { DDL, parseTargets, readSbomBatch, scanPass, type Batch } from "../src/scan.js";
+import { runSecurityPass } from "../src/pass.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
 // The writer against an in-memory store that keys rows like Postgres would (the SQL itself follows the other writers).
@@ -12,6 +13,7 @@ function fakeStore(failIngestInsert = { value: false }) {
   const runs: { scope: string; error: string | null; commit: string | null; status: string | null }[] = [];
   const changes: { entity_id: string; scope: string; field: string; old_value: string | null; new_value: string | null }[] = [];
   const scopes = new Map<string, { baselined: boolean; cursor: string | null; syncedAt: number }>();
+  const attempts = new Map<string, number>();
   const key = (r: Record<string, any>) => [r.target, r.package, r.version, r.vuln_id].join("|");
   const store = {
     migrate: async () => undefined,
@@ -58,6 +60,12 @@ function fakeStore(failIngestInsert = { value: false }) {
   };
   async function query(sql: string, p: any[] = []) {
     const all = [...rows.values()];
+    if (sql.startsWith("SELECT target, attempted_at FROM src_security.scan_attempt"))
+      return { rows: [...attempts].map(([target, at]) => ({ target, attempted_at: new Date(at) })) };
+    if (sql.startsWith("INSERT INTO src_security.scan_attempt")) {
+      attempts.set(String(p[0]), new Date(p[1] as string).getTime());
+      return { rows: [] };
+    }
     if (sql.startsWith("INSERT INTO src_meta.ingest_run") && p[5] != null && failIngestInsert.value) throw new Error("column status does not exist");
     if (sql.startsWith("INSERT INTO src_meta.ingest_run") && p[5] != null) runs.push({ scope: p[1], error: p[4] ?? null, commit: null, status: p[5] });
     else if (sql.startsWith("INSERT INTO src_meta.ingest_run")) runs.push({ scope: p[1], error: p[4] ?? null, commit: null, status: null });
@@ -80,7 +88,7 @@ function fakeStore(failIngestInsert = { value: false }) {
     if (sql.includes("DISTINCT target")) return { rows: [...new Set(all.filter((r) => r.present).map((r) => r.target))].map((target) => ({ target })) };
     return { rows: all.filter((r) => r.target === p[0] && r.tool === p[1] && r.present) };
   }
-  return { store: store as unknown as SourceStore, rows, runs, changes, failIngestInsert };
+  return { store: store as unknown as SourceStore, rows, runs, changes, scopes, attempts, failIngestInsert };
 }
 
 const match = (pkg: string, version: string, id: string, path: string, fixed = "1.2.4") => ({
@@ -317,8 +325,10 @@ it("src_security: a mapped replacement that is listed but did not scan cleanly k
   expect(await scanPass(store, deps(`${retired}\tretired.json\t\t`))).toBe(1);
   now += 86_400_000;
   runs.length = 0;
-  expect(await scanPass(store, deps(`${replacement}\t-\tdocker save: no room\t`))).toBe(0);
+  // Nothing listed scanned cleanly, so the outer pass row carries the failure; the target's own row keeps its reason.
+  await expect(scanPass(store, deps(`${replacement}\t-\tdocker save: no room\t`))).rejects.toThrow(/no target scanned/);
   expect(runs.find((x) => x.scope === retired)).toMatchObject({ status: null, error: expect.stringMatching(/absent from this pass's SBOM inventory/) });
+  expect(runs.find((x) => x.scope === replacement)?.error).toMatch(/no room/);
   expect(rows.get(`${retired}|curl|7.88.1|CVE-2023-0001`)).toMatchObject({ present: true, resolved_at: null });
 });
 
@@ -599,7 +609,160 @@ it("src_security: a shared image key whose second SBOM failed keeps the target u
     now: () => now,
   };
 
-  expect(await scanPass(store, deps)).toBe(0);
+  const { failure } = await runSecurityPass(store, { scan: deps, auditor: async () => 0, zerowire: async () => 0 });
+  expect(failure).toBeInstanceOf(Error);
   expect(runs.filter((x) => x.scope === target)).toHaveLength(1);
   expect(runs.find((x) => x.scope === target)?.error).toMatch(/no room/);
+});
+
+it("src_security: a pass that scanned no target records the failure on its own pass row", async () => {
+  // Every listed target was skipped, so nothing was verified: the outer pass row watchers read must carry the failure, with
+  // the distinct reasons, instead of reading as a clean pass with nothing to report.
+  const { store, runs } = fakeStore();
+  const underFloor = "image:acme/board:local";
+  const saveFailed = "image:acme/worker:local";
+  const grypeOne = "image:acme/one:local";
+  const grypeTwo = "image:acme/two:local";
+  const now = Date.parse("2026-12-06T10:00:00Z");
+  const deps = {
+    dbUpdate: async () => undefined,
+    readBatch: async (): Promise<Batch> => ({
+      finishedAt: new Date(now - 3_600_000),
+      targets: parseTargets([
+        `${underFloor}\t-\tskipped: 25 GB free on /out (counting the batch this pass replaces), under the 30 GB floor\t`,
+        `${saveFailed}\t-\tdocker image save: no room above the 30 GB floor\t`,
+        `${grypeOne}\tone.json\t\t`,
+        `${grypeTwo}\ttwo.json\t\t`,
+      ].join("\n"), "/sbom"),
+      imagesComplete: true,
+    }),
+    // Node's execFile puts the command and SBOM path first and the tool's diagnostic after: the shared line groups both.
+    grype: async () => { throw new Error("Command failed: grype sbom:/sbom/two.json\nDB is locked"); },
+    now: () => now,
+  };
+
+  const { failure } = await runSecurityPass(store, { scan: deps, auditor: async () => 0, zerowire: async () => 0 });
+  expect(String(failure)).toMatch(/no target scanned/);
+  const pass = runs.find((r) => r.scope === "pass")!;
+  expect(pass.error).toMatch(/^failed: no target scanned \(4 targets: 2 DB is locked, 1 under the 30 GB floor, 1 docker image save/);
+  // Per-target rows are unchanged: one error row per listed target, never the pass's own text.
+  expect(runs.filter((r) => r.scope !== "pass" && r.scope !== "sbom-batch").map((r) => r.scope).sort()).toEqual([underFloor, saveFailed, grypeOne, grypeTwo].sort());
+  for (const target of [underFloor, saveFailed, grypeOne, grypeTwo]) {
+    const rows = runs.filter((r) => r.scope === target);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.error).not.toMatch(/no target scanned/);
+  }
+});
+
+it("src_security: a partial pass that scanned one target keeps the pass row's error NULL", async () => {
+  // One clean scan is a real pass even when another target failed: only a total failure is the pass's own failure.
+  const { store, runs } = fakeStore();
+  const clean = "image:acme/board:local";
+  const failed = "image:acme/worker:local";
+  const now = Date.parse("2026-12-06T10:00:00Z");
+  const deps = {
+    dbUpdate: async () => undefined,
+    readBatch: async (): Promise<Batch> => ({
+      finishedAt: new Date(now - 3_600_000),
+      targets: parseTargets(`${clean}\tboard.json\t\t\n${failed}\t-\tdocker image save: no room\t`, "/sbom"),
+      imagesComplete: true,
+    }),
+    grype: async () => ({ matches: [match("openssl", "3.0.1", "CVE-2024-0001", "/var/lib/dpkg/status")] }),
+    now: () => now,
+  };
+
+  const { written } = await runSecurityPass(store, { scan: deps, auditor: async () => 0, zerowire: async () => 0 });
+  expect(written).toBe(1);
+  expect(runs.find((r) => r.scope === "pass")).toMatchObject({ error: null });
+  expect(runs.find((r) => r.scope === failed)?.error).toMatch(/no room/);
+});
+
+it("src_security: a target that keeps failing moves behind one the budget never reached", async () => {
+  // The failing target has the oldest syncedAt, so sorting on syncs alone retries it first every pass and can keep a target
+  // behind the deadline from ever being scanned. An attempt has to count like a sync: the untouched target then goes first.
+  const { store, scopes } = fakeStore();
+  const now = Date.parse("2026-12-06T10:00:00Z");
+  const day = 86_400_000;
+  const failing = "image:acme/failing:local";
+  const healthy = "image:acme/healthy:local";
+  scopes.set(failing, { baselined: true, cursor: null, syncedAt: now - 5 * day });
+  scopes.set(healthy, { baselined: true, cursor: null, syncedAt: now - 4 * day });
+  const order: string[] = [];
+  let listed = [`${failing}\tf.json\t\t`];
+  const deps = {
+    dbUpdate: async () => undefined,
+    readBatch: async (): Promise<Batch> => ({
+      finishedAt: new Date(now - 3_600_000),
+      targets: parseTargets(listed.join("\n"), "/sbom"),
+      imagesComplete: true,
+    }),
+    grype: async (f: string) => {
+      order.push(f.split("/").pop()!);
+      if (f.endsWith("f.json")) throw new Error("Command failed: grype\nDB is locked");
+      return { matches: [] };
+    },
+    now: () => now,
+  };
+  // Its failed attempt is recorded, though its syncedAt stays five days old.
+  await scanPass(store, deps).catch(() => undefined);
+  expect(order).toEqual(["f.json"]);
+  // A fresh batch lists both; the healthy, never-attempted target now sorts ahead of the just-attempted failure.
+  listed = [`${failing}\tf.json\t\t`, `${healthy}\th.json\t\t`];
+  order.length = 0;
+  await scanPass(store, deps).catch(() => undefined);
+  expect(order).toEqual(["h.json", "f.json"]);
+});
+
+it("src_security: a total CVE failure still runs the App Auditor and Zero Wire passes and records no synced pass", async () => {
+  // The CVE pass's failure is its own pass row's; the passes after it are independent and must still run and record their rows.
+  const { store, runs, scopes } = fakeStore();
+  const now = Date.parse("2026-12-06T10:00:00Z");
+  const called: string[] = [];
+  const { failure } = await runSecurityPass(store, {
+    scan: {
+      dbUpdate: async () => undefined,
+      readBatch: async (): Promise<Batch> => ({
+        finishedAt: new Date(now - 3_600_000),
+        targets: parseTargets("host\t-\tsyft exited 1\t", "/sbom"),
+        imagesComplete: true,
+      }),
+      grype: async () => ({ matches: [] }),
+      now: () => now,
+    },
+    auditor: async () => { called.push("auditor"); return 1; },
+    zerowire: async () => { called.push("zerowire"); return 2; },
+  });
+
+  expect(called).toEqual(["auditor", "zerowire"]);
+  expect(String(failure)).toMatch(/no target scanned/);
+  expect(runs.find((r) => r.scope === "pass")?.error).toMatch(/no target scanned/);
+  expect(runs.find((r) => r.scope === "host")?.error).toMatch(/syft exited 1/);
+  // A failed pass is not recorded as synced: the next tick retries it.
+  expect(scopes.has("pass")).toBe(false);
+});
+
+it("src_security: a total CVE failure keeps the writes its out-of-scope retirements committed", async () => {
+  // The pass row is failed, but an out-of-scope target it retired already committed: its writes still count for the
+  // scan_done event, which is the only wake a consumer gets for them.
+  const { store, rows, runs } = fakeStore();
+  const scoped = "image:acme/product:local";
+  const failed = "image:acme/bad:local";
+  const now = Date.parse("2026-12-06T10:00:00Z");
+  await store.upsert({ name: "finding", key: ["target", "package", "version", "vuln_id"], cols: { target: "text", package: "text", version: "text", vuln_id: "text", present: "boolean", resolved_at: "timestamptz", resolved_reason: "text", out_of_scope_reason: "text", tool: "text", url: "text" }, tracked: [] } as never, { target: scoped, package: "zlib", version: "1.2.11", vuln_id: "CVE-2022-37434", tool: "grype", present: true, resolved_at: null, resolved_reason: null, out_of_scope_reason: null, url: null }, { baseline: true });
+  const deps = {
+    dbUpdate: async () => undefined,
+    readBatch: async (): Promise<Batch> => ({
+      finishedAt: new Date(now - 3_600_000),
+      targets: parseTargets(`${scoped}\t-\t\t\tproduct: shipped by the product\n${failed}\t-\tdocker save: no room\t`, "/sbom"),
+      imagesComplete: true,
+    }),
+    grype: async () => ({ matches: [] }),
+    now: () => now,
+  };
+
+  const { written, failure } = await runSecurityPass(store, { scan: deps, auditor: async () => 0, zerowire: async () => 0 });
+  expect(String(failure)).toMatch(/no target scanned/);
+  expect(written).toBe(1);
+  expect(runs.find((r) => r.scope === "pass")?.error).toMatch(/no target scanned/);
+  expect(rows.get(`${scoped}|zlib|1.2.11|CVE-2022-37434`)).toMatchObject({ present: false, out_of_scope_reason: "product: shipped by the product" });
 });

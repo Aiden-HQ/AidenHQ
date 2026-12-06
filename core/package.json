@@ -15,7 +15,9 @@
     "image": "bun image/build.ts",
     "launcher": "bun launcher/main.ts",
     "test:sandbox": "bun test --timeout 180000 ./test/sandbox/",
-    "test:modules": "bun test ./scripts/ ./test/gate/"
+    "test:modules": "bun test ./scripts/ ./test/gate/",
+    "bench": "bun test ./test/bench/",
+    "eval": "bun run evals/run.ts"
   },
   "dependencies": {
     "@aidenhq/core-sdk": "workspace:*",

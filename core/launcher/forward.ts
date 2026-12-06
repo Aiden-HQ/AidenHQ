@@ -1,5 +1,5 @@
 import http from "node:http";
-import { LAUNCHER_HEADER } from "./protocol.ts";
+import { BOX_BODY_MAX, LAUNCHER_HEADER } from "./protocol.ts";
 
 // The box-side listener: the only address a box can reach on the host. It passes the box's calls to the kernel under
 // `/sandbox/` with the box's bearer unchanged and the launcher's key beside it. The launcher verifies no token: the kernel does.
@@ -13,7 +13,6 @@ const ROUTES: [string, RegExp][] = [
 ];
 const PASS = ["authorization", "content-type", "accept", "anthropic-version", "anthropic-beta", "mcp-session-id", "mcp-protocol-version", "last-event-id"];
 
-export const BODY_MAX = 32 * 1024 * 1024;
 const HELD_MAX = 256 * 1024 * 1024;
 // A kernel restart: the old listener closed, the next not yet bound.
 const WAIT_MS = 2 * 60_000;
@@ -49,14 +48,14 @@ export function boxServer({ kernelUrl, key, waitMs = WAIT_MS, retryMs = 1000, he
     req.on("data", (c: Buffer) => {
       if (refused) return;
       size += c.length;
-      refused = size > BODY_MAX ? 413 : held + c.length > heldMax ? 503 : undefined;
+      refused = size > BOX_BODY_MAX ? 413 : held + c.length > heldMax ? 503 : undefined;
       if (refused) return release();
       held += c.length;
       mine += c.length;
       chunks.push(c);
     });
     req.on("end", () => {
-      if (refused === 413) return fail(res, 413, "request_too_large", `a request is at most ${BODY_MAX} bytes`);
+      if (refused === 413) return fail(res, 413, "request_too_large", `a request is at most ${BOX_BODY_MAX} bytes`);
       if (refused) return fail(res, 503, "launcher_busy", "the launcher holds as many requests as it may while the kernel restarts; try again shortly");
       const body = Buffer.concat(chunks);
       const giveUpAt = Date.now() + waitMs;

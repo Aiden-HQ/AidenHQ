@@ -446,6 +446,7 @@ test("missed schedule slots fire once", async () => {
   expect(keys.length).toBe(5);
   expect(new Set(keys.map((k) => k.key)).size).toBe(5);
   expect((await w.q("select 1 from core.tasks where title = 'daily'")).length).toBe(5);
+  expect((await w.q("select 1 from core.tasks t join core.schedules s on s.id = t.schedule_id where t.title = 'daily'")).length).toBe(5);
   expect(new Date((await w.q("select last_slot from core.schedules"))[0].last_slot).getTime()).toBe(minute);
 });
 
