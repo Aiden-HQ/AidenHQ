@@ -8,6 +8,7 @@ import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { ADDED_MODULE, RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
+import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { normaliseToolSchema } from "./tool-schema.ts";
@@ -298,10 +299,12 @@ export function createToolHost(d: Deps): ToolHost {
       }
       case "mcp": {
         const r = await d.mcp.request(c.connection, bound.account, "tools/call", { name: c.tool, arguments: p.args }, { write: false, timeoutMs: left(b, c.connection), ...signal });
-        if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result) } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
+        // A vendor that echoes the call's credential headers never hands them to the agent.
+        const secrets = o.c.transport.auth === "none" ? [] : secretsOf(await d.credentials.headers(bound).catch(() => undefined));
+        if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: redactText(mcpText(r.result), secrets) } : { kind: "ok", result: redactValue(isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result), secrets) };
         else if (r.kind === "too_big") return { kind: "ok", result: oversized(c.connection, c.tool, r.bytes) };
         else if (r.kind === "rpc_error") out = { kind: "failed", error: `${c.connection} refused the call (${r.code}): ${r.message}` };
-        else if (r.kind === "http") out = { kind: "failed", error: `${c.connection} answered ${r.status}: ${r.body}` };
+        else if (r.kind === "http") out = { kind: "failed", error: `${c.connection} answered ${r.status}: ${redactText(r.body, secrets)}` };
         else if (r.kind === "session_ended") out = { kind: "failed", error: `${c.connection} ended the session` };
         else out = { kind: "failed", error: `${c.connection}: ${r.why}` };
         break;
@@ -441,7 +444,18 @@ export function createToolHost(d: Deps): ToolHost {
   // One pass at a time; `stop` waits for the one running.
   let running: Promise<void> = Promise.resolve();
   let stopped = false;
+  // One refresh at a time per connection, so a slow list never lands over a newer one; a single connection's refresh
+  // waits only for that connection, never behind a whole pass.
+  const lanes = new Map<string, Promise<void>>();
+  const lane = (name: string, f: () => Promise<void>): Promise<void> => {
+    const run = (lanes.get(name) ?? Promise.resolve()).then(f);
+    const settled = run.catch(() => undefined);
+    lanes.set(name, settled);
+    void settled.then(() => lanes.get(name) === settled && lanes.delete(name));
+    return run;
+  };
   const refresh = (o: { live: boolean; only?: string } = { live: true }): Promise<void> => {
+    if (o.only !== undefined) return stopped ? Promise.resolve() : pass(o.live, o.only).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
     running = running.then(() => (stopped ? undefined : pass(o.live, o.only))).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
     return running;
   };
@@ -450,7 +464,7 @@ export function createToolHost(d: Deps): ToolHost {
       for (const [name, c] of Object.entries(m.manifest.connections ?? {})) {
         if (only !== undefined && name !== only) continue;
         try {
-          await refreshOne(name, m, c, live);
+          await lane(name, () => refreshOne(name, m, c, live));
         } catch (err) {
           // One vendor's failure never stops the others; the next pass tries again.
           console.error(`modhost: refreshing ${name}'s tools failed`, err);

@@ -75,6 +75,12 @@ async function probe(p: Provider, model: string): Promise<true | { kind: ModelEr
   return /response\.completed/.test(text) ? true : { kind: "transient", message: "the test call didn't finish" };
 }
 
+/** A pasted key's live check: the provider built around the candidate key alone answers one real call. */
+export const keyCheck = (make: (key: string) => Provider) => (key: string) => {
+  const p = make(key);
+  return probe(p, p.picks().default.model);
+};
+
 export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
   const issuer = d.issuer ?? ISSUER;
   const f = d.fetch ?? fetch;

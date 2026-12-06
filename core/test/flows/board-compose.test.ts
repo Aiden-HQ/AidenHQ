@@ -171,3 +171,4 @@ setup_flows:
   expect((await post("/api/secrets", { module: "kit", secret: "other_secret", value: "x" })).status).toBe(404);
   expect(h.vault.vault.get("secrets/kit/other_secret")).toBeUndefined();
 }, 60_000);
+

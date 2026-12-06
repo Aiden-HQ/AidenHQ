@@ -21,7 +21,8 @@ export type BoardOpts = {
   stream?: StreamBus;
   // The model providers' labels and terms, in the order shown, and their plan sign-in.
   providers?: ProviderInfo[];
-  provider?: ProviderSignin;
+  // Built on the kernel's store once it opens.
+  provider?: (store: Store) => ProviderSignin;
   // Agents › Modules and the Library: where fetched modules land and how git fetches them.
   library?: { root: string; fetch: FetchOpts };
   // Task search's embeddings (`models.embed`); absent, search is keyword-only.
@@ -128,7 +129,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       ...(m ? { signin: m.signin } : {}),
       connections: { decls: () => (m ? declsOf(m.registry, https) : []) },
       providers: o.providers ?? [],
-      ...(o.provider ? { provider: o.provider } : {}),
+      ...(o.provider ? { provider: o.provider(store) } : {}),
       ...(m ? { added: m.added, setup: setupPort(m, settings), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
     }),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),

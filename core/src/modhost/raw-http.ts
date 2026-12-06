@@ -2,6 +2,7 @@ import type { Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { ToolResult } from "../writes/index.ts";
 import type { NetPolicy } from "./netpolicy.ts";
+import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { targetOf, type Plan, type PlanRequest } from "./render-check.ts";
 
 /** The kernel-owned module that serves the connections the owner adds from the Board (added.ts). */
@@ -58,9 +59,10 @@ export async function rawGet(c: Connection, args: unknown, o: { net: NetPolicy; 
   } catch (err) {
     return { kind: "failed", error: `the API didn't answer: ${err instanceof Error ? err.message : String(err)}` };
   }
-  // An API that echoes its request (a debug endpoint, an error page) never hands the credential back.
-  const text = Object.values(o.headers ?? {}).filter((v) => v.length >= 8).reduce((t, v) => t.split(v).join("[redacted]"), res.body.toString("utf8"));
-  if (res.status < 200 || res.status > 299) return { kind: "failed", error: `the API answered ${res.status}: ${text.slice(0, 500)}` };
+  // An API that echoes its request never hands the credential back: the text, and the decoded answer value by value.
+  const secrets = secretsOf(o.headers);
+  const text = res.body.toString("utf8");
+  if (res.status < 200 || res.status > 299) return { kind: "failed", error: `the API answered ${res.status}: ${redactText(text, secrets).slice(0, 500)}` };
   let body: unknown = text;
   if ((res.headers["content-type"] ?? "").includes("json")) {
     try {
@@ -69,5 +71,5 @@ export async function rawGet(c: Connection, args: unknown, o: { net: NetPolicy; 
       body = text;
     }
   }
-  return { kind: "ok", result: { status: res.status, body } };
+  return { kind: "ok", result: { status: res.status, body: redactValue(body, secrets) } };
 }

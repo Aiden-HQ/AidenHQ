@@ -5,9 +5,10 @@ import { loadConfig, type Config } from "../config/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { detectSandbox, fileVault } from "../modhost/index.ts";
+import { keyCheck, providerSignin } from "../board/index.ts";
 import { createModels, createOpenRouter } from "../models/index.ts";
 import { startCore } from "../runtime/index.ts";
-import { migrate, openStore } from "../store/index.ts";
+import { migrate, openStore, type Store } from "../store/index.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { socketClient, startUpdates, UPDATER_SOCKET } from "./updates.ts";
@@ -77,7 +78,18 @@ export async function runKernel(env: Env): Promise<void> {
   await owner.close();
   const lifecycle = createLifecycle(lcStore, release);
 
-  const models = createModels({ providers: [createOpenRouter({ secret: { secret: (n) => vault.get(n) } })], active: () => undefined, log: (m, f) => console.error(m, f ?? "") });
+  const openrouter = createOpenRouter({ secret: { secret: (n) => vault.get(n) } });
+  const models = createModels({ providers: [openrouter], active: () => undefined, log: (m, f) => console.error(m, f ?? "") });
+  // The pasted key the Connections door saves: checked on its own (a provider built around the candidate), then kept.
+  const keyed = openrouter.key;
+  const provider = (store: Store) =>
+    providerSignin({
+      store,
+      credentials: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) },
+      now: () => Date.now(),
+      log: (m, f) => console.error(m, f ?? ""),
+      ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
+    });
   await models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
   const loop = createLoop({
     models,
@@ -102,7 +114,7 @@ export async function runKernel(env: Env): Promise<void> {
     reopen: lifecycle,
     ...(env.AIDENHQ_PROBE_KEY ? { probeKey: env.AIDENHQ_PROBE_KEY } : {}),
     // The Board is the listener: its API, the sign-in callbacks, first run and the built web (core/web/dist in the image).
-    board: { ws, stream: loop.stream, ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
+    board: { ws, stream: loop.stream, providers: [{ id: "openrouter", label: "OpenRouter", terms: openrouter.terms, key: Boolean(keyed) }], provider, ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
     modules: { ws, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });
   if (!core.http) throw new Error("kernel: the listener did not start");

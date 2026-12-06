@@ -9,6 +9,7 @@ import type { Credentials } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
+import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { pointerGet, pushRequest, Rendered, targetOf, type PlanRequest } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { capped, mcpText } from "./tools.ts";
@@ -217,8 +218,8 @@ export function createExecutor(d: Deps): Executor {
       else headers = have;
     }
     // A vendor's answer or error text may echo the path it was called at, or the credential headers it was sent.
-    const secrets = [token, ...Object.values(headers).flatMap((v) => [v, v.split(" ").at(-1) ?? ""])].filter((s): s is string => s !== undefined && s.length >= 8);
-    const redact = (t: string) => secrets.reduce((x, s) => x.split(s).join("<redacted>").split(encodeURIComponent(s)).join("<redacted>"), t);
+    const secrets = secretsOf(headers, [token]);
+    const redact = (t: string) => redactText(t, secrets);
     const answers: unknown[] = [];
     const sent: number[] = [];
     const refValue = (ref: string): unknown => {
@@ -322,9 +323,7 @@ export function createExecutor(d: Deps): Executor {
       }
     }
     // Redacted value by value, so an escaped or numeric echo is caught and the answer stays the vendor's JSON.
-    const clean = (v: unknown): unknown =>
-      typeof v === "string" ? redact(v) : typeof v === "number" && secrets.includes(String(v)) ? "<redacted>" : Array.isArray(v) ? v.map(clean) : isMap(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [redact(k), clean(x)])) : v;
-    return { outcome: "delivered", result: clean(capped(answers.at(-1) ?? null, r)) };
+    return { outcome: "delivered", result: redactValue(capped(answers.at(-1) ?? null, r), secrets) };
   }
 
   return {
