@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   allowedKeysOf,
+  declaredPages,
   boardRoutes,
   buildIdOf,
   connectionRoutes,
@@ -131,10 +132,10 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   const search: SearchPorts = { model: o.search?.model ?? EMBEDDING_MODEL, ...(o.search?.embed ? { embed: o.search.embed } : {}), billing: p.billing };
   const indexer = startSearchIndexer(store, search);
   const m = p.modules;
-  // Pages wait on the manifest's strict `pages` schema (a key later phases own): none are offered yet.
+  // The pages of the modules running now: a module turned off leaves the registry, and its pages with it.
   const pages: PagesPort = m
     ? {
-        pages: () => [],
+        pages: () => declaredPages(m.registry.modules.values()),
         invoke: (module, op, input, ms) => m.workers.invoke(module, op, input, ms),
         read: (connection, tool, args) => m.readOwner({ connection, tool, args }),
         registerOpNamespace: (prefix, schema) => m.registerOpNamespace(prefix, schema),

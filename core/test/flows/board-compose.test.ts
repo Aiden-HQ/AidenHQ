@@ -8,6 +8,7 @@ import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { fakeServer, listed } from "../fake-openrouter.ts";
 import { world } from "../fixture.ts";
 import { hostWorld } from "../modhost-world.ts";
+import { until } from "../until.ts";
 
 const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
 const cleanups: (() => Promise<void>)[] = [];
@@ -152,4 +153,42 @@ test("the Board lists the active provider's models from its catalog", async () =
   const body = (await r.json()) as { provider: string; models: { id: string }[] };
   expect(body.provider).toBe("openrouter");
   expect(body.models.map((m) => m.id)).toEqual(expect.arrayContaining(["~deepseek/deepseek-flash-latest", "~openai/gpt-sol-latest"]));
+});
+
+test("the Agents sidebar lists an enabled module's pages, and a module turned off takes its pages with it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ahq-pages-"));
+  mkdirSync(join(root, "paged"));
+  writeFileSync(
+    join(root, "paged", "manifest.yaml"),
+    `protocol: 2
+name: paged
+title: Paged
+description: A module with one page.
+connections:
+  paged:
+    transport: { kind: http, base: "https://paged.example.com", auth: none }
+    tools: { read: [look] }
+pages:
+  paged: { title: Paged view, icon: list, order: 30, connection: paged, tools: [look] }
+`,
+  );
+  const h = await hostWorld({ withBoard: true, dirs: { official: root } });
+  cleanups.push(() => h.close());
+  const http = h.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  await h.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [h.ownerId]));
+  const user = await h.core.identity.signUp(h.ws, owner);
+  if (typeof user !== "string") throw new Error("sign-up failed");
+  const enrolled = await h.core.identity.enrollTotp(owner);
+  if (!("uri" in enrolled)) throw new Error(enrolled.why);
+  const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
+  const signed = await fetch(`${http.url}/api/sign-in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp }) });
+  const cookie = signed.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
+  const pages = async () => ((await (await fetch(`${http.url}/api/pages`, { headers: { cookie } })).json()) as { pages: unknown[] }).pages;
+
+  expect(await pages()).toEqual([{ id: "paged", title: "Paged view", icon: "list", order: 30, module: "paged" }]);
+  const subject = { kind: "module" as const, module: "paged" };
+  const cur = (await h.core.settings.read(h.ws, [subject]))[0];
+  expect(await h.core.settings.ownerSave(h.ws, user, [{ subject, value: { on: false }, base: cur?.rev ?? 0 }], "board")).toMatchObject({ revision: expect.any(String) });
+  await until("the module's page leaves the sidebar", async () => (await pages()).length === 0);
 });
