@@ -36,7 +36,7 @@ export type Box = {
   kind: string;
   deadline: number | null;
   tag: string | null;
-  state: "running" | "exited";
+  state: "running" | "created" | "exited";
   exitCode: number | null;
   oom: boolean;
   startedAt: string | null;
@@ -58,7 +58,9 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
     const l = x.Config.Labels ?? {};
     const id = l[LABEL.sandbox], gen = Number(l[LABEL.gen]);
     if (!id || !Number.isInteger(gen)) return [];
-    const running = ["running", "paused", "restarting", "created"].includes(x.State.Status);
+    // `created` is a launch that never started: neither running nor finished.
+    const created = x.State.Status === "created";
+    const running = ["running", "paused", "restarting"].includes(x.State.Status);
     return [
       {
         name: x.Name.replace(/^\//, ""),
@@ -67,11 +69,11 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
         kind: l[LABEL.kind] ?? "",
         deadline: l[EXTRA.deadline] ? Number(l[EXTRA.deadline]) : null,
         tag: l[EXTRA.tag] ?? null,
-        state: running ? "running" : "exited",
-        exitCode: running ? null : x.State.ExitCode,
+        state: created ? "created" : running ? "running" : "exited",
+        exitCode: running || created ? null : x.State.ExitCode,
         oom: x.State.OOMKilled,
         startedAt: stamp(x.State.StartedAt),
-        finishedAt: running ? null : stamp(x.State.FinishedAt),
+        finishedAt: running || created ? null : stamp(x.State.FinishedAt),
       } satisfies Box,
     ];
   });

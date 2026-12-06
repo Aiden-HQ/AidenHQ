@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readlinkSync, readSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
 // Everything under a run's out folder is written by the box, so nothing there is trusted: a symlink on any component makes the
@@ -15,7 +15,20 @@ function parts(rel: string) {
   return list;
 }
 
-// Walks root/rel refusing a link at any component; returns the path of a directory (or the file, when `file`).
+// On Linux the descriptor itself says where it landed, so a directory swapped for a link between the walk and the open (the
+// open follows links above its last component) is caught: the path must be exactly where the walk found it. Elsewhere (a dev
+// Mac) the walk and realpath check stand alone.
+const linux = process.platform === "linux";
+const landed = (fd: number, expected: string) => {
+  if (!linux) return true;
+  try {
+    return readlinkSync(`/proc/self/fd/${fd}`) === expected;
+  } catch {
+    return false;
+  }
+};
+
+// Walks root/rel refusing a link at any component; returns the path of a directory (or the file, when `file`) and where it really is.
 function walk(root: string, rel: string, file: boolean) {
   if (lstatSync(root, { throwIfNoEntry: false })?.isDirectory() !== true) miss();
   const list = rel === "" ? [] : parts(rel);
@@ -25,19 +38,20 @@ function walk(root: string, rel: string, file: boolean) {
     const st = lstatSync(at, { throwIfNoEntry: false });
     if (!st || st.isSymbolicLink() || !(i === list.length - 1 && file ? st.isFile() : st.isDirectory())) miss();
   });
-  if (realpathSync(at) !== join(realpathSync(root), ...list)) miss();
-  return at;
+  const expected = join(realpathSync(root), ...list);
+  if (realpathSync(at) !== expected) miss();
+  return { path: at, expected };
 }
 
 export function openConfined(root: string, rel: string) {
-  const path = walk(root, rel, true);
+  const { path, expected } = walk(root, rel, true);
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   } catch {
     return miss();
   }
-  if (!fstatSync(fd).isFile()) {
+  if (!fstatSync(fd).isFile() || !landed(fd, expected)) {
     closeSync(fd);
     miss();
   }
@@ -79,9 +93,14 @@ export function readConfinedJson(root: string, rel: string, max = 4 * 1024 * 102
 }
 
 export function listConfined(root: string, rel: string) {
+  let fd: number | undefined;
   try {
-    return readdirSync(walk(root, rel, false));
+    const { path, expected } = walk(root, rel, false);
+    fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    return landed(fd, expected) ? readdirSync(linux ? `/proc/self/fd/${fd}` : path) : [];
   } catch {
     return [];
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
