@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { dockerHost, exec, INTERNAL_NETWORK, Paths, renderCompose, type Exposure } from "../../src/updater/index.ts";
+import { dockerHost, exec, Paths, renderCompose, type Exposure } from "../../src/updater/index.ts";
 import { manifest } from "../updater/world.ts";
 
 // The worker boundary on the actual release image (spec 4.5 and 4.13), under the rendered compose with the profiles loaded:
@@ -20,10 +20,13 @@ const exposure: Exposure = { mode: "local", lan: false };
 const base = mkdtempSync(join(tmpdir(), "ahq-boundary-"));
 const paths = { opt: join(base, "opt"), data: join(base, "data"), secrets: join(base, "secrets"), dumps: join(base, "dumps"), run: join(base, "run") };
 const open = (dir: string) => (mkdirSync(dir, { recursive: true }), chmodSync(dir, 0o777));
+// Its own compose project, never the live install's `aidenhq`: this test runs `down -v`.
+const project = `ahqtest${crypto.randomUUID().replaceAll("-", "").slice(0, 8)}`;
 const composeFile = join(paths.opt, "compose.yaml");
-const compose = ["docker", "compose", "-p", "aidenhq", "-f", composeFile];
+const compose = ["docker", "compose", "-p", project, "-f", composeFile];
 const host = dockerHost({
   paths,
+  project,
   state: async () => ({ exposure, launcher: false }),
   verifyRoute: async () => ({ ok: true }),
   exposeLocal: async () => undefined,
@@ -36,6 +39,7 @@ const ok = async (argv: string[]) => {
 };
 const inKernel = (argv: string[]) => ok([...compose, "exec", "-T", "kernel", ...argv]);
 
+const NOPROFILE = `${project}-noprofile`;
 const VAULT_FILE = join(paths.secrets, "agent_token_key");
 const SOCKET = join(paths.run, "updater", "updater.sock");
 const KERNEL_ENV = join(paths.opt, "kernel.env");
@@ -93,14 +97,14 @@ beforeAll(async () => {
 afterAll(async () => {
   listener?.stop();
   if (linux) await exec([...compose, "down", "-v", "--remove-orphans", "--timeout", "5"]);
-  await exec(["docker", "rm", "-f", "aidenhq-noprofile"]);
+  await exec(["docker", "rm", "-f", NOPROFILE]);
 }, 60_000);
 
 const bw = linux ? test : test.skip;
 
 bw("the held kernel reports prepared, so a worker sandbox starts under the profiles", async () => {
   await host.prepared(120_000);
-  const profile = (await ok(["docker", "inspect", "--format", "{{.HostConfig.SecurityOpt}}|{{.AppArmorProfile}}", "aidenhq-kernel-1"])).trim();
+  const profile = (await ok(["docker", "inspect", "--format", "{{.HostConfig.SecurityOpt}}|{{.AppArmorProfile}}", `${project}-kernel-1`])).trim();
   expect(profile).toContain("apparmor=aidenhq-kernel");
   expect(profile).toEndWith("|aidenhq-kernel");
 }, 150_000);
@@ -129,15 +133,15 @@ bw("the kernel process reads the vault and connects to the updater socket; the o
 }, 120_000);
 
 bw("without the profiles the kernel never reports prepared (no unsandboxed fallback)", async () => {
-  await ok(["docker", "run", "-d", "--name", "aidenhq-noprofile", "--network", INTERNAL_NETWORK, "--env-file", KERNEL_ENV, "-e", "AIDENHQ_RELEASE=noprofile", IMAGE, "kernel"]);
+  await ok(["docker", "run", "-d", "--name", NOPROFILE, "--network", `${project}_internal`, "--env-file", KERNEL_ENV, "-e", "AIDENHQ_RELEASE=noprofile", IMAGE, "kernel"]);
   const end = Date.now() + 25_000;
   let prepared = false;
   while (Date.now() < end) {
-    prepared ||= (await exec(["docker", "exec", "aidenhq-noprofile", "aidenhq", "prepared"])).code === 0;
-    if ((await ok(["docker", "inspect", "--format", "{{.State.Running}}", "aidenhq-noprofile"])).trim() === "false") break;
+    prepared ||= (await exec(["docker", "exec", NOPROFILE, "aidenhq", "prepared"])).code === 0;
+    if ((await ok(["docker", "inspect", "--format", "{{.State.Running}}", NOPROFILE])).trim() === "false") break;
     await Bun.sleep(500);
   }
   expect(prepared).toBe(false);
-  const logs = await exec(["docker", "logs", "aidenhq-noprofile"]);
+  const logs = await exec(["docker", "logs", NOPROFILE]);
   expect(logs.out + logs.err).toContain("bubblewrap cannot start a sandbox");
 }, 60_000);

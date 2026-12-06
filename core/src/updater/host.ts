@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { mergeDaemon } from "./daemon.ts";
 import { type CoreManifest } from "./decide.ts";
-import { HEADER, INTERNAL_NETWORK, PROJECT, Paths, renderCompose, type Exposure } from "./compose.ts";
+import { HEADER, PROJECT, Paths, renderCompose, type Exposure } from "./compose.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import type { Host } from "./run.ts";
@@ -28,6 +28,8 @@ export const exec: Exec = async (argv, o = {}) => {
 
 export type DockerHostOpts = {
   paths?: Paths;
+  /** The compose project (default `aidenhq`): it names the network, the migrator and opener containers. Tests use their own. */
+  project?: string;
   exec?: Exec;
   /** The compose argv prefix (default: this install's file and project). Tests point it at core/compose.dev.yaml. */
   compose?: string[];
@@ -49,8 +51,6 @@ const ident = (s: string) => {
   return s;
 };
 const POLL_MS = 2_000;
-const MIGRATOR = "aidenhq-migrate";
-const OPENER = "aidenhq-open";
 // The label core/image/Dockerfile puts on the computer image (and the launcher's other locally built images).
 const KEEP_LABEL = "aidenhq.keep";
 
@@ -85,7 +85,11 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   const composeFile = join(paths.opt, "compose.yaml");
-  const compose = o.compose ?? ["docker", "compose", "-p", PROJECT, "-f", composeFile];
+  const project = o.project ?? PROJECT;
+  const compose = o.compose ?? ["docker", "compose", "-p", project, "-f", composeFile];
+  const network = `${project}_internal`;
+  const MIGRATOR = `${project}-migrate`;
+  const OPENER = `${project}-open`;
   const pgService = o.pg?.service ?? "postgres";
   const dbName = o.pg?.db ? ident(o.pg.db) : undefined;
   const dumpFile = join(paths.dumps, "pre-upgrade.dump");
@@ -202,7 +206,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
 
     async migrate(image) {
       await run(["docker", "rm", "-f", MIGRATOR]);
-      await ok(["docker", "run", "--rm", "--name", MIGRATOR, "--network", INTERNAL_NETWORK, "--env-file", join(paths.opt, "kernel.env"), image, "migrate"], "migrate");
+      await ok(["docker", "run", "--rm", "--name", MIGRATOR, "--network", network, "--env-file", join(paths.opt, "kernel.env"), image, "migrate"], "migrate");
     },
 
     async migrationEnded() {
@@ -241,7 +245,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       const doc = Services.parse(JSON.parse(text.slice(HEADER.length)));
       if (doc.services.kernel.environment.AIDENHQ_RELEASE !== release) throw new Error(`the rendered compose file is for ${doc.services.kernel.environment.AIDENHQ_RELEASE}, not ${release}`);
       await run(["docker", "rm", "-f", OPENER]);
-      await ok(["docker", "run", "--rm", "--name", OPENER, "--network", INTERNAL_NETWORK, "--env-file", join(paths.opt, "kernel.env"), doc.services.kernel.image, "open", "--release", release], "open");
+      await ok(["docker", "run", "--rm", "--name", OPENER, "--network", network, "--env-file", join(paths.opt, "kernel.env"), doc.services.kernel.image, "open", "--release", release], "open");
     },
 
     async ready(timeoutMs) {
