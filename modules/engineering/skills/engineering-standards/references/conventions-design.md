@@ -16,6 +16,10 @@ them), `conventions-safety-delivery.md` follows.
   - Delete before adding: a change that can remove code to meet the need does.
   - Make design choices yourself, simplest to maintain long term, with one line of why; ask the owner only what is theirs
     (money, credentials they must create, security trade-offs, what users see).
+- **[R:design.reuse-libraries]** Prefer a well-known, maintained library over writing and maintaining our own code for the
+  same job.
+  - This includes new code under `core/`, even where a plan says "no new dependency".
+  - Keep [R:safety.supply-chain] (7-day minimum age, exact pins). Avoid obscure or unmaintained packages.
 - **[R:design.one-authority]** A new caller uses the owner below and never adds a second:
   - The kernel: identity, credentials, policy, write records and their tier (`computeTier` in `kernel/src/tier.ts` is the
     only tier function).
