@@ -28,7 +28,7 @@ type CoreDeps = {
   http?: { port: number; hostname?: string };
   // Tool ports for a build without the module host; absent, no tools are wired.
   tools?: ToolPorts;
-  // The vendor side of every write; absent, a write fails as unwired.
+  // The vendor side of every write; absent, the module host's executor, else a write fails as unwired.
   executor?: Executor;
   // The reviewer of destructive writes; absent, each escalates to the owner.
   review?: ReviewHook;
@@ -96,8 +96,9 @@ export async function startCore(
   const loop = deps.loop?.({ store, billing });
   const body = loop?.body ?? deps.body;
   if (!body) throw new Error("runtime: startCore needs a body or a loop");
-  const review = loop?.review ?? deps.review ?? escalate;
-  const failedReply = loop?.failedReply ?? deps.failedReply;
+  // A hook the caller supplies wins; otherwise the loop's own one decides.
+  const review = deps.review ?? loop?.review ?? escalate;
+  const failedReply = deps.failedReply ?? loop?.failedReply;
   const host = deps.modules
     ? await startModuleHost(store, {
         ...deps.modules,
@@ -129,7 +130,7 @@ export async function startCore(
         store,
         engine,
         taskWaits: taskWaits(work),
-        executor: deps.executor ?? unwired,
+        executor: deps.executor ?? host?.executor ?? unwired,
         review: host ? host.review(review) : review,
         ...(deps.gate ? { gate: deps.gate } : {}),
         ...(tools ? { ports: tools } : {}),

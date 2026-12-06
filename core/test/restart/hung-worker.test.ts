@@ -1,27 +1,46 @@
 import { afterEach, expect, test } from "bun:test";
 import { CallId } from "@aidenhq/core-sdk";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
+import { netPolicy } from "../../src/modhost/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
-import type { Executor } from "../../src/writes/index.ts";
+import { fakeMcp } from "../fakes/mcp-server.ts";
 import { hostWorld, probe, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
 let h: HostWorld | undefined;
+let vendor: Awaited<ReturnType<typeof fakeMcp>> | undefined;
 afterEach(async () => {
   await h?.close();
+  await vendor?.close();
   h = undefined;
+  vendor = undefined;
 });
 
+// A vendor's MCP connection, written at test time to point at this run's fake: its writes need no module worker.
+function vendorModule(url: string): string {
+  const local = mkdtempSync(join(tmpdir(), "ahq-hang-vendor-"));
+  mkdirSync(join(local, "hvendor"));
+  writeFileSync(
+    join(local, "hvendor", "manifest.yaml"),
+    `protocol: 2\nname: hvendor\ntitle: Vendor\ndescription: A vendor MCP connection.\nconnections:\n  hvendor:\n    transport: { kind: mcp, url: "${url}", auth: none }\n    tools: { write: [post] }\n    sends: { post: { signs: text } }\n`,
+  );
+  return local;
+}
+
 // The gate test: a tool that blocks its worker's event loop times out for its caller, the worker is killed and
-// replaced, and the kernel keeps serving everything else meanwhile.
+// replaced, and the kernel keeps serving everything else meanwhile, a concurrent write through the executor to a
+// vendor's MCP server included.
 test("hung worker is killed and the kernel keeps serving", async () => {
-  let sent = 0;
-  const executor: Executor = { execute: async () => (sent++, { outcome: "delivered", result: { id: "n1" } }) };
-  h = await hostWorld({ livenessMs: 3_000, executor });
+  vendor = await fakeMcp({ tools: [{ name: "post", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] });
+  h = await hostWorld({ livenessMs: 3_000, dirs: { local: vendorModule(vendor.url) }, net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }) });
   const w = h;
+  const v = vendor;
   const caller = await w.agent("caller");
   const writer = await w.agent("writer");
-  await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'hang', 'spin'), ($1, $3, 'probe', 'note')", [w.ws, caller, writer]);
+  await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'hang', 'spin'), ($1, $3, 'hvendor', 'post')", [w.ws, caller, writer]);
   const firstPid = w.host.workers.pid("official");
   const oldToken = w.host.workers.token("official") ?? "";
   let spun: { result: ToolResult; ms: number } | undefined;
@@ -33,7 +52,7 @@ test("hung worker is killed and the kernel keeps serving", async () => {
     return {};
   });
   w.bodies.set(writer, async (a) => {
-    wrote = await a.tool("note", { connection: "probe", tool: "note", args: { n: 1 } });
+    wrote = await a.tool("post", { connection: "hvendor", tool: "post", args: { text: "hello" } });
     return {};
   });
   let spinning = false;
@@ -49,7 +68,7 @@ test("hung worker is killed and the kernel keeps serving", async () => {
     // Unrelated kernel work completes while the original worker is still hung, not after its replacement.
     await w.task(writer);
     await until("the concurrent write", async () => wrote, 2_500);
-    expect([wrote, sent, w.host.workers.pid("official")]).toEqual([{ kind: "ok", result: { id: "n1" } }, 1, firstPid]);
+    expect([wrote?.kind, v.calls.length, w.host.workers.pid("official")]).toEqual(["ok", 1, firstPid]);
     await until("the hanging call to time out", async () => spun, 6_000);
     expect(spun?.result).toMatchObject({ kind: "failed", error: expect.stringContaining("deadline") });
     expect(spun?.ms).toBeLessThan(2_500);
@@ -72,3 +91,4 @@ test("hung worker is killed and the kernel keeps serving", async () => {
   }
   await until("the hang problem", async () => (await w.q("select status, problem from core.connections where name = 'hang'"))[0]?.problem === "keeps hanging", 3_000);
 }, 60_000);
+

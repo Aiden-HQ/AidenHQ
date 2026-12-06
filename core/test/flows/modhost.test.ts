@@ -80,7 +80,7 @@ test("a renewed call keeps its capabilities, a cancelled one loses them", async 
   h.host.registerHostFn("test.never", z.object({}), async () => "ran", () => false);
   h.host.registerOpNamespace("page", z.string().regex(/^[a-z]+$/));
   expect(await probe(h, [{ fn: "test.echo", args: { say: "hi" } }, { fn: "test.never" }])).toEqual({ ok: true, value: [{ ok: { say: "hi" } }, { error: "test.never is not declared by module probe" }] });
-  expect(await h.host.workers.invoke("probe", "page:home", {}, 2_000)).toEqual({ error: "refused", why: "no handler for page:home" });
+  expect(await h.host.workers.invoke("probe", "page:home", {}, 2_000)).toEqual({ error: "no_handler", why: "no handler for page:home" });
   expect(await h.host.workers.invoke("probe", "nope:home", {}, 2_000)).toEqual({ error: "refused", why: "op nope:home is outside every registered namespace" });
 }, 30_000);
 
