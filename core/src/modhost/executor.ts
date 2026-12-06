@@ -64,9 +64,11 @@ function encodeBody(req: PlanRequest, headers: Record<string, string>, fill: (v:
   if (req.body === undefined) return undefined;
   const f = fill(req.body);
   if ("missing" in f) return `${f.missing} does not resolve to a value from an earlier response`;
-  if (typeof f.value === "string") {
+  // The plan's own body decides the encoding, never the type a response reference resolved to: a text body is sent as text,
+  // an object or array (a whole-body reference included) as JSON.
+  if (typeof req.body === "string") {
     headers["content-type"] ??= "text/plain; charset=utf-8";
-    return Buffer.from(f.value);
+    return Buffer.from(String(f.value));
   }
   if ((headers["content-type"] ?? "").toLowerCase().startsWith("application/x-www-form-urlencoded")) {
     if (!isMap(f.value)) return "a form body is an object";
@@ -297,8 +299,10 @@ export function createExecutor(d: Deps): Executor {
       sent.push(i);
       const text = res.body.toString("utf8");
       if (res.status < 200 || res.status > 299) {
-        if (i === 0 && (res.status === 401 || res.status === 403 || noEffect(c, { status: res.status, error: text }))) return failed(redact(`the vendor refused the write: ${res.status} ${text.slice(0, 300)}`));
-        return { outcome: "unknown", why: redact(`the vendor answered ${res.status} to request ${i}: ${text.slice(0, 300)}`), sent };
+        // Redacted before it is cut, so a token cut in two can't slip through.
+        const shown = redact(text).slice(0, 300);
+        if (i === 0 && (res.status === 401 || res.status === 403 || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
+        return { outcome: "unknown", why: `the vendor answered ${res.status} to request ${i}: ${shown}`, sent };
       }
       try {
         answers.push(JSON.parse(text));

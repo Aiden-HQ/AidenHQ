@@ -119,7 +119,7 @@ export function targetOf(c: Connection, req: PlanRequest, o: { allowHttp: boolea
       if (typeof s === "string") parts.push(s);
       else {
         const v = resolve(s.$ref);
-        if (v === undefined) return `${s.$ref} does not resolve to a value from an earlier response`;
+        if (v === undefined || v === "." || v === "..") return `${s.$ref} does not resolve to a value from an earlier response that can stand as a path segment`;
         parts.push(encodeURIComponent(v));
       }
     }
@@ -139,9 +139,14 @@ export function targetOf(c: Connection, req: PlanRequest, o: { allowHttp: boolea
   return url;
 }
 
+// A mailbox's local part is case-sensitive to the mail system that holds it; only the domain is folded.
+const mailbox = (a: string) => {
+  const at = a.lastIndexOf("@");
+  return at < 0 ? a : a.slice(0, at + 1) + a.slice(at + 1).toLowerCase();
+};
 const addresses = (list: Address[] | undefined): string[] =>
-  (list ?? []).flatMap((a) => (a.group ? a.group.map((g) => g.address) : [a.address])).filter((a): a is string => typeof a === "string" && a !== "").map((a) => a.toLowerCase());
-const addressOf = (s: string) => (/<([^>]+)>/.exec(s)?.[1] ?? s).trim().toLowerCase();
+  (list ?? []).flatMap((a) => (a.group ? a.group.map((g) => g.address) : [a.address])).filter((a): a is string => typeof a === "string" && a !== "").map(mailbox);
+const addressOf = (s: string) => mailbox((/<([^>]+)>/.exec(s)?.[1] ?? s).trim());
 const lines = (t: string) => t.replace(/\r\n/g, "\n").trimEnd();
 const RECIPIENTS = ["to", "cc", "bcc"];
 
@@ -267,6 +272,11 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     for (const ref of refsOf(req)) {
       const at = refIndex(ref);
       if (at === undefined || at >= i) return `request ${i}: ${ref} must name an earlier request ("<index>#<pointer>")`;
+    }
+    // A response value may fill a path segment, never the host: the origin must be written out before the first reference.
+    if (Array.isArray(req.path) && typeof req.path[0] === "string" && /^https?:\/\//i.test(req.path[0])) {
+      const literal = req.path.slice(0, req.path.findIndex((x) => typeof x !== "string") < 0 ? undefined : req.path.findIndex((x) => typeof x !== "string")).join("");
+      if (!/^https?:\/\/[^/?#]+\//i.test(literal)) return `request ${i}: a response reference may not fill the host`;
     }
     const target = targetOf(c, req, { allowHttp: o.allowHttp });
     if (typeof target === "string") return `request ${i}: ${target}`;

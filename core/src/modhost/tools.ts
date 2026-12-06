@@ -3,6 +3,7 @@ import { z } from "zod";
 import { refuse, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
+import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
@@ -35,7 +36,7 @@ type ToolHost = {
   refresh(o?: { live: boolean }): Promise<void>;
   stop(): Promise<void>;
 };
-type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; timeoutOf(connection: string): number };
+type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
@@ -158,6 +159,12 @@ export function createToolHost(d: Deps): ToolHost {
       const credentialed = o.c.transport.kind === "mcp" || o.c.transport.kind === "http";
       // A named account must be one the kernel holds a credential for; it is never sent through another.
       if (credentialed && !(await d.credentials.headers({ connection: c.connection, account }).catch(() => undefined))) return refuse("unknown_account", `${c.connection} has no account ${account}`);
+    }
+    // The account the write will use is fixed now, so reconnecting as another account while it waits for review cannot
+    // redirect it: with none named, it is the connection's default as of this call.
+    if (account === undefined && (o.c.transport.kind === "mcp" || o.c.transport.kind === "http" )) {
+      const mine = (await d.creds.accounts(c.connection).catch(() => [])).find((a) => a.isDefault);
+      if (mine) account = mine.account;
     }
     // A vendor MCP server knows nothing of the kernel's accounts: the selector the catalog added is taken off.
     if (o.c.accounts === "many" && o.c.transport.kind === "mcp" && isMap(args) && isSelector(row.input_schema)) args = Object.fromEntries(Object.entries(args).filter(([k]) => k !== "account"));
