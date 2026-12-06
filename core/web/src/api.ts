@@ -66,12 +66,9 @@ function base64(file: File): Promise<string> {
   });
 }
 
-/** Not signed in (or the session ended), or an admin without an authenticator yet. */
-export class SignInRequired extends Error {
-  constructor() {
-    super("sign in");
-  }
-}
+// One sign-in signal for the legacy calls and the kernel client: the app catches this class.
+import { SignInRequired } from "./kernel";
+export { SignInRequired };
 
 /** A refused request, with its HTTP status: a page can tell a 409 (the service is still restarting) from a failure. */
 /** A setup step to redo (an id in the flow's steps) and the console page that does it: Google's errors name one. */
