@@ -1,0 +1,215 @@
+import { expect, test } from "bun:test";
+import { z } from "zod";
+import { loadConfig } from "../../src/config/index.ts";
+import { AgentId, AttemptId, TaskId, UserId, WorkspaceId, type Actor, type AttemptRef, type Authority } from "../../src/kinds/index.ts";
+import { authorityOf, authorize, check, lowest, modelStep, SpendRefused, type ModelAttempt, type PolicyInput } from "../../src/policy/index.ts";
+import { openStore, type Store } from "../../src/store/index.ts";
+import { withDb } from "../harness.ts";
+
+const limits = { dayUsd: 1, monthUsd: 100 };
+const uuid = () => crypto.randomUUID();
+
+// A workspace with one agent running one attempt on its own open task, holding a grant on `chat.send`.
+async function fixture(store: Store, o: { authority?: Authority; tool?: { access: string; needsOwner?: boolean } } = {}) {
+  const ws = WorkspaceId.parse(uuid());
+  const agent = AgentId.parse(uuid());
+  const other = AgentId.parse(uuid());
+  const task = TaskId.parse(uuid());
+  const attempt = AttemptId.parse(uuid());
+  const item = `work:${agent}:${task}:1`;
+  await store.tx(async (tx) => {
+    await tx.query("insert into core.workspaces (id) values ($1)", [ws]);
+    await tx.query("insert into core.agents (workspace_id, id, key, name, model) values ($1, $2, 'a', 'A', 'm'), ($1, $3, 'b', 'B', 'm')", [ws, agent, other]);
+    await tx.query(
+      `insert into core.tasks (workspace_id, id, number, title, assignee_agent_id, created_by, created_authority)
+       values ($1, $2, 1, 't', $3, '{"kind":"system"}', 'owner')`,
+      [ws, task, agent],
+    );
+    await tx.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [ws, item, agent, task]);
+    await tx.query(
+      "insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $2, $3, $4, 'k', $5, $6, 1)",
+      [ws, attempt, agent, task, item, o.authority ?? "owner"],
+    );
+    await tx.query("insert into core.tools (workspace_id, connection, tool, access, needs_owner) values ($1, 'chat', 'send', $2, $3)", [ws, o.tool?.access ?? "write", o.tool?.needsOwner ?? false]);
+    await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [ws, agent]);
+  });
+  const ref: AttemptRef = { ws, agent, task, attempt, fence: 1, authority: "owner" };
+  return { ws, agent, other, task, attempt, item, ref };
+}
+
+const send = { connection: "chat", tool: "send" };
+const base: PolicyInput = {
+  attempt: { state: "running", fence: 1, storedFence: 1 },
+  task: { status: "open", assignee: AgentId.parse("00000000-0000-4000-8000-000000000001") },
+  agent: AgentId.parse("00000000-0000-4000-8000-000000000001"),
+  enabled: true,
+  granted: true,
+  tool: { access: "write", needsOwner: true },
+  authority: "owner",
+  spend: { spentDay: 0, spentMonth: 0, limitDay: 1, limitMonth: 100 },
+};
+
+test("external reply carries no owner authority", async () => {
+  const reply: Actor = { kind: "connector", connection: "slack", externalId: "U1", attestedOwner: true };
+  const principals = (attesting: boolean) => ({
+    userRole: () => undefined,
+    attests: () => attesting,
+    attemptAuthority: (): Authority => "external",
+    scheduleAuthority: "owner" as const,
+  });
+  const forged = authorityOf(reply, principals(false));
+  expect(forged).toBe("external");
+  expect(check({ ...base, authority: forged })).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
+  const attested = authorityOf(reply, principals(true));
+  expect(attested).toBe("owner");
+  expect(check({ ...base, authority: attested })).toEqual({ kind: "allow", review: "none" });
+
+  const db = await withDb();
+  try {
+    // The attempt's stored authority is what holds: the caller's copy can never raise it.
+    const f = await fixture(db.store, { authority: "external", tool: { access: "write", needsOwner: true } });
+    const v = await db.store.tx((tx) => authorize(tx, { ...f.ref, authority: "owner" }, send, limits));
+    expect(v).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
+  } finally {
+    await db.drop();
+  }
+});
+
+test("mixed batch runs with the lowest authority", () => {
+  expect(lowest(["owner", "external", "owner"])).toBe("external");
+  expect(lowest(["owner"])).toBe("owner");
+  expect(lowest([])).toBe("external");
+});
+
+test("delegation carries the delegator's authority", () => {
+  const p = (a: Authority) => ({ userRole: () => undefined, attests: () => false, attemptAuthority: () => a, scheduleAuthority: "owner" as const });
+  const by: Actor = { kind: "agent", agent: AgentId.parse(uuid()), attempt: AttemptId.parse("run-1") };
+  expect(authorityOf(by, p("owner"))).toBe("owner");
+  expect(authorityOf(by, p("external"))).toBe("external");
+  expect(authorityOf({ kind: "user", user: UserId.parse(uuid()) }, { ...p("owner"), userRole: () => "member" })).toBe("external");
+});
+
+test("reversible writes need no review", () => {
+  expect(check({ ...base, tool: { access: "write", needsOwner: false } })).toEqual({ kind: "allow", review: "none" });
+  expect(check({ ...base, tool: { access: "destructive", needsOwner: false } })).toEqual({ kind: "allow", review: "destructive" });
+});
+
+test("authority to act is read fresh: fence, assignee, grant and unknown tools", async () => {
+  const db = await withDb();
+  try {
+    const f = await fixture(db.store);
+    const authorized = (ref: AttemptRef, call = send) => db.store.tx((tx) => authorize(tx, ref, call, limits));
+    expect(await authorized(f.ref)).toMatchObject({ kind: "allow", review: "none", access: "write" });
+    expect(await authorized({ ...f.ref, fence: 0 })).toMatchObject({ code: "stale_authority" });
+    expect(await authorized({ ...f.ref, agent: f.other })).toMatchObject({ code: "stale_authority" });
+    expect(await authorized(f.ref, { connection: "chat", tool: "delete_everything" })).toMatchObject({ code: "not_granted" });
+    await db.store.tx((tx) => tx.query("delete from core.grants where workspace_id = $1", [f.ws]));
+    expect(await authorized(f.ref)).toMatchObject({ code: "not_granted" });
+    await db.store.tx((tx) => tx.query("update core.tasks set assignee_agent_id = $2 where workspace_id = $1", [f.ws, f.other]));
+    expect(await authorized(f.ref)).toMatchObject({ code: "stale_authority" });
+  } finally {
+    await db.drop();
+  }
+});
+
+// A journal like the engine's: a completed step returns its stored result, a thrown one is retried.
+function journal() {
+  const done = new Map<string, unknown>();
+  const step = async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
+    if (done.has(name)) return z.custom<T>().parse(done.get(name));
+    const v = await fn();
+    done.set(name, v);
+    return v;
+  };
+  return step;
+}
+const attemptOf = (f: Awaited<ReturnType<typeof fixture>>, step: ModelAttempt["step"]): ModelAttempt => ({
+  ws: f.ws,
+  attempt: f.attempt,
+  item: f.item,
+  step,
+  effectKey: (name) => `${f.item}:${name}`,
+});
+const Out = z.object({ say: z.string() });
+const ledger = async (store: Store, ws: WorkspaceId) => {
+  const { rows } = await store.tx((tx) => tx.query("select status, usd::float8 as usd from core.ledger where workspace_id = $1 order by try", [ws]));
+  return rows;
+};
+
+test("interrupted model call never leaves phantom spend", async () => {
+  const db = await withDb();
+  try {
+    const f = await fixture(db.store);
+    const step = journal();
+    let calls = 0;
+    const model = modelStep(db.store, attemptOf(f, step), { limits: () => limits });
+    const call = async () => {
+      calls += 1;
+      if (calls === 1) throw new Error("connection reset");
+      return { value: { say: "hi" }, receipt: { model: "m", costUsd: 0.05, tokens: {} } };
+    };
+    await expect(model("model#1", { schema: Out, estimateUsd: 0.1, call })).rejects.toThrow("connection reset");
+    expect(await model("model#1", { schema: Out, estimateUsd: 0.1, call })).toEqual({ say: "hi" });
+    expect(await ledger(db.store, f.ws)).toEqual([{ status: "estimated", usd: 0.1 }, { status: "settled", usd: 0.05 }]);
+    expect(await model("model#1", { schema: Out, estimateUsd: 0.1, call })).toEqual({ say: "hi" });
+    // A fresh journal (a retry of the same work item) replays the stored output: no call, no reservation.
+    expect(await modelStep(db.store, attemptOf(f, journal()), { limits: () => limits })("model#1", { schema: Out, estimateUsd: 0.1, call })).toEqual({ say: "hi" });
+    expect(calls).toBe(2);
+    expect(await ledger(db.store, f.ws)).toHaveLength(2);
+  } finally {
+    await db.drop();
+  }
+});
+
+test("spend limit refuses before the call", async () => {
+  const db = await withDb();
+  try {
+    const f = await fixture(db.store);
+    await db.store.tx((tx) => tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 0.95)", [f.ws]));
+    let calls = 0;
+    const model = modelStep(db.store, attemptOf(f, journal()), { limits: () => limits });
+    const call = async () => {
+      calls += 1;
+      return { value: { say: "hi" }, receipt: { model: "m", tokens: {} } };
+    };
+    await expect(model("model#1", { schema: Out, estimateUsd: 0.1, call })).rejects.toBeInstanceOf(SpendRefused);
+    expect(calls).toBe(0);
+    expect(await db.store.tx((tx) => authorize(tx, f.ref, send, { dayUsd: 0.95, monthUsd: 100 }))).toMatchObject({ code: "spend_limit" });
+  } finally {
+    await db.drop();
+  }
+});
+
+test("two reservations race for the last spend", async () => {
+  const db = await withDb();
+  const a = openStore(loadConfig({ DATABASE_URL: db.url }));
+  const b = openStore(loadConfig({ DATABASE_URL: db.url }));
+  try {
+    const f = await fixture(db.store);
+    await db.store.tx((tx) => tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 0.7)", [f.ws]));
+    let calls = 0;
+    let open = () => {};
+    const barrier = new Promise<void>((r) => (open = r));
+    const race = (store: Store, name: string) =>
+      barrier.then(() =>
+        modelStep(store, attemptOf(f, journal()), { limits: () => limits })(name, {
+          schema: Out,
+          estimateUsd: 0.2,
+          call: async () => {
+            calls += 1;
+            return { value: { say: name }, receipt: { model: "m", costUsd: 0.2, tokens: {} } };
+          },
+        }),
+      );
+    const both = Promise.allSettled([race(a, "model#a"), race(b, "model#b")]);
+    open();
+    const out = await both;
+    expect(calls).toBe(1);
+    expect(out.filter((o) => o.status === "rejected").map((o) => (o.status === "rejected" ? o.reason : undefined))).toEqual([expect.any(SpendRefused)]);
+    const total = (await ledger(db.store, f.ws)).reduce((s, r) => s + z.number().parse(r.usd), 0);
+    expect(total).toBeLessThanOrEqual(1);
+  } finally {
+    await Promise.all([a.close(), b.close()]);
+    await db.drop();
+  }
+});
