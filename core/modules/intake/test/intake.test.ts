@@ -81,6 +81,17 @@ test("a batch settles in code: rows written once, effects bound to positions and
   expect(await batch(h, [{ ...events[0], position: String(pos++) }])).toEqual([]);
 }, 60_000);
 
+test("the label back while its close waits supersedes the close", async () => {
+  h = await intakeWorld();
+  await sql(h, "insert into intake.markers (conv, task, key, account, name) values ('gmail:t6', '61', null, 'owner@example.com', 'Dana')");
+  const change = (n: number, data: Record<string, unknown>) => logged("google_workspace", "label_change", { resource: "owner@example.com", id: `a:t6:label:${n}`, object: "owner@example.com:t6", data });
+  await batch(h, [change(1, { removed: ["Aiden"] })]);
+  expect(await sql(h, "select state, hint->>'action' as action from intake.items")).toEqual([{ state: "queued", action: "close" }]);
+  await batch(h, [change(2, { added: ["Aiden"] })]);
+  expect(await sql(h, "select state from intake.items")).toEqual([{ state: "dropped" }]);
+  expect(await sql(h, "select open from intake.markers")).toEqual([{ open: true }]);
+}, 60_000);
+
 test("a closed task closes its conversations: the Gmail label clear is a call as inbox-agent, and the owner's early cancel becomes a rule", async () => {
   h = await intakeWorld();
   const id = randomUUID();

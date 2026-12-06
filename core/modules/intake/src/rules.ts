@@ -183,7 +183,7 @@ function decide(ev: Ev, ctx: Ctx): Settled {
     const thread = c.slice("gmail:".length);
     const m = ctx.marker(c);
     if (list(ev.data?.added).some((l) => l.toLowerCase() === LABEL)) {
-      if (m?.open) return { action: "leave", why: "Labelled `Aiden` in Gmail; its task is already open." };
+      if (m?.open) return { action: "leave", task: m.task, why: "Labelled `Aiden` in Gmail; its task is already open." };
       return { action: "route", target: "owner", why: "Labelled `Aiden` in Gmail.", source: `gmail:label:${thread}`, labels: ["todo", "email"] };
     }
     if (list(ev.data?.removed).some((l) => l.toLowerCase() === LABEL)) {

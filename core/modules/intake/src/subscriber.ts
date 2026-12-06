@@ -103,6 +103,8 @@ export async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; eff
     if (id) out.push({ kind: "comment", task: id, body: `${s.why} ${who}${fromOwner(ev) ? " (you)" : ""} wrote${ev.url ? `: ${ev.url}` : " again"}.` });
     else judge = true;
   }
+  // Labelled again while its close waits for judgment: the label back supersedes the close.
+  if (s.action === "leave" && s.task) await q("update items set state = 'dropped' where state = 'queued' and hint->>'action' = 'close' and hint->>'task' = $1", [s.task]);
   if (s.action === "close" && s.task) {
     await queueItem(q, { id: `${ev.connection}:${ev.id}`, ev, c, hint: { action: "close", task: s.task, why: s.why } });
     queued = true;
