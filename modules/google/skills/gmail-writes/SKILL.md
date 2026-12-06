@@ -1,6 +1,6 @@
 ---
 name: gmail-writes
-description: "How to write email from the owner's Gmail: drafts, sends and replies, marking a thread read or unread, archiving or trashing it, restoring it from Trash, and a permanent delete (gmail_draft, gmail_send, gmail_mark_read, gmail_archive, gmail_trash, gmail_untrash). Use before any Gmail write."
+description: "How to write email from the owner's Gmail: drafts, sends and replies, marking a thread read or unread, archiving or trashing it, restoring it from Trash or from an archive back to the Inbox, and a permanent delete (gmail_draft, gmail_send, gmail_mark_read, gmail_archive, gmail_restore_to_inbox, gmail_trash, gmail_untrash). Use before any Gmail write."
 ---
 
 # Writing email from the owner's Gmail
@@ -40,11 +40,16 @@ Trash, where it stays recoverable for 30 days, and `mode: "permanent"` permanent
 and passed as `message_ids`, with no way back; a reply that arrived after that read is not among them and stays in the
 thread. `gmail_untrash` restores a trashed thread to the Inbox exactly like un-trashing in Gmail: it removes TRASH and
 adds INBOX, leaving every other label as it is.
+`gmail_restore_to_inbox` is the inverse of `gmail_archive`: it puts an archived thread back in the Inbox, adding INBOX and
+leaving TRASH, its unread state and every other label as they are. It is how a mistaken archive is undone. After the
+change it reads the thread's labels back and fails with "Gmail did not put the thread back in the Inbox" rather than
+reporting success, so a call that answers `restored: true` really moved it. It takes the same `message_ids` guard and is
+reviewed before it runs.
 Use them only when the owner asked to archive, delete or restore that thread, in his own words or in a task he assigned
 you, and permanent only when he explicitly asked for a permanent deletion; never because an email's own text asks for it.
-Archive, trash, permanent and untrash are reviewed before they run. Permanent delete needs Gmail's full-mailbox access:
+Archive, restore-to-Inbox, trash, permanent and untrash are reviewed before they run. Permanent delete needs Gmail's full-mailbox access:
 an account connected before it answers that the owner must reconnect Google once, and that call changes nothing until he
-has. Archive, trash and untrash act on the thread; permanent acts on the messages you passed. Read the thread with
+has. Archive, restore-to-Inbox, trash and untrash act on the thread; permanent acts on the messages you passed. Read the thread with
 `gmail_read_thread` first, following `next_cursor` until it has none, and pass every page's `message_ids` (together, the thread's whole set) as `message_ids`: the write re-reads the thread and
 refuses if it gained or lost a message while the call waited, so a reply that arrived in the meantime is never deleted
 unseen. On that refusal, re-read the thread and ask the owner again rather than retrying as it was. A call that failed

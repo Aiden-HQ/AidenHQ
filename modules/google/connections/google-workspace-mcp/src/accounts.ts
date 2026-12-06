@@ -634,6 +634,10 @@ export class MultiWorkspace {
     return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailUntrash(threadId, messageIds));
   }
 
+  gmailRestoreToInbox(threadId: string, messageIds: string[], account?: string) {
+    return this.write(account, WRITE_SCOPE.gmail, (w) => w.gmailRestoreToInbox(threadId, messageIds));
+  }
+
   gmailTrash(threadId: string, messageIds: string[], mode: "trash" | "permanent" = "trash", account?: string) {
     // Permanent delete needs Gmail's full-access scope; trash works on gmail.modify alone, so an older sign-in keeps trashing.
     return this.write(account, mode === "permanent" ? MAIL_FULL : WRITE_SCOPE.gmail, (w) => w.gmailTrash(threadId, messageIds, mode));
