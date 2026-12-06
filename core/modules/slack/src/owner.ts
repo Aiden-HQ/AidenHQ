@@ -1,0 +1,104 @@
+// The owner's button presses from Slack, as the Slack source logs them on the attesting `slack` connection:
+//   slack.action   a press on one of the owner's buttons (`owner_tap:<n>`, value `{ l, t, w? }`): its label is the owner's
+//                  reply on task `t`, bound to the exact wait `w` when the buttons asked a question;
+//   reply.outcome  the kernel's word on that reply, which this module shows on the pressed message.
+// Only the attested owner counts. Each press is keyed by its message (`<channel>:<message ts>`): the first label wins and
+// any later press on that message applies nothing (it only redraws the recorded result). The press's response_url never
+// rides in the event: the Slack source keeps it in `responses` under the press's trigger id.
+import type { HostApi } from "@aidenhq/core-sdk";
+
+type Query = HostApi["db"]["query"];
+export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown };
+export type Effect = { kind: "reply"; position: string; task: string; wait?: string; body: string };
+
+const TAP = "owner_tap:";
+// What the owner sees must be what is sent: printable ASCII, at most Slack's button length (the rendering's rule).
+const LABEL = /^[\x20-\x7E]{1,75}$/;
+const SECTION_MAX = 3000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string" && typeof v.source === "string" && typeof v.kind === "string";
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const dataOf = (e: Delivered): Record<string, unknown> => (isMap(e.body) && isMap(e.body.data) ? e.body.data : {});
+const fromOwner = (e: Delivered) => isMap(e.actor) && e.actor.kind === "connector" && e.actor.connection === "slack" && e.actor.attestedOwner === true;
+
+// A button this core rendered: a visible label, a task id and, when present, a wait name. Anything else claims nothing.
+function tapOf(value: string): { l: string; t: string; w?: string } | undefined {
+  let v: unknown;
+  try {
+    v = JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+  if (!isMap(v) || typeof v.l !== "string" || !LABEL.test(v.l) || typeof v.t !== "string" || !UUID.test(v.t)) return undefined;
+  if (v.w !== undefined && (typeof v.w !== "string" || !v.w)) return undefined;
+  return { l: v.l, t: v.t, ...(typeof v.w === "string" ? { w: v.w } : {}) };
+}
+
+const lineOf = (t: Record<string, unknown>) => (t.outcome === "applied" ? `✓ You chose: ${str(t.label)}` : "Already answered, or the question changed.");
+
+// The pressed message with its buttons replaced by one line saying what happened. Best effort, as Slack's own
+// response_url is: the outcome is already recorded, and a later press redraws it.
+async function redraw(q: Query, ctx: HostApi, trigger: string, t: Record<string, unknown>): Promise<void> {
+  const r = await q("select url from responses where trigger = $1", [trigger]);
+  const url = str(r.rows[0]?.url);
+  if (!url) return;
+  const line = lineOf(t);
+  // The message as Slack showed it, its buttons replaced by the line; with no blocks, its text (within a section's limit).
+  const m = isMap(t.message) ? t.message : {};
+  const text = str(m.text);
+  const kept = Array.isArray(m.blocks) ? m.blocks.filter((b) => isMap(b) && b.type !== "actions") : text ? [{ type: "section", text: { type: "mrkdwn", text: text.slice(0, SECTION_MAX) } }] : [];
+  await ctx.http
+    .fetch({
+      url,
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ replace_original: true, text: text || line, blocks: [...kept, { type: "context", elements: [{ type: "plain_text", text: line }] }] }),
+    })
+    .catch(() => undefined);
+}
+
+async function onTap(q: Query, ctx: HostApi, e: Delivered): Promise<Effect[]> {
+  const d = dataOf(e);
+  if (!fromOwner(e) || !str(d.action).startsWith(TAP)) return [];
+  const tap = tapOf(str(d.value));
+  const channel = str(d.channel);
+  const ts = str(d.message_ts);
+  const trigger = str(d.trigger);
+  if (!tap || !channel || !ts) return [];
+  const key = `${channel}:${ts}`;
+  const won = await ctx.db.tx(async (t) => {
+    await t.query("insert into taps (key, position, trigger, label, task, wait, message) values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing", [
+      key, e.position, trigger, tap.l, tap.t, tap.w ?? null, isMap(d.message) ? JSON.stringify(d.message) : null,
+    ]);
+    return (await t.query("select position, label, outcome, message from taps where key = $1", [key])).rows[0];
+  });
+  if (!won) return [];
+  // Settled already: this press (a later one, or the first one replayed) only redraws the recorded result.
+  if (won.outcome !== null) {
+    await redraw(q, ctx, trigger, won);
+    return [];
+  }
+  if (won.position !== e.position) return [];
+  return [{ kind: "reply", position: e.position, task: tap.t, ...(tap.w ? { wait: tap.w } : {}), body: tap.l }];
+}
+
+async function onOutcome(q: Query, ctx: HostApi, e: Delivered): Promise<void> {
+  if (e.source !== "slack" || !isMap(e.actor) || e.actor.kind !== "system" || !isMap(e.body)) return;
+  const outcome = e.body.outcome === "applied" ? "applied" : "refused";
+  const { rows } = await q("update taps set outcome = coalesce(outcome, $2) where position = $1 returning trigger, label, outcome, message", [str(e.body.position), outcome]);
+  const t = rows[0];
+  if (t) await redraw(q, ctx, str(t.trigger), t);
+}
+
+export async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Effect[]> {
+  if (handler !== "owner_input") throw new Error(`no handler ${handler}`);
+  const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
+  const out: Effect[] = [];
+  for (const e of events) {
+    if (e.kind === "slack.action") out.push(...(await onTap(ctx.db.query, ctx, e)));
+    else if (e.kind === "reply.outcome") await onOutcome(ctx.db.query, ctx, e);
+  }
+  return out;
+}
