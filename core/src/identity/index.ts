@@ -8,6 +8,7 @@ import { agentTokens, type AgentTokenClaims } from "./tokens.ts";
 
 export type Session = { user: UserId; workspace: WorkspaceId; role: "owner" | "member" };
 export type Identity = ReturnType<typeof createIdentity>;
+export type SignInBody = { email: string; password: string } & ({ totp: string } | { backupCode: string });
 
 const PAIR_MS = 10 * 60_000;
 // Failed sign-ins and enrolments per email before further tries are refused unchecked, within the window.
@@ -27,7 +28,7 @@ const refused = (err: unknown): undefined => {
 };
 const bad = (): Refusal => refuse("invalid_credentials", "the email, password or code is wrong");
 
-// Sign-in is password then TOTP; a user without a confirmed authenticator never holds a session.
+// Sign-in is password then TOTP (or a backup code); a user without a confirmed authenticator never holds a session.
 export function createIdentity(store: Store, secret: (name: string) => string) {
   const auth = makeAuth(store.pool, secret("auth_secret"));
   const tokens = agentTokens(secret("agent_token_key"));
@@ -140,19 +141,35 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       }
     }),
 
-    signIn: (b: { email: string; password: string; totp: string }): Promise<{ cookie: string } | Refusal> => serial(b.email, bad(), async (key) => {
+    // The second step is a TOTP code or one of the owner's single-use backup codes. `admit` runs once the session exists
+    // and before it is handed out: a refusal there signs it out (the login policy changed since the request was routed).
+    signIn: (b: SignInBody, admit: () => Promise<Refusal | undefined> = async () => undefined): Promise<{ cookie: string } | Refusal> => serial(b.email, bad(), async (key) => {
       if (!(await begin(key, b.password))) return bad();
       const p = await password(b.email, b.password);
       if (!p) return bad();
+      // A backup code recovers an enrolled account only; an unenrolled one's cookie is a full session, never kept.
+      if ("backupCode" in b && !p.enrolled) {
+        await signOut(p.cookie);
+        return bad();
+      }
       // Enrolled: the cookie is the two-factor challenge. Not yet: it is a session that exists only to confirm enrolment.
-      const r = await auth.api.verifyTOTP({ body: { code: b.totp }, headers: new Headers({ cookie: p.cookie }), returnHeaders: true }).catch(refused);
+      const headers = new Headers({ cookie: p.cookie });
+      const r = await ("backupCode" in b
+        ? auth.api.verifyBackupCode({ body: { code: b.backupCode }, headers, returnHeaders: true })
+        : auth.api.verifyTOTP({ body: { code: b.totp }, headers, returnHeaders: true })
+      ).catch(refused);
       if (!p.enrolled) await signOut(p.cookie);
       if (!r) return bad();
       const cookie = cookiesOf(r.headers);
       const u = SignIn.parse(r.response).user;
-      if (!u || (await userRow(u.id))?.live !== true || !(await spend(u.id, b.totp))) {
+      if (!u || (await userRow(u.id))?.live !== true || ("totp" in b && !(await spend(u.id, b.totp)))) {
         await signOut(cookie);
         return bad();
+      }
+      const no = await admit();
+      if (no) {
+        await signOut(cookie);
+        return no;
       }
       fails.delete(key);
       return { cookie };
@@ -194,10 +211,11 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
 
     // The owner the OIDC provider vouched for (issuer and subject already matched to the settings): a Better Auth
     // session for the workspace's one owner, bound to that pair by an account row.
-    async oidcSession(ws: WorkspaceId, who: { issuer: string; subject: string }): Promise<{ cookie: string } | Refusal> {
+    // `admit` rechecks the login policy under the owner's lock, before the account row (which makes the owner live) exists.
+    async oidcSession(ws: WorkspaceId, who: { issuer: string; subject: string }, admit: (tx: Tx) => Promise<boolean>): Promise<{ cookie: string } | Refusal> {
       const user = await store.tx(async (tx) => {
         const { rows } = await tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null for update", [ws]);
-        if (!rows[0]) return undefined;
+        if (!rows[0] || !(await admit(tx))) return undefined;
         const id = UserId.parse(rows[0].id);
         await tx.query(
           `insert into auth.account ("accountId", "providerId", "userId", "updatedAt")

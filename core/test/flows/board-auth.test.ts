@@ -40,6 +40,7 @@ async function setup(o: { origin?: string } = {}) {
     writes: w.core.writes,
     ws: w.ws,
     settingOf: (ws, k) => (settings.has(k) ? settings.get(k) : w.core.view.get(ws, k)),
+    login: (tx, ws) => w.core.settings.login(tx, ws),
     secret: vault,
     signin,
     routes: extra,
@@ -59,7 +60,14 @@ async function setup(o: { origin?: string } = {}) {
   // A JSON mutation from the board's own page.
   const post = (path: string, cookie: string, body: unknown = {}, method = "POST") =>
     at(path, { method, headers: { cookie, origin: base, "content-type": "application/json" }, body: JSON.stringify(body) });
-  return { w, user, base, at, signIn, post, settings, totp, extra };
+  // A setting as the view and the rows both hold it; `settings` alone is a view that lags its row.
+  const set = async (k: string, v: unknown) => {
+    settings.set(k, v);
+    await row(k, v);
+  };
+  const row = (k: string, v: unknown) =>
+    w.db.owner.tx((tx) => tx.query("insert into core.settings (workspace_id, key, value) values ($1, $2, $3) on conflict (workspace_id, key) do update set value = excluded.value", [w.ws, k, JSON.stringify(v)]));
+  return { w, user, base, at, signIn, post, settings, set, row, totp, extra };
 }
 type Board = Awaited<ReturnType<typeof setup>>;
 
@@ -95,7 +103,7 @@ const callMcp = (b: Board, token: string) => b.at("/mcp", { method: "POST", head
 
 test("no session, no data", async () => {
   const b = await setup();
-  const { routes } = authRoutes({ store: b.w.core.store, identity: b.w.core.identity, writes: b.w.core.writes, ws: b.w.ws, origin: () => b.base, settingOf: () => undefined, secret: vault, signin: NO_SIGNIN });
+  const { routes } = authRoutes({ store: b.w.core.store, identity: b.w.core.identity, writes: b.w.core.writes, ws: b.w.ws, origin: () => b.base, settingOf: () => undefined, login: (tx, ws) => b.w.core.settings.login(tx, ws), secret: vault, signin: NO_SIGNIN });
   for (const r of [...routes, ...b.extra].filter((x) => x.auth !== "none")) {
     const res = await b.at(r.path.replace(/:\w+/g, "x"), { method: r.method, headers: { "content-type": "application/json", origin: b.base }, ...(r.method === "GET" ? {} : { body: "{}" }) });
     expect([r.method, r.path, res.status]).toEqual([r.method, r.path, 401]);
@@ -235,7 +243,7 @@ test("oidc login closes the password doors", async () => {
   const json = { "content-type": "application/json" };
   expect((await b.at("/api/sign-in/oidc")).status).toBe(404);
   expect((await b.at("/auth/oidc/callback?code=x&state=y")).status).toBe(404);
-  b.settings.set("login", "oidc");
+  await b.set("login", "oidc");
   for (const path of ["/api/sign-in", "/api/backup-codes", "/v1/firstrun/totp"]) {
     const r = await b.at(path, { method: "POST", headers: json, body: JSON.stringify({ ...owner, totp: await b.totp() }) });
     expect([path, r.status, (await r.json()).code]).toEqual([path, 403, "oidc_only"]);
@@ -247,7 +255,7 @@ test("an existing OIDC owner signs in", async () => {
   const b = await setup();
   const issuer = fakeIssuer(CLIENT);
   cleanups.push(async () => issuer.stop());
-  for (const [k, v] of Object.entries({ login: "oidc", oidc_issuer: issuer.url, oidc_client_id: CLIENT.clientId, oidc_owner_subject: "owner-sub", oidc_redirect_uri: `${b.base}/auth/oidc/callback`, oidc_require_mfa: false })) b.settings.set(k, v);
+  for (const [k, v] of Object.entries({ login: "oidc", oidc_issuer: issuer.url, oidc_client_id: CLIENT.clientId, oidc_owner_subject: "owner-sub", oidc_redirect_uri: `${b.base}/auth/oidc/callback`, oidc_require_mfa: false })) await b.set(k, v);
   // Start, let the provider sign `issuer.next` in, and return to the callback with the state cookie: the response.
   const attempt = async () => {
     const start = await b.at("/api/sign-in/oidc?next=/%23/tasks");
@@ -270,11 +278,32 @@ test("an existing OIDC owner signs in", async () => {
   expect(wrongIssuer.r.status).toBeGreaterThanOrEqual(400);
   expect(session(wrongIssuer.r)).toEqual([]);
   delete issuer.next.iss;
-  b.settings.set("oidc_require_mfa", true);
+  await b.set("oidc_require_mfa", true);
   issuer.next.amr = ["pwd"];
   const oneFactor = await attempt();
   expect([oneFactor.r.status, session(oneFactor.r)]).toEqual([403, []]);
+  // A risk-based check beside a password is no second factor.
+  issuer.next.amr = ["pwd", "rba"];
+  const riskOnly = await attempt();
+  expect([riskOnly.r.status, session(riskOnly.r)]).toEqual([403, []]);
   issuer.next.amr = ["pwd", "otp"];
+  // The rows decide when the session is issued, not the view: a changed owner subject, a second factor turned back on,
+  // or a switch back to accounts each refuse what the view still allows, and leave no linked account behind.
+  await b.row("oidc_owner_subject", "new-owner");
+  const moved = await attempt();
+  expect([moved.r.status, session(moved.r)]).toEqual([403, []]);
+  await b.row("oidc_owner_subject", "owner-sub");
+  b.settings.set("oidc_require_mfa", false);
+  issuer.next.amr = ["pwd"];
+  const stale = await attempt();
+  expect([stale.r.status, session(stale.r)]).toEqual([403, []]);
+  await b.set("oidc_require_mfa", true);
+  issuer.next.amr = ["pwd", "otp"];
+  await b.row("login", "accounts");
+  const switched = await attempt();
+  expect([switched.r.status, session(switched.r)]).toEqual([403, []]);
+  await b.row("login", "oidc");
+  expect(await b.w.q(`select 1 from auth.account where "providerId" like 'oidc:%'`)).toEqual([]);
 
   const ok = await attempt();
   expect(ok.r.status).toBe(302);
@@ -289,7 +318,43 @@ test("an existing OIDC owner signs in", async () => {
   expect((await callMcp(b, await mcpToken(b, cookie))).status).toBe(200);
 
   // Through a shared relay: the exchange uses the relay's redirect_uri, and the instance completes it itself.
-  b.settings.set("oidc_redirect_uri", "https://relay.test/callback");
+  await b.set("oidc_redirect_uri", "https://relay.test/callback");
   const relayed = await attempt();
   expect([relayed.r.status, session(relayed.r).length]).toEqual([302, 1]);
+});
+
+test("a backup code recovers the account once", async () => {
+  const b = await setup();
+  const { codes } = await (await b.post("/api/backup-codes", await b.signIn(), { password: owner.password })).json();
+  const use = (backupCode: string) => b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: owner.email, password: owner.password, backupCode }) });
+  const first = await use(codes[0]);
+  expect(first.status).toBe(200);
+  expect((await b.at("/api/session", { headers: { cookie: cookieOf(first) } })).status).toBe(200);
+  const replay = await use(codes[0]);
+  expect([replay.status, replay.headers.getSetCookie()]).toEqual([401, []]);
+  expect((await use("not-a-code")).status).toBe(401);
+  expect((await use(codes[1])).status).toBe(200);
+  await b.set("login", "oidc");
+  expect((await use(codes[2])).status).toBe(403);
+});
+
+test("password sign-in rechecks the login policy as the session is issued", async () => {
+  const b = await setup();
+  // Committed, but the view has not reloaded yet.
+  await b.row("login", "oidc");
+  for (const second of [{ totp: await b.totp() }, { backupCode: "unused" }]) {
+    const r = await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: owner.email, password: owner.password, ...second }) });
+    expect(r.status).toBeGreaterThanOrEqual(400);
+    expect(r.headers.getSetCookie()).toEqual([]);
+  }
+  expect(await b.w.core.identity.sessions(b.user)).toEqual([]);
+});
+
+test("a malformed decision id is not found, not a failure", async () => {
+  const b = await setup();
+  const code = await b.w.core.identity.pairCode({ user: b.user, workspace: b.w.ws, role: "owner" });
+  const paired = await b.w.core.identity.pairDevice(code, "phone");
+  if (!("deviceKey" in paired)) throw new Error(paired.why);
+  const r = await b.at("/api/decisions/not-a-uuid", { method: "POST", headers: { [DEVICE_HEADER]: paired.deviceKey, "content-type": "application/json" }, body: JSON.stringify({ digest: "d", decision: "approve" }) });
+  expect(r.status).toBe(404);
 });

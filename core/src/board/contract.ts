@@ -9,7 +9,9 @@ export { RefusalBody } from "./route.ts";
 
 export const Login = z.enum(["password", "oidc"]);
 export const SignInOptions = z.object({ login: Login, issuer: z.string().nullable() });
-export const SignInInput = z.object({ email: z.string().max(320), password: z.string().max(1024), totp: z.string().regex(/^\d{6}$/) });
+const Credentials = z.object({ email: z.string().max(320), password: z.string().max(1024) });
+// The second step: the authenticator's code, or one of the owner's single-use backup codes.
+export const SignInInput = z.union([Credentials.extend({ totp: z.string().regex(/^\d{6}$/) }), Credentials.extend({ backupCode: z.string().min(1).max(64) })]);
 export const SessionView = z.object({ user: z.string(), name: z.string(), role: z.enum(["owner", "member"]), ready: z.boolean(), login: Login });
 export const SessionRow = z.object({ id: z.string(), created: z.string(), seen: z.string(), expires: z.string(), agent: z.string().nullable() });
 export const Sessions = z.object({ sessions: z.array(SessionRow) });

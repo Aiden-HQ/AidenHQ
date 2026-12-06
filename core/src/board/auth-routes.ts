@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { createOidc, type Identity, type OidcSettings } from "../identity/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import type { Store } from "../store/index.ts";
+import type { LoginPolicy } from "../settings/index.ts";
+import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
 import {
   BackupCodes,
@@ -31,6 +32,8 @@ export type AuthDeps = {
   origin(): string;
   // Live settings (the coordinator binds `SettingsView.get`): `login` and `oidc_*` are read on every request.
   settingOf(ws: WorkspaceId, key: string): unknown;
+  // The same policy from its rows (`settings.login`), read again where a session is issued.
+  login(tx: Tx, ws: WorkspaceId): Promise<LoginPolicy>;
   secret(name: string): string;
   signin: SigninPort;
   // openid-client request options (tests only: the fake issuer speaks http).
@@ -89,7 +92,11 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; late(ws: Workspac
     origin: () => d.origin(),
     settings: oidcSettings,
     secret: (n) => d.secret(n),
-    signIn: (who) => d.identity.oidcSession(d.ws, who),
+    signIn: (who) =>
+      d.identity.oidcSession(d.ws, who, async (tx) => {
+        const p = await d.login(tx, d.ws);
+        return p.oidc && p.issuer === who.issuer && p.ownerSubject === who.subject && (who.mfa || !p.requireMfa);
+      }),
     ...(d.oidcExecute ? { execute: d.oidcExecute } : {}),
   });
   const oauth = (req: Request, path: string) => {
@@ -113,11 +120,11 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; late(ws: Workspac
       method: "POST",
       path: "/api/sign-in",
       auth: "none",
-      raw: async (req) => {
+      raw: async (req, { ws }) => {
         const b = await bodyOf(req, SignInInput);
         if (!b) return bad();
-        const r = await d.identity.signIn(b);
-        if ("kind" in r) return answer(401, { code: r.code, why: r.why });
+        const r = await d.identity.signIn(b, async () => ((await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined));
+        if ("kind" in r) return answer(r.code === OIDC_ONLY.code ? OIDC_ONLY.status : 401, { code: r.code, why: r.why });
         return answer(200, { ok: true }, setCookies(r.cookie));
       },
     },
@@ -190,7 +197,9 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; late(ws: Workspac
       input: DeviceDecision,
       output: Decided,
       handle: async ({ ws, device, params, input }) =>
-        device
+        !z.uuid().safeParse(params.id).success
+          ? refuse("not_found", "no such decision")
+          : device
           ? d.store.tx((tx) => d.writes.decide(tx, ws, params.id ?? "", { digest: input.digest, decision: input.decision, by: { device }, via: "device", ...(input.reason ? { reason: input.reason } : {}) }))
           : refuse("not_owner", "a paired device decides here"),
     }),
