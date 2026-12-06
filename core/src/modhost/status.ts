@@ -34,7 +34,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
  * turned off stays off: only a `disabled` report touches it.
  */
 export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, s: StatusReport): Promise<{ changed: boolean } | Refusal> {
-  const got = await tx.query(`select ${STATUS_COLS} from core.connections where workspace_id = $1 and name = $2 for update`, [ws, connection]);
+  const got = await tx.query(`select module, ${STATUS_COLS} from core.connections where workspace_id = $1 and name = $2 for update`, [ws, connection]);
   if (!got.rows[0]) return refuse("unknown_connection", `no connection ${connection}`);
   const was = StatusRow.parse(got.rows[0]);
   if (was.status === "disabled" && s.status !== "disabled") return { changed: false };
@@ -54,7 +54,7 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
     "update core.connections set status = $3, problem = $4, account = $5, lines = $6, accounts = $7, connected_at = $8, last_ok_at = $9 where workspace_id = $1 and name = $2",
     [ws, connection, next.status, next.problem, next.account, next.lines && JSON.stringify(next.lines), next.accounts && JSON.stringify(next.accounts), connectedAt, lastOk],
   );
-  if (changed) await append(tx, ws, { source: "connections", sourceId: `${connection}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection, status: next.status } });
+  if (changed) await append(tx, ws, { source: "connections", sourceId: `${connection}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection, module: z.string().parse(got.rows[0].module), status: next.status } });
   return { changed };
 }
 

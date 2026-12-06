@@ -277,11 +277,11 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const user = ctx.user;
       const id = ctx.params.id ?? "";
       return store.tx(async (tx) => {
-        const { rows } = await tx.query("select bulk_ingest from core.connections where workspace_id = $1 and name = $2 for update", [ctx.ws, id]);
+        const { rows } = await tx.query("select module, bulk_ingest from core.connections where workspace_id = $1 and name = $2 for update", [ctx.ws, id]);
         if (!rows[0]) return refuse("unknown_connection", `no connection ${id}`);
         if (rows[0].bulk_ingest !== ctx.input.on) {
           await tx.query("update core.connections set bulk_ingest = $3 where workspace_id = $1 and name = $2", [ctx.ws, id, ctx.input.on]);
-          await append(tx, ctx.ws, { source: "connections", sourceId: `${id}:ingest:${randomUUID()}`, kind: "connection.status", actor: { kind: "user", user }, body: { connection: id, bulkIngest: ctx.input.on } });
+          await append(tx, ctx.ws, { source: "connections", sourceId: `${id}:ingest:${randomUUID()}`, kind: "connection.status", actor: { kind: "user", user }, body: { connection: id, module: z.string().parse(rows[0].module), bulkIngest: ctx.input.on } });
         }
         return { ok: true as const };
       });

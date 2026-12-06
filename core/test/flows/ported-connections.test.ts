@@ -63,6 +63,13 @@ test("a tenant address is a setting: unset sends nothing, set reaches the vendor
     await h.host.settingsChanged();
     const seen = await h.q("select tools_seen from core.connections where name = 'glean'");
     expect(JSON.stringify(seen[0]?.tools_seen)).toContain("search");
+    // Signed in at this address; moved to another, the saved token can't be used there, and the record says so.
+    await h.host.credentials.put("glean", "default", { access_token: "token-not-real" });
+    const status = async () => (await h!.q("select status, last_ok_at from core.connections where name = 'glean'"))[0];
+    expect(await status()).toMatchObject({ status: "connected" });
+    address = `${vendor.url}/moved`;
+    await h.host.settingsChanged();
+    expect(await status()).toMatchObject({ status: "needs_connect", last_ok_at: expect.any(Date) });
   } finally {
     await vendor.close();
   }

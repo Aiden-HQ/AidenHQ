@@ -151,6 +151,8 @@ test("status change reaches every surface", async () => {
     expect(await c.report("glean", { status: "needs_connect" })).toEqual({ changed: false });
     const got = await until("the connections event", async () => (s.frames().some((f) => f["event"] === "connections") ? s.frames() : undefined));
     expect(got.filter((f) => f["event"] === "connections")).toHaveLength(1);
+    // The frame names the connection and its module.
+    expect(JSON.parse(got.find((f) => f["event"] === "connections")?.["data"] ?? "{}")).toEqual({ connection: "glean", module: "glean" });
     expect(got.filter((f) => f["event"] === "home")).toHaveLength(1);
   } finally {
     s.stop();

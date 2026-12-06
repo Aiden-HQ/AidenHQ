@@ -19,7 +19,7 @@ import { pinnedRoots, type FetchOpts, type Instance } from "./fetch.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
 import { signins, type Signin } from "./signin.ts";
-import { reportModuleStatus } from "./status.ts";
+import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
@@ -253,6 +253,21 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const net = o.net ?? netPolicy();
   // The kernel's store; a caller's own headers port, when given, is what every vendor call signs with.
   const creds = credentialStore({ store, ws: o.ws, vault: o.vault, registry, net });
+  // A connection whose saved accounts no longer fit its destination (a setting moved its endpoint or tenant) can't be
+  // used: the status record says so, so every surface shows the reconnect.
+  const reconcileBindings = async () => {
+    const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and status = 'connected' and module = any($2)", [o.ws, [...registry.modules.keys()]]);
+    for (const r of rows) {
+      const name = String(r.name);
+      if (!(await creds.accounts(name)).length || !(await creds.unbound(name))) continue;
+      // Checked again under the row's lock: a sign-in that finished meanwhile stands.
+      await store.tx(async (tx) => {
+        const now = await tx.query("select status from core.connections where workspace_id = $1 and name = $2 for update", [o.ws, name]);
+        if (now.rows[0]?.status === "connected" && (await creds.unbound(name))) await reportStatus(tx, o.ws, name, { status: "needs_connect" });
+      });
+    }
+  };
+  await reconcileBindings();
   const credentials: Credentials = o.credentials ?? creds;
   for (const [k, f] of hostFns({
     store,
@@ -336,6 +351,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     settingsChanged: async () => {
       mcp.reset();
       await toolHost.refresh();
+      await reconcileBindings();
     },
     credentials: creds,
     signin,
