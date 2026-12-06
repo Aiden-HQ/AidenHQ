@@ -106,6 +106,13 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     await (tx ?? d.store.pool).query("update core.connections set status = $3, problem = null where workspace_id = $1 and name = any($2) and status <> 'disabled'", [d.ws, borrowers(lender(connection)), status]);
   };
 
+  // A lapsed sign-in: the connection needs connecting when calls naming no account lose their credential; a lapsed
+  // second account fails only the calls that name it, so the healthy default keeps serving.
+  const lapsed = async (connection: string, account: string, tx: Tx) => {
+    const { rows } = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3 and is_default", [d.ws, connection, account]);
+    if (rows[0]) await setStatus(connection, "needs_connect", tx);
+  };
+
   // The account a call means, or undefined when there is none by that name.
   const resolve = async (connection: string, account?: string): Promise<string | undefined> => {
     const { rows } = await d.store.pool.query("select account, is_default from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
@@ -130,7 +137,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         // No refresh token: the access token serves until it runs out, then the owner connects again.
         if (!t.refresh_token) {
           if (t.expires_at > Date.now()) return t;
-          await setStatus(connection, "needs_connect", tx);
+          await lapsed(connection, account, tx);
           return undefined;
         }
         let next;
@@ -144,7 +151,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           return t.expires_at > Date.now() ? t : undefined;
         }
         if ("refused" in next) {
-          await setStatus(connection, "needs_connect", tx);
+          await lapsed(connection, account, tx);
           return undefined;
         }
         // The answer replaces the expiry too: one it omits is no longer the old token's.
