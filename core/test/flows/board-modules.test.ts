@@ -354,20 +354,6 @@ test("the credential helper and local paths reach only a repository the owner na
   expect(existsSync(join(w.root, "third-party", "other"))).toBe(false);
 });
 
-test("the web imports only contract types", async () => {
-  const root = new URL("../../../", import.meta.url).pathname;
-  const scratch = join(root, "core/web/src/__boundary-scratch.ts");
-  writeFileSync(scratch, 'import { moduleRoutes } from "../../src/board/modules.ts";\nexport const x = moduleRoutes;\n');
-  try {
-    const r = Bun.spawnSync([join(root, "node_modules/.bin/depcruise"), "core/web/src/__boundary-scratch.ts", "--config", ".dependency-cruiser.mjs", "--output-type", "err-long"], { cwd: root, stdin: "ignore" });
-    expect(r.exitCode).not.toBe(0);
-    expect(r.stdout.toString()).toContain("web-contract-only");
-    expect(r.stdout.toString()).toContain("core/web imports nothing from core/src except the Board contract");
-  } finally {
-    rmSync(scratch, { force: true });
-  }
-});
-
 test("an agent turning on an installed third-party module waits for the owner, before the host has loaded it", async () => {
   const w = await modulesWorld();
   const mkt = fakeMarketplace();

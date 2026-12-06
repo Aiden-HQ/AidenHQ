@@ -32,13 +32,27 @@ type Refused = { refused: string };
 const TierName = z.enum(["official", "local", "third-party"]);
 const sha256 = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
 
-// A module's identity is its tree: every file's relative path and bytes, in order. A link anywhere refuses the module,
-// so nothing the loader reads afterwards can lead outside its folder.
+// A module's identity is its tree: every file's relative path and bytes, in the order a sorted walk of its folders
+// visits them. The share export (share.ts) digests the files it sends the same way, so an installed share's digest is
+// the one its owner previewed.
+const bySegments = (a: string, b: string): number => {
+  const x = a.split("/");
+  const y = b.split("/");
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return (x[i] ?? "") < (y[i] ?? "") ? -1 : 1;
+  return x.length - y.length;
+};
+export function treeDigest(files: { path: string; bytes: Buffer }[]): string {
+  const h = createHash("sha256");
+  for (const f of [...files].sort((a, b) => bySegments(a.path, b.path))) h.update(f.path).update("\0").update(f.bytes).update("\0");
+  return h.digest("hex");
+}
+
+// A link anywhere refuses the module, so nothing the loader reads afterwards can lead outside its folder.
 function digestOf(dir: string): string | Refused {
   if (!lstatSync(dir).isDirectory()) return { refused: "the module root is not a plain folder" };
-  const h = createHash("sha256");
+  const files: { path: string; bytes: Buffer }[] = [];
   const walk = (d: string): Refused | undefined => {
-    for (const name of readdirSync(d).sort()) {
+    for (const name of readdirSync(d)) {
       if (name === "node_modules") continue;
       const p = join(d, name);
       const st = lstatSync(p);
@@ -46,12 +60,12 @@ function digestOf(dir: string): string | Refused {
       if (st.isDirectory()) {
         const bad = walk(p);
         if (bad) return bad;
-      } else if (st.isFile()) h.update(relative(dir, p)).update("\0").update(readFileSync(p)).update("\0");
+      } else if (st.isFile()) files.push({ path: relative(dir, p), bytes: readFileSync(p) });
       else return { refused: `${relative(dir, p)} is not a plain file` };
     }
     return undefined;
   };
-  return walk(dir) ?? h.digest("hex");
+  return walk(dir) ?? treeDigest(files);
 }
 
 // The top-level definitions of a GraphQL document, read by a lexer that knows strings, block strings and comments the
@@ -354,8 +368,12 @@ function withSettings(m: LoadedModule, view: SettingsView): LoadedModule {
   const connections = Object.fromEntries(
     Object.entries(conns).map(([name, c]) => {
       const t = c.transport;
-      if (t.kind === "mcp") return [name, { ...c, transport: { ...t, url: sub(t.url), ...(t.headers ? { headers: Object.fromEntries(Object.entries(t.headers).map(([k, v]) => [k, sub(v)])) } : {}) } }];
-      if (t.kind === "http") return [name, { ...c, transport: { ...t, base: sub(t.base) } }];
+      // A public OAuth client id may be a setting too (GitHub's device client).
+      const auth = t.kind === "mcp" || t.kind === "http" ? t.auth : undefined;
+      const client = typeof auth === "object" && "oauth" in auth ? auth.oauth.client : undefined;
+      const withAuth = client?.id && typeof auth === "object" && "oauth" in auth ? { auth: { oauth: { ...auth.oauth, client: { ...client, id: sub(client.id) } } } } : {};
+      if (t.kind === "mcp") return [name, { ...c, transport: { ...t, url: sub(t.url), ...(t.headers ? { headers: Object.fromEntries(Object.entries(t.headers).map(([k, v]) => [k, sub(v)])) } : {}), ...withAuth } }];
+      if (t.kind === "http") return [name, { ...c, transport: { ...t, base: sub(t.base), ...withAuth } }];
       return [name, c];
     }),
   );

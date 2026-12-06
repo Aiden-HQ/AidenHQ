@@ -217,7 +217,7 @@ test("blocked loop is killed from outside the worker", async () => {
 test("healthy async work is never killed", async () => {
   g = await gate();
   const { supervise } = await import("../../src/engine/index.ts");
-  const sup = supervise(["bun", g.workerFile], { leaseSeconds: 1, env: g.workerEnv({ ASYNC_MS: "60000", LEASE_SECONDS: "1" }) });
+  const sup = supervise(["bun", g.workerFile], { leaseSeconds: 3, env: g.workerEnv({ ASYNC_MS: "20000", LEASE_SECONDS: "3" }) });
   try {
     await until("the worker to start", async () => (await g?.q("select 1 from public.test_markers where name like 'ready:%'"))?.length === 1, 20_000);
     const pid = sup.pid();

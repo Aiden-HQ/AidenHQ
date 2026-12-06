@@ -45,8 +45,12 @@ const Auth = z.union([
   z.strictObject({
     oauth: z.strictObject({
       register: z.enum(["dynamic", "preregistered"]),
-      // Names of the module's own vault secrets, one plain name each (no path).
-      client: z.strictObject({ id_secret: secretName, secret_secret: secretName.optional() }).optional(),
+      // Names of the module's own vault secrets, one plain name each (no path). A public client (GitHub's device flow)
+      // may ship its id as `id`, a literal or `${settings.x}`; a pasted `id_secret` overrides it.
+      client: z
+        .strictObject({ id_secret: secretName.optional(), id: text.optional(), secret_secret: secretName.optional() })
+        .refine((c) => c.id_secret !== undefined || c.id !== undefined, "give the client's id_secret, its public id, or both")
+        .optional(),
       scopes: z.strictObject({ always: z.array(z.string()), optional: z.record(z.string(), z.array(z.string())).optional() }),
       resource: z.boolean().optional(),
       device: z.boolean().optional(),
@@ -64,6 +68,8 @@ const Auth = z.union([
   z.strictObject({ header: text, secret: text, prefix: z.string().optional() }),
   z.strictObject({ path_token: text }),
   z.strictObject({ pairing: z.enum(["qr", "phone"]) }),
+  // Signs in through another connection of the same module and sends its token (GitHub's REST and MCP connections).
+  z.strictObject({ credential: name }),
 ]);
 
 const Transport = z.discriminatedUnion("kind", [
@@ -447,6 +453,8 @@ export const Manifest = z.strictObject({
   group: z.string().optional(),
   sample: z.string().max(400).optional(),
   sources: z.record(z.string(), SourceEntry).optional(),
+  // The module library's host powers: export an instance module's tree for sharing, and read marketplace advisories.
+  hub: z.literal(true).optional(),
   services: z.record(name, Service).optional(),
   apps: z.array(App).optional(),
   ...laterShape,
@@ -476,6 +484,14 @@ export const Manifest = z.strictObject({
       }
     }
   }
+  for (const [c, def] of Object.entries(m.connections ?? {})) {
+    const t = def.transport;
+    if ((t.kind !== "mcp" && t.kind !== "http") || typeof t.auth !== "object" || !("credential" in t.auth)) continue;
+    const from = m.connections?.[t.auth.credential]?.transport;
+    // A bearer or header credential, the kinds a request header carries to the borrower's own destination.
+    const lends = from && (from.kind === "mcp" || from.kind === "http") && typeof from.auth === "object" && ("oauth" in from.auth || "header" in from.auth);
+    if (!lends) fail(["connections", c, "transport", "auth", "credential"], `${t.auth.credential} is not another connection of this module with an OAuth sign-in or header key of its own`);
+  }
   once("apps", (m.apps ?? []).map((a) => a.name));
   once("prompts", (m.prompts ?? []).map((p) => p.id));
   once("labels", (m.labels ?? []).map((l) => l.name));
@@ -495,6 +511,7 @@ export const PRODUCT_ONLY = [
   "connections.<name>.channel",
   "connections.<name>.attests: true",
   "provides",
+  "hub: true",
   "prompts and default_grants entries that reach other modules' agents (open: when.fields.module is the module's own name)",
 ] as const;
 
@@ -510,6 +527,7 @@ function productOnlyUses(m: Manifest): string[] {
     if (def.attests === true) out.push(`connections.${c}.attests: true`);
   }
   if (m.provides !== undefined) out.push("provides");
+  if (m.hub) out.push("hub: true");
   const own = (e: unknown) => isMap(e) && isMap(e.when) && isMap(e.when.fields) && e.when.fields.module === m.name;
   for (const k of ["prompts", "default_grants"] as const) {
     asList(m[k]).forEach((e, i) => {
