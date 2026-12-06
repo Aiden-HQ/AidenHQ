@@ -453,6 +453,8 @@ export const Manifest = z.strictObject({
   group: z.string().optional(),
   sample: z.string().max(400).optional(),
   sources: z.record(z.string(), SourceEntry).optional(),
+  // The module library's host powers: export an instance module's tree for sharing, and read marketplace advisories.
+  hub: z.literal(true).optional(),
   services: z.record(name, Service).optional(),
   apps: z.array(App).optional(),
   ...laterShape,
@@ -509,6 +511,7 @@ export const PRODUCT_ONLY = [
   "connections.<name>.channel",
   "connections.<name>.attests: true",
   "provides",
+  "hub: true",
   "prompts and default_grants entries that reach other modules' agents (open: when.fields.module is the module's own name)",
 ] as const;
 
@@ -524,6 +527,7 @@ function productOnlyUses(m: Manifest): string[] {
     if (def.attests === true) out.push(`connections.${c}.attests: true`);
   }
   if (m.provides !== undefined) out.push("provides");
+  if (m.hub) out.push("hub: true");
   const own = (e: unknown) => isMap(e) && isMap(e.when) && isMap(e.when.fields) && e.when.fields.module === m.name;
   for (const k of ["prompts", "default_grants"] as const) {
     asList(m[k]).forEach((e, i) => {

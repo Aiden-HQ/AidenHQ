@@ -124,6 +124,8 @@ const LANDED = new Set<string>([
   "weekly-review",
   // Task 10
   "voice",
+  // Task 11
+  "library-hub",
 ]);
 const pending = (m: string): boolean => !LANDED.has(m);
 
