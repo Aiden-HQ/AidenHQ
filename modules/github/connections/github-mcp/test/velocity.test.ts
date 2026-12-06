@@ -1058,6 +1058,28 @@ it("velocity: a details page refused whole is recorded for its replay instead of
   expect(x.unread["page:start"]).toMatchObject({ after: null, error: expect.stringContaining("502") });
 });
 
+it("velocity: a details page that fails after the deadline cuts the pass instead of reporting it finished", async () => {
+  const { store, scopes } = fake();
+  // A baselined repo with a live PR window still open, so the details walk has a page to read.
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, prsReopenRev: 2, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z" },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    cstats: { done: true }, // no commit-stats work remains, so the details page is the pass's last read
+  }) });
+  const real = Date.now;
+  let clock = real();
+  Date.now = () => clock;
+  try {
+    const deadline = clock + 60_000;
+    // The read starts before the deadline and fails only after it: the pass's time is gone, so it must cut (and ask to resume) rather than
+    // record the failure as a refusal and report itself finished.
+    const g = github({ details: () => { clock = deadline + 1; throw new Error("GitHub GraphQL answered 502"); } });
+    const pass: any = {};
+    await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, deadline, pass });
+    expect(pass).toMatchObject({ finished: false, timedOut: true });
+  } finally { Date.now = real; }
+});
+
 it("velocity: a caught baseline page failure is recorded for its replay without cutting the pass", async () => {
   const { store, scopes } = fake();
   let broken = true;

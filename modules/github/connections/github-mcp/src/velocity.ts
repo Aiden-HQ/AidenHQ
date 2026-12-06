@@ -1910,6 +1910,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         if (usedUp(err)) { cut = true; return true; }
         if (limited(err) || signInChanged(err)) throw err;
         log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a details page failed");
+        // The read started before the deadline and may fail only after it: that is the pass's time gone, not a refusal to record and
+        // resume from, so the pass cuts (and the caller resumes at once) instead of reporting itself finished.
+        if (over()) { cut = true; return true; }
         // A page refused whole (not the missing connection `readPage` records itself): recorded at its position and read again, exactly as
         // that branch would. Past its tries it is parked, so a page that never reads can't hold every pass unfinished.
         const key = `page:${x.after ?? "start"}`;
