@@ -130,7 +130,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   let publishing: Promise<unknown> = Promise.resolve();
   const publish = (m: LoadedModule) => {
     const run = publishing.then(async () => {
-      const r = await publishModule(store, o.ws, m, { ...decl, all: registry.modules, admitted: registry.modules });
+      const r = await publishModule(store, o.ws, m, { ...decl, all: registry.modules, admitted: registry.modules, settled: true });
       if ("ok" in r) {
         registry.modules.set(m.name, m);
         skills = skillIndex();

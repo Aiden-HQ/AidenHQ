@@ -25,10 +25,12 @@ function root(mods: Record<string, string>): string {
 const world = (dirs: Partial<ModuleDirs>, o: { seed?: Seed } = {}) => hostWorld({ dirs: { official: root({}), ...dirs }, ...o });
 const mod = (x: HostWorld, name: string): LoadedModule => x.host.registry.modules.get(name) ?? fail(`${name} did not load: ${x.host.registry.refused.get(name) ?? "absent"}`);
 // The clock offset that lands `hours` hourly slots after now, at half past, so a pass crosses exactly that many slots.
-const halfPast = (hours: number) => {
-  const now = Date.now();
-  return Math.floor(now / 3_600_000) * 3_600_000 + (hours - 1) * 3_600_000 + 5_400_000 - now;
-};
+// The clock offset that puts the core half an hour past the schedule's stored first slot, plus `later` hours: measured
+// from the slot the loader wrote, so the real clock rolling over an hour never shifts a step.
+async function pastSlot(x: HostWorld, key: string, later = 0): Promise<number> {
+  const at = new Date(String((await x.q("select next_at from core.schedules where key = $1", [key]))[0]?.next_at)).getTime();
+  return at + 1_800_000 + later * 3_600_000 - Date.now();
+}
 const fail = (why: string): never => {
   throw new Error(why);
 };
@@ -121,7 +123,8 @@ test("needs holds a routine until its connection connects, and after_connect run
   expect(await h.host.publish(revision)).toEqual({ ok: true });
   const tasks = async () => (await h?.q("select title from core.tasks where title = 'Kit daily note'"))?.length ?? 0;
   // A slot passes while kit is not connected: no task, and no after_connect run.
-  h.clock.offsetMs = halfPast(1);
+  const first = await pastSlot(h, "kit.kit-daily");
+  h.clock.offsetMs = first;
   await h.core.pass();
   expect(await tasks()).toBe(0);
   // Connected: its first run follows at once, then the next slot files one.
@@ -130,7 +133,7 @@ test("needs holds a routine until its connection connects, and after_connect run
   expect(await tasks()).toBe(1);
   await h.core.pass();
   expect(await tasks()).toBe(1);
-  h.clock.offsetMs = halfPast(2);
+  h.clock.offsetMs = first + 3_600_000;
   await h.core.pass();
   expect(await tasks()).toBe(2);
   // Disconnected and connected again: after_connect never runs a second time.
@@ -151,7 +154,7 @@ test("after_setup runs once when Get started finishes, and a third-party routine
   // As a third-party module the routine is paused: nothing files until its install resumes it.
   expect(await h.host.publish({ ...m, tier: "third-party", manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, schedules: [{ schedule: "0 * * * *" }] } } } })).toEqual({ ok: true });
   expect((await h.q("select paused from core.schedules where key = 'kit.kit-daily'"))[0]?.paused).toBe(true);
-  h.clock.offsetMs = halfPast(1);
+  h.clock.offsetMs = await pastSlot(h, "kit.kit-daily");
   await h.core.pass();
   expect(await h.q("select 1 from core.tasks where title = 'Kit daily note'")).toHaveLength(1);
 }, 60_000);
@@ -186,7 +189,7 @@ test("a recipe run is held to its uses on every route", async () => {
   });
   other = await h.task(peer, { title: "other" });
   await until("the other task's first run", async () => "other1" in results);
-  h.clock.offsetMs = halfPast(1);
+  h.clock.offsetMs = await pastSlot(h, "kit-recipe.kit-digest");
   await h.core.pass();
   await until("the digest, its child and the poked task ran", async () => "digest" in results && "child" in results && "other2" in results);
   const refused = { kind: "refused", code: "not_granted" };
@@ -204,7 +207,7 @@ test("a paused or unconnected routine files nothing", async () => {
   const m = mod(h, "kit");
   const routine = m.manifest.routines?.["kit-daily"] ?? fail("no routine");
   expect(await h.host.publish({ ...m, manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, status: "paused", schedules: [{ schedule: "0 * * * *" }] } } } })).toEqual({ ok: true });
-  h.clock.offsetMs = halfPast(1);
+  h.clock.offsetMs = await pastSlot(h, "kit.kit-daily");
   await h.core.pass();
   expect(await h.q("select 1 from core.tasks")).toHaveLength(0);
 }, 60_000);

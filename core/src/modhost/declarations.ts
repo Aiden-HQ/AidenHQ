@@ -34,7 +34,8 @@ export type DeclOpts = {
 /** One load's transaction and every module of it by name, so a declaration may name another module's parts. */
 // `all` is every module read for this load, for finding what a declaration names; `admitted` only the revisions that
 // passed admission (and the one publishing), the only ones whose declarations grant powers or own names.
-export type Load = { tx: Tx; ws: WorkspaceId; all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule> };
+// `settled`: the set of admitted modules is final (a reload, or the boot's last pass), so open tasks may be narrowed.
+export type Load = { tx: Tx; ws: WorkspaceId; all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule>; settled: boolean };
 
 /** A declaration that can't load: the module is refused with this reason and its previous revision stays whole. */
 export class Refused extends Error {}
@@ -251,7 +252,15 @@ async function recipeTools(l: Load, man: Manifest, agent: string): Promise<strin
 export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
   for (const r of [...c.admitted.values()].sort((a, b) => a.name.localeCompare(b.name))) {
     if (r.name === publishing?.name || r.manifest.kind !== "recipe") continue;
-    const { rows } = await c.tx.query("select id, agent_id, task_template from core.schedules where workspace_id = $1 and module = $2 order by id", [c.ws, r.name]);
+    const { rows } = await c.tx.query("select id, agent_id, task_template, key from core.schedules where workspace_id = $1 and module = $2 order by id", [c.ws, r.name]);
+    let needs: string[] = [];
+    try {
+      needs = await recipeNeeds(c, r.manifest);
+    } catch (err) {
+      if (!(err instanceof Refused)) throw err;
+      // A required need that no longer resolves holds every slot.
+      needs = (r.manifest.needs ?? []).map(bare);
+    }
     for (const row of rows) {
       let tools: string[] = [];
       try {
@@ -260,7 +269,15 @@ export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
         if (!(err instanceof Refused)) throw err;
       }
       const template = Template.parse(row.task_template);
-      await c.tx.query("update core.schedules set task_template = $3 where workspace_id = $1 and id = $2", [c.ws, row.id, JSON.stringify({ ...template, tools })]);
+      const routine = r.manifest.routines?.[String(row.key).replace(/^[^.]+\./, "").replace(/#\d+$/, "")];
+      await c.tx.query("update core.schedules set task_template = $3, needs = $4 where workspace_id = $1 and id = $2", [c.ws, row.id, JSON.stringify({ ...template, tools }), [...new Set([...(routine?.needs ?? []), ...needs])].sort()]);
+      // Its open tasks already filed keep only what still resolves, once admission has settled (mid-boot a provider not
+      // yet loaded would narrow them for good).
+      if (c.settled) await c.tx.query(
+        `update core.tasks set tools = array(select t from unnest(tools) t where t = any($3)) where workspace_id = $1 and status in ('open', 'waiting_owner')
+           and created_by->>'kind' = 'schedule' and created_by->>'schedule' = $2 and tools is not null`,
+        [c.ws, String(row.id), tools],
+      );
     }
   }
 }
@@ -273,8 +290,10 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
   for (const [rkey, r] of Object.entries(man.routines ?? {})) {
     const at = `routine ${rkey}`;
     // A disabled agent's routine stays declared; the scheduler files nothing for it.
-    const agent = await tx.query("select id from core.agents where workspace_id = $1 and key = $2", [ws, r.agent]);
+    const agent = await tx.query("select id, module from core.agents where workspace_id = $1 and key = $2", [ws, r.agent]);
     if (!agent.rows[0]) refuse(`${at} runs as agent ${r.agent}, which no loaded module declares (list its module under requires)`);
+    // A third-party routine runs as its own module's agent; another module's agent only as a recipe, held to its uses.
+    if (m.tier === "third-party" && man.kind !== "recipe" && agent.rows[0]?.module !== m.name) refuse(`${at} runs as agent ${r.agent}, another module's: a third-party routine runs as its own agent, or as a recipe held to its uses`);
     const agentId = Row.parse(agent.rows[0]).id;
     const tools = await recipeTools(c, man, agentId);
     const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}) });

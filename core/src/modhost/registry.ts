@@ -201,7 +201,7 @@ class Taken extends Error {
 }
 
 /** The loader's options: `all` is every module read for this load, `admitted` those already admitted (see `Load`). */
-export type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule> };
+export type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule>; settled: boolean };
 
 export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   try {
@@ -255,7 +255,7 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     }
     const stale = await tx.query("delete from core.connections where workspace_id = $1 and module = $2 and not (name = any($3)) returning name", [ws, m.name, names]);
     if (stale.rows.length) await tx.query("delete from core.tools where workspace_id = $1 and connection = any($2)", [ws, stale.rows.map((r) => String(r.name))]);
-    await loadDeclarations({ tx, ws, all: new Map([...o.all, [m.name, m]]), admitted: new Map([...o.admitted, [m.name, m]]) }, m, o);
+    await loadDeclarations({ tx, ws, all: new Map([...o.all, [m.name, m]]), admitted: new Map([...o.admitted, [m.name, m]]), settled: o.settled }, m, o);
     return { ok: true };
   });
 }
@@ -293,21 +293,28 @@ function publishOrder(mods: LoadedModule[]): LoadedModule[] {
   const bare = (s: string) => s.replace(/\?$/, "");
   const deps = (m: LoadedModule) => {
     const man = m.manifest;
-    const named = [
-      ...(man.requires ?? []),
-      ...Object.values(man.routines ?? {}).map((r) => owner.get(`agent:${r.agent}`)),
-      ...Object.values(man.agents ?? {}).flatMap((a) => [owner.get(`agent:${a.reports_to ?? ""}`), ...Object.keys(a.connections ?? {}).map((c) => owner.get(`connection:${bare(c)}`))]),
-      ...Object.keys(man.uses ?? {}).map((c) => owner.get(`connection:${bare(c)}`)),
-      ...(man.needs ?? []).map((n) => owner.get(`connection:${bare(n)}`) ?? bare(n)),
-      ...Object.keys(man.contributes ?? {}).map((k) => bare(k).split(".")[0]),
-    ];
-    return new Set(named.filter((n): n is string => typeof n === "string" && n !== m.name));
+    // Required names must publish first; optional ones (`name?`) are preferred first, but never break a cycle the wrong
+    // way round.
+    const conn = (k: string) => owner.get(`connection:${bare(k)}`);
+    const named = (opt: boolean) => {
+      const pick = (keys: string[]) => keys.filter((k) => k.endsWith("?") === opt);
+      return [
+        ...(opt ? [] : [...(man.requires ?? []), ...Object.values(man.routines ?? {}).map((r) => owner.get(`agent:${r.agent}`)), ...Object.values(man.agents ?? {}).map((a) => owner.get(`agent:${a.reports_to ?? ""}`))]),
+        ...Object.values(man.agents ?? {}).flatMap((a) => pick(Object.keys(a.connections ?? {})).map(conn)),
+        ...pick(Object.keys(man.uses ?? {})).map(conn),
+        ...pick(man.needs ?? []).map((n) => conn(n) ?? bare(n)),
+        ...pick(Object.keys(man.contributes ?? {})).map((k) => bare(k).split(".")[0]),
+      ].filter((n): n is string => typeof n === "string" && n !== m.name);
+    };
+    return { required: new Set(named(false)), preferred: new Set(named(true)) };
   };
   const left = [...mods].sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || a.name.localeCompare(b.name));
   const done = new Set<string>();
   const out: LoadedModule[] = [];
   while (left.length) {
-    const i = left.findIndex((m) => [...deps(m)].every((d) => done.has(d) || !left.some((x) => x.name === d)));
+    const ready = (names: Set<string>) => [...names].every((d) => done.has(d) || !left.some((x) => x.name === d));
+    const all = left.findIndex((m) => { const d = deps(m); return ready(d.required) && ready(d.preferred); });
+    const i = all >= 0 ? all : left.findIndex((m) => ready(deps(m).required));
     const [next] = left.splice(i < 0 ? 0 : i, 1);
     if (!next) break;
     done.add(next.name);
@@ -379,7 +386,7 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     else for (const n of names) claims.set(n, m.name);
   }
   for (const m of publishOrder([...read.values()])) {
-    const pub = await publishModule(store, ws, m, { ...o.decl, all: read, admitted: modules });
+    const pub = await publishModule(store, ws, m, { ...o.decl, all: read, admitted: modules, settled: false });
     const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(m) : { ok: true as const };
     if ("refused" in prep) await refuse(m.name, m.tier, prep.refused, m.digest);
     else modules.set(m.name, m);
@@ -395,8 +402,9 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
   // Grants seeded while a module that later refused was still in the load are retracted here.
   await store.tx(async (tx) => {
     await lockDeclarations(tx, ws);
-    await seedGrants({ tx, ws, all: modules, admitted: modules }, o.decl.seed);
-    await refreshRecipes({ tx, ws, all: modules, admitted: modules });
+    const settled = { tx, ws, all: modules, admitted: modules, settled: true };
+    await seedGrants(settled, o.decl.seed);
+    await refreshRecipes(settled);
   });
   // Read from the live map, so a published revision's connections are served at once.
   const ownerOf = (c: string) => [...modules.values()].find((m) => m.manifest.connections && Object.hasOwn(m.manifest.connections, c));

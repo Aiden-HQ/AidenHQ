@@ -32,12 +32,12 @@ const fileRun = (w: W, s: { id: string; agent_id: AgentId; task_template: z.infe
 // A routine's one-off runs (after its connection first connects, after Get started, the teammate's trial) are owed on
 // the schedule row (`owed`) when triggered and filed once the routine is eligible, the same as a slot: not paused, its
 // agent enabled, every connection it needs connected. Each files once ever: its receipt is a task this schedule filed
-// with the marker `run:<why>:<schedule key>`. Owed runs file under the declarations lock, the one module publishes take,
+// with the marker `run:<why>:<schedule key>` (the routine's durable key, so a recreated row keeps it). Owed runs file under the declarations lock, the one module publishes take,
 // so the two never lock schedule rows in different orders.
 type Why = "after_connect" | "after_setup" | "trial";
 const filedSql = (why: Why) =>
   `exists (select 1 from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-     where m.workspace_id = s.workspace_id and m.marker = 'run:${why}:' || s.key and t.created_by->>'kind' = 'schedule' and t.created_by->>'schedule' = s.id::text)`;
+     where m.workspace_id = s.workspace_id and m.marker = 'run:${why}:' || s.key and t.created_by->>'kind' = 'schedule')`;
 
 // Taken before any schedule row is read or locked, by owing and filing alike.
 const lockDeclarations = (w: W) => w.tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [w.ws]);
