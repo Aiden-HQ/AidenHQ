@@ -236,7 +236,7 @@ test("a contribution reaches only its point's module, and a bad one names its co
     ],
   });
   // Another module can't read the kit's point.
-  expect(await h.host.workers.invoke("peer", "tool:peer.peer_points", {}, 10_000, bound("peer"))).toMatchObject({ error: "refused" });
+  expect(await h.host.workers.invoke("peer", "tool:peer.peer_points", {}, 10_000, bound("peer"))).toMatchObject({ why: expect.stringContaining("points.read is not declared by module peer") });
   const peer = mod(h, "peer");
   const bad = await h.host.publish({ ...peer, manifest: { ...peer.manifest, contributes: { "kit.notes": [{ id: "world" }] } } });
   expect(bad).toEqual({ refused: expect.stringContaining("module peer's contribution world to kit.notes is refused: text") });
