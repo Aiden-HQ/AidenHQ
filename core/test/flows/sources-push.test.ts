@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
 import { loadConfig } from "../../src/config/index.ts";
+import { startHttp } from "../../src/http/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
 import type { SourceCalls, SourceWebhook } from "../../src/sources/index.ts";
 import { world, type World } from "../fixture.ts";
@@ -49,6 +50,8 @@ function fakePusher() {
     webhooks: 0,
     listens: [] as Listen[],
     answer: undefined as Answer | undefined,
+    // A listen that ends by itself, as on a worker restart.
+    ends: false,
     calls: undefined as unknown as SourceCalls,
   };
   const calls: SourceCalls = {
@@ -67,7 +70,7 @@ function fakePusher() {
     },
     listen(_src, account, o) {
       v.listens.push({ account, signal: o.signal, holds: o.holds });
-      return new Promise((resolve) => o.signal.addEventListener("abort", () => resolve(undefined), { once: true }));
+      return v.ends ? Promise.resolve() : new Promise((resolve) => o.signal.addEventListener("abort", () => resolve(undefined), { once: true }));
     },
   };
   v.calls = calls;
@@ -142,7 +145,7 @@ function slackPost(url: string, b: Body, o: { secret?: string | null; ageS?: num
 // A channel message, an owner DM, an `/aiden` command and a button press, as Slack sends them over HTTP and as Socket
 // Mode carries them.
 function slackFixtures() {
-  const base = Math.floor(Date.now() / 1000);
+  const base = 1_790_000_000;
   const channelMsg = { team_id: TEAM, type: "event_callback", event_id: "Ev1", event: { type: "message", channel: "C1", user: "U2", text: "hello channel", ts: `${base}.000100` } };
   const ownerDm = { team_id: TEAM, type: "event_callback", event_id: "Ev2", event: { type: "message", channel: "D1", channel_type: "im", user: "UOWNER", text: "hi aiden", ts: `${base + 1}.000200` } };
   const command = { team_id: TEAM, channel_id: "C1", user_id: "UOWNER", command: "/aiden", text: "status", trigger_id: "trig1" };
@@ -346,6 +349,41 @@ test("a lost lease cancels listen", () =>
     expect(s.pusher.listens.length).toBe(1);
     expect((await s.w.q("select lease_holder from core.source_accounts where source = 'test'"))[0]?.lease_holder).toBe("elsewhere");
   }));
+
+test("a listen that ends gives its lease back and the next pass restarts it", () =>
+  run(async (s) => {
+    s.pusher.ends = true;
+    await s.api.keep();
+    await until("the lease is given back", async () => (await s.w.q("select lease_holder from core.source_accounts where source = 'test'"))[0]?.lease_holder === null);
+    s.pusher.ends = false;
+    await s.api.keep();
+    expect(s.pusher.listens.length).toBe(2);
+    expect((await s.w.q("select lease_holder from core.source_accounts where source = 'test'"))[0]?.lease_holder).toBe(s.api.holder);
+  }));
+
+test("a route's body cap holds whether or not the length is declared", async () => {
+  const http = startHttp({ port: 0 });
+  const got: number[] = [];
+  http.route("POST", "/small", async (req) => {
+    got.push((await req.arrayBuffer()).byteLength);
+    return new Response("ok");
+  });
+  try {
+    const over = "x".repeat(64 * 1024 + 1);
+    expect((await fetch(`${http.url}/small`, { method: "POST", body: over })).status).toBe(413);
+    const stream = new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(over));
+        c.close();
+      },
+    });
+    expect((await fetch(`${http.url}/small`, { method: "POST", body: stream })).status).toBe(413);
+    expect((await fetch(`${http.url}/small`, { method: "POST", body: "hello" })).status).toBe(200);
+    expect(got).toEqual([5]);
+  } finally {
+    await http.stop();
+  }
+});
 
 test("one lease holder", async () => {
   const s = await setup();

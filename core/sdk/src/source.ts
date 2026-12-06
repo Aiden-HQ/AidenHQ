@@ -153,7 +153,7 @@ export type StartResult = Cursor | WindowExpired;
 // One pushed delivery, as the kernel hands it to `webhook`: a verified HTTP request or a held connection's frame (Socket
 // Mode pushes the same shape through `sources.push`), so one mapping serves both transports.
 export const Envelope = z.strictObject({
-  type: z.string().min(1).max(100),
+  type: z.string().min(1),
   payload: Json,
   headers: z.record(z.string(), z.string()).optional(),
 });
@@ -163,7 +163,7 @@ export type Envelope = z.infer<typeof Envelope>;
 // held connection the resume point; or a refusal of a payload for an installation this instance does not hold.
 export const WebhookResult = z.union([
   z.strictObject({ reject: z.literal("foreign_installation") }),
-  z.strictObject({ account: z.string().min(1).max(500), scope: z.string().min(1).max(500), items: z.array(z.unknown()), position: z.string().max(10_000).optional() }),
+  z.strictObject({ account: z.string().min(1), scope: z.string().min(1), items: z.array(z.unknown()), position: z.string().optional() }),
 ]);
 export type WebhookResult = { reject: "foreign_installation" } | { account: string; scope: string; items: Item[]; position?: string };
 

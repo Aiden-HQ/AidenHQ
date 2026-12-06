@@ -208,7 +208,9 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
       .listen(h.src, h.account, { holds: () => held.get(k) === entry && entry.until > deps.now(), signal: h.ctrl.signal })
       .then(
         () => undefined,
-        (err: unknown) => console.error(`sources: listen of ${h.src.decl.name}/${h.account} ended`, errText(err)),
+        (err: unknown) => {
+          if (!h.ctrl.signal.aborted) console.error(`sources: listen of ${h.src.decl.name}/${h.account} ended`, errText(err));
+        },
       )
       .then(() => lose(k, entry))
       .catch((err: unknown) => console.error(`sources: releasing the lease of ${h.src.decl.name}/${h.account} failed`, errText(err)));

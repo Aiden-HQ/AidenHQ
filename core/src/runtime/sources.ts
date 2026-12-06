@@ -56,8 +56,9 @@ export async function hostSources(host: ModuleHost, schema: SchemaDeps, ws: Work
     for (const [name, entry] of Object.entries(m.manifest.sources ?? {})) {
       try {
         const r = DeclResult.parse(ok(`source ${name}.decl`, await host.workers.invoke(m.name, `source:${name}.decl`, {}, DECL_MS)));
+        // Checked before any schema exists, so a module gets one only for a source its manifest declares.
+        if (!z.object({ name: z.literal(name) }).safeParse(r.decl).success) throw new Error(`the declaration does not name source ${name}`);
         const decl = await applySchema(schema, ws, m.name, r.decl);
-        if (decl.name !== name) throw new Error(`the declaration names source ${decl.name}, not ${name}`);
         out.push(loadedSource(m.name, entry, decl, r.listen));
       } catch (err) {
         console.error(`sources: module ${m.name} source ${name} not loaded`, err instanceof Error ? err.message : String(err));
