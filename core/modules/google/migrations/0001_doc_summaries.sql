@@ -5,7 +5,7 @@ create table doc_summaries (
   account text not null,
   title text not null,
   mime text not null,
-  revision text not null,
+  revision timestamptz not null,
   summary text not null,
   task uuid,
   summarized_at timestamptz not null default now()
