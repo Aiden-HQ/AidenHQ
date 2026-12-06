@@ -81,7 +81,7 @@ const Foreign = z.strictObject({
   image: z.string(),
   // A foreign-runtime adapter (Telegram, WhatsApp): `adapter` is the kernel's transport service name (its bearer file is named after
   // it) and `secrets` the vault files it reads. The updater, never the fragment, sets its environment and mounts only those files.
-  adapter: z.strictObject({ service: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), secrets: z.array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)).default([]) }).optional(),
+  adapter: z.strictObject({ service: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), secrets: z.array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)).default([]), generated: z.array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)).default([]) }).optional(),
   service: z.strictObject({
     command: z.array(z.string()).optional(),
     volumes: z.array(z.string()).optional(),
@@ -91,11 +91,11 @@ const VOLUME = /^([a-z][a-z0-9-]{0,40}):(\/[A-Za-z0-9._/-]*)(:ro)?$/;
 
 /** What `aidenhq provision` must create before `up`: the gate's files (a release with a gate image) and each enabled adapter's service. */
 export function provisionPlan(m: CoreManifest, foreignEnabled: string[]): { gate: boolean; adapters: string[] } {
-  // `service` or `service:secret,secret`: the secrets are the adapter's own credential files, created empty until the owner pastes them.
+  // `service:pasted,pasted:generated,generated`: the pasted ones are the adapter's credential files (created empty until the owner pastes them), the generated ones keys it needs and the owner never types (a TDLib key).
   const adapters: string[] = [];
   for (const name of foreignEnabled) {
     const f = Foreign.safeParse(m.foreign[name]);
-    if (f.success && f.data.adapter) adapters.push(f.data.adapter.secrets.length ? `${f.data.adapter.service}:${f.data.adapter.secrets.join(",")}` : f.data.adapter.service);
+    if (f.success && f.data.adapter) adapters.push(`${f.data.adapter.service}:${f.data.adapter.secrets.join(",")}:${f.data.adapter.generated.join(",")}`);
   }
   return { gate: Boolean(m.images.gate), adapters: adapters.sort() };
 }
@@ -115,11 +115,11 @@ function foreignService(m: CoreManifest, name: string, paths: Paths, workspace: 
   });
   const a = f.data.adapter;
   // An adapter's own credentials are named for its module; the kernel's private send key and every other credential are not mountable.
-  for (const secret of a?.secrets ?? []) if (!secret.startsWith(`${name}_`)) throw new Error(`adapter module ${name} asks for ${secret}: an adapter may mount only files named ${name}_*`);
+  for (const secret of [...(a?.secrets ?? []), ...(a?.generated ?? [])]) if (!secret.startsWith(`${name}_`)) throw new Error(`adapter module ${name} asks for ${secret}: an adapter may mount only files named ${name}_*`);
   if (a && !workspace) throw new Error(`adapter module ${name} needs the install's workspace id, which the database does not have yet`);
   // The adapter's files: its own bearer and the kernel's public send key (made by `aidenhq provision` before `up`), plus the secrets
   // its manifest names, each a single read-only file; the vault's other files never reach it.
-  const files = a ? [`adapter_${a.service}_key`, "send_auth_key.pub", ...a.secrets] : [];
+  const files = a ? [`adapter_${a.service}_key`, "send_auth_key.pub", ...a.secrets, ...a.generated] : [];
   if (a) {
     for (const f2 of files) volumes.push(`${paths.secrets}/${f2}:/run/secrets/${f2}:ro`);
     volumes.push(`${name}-data:/data`);

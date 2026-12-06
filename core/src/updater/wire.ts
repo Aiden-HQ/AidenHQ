@@ -2,7 +2,7 @@
 // files, GitHub and the host's own tools. Tested by the fake-host install tests and, for the real thing, on a throwaway server.
 import { lookup } from "node:dns/promises";
 import { z } from "zod";
-import { existsSync, readFileSync, statfsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Exposure, PROJECT, Paths } from "./compose.ts";
 import { CoreManifest, chooseRelease, runningOf } from "./decide.ts";
@@ -59,6 +59,13 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
     selfReplace: (release, sha256) => replaceBinary({ source, release, sha256, bin: BIN, stateDir: dir }),
   });
+  // The dump remembers which release it is the database of: `restore-dump` records that release, never a guess.
+  const baseDump = host.dump.bind(host);
+  host.dump = async () => {
+    const s = await store.read();
+    await baseDump();
+    writeFileSync(join(paths.dumps, "pre-upgrade.dump.release"), `${JSON.stringify(s?.from ?? null)}\n`);
+  };
   const ops: ExposureOps = {
     paths,
     run: exec,
@@ -106,11 +113,12 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       // dry run, or a request whose review has not been matched yet).
       if (!selfUpdate) throw new Refused(`${release} needs a newer updater: run \`aidenhq-updater update ${release}\` as root`);
       await replaceBinary({ source, release: v.release, sha256: v.updater[archKey()], bin: BIN, stateDir: dir });
-      process.exit(EXIT_RESTART);
+      // The same command again, by the binary that can read this release; its exit status is ours.
+      process.exit(Bun.spawnSync([BIN, ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] }).exitCode);
     }
     return { manifest: v, sha256 };
   }
-  async function newest(): Promise<{ manifest: CoreManifest; sha256: string }> {
+  async function newest(forInstall = false): Promise<{ manifest: CoreManifest; sha256: string }> {
     const names = (await source.graduated()).slice(0, 5);
     const ok: { manifest: CoreManifest; sha256: string }[] = [];
     for (const n of names) {
@@ -121,9 +129,12 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       }
     }
     // Relative to what is installed (a fresh host: anything), and the installer performs a `manual` upgrade itself.
-    const pick = chooseRelease(ok.map((x) => x.manifest), (await running()) ?? { release: "core-0" });
+    const run = await running();
+    const running_ = run?.release;
+    const pick = chooseRelease(ok.map((x) => x.manifest), run ?? { release: "core-0" });
     const manifest = pick && "manual" in pick ? pick.manual : pick;
-    const found = ok.find((x) => x.manifest.release === manifest?.release);
+    const stay = forInstall && !manifest ? ok.find((x) => x.manifest.release === (running_ ?? "")) : undefined;
+    const found = ok.find((x) => x.manifest.release === manifest?.release) ?? stay;
     if (!found) throw new Refused("no graduated core release is published yet: name one with --release");
     return found;
   }
@@ -224,7 +235,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     say,
     store,
     host,
-    manifest: (release) => (release ? verified(release, true, true) : newest()),
+    manifest: (release, x) => (release ? verified(release, true, x.selfUpdate) : newest(true)),
     setup: { packages: () => hostSetup({ run: exec, paths, log: say, tailscale: f.tailscale !== false }).packages(), dirs: setup.dirs, vault: setup.vault, unit: (start) => setup.unit(BIN, start), removeUnit: setup.removeUnit },
     daemon: async (runsc) => void (await host.applyDaemonConfig(runsc)),
     seed: async () => {
@@ -233,7 +244,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
     exposure: { read: () => expo.read(), facts, resolve, switch: (prev, next) => switchExposure(ops, verifyExposure, expo, prev, next), verify: verifyExposure },
     kernel,
-    down: async () => void (await exec([...compose, "down"])),
+    down: async () => {
+      const r = await exec([...compose, "down"]);
+      if (r.code !== 0) throw new Error(`docker compose down failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
+    },
     sshTunnel: () => {
       const user = process.env.SUDO_USER ?? process.env.USER ?? "root";
       return `ssh -L 3121:localhost:3121 ${user}@<this-server>`;

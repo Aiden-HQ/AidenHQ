@@ -165,7 +165,7 @@ test("the launcher joins the gate and Postgres (not the kernel) to every app's n
 test("an adapter module gets its workspace id and only its own secret files, under its transport service's name", () => {
   const adapterManifest = manifest({
     images: { ...m.images, "telegram-adapter": `ghcr.io/aiden-hq/aidenhq-telegram@${DIGEST}` },
-    foreign: { telegram: { image: "telegram-adapter", adapter: { service: "telegram-live", secrets: ["telegram_api_id", "telegram_api_hash"] }, service: {} } },
+    foreign: { telegram: { image: "telegram-adapter", adapter: { service: "telegram-live", secrets: ["telegram_api_id", "telegram_api_hash"], generated: ["telegram_tdlib_key"] }, service: {} } },
   });
   const ws = "11111111-1111-4111-8111-111111111111";
   const { services } = parse(renderCompose(adapterManifest, exposures.local!, { launcher: false, foreignEnabled: ["telegram"], workspace: ws }, Paths));
@@ -177,13 +177,14 @@ test("an adapter module gets its workspace id and only its own secret files, und
     `${Paths.secrets}/send_auth_key.pub:/run/secrets/send_auth_key.pub:ro`,
     `${Paths.secrets}/telegram_api_id:/run/secrets/telegram_api_id:ro`,
     `${Paths.secrets}/telegram_api_hash:/run/secrets/telegram_api_hash:ro`,
+    `${Paths.secrets}/telegram_tdlib_key:/run/secrets/telegram_tdlib_key:ro`,
     "telegram-data:/data",
   ]);
   // The kernel's vault view is never mounted whole, and the private send key never leaves the kernel.
   expect(JSON.stringify(t.volumes)).not.toContain(`${Paths.secrets}:`);
   expect(JSON.stringify(t.volumes)).not.toContain("send_auth_key:");
   expect(() => renderCompose(adapterManifest, exposures.local!, { launcher: false, foreignEnabled: ["telegram"] }, Paths)).toThrow("workspace id");
-  expect(provisionPlan(adapterManifest, ["telegram"])).toEqual({ gate: false, adapters: ["telegram-live:telegram_api_id,telegram_api_hash"] });
+  expect(provisionPlan(adapterManifest, ["telegram"])).toEqual({ gate: false, adapters: ["telegram-live:telegram_api_id,telegram_api_hash:telegram_tdlib_key"] });
   // An adapter mounts only files named for its module: never the kernel's send key or another module's credential.
   for (const bad of ["send_auth_key", "slack_bot_token", "adapter_whatsapp-live_key"]) {
     const m2 = manifest({ images: adapterManifest.images, foreign: { telegram: { image: "telegram-adapter", adapter: { service: "telegram-live", secrets: [bad] }, service: {} } } });

@@ -16,7 +16,7 @@ export type InstallDeps = {
   store: StateStore;
   host: Host & { bootstrap(release: CoreManifest): Promise<void> };
   /** The verified manifest for the named release, or the newest graduated one. */
-  manifest(release: string | undefined): Promise<{ manifest: CoreManifest; sha256: string }>;
+  manifest(release: string | undefined, o: { selfUpdate: boolean }): Promise<{ manifest: CoreManifest; sha256: string }>;
   setup: {
     packages(): Promise<string>;
     dirs(): void;
@@ -55,7 +55,12 @@ export async function install(d: InstallDeps, f: InstallFlags): Promise<number> 
     d.say("AidenHQ is stopped and its service removed; your data and vault are kept under /var/lib/aidenhq.");
     return 0;
   }
-  const { manifest, sha256 } = await d.manifest(f.release);
+  // A one-click caller holds the raw token: without its hash the link could never be redeemed, so nothing starts.
+  if (f.oneClick && !/^[0-9a-f]{64}$/.test(f.setupTokenHash ?? "")) {
+    d.say("install refused: --one-click needs --setup-token-hash <sha256 hex of the setup token>");
+    return 1;
+  }
+  const { manifest, sha256 } = await d.manifest(f.release, { selfUpdate: !f.dryRun });
   if (f.dryRun) {
     d.say(`dry run: would install ${manifest.release} (kernel ${manifest.kernel.slice(0, 12)}) with exposure ${f.exposure}; nothing changed`);
     return 0;

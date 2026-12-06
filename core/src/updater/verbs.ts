@@ -1,6 +1,8 @@
 // The owner's own root verbs: their authority is root on this host, so no review stands between them and the run, as with the host
 // CLI before. `link` and `reset` run the kernel's entries inside its container, where the database and the vault are.
-import { runningOf } from "./decide.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { CoreManifest, runningOf } from "./decide.ts";
 import { Refused } from "./manifest.ts";
 import { Restart, EXIT_RESTART, runUpgrade } from "./run.ts";
 import { Busy, withLock } from "./state.ts";
@@ -39,10 +41,14 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
       case "restore-dump": {
         await withLock(w.dir, async () => {
           const s = await w.store.read();
+          // The dump's own provenance, read before anything is dropped: a dump older than the last upgrade is restored as that release.
+          const file = join(w.paths.dumps, "pre-upgrade.dump.release");
+          const from = existsSync(file) ? CoreManifest.nullable().parse(JSON.parse(readFileSync(file, "utf8"))) : null;
+          if (!from) throw new Error("this dump records no release it belongs to: it is not restored by hand");
           await w.host.stop();
           await w.host.restoreDump();
           // The database is the one before the upgrade, so the record says the previous release runs (the attempted one is newer again).
-          if (s && s.from) await w.store.write({ ...s, phase: "failed", last: "restored", why: "the pre-upgrade dump was restored by hand", at: new Date().toISOString() });
+          if (s) await w.store.write({ ...s, from, phase: "failed", last: "restored", why: `the pre-upgrade dump of ${from.release} was restored by hand`, at: new Date().toISOString() });
         });
         console.log("the pre-upgrade dump is restored and the services are stopped; start a release with `aidenhq-updater update <release>`");
         return 0;

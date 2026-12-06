@@ -15,10 +15,11 @@ export function runProvision(env: Env, o: { gate: boolean; adapters: string[] })
   const made: string[] = [];
   const keys = adapterKeys(vault);
   for (const spec of o.adapters) {
-    const [service = "", secrets = ""] = spec.split(":");
+    const [service = "", secrets = "", generated = ""] = spec.split(":");
     keys.keys(service);
     // The credentials the owner pastes later: a regular file must exist for the container's single-file mount (an empty one reads as unset).
     for (const name of secrets.split(",").filter(Boolean)) if (!existsSync(join(dir, name))) vault.put(name, "");
+    for (const name of generated.split(",").filter(Boolean)) if (vault.get(name) === undefined) vault.put(name, randomBytes(32).toString("base64url"));
     made.push(`adapter ${service}`);
   }
   if (o.gate) {

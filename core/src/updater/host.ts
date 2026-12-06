@@ -283,7 +283,9 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
      * read the schema and size before anything else starts. */
     async bootstrap(release: CoreManifest) {
       const s = await o.state();
-      await render(release, s.exposure, [], s.launcher);
+      // A host that already has its compose file keeps the running release's definition: only Postgres is brought up from it. The
+      // target's topology is published by the upgrade itself, at its start phase.
+      if (!existsSync(composeFile)) await render(release, s.exposure, [], s.launcher);
       await ok([...compose, "up", "-d", pgService], "starting postgres");
       await poll("postgres to accept connections", 120_000, async () => (await run([...compose, "exec", "-T", pgService, "pg_isready", "-h", "127.0.0.1"])).code === 0);
     },

@@ -47,6 +47,7 @@ RestartSec=5
 WantedBy=multi-user.target
 `;
 
+class SkipInit extends Error {}
 const releases: Record<string, { distro: string; apt: Record<string, string> }> = pins.releases;
 export type Setup = ReturnType<typeof hostSetup>;
 
@@ -155,15 +156,15 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
      * goes only to a root-only file. A rerun on an initialised vault only makes sure the unit runs. */
     async vault(): Promise<{ created: boolean; sealed: "tpm2" | "host" | null }> {
       const cipher = `${paths.data}/vault.enc`;
-      if (existsSync(join(cipher, "gocryptfs.conf"))) {
-        await ok(["systemctl", "enable", "--now", "aidenhq-vault.service"], "starting the vault");
-        return { created: false, sealed: null };
-      }
-      const tpm = (await o.run(["systemd-creds", "has-tpm2"])).out.split("\n")[0]?.trim() === "yes";
+      // The one-time cipher initialisation is separate from the steps that finish and verify the mount, so a rerun after an interruption
+      // (power lost between the two) converges without recreating the vault.
+      const initialise = !existsSync(join(cipher, "gocryptfs.conf"));
+      const tpm = initialise && (await o.run(["systemd-creds", "has-tpm2"])).out.split("\n")[0]?.trim() === "yes";
       const key = tpm ? "tpm2" : "host";
       const tmp = "/run/aidenhq-vault-init";
-      mkdirSync(tmp, { recursive: true, mode: 0o700 });
+      if (initialise) mkdirSync(tmp, { recursive: true, mode: 0o700 });
       try {
+        if (!initialise) throw new SkipInit();
         const pass = join(tmp, "pass");
         writeFileSync(pass, Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64"), { mode: 0o600 });
         mkdirSync(dirname(SEALED), { recursive: true, mode: 0o700 });
@@ -175,6 +176,8 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
         const xray = await ok(["gocryptfs-xray", "-dumpmasterkey", join(cipher, "gocryptfs.conf")], "deriving the recovery key", { stdinFile: pass });
         if (xray.out.replace(/\s/g, "").length !== 64) throw new Error("the recovery key has an unexpected length");
         writeFileSync(RECOVERY, xray.out, { mode: 0o600 });
+      } catch (e) {
+        if (!(e instanceof SkipInit)) throw e;
       } finally {
         rmSync(tmp, { recursive: true, force: true });
       }
@@ -184,7 +187,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       writeFileSync("/etc/systemd/system/docker.service.d/aidenhq-vault.conf", DOCKER_NEEDS_VAULT);
       await ok(["systemctl", "daemon-reload"], "reloading systemd");
       await ok(["systemctl", "enable", "--now", "aidenhq-vault.service"], "starting the vault");
-      if (!(await o.run(["mountpoint", "-q", paths.secrets])).code) return { created: true, sealed: key };
+      if (!(await o.run(["mountpoint", "-q", paths.secrets])).code) return { created: initialise, sealed: initialise ? key : null };
       throw new Error(`the vault did not mount at ${paths.secrets}`);
     },
 

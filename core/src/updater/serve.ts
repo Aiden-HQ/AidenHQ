@@ -17,8 +17,9 @@ export async function serve(): Promise<void> {
   const dir = join(w.paths.run, "updater");
   mkdirSync(dir, { recursive: true });
   await w.host.networkUp().catch((e: unknown) => console.error("updater: the computers network did not come up", e));
-  const undone = await recoverExposure(w.ops, w.verifyExposure, w.expo).catch((e: unknown) => {
-    console.error("updater: recovering an interrupted exposure switch failed", e);
+  // Under the updater lock: a switch the root installer is making now is not an interrupted one.
+  const undone = await withLock(w.dir, () => recoverExposure(w.ops, w.verifyExposure, w.expo)).catch((e: unknown) => {
+    if (!(e instanceof Busy)) console.error("updater: recovering an interrupted exposure switch failed", e);
     return null;
   });
   if (undone) await w.store.alert(`exposure-recovered:${Date.now()}`, undone.restored ? `An exposure switch to ${undone.undone} was cut short and has been undone: the board is back on its previous address.` : `An exposure switch to ${undone.undone} was cut short and could not be undone: run the installer again to repair access.`);

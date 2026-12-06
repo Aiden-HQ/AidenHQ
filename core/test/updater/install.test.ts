@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileStore, install, seedFiles, type Exposure, type InstallDeps, type InstallFlags, type Paths } from "../../src/updater/index.ts";
@@ -19,7 +19,7 @@ function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean }
     say: (l) => out.push(l),
     store,
     host: Object.assign(host, { bootstrap: async () => void log.push("bootstrap") }),
-    manifest: async () => ({ manifest: manifest(), sha256: SHA }),
+    manifest: async (_r, x) => (log.push(`manifest selfUpdate=${x.selfUpdate}`), { manifest: manifest(), sha256: SHA }),
     setup: { packages: async () => (log.push("packages"), "/usr/bin/runsc"), dirs: () => void log.push("dirs"), vault: async () => void log.push("vault"), unit: async (s) => void log.push(`unit ${s}`), removeUnit: async () => void log.push("removeUnit") },
     daemon: async (p) => void log.push(`daemon ${p}`),
     seed: async () => void log.push("seed"),
@@ -94,12 +94,21 @@ test("a rerun of the running release only re-verifies; a rerun with another mode
   expect(w.log).toContain("switch public");
 });
 
+test("--one-click without the setup token's hash refuses before anything starts; a dry run never lets the manifest replace the updater", async () => {
+  const w = world();
+  expect(await install(w.deps, { ...FLAGS, oneClick: true })).toBe(1);
+  expect(await install(w.deps, { ...FLAGS, oneClick: true, setupTokenHash: "xyz" })).toBe(1);
+  expect(w.log).toEqual([]);
+  await install(w.deps, { ...FLAGS, dryRun: true });
+  expect(w.log).toEqual(["manifest selfUpdate=false"]);
+});
+
 test("--dry-run changes nothing; --uninstall stops the service and keeps the data", async () => {
   const w = world();
   expect(await install(w.deps, { ...FLAGS, dryRun: true })).toBe(0);
-  expect(w.log).toEqual([]);
+  expect(w.log.filter((l) => !l.startsWith("manifest"))).toEqual([]);
   expect(await install(w.deps, { ...FLAGS, uninstall: true })).toBe(0);
-  expect(w.log).toEqual(["down", "removeUnit"]);
+  expect(w.log.filter((l) => !l.startsWith("manifest"))).toEqual(["down", "removeUnit"]);
 });
 
 test("seeding never replaces an existing file, and the vault's model key is written once", () => {
@@ -116,4 +125,14 @@ test("seeding never replaces an existing file, and the vault's model key is writ
   expect(readFileSync(join(paths.opt, "kernel.env"), "utf8")).toBe(kernel);
   expect(readFileSync(join(paths.secrets, "openrouter_key"), "utf8")).toBe("sk-or-test-key-0123456789");
   expect(existsSync(join(paths.secrets, "openrouter_key"))).toBe(true);
+  // The kernel's two start-up secrets exist, and a rerun keeps them (an imported auth_secret is never replaced).
+  const auth = readFileSync(join(paths.secrets, "auth_secret"), "utf8");
+  expect(auth.length).toBeGreaterThanOrEqual(40);
+  expect(readFileSync(join(paths.secrets, "agent_token_key"), "utf8").length).toBeGreaterThanOrEqual(40);
+  seedFiles(paths);
+  expect(readFileSync(join(paths.secrets, "auth_secret"), "utf8")).toBe(auth);
+  // An install interrupted between the two env files rebuilds kernel.env from the password postgres.env holds.
+  rmSync(join(paths.opt, "kernel.env"));
+  seedFiles(paths);
+  expect(readFileSync(join(paths.opt, "kernel.env"), "utf8")).toContain(pg.match(/POSTGRES_PASSWORD=(.*)/)?.[1] ?? "never");
 });

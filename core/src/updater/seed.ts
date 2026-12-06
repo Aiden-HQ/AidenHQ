@@ -1,6 +1,6 @@
 // The files an install creates once and never replaces: postgres.env and kernel.env (each holds a generated secret, so a rerun keeps
 // the file it already wrote) and the vault's model key (written in place: containers mount each secret file).
-import { chmodSync, chownSync, closeSync, existsSync, mkdirSync, openSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type Paths, UID } from "./compose.ts";
 
@@ -16,10 +16,27 @@ export function seedFiles(paths: Paths, openrouterKey?: string): void {
     writeFileSync(pg, `POSTGRES_USER=postgres\nPOSTGRES_PASSWORD=${password}\nPOSTGRES_DB=aidenhq\n`, { mode: 0o600 });
     writeFileSync(kernel, `DATABASE_URL=postgres://postgres:${password}@postgres:5432/aidenhq\nAIDENHQ_PROBE_KEY=${secret()}\n`, { mode: 0o600 });
   } else if (!existsSync(kernel)) {
-    throw new Error(`${kernel} is missing while ${pg} exists: its database password cannot be recovered; restore it from a backup`);
+    // An interrupted first install wrote one file: kernel.env is rebuilt from the password postgres.env holds (never a new one).
+    const password = /^POSTGRES_PASSWORD=(.+)$/m.exec(readFileSync(pg, "utf8"))?.[1];
+    if (!password) throw new Error(`${pg} holds no database password to rebuild ${kernel} from`);
+    writeFileSync(kernel, `DATABASE_URL=postgres://postgres:${password}@postgres:5432/aidenhq\nAIDENHQ_PROBE_KEY=${secret()}\n`, { mode: 0o600 });
   }
   chmodSync(pg, 0o600);
   chmodSync(kernel, 0o600);
+  // The secrets the kernel cannot start without (Better Auth's signing secret and the agent-token key): made once, written in place, and
+  // never replaced (a cutover seeds `auth_secret` from the old install before the first start, so imported authenticators still decrypt).
+  mkdirSync(paths.secrets, { recursive: true });
+  for (const name of ["auth_secret", "agent_token_key"]) {
+    const file = join(paths.secrets, name);
+    if (existsSync(file) && statSync(file).size > 0) continue;
+    const fd = openSync(file, "w", 0o600);
+    try {
+      writeSync(fd, secret());
+    } finally {
+      closeSync(fd);
+    }
+    if (process.getuid?.() === 0) chownSync(file, UID, UID);
+  }
   if (openrouterKey) {
     const file = join(paths.secrets, "openrouter_key");
     // Never replaces a key already in the vault.
