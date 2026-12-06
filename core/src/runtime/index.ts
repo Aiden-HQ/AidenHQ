@@ -212,11 +212,17 @@ export async function startCore(
       if (host) {
         const { rows } = await store.pool.query("select coalesce(string_agg(name || ':' || enabled, ',' order by name), '') as f from core.modules where workspace_id = $1", [host.registry.ws]);
         const seen = String(rows[0]?.f);
-        if (seen !== modulesSeen || Date.now() - lastAppsReconcile >= SOURCES_RECONCILE_MS) {
-          const first = modulesSeen === undefined;
-          modulesSeen = seen;
-          lastAppsReconcile = Date.now();
-          if (!first) await host.apps.reconcile().catch((err: unknown) => console.error("apps: reconcile failed", err));
+        if (modulesSeen === undefined) modulesSeen = seen;
+        else if (seen !== modulesSeen || Date.now() - lastAppsReconcile >= SOURCES_RECONCILE_MS) {
+          // Recorded only once it succeeds, so a failed pass is retried on the next one.
+          const ok = await host.apps.reconcile().then(
+            () => true,
+            (err: unknown) => (console.error("apps: reconcile failed", err), false),
+          );
+          if (ok) {
+            modulesSeen = seen;
+            lastAppsReconcile = Date.now();
+          }
         }
       }
       // Vendor listings run on their own, so a slow vendor never holds up spend and send recovery.
