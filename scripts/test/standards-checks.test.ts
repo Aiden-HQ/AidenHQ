@@ -2,7 +2,7 @@
 // on a planted violation, with the message that names the fix. A copy of the checks runs in a throwaway git repo.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -83,7 +83,8 @@ test("boundaries: an internal import, a cycle and a test reaching past an entry 
 test("rule ids: an unknown cited id and a restated rule fail, and the hook runs the check on staged Markdown", () => {
   put("kernel/src/cite.ts", "// see [R:code.nope]\nexport const c = 1\n");
   fails(run("bun", ["scripts/lint/rule-ids.ts"]), /code\.nope/);
-  put("kernel/src/cite.ts", "// Model variants as discriminated unions on `kind`, and end every `switch` over one with a `never` check so a new variant fails to compile.\nexport const c = 1\n");
+  const rule = /^- \*\*\[R:code\.unions-exhaustive\]\*\*\s*(.+)$/m.exec(readFileSync(join(real, "docs/conventions-code.md"), "utf8"))![1]; // as: the match group exists while the rule does
+  put("kernel/src/cite.ts", `// ${rule}\nexport const c = 1\n`);
   fails(run("bun", ["scripts/lint/rule-ids.ts"]), /code\.unions-exhaustive/);
   put("kernel/src/cite.ts", "export const c = 1\n"); put("docs/x.md", "see [R:code.nope]\n"); git("add", "-A");
   fails(run("sh", [".githooks/pre-commit"]), /code\.nope/);

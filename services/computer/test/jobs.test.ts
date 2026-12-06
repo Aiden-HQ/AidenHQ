@@ -107,13 +107,13 @@ test("a job box's commit runs the repository's own .githooks/pre-commit, and a r
     const repo = (name: string, hook?: string) => {
       const r = join(dir, name);
       mkdirSync(join(r, ".githooks"), { recursive: true });
-      if (hook) writeFileSync(join(r, ".githooks", "pre-commit"), hook);
+      if (hook) writeFileSync(join(r, ".githooks", "pre-commit"), hook, { mode: 0o755 });
       spawnSync("git", ["init", "-q", r]);
       writeFileSync(join(r, "a.txt"), "a");
       git(r, "add", "a.txt");
       return r;
     };
-    const refused = git(repo("with", "echo 'no: fix it' >&2\nexit 1\n"), "commit", "-m", "x");
+    const refused = git(repo("with", "#!/bin/sh\necho 'no: fix it' >&2\nexit 1\n"), "commit", "-m", "x");
     assert.notEqual(refused.status, 0);
     assert.match(refused.stderr, /no: fix it/);
     assert.equal(git(repo("without"), "commit", "-m", "x").status, 0);
