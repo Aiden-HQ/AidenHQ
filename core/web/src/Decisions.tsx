@@ -30,7 +30,7 @@ export function DecisionsView({ onSignIn }: { onSignIn: () => void }) {
   const [filter, setFilter] = useState<ApprovalFilter | null>(null);
   const [showCalls, setShowCalls] = useState(false);
   // Live: refetched when a card is filed or decided anywhere (Telegram too); polled every 5s only without the stream.
-  useLive(["approvals"], approvalsQ.reload, 5_000);
+  useLive(["approvals"], approvalsQ.reload);
   const cards = approvalsQ.data?.approvals;
   const all = (cards ?? []).filter((a) => !forOwner(a));
   const reviewing = all.filter(withAI);

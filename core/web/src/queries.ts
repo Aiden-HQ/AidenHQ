@@ -1,8 +1,13 @@
 // The board's cached reads (cache.ts): one place names each route's cache key and whether it may be kept on the device,
 // so a page and the tab that prefetches it share the same entry.
-import { accountsApi, api } from "./api";
+import { api } from "./api";
 import { adoptStoredAccount, load, prefetch, useCached, type Persist } from "./cache";
 import { chatListForDevice } from "./conversation";
+import { kernel, type C, type Of } from "./kernel";
+
+type Board = Of<typeof C.Board>;
+type Session = Of<typeof C.SessionView>;
+type ReconnectBanner = Of<typeof C.ReconnectBanner>;
 
 /** The address after `#/`: its path decoded, its query (after the first `?`) left encoded for URLSearchParams to read (an encoded `&` or `?` in a value stays in it); a malformed escape stays raw. */
 export function hashPath(): string {
@@ -30,20 +35,19 @@ const q = <T,>(key: string, fetch: () => Promise<T>, persist: Persist = true): Q
 export const homeFrom = { value: undefined as string | undefined };
 
 export const QUERIES = {
+  // Who is signed in: a 401 (SignInRequired) shows sign-in. Memory only.
+  session: q("session", () => kernel.get<Session>("/api/session"), false),
   // The one Home entry: Home, the top bar's badge and the notifications read it (one event, one server build). Memory only.
   home: q("home", () => api.home(homeFrom.value), false),
+  // The board: Tasks' inventory, and the Agents door's live dot and today's spend.
+  board: q("board", () => kernel.get<Board>("/api/board")),
+  // Connections that worked and stopped: the phone's More sheet names the first under Connections. Memory only.
+  reconnect: q("connections.banner", () => kernel.get<ReconnectBanner>("/api/connections/banner"), false),
   roster: q("agents.roster", api.roster),
   agents: q("agents", api.agents),
-  apps: q("apps", api.apps),
   // The agents that build (the App builder, the Agent Architect), found by role: New app and New agent open their page.
   builders: q("build-builders", api.buildBuilders, false),
-  // Who may open each app (emails): memory only.
-  // Teammates being hired (the Agent Architect's build records): Team's cards and the hire Studio. Memory only.
-  teammateBuilds: q("teammate-builds", api.teammateBuilds, false),
-  appAccess: q("app-admins", accountsApi.appAdmins, false),
   modules: q("modules", api.modules),
-  // Session titles stay off the device, like chats.
-  sessions: q("sessions", api.sessions, false),
   pages: q("pages", api.pages),
   // What the owner decides on is never read back from the device: memory only, refetched on every visit.
   approvals: q("approvals", api.approvals, false),
@@ -74,33 +78,28 @@ export const useQuery = <T,>(query: Query<T>, onSignIn?: () => void) => useCache
 /** What each tab reads first, warmed when the tab is hovered or focused. */
 const VIEW_QUERIES: Record<string, Query<unknown>[]> = {
   home: [QUERIES.home],
-  team: [QUERIES.roster],
+  teammates: [QUERIES.roster],
   agents: [QUERIES.roster, QUERIES.agents],
-  apps: [QUERIES.apps],
   modules: [QUERIES.modules],
-  sessions: [QUERIES.sessions],
   decisions: [QUERIES.approvals],
 };
 
 /** Pages split off the first download (App.tsx loads them lazily); a hover, or an idle moment after boot, fetches them. */
 export const VIEW_CHUNKS = {
-  apps: () => import("./Apps"),
   costs: () => import("./Costs"),
   flow: () => import("./Flow"),
   agents: () => import("./Agents"),
   modules: () => import("./Modules"),
   library: () => import("./Library"),
   scheduled: () => import("./Scheduled"),
-  sessions: () => import("./Sessions"),
   agentPage: () => import("./AgentPage"),
   modulePage: () => import("./ModulePage"),
   moduleView: () => import("./ModuleView"),
   run: () => import("./Run"),
   design: () => import("./Design"),
-  team: () => import("./Team"),
+  teammates: () => import("./Team"),
   teammate: () => import("./Teammate"),
   hire: () => import("./Hire"),
-  hireStudio: () => import("./HireStudio"),
   decisions: () => import("./Decisions"),
 };
 
@@ -124,8 +123,8 @@ export function preloadBoot() {
   adoptStoredAccount();
   // ignore: a failed prefetch loads when the view opens
   const quiet = (p: Promise<unknown>) => void p.catch(() => {});
-  quiet(load("session", api.session, false));
-  if (landsOnBoard()) quiet(load("board", api.board));
+  quiet(load(QUERIES.session.key, QUERIES.session.fetch, false));
+  if (landsOnBoard()) quiet(load(QUERIES.board.key, QUERIES.board.fetch));
   const h = hashPath();
   if (!h || h.startsWith("approvals/")) quiet(load(QUERIES.home.key, QUERIES.home.fetch, false));
   // The other pages' code once the first screen is up, so a tab never waits on a download.

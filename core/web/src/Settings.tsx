@@ -1,5 +1,4 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { claudeCodeConnect, codexConnect } from "./build-in-claude";
 import { AccountsView } from "./Accounts";
 import { ModelProviderPage } from "./ModelProvider";
 import { SignInRequired, admin, api, type Session } from "./api";
@@ -23,6 +22,8 @@ import { clockOpts, clockText } from "./util";
 // Team > Modules' own panel, loaded with its chunk only when the page opens.
 const ModulesPanel = lazy(() => VIEW_CHUNKS.modules().then((m) => ({ default: m.ModulesPanel })));
 
+const claudeCodeConnect = (origin: string) => `claude mcp add -s user --transport http aidenhq ${origin}/mcp`;
+const codexConnect = (origin: string) => `codex mcp add aidenhq --url ${origin}/mcp`;
 // Claude Desktop and claude.ai call from Anthropic's cloud, so they need a public https address: not a tailnet name (*.ts.net) or loopback.
 const cloudReachable = (origin: string) => { const u = new URL(origin); return u.protocol === "https:" && !u.hostname.endsWith(".ts.net"); };
 const mcpSteps = (origin: string) => `**Claude Code:** \`${claudeCodeConnect(origin)}\`, then \`/mcp\`, choose aidenhq, Authenticate, sign in and Allow.

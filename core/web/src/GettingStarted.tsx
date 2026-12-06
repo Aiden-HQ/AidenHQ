@@ -24,7 +24,7 @@ export function useGetStarted(onSignIn: () => void) {
     () => api.getStarted().then(setGs, (e) => (e instanceof SignInRequired ? onSignIn() : undefined)),
     [onSignIn],
   );
-  useLive(["home", "setup", "connections"], load, 15_000);
+  useLive(["home", "setup", "connections"], load);
   // Back from the model step (a kernel page in another tab or this one): read again.
   useEffect(() => {
     window.addEventListener("focus", load);

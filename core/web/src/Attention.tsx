@@ -27,7 +27,7 @@ const LABELS = ["failed", "unexplained"] as const;
  */
 export function AttentionStrip({ onSignIn }: { onSignIn: () => void }) {
   const q = useQuery(QUERIES.needsYou, onSignIn);
-  useLive(["approvals", "chat", "tasks"], q.reload, 30_000);
+  useLive(["approvals", "chat", "tasks"], q.reload);
   const [chosen, setChosen] = useState<Which | null>(null);
   const d = q.data;
   // A failed read is not a load: no busy frame, just the one line.

@@ -1,8 +1,7 @@
-// A chat's handed-out work and its live state (ChatPane.tsx), and the apps pinned into the nav. Pure, so it can be tested
+// A chat's handed-out work and its live state (ChatPane.tsx). Pure, so it can be tested
 // without React.
 import { isActive, needsOwner } from "./ui/TaskState";
 import type { ShownState } from "./types.js";
-import { isLocalDoor } from "./util.js";
 
 const newestFirst = (a: { updatedAt: string }, b: { updatedAt: string }) => b.updatedAt.localeCompare(a.updatedAt);
 
@@ -24,10 +23,3 @@ export const settleableChat = (s: ShownState | null) => !isActive(s);
 /** A run is live somewhere: poll faster. */
 export const anyLive = (rows: { state: ShownState | null }[]) => rows.some((r) => r.state?.kind === "working" || r.state?.reason === "job_queued");
 
-/**
- * The apps pinned into the nav (instance.yaml `apps.<name>.panel`): links to each app's own https URL, or its local door when this browser
- * can open one (`localDoors`, util.ts keepsSecureCookies), never frames (an app signs in at the gate).
- */
-export function panelsOf(apps: { name: string; panel?: string; url?: string }[], localDoors = false): { name: string; label: string; url: string }[] {
-  return apps.flatMap((a) => (a.panel && a.url && (a.url.startsWith("https://") || (localDoors && isLocalDoor(a.url))) ? [{ name: a.name, label: a.panel, url: a.url }] : []));
-}

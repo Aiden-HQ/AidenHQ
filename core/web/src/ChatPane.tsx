@@ -143,7 +143,7 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
   usePoll(load, live, 8_000);
   // Changes arrive at once (events.ts): a message from either side, the run starting, saying more or ending, the work
   // handed out moving on, a card filed or decided, a grade.
-  useEvents(["chat", "tasks", "progress"], load, chat?.id);
+  useEvents(["chat", "tasks"], load, chat?.id);
   useEvents(["approvals"], load);
 
   const scroller = useRef<HTMLDivElement>(null);

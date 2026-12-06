@@ -73,7 +73,7 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
   const reload = q.reload;
   const [pane, setPane] = useState<Pane>(null);
   const waitingOn = useWaitingOn(data?.world.waiting_on ?? null, timezone, toast, reload, pane?.kind === "waiting" ? pane.id : null, (id) => setPane({ kind: "waiting", id }));
-  useLive(["home", "approvals"], reload, 15_000);
+  useLive(["home", "approvals"], reload);
   // The visit's since window: the first answer's start, sent back by every refetch while Home is open.
   useEffect(() => () => void (homeFrom.value = undefined), []);
   // Home is open (or comes back to the front): what the phone showed is read, so its notifications and badge clear.
@@ -679,7 +679,7 @@ function CardAlone({ id }: { id: string }) {
   const [a, setA] = useState<Approval | null | undefined>(undefined);
   const [error, setError] = useState("");
   const load = useCallback(() => api.approval(id).then((r) => (setA(r.approval), setError("")), (e: Error & { status?: number }) => (e.status === 404 ? setA(null) : setError(e.message))), [id]);
-  useLive(["approvals"], load, 15_000);
+  useLive(["approvals"], load);
   if (error) return <p className="alert">{error}</p>;
   if (a === undefined) return <Bone h={120} />;
   if (a === null) return <p className="home-clear">There is no card {id}.</p>;

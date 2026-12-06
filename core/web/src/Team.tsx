@@ -5,18 +5,13 @@ import { SignInRequired, api } from "./api";
 import { load } from "./cache";
 import { useLive } from "./events";
 import { QUERIES, useQuery } from "./queries";
-import { useBuildInClaude } from "./build-in-claude";
-import { BuildCard } from "./BuildCard";
 import { LaunchBar, type LaunchSection } from "./LaunchBar";
-import { matching, needsYou, openBuilds } from "./apps-model";
-import { usePoll } from "./settings-ui";
 import { FleetSkeleton } from "./Skeleton";
-import type { BuildRow, RosterAgent } from "./types";
+import type { RosterAgent } from "./types";
 import { Button, Dialog, EmptyState, Face, Field, Input, Monogram, Page, PageHeader, Tile, faceProps, faceStateOf } from "./ui";
 import { teammateNameProblem } from "@aidenhq/sdk/teammate-name";
 import { ago } from "./util";
 import "./team.css";
-import "./apps.css";
 
 /** The roster's teammates (an agent with a `teammate:` block), Aiden first. */
 const teammatesOf = (roster: RosterAgent[]) => roster.filter((a) => a.key && a.teammate).sort((a, b) => Number(b.key === "chief-of-staff") - Number(a.key === "chief-of-staff"));
@@ -33,24 +28,16 @@ export function statusLine(a: RosterAgent, needs: number): string {
 export function TeamView({ go, onSignIn }: { go: (h: string) => void; onSignIn: () => void }) {
   const rosterQ = useQuery(QUERIES.roster, onSignIn);
   const home = useQuery(QUERIES.home, onSignIn).data;
-  useLive(["fleet"], rosterQ.reload, 30_000);
-  const hires = useQuery(QUERIES.teammateBuilds, onSignIn);
-  usePoll(hires.reload, 10_000);
+  useLive(["fleet"], rosterQ.reload);
   const roster = rosterQ.data?.roster;
   if (!roster) return <Page label="Team">{rosterQ.error ? <EmptyState>Couldn't load your team: {rosterQ.error}</EmptyState> : <FleetSkeleton groups={[4]} />}</Page>;
   const mates = teammatesOf(roster);
-  const building = openBuilds(mates.map((a) => ({ name: a.key! })), hires.data?.builds ?? []).sort((x, y) => Number(!!needsYou(y)) - Number(!!needsYou(x)) || y.updated_at - x.updated_at);
   const names = new Map(roster.map((a) => [a.key, a.name]));
   const needs = (key: string) => home?.needs.filter((n) => n.teammate.key === key).length ?? 0;
   return (
     <Page className="team" label="Team">
       <PageHeader title="Your team" sub="Each teammate owns one part of your work. Talk to them by name; the agents behind them do the rest." />
-      <HireBar mates={mates} builds={hires.data?.builds ?? []} loaded={!!hires.data} go={go} reload={hires.reload} onSignIn={onSignIn} />
-      {building.length > 0 && (
-        <div className="apps-cards team-builds">
-          {building.map((b) => <BuildCard key={b.name} b={b} href={`#/team/hire/${b.name}`} />)}
-        </div>
-      )}
+      <HireBar mates={mates} go={go} onSignIn={onSignIn} />
       <div className="team-grid">
         {mates.map((a, i) => {
           const n = needs(a.key!);
@@ -82,21 +69,19 @@ export function TeamView({ go, onSignIn }: { go: (h: string) => void; onSignIn: 
 }
 
 /**
- * The one bar at the top of Team: type to open a teammate or a hire under way, or describe one to hire. The Agent Architect
- * gets "New teammate: <text>" through a chat and the hire opens in its Studio (#/team/hire/<name>) once its record exists.
+ * The one bar at the top of Team: type to open a teammate, or describe one to hire. The Agent Architect gets
+ * "New teammate: <text>" through a chat, which opens.
  */
-function HireBar({ mates, builds, loaded, go, reload, onSignIn }: { mates: RosterAgent[]; builds: BuildRow[]; loaded: boolean; go: (h: string) => void; reload: () => Promise<unknown>; onSignIn: () => void }) {
+function HireBar({ mates, go, onSignIn }: { mates: RosterAgent[]; go: (h: string) => void; onSignIn: () => void }) {
   const buildersQ = useQuery(QUERIES.builders, onSignIn);
   const builders = buildersQ.data;
-  const claude = useBuildInClaude("teammate");
   const [q, setQ] = useState("");
   const [filing, setFiling] = useState<"" | "busy" | string>("");
   const input = useRef<HTMLInputElement>(null);
   const builder = builders?.teammate;
-  const open = openBuilds(mates.map((a) => ({ name: a.key! })), builds);
-  const people = mates.map((a) => ({ name: a.key!, title: `${a.name} · ${a.teammate!.job}` }));
-  const found = matching(q, people, open).slice(0, 5);
   const text = q.trim();
+  const t = text.toLowerCase();
+  const found = t ? mates.map((a) => ({ name: a.key!, title: `${a.name} · ${a.teammate!.job}` })).filter((m) => m.name.includes(t) || m.title.toLowerCase().includes(t)).slice(0, 5) : [];
   const busy = filing === "busy";
 
   async function file() {
@@ -108,11 +93,8 @@ function HireBar({ mates, builds, loaded, go, reload, onSignIn }: { mates: Roste
     } catch (e) {
       return setFiling(`Couldn't ask the Agent Architect: ${(e as Error).message}`);
     }
-    // Filed: the owner lands in its Studio, by the hire's name when the record exists, else by the request (HireStudio holds it until then).
-    const fresh = await api.teammateBuilds().then((r) => r.builds.find((b) => b.task === identifier), () => undefined);
-    void reload();
     setFiling("");
-    go(`#/team/hire/${fresh?.name ?? identifier.toLowerCase()}`);
+    go(`#/t/${identifier}`);
   }
 
   const mate = (name: string) => mates.find((a) => a.key === name);
@@ -120,24 +102,20 @@ function HireBar({ mates, builds, loaded, go, reload, onSignIn }: { mates: Roste
     label: "Open",
     rows: found.map((m) => {
       const a = mate(m.name);
-      return { key: `open-${m.name}`, icon: a ? <Face seed={a.key!} {...faceProps(a.teammate!.face)} size={32} label={a.name} /> : <Monogram name={m.name} size={32} />, title: m.title, run: () => go(a && !open.some((b) => b.name === m.name) ? `#/team/${m.name}` : `#/team/hire/${m.name}`) };
+      return { key: `open-${m.name}`, icon: a ? <Face seed={a.key!} {...faceProps(a.teammate!.face)} size={32} label={a.name} /> : <Monogram name={m.name} size={32} />, title: m.title, run: () => go(`#/agents/${m.name}`) };
     }),
     empty: <>No teammate matches “{text}”.</>,
   };
   const fresh: LaunchSection = {
     label: "New teammate",
-    rows: [
-      ...(builder ? [{ key: "hire", icon: <span className="lb-plus" aria-hidden>+</span>, title: <>Hire “{text}”</>, sub: "The Agent Architect writes a design you can comment on, then builds it", run: () => void file(), disabled: busy }] : []),
-      { key: "claude", icon: <span className="lb-code" aria-hidden>‹›</span>, title: "Build it in Claude Code instead", sub: "Copies a prompt for your own session; it lands here when done", run: () => void claude.start(text), disabled: busy },
-    ],
+    rows: builder ? [{ key: "hire", icon: <span className="lb-plus" aria-hidden>+</span>, title: <>Hire “{text}”</>, sub: "The Agent Architect writes a design you can comment on, then builds it", run: () => void file(), disabled: busy }] : [],
   };
   // Text that names a teammate opens it (Enter never files a hire then); otherwise the new-teammate rows lead.
-  const sections = !loaded || !(builders || buildersQ.error) ? [] : found.length ? [openSection, fresh] : [fresh, openSection];
+  const sections = !(builders || buildersQ.error) ? [] : found.length ? [openSection, fresh] : [fresh, openSection];
   return (
-    <div className="apps-ask team-ask">
+    <div className="team-ask">
       <LaunchBar label="Open a teammate or hire one" placeholder="Describe a teammate to hire…" value={q} onChange={(v) => (setQ(v), filing && !busy && setFiling(""))} sections={sections} inputRef={input} />
-      {busy ? <p className="apps-note" role="status">Asking the Agent Architect…</p> : filing && <p className="apps-note apps-error" role="alert">{filing}</p>}
-      {claude.panel}
+      {busy ? <p className="team-note" role="status">Asking the Agent Architect…</p> : filing && <p className="team-note team-error" role="alert">{filing}</p>}
     </div>
   );
 }

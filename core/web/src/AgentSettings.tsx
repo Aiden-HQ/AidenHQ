@@ -22,7 +22,7 @@ export function AgentSettings({ agentKey, profile, onSignIn }: { agentKey: strin
       (e) => n === seq.current && (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)),
     );
   };
-  useLive(["fleet"], load, 60_000);
+  useLive(["fleet"], load);
   const a = data?.agents.find((x) => x.key === agentKey);
   return (
     <ChangesScope onSignIn={onSignIn}>

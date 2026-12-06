@@ -24,7 +24,7 @@ const settingsQuery = { key: "settings", fetch: api.settings, persist: false as 
 
 export function TeammateView({ agentKey, chat, text, crew, faces, prefix, go, onSignIn, toast, mobile }: { agentKey: string; chat?: string; text?: string; crew: Assignee[]; faces: Assignee[]; prefix: string; go: (h: string) => void; onSignIn: () => void; toast: Toast; mobile: boolean }) {
   const rosterQ = useQuery(QUERIES.roster, onSignIn);
-  useLive(["fleet"], rosterQ.reload, 30_000);
+  useLive(["fleet"], rosterQ.reload);
   const roster = rosterQ.data?.roster;
   const a = roster?.find((r) => r.key === agentKey);
   // An agent that isn't a teammate has its own page under All agents.
@@ -134,7 +134,7 @@ function ChatCard({ a, chat, text, crew, faces, prefix, go, onSignIn, toast, mob
   const [next, setNext] = useState<number | null>(null);
   const list = useQuery(agentChatsQuery(key, state), onSignIn);
   const active = useQuery(agentChatsQuery(key), onSignIn);
-  useLive(["chat"], active.reload, 30_000);
+  useLive(["chat"], active.reload);
   const lane = useQuery(QUERIES.lane, onSignIn).data?.agents.find((l) => l.key === key || l.id === a.id);
   const [fresh, setFresh] = useState(false);
   // A route with text (#/team/<key>?text=…) asks for a new chat with it prefilled, whatever chat is open.

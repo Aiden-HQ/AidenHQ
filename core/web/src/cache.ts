@@ -210,12 +210,18 @@ export function subscribe(key: string, l: () => void) {
   return () => void listeners.get(key)?.delete(l);
 }
 
+/** Every mounted useCached view's refetch, so a live-stream `reset` (events.ts) can refetch them all. */
+const mountedReloads = new Set<() => void>();
+export function reloadMounted() {
+  for (const r of mountedReloads) r();
+}
+
 export interface Cached<T> {
   data: T | undefined;
   /** What's shown came from an earlier load (memory or storage) and a fresh one hasn't landed yet. */
   stale: boolean;
   error: string;
-  /** Refetch now (events, polls, Refresh). */
+  /** Refetch now (events, Refresh). */
   reload: () => Promise<void>;
 }
 
@@ -247,6 +253,11 @@ export function useCached<T>(key: string, fetcher: () => Promise<T>, opts: { per
   // On open, share a fetch already running (a prefetch); a later reload (an event, a decision) fetches after it.
   useEffect(() => void fetchNow(false), [fetchNow]);
   const reload = useCallback(() => fetchNow(true), [fetchNow]);
+  useEffect(() => {
+    const r = () => void reload();
+    mountedReloads.add(r);
+    return () => void mountedReloads.delete(r);
+  }, [reload]);
   // Stale: loaded before this view opened (an earlier visit, or storage), until a load that lands after.
   const opened = useRef({ key, at: Date.now() });
   if (opened.current.key !== key) opened.current = { key, at: Date.now() };

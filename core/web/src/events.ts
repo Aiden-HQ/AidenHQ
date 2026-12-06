@@ -1,39 +1,53 @@
-// Live updates: one shared EventSource on /api/events (the server's events.ts). Views subscribe by event name and refetch
-// through their usual routes; events carry names and ids only. Polling stays as the fallback: while the stream is live
-// (a ping or event in the last minute) views reconcile once a minute; otherwise they poll at their old pace. A stream that
-// is refused (signed out) or buffered by a proxy is simply never live.
+// Live updates: one shared EventSource on /api/events (the kernel's board/sse.ts). Views subscribe by event name and refetch
+// through their usual routes; an event carries at most the task it is about. `reset` (the kernel's log moved past what this
+// stream can replay) refetches every mounted view. While the stream is not live (nothing heard for a minute: refused,
+// signed out, or buffered by a proxy) one shared 60 s backstop refetches the mounted views of a visible page.
 import { useEffect, useRef } from "react";
+import { reloadMounted } from "./cache";
 
-type EventName = "approvals" | "chat" | "progress" | "fleet" | "tasks" | "connections" | "setup" | "home";
-type Handler = (issue?: string) => void;
+export type EventName = "approvals" | "tasks" | "chat" | "fleet" | "connections" | "setup" | "home" | "settings";
+type Handler = (task?: string) => void;
 
-const NAMES: EventName[] = ["approvals", "chat", "progress", "fleet", "tasks", "connections", "setup", "home"];
+const NAMES: EventName[] = ["approvals", "tasks", "chat", "fleet", "connections", "setup", "home", "settings"];
 const LIVE_MS = 60_000;
 const handlers = new Map<EventName, Set<Handler>>();
+/** Every mounted view's refetch (useEvents), for `reset` and the backstop. */
+const mounted = new Set<() => void>();
 let source: EventSource | null = null;
 let heard = 0;
-let retry: ReturnType<typeof setInterval> | undefined;
+let backstop: ReturnType<typeof setInterval> | undefined;
+
+/** Refetch every mounted view: its cached queries and its own loaders. */
+export function refetchMounted() {
+  reloadMounted();
+  for (const f of mounted) f();
+}
 
 function open() {
+  backstop ??= setInterval(() => {
+    if (live() || typeof document === "undefined" || document.visibilityState !== "visible") return;
+    if (!source && mounted.size) open();
+    refetchMounted();
+  }, LIVE_MS);
   if (source || typeof EventSource === "undefined") return;
   const s = new EventSource("/api/events");
   source = s;
   s.addEventListener("ping", () => (heard = Date.now()));
+  s.addEventListener("reset", () => ((heard = Date.now()), refetchMounted()));
   for (const name of NAMES)
     s.addEventListener(name, (e) => {
       heard = Date.now();
-      let issue: string | undefined;
+      let task: string | undefined;
       try {
-        issue = JSON.parse((e as MessageEvent).data)?.issue;
-      // ignore: an event with no JSON carries no issue
+        task = JSON.parse((e as MessageEvent).data)?.task;
+      // ignore: an event with no JSON names no task
       } catch {}
-      for (const h of handlers.get(name) ?? []) h(issue);
+      for (const h of handlers.get(name) ?? []) h(task);
     });
-  // The browser reconnects a dropped stream itself; a refused one (401, 404) closes for good, so try again each minute.
+  // The browser reconnects a dropped stream itself; a refused one (401, 404) closes for good, so the backstop opens it again.
   s.onerror = () => {
     if (s.readyState === EventSource.CLOSED && source === s) source = null;
   };
-  retry ??= setInterval(() => !source && handlers.size && open(), LIVE_MS);
 }
 
 /** Whether the stream is delivering (anything heard in the last minute). */
@@ -45,10 +59,10 @@ export const live = () => Date.now() - heard < LIVE_MS;
  */
 export function subscribe(names: EventName[], h: Handler, only?: string): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const debounced: Handler = (issue) => {
-    if (only && issue && issue !== only) return;
+  const debounced: Handler = (task) => {
+    if (only && task && task !== only) return;
     clearTimeout(timer);
-    timer = setTimeout(() => h(issue), 250);
+    timer = setTimeout(() => h(task), 250);
   };
   for (const n of names) {
     if (!handlers.has(n)) handlers.set(n, new Set());
@@ -64,30 +78,32 @@ export function subscribe(names: EventName[], h: Handler, only?: string): () => 
   };
 }
 
-/** Refetch on these events (a `chat` event only for `issue`, when given). */
-export function useEvents(names: EventName[], load: () => unknown, issue?: string) {
+/** Refetch on these events (for `task`, when given), on `reset`, and on the backstop while the stream is down. */
+export function useEvents(names: EventName[], load: () => unknown, task?: string) {
   const ref = useRef(load);
   ref.current = load;
   const key = names.join();
-  useEffect(() => subscribe(key.split(",") as EventName[], () => void ref.current(), issue), [key, issue]);
+  useEffect(() => {
+    const run = () => void ref.current();
+    mounted.add(run);
+    const off = subscribe(key.split(",") as EventName[], run, task);
+    return () => (mounted.delete(run), off());
+  }, [key, task]);
 }
 
-/**
- * Load now, on these events, and poll as a fallback: every `pollMs` while the stream isn't live, once a minute while it is
- * (only while the page is visible).
- */
-export function useLive(names: EventName[], load: () => unknown, pollMs: number) {
+/** Load now, then as useEvents does. */
+export function useLive(names: EventName[], load: () => unknown) {
   const ref = useRef(load);
   ref.current = load;
   useEvents(names, () => ref.current());
-  useEffect(() => {
-    let last = Date.now();
-    void ref.current();
-    const t = setInterval(() => {
-      if (document.visibilityState !== "visible" || (live() && Date.now() - last < LIVE_MS)) return;
-      last = Date.now();
-      void ref.current();
-    }, pollMs);
-    return () => clearInterval(t);
-  }, [pollMs]);
+  useEffect(() => void ref.current(), []);
+}
+
+/** For tests: forget the stream so the next subscriber opens a fresh one. */
+export function resetEventsForTest() {
+  source?.close();
+  source = null;
+  heard = 0;
+  clearInterval(backstop);
+  backstop = undefined;
 }
