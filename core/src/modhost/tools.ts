@@ -7,6 +7,7 @@ import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
+import { RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { normaliseToolSchema } from "./tool-schema.ts";
@@ -251,8 +252,18 @@ export function createToolHost(d: Deps): ToolHost {
     const signal = b ? { signal: b.signal } : {};
     let out: ToolResult;
     switch (o.c.transport.kind) {
-      case "worker":
-      case "http": {
+      case "http":
+        if (!o.m.bundle) {
+          // No code of its own: the built-in `get`, with the connection's credential.
+          if (c.tool !== "get") return refuse("unknown_tool", `${c.connection}.${c.tool} is not a read`);
+          const auth = o.c.transport.auth;
+          const headers = auth === "none" ? {} : await d.credentials.headers(bound).catch(() => undefined);
+          if (!headers) return refuse("not_connected", `${c.connection} has no credential for ${bound.account}: connect it in Settings → Connections`);
+          out = await rawGet(o.c, p.args, { net: d.net, headers, timeoutMs: left(b, c.connection), ...signal });
+          break;
+        }
+      // falls through: an http connection with code reads through its worker
+      case "worker": {
         const r = await d.workers.invoke(o.m.name, `tool:${c.connection}.${c.tool}`, p.args, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...signal });
         out = "ok" in r ? { kind: "ok", result: r.value } : invokeFailure(r);
         break;
@@ -295,9 +306,18 @@ export function createToolHost(d: Deps): ToolHost {
     const { rows } = await d.store.pool.query("select signs, sends from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, c.connection, c.tool]);
     const tool = RenderRow.safeParse(rows[0]);
     if (!tool.success) return refuse("unknown_tool", `${c.connection}.${c.tool} is not offered`);
-    const r = await d.workers.invoke(o.m.name, `plan:${c.connection}.${c.tool}`, c.args, d.timeoutOf(c.connection), { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: c.account ?? "default" } });
-    if (!("ok" in r)) return refuse(r.error === "no_handler" ? "no_plan" : "plan_failed", `${c.connection}.${c.tool} has no plan that renders its request: ${r.why}`);
-    const plan = Plan.safeParse(r.value);
+    let planned: unknown;
+    if (!o.m.bundle) {
+      // No code of its own: the built-in `request` renders the agent's own args.
+      const raw = rawPlan(c.tool, c.args);
+      if (typeof raw === "string") return refuse("plan_failed", raw);
+      planned = raw;
+    } else {
+      const r = await d.workers.invoke(o.m.name, `plan:${c.connection}.${c.tool}`, c.args, d.timeoutOf(c.connection), { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: c.account ?? "default" } });
+      if (!("ok" in r)) return refuse(r.error === "no_handler" ? "no_plan" : "plan_failed", `${c.connection}.${c.tool} has no plan that renders its request: ${r.why}`);
+      planned = r.value;
+    }
+    const plan = Plan.safeParse(planned);
     if (!plan.success) return refuse("plan_invalid", `${c.connection}.${c.tool}'s plan is not a request list or a webpush: ${plan.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ").slice(0, 500)}`);
     const { signs, sends } = tool.data;
     const bad = await checkPlan(o.c, { tool: { ...(signs ? { signs } : {}), ...(sends?.verify ? { verify: sends.verify } : {}) }, plan: plan.data, args: c.args, allowHttp: d.net.allowHttp });
@@ -348,6 +368,7 @@ export function createToolHost(d: Deps): ToolHost {
       const deny = c.deny ? new RegExp(c.deny) : undefined;
       return tools.filter((t) => !deny?.test(t.name));
     }
+    if (c.transport.kind === "http" && !m.bundle) return RAW_TOOLS;
     if (!m.bundle || c.transport.kind === "adapter") return undefined;
     const r = await d.workers.invoke(m.name, "hook:tools", {}, d.timeoutOf(name), {});
     const declared = "ok" in r ? Declared.safeParse(r.value) : undefined;

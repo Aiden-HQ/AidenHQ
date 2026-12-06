@@ -10,5 +10,5 @@ export { buildDoc, indexTask, queryVector, search, searchTasks, startSearchIndex
 export { SearchResult, type WhyHit } from "./contract.ts";
 export { bannerRows, connectionRoutes, connectionStatusPort, connectionView, PROVIDER_CONNECTIONS, type ConnectionDecl, type ConnectionDeps, type ConnectionsPort, type ProviderInfo, type ProviderSignin, type SecretSavePort, type SetupPort, type SigninDecl, type SigninRoute } from "./connections.ts";
 export { CLAUDE_ACCOUNT, providerSignin, type ProviderSigninDeps } from "./provider-signin.ts";
-export { Connections, SigninRoutes } from "./contract.ts";
+export { AddedTried, Connections, SigninRoutes } from "./contract.ts";
 export { moduleRoutes, type LibraryPort, type ModulesDeps } from "./modules.ts";

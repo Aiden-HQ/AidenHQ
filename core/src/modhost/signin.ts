@@ -6,6 +6,7 @@ import type { Session } from "../identity/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
+import { ADDED_CALLBACK } from "./added.ts";
 import { ACCOUNT, connectionDir, type CredentialStore } from "./credentials.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
@@ -362,7 +363,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       return { ok: true };
     },
 
-    callbackPaths: () => [...new Set([...d.registry.modules.values()].flatMap((m) => (m.manifest.signins ?? []).map(pathOf)))].sort(),
+    // The owner-added connections' one path is served from the start, so one added later finishes without a restart.
+    callbackPaths: () => [...new Set([ADDED_CALLBACK, ...[...d.registry.modules.values()].flatMap((m) => (m.manifest.signins ?? []).map(pathOf))])].sort(),
     stop() {
       for (const r of devices.values()) r.cancel();
       devices.clear();

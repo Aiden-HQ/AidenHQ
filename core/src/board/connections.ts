@@ -4,12 +4,12 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { STATUS_COLS, StatusRow as Row, type Signin, type Status } from "../modhost/index.ts";
+import { STATUS_COLS, StatusRow as Row, type Added, type Signin, type Status } from "../modhost/index.ts";
 import type { ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
-import { Connections, ConnectInput, ConnectStarted, DisconnectInput, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTestInput, ConnectionTested, IngestInput, Ok, OrganisationApplied, OrganisationChoice, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
+import { AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, Connections, ConnectInput, ConnectStarted, DisconnectInput, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTestInput, ConnectionTested, IngestInput, Ok, OrganisationApplied, OrganisationChoice, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
 import type { StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, route, type Ctx, type Route } from "./route.ts";
 
@@ -142,6 +142,8 @@ export type ConnectionDeps = {
   provider?: ProviderSignin;
   setup?: SetupPort;
   secrets?: SecretSavePort;
+  /** The owner's own connections (3a's module host); absent, adding one refuses `not_wired`. */
+  added?: Added;
 };
 
 const ORGANISATION = { kind: "setting" as const, key: "organisation" };
@@ -209,6 +211,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const ds = decls(ctx.ws);
       const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
       const users = await usedBy(ctx.ws);
+      const defs = new Map((await (d.added?.list() ?? Promise.resolve([]))).map((r) => [r.name, r]));
       const mine = rows.filter((j) => !isProvider(j.name));
       const [provider, chosen, email] = await d.settings.read(ctx.ws, [{ kind: "setting", key: "model_provider" }, ORGANISATION, { kind: "setting", key: "owner_email" }]);
       const active = z.string().catch("openrouter").parse(provider?.value);
@@ -217,7 +220,11 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const domain = z.string().catch("").parse(email?.value).split("@")[1]?.toLowerCase() ?? "";
       return {
         tiles: mine.filter((j) => !j.decl?.added).map((j) => tile(j, users)),
-        added: mine.filter((j) => j.decl?.added).map((j) => tile(j, users)),
+        added: mine.flatMap((j) => {
+          const r = defs.get(j.name);
+          if (!j.decl?.added || !r) return [];
+          return [{ ...tile(j, users), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, revision: r.revision } }];
+        }),
         organisations: orgs.map((o) => ({ id: o.id, name: o.name, connections: [...new Set(o.clients.map((c) => c.module))] })),
         organisation: {
           chosen: orgs.some((o) => o.id === picked) ? picked : null,
@@ -383,6 +390,61 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
+  // The owner's own connections: try a draft, save (add or replace, by revision), remove, and list the vendor's tools again.
+  // Keys and client values go to the kernel's stores and never come back.
+  const addedTry = route({
+    method: "POST",
+    path: "/api/connections/added/try",
+    auth: "session",
+    input: AddedTry,
+    output: AddedTried,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      if (!d.added) return notWired("adding connections");
+      const { kind, url, auth, value, testPath } = ctx.input;
+      return d.added.test({ kind, url, auth, ...(value ? { value } : {}), ...(testPath ? { testPath } : {}) });
+    },
+  });
+  const addedSave = route({
+    method: "POST",
+    path: "/api/connections/added",
+    auth: "session",
+    input: AddedSave,
+    output: AddedSaved,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      if (!d.added) return notWired("adding connections");
+      const { name, revision, value, clientId, clientSecret, guide, reviewAll, ...rest } = ctx.input;
+      const def = { ...rest, ...(guide ? { guide } : {}), ...(reviewAll ? { reviewAll } : {}) };
+      return d.added.save(name, def, { ...(value ? { value } : {}), ...(clientId ? { clientId } : {}), ...(clientSecret ? { clientSecret } : {}) }, revision);
+    },
+  });
+  const addedRemove = route({
+    method: "POST",
+    path: "/api/connections/added/:name/remove",
+    auth: "session",
+    input: AddedRemove,
+    output: Ok,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      if (!d.added) return notWired("adding connections");
+      return d.added.remove(ctx.params.name ?? "", ctx.input.revision);
+    },
+  });
+  const addedRefresh = route({
+    method: "POST",
+    path: "/api/connections/added/:name/refresh",
+    auth: "session",
+    input: NoInput,
+    output: AddedRefreshed,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      if (!d.added) return notWired("adding connections");
+      const r = await d.added.refresh(ctx.params.name ?? "");
+      return "kind" in r ? r : { tools: r.tools, revision: r.revision };
+    },
+  });
+
   // Choosing an organisation writes its shared apps' public client values through the module-secret writer, each checked
   // as any owner's secret save, and records the choice; `null` returns to the owner's own apps (pasted on a setup page).
   // Only the catalog's values reach the vault, never anything from the request but the organisation's id.
@@ -452,5 +514,5 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  return [list, banner, flows, step, secret, organisation, providerKey, signins, connect, disconnect, test, ingest];
+  return [list, banner, flows, step, secret, organisation, providerKey, addedTry, addedSave, addedRemove, addedRefresh, signins, connect, disconnect, test, ingest];
 }

@@ -3,7 +3,7 @@ import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
-import { resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { ADDED_MODULE, resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { EMBEDDING_MODEL } from "../models/index.ts";
 import type { Settings, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -53,7 +53,7 @@ function declsOf(registry: Registry, board: URL | undefined): ConnectionDecl[] {
   return [...registry.modules.values()].flatMap((m) =>
     Object.entries(m.manifest.connections ?? {}).map(([name, c]): ConnectionDecl => {
       const s = (m.manifest.signins ?? []).find((x) => x.connection === name);
-      const many = c.accounts === "many" ? { many: true } : {};
+      const many = { ...(c.accounts === "many" ? { many: true } : {}), ...(m.name === ADDED_MODULE ? { added: true } : {}) };
       if (!s) return { name, module: m.name, title: m.manifest.title, kind: "connection", ...many };
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
       const oauth = typeof auth === "object" && "oauth" in auth ? auth.oauth : undefined;
@@ -100,6 +100,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       connections: { decls: () => (m ? declsOf(m.registry, https) : []) },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider } : {}),
+      ...(m ? { added: m.added } : {}),
     }),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];

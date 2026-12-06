@@ -6,6 +6,7 @@ import type { AttemptRef, Authority, Refusal, WorkspaceId } from "../kinds/index
 import { authorize, authorizeAgent, holds, type LimitsOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor, ReviewHook, ToolPorts, ToolResult } from "../writes/index.ts";
+import { ADDED_MODULE, addedConnections, type Added } from "./added.ts";
 import { appsAccess, type Apps } from "./apps.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
 import { createExecutor } from "./executor.ts";
@@ -15,7 +16,7 @@ import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
-import { loadModules, publishModule, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { loadModules, publishModule, seedKernelModule, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
@@ -26,6 +27,7 @@ import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
 export { adapterClient, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts } from "./adapter-client.ts";
+export { ADDED_CALLBACK, ADDED_MODULE, ADDED_NAME, propose, type Added, type AddedAuth, type AddedDef, type AddedRow, type AddedSecrets, type AddedTool, type DraftTest } from "./added.ts";
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
 export type { Credential, CredentialStore } from "./credentials.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
@@ -103,6 +105,8 @@ export type ModuleHost = {
   settingsChanged(): Promise<void>;
   credentials: CredentialStore;
   signin: Signin;
+  // The owner's own connections (an MCP server or an HTTP API), served as one kernel-owned module.
+  added: Added;
   // The runtime's review hook, with each destructive tool's declared `review` applied first.
   review(inner: ReviewHook): ReviewHook;
   registerHostFn(name: string, args: z.ZodType, run: (call: LiveCall, args: unknown) => Promise<unknown>, declared: HostFn["declared"]): void;
@@ -222,6 +226,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         tier: r.tier === "local" ? ("local" as const) : ("third-party" as const),
         refused: "its pinned source can't be fetched: this install has no module fetch configured",
       }));
+  // The owner's connections' module name is the kernel's: no folder may take it.
+  await seedKernelModule(store, o.ws, ADDED_MODULE, []);
   const registry = await loadModules(store, o.ws, { ...o.dirs, pinned: [...pinned, ...(o.dirs.pinned ?? [])] }, {
     settings: o.settings ?? declared,
     bundles: { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname },
@@ -418,6 +424,15 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   await toolHost.refresh({ live: false });
   void toolHost.refresh();
 
+  const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: () => toolHost.refresh() });
+  const mine = await added.module();
+  if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);
+  else if (mine) {
+    const r = await publish(mine);
+    if ("refused" in r) console.error(`modhost: the owner's connections can't be served: ${r.refused}`);
+    else await toolHost.refresh({ live: false });
+  }
+
   const signin = signins({
     store,
     ws: o.ws,
@@ -446,6 +461,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
     credentials: creds,
     signin,
+    added,
     review: (inner) => async (r) => {
       // This host's workspace only; a write it can't find there goes to the owner, the strictest rule.
       const { rows } = await store.pool.query(

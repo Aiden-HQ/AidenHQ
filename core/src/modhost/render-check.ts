@@ -43,7 +43,8 @@ const PLAN_HEADERS = new Set(["content-type", "content-encoding", "ttl", "urgenc
 const Ref = z.strictObject({ $ref: z.string() });
 const Segment = z.union([z.string(), Ref]);
 const PlanRequest = z.strictObject({
-  method: z.enum(["POST", "PUT", "PATCH", "DELETE"]),
+  // GET as a write: a reviewed read (an owner-added API's `request`, where every call is reviewed).
+  method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
   path: z.union([z.string().min(1), z.array(Segment).min(1)]),
   query: z.record(z.string(), z.string()).optional(),
   headers: z.record(z.string(), z.string()).optional(),

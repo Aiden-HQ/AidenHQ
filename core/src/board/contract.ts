@@ -514,10 +514,54 @@ export const ConnectionTile = z.object({
 export type ConnectionTile = z.infer<typeof ConnectionTile>;
 /** `key`: the provider takes a pasted key (`POST /api/models/providers/:id/key`); otherwise it signs in through Connect. */
 const ProviderTile = z.object({ id: z.enum(["openrouter", "chatgpt", "claude"]), label: z.string(), terms: z.string(), connection: z.string(), view: ConnectionStateView, account: z.string().nullable(), key: z.boolean() });
+// --- Connections the owner adds (an MCP server or an HTTP API) ---
+const AddedName = z.string().regex(/^[a-z][a-z0-9_]{1,30}$/);
+/** How it signs in: nothing, a key sent in one header, or OAuth (`client`: with a client id the vendor issued). */
+export const AddedAuth = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("none") }),
+  z.object({ mode: z.literal("header"), header: z.string().regex(/^[A-Za-z][A-Za-z0-9-]{0,63}$/) }),
+  z.object({ mode: z.literal("oauth"), client: z.boolean().optional() }),
+]);
+const ToolClass = z.enum(["read", "write", "destructive"]);
+/** Its tools as the owner set them: each one's class and whether it is offered. An HTTP API's are `get` and `request`. */
+const AddedToolSetting = z.object({ name: z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/), class: ToolClass, on: z.boolean() });
+/** What the owner saved; `revision` is what a save or remove names. `reviewAll`: an HTTP API whose every call is reviewed. */
+export const AddedView = z.object({ label: z.string(), kind: z.enum(["mcp", "http"]), url: z.string(), auth: AddedAuth, tools: z.array(AddedToolSetting), guide: z.string().nullable(), reviewAll: z.boolean(), revision: z.number().int() });
+/** A tool the vendor offers, with the class its hints propose; `known`: on as saved. */
+const AddedTool = z.object({ name: z.string(), description: z.string(), proposed: ToolClass, known: z.boolean().optional() });
+/** Tries a draft before it is saved. `value`: the header's key, used for this try only. `testPath`: an HTTP API's path to GET. */
+export const AddedTry = z.object({ kind: z.enum(["mcp", "http"]), url: z.string().max(500), auth: AddedAuth, value: z.string().max(4096).optional(), testPath: z.string().regex(/^\/\S{0,500}$/).optional() });
+/** `signin`: an OAuth server is tried after its sign-in; `sample`: the start of an HTTP API's answer. */
+export const AddedTried = z.union([
+  z.object({ ok: z.literal(true), signin: z.literal(true).optional(), tools: z.array(AddedTool).optional(), sample: z.string().optional() }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
+/**
+ * Adds a connection (no `revision`) or replaces one (the revision it read). `value` (the header's key), `clientId` and
+ * `clientSecret` are stored by the kernel and never come back. Who may use it is saved as grants (`POST /api/settings`).
+ */
+export const AddedSave = z.object({
+  name: AddedName,
+  label: z.string().max(60).default(""),
+  kind: z.enum(["mcp", "http"]),
+  url: z.string().max(500),
+  auth: AddedAuth,
+  tools: z.array(AddedToolSetting).max(500),
+  guide: z.string().max(20_000).optional(),
+  reviewAll: z.boolean().optional(),
+  value: z.string().min(1).max(4096).optional(),
+  clientId: z.string().min(1).max(200).optional(),
+  clientSecret: z.string().min(1).max(4096).optional(),
+  revision: z.number().int().min(1).optional(),
+});
+export const AddedSaved = z.object({ revision: z.number().int() });
+export const AddedRemove = z.object({ revision: z.number().int().min(1) });
+export const AddedRefreshed = z.object({ tools: z.array(AddedTool), revision: z.number().int() });
+
 export const Connections = z.object({
   tiles: z.array(ConnectionTile),
-  /** Connections the owner added themself. */
-  added: z.array(ConnectionTile),
+  /** Connections the owner added themself, with what they saved. */
+  added: z.array(ConnectionTile.extend({ def: AddedView })),
   /** Organisations that run shared sign-in apps, with the modules each one's apps serve. */
   organisations: z.array(z.object({ id: z.string(), name: z.string(), connections: z.array(z.string()) })),
   /** The one whose apps are in use (null: the owner's own), and the one the owner's email suggests. */
