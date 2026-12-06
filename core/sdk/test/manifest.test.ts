@@ -37,6 +37,14 @@ describe("manifest", () => {
     expect(inherited.join("\n")).toContain("add sends.toString");
   });
 
+  test("an unfinished port step is refused naming the key and the fix", () => {
+    const raw = base({ settings: { s: { writers: ["TODO(port): name the write tool that saves s"] } }, worker: { entry: "TODO(port): write src/worker.ts" } });
+    expect(errorsOf(raw)).toEqual([
+      "settings.s.writers.0: unfinished port step: name the write tool that saves s",
+      "worker.entry: unfinished port step: write src/worker.ts",
+    ]);
+  });
+
   test("third-party may not attest", () => {
     const raw = base({ connections: { demo: conn({ attests: true }) } });
     expect(errorsOf(raw, "official")).toEqual([]);
