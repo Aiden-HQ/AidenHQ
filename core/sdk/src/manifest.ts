@@ -1,0 +1,303 @@
+import { z } from "zod";
+
+// The module manifest (`core/modules/<m>/manifest.yaml`). One schema validates official, local and third-party modules;
+// `parseManifest` adds the tier powers after the schema parse. This package imports nothing from core/src.
+
+export type Tier = "official" | "local" | "third-party";
+export type Access = "read" | "write" | "destructive";
+
+export const DESTRUCTIVE_NAME = /delete|trash|remove|purge/i;
+
+const name = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/, "use lowercase letters, digits, - and _");
+const text = z.string().min(1);
+const reason = z.string().min(10, "give a reason of at least 10 characters");
+const settingsRef = z.string().regex(/^\$\{settings\.[A-Za-z0-9_.-]+\}$/);
+
+const validRegex = (source: string): boolean => {
+  try {
+    new RegExp(source);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const Regex = z.string().refine(validRegex, "not a valid regular expression");
+
+// `*.example.com` is the widest wildcard: one leading label, then at least two labels.
+const Host = text.superRefine((h, ctx) => {
+  if (h.includes("*")) {
+    if (!/^\*(\.[a-z0-9-]+){2,}$/i.test(h)) ctx.addIssue({ code: "custom", message: `host "${h}" is too broad: a wildcard is one leading label before a full domain, like *.example.com` });
+  } else if (!/^[a-z0-9][a-z0-9.-]*(:\d{1,5})?$/i.test(h)) {
+    ctx.addIssue({ code: "custom", message: `host "${h}" must be a bare host name (no scheme or path)` });
+  }
+});
+
+const Shape = z.strictObject({
+  pattern: Regex.optional(),
+  fields: z.array(z.strictObject({ name: text, pattern: Regex.optional(), maxLength: z.number().int().positive().optional() })).optional(),
+});
+const Secret = z.strictObject({ header: text, prefix: z.string().optional(), hosts: z.array(Host).min(1), shape: Shape.optional() });
+
+const Auth = z.union([
+  z.literal("none"),
+  z.strictObject({
+    oauth: z.strictObject({
+      register: z.enum(["dynamic", "preregistered"]),
+      client: z.strictObject({ id_secret: text, secret_secret: text.optional() }).optional(),
+      scopes: z.strictObject({ always: z.array(z.string()), optional: z.record(z.string(), z.array(z.string())).optional() }),
+      resource: z.boolean().optional(),
+      device: z.boolean().optional(),
+    }),
+  }),
+  z.strictObject({ header: text, secret: text, prefix: z.string().optional() }),
+  z.strictObject({ path_token: text }),
+  z.strictObject({ pairing: z.enum(["qr", "phone"]) }),
+]);
+
+const Transport = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("mcp"), url: text, auth: Auth, headers: z.record(z.string(), z.string()).optional() }),
+  z.strictObject({ kind: z.literal("http"), base: text, auth: Auth }),
+  z.strictObject({ kind: z.literal("adapter"), service: text }),
+  z.strictObject({ kind: z.literal("worker") }),
+]);
+
+const Pointer = z.strictObject({ arg: text, at: text });
+const Verify = z.strictObject({
+  format: z.enum(["json", "mime", "form", "webpush"]),
+  recipient: Pointer.optional(),
+  content: Pointer.optional(),
+  fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+});
+
+// Exactly one of signs, none, refuse; a flat object keeps the error path on the tool.
+const Send = z
+  .strictObject({ signs: text.optional(), none: z.string().optional(), refuse: z.string().optional(), verify: Verify.optional() })
+  .superRefine((s, ctx) => {
+    const set = (["signs", "none", "refuse"] as const).filter((k) => s[k] !== undefined);
+    if (set.length !== 1) ctx.addIssue({ code: "custom", message: "declare exactly one of { signs: <field> }, { none: <why> } or { refuse: <why> }" });
+    for (const k of ["none", "refuse"] as const) {
+      if (s[k] !== undefined && s[k].trim().length < 10) ctx.addIssue({ code: "custom", path: [k], message: `${k} needs a reason of at least 10 characters` });
+    }
+  });
+
+const Tools = z.strictObject({
+  read: z.array(text).default([]),
+  write: z.array(text).default([]),
+  destructive: z.array(text).default([]),
+  named: z.array(text).optional(),
+  app: z.array(text).optional(),
+  review: z.record(z.string(), z.union([z.enum(["owner", "none"]), settingsRef])).optional(),
+});
+
+const Connection = z
+  .strictObject({
+    transport: Transport,
+    accounts: z.enum(["one", "many"]).default("one"),
+    hosts: z.array(Host).optional(),
+    instructions: z.string().optional(),
+    guide: z.string().optional(),
+    lead: z.record(z.string(), z.string()).optional(),
+    deny: Regex.optional(),
+    timeout_s: z.number().int().positive().max(180, "timeout_s is at most 180").optional(),
+    returns: z.enum(["trusted", "untrusted"]).default("untrusted"),
+    read_hint: z.enum(["trust", "ignore"]).default("trust"),
+    attests: z.boolean().optional(),
+    health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
+    tools: Tools,
+    sends: z.record(z.string(), Send).default({}),
+    channel: z.strictObject({ send: text, silent: z.boolean().optional() }).optional(),
+  })
+  .superRefine((c, ctx) => {
+    const { read, write, destructive, named = [], review = {} } = c.tools;
+    const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
+    const lists = { read, write, destructive };
+    const where = new Map<string, string[]>();
+    for (const [access, tools] of Object.entries(lists)) for (const t of tools) where.set(t, [...(where.get(t) ?? []), access]);
+    for (const [t, accesses] of where) if (accesses.length > 1) fail(["tools"], `tool ${t} is listed under ${accesses.join(" and ")}: keep it in one list`);
+    for (const t of named) if (!read.includes(t)) fail(["tools", "named"], `named tool ${t} must be a read tool`);
+    for (const t of Object.keys(review)) if (!destructive.includes(t)) fail(["tools", "review", t], `review applies to destructive tools only, and ${t} is not one: remove it or move the tool to destructive`);
+    for (const t of [...read, ...write]) if (DESTRUCTIVE_NAME.test(t)) fail(["tools"], `tool ${t} looks destructive: tag it under tools.destructive`);
+    for (const t of [...write, ...destructive]) if (!c.sends[t]) fail(["sends", t], `add sends.${t}: { signs: <field> } or { none: <why> }`);
+    for (const t of Object.keys(c.sends)) if (!write.includes(t) && !destructive.includes(t)) fail(["sends", t], `sends.${t} names a tool that is not a write or destructive tool: remove it`);
+  });
+export type Connection = z.infer<typeof Connection>;
+
+const Signin = z.strictObject({
+  id: name,
+  label: text,
+  connection: name,
+  route: z.strictObject({ named_host: z.boolean().optional(), also_loopback: z.boolean().optional(), https_only: z.boolean().optional() }),
+  secrets: z.array(text).optional(),
+  missing: text,
+  stopped: text,
+  disconnect: z.boolean().optional(),
+});
+
+const SetupFlow = z.strictObject({
+  id: name,
+  label: text,
+  steps: z.array(z.strictObject({ id: name, kind: z.enum(["paste", "choose", "action", "wait"]), secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional() })).min(1),
+});
+
+const Calls = z.record(z.string(), z.union([z.string(), z.array(z.string())])).superRefine((c, ctx) => {
+  for (const [k, v] of Object.entries(c)) {
+    if (k === "as" ? typeof v !== "string" : !Array.isArray(v)) ctx.addIssue({ code: "custom", path: [k], message: k === "as" ? "calls.as is one agent key" : `calls.${k} is a list of tool names` });
+  }
+});
+
+// Keys a later task or phase owns: accepted typed-loose until its owner replaces each with a strict schema.
+const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
+const laterShape = {
+  agents: Later, routines: Later, skills: Later, prompts: Later, default_grants: Later, labels: Later, points: Later, contributes: Later,
+  kind: Later, needs: Later, uses: Later, web_search: Later, group: Later, sample: Later,
+  pages: Later, teammate: Later, sources: Later, subscribes: Later, summon: Later, apps: Later, provides: Later,
+};
+const LATER_KEYS = Object.keys(laterShape);
+
+export const Manifest = z.strictObject({
+  protocol: z.literal(2, { error: "set protocol: 2 (a legacy module.yaml is not a protocol 2 manifest)" }),
+  name,
+  title: text,
+  description: text,
+  requires: z.array(text).optional(),
+  connections: z.record(name, Connection).optional(),
+  secrets: z.record(z.string(), Secret).optional(),
+  settings: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+  signins: z.array(Signin).optional(),
+  setup_flows: z.array(SetupFlow).optional(),
+  http: z.strictObject({ hosts: z.array(Host), read_posts: z.array(z.strictObject({ host: Host, path: text, graphql: z.array(text).optional() })).optional() }).optional(),
+  events: z.strictObject({ kinds: z.array(text) }).optional(),
+  calls: Calls.optional(),
+  migrations: z.boolean().optional(),
+  worker: z.strictObject({ entry: text }).optional(),
+  license: text.optional(),
+  replaces: z.array(name).optional(),
+  ...laterShape,
+});
+export type Manifest = z.infer<typeof Manifest>;
+
+export const PRODUCT_ONLY = [
+  "connections.<name>.tools.review: none | owner",
+  "connections.<name>.returns: trusted",
+  "connections.<name>.channel",
+  "connections.<name>.attests: true",
+  "provides",
+  "prompts and default_grants entries that reach other modules' agents (open: when.fields.module is the module's own name)",
+] as const;
+
+const asList = (v: unknown): unknown[] => (v == null ? [] : Array.isArray(v) ? v : [v]);
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+function productOnlyUses(m: Manifest): string[] {
+  const out: string[] = [];
+  for (const [c, def] of Object.entries(m.connections ?? {})) {
+    for (const [t, v] of Object.entries(def.tools.review ?? {})) if (v === "none" || v === "owner") out.push(`connections.${c}.tools.review.${t}: ${v}`);
+    if (def.returns === "trusted") out.push(`connections.${c}.returns: trusted`);
+    if (def.channel) out.push(`connections.${c}.channel`);
+    if (def.attests === true) out.push(`connections.${c}.attests: true`);
+  }
+  if (m.provides !== undefined) out.push("provides");
+  const own = (e: unknown) => isMap(e) && isMap(e.when) && isMap(e.when.fields) && e.when.fields.module === m.name;
+  for (const k of ["prompts", "default_grants"] as const) {
+    asList(m[k]).forEach((e, i) => {
+      if (!own(e)) out.push(`${k}.${isMap(e) && typeof e.id === "string" ? e.id : i}: reaches other modules' agents`);
+    });
+  }
+  return out;
+}
+
+function tierErrors(m: Manifest, tier: Tier): string[] {
+  const errors: string[] = [];
+  if (tier !== "official") {
+    for (const use of productOnlyUses(m)) errors.push(`${use} is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it`);
+  }
+  if (tier === "third-party") {
+    for (const [c, def] of Object.entries(m.connections ?? {})) {
+      if (def.transport.kind === "adapter") errors.push(`connections.${c}.transport.kind: adapter is not open to third-party modules: use an mcp, http or worker transport`);
+    }
+  }
+  return errors;
+}
+
+type Home = { to: string } | { retired: string };
+export const KEY_HOMES: Record<string, Home> = {
+  // Same key in the new manifest.
+  name: { to: "name" }, title: { to: "title" }, description: { to: "description" }, requires: { to: "requires" },
+  connections: { to: "connections" }, secrets: { to: "secrets" }, settings: { to: "settings" }, calls: { to: "calls" },
+  license: { to: "license" }, replaces: { to: "replaces" }, points: { to: "points" }, contributes: { to: "contributes" },
+  // Owned by Task 7b, phase 4, phase 5 and the apps-platform port; stored in `later`.
+  agents: { to: "agents" }, routines: { to: "routines" }, prompts: { to: "prompts" }, default_grants: { to: "default_grants" },
+  labels: { to: "labels" }, kind: { to: "kind" }, needs: { to: "needs" }, uses: { to: "uses" }, web_search: { to: "web_search" },
+  group: { to: "group" }, sample: { to: "sample" }, subscribes: { to: "subscribes" }, summon: { to: "summon" }, apps: { to: "apps" },
+  provides: { to: "provides (product-only, feeds a push gate)" },
+  // Renamed or folded into another key.
+  data_version: { to: "migrations: true" },
+  optional_secrets: { to: "secrets" },
+  validate: { to: "worker hook:validate" },
+  services: { to: "worker (a foreign runtime stays official-only)" },
+  setup: { to: "connections.<name>.guide" },
+  tool_timeout_sec: { to: "connections.<name>.timeout_s" },
+  roles: { to: "grants on the module's own tools (phase 5); roles.requests are core" },
+  kernel: { to: "core ReviewHook (phase 2)" },
+  // Core providers and the dev-fleet ports (phase 2, phase 6), product-only as today.
+  providers: { to: "core providers (phase 2)" },
+  codehost: { to: "phase 6 dev-fleet port (product-only)" },
+  check_jobs: { to: "phase 6 dev-fleet port (product-only)" },
+  checks: { to: "phase 6 dev-fleet port (product-only)" },
+  jobtools: { to: "phase 6 dev-fleet port (product-only)" },
+  engines: { to: "phase 6 harness (product-only)" },
+  isolation: { to: "phase 6 dev-fleet port (product-only)" },
+  // Retired with the trust model or their consumer.
+  jobcaps: { retired: "phase 1 trust model" },
+  model_as_caller: { retired: "phase 1 trust model" },
+  remote: { retired: "service keys: no module service to reach" },
+  url: { retired: "service keys: no module service to reach" },
+  auth: { retired: "service keys: no module service to authenticate" },
+  writes: { retired: "write kinds (floor, panel, card, filer, stale, binds): phase 1 Task 8's not-ported list" },
+  facts: { retired: "Flow's Stages tab (roadmap R14)" },
+  stages: { retired: "Flow's Stages tab (roadmap R14)" },
+  journeys: { retired: "with facts and stages (roadmap R14)" },
+  privileged: { retired: "product-only host power with no new-core counterpart" },
+  board_env: { retired: "product-only board power with no new-core counterpart" },
+  generated_secrets: { retired: "no module service to authenticate" },
+};
+
+function issueMessages(issue: z.core.$ZodIssue): string[] {
+  const path = issue.path.join(".") || "manifest";
+  if (issue.code === "unrecognized_keys") {
+    return issue.keys.map((k) => {
+      const where = issue.path.length ? `${path}.${k}` : k;
+      const home = KEY_HOMES[k];
+      if (k === "tier") return `${where}: tier is set by the loader, never written: remove it`;
+      if (home && "to" in home) return `${where}: not a protocol 2 key here: it moves to ${home.to}`;
+      if (home) return `${where}: retired (${home.retired}): remove it`;
+      return `${where}: unknown key: remove it`;
+    });
+  }
+  return [`${path}: ${issue.message}`];
+}
+
+export type ParsedManifest = { ok: true; manifest: Manifest; later: Record<string, unknown> } | { ok: false; errors: string[] };
+
+export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
+  const parsed = Manifest.safeParse(raw);
+  if (!parsed.success) return { ok: false, errors: parsed.error.issues.flatMap(issueMessages) };
+  const manifest = parsed.data;
+  const errors = tierErrors(manifest, tier);
+  if (errors.length) return { ok: false, errors };
+  const all: Record<string, unknown> = manifest;
+  const later = Object.fromEntries(LATER_KEYS.filter((k) => all[k] !== undefined).map((k) => [k, all[k]]));
+  return { ok: true, manifest, later };
+}
+
+export function toolsOf(c: Connection): { tool: string; access: Access; signs: string | null; review: "ai" | "owner" | "none" | string; named: boolean }[] {
+  const named = new Set(c.tools.named ?? []);
+  const row = (tool: string, access: Access) => ({
+    tool,
+    access,
+    signs: c.sends[tool]?.signs ?? null,
+    review: access === "destructive" ? (c.tools.review?.[tool] ?? "ai") : "ai",
+    named: named.has(tool),
+  });
+  return [...c.tools.read.map((t) => row(t, "read")), ...c.tools.write.map((t) => row(t, "write")), ...c.tools.destructive.map((t) => row(t, "destructive"))];
+}

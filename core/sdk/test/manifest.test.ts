@@ -1,0 +1,128 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { KEY_HOMES, PRODUCT_ONLY, parseManifest, toolsOf, type Tier } from "../src/manifest.ts";
+
+const conn = (over: Record<string, unknown> = {}) => ({
+  transport: { kind: "worker" },
+  tools: { read: ["list"], write: ["post"], destructive: [] },
+  sends: { post: { signs: "text" } },
+  ...over,
+});
+const base = (over: Record<string, unknown> = {}) => ({
+  protocol: 2,
+  name: "demo",
+  title: "Demo",
+  description: "A demo module",
+  connections: { demo: conn() },
+  ...over,
+});
+const errorsOf = (raw: unknown, tier: Tier = "official") => {
+  const r = parseManifest(raw, tier);
+  return r.ok ? [] : r.errors;
+};
+
+describe("manifest", () => {
+  test("a minimal manifest loads and collects later keys", () => {
+    const r = parseManifest(base({ agents: { a: {} }, kind: "agent" }), "official");
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(Object.keys(r.later).sort()).toEqual(["agents", "kind"]);
+  });
+
+  test("a write tool without a send declaration fails", () => {
+    const errors = errorsOf(base({ connections: { demo: conn({ sends: {} }) } }));
+    expect(errors.join("\n")).toContain("sends.post: add sends.post: { signs: <field> } or { none: <why> }");
+  });
+
+  test("third-party may not attest", () => {
+    const raw = base({ connections: { demo: conn({ attests: true }) } });
+    expect(errorsOf(raw, "official")).toEqual([]);
+    expect(errorsOf(raw, "third-party").join("\n")).toContain("attests: true is on the product-only list");
+  });
+
+  test("the legacy shape is refused with protocol 2 missing", () => {
+    const { protocol: _protocol, ...legacy } = base({ kernel: { reviewer: 1 } });
+    const errors = errorsOf(legacy).join("\n");
+    expect(errors).toContain("protocol");
+    expect(errors).toContain("kernel: not a protocol 2 key here");
+  });
+
+  test("a refused send needs its reason", () => {
+    const raw = base({ connections: { demo: conn({ tools: { read: [], write: ["telegram_forward"], destructive: [] }, sends: { telegram_forward: { refuse: "" } } }) } });
+    expect(errorsOf(raw).join("\n")).toContain("telegram_forward");
+    const ok = base({ connections: { demo: conn({ tools: { read: [], write: ["telegram_forward"], destructive: [] }, sends: { telegram_forward: { refuse: "forwards send someone else's words unsigned" } } }) } });
+    expect(errorsOf(ok)).toEqual([]);
+  });
+
+  test("every legacy key has a home", () => {
+    const dir = join(import.meta.dir, "../../../modules");
+    const found = new Set<string>();
+    for (const m of readdirSync(dir, { withFileTypes: true })) {
+      const file = join(dir, m.name, "module.yaml");
+      if (!m.isDirectory() || !existsSync(file)) continue;
+      for (const hit of readFileSync(file, "utf8").matchAll(/^([a-z_]+):/gm)) found.add(hit[1] ?? "");
+    }
+    for (const k of ["model_as_caller", "tool_timeout_sec", "remote", "url", "auth", "engines", "jobtools"]) found.add(k);
+    expect([...found].filter((k) => !(k in KEY_HOMES))).toEqual([]);
+    const strict = errorsOf(base({ nonsense: 1 })).join("\n");
+    expect(strict).toContain("nonsense: unknown key");
+    expect(errorsOf(base({ tier: "official" })).join("\n")).toContain("tier is set by the loader");
+  });
+
+  test("tier powers are one list", () => {
+    const productOnly: [string, Record<string, unknown>][] = [
+      ["tools.review", { connections: { demo: conn({ tools: { read: [], write: [], destructive: ["wipe"], review: { wipe: "none" } }, sends: { wipe: { none: "no outward words here" } } }) } }],
+      ["returns: trusted", { connections: { demo: conn({ returns: "trusted" }) } }],
+      ["channel", { connections: { demo: conn({ channel: { send: "post" } }) } }],
+      ["attests: true", { connections: { demo: conn({ attests: true }) } }],
+      ["provides", { provides: { gate: {} } }],
+      ["prompts", { prompts: [{ id: "p", when: { fields: { module: "other" } } }] }],
+      ["default_grants", { default_grants: [{ id: "g" }] }],
+    ];
+    expect(PRODUCT_ONLY.length).toBeGreaterThan(0);
+    for (const [key, over] of productOnly) {
+      const raw = base(over);
+      expect(errorsOf(raw, "official")).toEqual([]);
+      for (const tier of ["local", "third-party"] as const) {
+        const errors = errorsOf(raw, tier).join("\n");
+        expect(errors).toContain(key);
+        expect(errors).toContain("product-only list");
+      }
+    }
+    const open = base({
+      prompts: [{ id: "p", when: { fields: { module: "demo" } } }],
+      connections: { demo: conn({ tools: { read: [], write: [], destructive: ["wipe"], review: { wipe: "${settings.review}" } }, sends: { wipe: { none: "no outward words here" } } }) },
+    });
+    for (const tier of ["official", "local", "third-party"] as const) expect(errorsOf(open, tier)).toEqual([]);
+
+    const adapter = base({ connections: { demo: { transport: { kind: "adapter", service: "wa" }, tools: { read: ["list"], write: [], destructive: [] } } } });
+    expect(errorsOf(adapter, "local")).toEqual([]);
+    expect(errorsOf(adapter, "third-party").join("\n")).toContain("adapter");
+  });
+
+  test("load-time refusals", () => {
+    const refuse = (c: Record<string, unknown>, text: string) => expect(errorsOf(base({ connections: { demo: c } })).join("\n")).toContain(text);
+    refuse(conn({ tools: { read: ["list"], write: ["list"], destructive: [] }, sends: { list: { signs: "t" } } }), "listed under read and write");
+    refuse(conn({ tools: { read: ["list"], write: [], destructive: [], named: ["x"] }, sends: {} }), "named tool x must be a read tool");
+    refuse(conn({ tools: { read: ["list"], write: [], destructive: [], review: { list: "none" } }, sends: {} }), "destructive tools only");
+    refuse(conn({ tools: { read: ["delete_item"], write: [], destructive: [] }, sends: {} }), "tag it under tools.destructive");
+    refuse(conn({ timeout_s: 181 }), "at most 180");
+    refuse(conn({ deny: "(" }), "regular expression");
+    refuse(conn({ sends: { post: { signs: "t" }, list: { none: "not a write tool at all" } } }), "not a write or destructive tool");
+    for (const hosts of [["*"], ["*.com"], ["**.x.com"]]) expect(errorsOf(base({ http: { hosts } })).join("\n")).toContain("too broad");
+    expect(errorsOf(base({ http: { hosts: ["*.example.com", "api.example.com"] } }))).toEqual([]);
+  });
+
+  test("toolsOf lists every tool with its access and review", () => {
+    const r = parseManifest(base({ connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: ["wipe"], named: ["list"], review: { wipe: "${settings.r}" } }, sends: { post: { signs: "text" }, wipe: { none: "no outward words here" } } }) } }), "official");
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const demo = r.manifest.connections?.demo;
+    if (!demo) throw new Error("no demo connection");
+    expect(toolsOf(demo)).toEqual([
+      { tool: "list", access: "read", signs: null, review: "ai", named: true },
+      { tool: "post", access: "write", signs: "text", review: "ai", named: false },
+      { tool: "wipe", access: "destructive", signs: null, review: "${settings.r}", named: false },
+    ]);
+  });
+});

@@ -35,6 +35,20 @@ export default {
       to: { dependencyTypes: ["local", "aliased"], pathNot: "^core/" },
     },
     {
+      name: "sdk-standalone",
+      severity: "error",
+      comment: "core/sdk is the MIT module SDK: it imports only zod and its own files, never core/src (AGPL). Move the shared part into core/sdk and import it from there. [R:core.side-by-side]",
+      from: { path: "^core/sdk/" },
+      to: { path: "^core/(src|test|modules)/" },
+    },
+    {
+      name: "proc-leaf",
+      severity: "error",
+      comment: "core/src/proc supervises processes and imports no other core module: pass what it needs in its spec. [R:code.module-entries]",
+      from: { path: "^core/src/proc/" },
+      to: { path: "^core/src/(?!proc/)" },
+    },
+    {
       name: "no-circular",
       severity: "error",
       comment: "Break the cycle: move the shared part into a third module both import, or pass it in as a parameter. [R:code.module-entries]",

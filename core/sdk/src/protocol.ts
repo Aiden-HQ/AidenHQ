@@ -1,0 +1,111 @@
+import { z } from "zod";
+
+// The module worker protocol: newline-delimited JSON-RPC 2.0 over one Unix socket per worker, both directions. Both sides
+// parse every line with these schemas.
+export const MAX_LINE = 16 * 1024 * 1024;
+
+export const CallId = z.string().min(1).max(64).brand<"CallId">();
+export type CallId = z.infer<typeof CallId>;
+
+// The attempt a call runs as (phase 1's AttemptRef, carried as data).
+export const AttemptRef = z.object({
+  ws: z.uuid(),
+  agent: z.uuid(),
+  task: z.uuid(),
+  attempt: z.string().min(1),
+  fence: z.number().int(),
+  authority: z.enum(["owner", "external"]),
+});
+export type AttemptRef = z.infer<typeof AttemptRef>;
+
+export const Bound = z.object({ connection: z.string().min(1), account: z.string().min(1) });
+export type Bound = z.infer<typeof Bound>;
+
+const name = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/);
+// `tool:` and `plan:` name a connection and its tool; tool names follow their vendor, so they are any non-blank text.
+const connectionTool = z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[^\s]+$/);
+export const HOOKS = ["tools", "args", "result", "health", "status", "validate"] as const;
+export type HookName = (typeof HOOKS)[number];
+
+// The op namespaces every worker speaks; later phases add theirs through the module host's `registerOpNamespace`.
+export const CORE_OPS = {
+  tool: connectionTool,
+  plan: connectionTool,
+  hook: z.enum(HOOKS),
+  setup: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9_-]*$/),
+} as const;
+export const opParts = (op: string): { ns: string; rest: string } | undefined => {
+  const i = op.indexOf(":");
+  if (i <= 0 || i === op.length - 1) return undefined;
+  return { ns: op.slice(0, i), rest: op.slice(i + 1) };
+};
+
+export const Invoke = z.object({
+  call: CallId,
+  deadline: z.number().int().positive(),
+  module: name,
+  op: z.string().min(3).max(512),
+  input: z.unknown(),
+  ref: AttemptRef.optional(),
+  bound: Bound.optional(),
+});
+export type Invoke = z.infer<typeof Invoke>;
+
+const id = z.union([z.number().int(), z.string().min(1).max(64)]);
+const v = z.literal("2.0");
+
+// Kernel -> worker.
+export const KernelRequest = z.discriminatedUnion("method", [
+  z.object({ jsonrpc: v, id, method: z.literal("ping") }),
+  z.object({ jsonrpc: v, id, method: z.literal("invoke"), params: Invoke }),
+]);
+export const KernelNotice = z.discriminatedUnion("method", [
+  z.object({ jsonrpc: v, method: z.literal("renew"), params: z.object({ call: CallId, deadline: z.number().int().positive() }) }),
+  z.object({ jsonrpc: v, method: z.literal("cancel"), params: z.object({ call: CallId }) }),
+  z.object({ jsonrpc: v, method: z.literal("data"), params: z.object({ call: CallId, frame: z.unknown() }) }),
+]);
+
+// Worker -> kernel: a host call, made with the worker's capability token on behalf of one live call.
+export const HostCall = z.object({ cap: z.string().min(1).max(512), call: CallId, fn: z.string().regex(/^[a-z][a-z_]*\.[a-z][a-z_]*$|^notify$/), args: z.unknown() });
+export type HostCall = z.infer<typeof HostCall>;
+export const WorkerRequest = z.object({ jsonrpc: v, id, method: z.literal("host"), params: HostCall });
+
+export const RpcError = z.object({ code: z.number().int(), message: z.string(), data: z.unknown().optional() });
+export const Response = z.union([
+  z.object({ jsonrpc: v, id, result: z.unknown() }).strict(),
+  z.object({ jsonrpc: v, id, error: RpcError }).strict(),
+]);
+export type Response = z.infer<typeof Response>;
+
+// Error codes the kernel answers a host call with; a refusal never says more than which check failed.
+export const ERR = { refused: 1, failed: 2, timeout: 3, cancelled: 4, parse: -32700, method: -32601 } as const;
+
+export const encode = (msg: unknown): string => `${JSON.stringify(msg)}\n`;
+
+// Splits a byte stream into lines; a line over MAX_LINE closes the connection (the caller's `tooLong`).
+export function lineReader(onLine: (line: string) => void, tooLong: () => void): (chunk: Uint8Array | string) => void {
+  const decoder = new TextDecoder();
+  let buf = "";
+  return (chunk) => {
+    buf += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
+    let nl = buf.indexOf("\n");
+    while (nl >= 0) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      if (line.trim()) onLine(line);
+      nl = buf.indexOf("\n");
+    }
+    if (buf.length > MAX_LINE) {
+      buf = "";
+      tooLong();
+    }
+  };
+}
+
+export const parseJson = (line: string): unknown => {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+};
