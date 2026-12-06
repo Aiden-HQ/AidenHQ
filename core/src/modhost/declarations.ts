@@ -310,7 +310,9 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
         `insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, needs, after_connect, after_setup, trial, model, paused)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          on conflict (workspace_id, key) do update set agent_id = excluded.agent_id, task_template = excluded.task_template, needs = excluded.needs,
-           after_connect = excluded.after_connect, after_setup = excluded.after_setup, trial = excluded.trial, model = excluded.model
+           after_connect = excluded.after_connect, after_setup = excluded.after_setup, trial = excluded.trial, model = excluded.model,
+           owed = array(select x from unnest(core.schedules.owed) x where (x <> 'after_connect' or excluded.after_connect is not distinct from core.schedules.after_connect)
+             and (x <> 'after_setup' or excluded.after_setup) and (x <> 'trial' or excluded.trial))
          where core.schedules.module = excluded.module
          returning id, (xmax = 0) as created, cron, tz`,
         [ws, agentId, JSON.stringify(template), line.cron, line.tz, next, m.name, key, [...new Set([...(r.needs ?? []), ...needs])].sort(),

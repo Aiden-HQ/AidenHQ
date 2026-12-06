@@ -39,12 +39,16 @@ const filedSql = (why: Why) =>
   `exists (select 1 from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
      where m.workspace_id = s.workspace_id and m.marker = 'run:${why}:' || s.key and t.created_by->>'kind' = 'schedule' and t.created_by->>'schedule' = s.id::text)`;
 
+// Taken before any schedule row is read or locked, by owing and filing alike.
+const lockDeclarations = (w: W) => w.tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [w.ws]);
+
 async function owe(w: W, why: Why, where: string, params: unknown[]) {
+  await lockDeclarations(w);
   await w.tx.query(`update core.schedules s set owed = array_append(owed, '${why}') where workspace_id = $1 and ${where} and not ('${why}' = any(owed)) and not ${filedSql(why)}`, [w.ws, ...params]);
 }
 
 async function fileOwed(w: W): Promise<number> {
-  await w.tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [w.ws]);
+  await lockDeclarations(w);
   const { rows } = await w.tx.query(
     `select id, agent_id, key, task_template, owed from core.schedules s where workspace_id = $1 and cardinality(owed) > 0 and not paused
        and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and a.enabled)

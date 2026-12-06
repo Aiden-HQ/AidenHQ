@@ -360,10 +360,16 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
   }
   // A connection or agent key two modules of this load declare goes to the more trusted one (official, then local,
   // then third-party; names in order within a tier), whatever order dependencies publish them in.
+  // A name a module of this load already owns stays its own: ownership is never moved by a load.
   const claims = new Map<string, string>();
+  const owned = await store.pool.query(
+    "select 'connection ' || name as n, module from core.connections where workspace_id = $1 union all select 'agent ' || key, module from core.agents where workspace_id = $1 and module is not null",
+    [ws],
+  );
+  for (const r of owned.rows) if (read.has(String(r.module))) claims.set(String(r.n), String(r.module));
   for (const m of [...read.values()].sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || a.name.localeCompare(b.name))) {
     const names = [...Object.keys(m.manifest.connections ?? {}).map((c) => `connection ${c}`), ...Object.keys(m.manifest.agents ?? {}).map((a) => `agent ${a}`)];
-    const taken = names.find((n) => claims.has(n));
+    const taken = names.find((n) => claims.has(n) && claims.get(n) !== m.name);
     if (taken) await refuse(m.name, m.tier, `${taken} belongs to module ${claims.get(taken) ?? "?"}`, m.digest);
     else for (const n of names) claims.set(n, m.name);
   }
