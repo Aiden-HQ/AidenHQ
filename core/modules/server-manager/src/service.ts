@@ -1,0 +1,44 @@
+// The worker's one way to the SSH service: `ctx.services.call("ssh", ...)` on its fixed API. Answers are narrowed by hand (a worker bundle
+// carries no schema library), and an error answer is only ever the service's own words, which never hold a key.
+import type { HostApi } from "@aidenhq/core-sdk";
+import { withDefaults, type Machine, type Problem } from "../service/src/config.ts";
+import { isMap, type Row } from "./store.ts";
+
+export type Reply = { status: number; body: Row };
+
+export async function svc(ctx: HostApi, method: string, path: string, body?: unknown): Promise<Reply> {
+  const text = body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body);
+  const res = await ctx.services.call("ssh", { method, path, ...(text === undefined ? {} : { body: text }) });
+  let parsed: unknown = {};
+  try {
+    parsed = res.body.trim() ? JSON.parse(res.body) : {};
+  } catch {
+    parsed = {};
+  }
+  return { status: res.status, body: isMap(parsed) ? parsed : {} };
+}
+
+/** An answer that must be a success: the service's own error text otherwise. */
+export function ok(r: Reply, what: string): Row {
+  if (r.status >= 200 && r.status < 300) return r.body;
+  throw new Error(typeof r.body.error === "string" ? r.body.error : `${what}: the service answered ${r.status}`);
+}
+
+export interface Fleet {
+  machines: Machine[];
+  problems: Problem[];
+  keys: string[];
+  timeZone: string;
+}
+
+export async function fleet(ctx: HostApi): Promise<Fleet> {
+  const b = ok(await svc(ctx, "GET", "/machines"), "reading the servers");
+  const list = Array.isArray(b.machines) ? b.machines : [];
+  const problems = Array.isArray(b.problems) ? b.problems.filter(isMap).map((p) => ({ field: String(p.field), message: String(p.message) })) : [];
+  return {
+    machines: list.filter(isMap).map((m) => withDefaults(m)),
+    problems,
+    keys: Array.isArray(b.keys) ? b.keys.filter((k): k is string => typeof k === "string") : [],
+    timeZone: typeof b.time_zone === "string" && b.time_zone ? b.time_zone : "UTC",
+  };
+}

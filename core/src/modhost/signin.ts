@@ -1,5 +1,5 @@
 import type { Connection } from "@aidenhq/core-sdk";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { Handler, Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
@@ -372,7 +372,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
 
 // The owner's sign-in routes and every vendor callback path, on the kernel's listener. Each owner route needs the
 // workspace owner's session; a POST takes JSON only, so a cross-site form can't post one.
-export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session(cookie: string): Promise<Session | undefined> }): void {
+export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session(cookie: string): Promise<Session | undefined>; probeKey?: string }): void {
+  const probeKey = o.probeKey;
   const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
   const answer = (r: object) => ("kind" in r && r.kind === "refused" ? json(r, 409) : json(r));
   const owner = (h: (req: Request, connection: string) => Promise<Response>): Handler => async (req, params) => {
@@ -403,6 +404,15 @@ export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session
     if (!b.success || !b.data.account) return json(refuse("bad_request", "disconnect takes { account }"), 400);
     return answer(await s.disconnect(c, b.data.account));
   }));
+  // The callback paths the enabled modules declare, for the updater route check.
+  http.route("GET", "/v1/signin/routes", async (req) => {
+    // Only the updater: it holds this install's probe key (AIDENHQ_PROBE_KEY, in the kernel's env file) and sends it. A Host or a
+    // forwarded header proves nothing (a LAN peer reaches the same Caddy listener), so a missing key disables the route.
+    const key = probeKey ?? "";
+    const given = req.headers.get("x-aidenhq-probe") ?? "";
+    if (key.length < 32 || given.length !== key.length || !timingSafeEqual(Buffer.from(given), Buffer.from(key))) return new Response("not found", { status: 404 });
+    return json({ callbacks: s.callbackPaths() });
+  });
   // Plain text, never HTML: nothing the vendor sent is rendered as markup.
   for (const path of s.callbackPaths()) {
     http.route("GET", path, async (req) => {
