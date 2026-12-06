@@ -8,7 +8,7 @@ const OFF = ["apps", "browser_use", "browser_use_external", "in_app_browser", "c
 // Codex's own maximum for both: a few minutes with no listener are ridden out here; the runner resumes the thread for the rest.
 const RETRIES = 100;
 
-export function codexArgv(spec: SessionSpec): string[] {
+function codexArgv(spec: SessionSpec): string[] {
   const p = "model_providers.aidenhq";
   const c = (kv: string) => ["-c", kv];
   return ["codex", "app-server", ...c('sandbox_mode="danger-full-access"'), ...c('approval_policy="never"'), ...c(`model_reasoning_effort="${spec.effort}"`),

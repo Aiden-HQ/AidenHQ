@@ -20,7 +20,7 @@ export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string
 export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> };
 
 // An adapter writes the session id here the moment it knows it, so it travels in the checkpoint's harness.tar.
-export const SESSION_FILE = "aidenhq-session";
+const SESSION_FILE = "aidenhq-session";
 export const saveSession = (stateDir: string, id: string) => writeFileSync(join(stateDir, SESSION_FILE), id);
 export const loadSession = (stateDir: string): string | null => (existsSync(join(stateDir, SESSION_FILE)) ? readFileSync(join(stateDir, SESSION_FILE), "utf8").trim() || null : null);
 

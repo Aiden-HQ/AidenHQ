@@ -10,7 +10,7 @@ const KEEP = 2;
 
 type Snap = { head: string; index: string; worktree: string; dirtyHash: string };
 
-export type Checkpointer = {
+type Checkpointer = {
   // At most one checkpoint per call: when HEAD or the dirty hash changed since the last one and `minMs` has passed, or when
   // `maxMs` has passed without one. `final` takes one whenever anything changed since the last (always, when none was taken in this run).
   tick(o: { final: boolean }): Promise<void>;
