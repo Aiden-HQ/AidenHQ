@@ -7,7 +7,7 @@ import type { Credentials } from "./host-api.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { refresh, StoredToken } from "./oauth.ts";
-import type { Registry } from "./registry.ts";
+import { hasSettingRef, type Registry } from "./registry.ts";
 
 // The one credential store (spec 4.13). Tokens are vault files `connections/<connection>/<account>.json` (0600, written
 // in place); which accounts exist, and the one default, are `core.connection_accounts` rows. Only the kernel reads them.
@@ -67,7 +67,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const kind = typeof auth === "string" ? auth : Object.keys(auth)[0];
     if (c.transport.kind === "http") return { endpoint: c.transport.base, ...(kind ? { auth: kind } : {}) };
     // An address still waiting on its setting binds nothing: no token is for it.
-    if (!URL.canParse(c.transport.url)) return {};
+    if (!URL.canParse(c.transport.url) || hasSettingRef(c.transport.url)) return {};
     const u = new URL(c.transport.url);
     const resource = typeof auth === "object" && "oauth" in auth && auth.oauth.resource !== false ? u.origin + u.pathname : undefined;
     const h = c.transport.headers;
@@ -114,7 +114,9 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         }
         let next;
         try {
-          next = await refresh({ net: d.net }, t);
+          const decl = connOf(connection)?.transport;
+          const oauth = decl && (decl.kind === "mcp" || decl.kind === "http") && typeof decl.auth === "object" && "oauth" in decl.auth ? decl.auth.oauth : undefined;
+          next = await refresh({ net: d.net }, t, oauth?.token_in);
         } catch (err) {
           // A vendor failure that may pass (a 5xx, a timeout) leaves the sign-in alone; a token not yet expired is used.
           console.error(`credentials: refreshing ${connection}/${account} failed: ${err instanceof Error ? err.message : String(err)}`);

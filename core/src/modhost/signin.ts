@@ -10,7 +10,7 @@ import { ACCOUNT, connectionDir, type CredentialStore } from "./credentials.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { authorizeUrl, deviceStart, devicePoll, discover, exchange, pkce, register, SignInError, type Client, type Pair } from "./oauth.ts";
-import type { LoadedModule, Registry } from "./registry.ts";
+import { hasSettingRef, type LoadedModule, type Registry } from "./registry.ts";
 import { hostMatches } from "./host-api.ts";
 import { resolveRoute, type Redirect, type Route } from "./route.ts";
 
@@ -60,7 +60,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     if ("pairing" in auth) return refuse("not_wired", `${connection} pairs through its adapter's own pairing tool (Task 8)`);
     if (!("oauth" in auth)) return refuse("paste", `${connection} connects with a pasted key, not a browser sign-in`);
     if (!decl) return refuse("no_signin", `module ${m.name} declares no sign-in for ${connection}`);
-    if (c.transport.kind === "mcp" && !URL.canParse(c.transport.url)) return refuse("not_ready", `${connection} has no server address yet: set it in Settings first`);
+    if (c.transport.kind === "mcp" && (!URL.canParse(c.transport.url) || hasSettingRef(c.transport.url) || Object.values(c.transport.headers ?? {}).some(hasSettingRef))) return refuse("not_ready", `${connection} has a setting still to fill in: set it in Settings first`);
     // A host-bound module secret (`secrets:`) goes only to its hosts: it is never a sign-in client's id or secret.
     const spec = auth.oauth.client;
     for (const name of spec ? [spec.id_secret, spec.secret_secret] : []) if (name && m.manifest.secrets && Object.hasOwn(m.manifest.secrets, name)) return refuse("bad_client", `${name} is a host-bound secret, not a sign-in client`);
@@ -119,7 +119,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   });
   const scopesOf = (t: Target, groups?: string[]) => {
     const optional = t.oauth.scopes.optional ?? {};
-    const picked = groups ?? Object.keys(optional);
+    // Optional scopes are opt-in: a Connect that names no group asks for the always scopes only.
+    const picked = groups ?? [];
     return [...new Set([...t.oauth.scopes.always, ...picked.flatMap((g) => optional[g] ?? [])])];
   };
   const discoverFor = (t: Target) => discover(net, { ...(t.mcpUrl ? { mcpUrl: t.mcpUrl } : {}), ...(t.headers ? { headers: t.headers } : {}), resource: t.oauth.resource !== false, ...(t.oauth.endpoints ? { endpoints: t.oauth.endpoints } : {}) });
@@ -228,7 +229,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
           [d.ws, sha256(p.state), connection, account, pathOf(t.decl), redirectUri, p.verifier, client.id, ep.token, ep.issuer, JSON.stringify(d.creds.binding(connection)), o.returnTo ?? null, STATE_MS / 1000],
         );
         const resource = d.creds.binding(connection).resource;
-        return { url: authorizeUrl(ep, { client: client.id, redirectUri, challenge: p.challenge, state: p.state, ...(resource ? { resource } : {}), scopes: scopesOf(t, o.groups) }), route };
+        return { url: authorizeUrl(ep, { client: client.id, redirectUri, challenge: p.challenge, state: p.state, ...(resource ? { resource } : {}), scopes: scopesOf(t, o.groups), ...(t.oauth.scope_separator ? { separator: t.oauth.scope_separator } : {}), ...(t.oauth.authorize_params ? { params: t.oauth.authorize_params } : {}) }), route };
       } catch (err) {
         if (err instanceof SignInError) return refuse("vendor", words(err));
         throw err;
@@ -275,13 +276,13 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const resource = d.creds.binding(row.connection).resource;
       let pair: Pair;
       try {
-        pair = await exchange(net, row.token_endpoint, { code, verifier: row.verifier, redirectUri: row.redirect_uri, client, ...(resource ? { resource } : {}) });
+        pair = await exchange(net, row.token_endpoint, { code, verifier: row.verifier, redirectUri: row.redirect_uri, client, ...(resource ? { resource } : {}), ...(t.oauth.token_in ? { tokenIn: t.oauth.token_in } : {}) });
       } catch (err) {
         await spend();
         return refuse("vendor", `the vendor refused the sign-in: ${words(err)}`);
       }
-      const saved = await d.creds.put(row.connection, row.account, tokenFor(pair, client, { token: row.token_endpoint, issuer: row.issuer }), async (tx) => (await spend(tx)).rowCount === 1);
-      if (!saved) return refuse("disconnected", `${row.connection} was disconnected while this sign-in finished; connect again from the board`);
+      const saved = await d.creds.put(row.connection, row.account, tokenFor(pair, client, { token: row.token_endpoint, issuer: row.issuer }), async (tx) => row.binding === JSON.stringify(d.creds.binding(row.connection)) && (await spend(tx)).rowCount === 1);
+      if (!saved) return refuse("disconnected", `${row.connection} was disconnected or its address changed while this sign-in finished; connect again from the board`);
       await d.store.pool.query(
         `insert into core.signin_redirects (workspace_id, connection, client_id, origin) values ($1, $2, $3, $4)
          on conflict (workspace_id, connection, client_id) do update set origin = excluded.origin, landed_at = now()`,

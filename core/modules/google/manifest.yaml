@@ -31,6 +31,9 @@ connections:
           endpoints:
             authorize: https://accounts.google.com/o/oauth2/v2/auth
             token: https://oauth2.googleapis.com/token
+          authorize_params:
+            access_type: offline
+            prompt: consent
     guide: "Google Drive, Docs, Sheets, Calendar and Gmail directly: a document's full current text, a spreadsheet's tabs and cell ranges, events, threads; and, when granted, calendar changes, Gmail drafts, sends and labels, marking a thread read or unread, archive and trash (including a permanent delete), untrash (restore a trashed thread to the Inbox), restore-to-Inbox (put an archived thread back in the Inbox), uploads of a file's bytes to Drive (converted by Google to a Doc or kept as they are), Docs, Sheets and Slides edits as the owner, and shares of files the app created. Glean finds Drive documents faster; read them here when you need the exact current text."
     health:
       tool: gmail_search

@@ -36,7 +36,9 @@ connections:
   sgn-glean: ${mcp("{ oauth: { register: dynamic, scopes: { always: [read] } } }")}
   sgn-google: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id, secret_secret: google_secret }, scopes: { always: [read] } } }")}
   sgn-device: ${mcp("{ oauth: { register: preregistered, device: true, client: { id_secret: device_id }, scopes: { always: [read] } } }")}
+  sgn-dialect: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id }, scope_separator: \",\", token_in: authed_user, authorize_params: { access_type: offline, state: forged }, scopes: { always: [read, more], optional: { write: [post] } } } }")}
 signins:
+  - { id: sgn-dialect, label: Dialect, connection: sgn-dialect, route: {}, missing: not connected, stopped: stopped }
   - { id: sgn-dyn, label: Dyn, connection: sgn-dyn, route: {}, missing: not connected, stopped: stopped }
   - { id: glean, label: Glean, connection: sgn-glean, route: {}, callback_path: /callback, missing: not connected, stopped: stopped }
   - { id: google, label: Google, connection: sgn-google, route: { named_host: true }, missing: not connected, stopped: stopped }
@@ -46,7 +48,7 @@ signins:
   return root;
 }
 
-async function setup(o: { expiresIn?: number } = {}) {
+async function setup(o: { expiresIn?: number; nested?: boolean } = {}) {
   vendor = oauthServer(o);
   const v = vendor;
   h = await hostWorld({
@@ -259,4 +261,17 @@ test("routes match the spike's matrix", async () => {
   expect((await s.land(back)).status).toBe(200);
   expect(await s.status("sgn-google")).toEqual({ status: "connected", problem: null });
   expect((await s.w.q("select origin from core.signin_redirects where workspace_id = $1 and connection = 'sgn-google'", [s.w.ws]))[0]?.origin).toBe(SIGNIN_LOOPBACK);
+});
+
+test("a vendor's sign-in dialect: comma scopes, opt-in groups, extra parameters, a nested user token", async () => {
+  const s = await setup({ nested: true });
+  const first = await s.authorize("sgn-dialect");
+  expect(first.start.searchParams.get("scope")).toBe("read,more,offline_access");
+  expect(first.start.searchParams.get("access_type")).toBe("offline");
+  // An extra parameter never replaces one the flow sets.
+  expect(first.start.searchParams.get("state")).not.toBe("forged");
+  expect((await s.land(first.back)).status).toBe(200);
+  expect((await s.w.host.credentials.get("sgn-dialect"))?.value).toMatch(/^at-/);
+  const more = await s.authorize("sgn-dialect", { groups: ["write"] });
+  expect(more.start.searchParams.get("scope")).toBe("read,more,post,offline_access");
 });

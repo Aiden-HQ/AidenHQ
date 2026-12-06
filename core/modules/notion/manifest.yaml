@@ -155,9 +155,9 @@ connections:
       notion-update-enabled-skills:
         none: edits the owner's Notion workspace as the owner; it is not a message to a person
       notion-calendar-create-events:
-        none: changes the owner's own Notion calendar; the event description is signed once a real capture shows the field
+        refuse: "event text can reach guests, and its text field is not captured yet, so it cannot be signed: held until a real capture shows the field"
       notion-calendar-update-events:
-        none: changes the owner's own Notion calendar; the event description is signed once a real capture shows the field
+        refuse: "event text can reach guests, and its text field is not captured yet, so it cannot be signed: held until a real capture shows the field"
       notion-calendar-cancel-events:
         none: changes the owner's own Notion calendar; the event description is signed once a real capture shows the field
       notion-spawn-session:
