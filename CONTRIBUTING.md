@@ -56,10 +56,11 @@ TypeScript: `[R:code.typescript]`.
 Before you push, run `node scripts/ci-local.ts`: it runs the suites CI would run for your diff, with CI's own selection
 and commands (`--list` shows the selection only, `--base <ref>` changes the base, default `origin/main`).
 
-No live instance and no paid keys are needed. Use Node 24 (the product's runtime) and Bun 1.4.5 (the test runner: `bun test`, run by each package's `bun run test`). Get Bun with `. ops/lib/bun.sh && ensureBun` in your shell (it fetches the pinned, checksummed binary once and puts it on that shell's PATH; add `~/.local/share/aidenhq/bun-1.4.5` to PATH to keep it), and run `bun install --frozen-lockfile --ignore-scripts` once in each package.
+No live instance and no paid keys are needed. Use Node 24 (the product's runtime) and Bun 1.4.5 (the test runner: `bun test`, run by each package's `bun run test`). Get Bun with `. ops/lib/bun.sh && ensureBun` in your shell (it fetches the pinned, checksummed binary once and puts it on that shell's PATH; add `~/.local/share/aidenhq/bun-1.4.5` to PATH to keep it), and run `bun install --frozen-lockfile --ignore-scripts` once in each package. At the repo root also run `bun run hooks` once: it turns on the pre-commit hook, which refuses staged code that adds `any`, an unmarked `as` or a lint suppression, and breaks a `core/` module boundary.
 
 | Package | Commands |
 |---|---|
+| repo root (lint, `core/` boundaries, the checks' self-test) | `bun run lint && (cd scripts && bun test ./test/standards-checks.test.ts)` |
 | `scripts` (compiler, setup, shared-code drift) | `bun run test && bun run typecheck` |
 | `kernel` | `bun run test && bun run typecheck` |
 | `services/computer` | `bun test --parallel=2 --timeout=60000 ./test/` |

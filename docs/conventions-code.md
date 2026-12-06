@@ -13,19 +13,19 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
   name (a plugin entry point, a git credential helper, linter configs, the app starter's runtime files).
 - **[R:code.lint]** Lint is Oxlint (Stylelint for the board's CSS). Project rules are small JS-plugin rules in
   `lint/aidenhq-plugin.mjs` (repo-wide) and beside each `.oxlintrc.json` (`services/board`, `modules/apps-platform/starter`).
-- **[R:code.no-any]** Type every value; use `unknown` and narrow it. `any` is banned in new and changed lines.
+- **[R:code.no-any]** Type every value; use `unknown` and narrow it. `any` is banned in new and changed lines. Enforced by: `typescript/no-explicit-any` (`scripts/lint/new-code-bans.ts`, `.oxlintrc.json` for `core/`).
 - **[R:code.no-suppressions]** Fix the type or the code. `@ts-ignore`, `@ts-expect-error` without a reason and lint-disable
-  comments are banned in new and changed lines.
+  comments are banned in new and changed lines. Enforced by: `typescript/ban-ts-comment`, `aidenhq/no-lint-suppress`, `scripts/lint/new-code-bans.ts`.
 - **[R:code.as-at-boundaries]** `as const` and `as unknown` are fine. Any other `as` sits at a parsed boundary and carries
-  `// as: <why>`; elsewhere derive the type instead of asserting it (applies to new and changed lines).
+  `// as: <why>`; elsewhere derive the type instead of asserting it (applies to new and changed lines). Enforced by: `aidenhq/no-as-assertion`.
 - **[R:code.unions-exhaustive]** Model variants as discriminated unions on `kind`, and end every `switch` over one with a
   `never` check so a new variant fails to compile.
 - **[R:code.branded-ids]** Give ids that can be mixed up (task, agent, user) distinct branded types.
 - **[R:code.schema-at-boundary]** Validate once at every boundary (HTTP, tool input, file, database row, model output)
   with a Zod schema and derive the type from it. Inside the boundary, trust the types: no defensive re-checks.
 - **[R:code.module-entries]** A module is a folder with one public entry (`index.ts`). Import another module only through its
-  entry; no import cycles.
-- **[R:code.tests-through-entries]** Tests import a module only through its entry, so a refactor inside it breaks nothing.
+  entry; no import cycles. Enforced by: `.dependency-cruiser.mjs` (`bun run boundaries`).
+- **[R:code.tests-through-entries]** Tests import a module only through its entry, so a refactor inside it breaks nothing. Enforced by: `.dependency-cruiser.mjs`.
 - **[R:code.seam-tests]** Write few tests, at seams: one end-to-end proof per behaviour family, none for obvious code, test
   lines well under the code they cover. Each test fails when behaviour breaks and survives a refactor.
   - Assert behaviour and structure, never the wording of a handbook, prompt, README, comment, shell script, unit file,
@@ -37,7 +37,7 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
   test or script whose error message names the fix, and its prose is deleted in the same change. Add no allowlist or CI
   check for a rule that happens once.
 - **[R:code.gate-ladder]** One gate ladder, seconds long: typecheck, lint, boundary check and the affected tests run in the
-  agent's own loop (`scripts/fast-check.sh`), and CI runs the same checks plus what a diff needs. A slow gate is a defect.
+  agent's own loop (`scripts/fast-check.sh`), and CI runs the same checks plus what a diff needs. A slow gate is a defect. Enforced by: `.githooks/pre-commit` (staged lines) and `bun run lint`.
 - **[R:code.comments]** Write a comment only for a non-obvious why, in one line: an invariant, trust boundary, API quirk or
   ordering trap. No restating, narration, history, section/issue/PR numbers, review-round notes or commented-out code. A
   "don't change this" comment is a missing test or type: write that instead. Rationale goes to the module README or
