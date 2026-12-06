@@ -73,6 +73,7 @@ export function sidebarOf(view: string, pages: PageRow[], page?: string): { labe
   if (!sec || viewsOf(sec).length < 2) return null;
   const groups = sec.groups.map((g) => ({ label: g.label, links: g.views.map((v): SideLink => ({ key: v, view: v, name: ITEMS[v].name, href: ITEMS[v].href, icon: ITEMS[v].icon, on: view === v })) }));
   if (sec.name !== AGENTS || !pages.length) return groups;
+  // TODO(apps-platform E2): Apps returns as the first Features page when the apps platform module serves its page (R11, 3b).
   return [...groups, { label: "Features", links: byOrder(pages).map((p) => ({ key: `m-${p.id}`, name: p.title, href: pageHref(p), icon: iconOf(p), on: view === "page" && page === p.id })) }];
 }
 
