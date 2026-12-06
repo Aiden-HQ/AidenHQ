@@ -1,0 +1,294 @@
+import { createHash, generateKeyPairSync, randomBytes, timingSafeEqual, createPrivateKey, createPublicKey } from "node:crypto";
+import { z } from "zod";
+import type { Http } from "../http/index.ts";
+import type { Session } from "../identity/index.ts";
+import type { WorkspaceId } from "../kinds/index.ts";
+import type { Store } from "../store/index.ts";
+import type { Vault } from "./moddb.ts";
+
+// The kernel's half of the apps gate (phase 3b Task 9; the gate itself is core/modules/apps-platform/gate). The gate holds no
+// state of its own: it reads the route table here, asks here who a visitor is and their role on an app, redeems the Board's
+// one-time handoff codes here, and checks app sessions here. Every gate route needs the gate secret (vault `gate/secret`, the
+// file the gate mounts); without it a route answers 404, so a public host learns nothing.
+
+export const GATE_HEADER = "x-aidenhq-gate";
+/** The vault file the gate mounts: the secret that proves a call is the gate's. */
+export const GATE_SECRET = "gate/secret";
+/** The gate's Ed25519 signing key (PKCS#8 PEM), mounted into the gate; its public half is in every app's keys. */
+export const GATE_KEY = "identity/gate.pem";
+/** The apps platform's own key, for agent identity tokens (iss aidenhq-apps); never mounted into the gate. */
+export const APPS_KEY = "identity/apps.pem";
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+const HANDOFF_MS = 2 * 60_000;
+const SESSION_MS = 7 * 86_400_000;
+const APP_SESSION_MS = 3_600_000;
+const ROLE = /^[a-z][a-z0-9-]{1,30}$/;
+const STATE = /^[0-9a-f]{32}$/;
+
+const ensureKey = (vault: Vault, name: string) => {
+  if (!vault.get(name)) vault.put(name, generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString());
+};
+/** The gate secret, created on first use; never rewritten, because the gate bind-mounts the file. */
+export function gateSecret(vault: Vault): string {
+  let s = vault.get(GATE_SECRET);
+  if (!s) vault.put(GATE_SECRET, (s = randomBytes(32).toString("base64url")));
+  return s;
+}
+
+/**
+ * The public keys every app verifies X-AidenHQ-Identity with (`AIDENHQ_IDENTITY_KEYS`, the legacy keys.json): the gate's
+ * (iss aidenhq-gate, people) and the apps platform's (iss aidenhq-apps, agents), each with the kid both signers compute:
+ * the first 16 characters of base64url(sha256(raw public key)). Missing keys are created.
+ */
+export function identityKeys(vault: Vault): string {
+  const keys = [
+    { file: GATE_KEY, iss: "aidenhq-gate" },
+    { file: APPS_KEY, iss: "aidenhq-apps" },
+  ].map(({ file, iss }) => {
+    ensureKey(vault, file);
+    const jwk = z.object({ kty: z.literal("OKP"), crv: z.literal("Ed25519"), x: z.string() }).parse(createPublicKey(createPrivateKey(vault.get(file) ?? "")).export({ format: "jwk" }));
+    return { ...jwk, kid: createHash("sha256").update(Buffer.from(jwk.x, "base64url")).digest("base64url").slice(0, 16), iss, use: "sig", alg: "EdDSA" };
+  });
+  return JSON.stringify({ keys });
+}
+
+// ---- The route table ----
+
+const Identity = z.object({ header: z.string().regex(/^[a-z0-9-]+$/), issuer: z.url(), jwks_url: z.url(), auth_method: z.string().min(1).optional() });
+type Host = { app: string; origin: string; aud?: string; door?: true };
+export type GateTable = {
+  login: "password" | "access" | "header-jwt";
+  signin: string;
+  access?: { issuer: string; certs_url: string };
+  identity?: z.infer<typeof Identity>;
+  hosts: Record<string, Host>;
+  apps: Record<string, { address: string | null }>;
+};
+
+export type GateDeps = {
+  store: Store;
+  ws: WorkspaceId;
+  vault: Vault;
+  // The Board's origin, where visitors sign in and handoffs start.
+  signin(): string;
+  // AIDENHQ_APP_ORIGIN: every exposed app's door, as an origin with `{app}` (https://{app}.example.com); absent, no doors.
+  appOrigin?: string;
+  setting(key: string): unknown;
+  // The Board's session from its cookie (owner or member).
+  session(cookie: string): Promise<Session | undefined>;
+  now?(): number;
+};
+
+/** The table the gate serves from: hosts (shared hosts first, then each exposed app's door) and every enabled app's address. */
+export async function gateTable(d: GateDeps): Promise<GateTable> {
+  const login = z.enum(["password", "access", "header-jwt"]).catch("password").parse(d.setting("app_login"));
+  const team = z.string().regex(/^[a-z0-9-]+\.cloudflareaccess\.com$/).optional().catch(undefined).parse(d.setting("access_team"));
+  const identity = Identity.optional().catch(undefined).parse(d.setting("app_identity"));
+  const { rows } = await d.store.pool.query(
+    `select a.name, a.decl->>'expose' = 'true' as expose, a.address, x.host, x.aud
+       from core.apps a
+       join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+       left join core.app_access x on x.workspace_id = a.workspace_id and x.app = a.name
+     where a.workspace_id = $1 and a.enabled order by a.name`,
+    [d.ws],
+  );
+  const hosts: Record<string, Host> = {};
+  const apps: GateTable["apps"] = {};
+  for (const r of z.array(z.object({ name: z.string(), expose: z.boolean().nullable(), address: z.string().nullable(), host: z.string().nullable(), aud: z.string().nullable() })).parse(rows)) {
+    apps[r.name] = { address: r.address };
+    if (r.host) hosts[r.host] = { app: r.name, origin: `https://${r.host}`, ...(r.aud ? { aud: r.aud } : {}) };
+    else if (r.expose && d.appOrigin) {
+      const origin = d.appOrigin.replace("{app}", r.name);
+      hosts[new URL(origin).hostname] = { app: r.name, origin, door: true };
+    }
+  }
+  return {
+    login,
+    signin: d.signin(),
+    ...(team ? { access: { issuer: `https://${team}`, certs_url: `https://${team}/cdn-cgi/access/certs` } } : {}),
+    ...(identity ? { identity } : {}),
+    hosts,
+    apps,
+  };
+}
+
+// ---- Who a visitor is ----
+
+type Who = { email: string; name: string; role: string } | { status: 401 | 403; why: string };
+const UserRow = z.object({ id: z.uuid(), email: z.string(), name: z.string(), role: z.enum(["owner", "member"]), live: z.boolean() });
+const userQuery = `select id, email, name, role, (disabled_at is null) as live from core.users where workspace_id = $1`;
+
+/**
+ * The visitor on `host` and their role on its app. A session (the gate's cookie, bound to this host) or an email the gate
+ * verified (Access, a front door's JWT) names them. The owner is admin of every app; a disabled account gets nothing; with
+ * sessions only an account gets in; else the app's role for the email, its default, or blocked. A door is the owner's alone.
+ */
+export async function whoIs(d: GateDeps, q: { host: string; email?: string; session?: string }): Promise<Who> {
+  const t = await gateTable(d);
+  const site = Object.hasOwn(t.hosts, q.host) ? t.hosts[q.host] : undefined;
+  if (!site) return { status: 403, why: "forbidden: no app is shared at this host" };
+  let user: z.infer<typeof UserRow> | undefined;
+  let email: string;
+  if (q.session !== undefined) {
+    const { rows } = await d.store.pool.query(
+      `${userQuery} and id = (select user_id from core.gate_sessions where token_hash = $2 and host = $3 and workspace_id = $1 and expires_at > now())`,
+      [d.ws, sha256(q.session), q.host],
+    );
+    user = rows[0] ? UserRow.parse(rows[0]) : undefined;
+    if (!user) return { status: 401, why: "sign in again" };
+    email = user.email.toLowerCase();
+  } else {
+    email = (q.email ?? "").trim().toLowerCase();
+    if (!email.includes("@")) return { status: 401, why: "unauthorized" };
+    const { rows } = await d.store.pool.query(`${userQuery} and lower(email) = $2`, [d.ws, email]);
+    user = rows[0] ? UserRow.parse(rows[0]) : undefined;
+  }
+  if (user && !user.live) return { status: 403, why: "forbidden: this account is disabled" };
+  if (site.door && user?.role !== "owner") return { status: 403, why: "forbidden: this app opens only for its owner until it is shared" };
+  if (q.session !== undefined && !user) return { status: 401, why: "sign in again" };
+  const name = user?.name ?? "";
+  if (user?.role === "owner") return { email, name, role: "admin" };
+  const { rows } = await d.store.pool.query(
+    `select coalesce((select role from core.app_roles where workspace_id = $1 and app = $2 and email = $3),
+                     (select default_role from core.app_access where workspace_id = $1 and app = $2), 'blocked') as role`,
+    [d.ws, site.app, email],
+  );
+  const role = z.string().parse(rows[0]?.role);
+  if (role === "blocked" || !ROLE.test(role)) return { status: 403, why: "forbidden: this app isn't shared with you" };
+  return { email, name, role };
+}
+
+// ---- App sessions (the owner's own Claude) ----
+
+type AppSession = { email: string; name: string; app: string; role: string; until: number };
+/** The made-up origin an app session's browser names the app by (the kernel relays it; it never resolves). */
+export const appSessionOrigin = (app: string) => `https://${app}.app-session.invalid`;
+
+export type Gate = ReturnType<typeof createGate>;
+
+/** The gate's routes on the kernel listener, the Board's handoff start, and app sessions. */
+export function createGate(d: GateDeps) {
+  const now = d.now ?? Date.now;
+  const appSessions = new Map<string, AppSession>();
+  const secret = gateSecret(d.vault);
+  identityKeys(d.vault); // the gate mounts its key file: it exists before the gate starts
+  const isGate = (req: Request) => {
+    const got = Buffer.from(req.headers.get(GATE_HEADER) ?? "");
+    const want = Buffer.from(secret);
+    return got.length === want.length && timingSafeEqual(got, want);
+  };
+  const json = (status: number, body: unknown) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
+  const hidden = () => new Response("not found", { status: 404 });
+  const bodyOf = async <S extends z.ZodType>(req: Request, s: S): Promise<z.infer<S> | undefined> => {
+    const r = s.safeParse(await req.json().catch(() => undefined));
+    return r.success ? r.data : undefined;
+  };
+
+  return {
+    isGate,
+    /** A session for the owner's own Claude on one app, as one role, at most an hour. */
+    appSession(o: { email: string; name: string; app: string; role: string }): { token: string; origin: string; expires_at: string } {
+      for (const [k, s] of appSessions) if (s.until <= now()) appSessions.delete(k);
+      const token = `ahqs_${randomBytes(32).toString("base64url")}`;
+      const until = now() + APP_SESSION_MS;
+      appSessions.set(sha256(token), { ...o, until });
+      return { token, origin: appSessionOrigin(o.app), expires_at: new Date(until).toISOString() };
+    },
+    /**
+     * The relay of the owner's own Claude (/mcp/apps/<app>/…) to the gate as <app>.app-session.internal: the request as it came,
+     * minus the Board's credentials and anything AidenHQ-named but the session's token. The gate decides.
+     */
+    relay(http: Http, gateUrl: string) {
+      const HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "authorization", "content-length"]);
+      const go = async (req: Request, params: Record<string, string>) => {
+        const app = params.app ?? "";
+        if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(app)) return hidden();
+        const u = new URL(req.url);
+        const headers = new Headers();
+        for (const [k, v] of req.headers) if (!HOP.has(k) && (!k.startsWith("x-aidenhq-") || k === "x-aidenhq-app-session")) headers.set(k, v);
+        headers.set("host", `${app}.app-session.internal`);
+        const path = `/${params["*"] ?? ""}${u.search}`;
+        try {
+          const r = await fetch(new URL(path, gateUrl), { method: req.method, headers, redirect: "manual", ...(req.method === "GET" ? {} : { body: req.body, duplex: "half" }) });
+          return new Response(r.body, { status: r.status, headers: r.headers });
+        } catch (e) {
+          return new Response(`the gate isn't reachable (${e instanceof Error ? e.message : String(e)})\n`, { status: 502 });
+        }
+      };
+      for (const m of ["GET", "POST", "DELETE"] as const) http.route(m, "/mcp/apps/:app/*", go, { maxBody: 32 * 1024 * 1024, stream: true });
+    },
+    mount(http: Http) {
+      http.route("GET", "/v1/gate/routes", async (req) => (isGate(req) ? json(200, await gateTable(d)) : hidden()));
+      http.route("POST", "/v1/gate/who", async (req) => {
+        if (!isGate(req)) return hidden();
+        const q = await bodyOf(req, z.object({ host: z.string(), email: z.string().optional(), session: z.string().optional() }));
+        if (!q || (q.email === undefined) === (q.session === undefined)) return json(400, { why: "send host and one of email or session" });
+        const w = await whoIs(d, { host: q.host, ...(q.email !== undefined ? { email: q.email } : {}), ...(q.session !== undefined ? { session: q.session } : {}) });
+        return "status" in w ? json(w.status, { why: w.why }) : json(200, w);
+      });
+      http.route("POST", "/v1/gate/handoff", async (req) => {
+        if (!isGate(req)) return hidden();
+        const q = await bodyOf(req, z.object({ code: z.string().max(512), host: z.string(), state: z.string().regex(STATE) }));
+        if (!q) return json(400, { why: "send code, host and state" });
+        // One use: the code row goes in the same statement that reads it.
+        const { rows } = await d.store.pool.query(
+          "delete from core.gate_handoffs where code_hash = $1 and workspace_id = $2 returning user_id, host, state, expires_at > now() as live",
+          [sha256(q.code), d.ws],
+        );
+        const h = rows[0];
+        if (!h || !h.live || h.host !== q.host || h.state !== q.state) return json(403, { why: "this sign-in link is used, expired or for another host" });
+        const token = randomBytes(32).toString("base64url");
+        await d.store.pool.query("delete from core.gate_sessions where expires_at < now()");
+        await d.store.pool.query("insert into core.gate_sessions (token_hash, workspace_id, user_id, host, expires_at) values ($1, $2, $3, $4, $5)", [sha256(token), d.ws, h.user_id, q.host, new Date(now() + SESSION_MS)]);
+        return json(200, { token });
+      });
+      http.route("POST", "/v1/gate/sign-out", async (req) => {
+        if (!isGate(req)) return hidden();
+        const q = await bodyOf(req, z.object({ host: z.string(), session: z.string() }));
+        if (!q) return json(400, { why: "send host and session" });
+        await d.store.pool.query("delete from core.gate_sessions where token_hash = $1 and host = $2 and workspace_id = $3", [sha256(q.session), q.host, d.ws]);
+        return json(200, { ok: true });
+      });
+      http.route("POST", "/v1/gate/app-session", async (req) => {
+        if (!isGate(req)) return hidden();
+        const q = await bodyOf(req, z.object({ token: z.string(), app: z.string() }));
+        const s = q ? appSessions.get(sha256(q.token)) : undefined;
+        if (!q || !s || s.app !== q.app || s.until <= now()) return json(401, { why: "this app session has ended" });
+        return json(200, { email: s.email, name: s.name, role: s.role, origin: appSessionOrigin(s.app), until: s.until });
+      });
+      // The Board's side of a handoff: the signed-in owner or member gets a one-time code for one app host and browser.
+      http.route("GET", "/auth/app-handoff", async (req) => {
+        const u = new URL(req.url);
+        const to = u.searchParams.get("to") ?? "";
+        const state = u.searchParams.get("state") ?? "";
+        const next = u.searchParams.get("next") ?? "/";
+        let target: URL | undefined;
+        try {
+          target = new URL(to);
+        } catch {
+          target = undefined;
+        }
+        const t = await gateTable(d);
+        const site = target && Object.hasOwn(t.hosts, target.hostname) ? t.hosts[target.hostname] : undefined;
+        if (!target || !site || site.origin !== target.origin || target.pathname !== "/" || !STATE.test(state)) return new Response("bad request\n", { status: 400 });
+        const s = await d.session(req.headers.get("cookie") ?? "");
+        if (!s || s.workspace !== d.ws) {
+          // The Board's cookie is SameSite=Strict, so a redirect from an app host arrives without it: one same-site reload first.
+          if (u.searchParams.get("again") !== "1") {
+            u.searchParams.set("again", "1");
+            const here = `${u.pathname}${u.search}`;
+            return new Response(`<!doctype html><meta http-equiv="refresh" content="0;url=${here.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">\n`, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+          }
+          u.searchParams.delete("again");
+          return new Response(null, { status: 302, headers: { location: `/#/sign-in?next=${encodeURIComponent(`${u.pathname}${u.search}`)}`, "cache-control": "no-store" } });
+        }
+        const code = randomBytes(32).toString("base64url");
+        await d.store.pool.query("delete from core.gate_handoffs where expires_at < now()");
+        await d.store.pool.query("insert into core.gate_handoffs (code_hash, workspace_id, user_id, host, state, expires_at) values ($1, $2, $3, $4, $5, $6)", [sha256(code), d.ws, s.user, target.hostname, state, new Date(now() + HANDOFF_MS)]);
+        const back = `${site.origin}/.auth/handoff?${new URLSearchParams({ code, state, next })}`;
+        return new Response(null, { status: 302, headers: { location: back, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+      });
+    },
+  };
+}

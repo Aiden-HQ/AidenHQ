@@ -1,4 +1,4 @@
-import { boardRoutes, mountBoard, sseRoutes, startHub, startSearchIndexer, type SearchPorts, type SourcesPort, type StreamBus } from "../board/index.ts";
+import { boardRoutes, mountBoard, type AnyRoute, sseRoutes, startHub, startSearchIndexer, type SearchPorts, type SourcesPort, type StreamBus } from "../board/index.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
@@ -33,6 +33,8 @@ type Parts = {
   work: WorkDeps;
   secret(name: string): string;
   sources?: Pick<SourcesPort, "resync">;
+  // Routes other parts of the core serve on the Board (the apps gate's app_session).
+  routes?: AnyRoute[];
 };
 
 /** The Board on the kernel's listener: its routes, sign-in, sessions, the owner MCP's OAuth server and the live streams. */
@@ -59,6 +61,7 @@ export function startBoard(http: Http, p: Parts, o: BoardOpts): { close(): Promi
       },
     }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
+    ...(p.routes ?? []),
   ];
   mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes });
   return {

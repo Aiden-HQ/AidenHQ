@@ -47,13 +47,19 @@ const CATCH_ALL_BODY = 1024 * 1024;
 const NOT_STATIC = /^\/(?:api|v1|mcp|oauth2|\.well-known|c)\//;
 type Route = { method: string; parts: string[]; h: Handler; maxBody: number; stream: boolean };
 
-// `/c/:connection/auth/start`: a `:name` segment matches one non-empty path segment.
+// `/c/:connection/auth/start`: a `:name` segment matches one non-empty path segment; a last `*` matches the rest of the path
+// (one or more segments, kept encoded as sent) as `params["*"]`.
 function match(parts: string[], path: string): Record<string, string> | undefined {
   const segs = path.split("/");
-  if (segs.length !== parts.length) return undefined;
+  const rest = parts.at(-1) === "*";
+  if (rest ? segs.length < parts.length : segs.length !== parts.length) return undefined;
   const params: Record<string, string> = {};
   for (const [i, p] of parts.entries()) {
     const s = segs[i] ?? "";
+    if (rest && i === parts.length - 1) {
+      params["*"] = segs.slice(i).join("/");
+      break;
+    }
     if (p.startsWith(":")) {
       if (!s) return undefined;
       params[p.slice(1)] = decodeURIComponent(s);

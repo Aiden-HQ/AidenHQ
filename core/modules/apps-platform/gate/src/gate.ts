@@ -1,0 +1,320 @@
+// The apps gate (phase 3b Task 9; ported from the legacy modules/apps-platform/gate). Two doors, told apart by listener and by
+// the peer's network, never by Host or path:
+// - the visitor door (:3130, Caddy's only target for app hosts): a Host from the kernel's route table names the app; the visitor
+//   signs in (Cloudflare Access, a front door's header JWT, or an owner or member session handed over from the Board); the
+//   kernel resolves their role (blocked: 403); the app at its launcher address gets X-AidenHQ-Identity. A peer from the app
+//   network pool is refused here, and /apps/v1/* never passes, so no app reaches another app or the kernel through it.
+// - the app door (:3131, reached only from an app network): /apps/v1/* to the kernel with the app's own Authorization and the
+//   gate secret, and nothing else. The kernel's app caller route checks the app's token (core/src/modhost/apps.ts).
+// App sessions (<app>.app-session.internal, relayed by the kernel for the owner's own Claude) carry X-AidenHQ-App-Session,
+// which the kernel checks for that app. Every inbound identity header and auth cookie is stripped before an app sees anything.
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
+import { isIPv4 } from "node:net";
+import type { Duplex } from "node:stream";
+import { IDENTITY_HEADER, KeysUnavailable, mint, verifyFront, type FrontDoor, type Signer } from "./identity.ts";
+import { GATE_HEADER, KernelUnavailable, type Kernel, type Site, type Table } from "./kernel.ts";
+import { cookieName, cookies, forwardable, proxyHttp, proxyUpgrade, refuseSocket, STRIP } from "./proxy.ts";
+
+const APP_SESSION_HOST = /^([a-z0-9][a-z0-9-]{0,39})\.app-session\.internal$/;
+const APP_SESSION_HEADER = "x-aidenhq-app-session";
+const APP_SESSION_TOKEN = /^ahqs_[A-Za-z0-9_-]{43}$/;
+// The gate's own session cookie on an app host: host-only (__Host- forbids Domain), its own name so no Board cookie is touched.
+export const SESSION_COOKIE = "__Host-aidenhq-gate.session";
+// The handoff's browser binding (login CSRF): a random nonce set here and sent as `state`; the kernel binds the code to it.
+const STATE_COOKIE = "__Host-aidenhq-gate.state";
+const STATE = /^[0-9a-f]{32}$/;
+const STATE_CLEAR = `${STATE_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
+const SESSION_CLEAR = `${SESSION_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
+// Board and gate cookies (and a sign-in provider's): never to an app, and no app may set one.
+const AUTH_COOKIE = /^(__secure-|__host-)?(better-auth\.|aidenhq-)/i;
+const ENCODED = /%2e|%2f|%5c|\\/i;
+const LIVE = "/.aidenhq/live";
+const DOOR_ASK = "/.aidenhq/door-ask";
+const TOKEN = /^[A-Za-z0-9._~+/=-]{16,1024}$/;
+
+export type Pool = { a: number; b: number };
+/** LAUNCHER_APP_POOL's `a.b.0.0/16`: the launcher gives every app network a /28 from it. */
+export function parsePool(v: string): Pool {
+  const m = /^(\d{1,3})\.(\d{1,3})\.0\.0\/16$/.exec(v);
+  if (!m || Number(m[1]) > 255 || Number(m[2]) > 255) throw new Error(`"${v}" is not an a.b.0.0/16 pool`);
+  return { a: Number(m[1]), b: Number(m[2]) };
+}
+const inPool = (ip: string, p: Pool) => {
+  const v = ip.replace(/^::ffff:/, "");
+  return isIPv4(v) && v.startsWith(`${p.a}.${p.b}.`);
+};
+/** An app's address (`ip:port`) only when it lies inside the pool: the gate is never pointed at the host or a core service. */
+export function target(address: string | null, p: Pool): { host: string; port: number } | undefined {
+  const m = address ? /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(address) : null;
+  if (!m?.[1] || !inPool(m[1], p)) return undefined;
+  const port = Number(m[2]);
+  return port >= 1 && port <= 65535 ? { host: m[1], port } : undefined;
+}
+
+export const hostOf = (req: IncomingMessage) => String(req.headers.host ?? "").toLowerCase().replace(/:\d+$/, "");
+const peerOf = (req: IncomingMessage) => req.socket.remoteAddress ?? "";
+/** The one session cookie of `name`, or "" when the request carries none or several. */
+const cookieValue = (req: IncomingMessage, name: string) => {
+  const found = cookies(req).filter((c) => cookieName(c) === name);
+  return found.length === 1 ? (found[0] ?? "").slice(name.length + 1).trim() : "";
+};
+/** A same-host path to send a visitor back to, or "/". */
+export const localPath = (p: unknown) => {
+  if (typeof p !== "string" || /[\x00-\x20\x7f\\]/.test(p)) return "/";
+  try {
+    const u = new URL(p, "https://x");
+    return u.origin === "https://x" ? u.pathname + u.search + u.hash : "/";
+  } catch {
+    return "/";
+  }
+};
+const safeEqual = (a: string, b: string) => {
+  const x = Buffer.from(a), y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+/** Same-origin for a state-changing request or an upgrade: the exact origin of this host, else Sec-Fetch-Site. Sibling app hosts are same-site. */
+export function sameOrigin(req: IncomingMessage, origin: string) {
+  const o = req.headers.origin;
+  if (o !== undefined) return o === origin;
+  return req.headers["sec-fetch-site"] === "same-origin";
+}
+/** An app's Cache-Control made private: `public`, `private` and `s-maxage` go, a bare `private` leads, the rest is kept. */
+export const privateCache = (v: string | undefined) =>
+  ["private", ...(String(v ?? "").match(/(?:[^,"]|"[^"]*")+/g) ?? []).map((d) => d.trim()).filter((d) => d && !["public", "private", "s-maxage"].includes((d.split("=")[0] ?? "").trim().toLowerCase()))].join(", ");
+/** A Set-Cookie without any Domain attribute: host-only, so no app's cookie reaches a sibling host. */
+export const hostOnly = (c: string) => c.replace(/;\s*domain\s*=[^;]*/gi, "");
+/** The app's own Set-Cookies: never an auth cookie, always host-only. */
+const appCookies = (v: string | string[] | undefined) => [v ?? []].flat().filter((c) => !AUTH_COOKIE.test(cookieName(c))).map(hostOnly);
+/** Under the gate's own `/.<name>` prefix, judged on the normalised path; an encoded spelling counts too (and is refused). */
+const under = (norm: URL, raw: string, name: string) =>
+  norm.pathname === `/.${name}` || norm.pathname.startsWith(`/.${name}/`) || new RegExp(`(^|/)(\\.|%2e)${name}([/\\\\]|%2f|%5c|$)`, "i").test(raw);
+
+/** The request headers an app sees: no inbound identity, no front-door token, no auth cookie; the gate's token and forwarding. */
+export function upstreamHeaders(req: IncomingMessage, token: string, o: { upgrade: boolean; strip?: string; proto: string; host: string }): OutgoingHttpHeaders {
+  const h = forwardable(req.headers, o.upgrade);
+  for (const k of Object.keys(h)) if (STRIP.test(k) || k === o.strip || k === "x-forwarded-host" || k === "x-forwarded-proto" || k === "x-forwarded-for") delete h[k];
+  const kept = cookies(req).filter((c) => cookieName(c).toLowerCase() !== "cf_authorization" && !AUTH_COOKIE.test(cookieName(c)));
+  if (kept.length) h.cookie = kept.join("; ");
+  else delete h.cookie;
+  return { ...h, host: o.host, [IDENTITY_HEADER]: token, "x-forwarded-proto": o.proto, "x-forwarded-host": o.host };
+}
+
+type Refusal = { status: number; msg: string; location?: string; cookies?: string[] };
+type Pass = { app: string; at: { host: string; port: number }; token: string; host: string; proto: string; strip?: string };
+type Decision = { refuse: Refusal } | { handoff: URLSearchParams } | { signOut: true } | { pass: Pass };
+const no = (status: number, msg: string, extra: Omit<Refusal, "status" | "msg"> = {}): Decision => ({ refuse: { status, msg, ...extra } });
+export type Log = (o: Record<string, unknown>) => void;
+
+export type GateDeps = { kernel: Kernel; signer: () => Signer; pool: Pool; log?: Log; front?: (token: string, aud: string, f: FrontDoor) => Promise<string> };
+
+/** The visitor door (:3130). */
+export function createGate(d: GateDeps): Server {
+  const log = d.log ?? ((o) => console.log(JSON.stringify(o)));
+  const front = d.front ?? verifyFront;
+  const signFor = async (app: string, who: { email: string; name: string; role: string }, idp: string) => mint(d.signer(), app, { ...who, idp });
+
+  // The visitor's verified email from the front door the host needs (`login` access or header-jwt, or Access on a password host
+  // with an aud), undefined when none is needed, or a refusal.
+  async function frontEmail(req: IncomingMessage, t: Table, site: Site, host: string): Promise<{ email: string; idp: string } | Refusal | undefined> {
+    if (site.door) return undefined; // a door is the owner's, always by session
+    const jwt = t.login === "header-jwt";
+    if (!jwt && t.login !== "access" && !site.aud) return undefined;
+    const raw = jwt ? (t.identity ? req.headers[t.identity.header] : undefined) : req.headers["cf-access-jwt-assertion"];
+    try {
+      if (!site.aud) throw new Error("no aud for this host");
+      if (typeof raw !== "string" || !raw) throw new Error("no token");
+      const f: FrontDoor | undefined = jwt
+        ? t.identity && { issuer: t.identity.issuer, jwksUrl: t.identity.jwks_url, alg: "ES256", ...(t.identity.auth_method ? { authMethod: t.identity.auth_method } : {}) }
+        : t.access && { issuer: t.access.issuer, jwksUrl: t.access.certs_url, alg: "RS256" };
+      if (!f) throw new Error(`no ${t.login} settings`);
+      return { email: await front(raw, site.aud, f), idp: jwt ? "header-jwt" : "access" };
+    } catch (e) {
+      log({ msg: "denied", host, why: e instanceof Error ? e.message : String(e) });
+      if (e instanceof KeysUnavailable) return { status: 503, msg: "unavailable: can't verify sign-ins right now" };
+      return jwt ? { status: 401, msg: "unauthorized" } : { status: 403, msg: "forbidden" };
+    }
+  }
+
+  async function authorize(req: IncomingMessage, upgrade: boolean): Promise<Decision> {
+    const host = hostOf(req);
+    const url = String(req.url ?? "");
+    if (!url.startsWith("/")) return no(400, "bad request");
+    const raw = url.split("?")[0] ?? "";
+    let norm: URL;
+    try {
+      norm = new URL(`http://gate${url}`);
+    } catch {
+      return no(400, "bad request");
+    }
+    const read = req.method === "GET" || req.method === "HEAD";
+    const t = await d.kernel.table();
+    const sessionApp = APP_SESSION_HOST.exec(host)?.[1];
+    if (sessionApp) return appSession(req, t, sessionApp, { norm, raw, read, upgrade });
+    const site = Object.hasOwn(t.hosts, host) ? t.hosts[host] : undefined;
+    if (!site) return no(404, "not found");
+    const origin = site.origin;
+    const sessions = site.door === true || t.login === "password";
+
+    const fe = await frontEmail(req, t, site, host);
+    if (fe && "status" in fe) return { refuse: fe };
+
+    if (under(norm, raw, "auth")) {
+      if (ENCODED.test(raw)) return no(400, "bad request");
+      if (!sessions || upgrade) return no(404, "not found");
+      if (read && norm.pathname === "/.auth/handoff") return { handoff: norm.searchParams };
+      if (req.method === "POST" && norm.pathname === "/.auth/sign-out") return sameOrigin(req, origin) ? { signOut: true } : no(403, "forbidden: cross-origin");
+      return no(404, "not found");
+    }
+
+    // No session yet: a page load goes to the Board to sign in (or straight back with a code); anything else is refused.
+    const toSignIn = (clear: boolean): Decision => {
+      if (upgrade || !read) return no(401, "sign in first", clear ? { cookies: [SESSION_CLEAR] } : {});
+      const state = randomBytes(16).toString("hex");
+      const location = `${t.signin}/auth/app-handoff?${new URLSearchParams({ to: origin, state, next: url })}`;
+      return no(302, "sign in", { location, cookies: [`${STATE_COOKIE}=${state}; Path=/; Max-Age=300; Secure; HttpOnly; SameSite=Lax`, ...(clear ? [SESSION_CLEAR] : [])] });
+    };
+    const session = sessions ? cookieValue(req, SESSION_COOKIE) : "";
+    if (sessions && !TOKEN.test(session)) return toSignIn(false);
+    if (!sessions && !fe) return no(503, "unavailable: misconfigured"); // access and header-jwt hosts always verify a token above
+    const idp = sessions ? "password" : (fe?.idp ?? "access");
+    const who = await d.kernel.who({ host, idp, ...(sessions ? { session } : { email: fe?.email ?? "" }) });
+    if ("status" in who) {
+      log({ msg: "denied", host, why: who.why });
+      if (who.status === 401 && sessions) return toSignIn(true);
+      return no(who.status, who.why);
+    }
+
+    if (under(norm, raw, "aidenhq")) return no(404, "not found"); // the gate's own paths on an app host (the app's intake joins in E2c)
+    if ((upgrade || !read) && !sameOrigin(req, origin)) return no(403, "forbidden: cross-origin");
+    const at = Object.hasOwn(t.apps, site.app) ? target(t.apps[site.app]?.address ?? null, d.pool) : undefined;
+    if (!at) return no(503, "unavailable: this app isn't running");
+    return { pass: { app: site.app, at, token: await signFor(site.app, who, idp), host, proto: new URL(origin).protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}) } };
+  }
+
+  // <app>.app-session.internal: the owner's own Claude, relayed by the kernel; the session token names the person and role.
+  async function appSession(req: IncomingMessage, t: Table, app: string, r: { norm: URL; raw: string; read: boolean; upgrade: boolean }): Promise<Decision> {
+    const token = req.headers[APP_SESSION_HEADER];
+    if (typeof token !== "string" || !APP_SESSION_TOKEN.test(token)) return no(401, "unauthorized: no app session");
+    const s = await d.kernel.appSession({ token, app });
+    if (!s) return no(401, "unauthorized: this app session has ended: call app_session again");
+    if (under(r.norm, r.raw, "auth") || under(r.norm, r.raw, "aidenhq")) return no(404, "not found");
+    if ((r.upgrade || !r.read) && req.headers.origin !== undefined && req.headers.origin !== s.origin) return no(403, "forbidden: cross-origin");
+    const at = Object.hasOwn(t.apps, app) ? target(t.apps[app]?.address ?? null, d.pool) : undefined;
+    if (!at) return no(404, "not found: the app isn't running");
+    return { pass: { app, at, token: await signFor(app, s, "app-session"), host: new URL(s.origin).host, proto: "https" } };
+  }
+
+  const plain = (res: ServerResponse, status: number, msg: string, headers: OutgoingHttpHeaders = {}) =>
+    void res.writeHead(status, { "content-type": "text/plain", "cache-control": "no-store", ...headers }).end(`${msg}\n`);
+
+  async function handoff(req: IncomingMessage, res: ServerResponse, q: URLSearchParams) {
+    const code = q.get("code") ?? "";
+    const state = q.get("state") ?? "";
+    const clear = { "set-cookie": [STATE_CLEAR] };
+    if (!code || code.length > 512 || !STATE.test(state)) return plain(res, 400, "bad request", clear);
+    const mine = cookies(req).filter((c) => cookieName(c) === STATE_COOKIE).map((c) => c.slice(STATE_COOKIE.length + 1).trim());
+    if (mine.length !== 1 || !safeEqual(mine[0] ?? "", state)) {
+      log({ msg: "handoff refused", host: hostOf(req), why: "state mismatch" });
+      return plain(res, 403, mine.length ? "forbidden: this sign-in didn't start in this browser; open the app again" : "forbidden: this browser kept no sign-in cookie for this app (Safari keeps none on http://localhost: use Chrome or Firefox)", clear);
+    }
+    const token = await d.kernel.redeem({ code, host: hostOf(req), state });
+    if (!token || !TOKEN.test(token)) return plain(res, 403, "forbidden: this sign-in link is used or expired; open the app again", clear);
+    plain(res, 302, "signed in", { location: localPath(q.get("next")), "set-cookie": [`${SESSION_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax`, STATE_CLEAR], "referrer-policy": "no-referrer" });
+  }
+
+  async function signOut(req: IncomingMessage, res: ServerResponse) {
+    const session = cookieValue(req, SESSION_COOKIE);
+    if (session) await d.kernel.signOut({ host: hostOf(req), session });
+    plain(res, 303, "signed out", { "set-cookie": [SESSION_CLEAR], location: "/" });
+  }
+
+  const answer = (res: ServerResponse, r: Refusal) =>
+    plain(res, r.status, r.msg, { ...(r.location ? { location: r.location } : {}), ...(r.cookies ? { "set-cookie": r.cookies } : {}) });
+
+  async function serve(req: IncomingMessage, res: ServerResponse) {
+    const path = String(req.url ?? "").split("?")[0];
+    if (path === LIVE) return plain(res, 200, "aidenhq-gate");
+    if (inPool(peerOf(req), d.pool)) return plain(res, 403, "forbidden: apps call the gate on its app door");
+    if (path === "/apps/v1" || path?.startsWith("/apps/v1/")) return plain(res, 404, "not found");
+    if (path === DOOR_ASK && req.method === "GET") {
+      // Caddy's on-demand TLS asks before ordering a certificate: only for a host the table names.
+      const domain = (new URL(`http://gate${req.url}`).searchParams.get("domain") ?? "").toLowerCase();
+      const t = await d.kernel.table();
+      return Object.hasOwn(t.hosts, domain) ? plain(res, 200, "ok") : plain(res, 404, "not found");
+    }
+    const a = await authorize(req, false);
+    if ("refuse" in a) return answer(res, a.refuse);
+    if ("handoff" in a) return handoff(req, res, a.handoff);
+    if ("signOut" in a) return signOut(req, res);
+    const p = a.pass;
+    proxyHttp(req, res, { host: p.at.host, port: p.at.port, method: req.method, path: req.url, headers: upstreamHeaders(req, p.token, { upgrade: false, proto: p.proto, host: p.host, ...(p.strip ? { strip: p.strip } : {}) }) }, (h: IncomingHttpHeaders) => {
+      delete h["set-auth-token"];
+      // Every answer here is one signed-in person's: private, so no shared cache keeps it.
+      h["cache-control"] = privateCache(h["cache-control"]);
+      delete h["cdn-cache-control"];
+      delete h["cloudflare-cdn-cache-control"];
+      const kept = appCookies(h["set-cookie"]);
+      if (kept.length) h["set-cookie"] = kept;
+      else delete h["set-cookie"];
+    });
+  }
+
+  async function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
+    socket.on("error", () => socket.destroy());
+    if (inPool(peerOf(req), d.pool)) return refuseSocket(socket, 403, "forbidden");
+    const path = String(req.url ?? "").split("?")[0];
+    if (path === "/apps/v1" || path?.startsWith("/apps/v1/")) return refuseSocket(socket, 404, "not found");
+    const a = await authorize(req, true);
+    if (!("pass" in a)) return refuseSocket(socket, "refuse" in a ? a.refuse.status : 404, "refuse" in a ? a.refuse.msg : "not found");
+    const p = a.pass;
+    proxyUpgrade(socket, head, { host: p.at.host, port: p.at.port, method: req.method, path: req.url, headers: upstreamHeaders(req, p.token, { upgrade: true, proto: p.proto, host: p.host, ...(p.strip ? { strip: p.strip } : {}) }) }, (r) => {
+      let s = `HTTP/1.1 ${r.statusCode ?? 101} ${r.statusMessage ?? "Switching Protocols"}\r\n`;
+      for (let i = 0; i < r.rawHeaders.length; i += 2) {
+        const k = r.rawHeaders[i] ?? "", v = r.rawHeaders[i + 1] ?? "";
+        if (k.toLowerCase() === "set-cookie") {
+          if (AUTH_COOKIE.test(cookieName(v))) continue;
+          s += `${k}: ${hostOnly(v)}\r\n`;
+        } else s += `${k}: ${v}\r\n`;
+      }
+      return `${s}\r\n`;
+    });
+  }
+
+  const unavailable = (e: unknown) => (e instanceof KernelUnavailable ? "unavailable: the gate can't reach AidenHQ right now" : "unavailable: the gate failed to answer");
+  const server = createServer((req, res) => {
+    serve(req, res).catch((e: unknown) => {
+      log({ msg: "request failed", err: String(e) });
+      if (res.headersSent) res.destroy();
+      else plain(res, 503, unavailable(e));
+    });
+  });
+  server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    upgrade(req, socket, head).catch((e: unknown) => {
+      log({ msg: "upgrade failed", err: String(e) });
+      refuseSocket(socket, 503, unavailable(e));
+    });
+  });
+  return server;
+}
+
+/** The app door (:3131): an app's calls to /apps/v1/* go to the kernel with its own Authorization and the gate secret, nothing else. */
+export function createAppDoor(d: { kernel: string; secret: () => string; pool: Pool }): Server {
+  const k = new URL(d.kernel);
+  const server = createServer((req, res) => {
+    const path = String(req.url ?? "").split("?")[0] ?? "";
+    if (!inPool(peerOf(req), d.pool)) return void res.writeHead(403, { "content-type": "text/plain" }).end("forbidden: the app door is for apps\n");
+    if (!path.startsWith("/apps/v1/") || ENCODED.test(path) || path.includes("/../") || path.endsWith("/..")) return void res.writeHead(404, { "content-type": "text/plain" }).end("not found\n");
+    const h: OutgoingHttpHeaders = { host: k.host, [GATE_HEADER]: d.secret() };
+    for (const name of ["authorization", "content-type", "content-length", "accept"]) {
+      const v = req.headers[name];
+      if (v !== undefined) h[name] = v;
+    }
+    proxyHttp(req, res, { host: k.hostname, port: Number(k.port) || 80, method: req.method, path: req.url, headers: h });
+  });
+  server.on("upgrade", (_req: IncomingMessage, socket: Duplex) => refuseSocket(socket, 404, "not found"));
+  return server;
+}
+
+export { GATE_HEADER, type Kernel };
+export type { Site, Table };

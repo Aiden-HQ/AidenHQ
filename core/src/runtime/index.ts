@@ -5,7 +5,7 @@ import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import type { HostPorts } from "../loop/index.ts";
 import { refuse, type Actor, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { appSources, mountAppCalls, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { appSources, createGate, mountAppCalls, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { applySchema, connectAccount, disconnectAccount, dueSources, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
@@ -15,6 +15,7 @@ import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptB
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import { bindSourceHostFns, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { startBoard, type BoardOpts } from "./board.ts";
+import { appSessionRoute } from "./gate.ts";
 
 export type { BoardOpts } from "./board.ts";
 
@@ -75,6 +76,9 @@ type CoreDeps = {
   // Module subscriber code and `calls` lists for a build without the module host (tests, with `sources`, whose workspace
   // they serve); absent, the host's.
   consumer?: Pick<ConsumerPorts, "subscribers" | "callsOf">;
+  // The apps gate (core/modules/apps-platform/gate), with the module host: `appOrigin` is AIDENHQ_APP_ORIGIN (each exposed
+  // app's door, `{app}` in an origin; absent, no doors) and `url` the gate's visitor door the app-session relay reaches.
+  appsGate?: { appOrigin?: string; url?: string };
   // Seconds.
   decisionExpiry?: number;
   deliveryExpiry?: number;
@@ -290,10 +294,18 @@ export async function startCore(
   const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
   const http = listen ? startHttp({ ...listen, ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}) }) : undefined;
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session });
-  if (http && host) {
+  const gate = http && host && deps.modules
+    ? createGate({ store, ws: host.registry.ws, vault: deps.modules.vault, signin: () => deps.board?.origin ?? http.url, ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) })
+    : undefined;
+  if (http && gate) {
+    gate.mount(http);
+    gate.relay(http, deps.appsGate?.url ?? "http://gate:3130");
+  }
+  if (http && host && gate) {
     const ws = host.registry.ws;
     mountAppCalls(http, {
       apps: host.apps,
+      fromGate: gate.isGate,
       ws,
       store,
       access: async (connection, tool) => {
@@ -316,7 +328,7 @@ export async function startCore(
     if (host) bindSourceHostFns(host, { ...sd, ws: runSources.ws, holder: listeners.holder, reader });
     if (http) mountWebhooks(http, { ...sd, ws: runSources.ws, vault: runSources.vault });
   }
-  const board = http && deps.board ? startBoard(http, { store, identity, settings, view, writes, billing, work, secret: deps.secret, ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
+  const board = http && deps.board ? startBoard(http, { store, identity, settings, view, writes, billing, work, secret: deps.secret, ...(gate && host ? { routes: [appSessionRoute({ store, ws: host.registry.ws, gate })] } : {}), ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
   return {
     store,
     identity,
