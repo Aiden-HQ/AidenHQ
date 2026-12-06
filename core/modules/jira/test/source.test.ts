@@ -96,3 +96,28 @@ test("a site the account cannot reach fails loudly", () =>
     expect((await w.scopes()).find((s) => s.scope === "issues")?.last_error).toContain("can't reach https://nowhere.atlassian.net");
     expect(await w.rows("issue")).toEqual([]);
   }), 120_000);
+
+test("an issue whose changelog failed is read again by the next pass", () => {
+  let failed = false;
+  return withWorld(
+    suite,
+    async (w, v) => {
+      v.fill(3);
+      await w.connect();
+      await w.settle();
+      await w.advance(20 * MIN);
+      await w.advance(20 * MIN);
+      expect(failed).toBe(true);
+      expect((await w.rows("issue_changelog_sync")).map((r) => r.issue_key)).toEqual(["BULK-1", "BULK-2", "BULK-3"]);
+    },
+    {
+      wrap: (vendor) => (tool, args) => {
+        if (tool === "listJiraIssueChangelogs" && args.issueIdOrKey === "BULK-2" && !failed) {
+          failed = true;
+          throw new Error("rate limited");
+        }
+        return vendor(tool, args);
+      },
+    },
+  );
+}, 120_000);

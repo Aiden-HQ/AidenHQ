@@ -54,6 +54,18 @@ export function searchPage(result: unknown): { issues: Issue[]; next?: string } 
   return { issues, ...(a.data.nextPageToken && !a.data.isLast ? { next: a.data.nextPageToken } : {}) };
 }
 
+/** A search answer's issue keys, strictly: an entry without a key fails the pass, so a record that cannot be read is never taken for one Jira no longer returns. */
+export function searchKeys(result: unknown): { keys: string[]; next?: string } {
+  const a = SearchAnswer.safeParse(toolData("Jira search", result));
+  if (!a.success) throw new Error(`unexpected Jira search response: ${JSON.stringify(result).slice(0, 200)}`);
+  const keys = a.data.issues.map((i) => {
+    const k = z.looseObject({ key: z.string() }).safeParse(i);
+    if (!k.success) throw new Error("a Jira search result has no issue key");
+    return k.data.key;
+  });
+  return { keys, ...(a.data.nextPageToken && !a.data.isLast ? { next: a.data.nextPageToken } : {}) };
+}
+
 function plain(v: unknown): string | null {
   if (v == null) return null;
   if (typeof v === "string") return v;

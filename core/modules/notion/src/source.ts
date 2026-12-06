@@ -13,7 +13,7 @@ const WATCH = 50;
 // A pass reads this many comment sets at most; the rest follow on the next passes.
 const COMMENT_READS = 100;
 // How the connector or Notion says a tool isn't in this connection (a workspace admin's selected list, or a grant).
-const UNAVAILABLE = /doesn't offer|does not offer|unknown tool|no such tool|tool .*not (found|available|enabled|listed)|not in this connection|isn't granted|not granted|forbidden/i;
+const UNAVAILABLE = /doesn't offer|does not offer|unknown tool|no such tool|tool .*not (found|available|enabled|listed)|not in this connection|isn't granted|not granted|is not offered|gone upstream|forbidden/i;
 
 const PAGE: Table = {
   name: "page", key: ["page_id"],

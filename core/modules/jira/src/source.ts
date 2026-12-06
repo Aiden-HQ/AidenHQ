@@ -5,7 +5,7 @@
 // returns), `confluence`, and one-time `history:<project>` walks. No LLM: ingest is code. Confluence page summaries are not ingest; their
 // columns are declared and left to the summaries routine.
 import { capText, readOwn, readTool, USERS, type FetchFrom, type HostApi, type Item, type Json, type Page, type Row, type ScopeDecl, type SourceDecl, type SourceImpl, type Table, z } from "@aidenhq/core-sdk";
-import { ChangelogPage, changeRows, confluencePage, DAY, fieldsFor, iso, siteCloudId, fieldsKey, issueRow, learnFields, listOf, MINUTE, pageRow, peopleOf, searchPage, toolData, type FieldIds, type Issue } from "./map.ts";
+import { ChangelogPage, changeRows, confluencePage, DAY, fieldsFor, iso, siteCloudId, fieldsKey, issueRow, learnFields, listOf, MINUTE, pageRow, peopleOf, searchKeys, searchPage, toolData, type FieldIds, type Issue } from "./map.ts";
 
 const CONNECTION = "jira";
 const FEATURES = ["apps-platform"];
@@ -14,6 +14,8 @@ const OVERLAP_MS = 2 * HOUR;
 const PAGE = 50;
 const EPOCH = "1970-01-01T00:00:00.000Z";
 const FIELD_TTL_MS = DAY;
+// A pass lasts at most this long (the runner's own budget).
+const PASS_MS = 10 * MINUTE;
 const EMAIL_RETRY_MS = 7 * DAY;
 const EMAIL_REFRESH_MS = 30 * DAY;
 const EMAILS_PER_PASS = 50;
@@ -315,7 +317,9 @@ export function jira(o: JiraOptions = {}): SourceImpl {
     const { ids, set } = await discoverFields(ctx, state, now().getTime());
     if (ids.failed) throw new Error("sprint and story-point fields not discovered; the changelog queue waits");
     const resumed = "page" in from && from.page !== undefined;
-    const skipped = resumed ? z.array(z.string()).catch([]).parse(state.skip) : [];
+    // The keys skipped earlier in this pass; a pass that failed leaves them behind, and the next one (later than a pass lasts) reads them again.
+    const kept = z.object({ at: z.number(), keys: z.array(z.string()) }).safeParse(state.skip);
+    const skipped = resumed && kept.success && now().getTime() - kept.data.at < PASS_MS ? [...kept.data.keys] : [];
     const batch = z
       .array(z.object({ key: z.string(), source_updated_at: z.coerce.date().nullable(), first: z.boolean() }))
       .parse(await readOwn(ctx, "changelog_queue", [fieldsKey(ids), skipped]));
@@ -344,7 +348,7 @@ export function jira(o: JiraOptions = {}): SourceImpl {
       // A pause between issues: the backfill reads thousands of changelogs one call each, and Atlassian's per-user rate limit is not published.
       if (pace) await new Promise((res) => setTimeout(res, pace));
     }
-    return more(items, from, "live", "queue", { ...set, skip: skipped });
+    return more(items, from, "live", "queue", { ...set, skip: { at: kept.success && skipped.length ? kept.data.at : now().getTime(), keys: skipped } });
   }
 
   // `firstRead`: the issue's changelog was never read, so its whole history is baseline; otherwise an entry's own time decides.
@@ -361,7 +365,13 @@ export function jira(o: JiraOptions = {}): SourceImpl {
 
   // Issues updated in the last 30 days that Jira no longer returns are marked deleted (no delete signal). Deletes are rare: an empty or short answer (paging not followed, a permission change) must not tombstone the site.
   async function reconcile(ctx: HostApi): Promise<Page> {
-    const live = new Set((await searchAll(ctx, "updated >= -30d ORDER BY updated ASC", ["updated"], "compact")).map((i) => i.key));
+    const live = new Set<string>();
+    for (let next: string | undefined; ; ) {
+      const p = searchKeys(await call(ctx, "searchJiraIssuesUsingJql", { jql: "updated >= -30d ORDER BY updated ASC", fields: ["updated"], maxResults: PAGE, view: "compact", ...(next ? { nextPageToken: next } : {}) }));
+      for (const k of p.keys) live.add(k);
+      next = p.next;
+      if (!next) break;
+    }
     const ours = (await readOwn(ctx, "recent_issues", [new Date(now().getTime() - 28 * DAY).toISOString()])).map((r) => String(r.key));
     const gone = ours.filter((k) => !live.has(k));
     if (ours.length && (!live.size || gone.length > Math.max(5, ours.length * 0.1))) throw new Error(`delete check refused: ${gone.length} of ${ours.length} recent issues missing from Jira's answer (${live.size} returned)`);
