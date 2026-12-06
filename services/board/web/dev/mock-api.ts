@@ -411,7 +411,7 @@ const filedAt = (h: Hire) => hireMock.filed.get(h.id)?.at ?? 0;
 const hired = (h: Hire) => (mock.welcome ? h.key === "chief-of-staff" : h.team) || (filedAt(h) > 0 && Date.now() - filedAt(h) > 5_000);
 /** A source is connected: every flow with ?connected=1, only Google with ?google=1. */
 const sourceDone = (m: string) => mock.connected || (mock.google && m === "google") || flows().flows.some((f) => f.module === m && f.done);
-const hireRow = (h: Hire) => { const { first: _f, team: _t, ...row } = h; const on = hired(h); return { ...row, onTeam: on, sources: row.connections, connections: row.connections.filter((m) => !sourceDone(m)) }; };
+const hireRow = (h: Hire) => { const { first: _f, team: _t, ...row } = h; const on = hired(h); return { ...row, onTeam: on, ready: row.connections.length > 0 && row.connections.every(sourceDone), connections: row.connections.filter((m) => !sourceDone(m)) }; };
 const teammates = () => {
   const rows = HIRE.map(hireRow);
   const avail = HIRE.filter((h) => !hired(h));
@@ -433,7 +433,7 @@ const gsView = () => {
   const g = mock.gs;
   const model = g !== "fresh" && g !== "wait";
   // As src/teammates.ts `recommended`: the lowest `first` among teammates that read something and have every source connected.
-  const ready = HIRE.filter((h) => !h.browse).map(hireRow).filter((r) => r.sources.length > 0 && r.connections.length === 0).sort((a, b) => (HIRE.find((h) => h.ref === a.ref)!.first ?? 1e9) - (HIRE.find((h) => h.ref === b.ref)!.first ?? 1e9) || a.job.localeCompare(b.job));
+  const ready = HIRE.filter((h) => !h.browse).map(hireRow).filter((r) => r.ready).sort((a, b) => (HIRE.find((h) => h.ref === a.ref)!.first ?? 1e9) - (HIRE.find((h) => h.ref === b.ref)!.first ?? 1e9) || a.job.localeCompare(b.job));
   const row = ready[0];
   const started = !!row && (g === "done" || g === "look" || (hireMock.trials.has(row.ref) && g !== "wait"));
   const state = (id: string, done: boolean) => ({ id, state: done ? "done" : gsMock.skipped.has(id) ? "skipped" : "todo" });

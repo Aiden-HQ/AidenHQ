@@ -63,14 +63,14 @@ export interface HireRow {
   requires: string[];
   /** The setup flows (module names) its module and what it requires still need. */
   connections: string[];
-  /** Every module with a setup flow among its module and what it requires (done or not): what it reads. None: it reads nothing outside. */
-  sources: string[];
+  /** It reads at least one source the owner connects (a module with a setup flow that fills the warehouse) and every such source, among its module and what it requires, is connected. */
+  ready: boolean;
 }
 export type TrialState = "none" | "running" | "done" | "failed";
 export interface TrialView { state: TrialState; found: { identifier: string; title: string; labels: string[] }[] }
 
 type CatalogTeammate = { key: string; name: string; job: string; sample: string; description?: string; department?: string; face?: string | FaceKit | null; first?: number | null };
-export type HireCatalogRow = { name: string; enabled?: boolean; marketplace?: string; browse?: boolean; requires?: string[]; agents?: string[]; routines?: string[]; teammates?: CatalogTeammate[] };
+export type HireCatalogRow = { name: string; enabled?: boolean; /** Declares a setup flow and warehouse sources: an account of the owner's the teammates read. */ source?: boolean; marketplace?: string; browse?: boolean; requires?: string[]; agents?: string[]; routines?: string[]; teammates?: CatalogTeammate[] };
 export type HireGrants = { agents?: Record<string, { key: string; roles?: string[] }>; routine_keys?: Record<string, string> } | null;
 
 type TeammatesDeps = {
@@ -115,7 +115,7 @@ export function createTeammates(d: TeammatesDeps) {
     const { compiled, catalog } = d.sources();
     const states = flows ? await d.flowStates().catch(() => []) : [];
     const open = new Set(states.filter((f) => !f.done).map((f) => f.module));
-    const withFlow = new Set(states.map((f) => f.module));
+    const done = new Set(states.filter((f) => f.done).map((f) => f.module));
     const rank = (m: HireCatalogRow) => (from(m) === OFFICIAL ? "0" : from(m) === "local" ? "1" : `2${from(m)}`);
     return catalog.filter((m) => m.name !== "kernel").sort((a, b) => rank(a).localeCompare(rank(b))).flatMap((m) => (m.teammates ?? []).map((t) => {
       const id = moduleId(m);
@@ -124,17 +124,12 @@ export function createTeammates(d: TeammatesDeps) {
         module: m.name, id, ref: `${id}:${t.key}`, marketplace: from(m), browse: Boolean(m.browse), onTeam: onTeam(compiled, m, t.key), pending: Boolean(d.store.meta(`${PENDING}${id}:${t.key}`)) && !d.store.meta(`${STARTED}${id}:${t.key}`),
         face: faceOf(t.key, t.face, Boolean(m.browse)), requires: m.requires ?? [],
         connections: closureOf(catalog, m).map((x) => x.name).filter((n) => open.has(n)),
-        sources: closureOf(catalog, m).map((x) => x.name).filter((n) => withFlow.has(n)),
+        // A declared source stays visible when its module is off (it has no live flow then): unconnected until its flow is done.
+        ready: (() => { const src = closureOf(catalog, m).filter((x) => x.source); return src.length > 0 && src.every((x) => x.enabled && done.has(x.name)); })(),
         ...(t.first ? { first: t.first } : {}),
       } as HireRow & { first?: number };
     }));
   }
-  /** The teammate onboarding recommends: the available one with the lowest `first`, else the first by job; null when all are hired. */
-  const firstOf = (list: (HireRow & { first?: number })[]) => {
-    const free = list.filter((r) => !r.onTeam);
-    const ranked = free.filter((r) => r.first).sort((a, b) => a.first! - b.first!);
-    return (ranked[0] ?? [...free].sort((a, b) => a.job.localeCompare(b.job))[0])?.ref ?? null;
-  };
   /** Who builds a new teammate: the agent holding grants role `kernel.architect`, by its compiled name and face. */
   const builder = () => {
     const { compiled, grants } = d.sources();
@@ -229,7 +224,7 @@ export function createTeammates(d: TeammatesDeps) {
     {
       method: "GET",
       path: /^\/api\/teammates$/,
-      handle: async () => { const list = await rows(); return { rows: list.map(({ first: _f, ...r }: HireRow & { first?: number }) => r), first: firstOf(list), builder: builder() }; },
+      handle: async () => { const list = await rows(); return { rows: list.map(({ first: _f, ...r }: HireRow & { first?: number }) => r), first: (await recommended())?.ref ?? null, builder: builder() }; },
     },
     {
       // Set up a teammate whose module is on: its third-party routines resumed (only paused ones), then its trial run once per reservation.
@@ -273,7 +268,7 @@ export function createTeammates(d: TeammatesDeps) {
   async function recommended(prefer?: string): Promise<HireRow | null> {
     const list = (await rows()).filter((r) => !r.browse) as (HireRow & { first?: number })[];
     const chosen = prefer ? list.find((r) => r.ref === prefer) : undefined;
-    const ready = list.filter((r) => r.sources.length > 0 && r.connections.length === 0);
+    const ready = list.filter((r) => r.ready);
     const ranked = ready.filter((r) => r.first).sort((a, b) => a.first! - b.first!);
     // Else the first by job whose start hasn't run (hired or not), else one that did: the step is done then.
     const byJob = [...ready].sort((a, b) => a.job.localeCompare(b.job));

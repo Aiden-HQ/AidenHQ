@@ -302,7 +302,7 @@ describe("mcp end to end", () => {
   it("onboarding's account routes answer through the MCP: the hiring list, and the push test through one channel only", async () => {
     const hiring = (await call("teammates", {})).json.result.structuredContent;
     // Its handles come back bare, to pass straight to set_up_teammate and change_settings; a listing's words stay fenced.
-    expect([hiring.first, hiring.teammates[0].teammate_ref, hiring.teammates[0].module]).toEqual(["jira@acme:scout", "jira@acme:scout", "jira@acme"]);
+    expect([hiring.first, hiring.teammates[0].teammate_ref, hiring.teammates[0].module]).toEqual([null, "jira@acme:scout", "jira@acme"]);
     expect(hiring.teammates[0].job).toMatch(/^<untrusted-data/);
     // Its short name works as it always did, and so does the module id.
     expect((await call("notify_test", { transport: "telegram" })).json.result.structuredContent).toMatchObject({ sent: true });

@@ -32,8 +32,9 @@ const t = (key: string, name: string, job: string, first: number | null = null) 
 const catalog: HireCatalogRow[] = [
   { name: "kernel", enabled: true, teammates: [] },
   { name: "chief-of-staff", enabled: true, agents: ["chief-of-staff"], routines: ["daily-brief"], teammates: [t("chief-of-staff", "Aiden", "Chief of staff")] },
-  { name: "intake", enabled: true, agents: ["inbox-agent", "notes"], routines: ["inbox-scan", "inbox-lookback", "notes-scan"], teammates: [t("notes", "Nora", "Note taker")] },
-  { name: "open-loops", enabled: true, requires: ["intake"], agents: ["open-loops"], routines: ["open-loops-sweep"], teammates: [t("open-loops", "Tess", "Follow-up chaser", 1)] },
+  { name: "slack", enabled: true, source: true, teammates: [] },
+  { name: "intake", enabled: true, source: true, agents: ["inbox-agent", "notes"], routines: ["inbox-scan", "inbox-lookback", "notes-scan"], teammates: [t("notes", "Nora", "Note taker")] },
+  { name: "open-loops", enabled: true, requires: ["intake", "slack"], agents: ["open-loops"], routines: ["open-loops-sweep"], teammates: [t("open-loops", "Tess", "Follow-up chaser", 1)] },
   { name: "twin", marketplace: "acme", browse: true, enabled: false, agents: ["scout"], teammates: [t("scout", "Scout", "Weather watcher")] },
 ];
 const ids: Record<string, string> = { "open-loops-sweep": "r1", "inbox-scan": "r2", "inbox-lookback": "r3", "notes-scan": "r4", "daily-brief": "r5" };
@@ -63,13 +64,13 @@ const call = (method: string, path: string, body?: unknown, as = who("owner")) =
 };
 
 describe("teammates", () => {
-  it("lists every catalog teammate with its ref, recommends the lowest `first`, and runs only its trial", async () => {
+  it("lists every catalog teammate with its ref, recommends none before a source is connected, and runs only its trial", async () => {
     const list = await call("GET", "/api/teammates");
     expect(list.rows.map((r: { ref: string }) => r.ref)).toEqual(["chief-of-staff:chief-of-staff", "intake:notes", "open-loops:open-loops", "twin@acme:scout"]);
     const tess = list.rows.find((r: { key: string }) => r.key === "open-loops");
     expect([tess.onTeam, tess.connections]).toEqual([true, ["intake"]]);
     expect(list.rows.find((r: { browse: boolean }) => r.browse).onTeam).toBe(false);
-    expect(list.first).toBe("twin@acme:scout"); // the only one not on the team
+    expect(list.first).toBeNull(); // no teammate has its sources connected yet: the owner MCP is told the same as Home
     await expect(call("POST", `/api/teammates/${encodeURIComponent("open-loops:open-loops")}/start`, {}, who("pat", false))).rejects.toThrow(/only the owner/);
 
     const started = await call("POST", `/api/teammates/${encodeURIComponent("open-loops:open-loops")}/start`, {});
@@ -91,7 +92,7 @@ describe("teammates", () => {
   it("derives Get started from the instance's own state, keeps only the owner's choices, and a start is queued until it runs", async () => {
     // A fresh install: its own store, so nothing here was started by the test above.
     const store2 = new Store(":memory:");
-    let flows = [{ module: "intake", done: false }];
+    let flows = [{ module: "intake", done: false }, { module: "slack", done: false }];
     const fresh = createTeammates({ pc, store: store2, states, sources: () => ({ compiled: compiled as never, catalog, grants }), flowStates: async () => flows });
     let model = { ready: false, model_state: "ready" };
     const accounts = { modelReady: async () => model } as never;
@@ -108,11 +109,11 @@ describe("teammates", () => {
     expect(gs.steps.find((s: { id: string }) => s.id === "teammate").state).toBe("todo");
 
     // The `first` teammate still needs a source: a hired teammate whose sources are connected is offered instead.
-    flows = [{ module: "intake", done: true }, { module: "open-loops", done: false }];
+    flows = [{ module: "intake", done: true }, { module: "slack", done: false }];
     expect((await fresh.recommended())?.ref).toBe("intake:notes");
 
     // Fresh: no model, the key waits, the lowest-`first` teammate whose sources are connected is the one offered, no channel chosen.
-    flows = [{ module: "intake", done: true }];
+    flows = [{ module: "intake", done: true }, { module: "slack", done: true }];
     gs = await read();
     expect(gs.phase).toBe("open");
     expect(gs.steps).toEqual([{ id: "model", state: "todo" }, { id: "teammate", state: "todo" }, { id: "reach", state: "todo" }]);
