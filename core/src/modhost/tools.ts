@@ -209,7 +209,7 @@ export function createToolHost(d: Deps): ToolHost {
   // labelled error. A tool refused for every account (not offered, not connected) is that refusal.
   const readIn = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds): Promise<ToolResult> => {
     const o = owner(c.connection);
-    const named = isMap(c.args) && c.args.account !== undefined;
+    const named = c.account !== undefined || (isMap(c.args) && c.args.account !== undefined);
     if (!o || named || o.c.accounts !== "many" || !o.c.tools.sweep?.includes(c.tool)) return readOne(ref, c, b);
     // A vendor tool whose own `account` is not the kernel's selector could not be pointed at each account.
     if (o.c.transport.kind === "mcp") {

@@ -8,7 +8,6 @@ import { capText, readOwn, readSetting, readTool, USERS, type FetchFrom, type Ho
 import { ChangelogPage, changeRows, confluencePage, DAY, fieldsFor, iso, siteCloudId, fieldsKey, issueRow, learnFields, listOf, MINUTE, pageRow, peopleOf, searchKeys, searchPage, toolData, type FieldIds, type Issue } from "./map.ts";
 
 const CONNECTION = "jira";
-const FEATURES = ["apps-platform"];
 const HOUR = 3_600_000;
 const OVERLAP_MS = 2 * HOUR;
 const PAGE = 50;
@@ -74,8 +73,8 @@ const PAGE_T: Table = {
 const common = "baseline, first_seen_at, ingested_at, seq";
 export const decl: SourceDecl = {
   name: "jira",
-  // Nothing here is read by a feature module: every stream is the bulk-ingest toggle's (or an enabled app's), people apart.
-  tables: [ISSUE, PAGE_T, SPRINT, { ...USERS, requiredBy: FEATURES }, BOARD, BOARD_SPRINT, ISSUE_CHANGE, CHANGELOG_SYNC],
+  // Nothing here is read by a feature module: every stream, people included, is the bulk-ingest toggle's (or an enabled app's).
+  tables: [ISSUE, PAGE_T, SPRINT, USERS, BOARD, BOARD_SPRINT, ISSUE_CHANGE, CHANGELOG_SYNC],
   views: [
     {
       name: "issues",

@@ -45,3 +45,25 @@ test("with only the apps platform enabled, people are kept and no table else", (
     // Events for subscribers do not depend on which tables are kept.
     expect((await w.events()).map((e) => `linear:${String(e.source_id)}`).sort()).toEqual(golden.events);
   }, { bulk: false }), 120_000);
+
+test("a rejected page token restarts the walk with no gap or duplicate", () => {
+  let rejected = false;
+  return withWorld(
+    suite,
+    async (w, v) => {
+      await suite.play(w, v);
+      expect(rejected).toBe(true);
+      expect((await w.rows("issue")).length).toBe(4);
+      expect((await w.events()).map((e) => `linear:${String(e.source_id)}`).sort()).toEqual(golden.events);
+    },
+    {
+      wrap: (vendor) => (tool, args) => {
+        if (tool === "list_issues" && args.cursor !== undefined && !rejected) {
+          rejected = true;
+          throw new Error("Invalid cursor: expired");
+        }
+        return vendor(tool, args);
+      },
+    },
+  );
+}, 120_000);

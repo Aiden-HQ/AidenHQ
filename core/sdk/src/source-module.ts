@@ -38,6 +38,8 @@ const From = z.union([
 ]);
 const Fetch = Scoped.extend({ from: From, mode: z.enum(["live", "history"]), state: z.record(z.string(), JsonSchema).default({}) });
 
+const REJECTED_TOKEN = /(invalid|expired|unknown|malformed|bad)[^.]{0,30}(cursor|page ?token|continuation)|(cursor|page ?token|continuation)[^.]{0,30}(invalid|expired|not (valid|recognized)|malformed)/i;
+
 const nameOf = (rest: string) => {
   const dot = rest.indexOf(".");
   return dot > 0 ? { source: rest.slice(0, dot), op: rest.slice(dot + 1) } : { source: rest, op: "" };
@@ -63,6 +65,8 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
         try {
           return { page: await impl.fetch(a, a.from, a.mode, a.state, ctx) } satisfies FetchResult;
         } catch (err) {
+          // A vendor that refuses the page token it handed out is a dead cursor, as the runner repairs it; any other failure retries.
+          if ("page" in a.from && a.from.page !== undefined && err instanceof Error && REJECTED_TOKEN.test(err.message)) return { cursorInvalid: true } satisfies FetchResult;
           if (err instanceof CursorInvalid) return { cursorInvalid: true } satisfies FetchResult;
           if (err instanceof RateLimited) return { rateLimited: err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs } } satisfies FetchResult;
           throw err;

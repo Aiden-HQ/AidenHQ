@@ -162,7 +162,8 @@ export function linear(now: () => Date = () => new Date()): SourceImpl {
             at: c.created_at,
             table: "comment",
             row: { comment_id: c.comment_id, issue_id: i.issue_id, identifier: i.identifier, team: i.team, author_id: c.author_id, author: c.author, body: c.body, created_at: c.created_at, url: c.url },
-            ...(live && !byOwner ? { events: [commentEvent(i, c, owner)] } : {}),
+            // News is a comment made inside this read's window and after the connect: an issue newly relevant to the owner brings its older discussion to the warehouse alone.
+            ...(live && !byOwner && Date.parse(c.created_at) >= Math.max(Date.parse(from.since), baselineAt ?? 0) ? { events: [commentEvent(i, c, owner)] } : {}),
           });
         }
       }
