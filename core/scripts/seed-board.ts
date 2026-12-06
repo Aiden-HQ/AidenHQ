@@ -1,11 +1,13 @@
 // Neutral fixtures for the Board's dev loop (`bun run dev:board`): Alex at Acme, a small team, and work in every state the
 // Board shows. Everything goes through the core's own entries or the Board's routes, so the shapes are the real ones.
 import { setTimeout as sleep } from "node:timers/promises";
-import type { TaskId } from "../src/kinds/index.ts";
+import { z } from "zod";
+import { TaskId } from "../src/kinds/index.ts";
 import { close, createAgent, createTask, recur, type AttemptCtx } from "../src/work/index.ts";
 import type { World } from "../test/fixture.ts";
 
-export type State = "fresh" | "empty" | "full";
+export const STATES = ["fresh", "empty", "full"] as const;
+type State = (typeof STATES)[number];
 type Post = (path: string, body: unknown) => Promise<unknown>;
 
 const never = () => new Promise<never>(() => undefined);
@@ -13,6 +15,9 @@ const never = () => new Promise<never>(() => undefined);
 export async function seedBoard(w: World, state: State, post: Post) {
   const agent = (key: string, name: string, model = "~deepseek/deepseek-flash-latest") => w.tx((x) => createAgent(x, { key, name, model }));
   const aiden = await agent("chief-of-staff", "Aiden");
+  // Aiden's standing chat, as setup gives the front agent one: Ask Aiden's composer needs it in every state.
+  const chat = await w.task(aiden, { title: "Chat with Aiden" });
+  await w.q("update core.agents set chat_task = $2 where id = $1", [aiden, chat]);
   if (state === "fresh") return;
   const researcher = await agent("assistant", "Researcher");
   const intake = await agent("inbox-agent", "Intake");
@@ -69,7 +74,7 @@ export async function seedBoard(w: World, state: State, post: Post) {
   await w.tx((x) => recur(x, digest, { cron: "0 9 * * 1", tz: "Europe/London", by: w.owner }));
 
   // A finished owner task for Since and Done.
-  const done = (await post("/api/tasks", { title: "Send the signed NDA", assignee: "me", bucket: "today" })) as { id: TaskId };
+  const done = z.object({ id: TaskId }).parse(await post("/api/tasks", { title: "Send the signed NDA", assignee: "me", bucket: "today" }));
   await w.tx((x) => close(x, done.id, "done", w.owner));
 
   await sleep(500);
