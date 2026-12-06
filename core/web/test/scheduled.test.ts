@@ -1,0 +1,91 @@
+// Tasks › Scheduled (web/src/Scheduled.tsx): Run now makes one request id per press and resends it on a retry, so a dropped
+// answer never starts a second task; Pause is a live save of the schedule's `paused` field on its own revision.
+import { afterEach, describe, expect, it, vi } from "bun:test";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { ScheduledView } from "../src/Scheduled";
+import type { ScheduledRow } from "../src/kernel-ops";
+import { stubGlobal, unstubAllGlobals } from "./stubs";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+class FakeEventSource {
+  static readonly CLOSED = 2;
+  readyState = 0;
+  onerror: (() => void) | null = null;
+  constructor(readonly url: string) {}
+  addEventListener() {}
+  close() {}
+}
+
+const row: ScheduledRow = {
+  id: "11111111-1111-4111-8111-111111111111",
+  agent: { key: "aiden", name: "Aiden" },
+  title: "Daily brief",
+  cron: "0 8 * * 1-5",
+  tz: "UTC",
+  nextRunAt: "2026-12-08T08:00:00Z",
+  lastRunAt: null,
+  paused: false,
+  task: null,
+  revs: { paused: 3, cron: 0, tz: 0 },
+};
+const board = { buckets: { triage: [], today: [], tomorrow: [], later: [], backlog: [] }, work: [], done: [], schedules: [row], assignees: [], labels: [], projects: [], asOf: "2026-12-07T08:00:00Z", timezone: "UTC", timeFormat: "24h", agentsActive: 0, spend: null };
+const reply = (status: number, body: unknown) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
+
+let root: Root | undefined;
+afterEach(() => {
+  act(() => root?.unmount());
+  root = undefined;
+  document.body.innerHTML = "";
+  unstubAllGlobals();
+});
+
+async function mount(post: (path: string, body: unknown) => ReturnType<typeof reply>) {
+  const posts: { path: string; body: unknown }[] = [];
+  stubGlobal("EventSource", FakeEventSource);
+  stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    if (!init?.method || init.method === "GET") return path === "/api/board" ? reply(200, board) : reply(404, { code: "not_found", why: path });
+    const body: unknown = JSON.parse(String(init.body));
+    posts.push({ path, body });
+    return post(path, body);
+  }));
+  const el = document.createElement("div");
+  document.body.append(el);
+  root = createRoot(el);
+  await act(async () => root!.render(createElement(ScheduledView, { onSignIn: () => {} })));
+  await settle();
+  return { el, posts };
+}
+const settle = async () => {
+  for (let i = 0; i < 4; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 10))));
+};
+const button = (el: HTMLElement, name: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === name)!;
+const requestOf = (b: unknown) => (typeof b === "object" && b !== null && "request" in b ? b.request : undefined);
+
+describe("Scheduled", () => {
+  it("Run now resends the same request id after a failed answer, and a new press gets a new one", async () => {
+    let fail = true;
+    const { el, posts } = await mount(() => (fail ? reply(502, {}) : reply(200, { task: "t1" })));
+    await act(async () => button(el, "Run now").click());
+    await settle();
+    expect(el.textContent).toContain("answered 502");
+    fail = false;
+    await act(async () => button(el, "Run now").click());
+    await settle();
+    expect(el.textContent).toContain("Started.");
+    await act(async () => button(el, "Run now").click());
+    await settle();
+    const ids = posts.filter((p) => p.path.endsWith("/run")).map((p) => requestOf(p.body));
+    expect(ids).toHaveLength(3);
+    expect(ids[1]).toBe(ids[0]);
+    expect(ids[2]).not.toBe(ids[0]);
+  });
+
+  it("Pause saves the schedule's paused field on its revision", async () => {
+    const { el, posts } = await mount(() => reply(200, { revision: "r1", rev: { [`schedule:${row.id}:paused`]: 4 } }));
+    await act(async () => button(el, "Pause").click());
+    await settle();
+    expect(posts).toEqual([{ path: "/api/settings", body: { changes: [{ subject: { kind: "schedule", schedule: row.id, field: "paused" }, value: true, base: 3 } ] } }]);
+  });
+});
