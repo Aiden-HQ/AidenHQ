@@ -19,6 +19,7 @@ const text = z.string().min(1).max(512);
 /**
  * What the kernel authorizes. `exp` is epoch milliseconds. `signature` is the exact text the tool's signed field must
  * end with (the template rendered for the write's signer): the template is a live setting the adapter cannot know.
+ * `owner` marks the owner's own action (a setup button), whose signed field carries the owner's words unsigned.
  */
 export const SendAuth = z.strictObject({
   workspace: text,
@@ -29,6 +30,7 @@ export const SendAuth = z.strictObject({
   digest: z.string().regex(/^[0-9a-f]{64}$/),
   exp: z.number().int().positive(),
   signature: z.string().max(1_024),
+  owner: z.literal(true).optional(),
 });
 export type SendAuth = z.infer<typeof SendAuth>;
 
@@ -88,7 +90,7 @@ export function verifySend(pub: KeyObject, call: { tool: string; args: unknown; 
   if (a.workspace !== o.workspace || a.connection !== o.connection || a.tool !== call.tool) return { ok: false, why: "altered" };
   if (o.now >= a.exp) return { ok: false, why: "expired" };
   if (argsDigest(call.args) !== a.digest) return { ok: false, why: "altered" };
-  if (o.signs !== undefined) {
+  if (o.signs !== undefined && !a.owner) {
     const signed: unknown = call.args !== null && typeof call.args === "object" ? Object.getOwnPropertyDescriptor(call.args, o.signs)?.value : undefined;
     if (typeof signed !== "string" || !a.signature.trim() || !endsSigned(a.signature, signed)) return { ok: false, why: "no_agent_signature" };
   }

@@ -138,7 +138,9 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
       .update(canonical({ connection: row.connection, tool: row.tool, account: undefined, args: row.args, rendered: undefined }))
       .digest("hex");
     if (digest !== row.digest) return { error: "the write changed after it was recorded: nothing was sent" };
-    // The signer the write was signed as (writes' `request`), so the adapter checks the signed field independently.
+    // The signer the write was signed as (writes' `request`), so the adapter checks the signed field independently; an
+    // owner's own action carries the owner's words unsigned (writes' `unattended`), and its token says so.
+    const owner = row.agent === null && row.origin?.kind === "owner";
     const name = row.agent ?? (row.origin?.kind === "module" && row.origin.module ? row.origin.module : SYSTEM_SIGNER);
     const token = signSendAuth(privateKey(), {
       workspace: o.ws,
@@ -149,6 +151,7 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
       digest: argsDigest(row.args),
       exp: now() + SEND_AUTH_TTL_MS,
       signature: agentSignature(o.signature(o.ws), name),
+      ...(owner ? { owner: true } : {}),
     });
     return { at, row, token, bearer: bearer(at.service) };
   }
@@ -200,7 +203,8 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
       if (!r.sent) return { outcome: "failed", error: r.error };
       if ("error" in r) return settle(w, `the adapter's answer was lost: ${r.error}`);
       const a = SendAnswer.safeParse(answerText(r.result));
-      if (!a.success) return { outcome: "unknown", why: "the adapter's answer could not be read" };
+      // An answer that isn't one (an error result for args the schema rejected before the handler ran): the ledger settles it.
+      if (!a.success) return settle(w, "the adapter's answer could not be read");
       switch (a.data.outcome) {
         case "delivered":
           return { outcome: "delivered", result: a.data.result };
