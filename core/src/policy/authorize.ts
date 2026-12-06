@@ -21,11 +21,18 @@ const toolInput = (tool: z.infer<typeof Tool> | undefined) => ({
 // A tool the vendor changed under its declaration is held off until the vendor or the module catches up.
 const disabledTool = (why: string): Refused => ({ kind: "refused", code: "tool_refuses", why });
 const stale: Refused = { kind: "refused", code: "stale_authority", why: "this attempt no longer holds the task" };
-const off: Refused = { kind: "refused", code: "not_granted", why: "the owner disabled this connection" };
-// The owner's off switch on a connection holds for every grant on it.
+const off: Refused = { kind: "refused", code: "not_granted", why: "the owner disabled this connection or its module" };
+// The owner's off switch on a connection, or on the module that owns it, holds for every grant on it.
 // The row is locked whatever its status, so a disable that races a claim waits for it or is seen.
-const disabled = async (tx: Tx, ws: WorkspaceId, connection: string) =>
-  (await tx.query("select status from core.connections where workspace_id = $1 and name = $2 for share", [ws, connection])).rows[0]?.status === "disabled";
+const disabled = async (tx: Tx, ws: WorkspaceId, connection: string) => {
+  const { rows } = await tx.query(
+    `select c.status = 'disabled' or coalesce(not m.enabled, false) as off from core.connections c
+     left join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module
+     where c.workspace_id = $1 and c.name = $2 for share of c`,
+    [ws, connection],
+  );
+  return rows[0]?.off === true;
+};
 
 // The only caller of `check`: everything it decides on is read fresh and share-locked in the caller's transaction, so a
 // revocation either commits first and is seen, or waits until the caller's write is claimed.

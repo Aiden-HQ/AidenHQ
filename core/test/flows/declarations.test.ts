@@ -238,6 +238,25 @@ test("a switched-off module's routine files nothing and keeps its row", async ()
   expect(await x.q("select 1 from core.tasks")).toHaveLength(1);
 }, 60_000);
 
+test("a switched-off module's agents stop and its connections refuse", async () => {
+  h = await world({ local: root({ kit }) });
+  const x = h;
+  const bot = await agentId(x, "kit-bot");
+  const other = await x.agent("other");
+  await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'kit', 'kit_list')", [x.ws, other]);
+  const seen: unknown[] = [];
+  x.bodies.set(other, async (ctx) => (seen.push(await ctx.tool("list", { connection: "kit", tool: "kit_list", args: {} })), {}));
+  await x.db.owner.tx((tx) => tx.query("update core.modules set enabled = false where workspace_id = $1 and name = 'kit'", [x.ws]));
+  await x.host.reconcile();
+  await x.settled(await x.task(other));
+  expect(seen[0]).toMatchObject({ kind: "refused", code: "not_granted" });
+  // Its agent keeps `enabled` (a settings value) and is refused while the module is off.
+  expect((await x.q("select enabled from core.agents where id = $1", [bot]))[0]?.enabled).toBe(true);
+  const task = await x.task(bot);
+  await x.settled(task);
+  expect(x.calls.get(bot) ?? 0).toBe(0);
+}, 60_000);
+
 test("a contribution reaches only its point's module, and a bad one names its contributor", async () => {
   h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
   const bound = (c: string) => ({ bound: { connection: c, account: "default" } });

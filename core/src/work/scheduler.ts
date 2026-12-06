@@ -41,6 +41,8 @@ const filedSql = (why: Why) =>
 
 // A schedule whose module is switched off files nothing (its rows stay, so switching the module on resumes it).
 const MODULE_ON = "not exists (select 1 from core.modules m where m.workspace_id = s.workspace_id and m.name = s.module and not m.enabled)";
+// A connection whose module is switched off is not met, whatever its own status.
+const CONN_ON = "not exists (select 1 from core.modules m where m.workspace_id = c.workspace_id and m.name = c.module and not m.enabled)";
 
 // Taken before any schedule row is read or locked, by owing and filing alike.
 const lockDeclarations = (w: W) => w.tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [w.ws]);
@@ -55,7 +57,7 @@ async function fileOwed(w: W): Promise<number> {
   const { rows } = await w.tx.query(
     `select id, agent_id, key, task_template, owed from core.schedules s where workspace_id = $1 and cardinality(owed) > 0 and not paused
        and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and a.enabled) and ${MODULE_ON}
-       and not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected'))
+       and not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected' and ${CONN_ON}))
      order by id for update`,
     [w.ws],
   );
@@ -129,7 +131,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
         const locked = await w.tx.query("select * from core.schedules where workspace_id = $1 and id = $2 and next_at <= $3 for update skip locked", [w.ws, r.id, now]);
         if (!locked.rowCount) return;
         const s = Schedule.parse(locked.rows[0]);
-        const unmet = await w.tx.query("select 1 from unnest($2::text[]) n where not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = n and c.status = 'connected')", [w.ws, s.needs]);
+        const unmet = await w.tx.query(`select 1 from unnest($2::text[]) n where not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = n and c.status = 'connected' and ${CONN_ON})`, [w.ws, s.needs]);
         const enabled = await w.tx.query(`select 1 from core.agents a, core.schedules s where a.workspace_id = $1 and a.id = $2 and a.enabled and s.workspace_id = $1 and s.id = $3 and ${MODULE_ON}`, [w.ws, s.agent_id, s.id]);
         const files = !s.paused && !unmet.rowCount && Boolean(enabled.rowCount);
         // Day fields match the way the schedule parser writes them: a day of the month AND a weekday both.

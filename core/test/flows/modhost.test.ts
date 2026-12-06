@@ -49,7 +49,8 @@ test("a module switched off stops serving, and switched on serves again", async 
   await x.host.reconcile();
   expect(x.host.workers.workerOf("probe")).toBeUndefined();
   expect(await probe(x, [])).toMatchObject({ error: "refused" });
-  expect(await probeTools(x)).toEqual([]);
+  // Its tool rows (and their drift holds) stay; policy refuses its connection while it is off.
+  expect(await probeTools(x)).toEqual(tools);
   // Its own rows stay: switching it on publishes it again on its folder.
   expect(await x.q("select state, enabled from core.modules where name = 'probe'")).toEqual([{ state: "loaded", enabled: false }]);
   await turn(x, "probe", true);
@@ -63,7 +64,6 @@ test("a module switched off before the start never runs", async () => {
   h = await hostWorld({ off: ["probe"] });
   expect(h.host.loaded()).not.toContain("probe");
   expect(h.host.workers.workerOf("probe")).toBeUndefined();
-  expect(await probeTools(h)).toEqual([]);
   expect(await h.q("select state, enabled from core.modules where name = 'probe'")).toEqual([{ state: "loaded", enabled: false }]);
   await h.db.owner.tx((tx) => tx.query("update core.modules set enabled = true where workspace_id = $1 and name = 'probe'", [h?.ws]));
   await h.host.reconcile();

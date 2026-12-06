@@ -17,9 +17,9 @@ export type Registry = {
   ws: WorkspaceId;
   modules: Map<string, LoadedModule>;
   refused: Map<string, string>;
-  // Modules read whose switch is off (`core.modules.enabled`), and each module's `source` as last loaded.
+  // Modules read whose switch is off (`core.modules.enabled`), and every module folder with the digest last read there.
   off: Map<string, LoadedModule>;
-  sources: Map<string, string>;
+  folders: Map<string, { dir: string; tier: Tier; digest: string }>;
   // Only a connection an official module declares `attests: true` can carry owner authority.
   attests(connection: string): boolean;
   ownerOf(connection: string): LoadedModule | undefined;
@@ -287,67 +287,77 @@ async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: T
   });
 }
 
-// A module switched off keeps its rows (schedules, agents, grants, connections) and serves nothing: its tools,
-// prompts, labels and contributions go, and switching it on publishes them again. Its schedules file nothing meanwhile
-// (work/scheduler.ts).
+// A module switched off keeps its rows (schedules, agents, grants, connections, tools with their drift holds) and
+// serves nothing: policy refuses its connections and agents, its schedules file nothing, and its prompts, labels and
+// contributions go until switching it on publishes them again.
 async function switchOff(tx: Tx, ws: WorkspaceId, name: string) {
-  await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
   await tx.query("delete from core.module_prompts where workspace_id = $1 and module = $2", [ws, name]);
   await tx.query("delete from core.module_labels where workspace_id = $1 and module = $2", [ws, name]);
   await tx.query("delete from core.module_contributions where workspace_id = $1 and contributor = $2", [ws, name]);
 }
 
-const Switch = z.object({ name: z.string(), enabled: z.boolean(), source: z.unknown() });
+const Switch = z.object({ name: z.string(), enabled: z.boolean() });
 const switches = async (store: Store, ws: WorkspaceId) =>
-  (await store.pool.query("select name, enabled, source from core.modules where workspace_id = $1", [ws])).rows.map((r) => {
-    const x = Switch.parse(r);
-    return { name: x.name, on: x.enabled, source: JSON.stringify(x.source ?? null) };
-  });
+  (await store.pool.query("select name, enabled from core.modules where workspace_id = $1", [ws])).rows.map((r) => Switch.parse(r));
 
 /**
- * Makes the running modules match each module's switch and source (the host's answer to `module.changed`): one switched
- * off stops serving; one switched on, or one whose source changed, is read from its folder again and published, or
- * refused like at load. Returns whether anything changed. Fetching a new source into the folder is the updater's.
+ * Makes the running modules match each module's switch and folder (the host's answer to `module.changed`): one switched
+ * off stops serving; one switched on, or one whose folder's digest changed (a new source the updater put there), is read
+ * again and published in dependency order, or refused like at load. Returns whether anything changed.
  */
 export async function applySwitches(store: Store, reg: Registry, o: LoadOpts): Promise<boolean> {
   const ws = reg.ws;
   let changed = false;
-  for (const r of await switches(store, ws)) {
+  const rows = await switches(store, ws);
+  for (const r of rows) {
     const running = reg.modules.get(r.name);
-    if (!r.on) {
-      if (!running) continue;
-      reg.modules.delete(r.name);
-      reg.off.set(r.name, running);
-      await store.tx((tx) => switchOff(tx, ws, r.name));
-      changed = true;
-      continue;
-    }
-    const was = running ?? reg.off.get(r.name);
-    if (!was || (running && reg.sources.get(r.name) === r.source)) continue;
+    if (r.enabled || !running) continue;
+    reg.modules.delete(r.name);
+    reg.off.set(r.name, running);
+    await store.tx((tx) => switchOff(tx, ws, r.name));
     changed = true;
-    reg.sources.set(r.name, r.source);
+  }
+  const refuse = async (name: string, tier: Tier, why: string, digest: string) => {
+    reg.modules.delete(name);
+    reg.off.delete(name);
+    reg.refused.set(name, why);
+    await refuseModule(store, ws, name, tier, why, digest);
+  };
+  const fresh: LoadedModule[] = [];
+  for (const r of rows) {
+    const f = reg.folders.get(r.name);
+    if (!r.enabled || !f) continue;
+    let d: string | Refused;
+    try {
+      d = digestOf(f.dir);
+    } catch (err) {
+      d = { refused: err instanceof Error ? err.message : String(err) };
+    }
+    const digest = typeof d === "string" ? d : `refused:${d.refused}`;
+    const running = reg.modules.get(r.name);
+    const off = reg.off.get(r.name);
+    if (running ? running.digest === digest : !off && f.digest === digest) continue;
+    changed = true;
     let m: LoadedModule | Refused;
     try {
-      m = await readModule(was.dir, was.tier, o.bundles, o.sandbox);
+      m = off && off.digest === digest ? off : await readModule(f.dir, f.tier, o.bundles, o.sandbox);
     } catch (err) {
       m = { refused: err instanceof Error ? err.message : String(err) };
     }
-    const read = m;
-    const why = await (async () => {
-      if ("refused" in read) return read.refused;
-      const pub = await publishModule(store, ws, read, { ...o.decl, all: reg.modules, admitted: reg.modules, settled: true });
-      if ("refused" in pub) return pub.refused;
-      const prep = o.prepare ? await o.prepare(read) : pub;
-      return "refused" in prep ? prep.refused : undefined;
-    })();
-    reg.off.delete(r.name);
-    if (why === undefined && !("refused" in read)) {
-      reg.refused.delete(r.name);
-      reg.modules.set(r.name, read);
-    } else {
-      reg.modules.delete(r.name);
-      reg.refused.set(r.name, why ?? "refused");
-      await refuseModule(store, ws, r.name, was.tier, why ?? "refused", "refused" in read ? was.digest : read.digest);
+    f.digest = digest;
+    if ("refused" in m) await refuse(r.name, f.tier, m.refused, digest);
+    else if (m.name !== r.name) await refuse(r.name, f.tier, `manifest name ${m.name} differs from module ${r.name}`, digest);
+    else fresh.push(m);
+  }
+  const all = new Map([...reg.modules, ...fresh.map((m) => [m.name, m] as const)]);
+  for (const m of publishOrder(fresh)) {
+    const pub = await publishModule(store, ws, m, { ...o.decl, all, admitted: reg.modules, settled: true });
+    const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(m) : pub;
+    if ("refused" in prep) await refuse(m.name, m.tier, prep.refused, m.digest);
+    else {
+      reg.off.delete(m.name);
+      reg.refused.delete(m.name);
+      reg.modules.set(m.name, m);
     }
   }
   return changed;
@@ -418,6 +428,7 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     }
   };
   const read = new Map<string, LoadedModule>();
+  const folderOf = new Map<string, { dir: string; tier: Tier; digest: string }>();
   const refuse = async (name: string, tier: Tier, why: string, digest: string) => {
     refused.set(name, why);
     read.delete(name);
@@ -435,16 +446,16 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
       console.error(`modhost: ${f.dir} is not loaded: another module is already named ${name}`);
       continue;
     }
-    if (why) await refuse(name, f.tier, why, "name" in r ? r.digest : sha256(f.dir));
+    const digest = "name" in r ? r.digest : sha256(f.dir);
+    folderOf.set(name, { dir: f.dir, tier: f.tier, digest });
+    if (why) await refuse(name, f.tier, why, digest);
     else if ("name" in r) read.set(name, r);
   }
   // A module whose switch is off is read (so switching it on needs no restart) but never published or run.
   const off = new Map<string, LoadedModule>();
-  const sources = new Map<string, string>();
   for (const r of await switches(store, ws)) {
-    sources.set(r.name, r.source);
     const m = read.get(r.name);
-    if (r.on || !m) continue;
+    if (r.enabled || !m) continue;
     off.set(r.name, m);
     read.delete(r.name);
     await store.tx((tx) => switchOff(tx, ws, r.name));
@@ -497,7 +508,7 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     modules,
     refused,
     off,
-    sources,
+    folders: folderOf,
     attests: (c) => {
       const m = ownerOf(c);
       return m?.tier === "official" && m.manifest.connections?.[c]?.attests === true;

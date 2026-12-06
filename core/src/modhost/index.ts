@@ -276,18 +276,22 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   void toolHost.refresh();
 
   // The answer to `module.changed`: on every settings notify (and a reconnect), the running modules follow each module's
-  // switch and source, and the workers holding a changed module restart.
+  // switch and folder, and the workers holding a changed module restart.
   const reconcile = () => {
     const run = publishing.then(async () => {
       if (!(await applySwitches(store, registry, loadOpts))) return;
       skills = skillIndex();
       await workers.sync();
+      // A revision may move an MCP connection's endpoint: sessions open again against the live revision.
+      mcp.reset();
       void toolHost.refresh();
     });
     publishing = run.catch((err: unknown) => console.error("modhost: applying module switches failed", err));
     return run;
   };
-  const switchSub = store.listen("core_settings", { notify: () => void reconcile(), reconnected: () => void reconcile() });
+  const switchSub = await store.listen("core_settings", { notify: () => void reconcile(), reconnected: () => void reconcile() });
+  // A switch saved between the load and the listen is caught here.
+  void reconcile();
 
   const signin = signins({
     store,
@@ -332,7 +336,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       ops.set(prefix, rest);
     },
     async stop() {
-      await (await switchSub).close();
+      await switchSub.close();
       await publishing;
       signin.stop();
       await toolHost.stop();
