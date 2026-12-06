@@ -38,7 +38,9 @@ export const bare = (id: string) => id.replace(/-/g, "").toLowerCase();
 
 /** A Notion page url (`https://app.notion.com/p/<32 hex>?pvs=4`, or `.../Title-<32 hex>`) as the dashed page id. */
 export function idOfUrl(url: string | undefined): string | undefined {
-  const h = url?.split("?")[0]?.match(/([0-9a-f]{32})$/i)?.[1]?.toLowerCase();
+  let path: string | undefined;
+  try { path = url ? new URL(url).pathname : undefined; } catch { path = undefined; }
+  const h = path?.match(/([0-9a-f]{32})$/i)?.[1]?.toLowerCase();
   return h ? `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}` : undefined;
 }
 
@@ -89,9 +91,11 @@ export function commentsText(raw: string): string {
   let j: unknown;
   try { j = JSON.parse(raw); } catch { throw new ShapeError(`notion-get-comments: the answer isn't JSON (${raw.slice(0, 120)})`); }
   if (!j || typeof j !== "object" || Array.isArray(j)) throw new ShapeError("notion-get-comments: the answer isn't a JSON object");
-  const t = (j as { text?: unknown }).text;
-  if (t !== undefined && typeof t !== "string") throw new ShapeError("notion-get-comments: text isn't a string");
-  return t ?? "";
+  const o = j as { text?: unknown; suggested_edits_status?: unknown };
+  // A page with no discussions answers just `{ suggested_edits_status }`; anything else without `text` is not an answer to trust.
+  if (o.text === undefined && typeof o.suggested_edits_status !== "string") throw new ShapeError(`notion-get-comments: no text or suggested_edits_status (keys: ${Object.keys(o).join(", ")})`);
+  if (o.text !== undefined && typeof o.text !== "string") throw new ShapeError("notion-get-comments: text isn't a string");
+  return o.text ?? "";
 }
 
 export type CommentSignal = { hash: string; mentionsMe: boolean; ownerIn: boolean };

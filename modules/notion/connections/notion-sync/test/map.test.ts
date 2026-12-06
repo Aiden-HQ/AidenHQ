@@ -31,12 +31,15 @@ test("a comment that mentions the owner, or sits in their discussion, is news; a
 
 test("a recent page has no id, only its url; comments come as JSON whose text is the XML; an author's own url is not a mention", () => {
   // The shapes the live server answered (2026-12-06).
-  const recent = parseHits("notion-list-recent-pages", { results: [{ type: "page", url: "https://app.notion.com/p/ec6832ba5fc14ed9bfdb96d9c5efbeb6?pvs=204", title: "Marketing", icon: "🏠" }], nextCursor: "offset:10" });
-  expect(recent.hits[0]).toMatchObject({ id: "ec6832ba-5fc1-4ed9-bfdb-96d9c5efbeb6", title: "Marketing", type: "page" });
-  expect(idOfUrl("https://www.notion.so/Roadmap-9dfe7a43f75a443da405d7f1e1f5f696")).toBe("9dfe7a43-f75a-443d-a405-d7f1e1f5f696");
+  const recent = parseHits("notion-list-recent-pages", { results: [{ type: "page", url: "https://app.notion.com/p/aaaaaaaabbbbccccddddeeeeeeeeeeee?pvs=204", title: "Marketing", icon: "🏠" }], nextCursor: "offset:10" });
+  expect(recent.hits[0]).toMatchObject({ id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", title: "Marketing", type: "page" });
+  expect(idOfUrl("https://www.notion.so/Roadmap-aaaaaaaabbbbccccddddeeeeeeeeeeee")).toBe("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+  // The page path, never a block fragment.
+  expect(idOfUrl("https://www.notion.so/Roadmap-aaaaaaaabbbbccccddddeeeeeeeeeeee#11111111222233334444555555555555")).toBe("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
   expect(() => parseHits("notion-list-recent-pages", { results: [{ type: "page", title: "x" }] })).toThrow(ShapeError);
   expect(commentsText('{"suggested_edits_status":"upgrade_required"}')).toBe("");
+  expect(() => commentsText('{"message":"temporarily unavailable"}')).toThrow(ShapeError);
   expect(() => commentsText("<discussions/>")).toThrow(ShapeError);
-  const xml = commentsText(JSON.stringify({ text: '<comment by-you="true" user-url="user://705fd093-df5d-4050-9bb1-5e260011e636/hi@mudit.blog">mine</comment>' }));
-  expect(commentSignal(xml, "705fd093-df5d-4050-9bb1-5e260011e636")).toMatchObject({ mentionsMe: false, ownerIn: true });
+  const xml = commentsText(JSON.stringify({ text: '<comment by-you="true" user-url="user://11111111-2222-3333-4444-555555555555/sam@example.com">mine</comment>' }));
+  expect(commentSignal(xml, "11111111-2222-3333-4444-555555555555")).toMatchObject({ mentionsMe: false, ownerIn: true });
 });
