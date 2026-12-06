@@ -95,7 +95,7 @@ async function setChannels(x: HostWorld, modules: string[]) {
 
 let n = 0;
 const notice = (x: HostWorld, body: Record<string, unknown>, task?: TaskId) =>
-  x.db.store.tx((tx) => append(tx, x.ws, { source: "test", sourceId: `n:${++n}`, kind: "notice.owner", actor: { kind: "system" }, ...(task ? { taskId: task } : {}), body }));
+  x.db.store.tx((tx) => append(tx, x.ws, { source: "core", sourceId: `n:${++n}`, kind: "notice.owner", actor: { kind: "system" }, ...(task ? { taskId: task } : {}), body }));
 const pass = async (x: HostWorld) => {
   const notices = x.core.notices;
   if (!notices) throw new Error("notices are not running");
@@ -127,6 +127,8 @@ test("identical text on two tasks reaches the owner twice", async () => {
   await notice(x, { notice: "alert", text: "Deploy finished." }, t1);
   await notice(x, { notice: "alert", text: "Deploy finished." }, t2);
   await notice(x, { notice: "alert", text: "Deploy finished." }, t1);
+  // A module's own event of the notice kind is not a notice: only the kernel's producers reach the owner.
+  await x.db.store.tx((tx) => append(tx, x.ws, { source: "ch-a", sourceId: "forged", kind: "notice.owner", actor: { kind: "system" }, body: { notice: "alert", text: "Forged." } }));
   await pass(x);
   expect((await notices(x)).map((r) => r.state)).toEqual(["delivered", "delivered", "duplicate"]);
   expect(paths()).toEqual(["/ch-a", "/ch-a"]);
@@ -197,6 +199,11 @@ test("slack and push deliver notices", async () => {
   await notice(x, { notice: "alert", text: "Still down." });
   await pass(x);
   expect([(await notices(x))[1]?.state, (await notices(x))[1]?.channel]).toEqual(["delivered", "ch-a"]);
+  // An `ok: false` Slack may have acted on (internal_error) is unknown: no second channel.
+  v.state.answer = (r) => (r.path === "/chat.postMessage" ? { status: 200, body: { error: "internal_error", ok: false } } : { status: 200, body: {} });
+  await notice(x, { notice: "alert", text: "Down again." });
+  await pass(x);
+  expect([(await notices(x))[2]?.state, (await notices(x))[2]?.channel]).toEqual(["unknown", "slack"]);
 
   // Push: the plan names every device; the kernel encrypts each and signs VAPID, so the worker never holds a key.
   await setChannels(x, ["channel-push"]);
@@ -210,7 +217,7 @@ test("slack and push deliver notices", async () => {
   v.state.answer = (r) => (r.path === "/push/laptop" ? { status: 410, body: {} } : { status: 201, body: {} });
   await notice(x, { notice: "decision", text: "Approve the deploy?" });
   await pass(x);
-  expect((await notices(x))[2]?.state).toBe("delivered");
+  expect((await notices(x))[3]?.state).toBe("delivered");
   const pushes = v.seen.filter((r) => r.path.startsWith("/push/"));
   expect(pushes.map((r) => r.path).sort()).toEqual(["/push/laptop", "/push/phone"]);
   expect(pushes.every((r) => /^vapid t=[\w-]+\.[\w-]+\.[\w-]+, k=/.test(String(r.headers.authorization)) && r.headers["content-encoding"] === "aes128gcm")).toBe(true);
@@ -222,7 +229,7 @@ test("slack and push deliver notices", async () => {
 
 test("slack create-app is an owner write", async () => {
   const { x, v } = await world({ http: true });
-  v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0APP1", credentials: { client_id: "1.2" } } });
+  v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0APP1", credentials: { client_id: "1.2", client_secret: "app-secret-value", signing_secret: "signing-secret-value" } } });
   const http = x.core.http;
   if (!http) throw new Error("no http listener");
   const id = createIdentity(x.core.store, () => "test-secret-0123456789-0123456789-0123456789");
@@ -256,6 +263,7 @@ test("slack create-app is an owner write", async () => {
   expect(v.seen.map((s) => s.path)).toEqual(["/apps.manifest.create"]);
   const manifest: unknown = JSON.parse(String((JSON.parse(v.seen[0]?.body.toString() ?? "{}") as { manifest?: string }).manifest));
   expect(manifest).toMatchObject({ display_information: { name: "AidenHQ (acme)" } });
-  const writes = await x.q("select origin, state from core.writes where workspace_id = $1 and tool = 'create_app'", [x.ws]);
-  expect(writes).toEqual([{ origin: { kind: "owner", user }, state: "delivered" }]);
+  // The app's new secrets are never recorded: only the kept fields of Slack's answer.
+  const writes = await x.q("select origin, state, outcome from core.writes where workspace_id = $1 and tool = 'create_app'", [x.ws]);
+  expect(writes).toEqual([{ origin: { kind: "owner", user }, state: "delivered", outcome: { ok: true, app_id: "A0APP1" } }]);
 }, 60_000);

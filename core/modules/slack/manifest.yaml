@@ -153,11 +153,13 @@ connections:
         header: authorization
         secret: slack_live_bot_token
         prefix: "Bearer "
-    # Slack answers a refused call with 200 and `"ok": false`: nothing was posted.
+    # Slack answers every call with 200: `"ok": true` is the only proof it acted, and only the documented refusals
+    # below changed nothing (an `internal_error` may have posted).
+    delivered: '"ok"\s*:\s*true'
     no_effect:
       - status: [200]
-        error: '^\s*\{\s*"ok"\s*:\s*false'
-        doc: https://docs.slack.dev/apis/web-api/#responses
+        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|is_archived|msg_too_long|no_text|invalid_blocks|restricted_action|invalid_auth|not_authed|account_inactive|token_revoked|token_expired|missing_scope|user_not_found|cannot_dm_bot)"'
+        doc: https://docs.slack.dev/reference/methods/chat.postMessage/#errors
     tools:
       read: []
       write:
@@ -170,6 +172,9 @@ connections:
     sends:
       slack_post:
         signs: text
+        listed:
+          arg: channel
+          setting: slack_post_channels
         verify:
           format: json
           recipient:
@@ -198,10 +203,11 @@ connections:
         header: authorization
         secret: slack_config_token
         prefix: "Bearer "
+    delivered: '"ok"\s*:\s*true'
     no_effect:
       - status: [200]
-        error: '^\s*\{\s*"ok"\s*:\s*false'
-        doc: https://docs.slack.dev/apis/web-api/#responses
+        error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(invalid_manifest|invalid_auth|not_authed|token_revoked|token_expired|missing_scope)"'
+        doc: https://docs.slack.dev/reference/methods/apps.manifest.create/#errors
     tools:
       read: []
       write:
@@ -210,6 +216,8 @@ connections:
     sends:
       create_app:
         none: creates the owner's own Slack app from the shipped manifest; it messages no one
+        # The answer also carries the new app's secrets: only these fields are recorded.
+        keep: [ok, app_id, oauth_authorize_url]
         verify:
           format: json
 settings:

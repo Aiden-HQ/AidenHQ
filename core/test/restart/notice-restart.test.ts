@@ -19,7 +19,7 @@ async function setup() {
   return x;
 }
 const notice = (x: Gate, text: string) =>
-  x.db.store.tx((tx) => append(tx, x.ws, { source: "test", sourceId: `n:${text}`, kind: "notice.owner", actor: { kind: "system" }, body: { notice: "alert", text } }));
+  x.db.store.tx((tx) => append(tx, x.ws, { source: "core", sourceId: `n:${text}`, kind: "notice.owner", actor: { kind: "system" }, body: { notice: "alert", text } }));
 const noticeIn = (x: Gate, states: string[]) =>
   until(`a notice in ${states.join(" or ")}`, async () => (await x.q("select * from core.notices where state = any($1)", [states]))[0], 30_000);
 

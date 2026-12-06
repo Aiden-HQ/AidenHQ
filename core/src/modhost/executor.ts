@@ -220,6 +220,10 @@ export function createExecutor(d: Deps): Executor {
     return { url, headers: built.headers, body: built.body };
   }
 
+  // RFC 8030 / 8292: the push service refused the message (bad request, bad VAPID, too large, too many), so it was not
+  // queued for the device.
+  const PUSH_REFUSED = new Set([400, 401, 403, 413, 429]);
+
   // A notice to every device: each push stands alone, so one device that is gone (404/410, its subscription removed) or
   // down never makes the others' delivery uncertain. Delivered when any device took it; unknown when none did and one
   // may have; failed when none could have.
@@ -240,7 +244,9 @@ export function createExecutor(d: Deps): Executor {
         else if (res.status === 404 || res.status === 410) {
           await d.store.pool.query("delete from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, p.subscription]);
           why.push(`device ${p.subscription} is gone (${res.status}) and was removed`);
-        } else why.push(`device ${p.subscription} answered ${res.status}`);
+        } else if (PUSH_REFUSED.has(res.status)) why.push(`device ${p.subscription} answered ${res.status}`);
+        // Any other answer after the push left (a gateway's 502) may have been delivered.
+        else unsure = `device ${p.subscription} answered ${res.status} after the push left`;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (left) unsure = `device ${p.subscription} may have received it: ${msg}`;
@@ -347,13 +353,20 @@ export function createExecutor(d: Deps): Executor {
         const shown = redact(text).slice(0, 300);
         return i === 0 ? failed(`the vendor refused the write: ${shown}`) : { outcome: "unknown", why: `the vendor refused request ${i} after earlier ones took effect: ${shown}`, sent };
       }
+      // A success status is proof only when the body says so, for a vendor that declares how it does.
+      if (c.delivered && !new RegExp(c.delivered).test(text)) return { outcome: "unknown", why: `the vendor's answer to request ${i} does not say it acted: ${redact(text).slice(0, 300)}`, sent };
       try {
         answers.push(JSON.parse(text));
       } catch {
         answers.push(text);
       }
     }
-    return { outcome: "delivered", result: JSON.parse(redact(JSON.stringify(capped(answers.at(-1) ?? null, r)))) };
+    // A tool that declares `keep` stores only those fields of the answer (an app's new secrets are never recorded).
+    const { rows: kept } = await d.store.pool.query("select sends->'keep' as keep from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, r.connection, r.tool]);
+    const keep = z.array(z.string()).safeParse(kept[0]?.keep);
+    const last = answers.at(-1) ?? null;
+    const answer = keep.success ? Object.fromEntries(keep.data.flatMap((k) => (isMap(last) && Object.hasOwn(last, k) ? [[k, last[k]]] : []))) : last;
+    return { outcome: "delivered", result: JSON.parse(redact(JSON.stringify(capped(answer, r)))) };
   }
 
   return {

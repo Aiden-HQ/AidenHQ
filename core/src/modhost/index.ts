@@ -226,7 +226,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     // log. A module's urgency reads as the notice kind the owner's channels know.
     const held = await store.tx(async (tx) => {
       if (!(await holds(tx, ref))) return false;
-      await append(tx, ref.ws, { source: n.module, sourceId: `notice:${key}`, kind: "notice.owner", actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, taskId: ref.task, body: { notice: n.urgency === "high" ? "alert" : n.urgency === "low" ? "fyi" : "done", text: n.text, urgency: n.urgency } });
+      await append(tx, ref.ws, { source: "core", sourceId: `notice:${n.module}:${key}`, kind: "notice.owner", actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, taskId: ref.task, body: { notice: n.urgency === "high" ? "alert" : n.urgency === "low" ? "fyi" : "done", text: n.text, urgency: n.urgency } });
       return true;
     });
     if (!held) throw new HostRefused("this attempt no longer holds its task");

@@ -86,7 +86,18 @@ const Verify = z.strictObject({
 
 // Exactly one of signs, none, refuse; a flat object keeps the error path on the tool.
 const Send = z
-  .strictObject({ signs: text.optional(), none: z.string().optional(), refuse: z.string().optional(), verify: Verify.optional() })
+  .strictObject({
+    signs: text.optional(),
+    none: z.string().optional(),
+    refuse: z.string().optional(),
+    verify: Verify.optional(),
+    // A fact for the AI reviewer: whether the argument `arg` is in the owner's list setting `setting` (a destination the
+    // owner allowed ahead), so it can weigh it.
+    listed: z.strictObject({ arg: text, setting: text }).optional(),
+    // The top-level fields of the vendor's answer the write keeps as its outcome; the rest (newly issued secrets) is
+    // never stored.
+    keep: z.array(text).min(1).optional(),
+  })
   .superRefine((s, ctx) => {
     const set = (["signs", "none", "refuse"] as const).filter((k) => s[k] !== undefined);
     if (set.length !== 1) ctx.addIssue({ code: "custom", message: "declare exactly one of { signs: <field> }, { none: <why> } or { refuse: <why> }" });
@@ -121,6 +132,10 @@ const Connection = z
     tools: Tools,
     sends: z.record(z.string(), Send).default({}),
     channel: z.strictObject({ send: text, silent: z.boolean().optional() }).optional(),
+    // A vendor that answers every call with a success status and says in the body whether it acted (Slack's `"ok":
+    // true`): a 2xx answer whose body does not match is not proof of delivery, so it is `unknown` unless a `no_effect`
+    // entry names it.
+    delivered: Regex.optional(),
     // Vendor rejections documented to change nothing (with the vendor's doc link): only these, a 401 or 403, or a
     // JSON-RPC parameter error make a write that reached the vendor `failed`; any other error after sending is `unknown`.
     no_effect: z

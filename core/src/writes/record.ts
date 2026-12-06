@@ -644,6 +644,18 @@ export function createWrites(d: WriteDeps) {
     );
   }
 
+  // A system receipt already recorded under this run, settled as it stands, with nothing rendered again: a delivered or
+  // failed one answers with its outcome, a claim left `sending` by the caller's own dead pass (`claim`) settles now.
+  // Undefined when the run has no write yet.
+  async function systemResume(ws: WorkspaceId, w: { run: string; name: string; claim?: string }): Promise<ToolResult | undefined> {
+    const { rows } = await store.pool.query("select id from core.writes where workspace_id = $1 and effect_key = $2", [ws, sha256(`system:${w.run}:${w.name}`)]);
+    const id = rows[0]?.id;
+    if (typeof id !== "string") return undefined;
+    const out = await send(ws, id, { kind: "system" }, async () => undefined, w.claim ?? null);
+    if (out.kind === "decision") throw new Error(`system write ${id} cannot wait on a decision`);
+    return out;
+  }
+
   // An action the owner pressed in their own session (a connection's setup step): owner authority, checked by identity.
   function ownerWrite(ws: WorkspaceId, w: ToolCall & { user: UserId; key: string }): Promise<ToolResult> {
     const call = { connection: w.connection, tool: w.tool, args: w.args };
@@ -803,6 +815,6 @@ export function createWrites(d: WriteDeps) {
     }
   }
 
-  return { toolStep, systemWrite, ownerWrite, moduleWrite, decide, resolveUnknown, reconcileSends, detachDelivery };
+  return { toolStep, systemWrite, systemResume, ownerWrite, moduleWrite, decide, resolveUnknown, reconcileSends, detachDelivery };
 }
 export type Writes = ReturnType<typeof createWrites>;

@@ -146,7 +146,7 @@ test("a failed host apply undoes itself", async () => {
     { id: expect.any(String), state: "applied", undoes: r1 },
   ]);
   expect(await x.q("select * from core.settings where key = 'exposure'")).toEqual([]);
-  expect((await x.events("notice.owner")).map((e) => e.body)).toEqual([{ revision: r1, detail: "no certificate", undone: true }]);
+  expect((await x.events("notice.owner")).map((e) => e.body)).toEqual([{ revision: r1, detail: "no certificate", undone: true, notice: "alert", text: "A settings change failed on the server: no certificate. It was undone." }]);
 });
 
 test("a failed rollback is never rolled back again", async () => {
@@ -158,8 +158,8 @@ test("a failed rollback is never rolled back again", async () => {
   expect(s.map((r) => r.state)).toEqual(["failed", "failed"]);
   expect(s[1]?.undoes).toBe(r1);
   expect((await x.events("notice.owner")).map((e) => e.body)).toEqual([
-    { revision: r1, detail: "host is broken", undone: true },
-    { revision: s[1]?.id, detail: "host is broken", undone: false, rollback: true },
+    { revision: r1, detail: "host is broken", undone: true, notice: "alert", text: "A settings change failed on the server: host is broken. It was undone." },
+    { revision: s[1]?.id, detail: "host is broken", undone: false, rollback: true, notice: "alert", text: "Undoing a settings change failed on the server: host is broken." },
   ]);
 });
 

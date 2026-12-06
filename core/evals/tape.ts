@@ -314,7 +314,7 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
     for (const c of cases) {
       // Each batch runs on its own day's handbook, skills and memory.
       await seedAgent(w, c, d.skills, d.model);
-      const alerted = async () => Number((await w.q("select count(*)::int as n from events.log where kind = 'notice.owner' and body->>'kind' = 'alert'"))[0]?.n ?? 0);
+      const alerted = async () => Number((await w.q("select count(*)::int as n from events.log where kind = 'notice.owner' and body->>'notice' = 'alert'"))[0]?.n ?? 0);
       const before = await alerted();
       runs.push(
         await w.run(c, standing, () =>

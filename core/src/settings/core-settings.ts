@@ -190,6 +190,8 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "The channel modules a notice to the owner tries, in order: the first connected one that delivers it gets it, and the one the owner last wrote from goes first. Unconnected ones are skipped; a silent channel (one that never rings, like WhatsApp on the owner's own account) goes last for decisions and alerts.",
     default: ["slack", "channel-telegram", "channel-push", "whatsapp"],
     pattern: "^[a-z][a-z0-9-]{0,62}$",
+    // Where the owner hears decisions and alerts: a change could silence them, so it is the owner's.
+    writers: ["owner"],
   },
   notify_fyi: {
     title: "FYI messages",

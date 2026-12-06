@@ -254,20 +254,20 @@ export async function startCore(
     notices = createNotices({
       store,
       ws,
-      // A channel unless its connection is known and not connected now (a credential-free one, like push, is connected
-      // once loaded).
+      // Every channel; up unless its connection is known and not connected now (a credential-free one, like push, is
+      // connected once loaded).
       channels: async () => {
         const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and status <> 'connected'", [ws]);
         const down = new Set(rows.map((r) => String(r.name)));
-        return channels().filter((c) => !down.has(c.connection));
+        return channels().map((c) => ({ ...c, up: !down.has(c.connection) }));
       },
       moduleOf: (connection) => [...(host?.registry.modules.values() ?? [])].find((m) => Object.hasOwn(m.manifest.connections ?? {}, connection))?.name ?? channels().find((c) => c.connection === connection)?.module,
       setting: (key) => view.get(ws, key),
       systemWrite: (w, call) => wr.systemWrite(w, call),
+      systemResume: (w, call) => wr.systemResume(w, call),
       now: base.now,
       ...(deps.notices?.leaseMs ? { leaseMs: deps.notices.leaseMs } : {}),
     });
-    notices.start();
   }
   const work: WorkDeps = { ...base, engine: started.engine };
   const w = writes;
@@ -294,6 +294,8 @@ export async function startCore(
       ...(sd ? { due: () => dueSources(sd), retain: () => sourcesRetention(sd) } : {}),
     });
     const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()] }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) } });
+    // Owner notices send like every other writer: only once the kernel is open.
+    notices?.start();
     return { scheduler, consumer, hostApply: startHostApply(store, ports, deps.updater, { now: base.now }) };
   };
   // Held: no scheduler pass, no reconcile (it settles sends) and no subscription position moves until the reopen row exists.

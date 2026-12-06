@@ -29,17 +29,21 @@ export type NoticeBody = z.infer<typeof NoticeBody>;
 type Notice = NoticeBody & { source: string; task?: TaskId };
 /** A channel module's notice transport: its connection's declared `channel.send` tool. */
 export type Channel = { module: string; connection: string; tool: string; silent: boolean };
+/** A notice transport, and whether its connection can send now. */
+type Live = Channel & { up: boolean };
 type SystemWrite = (ws: WorkspaceId, w: ToolCall & { run: string; name: string; claim?: string }) => Promise<ToolResult>;
+type SystemResume = (ws: WorkspaceId, w: { run: string; name: string; claim?: string }) => Promise<ToolResult | undefined>;
 type Deps = {
   store: Store;
   ws: WorkspaceId;
-  // The channels whose connection is connected now.
-  channels(): Promise<Channel[]>;
+  // Every declared channel, and whether its connection is connected now.
+  channels(): Promise<Live[]>;
   // The module that owns a connection (the owner's words name the connection they came in on).
   moduleOf(connection: string): string | undefined;
   // A core setting's live value (`channels`, `notify_fyi`, `timezone`).
   setting(key: string): unknown;
   systemWrite: SystemWrite;
+  systemResume: SystemResume;
   now?: () => Date;
   backstopMs?: number;
   // How long a claimed notice is held before another pass may take it up (one that died mid-delivery).
@@ -103,7 +107,7 @@ export function createNotices(d: Deps) {
 
   // Records a notice once per source: queued for delivery, held for the digest (routine), muted (an fyi while the owner
   // mutes them) or a duplicate (the same key, by default the same words about the same task, within 10 minutes).
-  async function record(tx: Tx, n: Notice, last: string | null): Promise<void> {
+  async function record(tx: Tx, n: Notice, last: string | null, all: Channel[]): Promise<void> {
     const key = n.dedupe_key ?? sha256(`${n.task ?? ""}\n${n.text}`);
     // One writer per key at a time, so two notices with the same words can't both pass the dedupe.
     await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`core.notices:${d.ws}:${key}`]);
@@ -112,7 +116,7 @@ export function createNotices(d: Deps) {
     // A notice with options waits for no digest: the owner is asked something.
     const routine = ROUTINE.includes(n.notice) && !n.questions;
     const state = muted ? "muted" : dup ? "duplicate" : routine ? "digest" : "queued";
-    const order = channelOrder(d.setting("channels"), await d.channels(), n.notice, last).map((c) => c.module);
+    const order = channelOrder(d.setting("channels"), all, n.notice, last).map((c) => c.module);
     await tx.query(
       `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (workspace_id, source) do nothing`,
       [d.ws, n.source, n.task ?? null, n.notice, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order],
@@ -128,14 +132,17 @@ export function createNotices(d: Deps) {
       if (!locked.rowCount) return false;
       let last: string | null = typeof locked.rows[0]?.last_channel === "string" ? locked.rows[0].last_channel : null;
       const { rows, gap, prunedThrough } = await read(tx, d.ws, Cursor.parse(locked.rows[0]?.position), { limit: BATCH });
+      // Every channel is kept in the notice's order, connected now or not: one that comes back later still gets it.
+      const all = await d.channels();
       if (gap) console.error(`notify: events up to ${prunedThrough} were pruned before the notice intake read them`);
       for (const e of rows) {
         if (e.actor.kind === "connector" && e.actor.attestedOwner) last = d.moduleOf(e.actor.connection) ?? last;
-        if (e.kind !== "notice.owner") continue;
+        // Only the kernel's own producers tell the owner something; a module's event of that kind is not a notice.
+        if (e.kind !== "notice.owner" || e.source !== "core") continue;
         const b = NoticeBody.safeParse(e.body);
         // A producer that wrote no notice body is a bug in that producer: say so, and keep the queue moving.
         if (!b.success) console.error(`notify: event ${e.position} (${e.source}) is not a notice: ${b.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
-        else await record(tx, { ...b.data, source: `event:${e.position}`, ...(e.taskId ? { task: e.taskId } : {}) }, last);
+        else await record(tx, { ...b.data, source: `event:${e.position}`, ...(e.taskId ? { task: e.taskId } : {}) }, last, all);
       }
       const end = rows.at(-1)?.position;
       const to = end !== undefined && end > prunedThrough ? end : gap ? prunedThrough : end;
@@ -175,19 +182,24 @@ export function createNotices(d: Deps) {
     });
   }
 
-  // One notice: from its current channel on. A try re-filed after a restart answers with what it already did.
+  // One notice: from its current channel on. A try already filed (a pass that died) is settled as it stands first,
+  // before anything about the channel is looked at again, so it is never rendered or sent a second time.
   async function attempt(n: z.infer<typeof Row>): Promise<void> {
     const by = new Map((await d.channels()).map((c) => [c.module, c]));
     for (let i = n.at; i < n.channels.length; i++) {
       const module = n.channels[i] ?? "";
-      const c = by.get(module);
-      // A channel turned off since the notice was queued is skipped, never tried.
-      if (!c) continue;
       const run = `notice:${n.id}:${module}:${n.attempts}`;
-      await d.store.pool.query("update core.notices set at = $3, channel = $4 where workspace_id = $1 and id = $2", [d.ws, n.id, i, module]);
-      const args = { kind: n.kind, text: n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.questions ? { questions: n.questions } : {}) };
       // The notice's lease is the claim: a pass that took it up after a crash settles the try the dead pass left.
-      const r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args, run, name: "send", claim: `notice:${n.id}` });
+      const claim = `notice:${n.id}`;
+      let r = await d.systemResume(d.ws, { run, name: "send", claim });
+      if (!r) {
+        const c = by.get(module);
+        // A channel that is off or not connected now is passed over on this round.
+        if (!c?.up) continue;
+        await d.store.pool.query("update core.notices set at = $3, channel = $4 where workspace_id = $1 and id = $2", [d.ws, n.id, i, module]);
+        const args = { kind: n.kind, text: n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.questions ? { questions: n.questions } : {}) };
+        r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args, run, name: "send", claim });
+      }
       const write = (await d.store.pool.query("select id from core.writes where workspace_id = $1 and origin->>'run' = $2", [d.ws, run])).rows[0]?.id ?? null;
       // The same try is still being sent (a kernel that died mid-send, until the write is old enough to reconcile): come
       // back to this very try later, never move on to the next channel.
