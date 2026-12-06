@@ -743,8 +743,10 @@ export function createWrites(d: WriteDeps) {
     const dec = DecisionRow.parse(rows[0]);
     const actor: Actor = { kind: "user", user };
     await move(tx, ws, await loadWrite(tx, ws, dec.write_id), { kind: "decided", decision: b.decision }, actor);
-    await d.taskWaits.resumed(tx, ws, dec.task_id, `${dec.wait_key}:decision:${dec.id}`, { decision: b.decision }, actor);
-    await d.engine.signal(tx, `${dec.wait_key}:decision:${dec.id}`, { decision: b.decision });
+    // The write never sends either way; a stale reject tells the run it was cleared, not refused by the owner.
+    const said = { decision: b.decision, ...(b.stale ? { stale: true } : {}) };
+    await d.taskWaits.resumed(tx, ws, dec.task_id, `${dec.wait_key}:decision:${dec.id}`, said, actor);
+    await d.engine.signal(tx, `${dec.wait_key}:decision:${dec.id}`, said);
     await event(tx, ws, "decision.made", dec.id, actor, dec.task_id, { decision: b.decision, via: b.via, ...(b.stale ? { stale: true } : {}) });
     return { id: dec.id, state };
   }

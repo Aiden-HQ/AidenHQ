@@ -23,12 +23,13 @@ const Row = z.object({
   d_expires: z.date().nullable(),
   d_via: z.string().nullable(),
   d_reason: z.string().nullable(),
+  d_stale: z.boolean().nullable(),
 });
 type Row = z.infer<typeof Row>;
 
 // A write's task is its decision's when it has one: a detached decision waits on its own self-task, not the write's.
 const SELECT = `select w.id, w.state, w.connection, w.tool, w.created_at, w.outcome, w.rules, t.id as task_id, t.number, t.title, g.key as agent_key, g.name as agent_name,
-    d.id as d_id, d.state as d_state, d.digest as d_digest, d.expires_at as d_expires, d.via as d_via, d.reason as d_reason
+    d.id as d_id, d.state as d_state, d.digest as d_digest, d.expires_at as d_expires, d.via as d_via, d.reason as d_reason, d.stale as d_stale
   from core.writes w
   left join core.decisions d on d.workspace_id = w.workspace_id and d.write_id = w.id
   left join core.tasks t on t.workspace_id = w.workspace_id and t.id = coalesce(d.task_id, w.task_id)
@@ -37,6 +38,8 @@ const SELECT = `select w.id, w.state, w.connection, w.tool, w.created_at, w.outc
 // Who made the call: code for a write that ran at once, the AI reviewer for a reviewed one, the owner for a decided one.
 // A write refused with no owner decision names no one: the row can't tell the reviewer's rejection from a policy recheck.
 function decider(r: Row): "code" | "reviewer" | "owner" | null {
+  // A stale reject cleared a stale or duplicate card: no one's call on the request.
+  if (r.d_stale) return null;
   if (r.d_state === "approved" || r.d_state === "rejected") return "owner";
   if (r.d_state || r.state === "refused") return null;
   return r.rules?.review === "destructive" ? "reviewer" : "code";
@@ -62,7 +65,7 @@ function outcomeText(r: Row): string | null {
 const rowOf = (r: Row): DecisionRow =>
   DecisionRow.parse({
     id: r.id,
-    decision: r.d_id && r.d_state && r.d_digest && r.d_expires ? { id: r.d_id, state: r.d_state, digest: r.d_digest, expiresAt: iso(r.d_expires) } : null,
+    decision: r.d_id && r.d_state && r.d_digest && r.d_expires ? { id: r.d_id, state: r.d_state, digest: r.d_digest, expiresAt: iso(r.d_expires), stale: r.d_stale === true } : null,
     task: r.task_id && r.number !== null && r.title !== null ? { id: r.task_id, identifier: identifier(r.number), title: r.title } : null,
     agent: r.agent_key && r.agent_name ? { key: r.agent_key, name: r.agent_name } : null,
     connection: r.connection,

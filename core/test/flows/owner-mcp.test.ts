@@ -265,6 +265,9 @@ test("decide through the owner MCP decides the card as the route does", async ()
   expect((await x.w.q("select state, stale from core.decisions where id = $1", [d2.id]))[0]).toEqual({ state: "rejected", stale: true });
   expect((await x.w.q("select stale from core.decisions where id = $1", [d.id]))[0]).toEqual({ stale: false });
   expect((await x.w.q("select body from events.log where kind = 'decision.made' order by position desc limit 1"))[0]?.body).toMatchObject({ decision: "reject", stale: true });
+  // The card reads back as stale and no one's call: not "you rejected it".
+  const cleared = z.object({ approvals: z.array(z.object({ decision: z.object({ id: z.string(), stale: z.boolean() }).nullable(), decidedBy: z.unknown() }).loose()) }).parse(unfence((await x.tool("approvals", { state: "recent" })).structuredContent));
+  expect(cleared.approvals.find((r) => r.decision?.id === d2.id)).toMatchObject({ decision: { stale: true }, decidedBy: null });
   // A long request is previewed, marked partial, and reads whole in parts.
   const write = pending.approvals[0]?.id ?? "";
   const long = "y".repeat(9000);

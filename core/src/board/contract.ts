@@ -139,7 +139,8 @@ export const WriteState = z.enum(["intent", "awaiting_decision", "sending", "del
 export const DecisionRow = z.object({
   /** The write's id. */
   id: Id,
-  decision: z.object({ id: Id, state: DecisionState, digest: z.string(), expiresAt: At }).nullable(),
+  /** `stale`: rejected only to clear a stale or duplicate card, never the owner's veto. */
+  decision: z.object({ id: Id, state: DecisionState, digest: z.string(), expiresAt: At, stale: z.boolean() }).nullable(),
   task: TaskRef.nullable(),
   agent: FaceRef.nullable(),
   connection: z.string(),
