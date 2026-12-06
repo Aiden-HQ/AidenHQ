@@ -507,36 +507,41 @@ test("max_parallel holds spawns", async () => {
     await promise;
     return {};
   });
-  const x = w;
-  const stores = [0, 1, 2].map(() => openStore(loadConfig({ DATABASE_URL: x.db.url })));
-  cleanups.push(() => Promise.all(stores.map((s) => s.close())));
-  const go = latch();
-  const filed = stores.map((s, i) =>
-    go.promise.then(() =>
-      s.tx((tx) =>
-        createTask({ tx, ws: x.ws, engine: x.core.engine, now: () => new Date(), attests: () => false }, { title: `t${i}`, assignee: { agent: a }, by: { kind: "connector", connection: `c${i}`, externalId: "U", attestedOwner: false }, authority: "external" }),
+  // Every held body is released however the test ends, so teardown never waits on one.
+  try {
+    const x = w;
+    const stores = [0, 1, 2].map(() => openStore(loadConfig({ DATABASE_URL: x.db.url })));
+    cleanups.push(() => Promise.all(stores.map((s) => s.close())));
+    const go = latch();
+    const filed = stores.map((s, i) =>
+      go.promise.then(() =>
+        s.tx((tx) =>
+          createTask({ tx, ws: x.ws, engine: x.core.engine, now: () => new Date(), attests: () => false }, { title: `t${i}`, assignee: { agent: a }, by: { kind: "connector", connection: `c${i}`, externalId: "U", attestedOwner: false }, authority: "external" }),
+        ),
       ),
-    ),
-  );
-  go.resolve();
-  const passes = Promise.all([x.core.pass(), x.core.pass()]);
-  const tasks = await Promise.all(filed);
-  await passes;
-  await until("two runs", async () => release.size === 2);
-  await x.core.pass();
-  const live = await x.q("select task_id from core.pending where agent_id = $1 and live_run is not null", [a]);
-  expect(live).toHaveLength(2);
-  const held = tasks.find((t) => !live.some((r) => r.task_id === t));
-  if (!held) throw new Error("no held task");
-  expect(await x.pending(a, held)).toMatchObject({ live_run: null, revision: "1", acked: "0" });
-  expect(release.size).toBe(2);
-  // One finishes: P3 hands its slot to the held row in the same transaction.
-  const first = [...release.keys()][0];
-  release.get(first ?? "")?.();
-  await until("the held row runs", async () => release.has(held));
-  for (const r of release.values()) r();
-  for (const t of tasks) await x.settled(t);
-  expect((await x.q("select state from core.attempts where agent_id = $1", [a])).map((r) => r.state)).toEqual(["done", "done", "done"]);
+    );
+    go.resolve();
+    const passes = Promise.all([x.core.pass(), x.core.pass()]);
+    const tasks = await Promise.all(filed);
+    await passes;
+    await until("two runs", async () => release.size === 2);
+    await x.core.pass();
+    const live = await x.q("select task_id from core.pending where agent_id = $1 and live_run is not null", [a]);
+    expect(live).toHaveLength(2);
+    const held = tasks.find((t) => !live.some((r) => r.task_id === t));
+    if (!held) throw new Error("no held task");
+    expect(await x.pending(a, held)).toMatchObject({ live_run: null, revision: "1", acked: "0" });
+    expect(release.size).toBe(2);
+    // One finishes: P3 hands its slot to the held row in the same transaction.
+    const first = [...release.keys()][0];
+    release.get(first ?? "")?.();
+    await until("the held row runs", async () => release.has(held));
+    for (const r of release.values()) r();
+    for (const t of tasks) await x.settled(t);
+    expect((await x.q("select state from core.attempts where agent_id = $1", [a])).map((r) => r.state)).toEqual(["done", "done", "done"]);
+  } finally {
+    for (const r of release.values()) r();
+  }
 });
 
 test("enqueues race the same agent's tool writes without deadlock", async () => {
@@ -709,4 +714,28 @@ test("resume holds a held write to the rules it was recorded under and to the se
   expect(resumed[1]).toMatchObject({ kind: "refused", code: "not_granted" });
   expect(calls).toHaveLength(0);
   expect((await x.q("select state from core.writes where id = $1", [w1.id]))[0].state).toBe("intent");
+});
+
+test("a task's cap counts the spend retention pruned", async () => {
+  w = await world({ limits: { dayUsd: 100, monthUsd: 1000, taskUsd: 0.05 } });
+  const a = await w.agent("a");
+  const x = w;
+  let calls = 0;
+  w.bodies.set(a, async (ctx) => {
+    await ctx.model(`model#${ctx.inputs.length}-${calls}`, { schema: Out, estimateUsd: 0.03, call: paid(0.03, () => calls++) });
+    return {};
+  });
+  const task = await x.task(a);
+  await x.settled(task);
+  const s = startScheduler(x.core.store, { engine: x.core.engine, now: () => new Date(Date.now() + 63 * DAY), attests: () => false });
+  await s.retention();
+  await s.close();
+  expect(await x.q("select 1 from core.spend where attempt_id is not null")).toEqual([]);
+  expect((await x.q("select usd::float8 as usd from core.task_spend_pruned where task_id = $1", [task]))[0].usd).toBe(0.03);
+  // $0.03 pruned plus a $0.03 estimate is past the $0.05 cap only if the pruned spend still counts.
+  await x.tx((t) => comment(t, task, { body: "once more", by: x.owner }));
+  // Retention removed the first attempt's row, so the new one is the only attempt left.
+  await x.settled(task, 1);
+  expect((await x.attempts(task)).at(-1)?.why).toContain("Task spend cap reached");
+  expect(calls).toBe(1);
 });

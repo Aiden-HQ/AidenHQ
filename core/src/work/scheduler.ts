@@ -82,7 +82,15 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     for (const ws of wss.rows.map((r) => WorkspaceId.parse(r.id))) {
       await prune(store, ws, events);
       await inWs(ws, async (w) => {
-        await w.tx.query("delete from core.spend where workspace_id = $1 and status <> 'reserved' and at < $2", [ws, record]);
+        // A task keeps the total of what is pruned, so its spend cap holds however old its calls are. The delete and the
+        // sum are one statement, so two passes never count the same row twice.
+        await w.tx.query(
+          `with gone as (delete from core.spend where workspace_id = $1 and status <> 'reserved' and at < $2 returning attempt_id, cost_usd)
+           insert into core.task_spend_pruned (workspace_id, task_id, usd)
+           select $1, a.task_id, sum(coalesce(g.cost_usd, 0)) from gone g join core.attempts a on a.workspace_id = $1 and a.id = g.attempt_id group by a.task_id
+           on conflict (workspace_id, task_id) do update set usd = core.task_spend_pruned.usd + excluded.usd`,
+          [ws, record],
+        );
         await w.tx.query(
           `create temp table gone on commit drop as
              select id, origin_key from core.work_items where workspace_id = $1 and state in ('done', 'abandoned') and ended_at < $2`,
@@ -105,7 +113,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
         await w.tx.query("delete from core.writes x using gone_writes g where x.workspace_id = $1 and x.id = g.id", [ws]);
         await w.tx.query(
           `delete from core.attempts a using gone g where a.workspace_id = $1 and a.work_item = g.id
-             and not exists (select 1 from core.writes x where x.workspace_id = a.workspace_id and x.attempt_id = a.id)`,
+             and not exists (select 1 from core.writes x where x.workspace_id = a.workspace_id and x.attempt_id = a.id)
+             and not exists (select 1 from core.spend s where s.workspace_id = a.workspace_id and s.attempt_id = a.id)`,
           [ws],
         );
       });

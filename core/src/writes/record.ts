@@ -496,15 +496,23 @@ export function createWrites(d: WriteDeps) {
       const out = await a.step(`${name}:effect`, () => send(a.ws, id, agent, recheck(f, false), a.attempt));
       if (out.kind === "decision") throw new Error(`write ${id} was escalated again after the owner approved it`);
       if (out.kind !== "unknown") return out;
-      // Its delivery is unknown: this self-task now holds that, and the owner's word reopens it.
-      await a.step(`${name}:hold`, () =>
-        store.tx(async (tx) => {
-          await lockTask(tx, a.ws, a.task);
-          // A closed or reassigned self-task is left alone: the write stays unknown for the owner.
-          if (!(await holds(tx, ref))) return;
-          if ((await loadWrite(tx, a.ws, id)).state === "unknown") await d.taskWaits.hold(tx, a.ws, a.task, { kind: "delivery", wait: `write:${id}:delivery`, write: id });
-        }),
+      // Its delivery is unknown: this self-task now holds that, and the owner's word reopens it. A resolution that won the
+      // race is the result instead.
+      const held = Held.parse(
+        await a.step(`${name}:hold`, () =>
+          store.tx(async (tx) => {
+            await lockTask(tx, a.ws, a.task);
+            // A closed or reassigned self-task is left alone: the write stays unknown for the owner.
+            if (!(await holds(tx, ref))) return { stale: true };
+            const w = await loadWrite(tx, a.ws, id);
+            if (w.state !== "unknown") return { settled: result(w) };
+            await d.taskWaits.hold(tx, a.ws, a.task, { kind: "delivery", wait: `write:${id}:delivery`, write: id });
+            return { task: a.task };
+          }),
+        ),
       );
+      if ("settled" in held) return held.settled;
+      if ("stale" in held) return { kind: "unknown" };
       return heldBy(id, "delivery_unknown");
     }
 

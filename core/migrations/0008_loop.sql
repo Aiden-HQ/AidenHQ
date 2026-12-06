@@ -29,6 +29,16 @@ alter table core.writes
   add column wait_task uuid,
   add foreign key (workspace_id, wait_task) references core.tasks (workspace_id, id);
 
+-- A task's settled spend that retention pruned from core.spend, so its cap still counts calls past the ledger's window.
+-- Its own table, so the retention pass never takes a task row lock.
+create table core.task_spend_pruned (
+  workspace_id uuid not null references core.workspaces,
+  task_id uuid not null,
+  usd numeric not null default 0 check (usd >= 0),
+  primary key (workspace_id, task_id),
+  foreign key (workspace_id, task_id) references core.tasks (workspace_id, id)
+);
+
 -- A keyed workspace reservation (no attempt) names what it pays for.
 alter table core.spend add column component text;
 

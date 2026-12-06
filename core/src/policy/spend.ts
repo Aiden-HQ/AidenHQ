@@ -85,10 +85,16 @@ async function reserve(store: Store, ref: AttemptRef, name: string, key: string,
     if (!(await fitsInstall(tx, usd, limits))) throw new PolicyRefused("spend_limit", "the install's spend limit would be exceeded by this model call");
     const cap = limits.taskUsd ?? TASK_USD;
     const { rows: task } = await tx.query(
-      `select coalesce(sum(case when s.status = 'reserved' then s.reserved_usd else s.cost_usd end), 0)::float8 as spent,
-              coalesce(sum(case when s.status = 'reserved' then s.reserved_usd else s.cost_usd end), 0) + $4::numeric <= $5::numeric as fits
-       from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
-       where s.workspace_id = $1 and a.task_id = $2 and ($3::timestamptz is null or s.at >= $3)`,
+      `with live as (
+         select coalesce(sum(case when s.status = 'reserved' then s.reserved_usd else s.cost_usd end), 0) as usd
+         from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
+         where s.workspace_id = $1 and a.task_id = $2 and ($3::timestamptz is null or s.at >= $3)
+       ), pruned as (
+         -- What retention pruned counts for a whole-life cap; a standing task's window is newer than any of it.
+         select case when $3::timestamptz is null then usd else 0 end as usd from core.task_spend_pruned where workspace_id = $1 and task_id = $2
+       )
+       select (live.usd + coalesce(pruned.usd, 0))::float8 as spent, live.usd + coalesce(pruned.usd, 0) + $4::numeric <= $5::numeric as fits
+       from live left join pruned on true`,
       [ref.ws, ref.task, o.taskSince ?? null, usd, cap],
     );
     if (task[0]?.fits !== true) {
