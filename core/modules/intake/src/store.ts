@@ -82,15 +82,27 @@ export async function markers(q: Query, convs: string[]): Promise<Map<string, Ma
   return new Map(rows.map((r) => [String(r.conv), { conv: String(r.conv), task: String(r.task), key: s(r.key) ?? null, author: s(r.author) ?? null, open: r.open === true }]));
 }
 
-/** The rule context for a set of conversations, in the rules' order: owner, module, learned, builtin. */
-export async function context(ctx: HostApi, q: Query, convs: (sources: SourceDecl[]) => string[]): Promise<Ctx> {
-  const [stored, mod, sources] = await Promise.all([storedRules(q), moduleRules(ctx.host), sourceDecls(ctx.host)]);
-  const known = await markers(q, convs(sources));
-  return {
-    rules: [...stored.filter((r) => r.origin === "owner"), ...mod, ...stored.filter((r) => r.origin === "learned"), ...BUILTIN],
-    marker: (c) => known.get(c),
-    // Routing to a teammate in code needs the agent directory, which no host function serves yet: such a rule falls to judgment.
-    canRoute: () => false,
-    sources,
+type Member = { key: string; enabled: boolean; reads: string[] };
+/** The team directory (the module host's `agents.directory`), with the connections each agent may read among those asked. */
+async function directory(host: HostApi["host"], connections: string[]): Promise<Member[]> {
+  const raw = await host("agents.directory", { connections: [...new Set(connections)] });
+  return (Array.isArray(raw) ? raw : []).flatMap((m) => (isMap(m) && typeof m.key === "string" ? [{ key: m.key, enabled: m.enabled === true, reads: strs(m.reads) ?? [] }] : []));
+}
+
+/** Why a teammate can't take an item from a connection now, or undefined when it can: one directory read per call. */
+export async function refuser(host: HostApi["host"], connections: string[]): Promise<Ctx["refuse"]> {
+  const team = await directory(host, connections);
+  return (agent, connection) => {
+    const m = team.find((x) => x.key === agent);
+    if (!m) return "it is not on the team";
+    if (!m.enabled) return "it is disabled";
+    return m.reads.includes(connection) ? undefined : `it can't read ${connection}`;
   };
+}
+
+export type Base = Omit<Ctx, "marker">;
+/** The rules in their order (owner, module, learned, builtin), the source names and the directory for the connections. */
+export async function base(ctx: HostApi, q: Query, connections: string[] = []): Promise<Base> {
+  const [stored, mod, sources, refuse] = await Promise.all([storedRules(q), moduleRules(ctx.host), sourceDecls(ctx.host), refuser(ctx.host, connections)]);
+  return { rules: [...stored.filter((r) => r.origin === "owner"), ...mod, ...stored.filter((r) => r.origin === "learned"), ...BUILTIN], refuse, sources };
 }

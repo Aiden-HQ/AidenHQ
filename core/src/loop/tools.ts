@@ -84,7 +84,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   task_create: { access: "write", fenced: false, text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search." },
   task_comment: { access: "write", fenced: false, text: "Comment on a task (by number; this task when omitted). The task's agent reads it as new input." },
   report: { access: "write", fenced: false, text: "Report on the task this one is part of (its parent), without waking anyone: how a reminder, check or follow-up delivers its note." },
-  team: { access: "read", fenced: false, text: "The enabled agents, by key and name." },
+  team: { access: "read", fenced: false, text: "The enabled agents, by key and name, each with what it does." },
   notify: { access: "write", fenced: false, text: "Tell the owner directly: `alert` for something that needs them now, `info` otherwise." },
   task_assign: { access: "write", fenced: false, text: "Reassign this task, or a task under it, to another agent by key." },
   ask: { access: "write", fenced: false, text: "Ask whoever decides this task a question, and wait for the answer." },
@@ -224,8 +224,8 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       return ok("reported");
     }
     case "team": {
-      const rows = await read(async (tx) => (await tx.query("select key, name from core.agents where workspace_id = $1 and enabled order by key", [ws])).rows);
-      return ok(z.array(z.object({ key: z.string(), name: z.string() })).parse(rows).map((r) => `- ${r.key}: ${r.name}`).join("\n") || "No agents.");
+      const rows = await read(async (tx) => (await tx.query("select key, name, description from core.agents where workspace_id = $1 and enabled order by key", [ws])).rows);
+      return ok(z.array(z.object({ key: z.string(), name: z.string(), description: z.string() })).parse(rows).map((r) => `- ${r.key}: ${r.name}${r.description ? ` (${r.description})` : ""}`).join("\n") || "No agents.");
     }
     case "notify": {
       const p = Schemas.notify.parse(raw);

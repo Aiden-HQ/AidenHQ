@@ -46,8 +46,11 @@ export type Origin = "owner" | "module" | "learned" | "builtin";
 // `source` names the rule everywhere (its hits are counted by it): `page:<key>`, `learned:<key>`, `module:<m>:<id>`, `builtin:<x>`.
 export type Rule = { id?: number; origin: Origin; match: Match; action: string; key?: string | null; name?: string | null; source: string };
 export type Marker = { conv: string; task: string; key: string | null; author: string | null; open: boolean };
-export type Settled = { action: "drop" | "leave" | "note" | "route" | "close" | "judge"; target?: string; task?: string; judge?: boolean; rule?: string; why: string; source?: string; labels?: string[] };
-export type Ctx = { rules: Rule[]; marker: (conv: string) => Marker | undefined; canRoute: (agent: string, connection: string) => boolean; sources: SourceDecl[] };
+// `missed`: a rule matched but could not route to its teammate (why), so the item went to judgment instead.
+export type Settled = { action: "drop" | "leave" | "note" | "route" | "close" | "judge"; target?: string; task?: string; judge?: boolean; rule?: string; why: string; source?: string; labels?: string[]; missed?: { target: string; reason: string } };
+// `refuse(agent, connection)`: why that teammate can't take an item from the connection now (removed, disabled, no read
+// access), or undefined when it can.
+export type Ctx = { rules: Rule[]; marker: (conv: string) => Marker | undefined; refuse: (agent: string, connection: string) => string | undefined; sources: SourceDecl[] };
 // How a source module names its items (`intake.sources` contributions): a source with none gets its connection name and channels.
 export type SourceDecl = { connection: string; prefix: string; label: string; channels?: boolean };
 
@@ -147,7 +150,10 @@ function act(r: Rule, ev: Ev, ctx: Ctx, c: string): Settled | undefined {
   if (r.action === "route:owner") return { action: "route", target: "owner", rule: r.source, why, source: c };
   if (r.action.startsWith("route:")) {
     const agent = r.action.slice(6);
-    return ctx.canRoute(agent, ev.connection) ? { action: "route", target: agent, rule: r.source, why, source: c } : undefined;
+    const reason = ctx.refuse(agent, ev.connection);
+    // Checked again at match time: a target removed, disabled or without access since the rule was accepted sends the
+    // item to judgment, with the rule, the target and the reason recorded.
+    return reason ? { action: "judge", rule: r.source, why: `${why} routes to ${agent}, but ${reason}.`, missed: { target: agent, reason } } : { action: "route", target: agent, rule: r.source, why, source: c };
   }
   return undefined;
 }
@@ -210,7 +216,8 @@ export function taskText(ev: Ev, s: Settled, ctx: Pick<Ctx, "sources">): { title
   const who = ev.author_name ?? ev.author ?? "someone";
   const pinned = ev.kind.startsWith("reaction_");
   const title = `${src.type}${pinned ? " you pinned" : ` from ${who}`}`.slice(0, 200);
-  const lines = ["## Source", "", `Type: ${src.type}${pinned ? " (pinned)" : ""}`, `From: ${who}`, ...(ev.at ? [`Sent: ${ev.at}`] : []), ...(ev.url ? [`Link: ${ev.url}`] : []), "", "## Reason", "", s.why];
+  const by = s.rule ? `Intake's ${s.why} (${s.rule})` : `Intake: ${s.why}`;
+  const lines = ["## Source", "", `Type: ${src.type}${pinned ? " (pinned)" : ""}`, `From: ${who}`, ...(ev.at ? [`Sent: ${ev.at}`] : []), ...(ev.url ? [`Link: ${ev.url}`] : []), "", "## Routed by", "", by];
   return { title, body: lines.join("\n") };
 }
 

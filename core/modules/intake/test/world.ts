@@ -8,7 +8,7 @@ import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
 
-const STUBS: Record<string, { manifest: string; skills?: string[]; main?: string; agent?: string }> = {
+const STUBS: Record<string, { manifest: string; skills?: string[]; main?: string; agent?: string; agents?: string[] }> = {
   slack: {
     manifest: `connections:
   slack:
@@ -28,6 +28,19 @@ worker: { entry: src/main.ts }`,
 export default { tools: { google_workspace: { gmail_search: () => [], gmail_read_thread: () => ({}), gmail_label: (a) => ({ labelled: a }) } } };`,
   },
   board: { manifest: "" },
+  crew: {
+    manifest: `requires: [slack]
+agents:
+  engineer:
+    name: Engineer
+    description: Fixes the apps it owns.
+    connections: { slack: read }
+  retired-bot:
+    name: Retired
+    enabled: false
+    connections: { slack: read }`,
+    agents: ["engineer", "retired-bot"],
+  },
   calendar: {
     manifest: `contributes:
   intake.rules?:
@@ -48,9 +61,9 @@ function root(): string {
     mkdirSync(join(dir, name, "src"), { recursive: true });
     writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     if (s.main) writeFileSync(join(dir, name, "src", "main.ts"), s.main);
-    if (s.agent) {
-      mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
-      writeFileSync(join(dir, name, "agents", s.agent, "AGENTS.md"), "A stand-in agent.\n");
+    for (const a of [...(s.agent ? [s.agent] : []), ...(s.agents ?? [])]) {
+      mkdirSync(join(dir, name, "agents", a), { recursive: true });
+      writeFileSync(join(dir, name, "agents", a, "AGENTS.md"), "A stand-in agent.\n");
     }
     for (const skill of s.skills ?? []) {
       mkdirSync(join(dir, name, "skills", skill), { recursive: true });

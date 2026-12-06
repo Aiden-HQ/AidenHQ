@@ -2,8 +2,8 @@
 // Intake's page (intake_rule_add, intake_rule_undo), which no agent is granted and which refuse a call from an attempt.
 import type { HostApi } from "@aidenhq/core-sdk";
 import { conv, fromOwner, keysOf, matchOf, messageAt, objectOf, settle, type Ev } from "./rules.ts";
-import { asEv, context, storedRules, type Row } from "./store.ts";
-import { base, contextFor, settleItem } from "./subscriber.ts";
+import { asEv, base, refuser, storedRules, type Row } from "./store.ts";
+import { contextFor, settleItem } from "./subscriber.ts";
 
 type Query = HostApi["db"]["query"];
 export const OUTCOMES = ["nothing", "owner", "agent", "alert", "note", "closed"] as const;
@@ -15,7 +15,7 @@ const LEARN_WINDOW_MS = 14 * 864e5;
 const PROPOSAL_MS = 864e5;
 const PAGE_CHARS = 6000;
 const KEY = /^[\w.-]+\|(author|resource)\|.{1,200}$/;
-const ACTION = /^(drop|route:owner)$/;
+const ACTION = /^(drop|route:owner|route:[a-z0-9][a-z0-9_-]{0,40})$/;
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const args = (v: unknown): Record<string, unknown> => (isMap(v) ? v : {});
@@ -109,8 +109,7 @@ async function candidates(q: Query, keys: string[], now: number, opts: { propose
     const { rows } = await q("select outcome from decisions where key = $1 and at > $2 order by at desc limit $3", [key, new Date(since), LEARN_RUN]);
     if (rows.length < LEARN_RUN || new Set(rows.map((r) => r.outcome)).size !== 1) continue;
     const o = String(rows[0]?.outcome);
-    // A route to a teammate is not proposed: code can't route to one until a host function serves the agent directory.
-    const action = o === "nothing" ? "drop" : o === "owner" ? "route:owner" : undefined;
+    const action = o === "nothing" ? "drop" : o === "owner" ? "route:owner" : o.startsWith("agent:") ? `route:${o.slice(6)}` : undefined;
     if (action) out.push({ key, action });
   }
   return out;
@@ -119,7 +118,7 @@ async function candidates(q: Query, keys: string[], now: number, opts: { propose
 async function decide(a: Record<string, unknown>, ctx: HostApi) {
   const ds = decisionsOf(a);
   return ctx.db.tx(async ({ query: q }) => {
-    const c = await context(ctx, q, () => []);
+    const c = await base(ctx, q);
     const out: { decided: number; already: string[]; unknown: string[]; close: string[]; propose: { key: string; action: string }[] } = { decided: 0, already: [], unknown: [], close: [], propose: [] };
     const keys: string[] = [];
     const now = Date.now();
@@ -195,7 +194,7 @@ async function day0(a: Record<string, unknown>, ctx: HostApi) {
     if (s?.done) fail(`Refused: ${connection}'s day 0 was already taken.`);
     const newest = [...list].sort((x, y) => Date.parse(y.at) - Date.parse(x.at)).slice(0, DAY0_MAX);
     const evs: Ev[] = newest.map((i) => ({ connection, resource: i.resource.slice(0, 200), id: i.id.slice(0, 300), kind: "message", text: i.text.slice(0, 2000), at: i.at, ...(i.thread ? { thread: i.thread } : {}), ...(i.author ? { author: i.author } : {}), ...(i.author_name ? { author_name: i.author_name } : {}), ...(i.url ? { url: i.url } : {}), data: { day0: i.open } }));
-    const b = await base(ctx, q);
+    const b = await base(ctx, q, [connection]);
     const done = new Set((await q("select object from processed where object = any($1)", [evs.map(objectOf)])).rows.map((r) => String(r.object)));
     let queued = 0;
     for (const ev of evs) {
@@ -203,7 +202,7 @@ async function day0(a: Record<string, unknown>, ctx: HostApi) {
       // A conversation with an open task, or an item settled already, is in hand.
       if (done.has(objectOf(ev)) || c.marker(conv(ev, c))?.open) continue;
       const out = settle(ev, c);
-      await settleItem(q, ev, out, c);
+      await settleItem(q, { ev, s: out, c, effects: false });
       if (out.action === "judge" || out.action === "route") queued++;
     }
     const more = Math.max(0, found - newest.length);
@@ -216,25 +215,30 @@ async function day0(a: Record<string, unknown>, ctx: HostApi) {
 async function status(q: Query) {
   const s = (await q("select count(*)::int as pending, min(at) as oldest from items where state = 'queued'")).rows[0];
   const today = (await q("select action, count(*)::int as n from processed where at >= date_trunc('day', now()) group by action")).rows;
-  return { pending: Number(s?.pending ?? 0), oldest_at: s?.oldest ? new Date(ms(s.oldest)).toISOString() : null, today: Object.fromEntries(today.map((r) => [String(r.action), Number(r.n)])) };
+  const rejected = (await q("select key, target, reason, at from rejections order by at desc limit 10")).rows.map((r) => ({ key: String(r.key), target: String(r.target), reason: String(r.reason), at: new Date(ms(r.at)).toISOString() }));
+  return { rejected, pending: Number(s?.pending ?? 0), oldest_at: s?.oldest ? new Date(ms(s.oldest)).toISOString() : null, today: Object.fromEntries(today.map((r) => [String(r.action), Number(r.n)])) };
 }
 
 async function rules(ctx: HostApi) {
   const q = ctx.db.query;
-  const c = await context(ctx, q, () => []);
+  const c = await base(ctx, q);
   const hits = new Map((await q("select rule, count(*)::int as n from processed where rule is not null group by rule")).rows.map((r) => [String(r.rule), Number(r.n)]));
   return { ...(await status(q)), rules: c.rules.map((r) => ({ ...(r.id !== undefined ? { id: r.id } : {}), origin: r.origin, match: r.match, name: r.name ?? null, action: r.action, hits: hits.get(r.source) ?? 0 })) };
 }
 
 async function learn(a: Record<string, unknown>, ctx: HostApi) {
   const key = typeof a.key === "string" && KEY.test(a.key) ? a.key : fail("key is <connection>|author|<sender> or <connection>|resource|<channel>");
-  const action = typeof a.action === "string" && ACTION.test(a.action) ? a.action : fail("action is drop or route:owner");
+  const action = typeof a.action === "string" && ACTION.test(a.action) ? a.action : fail("action is drop, route:owner or route:<agent>");
   return ctx.db.tx(async ({ query: q }) => {
     const proposed = (await candidates(q, [key], Date.now(), { proposed: true })).find((p) => p.key === key);
     // The decisions must still agree, and still on this action: a rule is learned from them, never asserted.
-    if (!proposed || proposed.action !== action) {
+    // A route to a teammate is checked against the directory now; it is checked again each time it matches.
+    const target = action.startsWith("route:") && action !== "route:owner" ? action.slice(6) : undefined;
+    const reason = !proposed || proposed.action !== action ? "the recent decisions no longer agree on this action, or a rule covers these items already" : target ? (await refuser(ctx.host, [key.split("|")[0] ?? ""]))(target, key.split("|")[0] ?? "") : undefined;
+    if (reason) {
       await q("insert into proposals (key, state) values ($1, 'dropped') on conflict (key) do update set state = 'dropped', after = now()", [key]);
-      return { ok: false, text: "The recent decisions no longer agree on this action, or a rule covers these items already; nothing was learned." };
+      if (target) await q("insert into rejections (source, key, target, reason) values ($1, $2, $3, $4) on conflict (source) do update set reason = excluded.reason, at = now()", [`learned:${key}`, key, target, reason]);
+      return { ok: false, text: `Nothing was learned: ${reason}.` };
     }
     await q("insert into rules (origin, match, action, key, name, source) values ('learned', $1, $2, $3, $4, $5) on conflict (source) do update set match = excluded.match, action = excluded.action", [JSON.stringify(matchOf(key)), action, key, typeof a.name === "string" ? a.name.slice(0, 200) : null, `learned:${key}`]);
     await q("insert into proposals (key, state) values ($1, 'active') on conflict (key) do update set state = 'active'", [key]);

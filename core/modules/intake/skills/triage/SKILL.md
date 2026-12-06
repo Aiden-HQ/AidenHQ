@@ -15,11 +15,11 @@ Intake has already settled most items in code: automated mail and bots set aside
 3. `intake_decide` with every item's outcome, at most 20 per call. When its answer lists `close`, close each of those tasks (`task_close`, `cancelled`, note "Answered in its conversation before this task was filed."). When it lists `propose`, call `intake_rule_learn` once for each with its `key` and `action`.
 4. Finish the run with a count line, e.g. "41 items: 35 nothing, 3 owner tasks, 1 for a teammate, 1 note, 1 alert", and close your run task with `task_close`.
 
-A `code_decided` item needs no judgment, only the write: `action: route` files the task it gives for its `target` (the owner, or that agent): its `title` with a short summary of the ask in your own words, its `body` as given, its `labels` on the body's first line, `markers: [<its marker>]`; place it as skill `owner-triage` says, then record `owner` (or `agent`) with the task's number. `action: close` closes the task it names with its `why`, then `closed`.
+A `code_decided` item needs no judgment, only the write: `action: route` files the task it gives for its `target` (the owner, or that agent): its `title` with a short summary of the ask in your own words, its `body` as given, its `labels` on the body's first line, `markers: [<its marker>]`; place it as skill `owner-triage` says, then record `owner` (or `agent`) with the task's number. `action: close` closes the task it names with its `why`, then `closed`. `action: judge` with `missed` means a rule matched but its teammate can't take the item now (`missed.reason`): judge it like any other item.
 
 ## Filing a task
 
-`task_create` takes `title`, `body`, `assignee` (`"owner"`, or `{ agent: <key> }`) and `markers`. Where a reference says `marker: <m>` (and `related_markers`), pass them all in `markers`. The label and priority a reference names go on the body's first line (`Label: needs-response. Priority: medium.`), then the description. `task_create` does not deduplicate: `task_search` the marker first, and when it finds an open task, the item is a `note` on it.
+`task_create` takes `title`, `body`, `assignee` (`"owner"`, or `{ agent: <key> }`) and `markers`. Where a reference says `marker: <m>` (and `related_markers`), pass them all in `markers`. The label and priority a reference names go on the body's first line (`Label: needs-response. Priority: medium.`), then the description. End the body with `Routed by: Intake judgment.` so the task says how it was routed. `task_create` does not deduplicate: `task_search` the marker first, and when it finds an open task, the item is a `note` on it.
 
 ## Deciding an item
 

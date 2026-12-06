@@ -7,10 +7,10 @@ const SOURCES: SourceDecl[] = [
   { connection: "slack", prefix: "slack", label: "Slack" },
   { connection: "telegram_account", prefix: "telegram", label: "Telegram" },
 ];
-const ctx = (o: { rules?: Rule[]; markers?: Marker[]; canRoute?: () => boolean } = {}): Ctx => ({
+const ctx = (o: { rules?: Rule[]; markers?: Marker[]; refuse?: () => string | undefined } = {}): Ctx => ({
   rules: [...(o.rules ?? []), { origin: "module", match: { connection: "google_workspace", kind: ["calendar_reply"] }, action: "leave", source: "module:aria:leave" }, ...BUILTIN],
   marker: (c) => o.markers?.find((m) => m.conv === c),
-  canRoute: o.canRoute ?? (() => false),
+  refuse: o.refuse ?? (() => "it is not on the team"),
   sources: SOURCES,
 });
 const mail = (over: Partial<Ev> = {}): Ev => ({ connection: "google_workspace", resource: "owner@example.com", kind: "message", thread: "t1", author: "dana@acme.com", author_name: "Dana", text: "Renewal terms\nCan you sign off?", ...over, id: `owner@example.com:${over.id ?? "m1"}` });
@@ -34,8 +34,9 @@ test("rules settle in order: owner, signals, module, builtin, judgment", () => {
   // A route to an agent happens in code only when the agent can take it; otherwise the item is judged.
   const sl: Ev = { connection: "slack", resource: "C1", id: "C1:1.1", kind: "message", author: "U1", text: "the build broke" };
   const route = owner("slack|resource|C1", "route:engineer");
-  expect(settle(sl, ctx({ rules: [route] })).action).toBe("judge");
-  expect(settle(sl, ctx({ rules: [route], canRoute: () => true })).target).toBe("engineer");
+  // A target that can't take it now sends the item to judgment, with the rule, target and reason.
+  expect(settle(sl, ctx({ rules: [route], refuse: () => "it is disabled" }))).toEqual({ action: "judge", rule: "page:slack|resource|C1", why: "owner rule routes to engineer, but it is disabled.", missed: { target: "engineer", reason: "it is disabled" } });
+  expect(settle(sl, ctx({ rules: [route], refuse: () => undefined }))).toMatchObject({ action: "route", target: "engineer" });
 });
 
 test("a message addressed to another bot files nothing, even under a learned route:owner rule", () => {

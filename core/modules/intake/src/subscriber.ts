@@ -7,8 +7,8 @@
 // The rows and the effects of one event are recorded together under its position, so a re-run of a batch (a crash
 // before the checkpoint) returns exactly the effects it returned before, which the kernel keys by position and order.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { BUILTIN, conv, fromOwner, lowValue, matchOf, objectOf, safe, settle, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
-import { asEv, markers, moduleRules, sourceDecls, storedRules } from "./store.ts";
+import { conv, fromOwner, lowValue, matchOf, objectOf, safe, settle, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
+import { asEv, base, markers, type Base } from "./store.ts";
 
 type Query = HostApi["db"]["query"];
 export const AGENT = "inbox-agent";
@@ -18,7 +18,10 @@ const CANCEL_WINDOW_MS = 48 * 3_600_000;
 const AIDEN = "Aiden";
 
 export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown; taskId?: string; route?: "held" | "pending" };
-type Out = { kind: "enqueue"; agent: string; routine: string; body: Record<string, unknown> } | { kind: "comment"; task: string; body: string } | { kind: "call"; connection: string; tool: string; args: Record<string, unknown> };
+type Out =
+  | { kind: "enqueue"; agent: string; routine: string; body: Record<string, unknown> }
+  | { kind: "create_task"; agent: string; title: string; body: string; markers: string[] }
+  | { kind: "comment"; task: string; body: string } | { kind: "call"; connection: string; tool: string; args: Record<string, unknown> };
 export type Effect = { position: string } & Out;
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -39,13 +42,6 @@ export function itemOf(e: Delivered): Ev | undefined {
   // A summons held or pending for a teammate is never a candidate for the owner's rules.
   if (e.route) ev.held = true;
   return ev;
-}
-
-export type Base = Omit<Ctx, "marker">;
-export async function base(ctx: HostApi, q: Query): Promise<Base> {
-  const [stored, mod, sources] = await Promise.all([storedRules(q), moduleRules(ctx.host), sourceDecls(ctx.host)]);
-  // Routing to a teammate in code needs the agent directory, which no host function serves yet: such a rule falls to judgment.
-  return { rules: [...stored.filter((r) => r.origin === "owner"), ...mod, ...stored.filter((r) => r.origin === "learned"), ...BUILTIN], canRoute: () => false, sources };
 }
 
 /** The rule context for one item: the markers of its conversation (and, for a pin, of the pinned message's thread). */
@@ -70,16 +66,24 @@ async function queueItem(q: Query, it: { id: string; ev: Ev; c: Ctx; hint: Recor
   );
 }
 
-/** Writes one settled item's rows and returns what it owes outside Intake; `queued` says the agent has something to act on. */
-export async function settleItem(q: Query, ev: Ev, s: Settled, c: Ctx): Promise<{ out: Out[]; queued: boolean }> {
+/**
+ * Writes one settled item's rows and returns what it owes outside Intake; `queued` says the agent has something to act
+ * on. With `effects` false (inside a tool call, which returns no effects) a teammate route is handed to the agent too.
+ */
+export async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; effects: boolean }): Promise<{ out: Out[]; queued: boolean }> {
+  const { ev, s, c } = it;
   const out: Out[] = [];
   let queued = false;
   const cv = conv(ev, c);
-  await q("insert into processed (object, action, rule) values ($1, $2, $3) on conflict (object) do nothing", [objectOf(ev), s.action === "note" && s.judge ? "note+judge" : s.action, s.rule ?? null]);
+  await q("insert into processed (object, action, rule, missed) values ($1, $2, $3, $4) on conflict (object) do nothing", [objectOf(ev), s.action === "note" && s.judge ? "note+judge" : s.action, s.rule ?? null, s.missed ? JSON.stringify(s.missed) : null]);
   if (ev.connection === "slack" && ev.bot === true) await q("insert into replies (id, conv, ev) values ($1, $2, $3) on conflict (id) do nothing", [`${ev.connection}:${ev.id}`, cv, JSON.stringify(ev)]);
   let judge = s.action === "judge" || s.judge === true;
-  if (s.action === "route") {
-    // Code decided who takes it: the agent files the task as given and records it with intake_decide.
+  if (s.action === "route" && s.target && s.target !== "owner" && it.effects) {
+    // A rule routes it to a teammate: filed at once through the kernel's keyed task writer, saying which rule routed it.
+    // A teammate's task is theirs: Intake keeps no marker on it, so a follow-up is judged.
+    out.push({ kind: "create_task", agent: s.target, ...taskText(ev, s, c), markers: [`source:${s.source ?? cv}`] });
+  } else if (s.action === "route") {
+    // Code decided the owner takes it: the agent files the task as given and records it with intake_decide.
     const pin = ev.kind.startsWith("reaction_");
     const convs = ev.connection === "slack" && ev.kind === "reaction_added" ? [cv, safe(`slack:${ev.resource}:${ev.id.split(":")[1] ?? ""}`)] : [cv];
     await queueItem(q, { id: `route:${s.source ?? cv}`, ev, c, hint: { action: "route", target: s.target ?? "owner", marker: `source:${s.source ?? cv}`, convs, ...(s.labels ? { labels: s.labels } : {}), ...taskText(ev, s, c), author: pin ? null : (ev.author ?? null) } });
@@ -101,7 +105,7 @@ export async function settleItem(q: Query, ev: Ev, s: Settled, c: Ctx): Promise<
     await q("update items set state = 'dropped' where id = $1 and state = 'queued'", [`route:${s.source}`]);
   }
   if (judge) {
-    await queueItem(q, { id: `${ev.connection}:${ev.id}`, ev, c, hint: null });
+    await queueItem(q, { id: `${ev.connection}:${ev.id}`, ev, c, hint: s.missed ? { action: "judge", rule: s.rule ?? null, missed: s.missed } : null });
     queued = true;
   }
   return { out, queued };
@@ -115,7 +119,7 @@ async function onItem(q: Query, b: Base, e: Delivered): Promise<Out[]> {
   const first = await q("insert into day0 (connection, first) values ($1, now()) on conflict do nothing returning connection", [ev.connection]);
   if (first.rowCount) out.push({ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: { kind: "intake.day0", connection: ev.connection, text: `Follow your skill day0 for ${ev.connection}, then finish with a count line.` } });
   const c = await contextFor(q, b, ev);
-  const r = await settleItem(q, ev, settle(ev, c), c);
+  const r = await settleItem(q, { ev, s: settle(ev, c), c, effects: true });
   out.push(...r.out);
   if (r.queued) out.push({ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: JUDGE });
   return out;
@@ -126,10 +130,31 @@ async function onItem(q: Query, b: Base, e: Delivered): Promise<Out[]> {
  * a labelled Gmail thread loses `Aiden`, and the owner's own cancel within 48 hours of filing becomes an owner rule
  * dropping that sender.
  */
-async function onTask(q: Query, e: Delivered): Promise<Out[]> {
+/** A sender rule from the owner's word, the latest on its key: learned and earlier owner rules on it go. */
+async function ownerRule(q: Query, r: { key: string; action: string; name: unknown; source: string }): Promise<void> {
+  await q("delete from rules where key = $1 and source <> $2", [r.key, r.source]);
+  await q("insert into rules (origin, match, action, key, name, source) values ('owner', $1, $2, $3, $4, $5) on conflict (source) do nothing", [JSON.stringify(matchOf(r.key)), r.action, r.key, typeof r.name === "string" ? r.name : null, r.source]);
+}
+
+async function onTask(q: Query, b: Base, e: Delivered): Promise<Out[]> {
   const number = isMap(e.body) && (typeof e.body.number === "number" || typeof e.body.number === "string") ? String(e.body.number) : undefined;
   if (!number || !e.taskId) return [];
   await q("insert into tasks (number, id) values ($1, $2) on conflict (number) do nothing", [number, e.taskId]);
+  const owner = isMap(e.actor) && (e.actor.kind === "owner" || e.actor.kind === "user");
+  if (e.kind === "task.assigned") {
+    // The owner handing a task Intake filed to a teammate teaches a sender rule at once (undoable on the page), when that
+    // teammate can take the sender's items; otherwise the refusal is recorded with its reason.
+    const to = isMap(e.body) && typeof e.body.to === "string" ? e.body.to : undefined;
+    if (!owner || !to || to === "owner") return [];
+    const keyed = (await q("select key, name from markers where task = $1 and key is not null limit 1", [number])).rows[0];
+    if (!keyed) return [];
+    const key = String(keyed.key);
+    const reason = b.refuse(to, key.split("|")[0] ?? "");
+    const source = `assign:${e.taskId}:${e.position}`;
+    if (reason) await q("insert into rejections (source, key, target, reason) values ($1, $2, $3, $4) on conflict (source) do nothing", [source, key, to, reason]);
+    else await ownerRule(q, { key, action: `route:${to}`, name: keyed.name, source });
+    return [];
+  }
   if (e.kind !== "task.done" && e.kind !== "task.cancelled") return [];
   const { rows } = await q("select conv, key, account, name, open, at from markers where task = $1", [number]);
   const out: Out[] = [];
@@ -141,20 +166,23 @@ async function onTask(q: Query, e: Delivered): Promise<Out[]> {
   }
   await q("update markers set open = false where task = $1", [number]);
   const keyed = rows.find((m) => typeof m.key === "string");
-  const owner = isMap(e.actor) && (e.actor.kind === "owner" || e.actor.kind === "user");
   if (e.kind === "task.cancelled" && owner && keyed) {
     const filed = Math.min(...rows.map((m) => (m.at instanceof Date ? m.at.getTime() : Date.parse(String(m.at)))));
-    if (Date.now() - filed <= CANCEL_WINDOW_MS) {
-      const key = String(keyed.key);
-      await q("delete from rules where key = $1 and origin = 'learned'", [key]);
-      await q("insert into rules (origin, match, action, key, name, source) values ('owner', $1, 'drop', $2, $3, $4) on conflict (source) do nothing", [JSON.stringify(matchOf(key)), key, typeof keyed.name === "string" ? keyed.name : null, `cancel:${e.taskId}`]);
-    }
+    if (Date.now() - filed <= CANCEL_WINDOW_MS) await ownerRule(q, { key: String(keyed.key), action: "drop", name: keyed.name, source: `cancel:${e.taskId}` });
   }
   return out;
 }
 
+async function taskConnections(q: Query, events: Delivered[]): Promise<string[]> {
+  const numbers = events.flatMap((e) => (e.kind === "task.assigned" && isMap(e.body) && e.body.number !== undefined ? [String(e.body.number)] : []));
+  if (!numbers.length) return [];
+  const { rows } = await q("select distinct split_part(key, '|', 1) as c from markers where task = any($1) and key is not null", [numbers]);
+  return rows.map((r) => String(r.c));
+}
+
 function asOut(v: Record<string, unknown>): Out[] {
   if (v.kind === "enqueue" && typeof v.agent === "string" && typeof v.routine === "string" && isMap(v.body)) return [{ kind: "enqueue", agent: v.agent, routine: v.routine, body: v.body }];
+  if (v.kind === "create_task" && typeof v.agent === "string" && typeof v.title === "string" && typeof v.body === "string" && Array.isArray(v.markers)) return [{ kind: "create_task", agent: v.agent, title: v.title, body: v.body, markers: v.markers.map(String) }];
   if (v.kind === "comment" && typeof v.task === "string" && typeof v.body === "string") return [{ kind: "comment", task: v.task, body: v.body }];
   if (v.kind === "call" && typeof v.connection === "string" && typeof v.tool === "string" && isMap(v.args)) return [{ kind: "call", connection: v.connection, tool: v.tool, args: v.args }];
   return [];
@@ -163,12 +191,14 @@ function asOut(v: Record<string, unknown>): Out[] {
 export async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Effect[]> {
   if (handler !== "batch" && handler !== "on_task") throw new Error(`intake has no subscriber ${handler}`);
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
-  const b = await base(ctx, ctx.db.query);
+  // The directory covers each item's connection, and for an owner's reassignment, the connection of the task's sender.
+  const conns = handler === "batch" ? events.flatMap((e) => itemOf(e)?.connection ?? []) : await taskConnections(ctx.db.query, events);
+  const b = await base(ctx, ctx.db.query, conns);
   return ctx.db.tx(async ({ query: q }) => {
     const all: Effect[] = [];
     for (const e of events) {
       const prior = (await q("select effects from deliveries where handler = $1 and position = $2", [handler, e.position])).rows[0];
-      const out = prior ? (Array.isArray(prior.effects) ? prior.effects.filter(isMap).flatMap(asOut) : []) : handler === "batch" ? await onItem(q, b, e) : await onTask(q, e);
+      const out = prior ? (Array.isArray(prior.effects) ? prior.effects.filter(isMap).flatMap(asOut) : []) : handler === "batch" ? await onItem(q, b, e) : await onTask(q, b, e);
       if (!prior) await q("insert into deliveries (handler, position, effects) values ($1, $2, $3)", [handler, e.position, JSON.stringify(out)]);
       all.push(...out.map((o) => ({ position: e.position, ...o })));
     }

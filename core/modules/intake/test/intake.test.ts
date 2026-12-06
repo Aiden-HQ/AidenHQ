@@ -120,6 +120,43 @@ test("two runs never read the same item: each claims what it reads", async () =>
   expect((await tool(h, "intake_items", {}, a)).ok).toMatchObject({ items: [expect.objectContaining({ item: "slack:c1" })] });
 }, 60_000);
 
+test("a sender rule routes to a teammate through the keyed task writer; a target that can't take it goes to judgment with the reason", async () => {
+  h = await intakeWorld();
+  expect(await h.q("select key, description from core.agents where key = 'engineer'")).toEqual([{ key: "engineer", description: "Fixes the apps it owns." }]);
+  const rule = (key: string, action: string) => sql(h as HostWorld, "insert into intake.rules (origin, match, action, key, source) values ('owner', $1, $2, $3, $4)", [JSON.stringify(key.includes("|author|") ? { connection: key.split("|")[0], author: [key.split("|")[2]] } : { connection: key.split("|")[0], resource: [key.split("|")[2]] }), action, key, `page:${key}`]);
+  await rule("slack|resource|C5", "route:engineer");
+  await rule("slack|resource|C6", "route:ghost");
+  await rule("slack|resource|C7", "route:retired-bot");
+  await rule("google_workspace|author|ops@acme.com", "route:engineer");
+  const msg = (channel: string) => logged("slack", "message", { resource: channel, id: `${channel}:1765000000.000100`, author: "U3", author_name: "Sam", text: "the build broke" });
+  const hit = msg("C5");
+  const out = await batch(h, [hit, msg("C6"), msg("C7"), mail("m9", { author: "ops@acme.com" })]);
+  const filed = out.filter((e) => e.kind === "create_task");
+  expect(filed).toEqual([{ position: hit.position, kind: "create_task", agent: "engineer", title: "Slack from Sam", body: expect.stringContaining("## Routed by\n\nIntake's owner rule (page:slack|resource|C5)"), markers: ["source:slack:C5:1765000000.000100"] }]);
+  expect(String(filed[0]?.body)).not.toContain("the build broke");
+  expect(await sql(h, "select object, action, missed from intake.processed order by object")).toEqual([
+    { object: "google_workspace:owner@example.com:m9", action: "judge", missed: { target: "engineer", reason: "it can't read google_workspace" } },
+    { object: "slack:C5:1765000000.000100", action: "route", missed: null },
+    { object: "slack:C6:1765000000.000100", action: "judge", missed: { target: "ghost", reason: "it is not on the team" } },
+    { object: "slack:C7:1765000000.000100", action: "judge", missed: { target: "retired-bot", reason: "it is disabled" } },
+  ]);
+  const [missedItem] = await sql(h, "select hint from intake.items where id = 'slack:C6:1765000000.000100'");
+  expect(missedItem?.hint).toEqual({ action: "judge", rule: "page:slack|resource|C6", missed: { target: "ghost", reason: "it is not on the team" } });
+}, 60_000);
+
+test("the owner's reassignment teaches a sender rule at once; one to a teammate who can't take it is recorded with the reason", async () => {
+  h = await intakeWorld();
+  await sql(h, "insert into intake.markers (conv, task, key, name) values ('slack:C1:1', '61', 'slack|author|U7', 'Una'), ('gmail:t6', '62', 'google_workspace|author|ops@acme.com', 'Ops')");
+  const owner = { kind: "owner", user: randomUUID() };
+  await batch(h, [logged("core", "task.assigned", { number: 61, to: "engineer", markers: [] }, { taskId: randomUUID(), actor: owner })], "on_task");
+  expect(await sql(h, "select origin, action, key from intake.rules")).toEqual([{ origin: "owner", action: "route:engineer", key: "slack|author|U7" }]);
+  // An agent's reassignment teaches nothing; one the teammate can't take is refused with why.
+  await batch(h, [logged("core", "task.assigned", { number: 62, to: "engineer", markers: [] }, { taskId: randomUUID(), actor: { kind: "agent", agent: randomUUID() } })], "on_task");
+  await batch(h, [logged("core", "task.assigned", { number: 62, to: "engineer", markers: [] }, { taskId: randomUUID(), actor: owner })], "on_task");
+  expect(await sql(h, "select key, target, reason from intake.rejections")).toEqual([{ key: "google_workspace|author|ops@acme.com", target: "engineer", reason: "it can't read google_workspace" }]);
+  expect((await tool(h, "intake_rules", {})).ok).toMatchObject({ rejected: [expect.objectContaining({ target: "engineer" })] });
+}, 60_000);
+
 test("a rule contribution routes as declared", async () => {
   h = await intakeWorld();
   const reply = (id: string) => logged("google_workspace", "calendar_reply", { resource: "owner@example.com", id: `owner@example.com:${id}`, thread: id, author: "dana@acme.com" });
@@ -156,6 +193,11 @@ test("the agent's outcomes: a filed task becomes the conversation's, an answered
   expect((await tool(h, "intake_rule_learn", { key: "slack|author|U_BOT", action: "route:owner" })).ok).toMatchObject({ ok: false });
   expect((await tool(h, "intake_rule_learn", { key: "slack|resource|C9", action: "drop" })).ok).toMatchObject({ ok: true });
   expect((await tool(h, "intake_rules", {})).ok).toMatchObject({ rules: expect.arrayContaining([expect.objectContaining({ origin: "learned", action: "drop" })]) });
+  // Twenty hand-offs of one sender to a teammate propose a learned route, checked against the directory before it activates.
+  for (let i = 0; i < 20; i++) await seedItem(h, `slack:e${i}`, { connection: "slack", resource: "C8", id: `C8:${i}`, kind: "message", author: "U_REPORTER", at: T0 }, `slack:C8:${i}`);
+  for (let i = 0; i < 20; i += 10) proposed = (await tool(h, "intake_decide", { decisions: Array.from({ length: 10 }, (_, j) => ({ item: `slack:e${i + j}`, outcome: "agent", agent: "engineer", task: 70 + i + j })) })).ok;
+  expect(proposed).toMatchObject({ propose: expect.arrayContaining([{ key: "slack|author|U_REPORTER", action: "route:engineer" }]) });
+  expect((await tool(h, "intake_rule_learn", { key: "slack|author|U_REPORTER", action: "route:engineer" })).ok).toMatchObject({ ok: true });
 }, 60_000);
 
 test("the owner's page tools refuse a call from an agent's attempt", async () => {

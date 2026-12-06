@@ -50,6 +50,8 @@ create table processed (
   object text primary key,
   action text not null,
   rule text,
+  -- A rule that matched but couldn't route to its teammate: { target, reason }.
+  missed jsonb,
   at timestamptz not null default now()
 );
 create index processed_rule on processed (rule);
@@ -70,6 +72,9 @@ create table proposals (key text primary key, state text not null check (state i
 
 -- Each delivered event's effects, written with its rows: a re-run of a batch returns them again, never new ones.
 create table deliveries (handler text not null, position text not null, effects jsonb not null, at timestamptz not null default now(), primary key (handler, position));
+
+-- A rule Intake would not accept, with why (a teammate that can't take the sender's items): shown on Intake's page.
+create table rejections (source text primary key, key text not null, target text not null, reason text not null, at timestamptz not null default now());
 
 -- A filed task's number and id, from the core's task events: notes name the id, agents and markers the number.
 create table tasks (number text primary key, id uuid not null);
