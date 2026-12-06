@@ -354,6 +354,7 @@ const writes = createWrites({
   autonomy: () => (["off", "tier0", "full"].includes(grantsTable().autonomy as string) ? grantsTable().autonomy : "off") as never,
   // kernel.fleet_op (fleet-ops.ts): its planner and executor are bound once fleetOps exists below (called only after start).
   native: { [LISTED_KIND]: (r) => listed!.execute(r), [SWITCH_TOOLS]: (r) => listed!.executeSwitch(r), "kernel.apply": applies.execute, [FLEET_OP]: (r) => fleetOps.execute(r), [SUMMON_REPLY]: (r) => summon.execute(r) },
+  peek: { "kernel.apply": applies.peek },
   planners: { [LISTED_KIND]: async (b) => ({ args: b.args, card: listed!.card(b.args as never) }), [SWITCH_TOOLS]: async (b) => settingsChange.switchPlan!(b.args), "kernel.apply": applyPlanner, [FLEET_OP]: (b) => fleetOps.plan(b), [SUMMON_REPLY]: (b) => summon.plan(b) },
   executors: (): Record<string, Executor> => (localHost() ? { "codehost-local": localCode.executor } : {}),
   // A reply carries on idempotently (the record id is the source's key): one claimed when the kernel stopped is posted once.
