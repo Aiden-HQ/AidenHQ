@@ -25,18 +25,24 @@ export async function seedBoard(w: World, state: State, post: Post) {
   const scout = await agent("scout", "Scout");
   if (state === "empty") return;
 
-  // Mine: the owner's own tasks in every bucket, one carried over, two of them labelled for Home's cards.
-  const mine: [string, string, string[]?][] = [
-    ["Review the Q1 hiring plan", "triage"],
-    ["Reply to Dana about the offsite", "triage", ["needs-response"]],
-    ["Approve the design budget", "today"],
-    ["Prepare the board update", "today"],
-    ["Call the accountant", "tomorrow"],
+  // Mine: the owner's own tasks in every bucket, in two projects, some labelled (coloured below) for Home's cards.
+  await w.q("insert into core.projects (workspace_id, name) values ($1, 'Launch'), ($1, 'Hiring') on conflict do nothing", [w.ws]);
+  const mine: [string, string, { labels?: string[]; project?: string }?][] = [
+    ["Review the Q1 hiring plan", "triage", { project: "Hiring" }],
+    ["Reply to Dana about the offsite", "triage", { labels: ["needs-response"] }],
+    ["Approve the design budget", "today", { project: "Launch", labels: ["finance"] }],
+    ["Prepare the board update", "today", { project: "Launch" }],
+    ["Draft the launch checklist", "today"],
+    ["Call the accountant", "tomorrow", { labels: ["finance"] }],
     ["Renew the office lease", "later"],
-    ["Legal review of the vendor contract", "later", ["waiting-on"]],
+    ["Legal review of the vendor contract", "later", { labels: ["waiting-on"], project: "Launch" }],
     ["Read the security audit", "backlog"],
+    ["Schedule the Q1 interviews", "tomorrow", { project: "Hiring" }],
   ];
-  for (const [title, bucket, labels] of mine) await post("/api/tasks", { title, assignee: "me", bucket, ...(labels ? { labels } : {}) });
+  for (const [title, bucket, extra] of mine) await post("/api/tasks", { title, assignee: "me", bucket, ...extra });
+  for (const [name, color] of [["needs-response", "orange"], ["finance", "green"], ["waiting-on", "purple"]] as const) await w.q("update core.labels set color = $2 where workspace_id = $1 and name = $3", [w.ws, color, name]);
+  // "Approve the design budget" has sat in Today for a week: Home shows it as carried over.
+  await w.q("update core.tasks set bucket_since = current_date - 8 where workspace_id = $1 and title = 'Approve the design budget'", [w.ws]);
 
   // Delegated: one task in each lane.
   w.bodies.set(engineer, never); // working: the run never ends while the dev loop runs

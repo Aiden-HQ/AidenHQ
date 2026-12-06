@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { homeApi, type FaceRef, type Home, type NeedRow, type SinceItem, type Waiting } from "./kernel-home";
 import { asks } from "./ApprovalCard";
+import { BatchReview, type CardRow } from "./BatchReview";
 import { useLive } from "./events";
 import { CardAlone, RowDetail, WaitingDetail, type Acts, type Receipt } from "./HomeDrawer";
 import { LaterMenu, localInstant } from "./LaterMenu";
@@ -106,6 +107,15 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
   }, [data?.needs.rows, receipts]);
   const shown = rows.filter((r) => !receipts.has(needKey(r)) || !gone.has(needKey(r)));
   const live = shown.filter((r) => !receipts.has(needKey(r)));
+  // Select: tick several cards, then review and approve them together or reject them. Only cards with a pending decision can be ticked.
+  const [selecting, setSelecting] = useState(false);
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
+  const [reviewing, setReviewing] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
+  const cards = live.filter((r): r is CardRow => r.kind === "approval" && r.decision.decision?.state === "pending");
+  const picked = cards.filter((r) => ticked.has(needKey(r)));
+  const stopSelecting = () => (setSelecting(false), setTicked(new Set()), setReviewing(false));
+  const tick = (k: string) => setTicked((t) => { const n = new Set(t); if (n.has(k)) n.delete(k); else n.add(k); return n; });
 
   // Home is marked seen once its Since card has been on screen: the visit's first snapshot, then only a later one that lists
   // something newer than the last mark. (A mark emits `home`, which refetches: marking every snapshot would loop.)
@@ -183,6 +193,24 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
     },
     resolve: (row, outcome) => attempt("save that", () => homeApi.resolve(row.write, outcome)).then(() => receipt(row, { text: outcome === "delivered" ? "Marked as arrived" : "Marked as not arrived" })),
   };
+  const rejectPicked = async () => {
+    setRejecting(true);
+    let failed = 0;
+    for (const r of picked) {
+      const d = r.decision.decision!;
+      try {
+        await homeApi.decide(d.id, d.digest, "reject");
+        acts.decided(r, "reject");
+      } catch (e) {
+        failed++;
+        if (e instanceof SignInRequired) break;
+      }
+    }
+    setRejecting(false);
+    if (failed) toast(`${failed} could not be rejected: they changed or were already handled`);
+    else stopSelecting();
+    void reload();
+  };
   // ignore: a failed key action was already said by fail()
   const quiet = (f: () => Promise<void>) => void f().catch(() => {});
   const keys = useNeedsKeys(live, { open: (r) => setPane({ kind: "row", key: needKey(r) }), done: (r) => quiet(() => acts.done(r)), dismiss: (r) => quiet(() => acts.dismiss(r)), later: (r) => quiet(() => acts.later(r, addDays(todayIn(timezone), 1))) }, front);
@@ -257,6 +285,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
                         <Kbd>J</Kbd><Kbd>K</Kbd> move <Kbd>E</Kbd> done <Kbd>S</Kbd> later
                       </span>
                     )}
+                    {cards.length > 0 && <button type="button" className="link-btn home-all" aria-pressed={selecting} onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>{selecting ? "Cancel" : "Select"}</button>}
                     {more > 0 && <a className="home-all" href="#/tasks?view=delegated">View all {data.needs.total} →</a>}
                   </>
                 }
@@ -266,11 +295,18 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
                     const k = needKey(r);
                     return (
                       <div key={k} id={needDom(r)} className={leaving.has(k) ? "need-out" : undefined} onAnimationEnd={leaving.has(k) ? () => setGone((g) => new Set(g).add(k)) : undefined} role="option" aria-selected={keys.at === k} onClick={() => keys.setAt(k)}>
-                        <NeedLine row={r} i={i} active={keys.at === k || (pane?.kind === "row" && pane.key === k)} receipt={receipts.get(k) ?? null} onOpen={() => (keys.setAt(k), setPane({ kind: "row", key: k }))} timezone={timezone} acts={acts} />
+                        <NeedLine row={r} i={i} active={keys.at === k || (pane?.kind === "row" && pane.key === k)} pick={selecting && cards.includes(r as CardRow) ? { on: ticked.has(k), toggle: () => tick(k) } : undefined} receipt={receipts.get(k) ?? null} onOpen={() => (keys.setAt(k), setPane({ kind: "row", key: k }))} timezone={timezone} acts={acts} />
                       </div>
                     );
                   })}
                 </div>
+                {selecting && (
+                  <div className="home-batch-bar" role="group" aria-label="Selected requests">
+                    <span>{picked.length ? `${picked.length} selected` : "Tick the requests to decide together"}</span>
+                    <Button size="sm" variant="primary" disabled={!picked.length || rejecting} onClick={() => setReviewing(true)}>{picked.length ? `Review ${picked.length}` : "Review"}</Button>
+                    <Button size="sm" disabled={!picked.length || rejecting} onClick={() => void rejectPicked()}>{rejecting ? "Rejecting…" : "Reject"}</Button>
+                  </div>
+                )}
               </SectionCard>
             </div>
           )}
@@ -285,12 +321,13 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
       )}
       <TeamRow team={data.team} />
       {detail}
+      {reviewing && picked.length > 0 && <BatchReview rows={picked} onClose={() => setReviewing(false)} onDecided={(r, as) => acts.decided(r, as)} onSignIn={onSignIn} />}
     </Page>
   );
 }
 
 /** One Needs you row: who asks and what, its age, and its buttons (shown on hover or focus). */
-function NeedLine({ row, i, active, receipt, onOpen, timezone, acts }: { row: NeedRow; i: number; active: boolean; receipt: Receipt | null; onOpen: () => void; timezone: string; acts: Acts }) {
+function NeedLine({ row, i, active, pick, receipt, onOpen, timezone, acts }: { row: NeedRow; i: number; active: boolean; pick?: { on: boolean; toggle: () => void }; receipt: Receipt | null; onOpen: () => void; timezone: string; acts: Acts }) {
   const who = row.kind === "open" ? row.task.title : (row.agent?.name ?? "An agent");
   const text =
     row.kind === "open" ? "Waiting for your reply"
@@ -304,6 +341,7 @@ function NeedLine({ row, i, active, receipt, onOpen, timezone, acts }: { row: Ne
       d={{
         id: needKey(row),
         i,
+        ...(pick ? { lead: <input type="checkbox" className="home-pick" checked={pick.on} onChange={pick.toggle} aria-label={`Select: ${who}, ${text}`} /> } : {}),
         face: mark,
         text: <><b>{who}</b> · {text}</>,
         title: `${who}: ${text}`,
