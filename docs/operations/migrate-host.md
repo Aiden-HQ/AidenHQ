@@ -75,17 +75,24 @@ Not moved:
 - **Pick the window.** Pick a time when no long Engineer job or app deploy is expected, and tell the people who use
   the apps.
 - **One-time: remove the warehouse's retired backup sidecar and volume** (since #2898, before step 6 copies the app
-  volumes, so the old dumps are not carried over). Take a fresh dump first and confirm its file is in `data/dumps/`, then
-  stop the sidecar and remove its volume:
+  volumes, so the old dumps are not carried over). Take a fresh dump, confirm the file this run wrote is in
+  `data/dumps/`, then stop the sidecar and remove its volume:
 
   ```sh
-  cd ~/aidenhq && ops/warehouse-dump.sh && ls -l data/dumps/
-  docker rm -f app-warehouse-backup-1
-  docker volume rm app-warehouse_backups
+  cd ~/aidenhq
+  set -a; . ./.env; set +a   # a bare shell has not exported AIDENHQ_SECRETS_DIR
+  dump=$(ops/warehouse-dump.sh)
+  file=${dump#warehouse dump: }
+  if [ -s "$file" ]; then
+    docker rm -f app-warehouse-backup-1
+    docker volume rm app-warehouse_backups
+  else
+    echo "no fresh dump in data/dumps/: not removing the retired backups" >&2
+  fi
   ```
 
-  A warehouse deployed since #2898 has neither; if neither `docker ps -a` nor `docker volume ls` names them, there is
-  nothing to remove.
+  A fresh install since #2898 has neither. An upgrade removes the sidecar when the warehouse is redeployed, but leaves
+  the named volume, so check `docker volume ls` for `app-warehouse_backups` independently of the container.
 
 ## 1. The new host: operating system
 
