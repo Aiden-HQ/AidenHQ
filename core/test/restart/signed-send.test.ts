@@ -77,7 +77,7 @@ async function world() {
        values ($1, $2, $3, 't', 'telegram_send', $7, $4, $5, $6, 'owner', 'sending', $8)`,
       [gw.ws, id, JSON.stringify(origin), JSON.stringify(args), writeDigest({ connection: "t", tool: "telegram_send", account: o.account, args }), effectKey, o.account ?? null, o.signed ? JSON.stringify(o.signed) : null],
     );
-    return client.execute({ writeId: WriteId.parse(id), connection: "t", tool: "telegram_send", effectKey, args });
+    return client.execute({ ws: gw.ws, writeId: WriteId.parse(id), connection: "t", tool: "telegram_send", effectKey, args });
   };
   const ownerWrite = (args: unknown, account?: string) => unattendedWrite({ kind: "owner", user: randomUUID() }, args, account ? { account } : {});
   return { g: gw, client, vault, auth, call, send, start, kill, kernel, ownerWrite, unattendedWrite };
