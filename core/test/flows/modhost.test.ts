@@ -189,5 +189,5 @@ test("the bwrap form is probed once: standard where it works, the gVisor form ot
   expect(gv.a).not.toContain("--unshare-cgroup");
   expect(gv.s.describe()).toBe("bwrap (gvisor)");
   expect(gv.probes).toBe(2);
-  expect(forms(() => false).s.choice()).toEqual({ error: "denied" });
+  expect(forms(() => false).s.choice()).toEqual({ error: "standard form: denied; gVisor form: denied" });
 });

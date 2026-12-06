@@ -20,11 +20,12 @@ export type Sandbox = {
 type BwrapForm = "standard" | "gvisor";
 const UNSHARE = "/usr/bin/unshare";
 
-// The first form whose probe starts a sandbox (standard first); otherwise the standard form's error.
+// The first form whose probe starts a sandbox (standard first); otherwise both errors.
 function chooseForm(probe: (form: BwrapForm) => string | null): { form: BwrapForm } | { error: string } {
   const first = probe("standard");
   if (first === null) return { form: "standard" };
-  return probe("gvisor") === null ? { form: "gvisor" } : { error: first };
+  const second = probe("gvisor");
+  return second === null ? { form: "gvisor" } : { error: `standard form: ${first}; gVisor form: ${second}` };
 }
 
 const SYSTEM = ["/usr", "/lib", "/lib64", "/bin", "/sbin"];
@@ -37,7 +38,7 @@ export const GIB = 1024 ** 3;
 export function bwrapSandbox(o: { bwrap?: string; probe?: (argv: string[]) => string | null } = {}): Sandbox & { choice(): { form: BwrapForm } | { error: string } } {
   const bwrap = o.bwrap ?? "/usr/bin/bwrap";
   const probe = o.probe ?? ((argv: string[]) => {
-    const r = spawnSync(argv[0] ?? "", argv.slice(1), { encoding: "utf8", timeout: 10_000 });
+    const r = spawnSync(argv[0] ?? "", argv.slice(1), { env: {}, encoding: "utf8", timeout: 10_000 });
     return r.status === 0 ? null : (r.stderr || r.error?.message || `exit ${String(r.status)}`).trim();
   });
   const system = SYSTEM.filter((p) => existsSync(p)).flatMap((p) => {

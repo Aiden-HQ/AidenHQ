@@ -128,8 +128,11 @@ test("refresh happens once under concurrency", async () => {
   };
   const pending = Promise.all(Array.from({ length: 5 }, () => s.w.host.credentials.get("sgn-dyn")));
   // The vendor holds the first refresh until all five callers are past the lookup, so none can start a second one.
-  await until("all five callers are inside get()", async () => looked === 5 && s.v.stats.refresh === 1);
-  release();
+  try {
+    await until("all five callers are inside get()", async () => looked === 5 && s.v.stats.refresh === 1);
+  } finally {
+    release();
+  }
   const got = await pending;
   expect(s.v.stats.refresh).toBe(1);
   expect(new Set(got.map((c) => c?.value)).size).toBe(1);
