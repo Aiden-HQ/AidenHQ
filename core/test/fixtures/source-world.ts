@@ -61,7 +61,8 @@ export async function sourceWorld(o: {
       const a = typeof args === "object" && args !== null ? Object.fromEntries(Object.entries(args)) : {};
       const r = await ref.read.read(ref.ws, { module: o.module }, validateDecl(impl.decl), String(a.name), Array.isArray(a.params) ? a.params : [], 30_000);
       if ("refused" in r) throw new Error(r.refused);
-      return r;
+      // As a worker receives it: over the wire, so a time is its ISO text.
+      return JSON.parse(JSON.stringify(r));
     },
   };
   const run = async (op: string, input: unknown) => ops(`${impl.decl.name}.${op}`, input, ctx);

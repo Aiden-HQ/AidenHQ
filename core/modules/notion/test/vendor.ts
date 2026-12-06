@@ -32,6 +32,12 @@ export function notionVendor() {
           throw new Error(`unexpected ${tool}`);
       }
     },
+    // `n` watched pages, more than one pass reads comments for.
+    many(n: number) {
+      pages = Array.from({ length: n }, (_, k) => ({ id: `m${k}`, title: `Page ${k}`, url: `https://n.so/m${k}`, type: "page" }));
+      for (const p of pages) bodies[String(p.id)] = "";
+      recent = "gone";
+    },
     // After the first pass: a colleague mentions the owner on a watched page, a page first watched now holds an old mention, and the recent list is gone.
     changed() {
       bodies.p1 += '\n<comment user-url="user://other/o@example.com"><mention-user url="user://abcd1234"/> can you look</comment>';

@@ -238,10 +238,10 @@ test("a source reads its own connection's read tools as the module, nothing else
   h.host.registerOpNamespace("source", z.string());
   const call = (connection: string, tool: string) => ({ fn: "tools.call", args: { connection, tool, args: { n: 1 } } });
   // `hidden` is a read tool the module never lists in `calls`, and no agent holds a grant: a source still reads it.
-  const r = await results(h.host.workers.invoke("probe", "source:probe.fetch", { steps: [call("probe", "peek"), call("probe", "hidden"), call("probe", "note"), call("thief", "steal"), call("other", "look")] }, 5_000, { bound: { connection: "probe", account: "default" } }));
+  const r = await results(h.host.workers.invoke("probe", "source:probe.fetch", { steps: [call("probe", "peek"), call("probe", "hidden"), call("probe", "note"), call("thief", "steal"), call("other", "look"), call("probe-vendor", "items")] }, 5_000, { bound: { connection: "probe", account: "default" } }));
   expect(r[0]).toEqual({ ok: { kind: "ok", result: { peeked: { n: 1 } } } });
   expect(r[1]).toEqual({ ok: { kind: "ok", result: "hidden" } });
-  for (const i of [2, 3, 4]) expect(r[i]).toEqual({ error: expect.stringContaining("a source reads only its own module's connections, and only their read tools") });
+  for (const i of [2, 3, 4, 5]) expect(r[i]).toEqual({ error: expect.stringContaining("a source reads only the connection its invocation is bound to, and only its read tools") });
 }, 30_000);
 
 test("a module reads only its own declared settings", async () => {

@@ -44,3 +44,11 @@ test("a search page short of its own total fails loudly and writes nothing", () 
     expect((await w.scopes()).find((s) => s.scope === "contacts")?.last_error).toContain("index is behind");
     expect(await w.rows("contact")).toEqual([]);
   }), 120_000);
+
+test("with only the apps platform enabled, owners are kept and no record is", () =>
+  withWorld({ ...suite, features: ["apps-platform"] }, async (w, v) => {
+    await suite.play(w, v);
+    expect((await w.rows("users")).map((r) => r.user_id)).toEqual(["11", "12"]);
+    expect(await w.rows("contact")).toEqual([]);
+    expect(await w.rows("deal_stage")).toEqual([]);
+  }, { bulk: false }), 120_000);

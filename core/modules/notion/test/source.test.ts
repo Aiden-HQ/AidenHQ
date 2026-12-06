@@ -32,3 +32,12 @@ test("a page first watched after the connect posts nothing, and the watched page
     expect((await w.rows("page_comments")).length).toBe(3);
     expect((await w.events()).map((e) => String(e.source_id))).toHaveLength(1);
   }, { bulk: false }), 120_000);
+
+test("a watched set longer than one pass reads is read in turns", () =>
+  withWorld(suite, async (w, v) => {
+    v.many(150);
+    await w.connect();
+    await w.settle();
+    await w.advance(5 * MIN);
+    expect(new Set(v.asked.filter((id) => id.startsWith("m"))).size).toBe(150);
+  }), 120_000);

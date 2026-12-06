@@ -34,3 +34,12 @@ test("with bulk ingest off, only what Intake and the people matching need is kep
     expect(await w.rows("cycle")).toEqual([]);
     expect((await w.events()).map((e) => String(e.source_id)).sort()).toEqual(golden.events);
   }, { bulk: false }), 120_000);
+
+test("with only the apps platform enabled, people are kept and no table else", () =>
+  withWorld({ ...suite, features: ["apps-platform"] }, async (w, v) => {
+    await suite.play(w, v);
+    expect((await w.rows("users")).length).toBe(2);
+    expect(await w.rows("issue")).toEqual([]);
+    // Events for subscribers do not depend on which tables are kept.
+    expect((await w.events()).map((e) => String(e.source_id)).sort()).toEqual(golden.events);
+  }, { bulk: false }), 120_000);

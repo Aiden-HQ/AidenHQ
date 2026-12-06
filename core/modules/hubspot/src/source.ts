@@ -180,8 +180,9 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
       const setting = z.string().nullable().parse(await ctx.host("settings.get", { key: "hubspot_objects" })) ?? "";
       const kinds = kindsOf(setting);
       const base: ScopeDecl[] = [
-        { scope: "reference", retire: "keep", historyDays: 0, everyMs: EVERY_MS },
-        { scope: "owner_emails", retire: "keep", historyDays: 0, everyMs: EVERY_MS },
+        // The owners are the people records point at; the pipelines and stages beside them are the bulk toggle's tables.
+        { scope: "reference", retire: "keep", historyDays: 0, everyMs: EVERY_MS, requiredBy: FEATURES },
+        { scope: "owner_emails", retire: "keep", historyDays: 0, everyMs: EVERY_MS, requiredBy: FEATURES },
       ];
       return [...base, ...kinds.map((k): ScopeDecl => ({ scope: scopeOf(k), retire: "keep", historyDays: HISTORY_DAYS, everyMs: EVERY_MS }))];
     },

@@ -2,7 +2,7 @@
 // connector's OAuth token is bound to the MCP address. No Notion tool lists "changed since", so each pass re-reads the pages the owner touches
 // (edited by them, recently viewed) and their comments, and what is unchanged is a no-op row. News is only what involves the owner: a comment
 // that mentions them or sits in a discussion they wrote in, against a comments snapshot we already hold.
-import { capText, readOwn, readTool, ShapeError, toolObject, USERS, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+import { capText, readOwn, readTool, ShapeError, toolObject, USERS, z, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
 import { commentSignal, commentsText, parseHits, parseSelf, parseUsers, type CommentSignal, type Hit, type Self } from "./map.ts";
 
 const CONNECTION = "notion";
@@ -64,13 +64,13 @@ export function notion(now: () => Date = () => new Date()): SourceImpl {
   return {
     decl,
     async scopes() {
-      return [{ scope: "pages", retire: "keep", requiredBy: FEATURE }];
+      return [{ scope: "pages", retire: "keep", requiredBy: [...FEATURE, ...PEOPLE] }];
     },
     // No cursor moves: every pass re-reads the watched set.
     async start() {
       return { kind: "token", token: "watched" };
     },
-    async fetch(_at, _from, _mode, _state, ctx): Promise<Page> {
+    async fetch(_at, _from, _mode, state, ctx): Promise<Page> {
       const stamp = now().toISOString();
       const self = parseSelf(toolObject("notion-get-self", await call(ctx, "notion-get-self", {})));
       if (!self.email) throw new Error("notion-get-self returned no user email: people are matched by the email the source gives, so the sign-in must be a person's");
@@ -101,13 +101,15 @@ export function notion(now: () => Date = () => new Date()): SourceImpl {
       }
       for (const h of [...edited.hits, ...recent]) if (!watched.has(h.id)) watched.set(h.id, h);
 
-      const reading = [...watched.values()].filter((h) => h.type !== "database").slice(0, COMMENT_READS);
+      // At most COMMENT_READS comment sets a pass: a longer watched set is read in turns, each pass from where the last stopped.
+      const pages = [...watched.values()].filter((h) => h.type !== "database");
+      const start = pages.length > COMMENT_READS ? z.number().int().min(0).catch(0).parse(state.next_read) % pages.length : 0;
+      const reading = [...pages.slice(start), ...pages.slice(0, start)].slice(0, COMMENT_READS);
+      const reads = new Set(reading.map((h) => h.id));
       const prior = new Map((await readOwn(ctx, "comments_hash_of", [reading.map((h) => h.id)])).map((r) => [String(r.page_id), String(r.comments_hash)]));
-      let reads = 0;
       for (const h of watched.values()) {
         items.push({ at: when(h.edited_at) ?? stamp, table: "page", row: { page_id: h.id, type: h.type, title: h.title, url: h.url, last_edited_at: when(h.edited_at), workspace: self.workspaceId } });
-        if (h.type === "database" || reads >= COMMENT_READS) continue;
-        reads++;
+        if (!reads.has(h.id)) continue;
         const text = commentsText(await call(ctx, "notion-get-comments", { page_id: h.id }));
         const sig = commentSignal(text, self.userId);
         // News only against a snapshot we already hold: a page first watched (opened for the first time) puts its history in the warehouse alone.
@@ -120,7 +122,7 @@ export function notion(now: () => Date = () => new Date()): SourceImpl {
           ...(before !== undefined && before !== sig.hash && (sig.mentionsMe || sig.ownerIn) ? { events: [commentsEvent(self, h, sig)] } : {}),
         });
       }
-      return { items, done: true, next: { kind: "token", token: "watched" } };
+      return { items, done: true, next: { kind: "token", token: "watched" }, ...(pages.length > COMMENT_READS ? { state: { set: { next_read: (start + COMMENT_READS) % pages.length } } } : {}) };
     },
   };
 }

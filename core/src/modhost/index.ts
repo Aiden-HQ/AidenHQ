@@ -144,6 +144,7 @@ function httpsBoard(board: string): URL {
 
 type HostWiring = { databaseUrl: string; admin(): Store; limits: LimitsOf; mint(worker: string, gen: number): string; verify(token: string): { worker: string; gen: number } | undefined };
 
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiring): Promise<ModuleHost> {
   mkdirSync(o.runDir, { recursive: true, mode: 0o700 });
   const sandbox = o.sandbox ?? (() => {
@@ -207,7 +208,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       return after.kind === "refused" ? after : r;
     }
     // A source's read of its own connection runs as the module itself (checked by host-api's `ownSourceRead`).
-    if (ownSourceRead(registry, call, c)) return toolHost.readFor(undefined, c, call);
+    // The account is the invocation's own, whatever the worker's arguments name.
+    if (ownSourceRead(registry, call, c) && call.bound) {
+      const { account: _named, ...rest } = isRecord(c.args) ? c.args : {};
+      const many = registry.ownerOf(c.connection)?.manifest.connections?.[c.connection]?.accounts === "many";
+      return toolHost.readFor(undefined, { ...c, args: many ? { ...rest, account: call.bound.account } : rest }, call);
+    }
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
     const v = await store.tx(async (tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", await o.limits(tx, o.ws)));

@@ -205,7 +205,9 @@ export function jira(o: JiraOptions = {}): SourceImpl {
     const { ids, set } = await discoverFields(ctx, state, now().getTime());
     const w = windowOf(from, o.extra);
     const p = searchPage(await call(ctx, "searchJiraIssuesUsingJql", { jql: `${o.jqlPrefix}updated >= -${w.minutes}m ORDER BY updated ASC`, fields: fieldsFor(ids), maxResults: PAGE, view: "full", ...(w.token ? { nextPageToken: w.token } : {}) }));
-    const items = issueItems(p.issues, site, ids, false);
+    // A history walk stops at its window's end: the live feed owns everything after it.
+    const until = "until" in from ? Date.parse(from.until) : undefined;
+    const items = issueItems(p.issues.filter((i) => until === undefined || !(Date.parse(i.fields.updated ?? "") >= until)), site, ids, false);
     return p.next ? more(items, from, mode, pack(p.next, w.minutes), set) : done(items, mode, set);
   }
 
@@ -303,7 +305,7 @@ export function jira(o: JiraOptions = {}): SourceImpl {
     const resumed = "page" in from && from.page !== undefined;
     const skipped = resumed ? z.array(z.string()).catch([]).parse(state.skip) : [];
     const batch = z
-      .array(z.object({ key: z.string(), source_updated_at: z.date().nullable(), first: z.boolean() }))
+      .array(z.object({ key: z.string(), source_updated_at: z.coerce.date().nullable(), first: z.boolean() }))
       .parse(await readOwn(ctx, "changelog_queue", [fieldsKey(ids), skipped]));
     if (!batch.length) {
       if (skipped.length) throw new Error(`${skipped.length} issues' changelogs could not be read (will retry)`);
@@ -361,9 +363,11 @@ export function jira(o: JiraOptions = {}): SourceImpl {
     const cql = `type = page AND lastmodified >= now("-${w.minutes}m") ORDER BY lastmodified ASC`;
     const p = confluencePage(await call(ctx, "searchConfluence", { cql, limit: PAGE, expand: "content.space,content.version,content.history", ...(w.token ? { cursor: w.token } : {}) }));
     const items: Item[] = [];
+    const until = "until" in from ? Date.parse(from.until) : undefined;
     for (const r of p.items) {
       const row = pageRow(r, site);
       if (!row) continue;
+      if (until !== undefined && typeof row.source_updated_at === "string" && Date.parse(row.source_updated_at) >= until) continue;
       items.push({ at: (typeof row.source_updated_at === "string" ? iso(row.source_updated_at) : undefined) ?? stamp(), table: "confluence_page", row });
       if (row.owner_id) items.push({ at: stamp(), table: "users", row: { user_id: row.owner_id, display_name: row.owner_name ?? null, is_bot: false } satisfies Row });
     }

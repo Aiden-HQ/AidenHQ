@@ -110,7 +110,7 @@ export function linear(now: () => Date = () => new Date()): SourceImpl {
   return {
     decl,
     async scopes() {
-      return [{ scope: "issues", retire: "keep", requiredBy: FEATURE }];
+      return [{ scope: "issues", retire: "keep", requiredBy: [...FEATURE, ...PEOPLE] }];
     },
     async start(_at: SourceScope, since) {
       return { kind: "time", high: (since === "now" ? now() : since).toISOString() };
