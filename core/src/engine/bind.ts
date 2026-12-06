@@ -1,7 +1,7 @@
 import { Absurd, CancelledTask, FailedTask, SuspendTask, TimeoutError, type ClaimedTask, type JsonValue, type TaskContext } from "absurd-sdk";
 import { z } from "zod";
 import type { Store, Tx } from "../store/index.ts";
-import { WAKE, wakeLoop } from "./wake.ts";
+import { claimScope, WAKE, wakeLoop } from "./wake.ts";
 
 const QUEUE = "runs";
 export type Json = JsonValue;
@@ -89,12 +89,11 @@ export async function startEngine(store: Store, handlersFor: (engine: Engine) =>
     },
   };
 
-  const claims = new Map<string, ClaimedTask>();
   for (const [kind, h] of Object.entries(handlersFor(engine))) {
     absurd.registerTask({ name: kind, queue: QUEUE }, async (params: unknown, tctx: TaskContext) => {
       const spec = RunSpec.parse(params);
-      const claimed = claims.get(tctx.taskID);
-      if (!claimed) throw new Error(`engine: run ${tctx.taskID} executed outside the wake loop`);
+      const claim = claimScope.getStore();
+      if (!claim) throw new Error(`engine: run ${tctx.taskID} executed outside the wake loop`);
       const origKey = spec.origKey ?? spec.key;
       if (spec.contract !== h.contract) {
         const successor = await store
@@ -109,10 +108,10 @@ export async function startEngine(store: Store, handlersFor: (engine: Engine) =>
           });
         return { incompatible: true, from: spec.contract, successor };
       }
-      return h.run(spec.input, stepCtx(tctx, claimed, origKey), spec);
+      return h.run(spec.input, stepCtx(tctx, claim, origKey), spec);
     });
   }
-  const stop = await wakeLoop(store, absurd, claims, {
+  const stop = await wakeLoop(store, absurd, {
     lease: o.leaseSeconds,
     concurrency: o.concurrency ?? 16,
     backstopMs: o.backstopMs ?? 1000,
@@ -120,11 +119,11 @@ export async function startEngine(store: Store, handlersFor: (engine: Engine) =>
   return { engine, close: stop };
 }
 
-function stepCtx(t: TaskContext, claimed: ClaimedTask, origKey: string): StepCtx {
+function stepCtx(t: TaskContext, claim: ClaimedTask, origKey: string): StepCtx {
   return {
     runId: t.taskID,
-    attempt: claimed.attempt,
-    final: claimed.max_attempts !== null && claimed.attempt >= claimed.max_attempts,
+    attempt: claim.attempt,
+    final: claim.max_attempts !== null && claim.attempt >= claim.max_attempts,
     origKey,
     step: (name, fn) => t.step(name, fn),
     async waitFor(name, o) {
