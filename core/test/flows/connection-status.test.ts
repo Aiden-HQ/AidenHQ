@@ -61,7 +61,7 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
     signin: signin.port,
     connections: { decls: () => decls, organisations: () => [{ id: "acme", name: "Acme" }] },
     providers: [
-      { id: "openrouter", label: "OpenRouter", terms: "Zero data retention applies." },
+      { id: "openrouter", label: "OpenRouter", terms: "Zero data retention applies.", key: true },
       { id: "chatgpt", label: "ChatGPT", terms: "Runs under your own plan's terms." },
       { id: "claude", label: "Claude", terms: "Runs under your own plan's terms." },
     ],
@@ -437,7 +437,7 @@ describe("model provider sign-in", () => {
   test("the OpenRouter key check reports through the same record", async () => {
     let answer: true | { kind: "auth" | "transient"; message: string } = true;
     const p = await providers();
-    const c = await setup([glean], { provider: (w) => p.signin(w, { openrouter: { check: async () => answer } }) });
+    const c = await setup([glean], { provider: (w) => p.signin(w, { keys: { openrouter: { secret: "openrouter_key", check: async () => answer } } }) });
     const check = () => c.call("POST", "/api/connections/:id/test", { params: { id: "openrouter" }, input: {} });
     expect((await check()).body).toEqual({ state: "connected" });
     answer = { kind: "transient", message: "OpenRouter answered 503" };
@@ -446,6 +446,40 @@ describe("model provider sign-in", () => {
     answer = { kind: "auth", message: "the key was rejected" };
     await check();
     expect((await providerView(c, "openrouter"))?.view.state).toBe("needs_reconnect");
+  });
+
+  test("a pasted provider key is saved where the provider reads it, checked, and never echoed", async () => {
+    const p = await providers();
+    // The check reads the key the way the provider does: from its vault secret.
+    const verdict = (k: string | undefined): true | { kind: "auth" | "quota"; message: string } => (k === "sk-good" ? true : k === "sk-broke" ? { kind: "quota", message: "the key has no credit" } : { kind: "auth", message: "rejected" });
+    const c = await setup([glean], { provider: (w) => p.signin(w, { keys: { openrouter: { secret: "openrouter_key", check: async () => verdict(p.creds.v.get("openrouter_key")) } } }) });
+    const put = (key: string, id = "openrouter") => c.call("POST", "/api/models/providers/:id/key", { params: { id }, input: { key } });
+    expect(await providerView(c, "openrouter")).toMatchObject({ key: true });
+    expect(await providerView(c, "chatgpt")).toMatchObject({ key: false });
+
+    // A refused key is never kept, and the answer never carries it.
+    const bad = await put("sk-wrong");
+    expect(bad.status).toBe(422);
+    expect(JSON.stringify(bad.body)).not.toContain("sk-wrong");
+    expect(p.creds.v.get("openrouter_key") ?? "").toBe("");
+    // One without credit is kept, so the next check needs no paste, and the tile says why.
+    expect((await put("sk-broke")).status).toBe(422);
+    expect(p.creds.v.get("openrouter_key")).toBe("sk-broke");
+    expect(await providerView(c, "openrouter")).toMatchObject({ view: { state: "problem", why: "the key has no credit" } });
+
+    const ok = await put("sk-good");
+    expect(ok).toEqual({ status: 200, body: { state: "connected" } });
+    expect(await providerView(c, "openrouter")).toMatchObject({ view: { state: "connected" } });
+    // A working key stays until its replacement works.
+    expect((await put("sk-broke")).status).toBe(422);
+    expect(p.creds.v.get("openrouter_key")).toBe("sk-good");
+    expect((await put("sk-wrong")).status).toBe(422);
+    expect(p.creds.v.get("openrouter_key")).toBe("sk-good");
+    expect(await providerView(c, "openrouter")).toMatchObject({ view: { state: "connected" } });
+
+    // A provider that signs in another way takes no key, and only the owner may paste one.
+    expect((await put("sk-good", "chatgpt")).body).toMatchObject({ code: "no_key" });
+    expect((await c.call("POST", "/api/models/providers/:id/key", { params: { id: "openrouter" }, input: { key: "sk-good" }, user: null })).status).toBe(403);
   });
 
   test("switching provider: a disconnected one is refused, a connected one takes the next model call", async () => {

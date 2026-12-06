@@ -9,7 +9,7 @@ import type { ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
-import { Connections, ConnectInput, ConnectStarted, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTestInput, ConnectionTested, IngestInput, Ok, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
+import { Connections, ConnectInput, ConnectStarted, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTestInput, ConnectionTested, IngestInput, Ok, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
 import type { StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, route, type Ctx, type Route } from "./route.ts";
 
@@ -48,8 +48,11 @@ export type ProviderSignin = {
   /** Where the sign-in stands: a ChatGPT device login is polled once; Claude's pasted `code` finishes its login; otherwise the saved login is checked. */
   test(ws: WorkspaceId, id: ProviderId, code?: string): Promise<z.infer<typeof ConnectionTested> | Refusal>;
   disconnect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<{ ok: true } | Refusal>;
+  /** Saves a pasted key into the provider's vault secret and checks it; the key never comes back. */
+  setKey(ws: WorkspaceId, id: ProviderId, key: string): Promise<z.infer<typeof ConnectionTested> | Refusal>;
 };
-export type ProviderInfo = { id: ProviderId; label: string; terms: string };
+/** `key`: the provider takes a pasted key (its `Provider.key`). */
+export type ProviderInfo = { id: ProviderId; label: string; terms: string; key?: boolean };
 
 export type StatusRow = { status: Status; problem: string | null; lastOkAt: Date | null };
 type ViewDecl = Partial<Pick<ConnectionDecl, "module" | "signin" | "setup" | "builtin" | "why">>;
@@ -189,8 +192,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
           active,
           providers: d.providers.map((p) => {
             const j = rows.find((x) => x.name === p.id);
-            const view = connectionView(j ? { status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at } : { status: "needs_connect", problem: null, lastOkAt: null }, { signin: { id: p.id, label: p.label, callbackPath: "", mode: p.id === "openrouter" ? "none" : "redirect", route: { via: "none", why: "" } } });
-            return { id: p.id, label: p.label, terms: p.terms, connection: p.id, view, account: j?.row.account ?? null };
+            const view = connectionView(j ? { status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at } : { status: "needs_connect", problem: null, lastOkAt: null }, { signin: { id: p.id, label: p.label, callbackPath: "", mode: p.key ? "none" : "redirect", route: { via: "none", why: "" } } });
+            return { id: p.id, label: p.label, terms: p.terms, connection: p.id, view, account: j?.row.account ?? null, key: p.key === true };
           }),
         },
       };
@@ -333,6 +336,22 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
+  // A model provider's pasted key: written to the vault secret that provider declares, checked, and never echoed.
+  const providerKey = route({
+    method: "POST",
+    path: "/api/models/providers/:id/key",
+    auth: "session",
+    input: ProviderKeyInput,
+    output: ConnectionTested,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      const p = d.providers.find((x) => x.id === ctx.params.id);
+      if (!p?.key) return refuse("no_key", `${ctx.params.id ?? ""} takes no pasted key`);
+      if (!d.provider) return notWired("model sign-in");
+      return d.provider.setKey(ctx.ws, p.id, ctx.input.key);
+    },
+  });
+
   // For the cookieless host probe and the installer: declarations and routes only.
   const signins = route({
     method: "GET",
@@ -346,5 +365,5 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  return [list, banner, flows, step, secret, signins, connect, disconnect, test, ingest];
+  return [list, banner, flows, step, secret, providerKey, signins, connect, disconnect, test, ingest];
 }
