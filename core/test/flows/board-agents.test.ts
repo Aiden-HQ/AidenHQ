@@ -128,16 +128,21 @@ test("memory shows the live facts newest first, and the scorecard counts the wee
 
   // Two tasks done this week, one the week before; spend this week and before.
   const done = [await x.task(a, { title: "Recent one" }), await x.task(a, { title: "Recent two" }), await x.task(a, { title: "Older" })];
+  // The spend below needs an attempt: wait for one before closing the tasks cancels their queued runs.
+  const attempt = await until("an attempt", async () => (await x.q("select id from core.attempts where agent_id = $1 limit 1", [a]))[0]?.id as string | undefined);
   for (const t of done) await x.tx((c) => close(c, t, "done", x.owner));
   await x.q("update events.log set at = now() - interval '9 days' where task_id = $1 and kind = 'task.done'", [done[2]]);
   // A later edit of a done task doesn't move it into this week.
   await x.q("update core.tasks set updated_at = now() where id = $1", [done[2]]);
-  const attempt = await until("an attempt", async () => (await x.q("select id from core.attempts where agent_id = $1 limit 1", [a]))[0]?.id as string | undefined);
-  await x.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, model, at) values ($1, $2, 's1', 'model:1', 'settled', 0.5, 'm', now()), ($1, $2, 's2', 'model:2', 'settled', 0.25, 'm', now() - interval '10 days')", [x.ws, attempt]);
+  await x.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, reserved_usd, model, at) values ($1, $2, 's1', 'model:1', 'settled', 0.5, 0.6, 'm', now()), ($1, $2, 's2', 'model:2', 'settled', 0.25, 0.3, 'm', now() - interval '10 days')", [x.ws, attempt]);
   const card = Scorecard.parse((await x.call("GET", "/api/agents/:key/scorecard", { params: { key: "keeper" } })).body);
   expect(card.done).toMatchObject({ count: 2, prior: 1 });
   expect(card.done.tasks.map((t) => t.title).sort()).toEqual(["Recent one", "Recent two"]);
   expect(card.cost).toEqual({ usd: 0.5, prior: 0.25, perDone: 0.25, billed: true });
+  // A call settled at its reservation (the provider reported no cost) is an estimate, not billed: a receipt that happens
+  // to equal its estimate is labelled an estimate too, never the reverse.
+  await x.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, reserved_usd, model, at) values ($1, $2, 's3', 'model:3', 'settled', 0.1, 0.1, 'm', now())", [x.ws, attempt]);
+  expect(Scorecard.parse((await x.call("GET", "/api/agents/:key/scorecard", { params: { key: "keeper" } })).body).cost).toMatchObject({ billed: false });
   expect(card.daily).toHaveLength(7);
   expect(card.daily.reduce((n, d) => n + d.done, 0)).toBe(2);
   expect(card.window.days).toBe(7);

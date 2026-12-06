@@ -242,7 +242,9 @@ export async function teammates(tx: Tx, ws: WorkspaceId, reg: Registry | undefin
       const t = teammateOf(a.teammate);
       if (!t) return [];
       const g = live.get(key);
-      const connections = conns.filter((c) => c.module === m.name && c.status !== "connected").map((c) => c.name);
+      // Its own module's connections and those of the modules it requires, still to connect: what setup walks through.
+      const needs = new Set([m.name, ...(m.manifest.requires ?? [])]);
+      const connections = conns.filter((c) => needs.has(c.module) && c.status !== "connected").map((c) => c.name);
       return [{ ref: `${m.name}:${key}`, key, name: a.name, job: t.job, sample: t.sample, module: m.name, onTeam: Boolean(g?.enabled && g.module === m.name), connections, face: t.face, staff: t.staff }];
     }),
   );
@@ -275,7 +277,7 @@ export async function scorecard(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { no
   const failed = Num.parse((await tx.query("select count(*) as n from core.attempts where workspace_id = $1 and agent_id = $2 and state = 'failed' and started_at::date >= $3::date", [ws, agent, week])).rows[0]?.n);
   const spend = (
     await tx.query(
-      `select s.at::date::text as day, coalesce(sum(s.cost_usd), 0) as usd, bool_and(s.status = 'settled') as billed from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
+      `select s.at::date::text as day, coalesce(sum(s.cost_usd), 0) as usd, bool_and(s.status = 'settled' and (s.reserved_usd = 0 or s.cost_usd <> s.reserved_usd)) as billed from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
        where s.workspace_id = $1 and a.agent_id = $2 and s.at::date >= $3::date and s.status <> 'reserved' and not ${isEnvelope("s")} group by 1`,
       [ws, agent, prior],
     )
