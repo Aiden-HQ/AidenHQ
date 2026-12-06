@@ -220,6 +220,12 @@ const Routine = z.strictObject({
   after_setup: z.boolean().optional(),
   trial: z.boolean().optional(),
   model: text.optional(),
+  // Keys a later phase owns: its concurrency policy, live vs scheduled wake, its run/not-run selector and legacy webhook.
+  // Accepted typed-loose (the `Later` pattern) so every module ports; each owner replaces its entry with a strict schema.
+  concurrency: z.string().optional(),
+  wake: z.string().optional(),
+  when: z.record(z.string(), z.unknown()).optional(),
+  webhook: z.union([z.boolean(), z.string()]).optional(),
 });
 export type RoutineDecl = z.infer<typeof Routine>;
 

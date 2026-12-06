@@ -140,6 +140,25 @@ describe("manifest", () => {
     expect(errorsOf(base({ http: { hosts: ["*.example.com", "api.example.com"] } }))).toEqual([]);
   });
 
+  test("a routine carries the keys a later phase still owns", () => {
+    // The port keeps a legacy routine's concurrency policy, wake mode, run selector and webhook; the loader does not read
+    // them yet, so the schema accepts them typed-loose rather than refusing a module that ports (the modules gate).
+    const routine = { title: "Daily", agent: "agent", description: "Once a day", concurrency: "skip_if_active", wake: "live", when: { fields: { open: true } }, webhook: true };
+    const r = parseManifest(base({ agents: { agent: { name: "Agent" } }, routines: { daily: routine } }), "official");
+    expect(r.ok).toBe(true);
+    // The webhook keeps its unfinished-port marker: the loader refuses it until a person binds it to a source.
+    const marked = base({ agents: { agent: { name: "Agent" } }, routines: { daily: { ...routine, webhook: "TODO(port): bind it" } } });
+    expect(errorsOf(marked).join("\n")).toContain("routines.daily.webhook: unfinished port step");
+    expect(errorsOf(base({ agents: { agent: { name: "Agent" } }, routines: { daily: { title: "Daily", agent: "agent", description: "x", concurrency: 3 } } })).join("\n")).toContain("routines.daily.concurrency");
+  });
+
+  test("an agent's models are the per-provider picks, not a legacy allow-list", () => {
+    const picks = base({ agents: { agent: { name: "Agent", models: { openrouter: { model: "openrouter/qwen/qwen3", effort: "high" } } } } });
+    expect(errorsOf(picks)).toEqual([]);
+    const allowList = base({ agents: { agent: { name: "Agent", models: ["openrouter/qwen/qwen3"] } } });
+    expect(errorsOf(allowList).join("\n")).toContain("agents.agent.models");
+  });
+
   test("toolsOf lists every tool with its access and review", () => {
     const r = parseManifest(base({ connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: ["wipe"], named: ["list"], review: { wipe: "${settings.r}" } }, sends: { post: { signs: "text" }, wipe: { none: "no outward words here" } } }) } }), "official");
     expect(r.ok).toBe(true);
