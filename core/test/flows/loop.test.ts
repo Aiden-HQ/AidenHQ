@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { TaskId } from "../../src/kinds/index.ts";
+import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { assign, retry } from "../../src/work/index.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -223,3 +224,18 @@ test("long model call keeps its lease", async () => {
   expect(runs.length).toBe(1);
   expect((await w.q("select fence from core.attempts where task_id = $1", [task]))[0]?.fence).toBe(1);
 }, 30_000);
+
+test("a destructive write is reviewed by the loop's own reviewer", async () => {
+  let vendor = 0;
+  w = await loopWorld({ executor: { execute: async () => (vendor++, { outcome: "delivered", result: "gone" }) } });
+  const agent = await w.agent("a");
+  await w.tool(agent, "mail", "drop", { access: "destructive" });
+  const verdict = JSON.stringify({ decision: "approve", reason_code: "clean", reason: "the owner asked for it", findings: [] });
+  w.replyAs(agent, { events: calls(fnCall("c1", "mail__drop", '{"q":"old"}')) }, { events: answer(verdict) }, { events: answer("Dropped the old mail.") });
+  const task = await w.task(agent, { title: "drop the old mail" });
+  await w.settled(task);
+  expect(vendor).toBe(1);
+  expect((await w.q("select status from core.spend where step like 'review:%'")).map((r) => r.status)).toEqual(["settled"]);
+  expect(w.bodies(agent)[1]?.["model"]).toBe(OPENROUTER_PICKS.checker.model);
+  expect((await w.comments(task)).map((c) => c.body)).toEqual(["Dropped the old mail."]);
+});

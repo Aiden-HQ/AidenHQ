@@ -30,6 +30,7 @@ type WorldOpts = {
   loop?: (x: { store: Store; billing: Billing }) => { body: AttemptBody; failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>; review?: ReviewHook };
   leaseSeconds?: number;
   modules?: Omit<ModuleHostOpts, "ws">;
+  sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
   http?: { port: number };
 };
 export async function world(o: WorldOpts = {}) {
@@ -64,6 +65,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.tools ? { tools: o.tools } : {}),
     ...(o.systemTools ? { systemTools: o.systemTools } : {}),
     ...(o.modules ? { modules: { ...o.modules, ws } } : {}),
+    ...(o.sources ? { sources: { ...o.sources, ws } } : {}),
     ...(o.http ? { http: o.http } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
