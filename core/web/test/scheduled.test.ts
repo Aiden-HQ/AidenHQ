@@ -41,11 +41,11 @@ afterEach(() => {
   unstubAllGlobals();
 });
 
-async function mount(post: (path: string, body: unknown) => ReturnType<typeof reply>) {
+async function mount(post: (path: string, body: unknown) => ReturnType<typeof reply>, rows: ScheduledRow[] = [row]) {
   const posts: { path: string; body: unknown }[] = [];
   stubGlobal("EventSource", FakeEventSource);
   stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
-    if (!init?.method || init.method === "GET") return path === "/api/board" ? reply(200, board) : reply(404, { code: "not_found", why: path });
+    if (!init?.method || init.method === "GET") return path === "/api/board" ? reply(200, { ...board, schedules: rows }) : reply(404, { code: "not_found", why: path });
     const body: unknown = JSON.parse(String(init.body));
     posts.push({ path, body });
     return post(path, body);
@@ -87,5 +87,18 @@ describe("Scheduled", () => {
     await act(async () => button(el, "Pause").click());
     await settle();
     expect(posts).toEqual([{ path: "/api/settings", body: { changes: [{ subject: { kind: "schedule", schedule: row.id, field: "paused" }, value: true, base: 3 } ] } }]);
+  });
+
+  it("Change time on a task's schedule saves the cron field on the revision the row showed", async () => {
+    const tasked = { ...row, task: "22222222-2222-4222-8222-222222222222", revs: { ...row.revs, cron: 7 } };
+    const { el, posts } = await mount(() => reply(200, { revision: "r2", rev: { [`schedule:${row.id}:cron`]: 8 } }), [tasked]);
+    await act(async () => button(el, "Change time").click());
+    const box = el.querySelector<HTMLInputElement>(".sched-change input, .sched-change textarea")!;
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, "every day at 9am");
+    await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
+    await act(async () => button(el, "Save").click());
+    await settle();
+    expect(posts.some((p) => p.path.endsWith("/recurring"))).toBe(false);
+    expect(posts).toEqual([{ path: "/api/settings", body: { changes: [{ subject: { kind: "schedule", schedule: row.id, field: "cron" }, value: "0 9 * * *", base: 7 }] } }]);
   });
 });

@@ -99,8 +99,8 @@ function ScheduleRow({ r, reload, onSignIn }: { r: ScheduledRow; reload: () => P
       const crons = typed.crons ?? [];
       if (crons.length !== 1) throw new Error("That needs more than one schedule. Try one rule, like \"every weekday at 9am\".");
       const cron = crons[0]!;
-      if (r.task) await opsApi.setRecurring(r.task, cron, r.tz);
-      else await opsApi.saveSchedule(r.id, "cron", cron, r.revs.cron);
+      // Every row saves on the revision it showed, so a change made elsewhere since is a conflict, not overwritten.
+      await opsApi.saveSchedule(r.id, "cron", cron, r.revs.cron);
       setEditing(false);
       return "Saved. The next run follows the new time.";
     });

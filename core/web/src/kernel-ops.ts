@@ -11,8 +11,6 @@ export const opsApi = {
   schedules: () => kernel.get<Of<typeof C.Board>>("/api/board").then((b) => ({ rows: b.schedules, timezone: b.timezone })),
   /** `request` is made once per click and resent on a retry, so a retried Run now starts one task. */
   runNow: (id: string, request: string) => kernel.post<Of<typeof C.RunStarted>>(path`/api/schedules/${id}/run`, { request }),
-  /** A schedule tied to a task changes its time through the task. */
-  setRecurring: (task: string, cron: string, tz: string) => kernel.post<Of<typeof C.RecurringSet>>(path`/api/tasks/${task}/recurring`, { cron, tz }),
   saveSchedule: (schedule: string, field: "paused" | "cron" | "tz", value: unknown, base: number) =>
     kernel.post<Saved>("/api/settings", { changes: [{ subject: { kind: "schedule", schedule, field }, value, base }] }),
   decisions: () => kernel.get<Of<typeof C.DecisionsList>>("/api/writes"),
