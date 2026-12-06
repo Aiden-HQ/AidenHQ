@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CheckpointManifest } from "../../launcher/protocol.ts";
 import { git, run } from "./proc.ts";
@@ -15,20 +15,25 @@ type Checkpointer = {
   // `maxMs` has passed without one. `final` takes one whenever anything changed since the last (always, when none was taken in this run).
   tick(o: { final: boolean }): Promise<void>;
   latest(): number;
+  // Whether the latest saved checkpoint holds the repo's current head and dirty hash.
+  holdsCurrent(): Promise<boolean>;
 };
 
 export function checkpointer(o: { repo: string; out: string; stateDir: string; base: string; start: number; minMs: number; maxMs: number }): Checkpointer {
-  // One index kept across ticks, so unchanged files are not hashed again.
   const tmpIndex = join(o.out, ".ckpt.index");
   let n = o.start;
   let last: Snap | null = null;
   let lastAt = Date.now();
 
-  // The worktree tree is built from a temporary index with `git add -A` (it honours .gitignore): modified, deleted and untracked files.
+  // The worktree tree is built from a temporary index seeded from the real one, then `git add -A`: modified, deleted and untracked
+  // files (.gitignore honoured), and tracked files even when they are ignored.
   async function snapshot(): Promise<Snap> {
     const head = await git(o.repo, ["rev-parse", "HEAD"]);
     const index = await git(o.repo, ["write-tree"]);
     const env = { GIT_INDEX_FILE: tmpIndex };
+    const real = await git(o.repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+    if (existsSync(real)) copyFileSync(real, tmpIndex);
+    else rmSync(tmpIndex, { force: true });
     await git(o.repo, ["add", "-A"], env);
     const worktree = await git(o.repo, ["write-tree"], env);
     return { head, index, worktree, dirtyHash: createHash("sha1").update(`${index}:${worktree}`).digest("hex") };
@@ -60,6 +65,10 @@ export function checkpointer(o: { repo: string; out: string; stateDir: string; b
 
   return {
     latest: () => n,
+    async holdsCurrent() {
+      const s = await snapshot();
+      return last !== null && s.head === last.head && s.dirtyHash === last.dirtyHash;
+    },
     async tick({ final }) {
       const s = await snapshot();
       const changed = last === null || s.head !== last.head || s.dirtyHash !== last.dirtyHash;

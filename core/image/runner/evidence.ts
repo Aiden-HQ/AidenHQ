@@ -5,7 +5,6 @@ import type { Evidence, EvidenceName, SessionSpec } from "../../launcher/protoco
 import { git, killGroup, run } from "./proc.ts";
 
 const SIZES = [[1512, 945], [390, 844]] as const;
-const APP_WAIT_MS = 60_000;
 
 // Only what a command needs: no sandbox token and nothing else the session's own process holds.
 const cleanEnv = (): NodeJS.ProcessEnv => ({ PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, LANG: process.env.LANG ?? "C.UTF-8", CI: "1" });
@@ -23,19 +22,22 @@ async function waitFor(url: string, until: number): Promise<boolean> {
   return false;
 }
 
-async function shots(app: NonNullable<NonNullable<SessionSpec["computer"]["evidence"]>["app"]>, cwd: string, env: NodeJS.ProcessEnv, out: string): Promise<{ code: number; output: string; files: string[] }> {
+type App = NonNullable<NonNullable<SessionSpec["computer"]["evidence"]>["app"]>;
+
+async function shots(app: App, { cwd, env, out, deadline }: { cwd: string; env: NodeJS.ProcessEnv; out: string; deadline: Date }): Promise<{ code: number; output: string; files: string[] }> {
   const dir = join(out, "shots");
   mkdirSync(dir, { recursive: true });
   const server = spawn("bash", ["-lc", app.start], { cwd, env, detached: true, stdio: "ignore" });
   const files: string[] = [];
   let output = "";
   try {
-    if (!(await waitFor(app.url, Date.now() + APP_WAIT_MS))) return { code: 1, output: `${app.url} did not answer in ${APP_WAIT_MS / 1000}s`, files };
+    if (!(await waitFor(app.url, Math.min(Date.now() + 60_000, deadline.getTime())))) return { code: 1, output: `${app.url} did not answer in time`, files };
     const chrome = process.env.AGENT_BROWSER_EXECUTABLE_PATH ?? "/opt/chrome/chrome";
     for (const page of app.pages) {
       for (const [w, h] of SIZES) {
+        if (Date.now() >= deadline.getTime()) return { code: 1, output: `${output}the deadline passed before ${page} ${w}x${h}`, files };
         const file = join(dir, `${slug(page)}-${w}x${h}.png`);
-        const r = await run([chrome, "--headless=new", "--disable-dev-shm-usage", "--disable-gpu", "--hide-scrollbars", `--window-size=${w},${h}`, `--screenshot=${file}`, new URL(page, app.url).href], { env, timeoutMs: 60_000 });
+        const r = await run([chrome, "--headless=new", "--disable-dev-shm-usage", "--disable-gpu", "--hide-scrollbars", `--window-size=${w},${h}`, `--screenshot=${file}`, new URL(page, app.url).href], { env, timeoutMs: Math.min(60_000, left(deadline)) });
         if (r.code !== 0) return { code: 1, output: `${output}${page} ${w}x${h}: chrome exited ${r.code}: ${r.out.slice(-300)}`, files };
         files.push(file.slice(out.length + 1));
         output += `${page} ${w}x${h} ok\n`;
@@ -47,44 +49,55 @@ async function shots(app: NonNullable<NonNullable<SessionSpec["computer"]["evide
   }
 }
 
-// Evidence for every declared name, at `head` and in a clean environment. A dirty tree is never what gets measured: the
-// commands then run in a clean checkout of head. A name with no command is evidence that fails.
+const left = (deadline: Date) => Math.max(1000, deadline.getTime() - Date.now() - 2_000);
+
+// A tree is bound to `head` when HEAD is it and nothing is modified or untracked.
+const bound = async (cwd: string, head: string) => (await git(cwd, ["rev-parse", "HEAD"])) === head && (await git(cwd, ["status", "--porcelain"])) === "";
+
+// Evidence for every declared name, each measured on a tree bound to `head` and in a clean environment. A check runs in the repo
+// when the repo is clean at head, else in a fresh checkout of head (with setup run there). It must leave that tree as it found it:
+// a check that changes HEAD or the files, or whose tree cannot be bound, fails. A name with no command fails too.
 export async function gatherEvidence(o: { spec: SessionSpec; repo: string; head: string; out: string; scratch: string; deadline: Date }): Promise<Evidence[]> {
   const { spec } = o;
   const env = cleanEnv();
   const decl = spec.computer.evidence ?? {};
-  let cwd = o.repo;
-  let worktree: string | null = null;
-  if ((await git(o.repo, ["status", "--porcelain"])) !== "") {
-    worktree = join(o.scratch, "evidence-tree");
-    await git(o.repo, ["worktree", "add", "--detach", "-f", worktree, o.head]);
-    cwd = worktree;
-    if (spec.computer.setup) await run(["bash", "-lc", spec.computer.setup], { cwd, env, timeoutMs: remaining(o.deadline) });
-  }
   const results: Evidence[] = [];
-  try {
-    for (const name of spec.declared) results.push(await one(name));
-  } finally {
-    if (worktree) {
-      await git(o.repo, ["worktree", "remove", "--force", worktree]);
-      rmSync(worktree, { recursive: true, force: true });
-    }
-  }
+  for (const name of spec.declared) results.push(await one(name));
   return results;
 
   async function one(name: EvidenceName): Promise<Evidence> {
     const started = Date.now();
     const done = (command: string, exitCode: number, output: string, files: string[] = []): Evidence => ({ name, command, at: o.head, exitCode, ms: Date.now() - started, output: output.slice(-64 * 1024), files });
-    if (name === "screenshots") {
-      if (!decl.app) return done("", 1, "screenshots are declared but computer.yaml has no evidence.app");
-      const r = await shots(decl.app, cwd, env, o.out);
-      return done(decl.app.start, r.code, r.output, r.files);
+    const command = name === "screenshots" ? decl.app?.start : decl[name];
+    if (!command) return done("", 1, `${name} is declared but computer.yaml has no command for it`);
+    let cwd = o.repo;
+    let tree: string | null = null;
+    try {
+      if (!(await bound(o.repo, o.head))) {
+        tree = join(o.scratch, `evidence-${name}`);
+        rmSync(tree, { recursive: true, force: true });
+        await git(o.repo, ["worktree", "add", "--detach", "-f", tree, o.head]);
+        cwd = tree;
+        if (spec.computer.setup) {
+          const s = await run(["bash", "-lc", spec.computer.setup], { cwd, env, timeoutMs: left(o.deadline) });
+          if (s.code !== 0) return done(command, s.timedOut ? 124 : (s.code ?? 1), `setup in a clean checkout of ${o.head} failed: ${s.out.slice(-2000)}`);
+        }
+      }
+      let r: { code: number; output: string; files: string[] };
+      if (name === "screenshots" && decl.app) r = await shots(decl.app, { cwd, env, out: o.out, deadline: o.deadline });
+      else {
+        const ran = await run(["bash", "-lc", command], { cwd, env, timeoutMs: left(o.deadline) });
+        r = { code: ran.timedOut ? 124 : (ran.code ?? 1), output: ran.out, files: [] };
+      }
+      if (!(await bound(cwd, o.head))) return done(command, 1, `${r.output}\nthe check left the tree changed or HEAD moved: its result is not bound to ${o.head}`, r.files);
+      return done(command, r.code, r.output, r.files);
+    } catch (e) {
+      return done(command, 1, `could not bind the check to ${o.head}: ${e instanceof Error ? e.message : e}`);
+    } finally {
+      if (tree) {
+        await run(["git", "worktree", "remove", "--force", tree], { cwd: o.repo });
+        rmSync(tree, { recursive: true, force: true });
+      }
     }
-    const command = decl[name];
-    if (!command) return done("", 1, `${name} is declared but computer.yaml has no evidence.${name}`);
-    const r = await run(["bash", "-lc", command], { cwd, env, timeoutMs: remaining(o.deadline) });
-    return done(command, r.timedOut ? 124 : (r.code ?? 1), r.out);
   }
 }
-
-const remaining = (deadline: Date) => Math.max(10_000, deadline.getTime() - Date.now() - 2_000);
