@@ -354,7 +354,7 @@ export function createWrites(d: WriteDeps) {
           authority: w.authority,
           title: `Decide on ${w.connection}.${w.tool}`,
           wait: { kind: "decision", wait, decision, write: w.id },
-          effectKey: `decision:${w.id}`,
+          effectKey: `delivery:${w.id}`,
           item: a.item,
         });
         task = held.task;
