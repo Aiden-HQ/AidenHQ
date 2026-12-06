@@ -1,0 +1,349 @@
+// One connection-status record (Decision 11): modhost's `reportStatus` is its only writer, `connectionView` derives what
+// the owner sees once, and the routes below render it for the Connections door, the reconnect banner and Home's Get started.
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { append } from "../events/index.ts";
+import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { STATUS_COLS, StatusRow as Row, type Signin, type Status } from "../modhost/index.ts";
+import type { ProviderId } from "../models/index.ts";
+import type { Settings } from "../settings/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
+import { Connections, ConnectInput, ConnectStarted, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTestInput, ConnectionTested, IngestInput, Ok, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
+import { NoInput, route, type Ctx, type Route } from "./route.ts";
+
+export const PROVIDER_CONNECTIONS: readonly ProviderId[] = ["openrouter", "chatgpt", "claude"];
+const isProvider = (id: string): id is ProviderId => PROVIDER_CONNECTIONS.some((p) => p === id);
+
+export type SigninRoute = { via: "callback" | "loopback" | "none"; origin?: string; why: string };
+/** A module's declared sign-in, as phase 3a's registry holds it, with its `Route` for the current exposure. */
+export type SigninDecl = { id: string; label: string; callbackPath: string; mode: "redirect" | "device" | "qr" | "none"; offer?: boolean; route: SigninRoute };
+export type ConnectionDecl = {
+  name: string;
+  module: string;
+  title: string;
+  /** The banner's name when the title says more than the banner needs. */
+  short?: string;
+  kind: "connection" | "service";
+  /** Added by the owner, not shipped by a module. */
+  added?: boolean;
+  /** What the owner should know while it isn't connected. */
+  why?: string;
+  builtin?: boolean;
+  signin?: SigninDecl;
+  setup?: { flow: string; done: boolean };
+};
+/** Phase 3a's registry as the Connections door reads it: each connection's declaration, and the organisation's own apps. */
+export type ConnectionsPort = { decls(ws: WorkspaceId): ConnectionDecl[]; organisations?(ws: WorkspaceId): { id: string; name: string }[] };
+/** Setup flows through 3a's `Workers.invoke(setup:<flow>.<step>)`. */
+export type SetupPort = {
+  flows(ws: WorkspaceId, module: string): z.infer<typeof ConnectionSetupFlows>["flows"] | undefined;
+  run(ws: WorkspaceId, module: string, flow: string, step: string, input: Record<string, unknown>): Promise<{ ok: true; value: unknown } | Refusal>;
+};
+/** A module's declared secret, written through 3a's credential store; a stored value is never read back. */
+export type SecretSavePort = { save(ws: WorkspaceId, module: string, secret: string, value: string): Promise<{ ok: true } | Refusal> };
+export type ProviderSignin = {
+  connect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<z.infer<typeof ConnectStarted> | Refusal>;
+  /** Where the sign-in stands: a ChatGPT device login is polled once; Claude's pasted `code` finishes its login; otherwise the saved login is checked. */
+  test(ws: WorkspaceId, id: ProviderId, code?: string): Promise<z.infer<typeof ConnectionTested> | Refusal>;
+  disconnect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<{ ok: true } | Refusal>;
+};
+export type ProviderInfo = { id: ProviderId; label: string; terms: string };
+/** What Home's Get started card shows of connections: the model key, the reach channels and the sources that are connected. */
+export type StatusFacts = { model: { ready: boolean; state: "ready" | "quota" | "auth" }; reach: { set: boolean; transports: string[] }; connected: string[] };
+export type StatusPort = { facts(ws: WorkspaceId): Promise<StatusFacts> };
+
+export type StatusRow = { status: Status; problem: string | null; lastOkAt: Date | null };
+type ViewDecl = Partial<Pick<ConnectionDecl, "module" | "signin" | "setup" | "builtin" | "why">>;
+
+/**
+ * What a connection means for the owner, from its status and declaration alone. One that was never connected is "not
+ * connected", never "needs reconnecting"; a sign-in that signs in to nothing never offers a reconnect.
+ */
+export function connectionView(s: StatusRow, d: ViewDecl = {}): ConnectionStateView {
+  const si = d.signin && d.signin.mode !== "none" ? d.signin : undefined;
+  const reconnect = si ? { action: { kind: "reconnect" as const, label: si.offer ? "Change access" : "Reconnect" } } : {};
+  const setup = d.setup && !d.setup.done ? { action: { kind: "setup" as const, label: "Set up", href: `#/connections/setup/${d.module ?? ""}` } } : {};
+  const since = s.lastOkAt ? { since: s.lastOkAt.toISOString() } : {};
+  switch (s.status) {
+    case "disabled":
+      return { state: "disabled", label: "Off" };
+    case "connected":
+      return { state: "connected", label: d.builtin ? "Built in" : "Connected", ...reconnect };
+    case "problem":
+      return { state: "problem", label: "Not working", ...(s.problem ? { why: s.problem } : {}), ...(s.lastOkAt ? reconnect : {}), ...since };
+    case "needs_connect":
+      if (!s.lastOkAt) {
+        if (setup.action) return { state: "needs_setup", label: "Not set up", ...(d.why ? { why: d.why } : {}), ...setup };
+        return { state: "not_connected", label: "Not connected", ...(d.why ? { why: d.why } : {}), ...(si ? { action: { kind: "connect" as const, label: "Connect" } } : {}) };
+      }
+      return { state: "needs_reconnect", label: "Needs reconnecting", why: "The sign-in stopped working.", ...(si ? reconnect : setup), ...since };
+    default: {
+      const never: never = s.status;
+      return never;
+    }
+  }
+}
+
+const dedupe = <T>(rows: T[], by: (r: T) => string) => rows.filter((r, i) => rows.findIndex((x) => by(x) === by(r)) === i);
+
+type Joined = { name: string; row: z.infer<typeof Row>; decl: ConnectionDecl | undefined };
+
+/** The banner's rows: connections that worked and stopped and have a way back, one per short name. */
+export function bannerRows(rows: Joined[]): { connection: string; name: string }[] {
+  const owed = rows.flatMap((j) => {
+    const v = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, j.decl ?? {});
+    return j.row.last_ok_at && j.row.status !== "connected" && v.action?.kind === "reconnect" ? [{ connection: j.name, name: j.decl?.short ?? j.decl?.title ?? j.name }] : [];
+  });
+  return dedupe(owed, (r) => r.name);
+}
+
+async function joined(tx: Tx, ws: WorkspaceId, decls: ConnectionDecl[]): Promise<(Joined & { bulk: boolean })[]> {
+  const { rows } = await tx.query(`select name, bulk_ingest, ${STATUS_COLS} from core.connections where workspace_id = $1 order by name`, [ws]);
+  return rows.map((r) => ({ name: z.string().parse(r.name), row: Row.parse(r), bulk: z.boolean().parse(r.bulk_ingest), decl: decls.find((d) => d.name === r.name) }));
+}
+
+/**
+ * Home's Get started facts read from the connection rows: the model is ready when any model provider is connected, the
+ * sources are the connected connections, and reach is the connected ones among `reach` (the owner-channel connections).
+ */
+export function connectionStatusPort(store: Store, o: { reach?: (ws: WorkspaceId) => string[] } = {}): StatusPort {
+  return {
+    async facts(ws): Promise<StatusFacts> {
+      const { rows } = await store.pool.query("select name, status from core.connections where workspace_id = $1", [ws]);
+      const on = rows.filter((r) => r.status === "connected").map((r) => z.string().parse(r.name));
+      const model = PROVIDER_CONNECTIONS.some((p) => on.includes(p));
+      const transports = (o.reach?.(ws) ?? []).filter((n) => on.includes(n));
+      return { model: { ready: model, state: model ? "ready" : "auth" }, reach: { set: transports.length > 0, transports }, connected: on.filter((n) => !isProvider(n)) };
+    },
+  };
+}
+
+export type ConnectionDeps = {
+  store: Store;
+  settings: Pick<Settings, "read" | "checkSecret">;
+  /** 3a's sign-in for the module host's workspace; absent (no module host), a module connection refuses `not_wired`. */
+  signin?: Pick<Signin, "start" | "check" | "disconnect">;
+  connections: ConnectionsPort;
+  /** The AI-model providers' labels and terms (phase 2's `Provider.terms`), in the order shown. */
+  providers: ProviderInfo[];
+  /** ChatGPT and Claude plan sign-in, and the OpenRouter key check. */
+  provider?: ProviderSignin;
+  setup?: SetupPort;
+  secrets?: SecretSavePort;
+};
+
+const noOwner = refuse("not_owner", "sign in as the owner");
+const notWired = (what: string) => refuse("not_wired", `${what} isn't available on this install`);
+
+/** `returnTo` is a path on this origin: never a full address, never protocol-relative. */
+const localPath = (p: string) => p.startsWith("/") && !p.startsWith("//") && !p.includes("\\");
+
+export function connectionRoutes(d: ConnectionDeps): Route[] {
+  const { store } = d;
+  async function owner(ctx: Ctx<unknown>): Promise<boolean> {
+    if (!ctx.user || ctx.via !== "board") return false;
+    const { rows } = await store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ctx.ws, ctx.user]);
+    return rows.length > 0;
+  }
+  const decls = (ws: WorkspaceId) => d.connections.decls(ws);
+  const exists = async (ws: WorkspaceId, name: string) => (await store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2", [ws, name])).rows.length > 0;
+
+  const tile = (j: Joined & { bulk: boolean }): ConnectionTile => {
+    const decl = j.decl;
+    const view = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, decl ?? {});
+    return {
+      name: j.name,
+      module: decl?.module ?? "",
+      title: decl?.title ?? j.name,
+      kind: decl?.kind ?? "connection",
+      view,
+      account: j.row.account,
+      lines: j.row.lines,
+      accounts: j.row.accounts,
+      connectedAt: j.row.connected_at?.toISOString() ?? null,
+      lastOkAt: j.row.last_ok_at?.toISOString() ?? null,
+      signin: decl?.signin ? { id: decl.signin.id, mode: decl.signin.mode, offer: decl.signin.offer ?? false } : null,
+      setup: decl?.setup ?? null,
+      bulkIngest: j.bulk,
+    };
+  };
+
+  const list = route({
+    method: "GET",
+    path: "/api/connections",
+    auth: "session",
+    input: NoInput,
+    output: Connections,
+    async handle(ctx) {
+      const ds = decls(ctx.ws);
+      const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
+      const mine = rows.filter((j) => !isProvider(j.name));
+      const active = z.string().catch("openrouter").parse((await d.settings.read(ctx.ws, [{ kind: "setting", key: "model_provider" }]))[0]?.value);
+      return {
+        tiles: mine.filter((j) => !j.decl?.added).map(tile),
+        added: mine.filter((j) => j.decl?.added).map(tile),
+        organisations: d.connections.organisations?.(ctx.ws) ?? [],
+        model: {
+          active,
+          providers: d.providers.map((p) => {
+            const j = rows.find((x) => x.name === p.id);
+            const view = connectionView(j ? { status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at } : { status: "needs_connect", problem: null, lastOkAt: null }, { signin: { id: p.id, label: p.label, callbackPath: "", mode: p.id === "openrouter" ? "none" : "redirect", route: { via: "none", why: "" } } });
+            return { id: p.id, label: p.label, terms: p.terms, connection: p.id, view, account: j?.row.account ?? null };
+          }),
+        },
+      };
+    },
+  });
+
+  const banner = route({
+    method: "GET",
+    path: "/api/connections/banner",
+    auth: "session",
+    input: NoInput,
+    output: ReconnectBanner,
+    async handle(ctx) {
+      const ds = decls(ctx.ws);
+      return { rows: bannerRows(await store.tx((tx) => joined(tx, ctx.ws, ds))) };
+    },
+  });
+
+  const connect = route({
+    method: "POST",
+    path: "/api/connections/:id/connect",
+    auth: "session",
+    input: ConnectInput,
+    output: ConnectStarted,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      const id = ctx.params.id ?? "";
+      if (!localPath(ctx.input.returnTo)) return refuse("invalid", "return to a page on this board");
+      if (id === "chatgpt" || id === "claude") return d.provider ? d.provider.connect(ctx.ws, id) : notWired("plan sign-in");
+      if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
+      if (!d.signin) return notWired("sign-in");
+      const r = await d.signin.start(id, { host: new URL(ctx.req.url).host, returnTo: ctx.input.returnTo, ...(ctx.input.account ? { account: ctx.input.account } : {}) });
+      return "kind" in r ? r : "url" in r ? { url: r.url } : { device: r.device };
+    },
+  });
+
+  const disconnect = route({
+    method: "POST",
+    path: "/api/connections/:id/disconnect",
+    auth: "session",
+    input: NoInput,
+    output: Ok,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      const id = ctx.params.id ?? "";
+      if (id === "chatgpt" || id === "claude") return d.provider ? d.provider.disconnect(ctx.ws, id) : notWired("plan sign-in");
+      if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
+      return d.signin ? d.signin.disconnect(id, "default") : notWired("sign-in");
+    },
+  });
+
+  // Where a sign-in stands: a device login in progress is polled once, Claude's pasted code is finished, anything else is
+  // checked live.
+  const test = route({
+    method: "POST",
+    path: "/api/connections/:id/test",
+    auth: "session",
+    input: ConnectionTestInput,
+    output: ConnectionTested,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      const id = ctx.params.id ?? "";
+      if (isProvider(id)) return d.provider ? d.provider.test(ctx.ws, id, ctx.input.code) : notWired("model sign-in");
+      if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
+      if (!d.signin) return notWired("sign-in");
+      // The check records what it found on the row; the answer is the row, so a never-connected one isn't a problem.
+      await d.signin.check(id);
+      const { rows } = await store.pool.query("select status, problem from core.connections where workspace_id = $1 and name = $2", [ctx.ws, id]);
+      const row = z.object({ status: z.string(), problem: z.string().nullable() }).parse(rows[0]);
+      return { state: "checked" as const, status: row.status, problem: row.problem };
+    },
+  });
+
+  const ingest = route({
+    method: "POST",
+    path: "/api/connections/:id/ingest",
+    auth: "session",
+    input: IngestInput,
+    output: Ok,
+    async handle(ctx) {
+      if (!(await owner(ctx)) || !ctx.user) return noOwner;
+      const user = ctx.user;
+      const id = ctx.params.id ?? "";
+      return store.tx(async (tx) => {
+        const { rows } = await tx.query("select bulk_ingest from core.connections where workspace_id = $1 and name = $2 for update", [ctx.ws, id]);
+        if (!rows[0]) return refuse("unknown_connection", `no connection ${id}`);
+        if (rows[0].bulk_ingest !== ctx.input.on) {
+          await tx.query("update core.connections set bulk_ingest = $3 where workspace_id = $1 and name = $2", [ctx.ws, id, ctx.input.on]);
+          await append(tx, ctx.ws, { source: "connections", sourceId: `${id}:ingest:${randomUUID()}`, kind: "connection.status", actor: { kind: "user", user }, body: { connection: id, bulkIngest: ctx.input.on } });
+        }
+        return { ok: true as const };
+      });
+    },
+  });
+
+  const flows = route({
+    method: "GET",
+    path: "/api/connections/setup/:module",
+    auth: "session",
+    input: NoInput,
+    output: ConnectionSetupFlows,
+    async handle(ctx) {
+      if (!d.setup) return notWired("setup");
+      const module = ctx.params.module ?? "";
+      const f = d.setup.flows(ctx.ws, module);
+      return f ? { module, flows: f } : refuse("unknown_module", `no module ${module} with a setup`);
+    },
+  });
+
+  const step = route({
+    method: "POST",
+    path: "/api/connections/setup/:module",
+    auth: "session",
+    input: ConnectionSetupStep,
+    output: ConnectionSetupDone,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      if (!d.setup) return notWired("setup");
+      const module = ctx.params.module ?? "";
+      if (!d.setup.flows(ctx.ws, module)) return refuse("unknown_module", `no module ${module} with a setup`);
+      const r = await d.setup.run(ctx.ws, module, ctx.input.flow, ctx.input.step, ctx.input.input);
+      return "ok" in r ? { result: r.value } : r;
+    },
+  });
+
+  // Nothing here echoes the value: the answer is `{ ok }`, and a refusal names the secret, never its content.
+  const secret = route({
+    method: "POST",
+    path: "/api/secrets",
+    auth: "session",
+    input: SecretSave,
+    output: Ok,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      if (!d.secrets) return notWired("secret storage");
+      const { module, secret: name, value } = ctx.input;
+      const bad = await d.settings.checkSecret(ctx.ws, { module, name, op: "set", value });
+      if (bad) return bad;
+      return d.secrets.save(ctx.ws, module, name, value);
+    },
+  });
+
+  // For the cookieless host probe and the installer: declarations and routes only.
+  const signins = route({
+    method: "GET",
+    path: "/v1/signin/routes",
+    auth: "none",
+    input: NoInput,
+    output: SigninRoutes,
+    async handle(ctx) {
+      const all = decls(ctx.ws).flatMap((c) => (c.signin ? [{ id: c.signin.id, connection: c.name, label: c.signin.label, callback_path: c.signin.callbackPath, route: c.signin.route }] : []));
+      return { routes: dedupe(all, (r) => r.id) };
+    },
+  });
+
+  return [list, banner, flows, step, secret, signins, connect, disconnect, test, ingest];
+}

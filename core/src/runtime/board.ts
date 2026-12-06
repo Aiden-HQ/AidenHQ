@@ -1,8 +1,9 @@
-import { mountBoard, sseRoutes, startHub, type StreamBus } from "../board/index.ts";
+import { connectionRoutes, moduleRoutes, mountBoard, PROVIDER_CONNECTIONS, sseRoutes, startHub, type ConnectionDecl, type ProviderInfo, type ProviderSignin, type StreamBus } from "../board/index.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
+import { resolveRoute, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import type { Settings, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
@@ -16,6 +17,11 @@ export type BoardOpts = {
   origin?: string;
   // The loop's live-text bus (`createLoop().stream`); absent, a task's stream carries only its journaled replies.
   stream?: StreamBus;
+  // The model providers' labels and terms, in the order shown, and their plan sign-in.
+  providers?: ProviderInfo[];
+  provider?: ProviderSignin;
+  // Agents › Modules and the Library: where fetched modules land and how git fetches them.
+  library?: { root: string; fetch: FetchOpts };
   pingMs?: number;
 };
 
@@ -26,14 +32,49 @@ type Parts = {
   view: SettingsView;
   writes: Writes;
   secret(name: string): string;
+  modules?: ModuleHost;
 };
 
-/** The Board on the kernel's listener: sign-in, sessions, the owner MCP's OAuth server and the live streams. */
-export function startBoard(http: Http, p: Parts, o: BoardOpts): { close(): Promise<void> } {
+// The model providers' connections belong to the kernel: their rows hang off a module row with no folder.
+const PROVIDERS_MODULE = "models";
+
+// What each module's manifest says of its connections and sign-ins. The route is the one for the board's own address;
+// 3a's sign-in decides each attempt's own route from the request it starts with.
+function declsOf(registry: Registry, board: URL | undefined): ConnectionDecl[] {
+  return [...registry.modules.values()].flatMap((m) =>
+    Object.entries(m.manifest.connections ?? {}).map(([name, c]): ConnectionDecl => {
+      const s = (m.manifest.signins ?? []).find((x) => x.connection === name);
+      if (!s) return { name, module: m.name, title: m.manifest.title, kind: "connection" };
+      const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+      const oauth = typeof auth === "object" && "oauth" in auth ? auth.oauth : undefined;
+      const redirect = s.route.https_only ? "https" : s.route.loopback_only ? "loopback" : oauth?.register === "dynamic" ? "register" : "preregistered";
+      const route = resolveRoute({ redirect, ...(s.route.named_host ? { namedHost: true } : {}), ...(board ? { board } : {}), host: board?.host ?? "", signedBefore: false, ...(s.route.also_loopback ? { alsoLoopback: true } : {}) });
+      const mode = typeof auth === "object" && "pairing" in auth ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
+      return { name, module: m.name, title: m.manifest.title, kind: "connection", why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, route } };
+    }),
+  );
+}
+
+/** The Board on the kernel's listener: sign-in, sessions, the owner MCP's OAuth server, the live streams, Connections and Modules. */
+export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ close(): Promise<void> }> {
   const { store, settings } = p;
+  await seedKernelModule(store, o.ws, PROVIDERS_MODULE, PROVIDER_CONNECTIONS);
   const origin = o.origin ?? http.url;
+  const https = origin.startsWith("https:") ? new URL(origin) : undefined;
   const hub = startHub(store, o.pingMs === undefined ? {} : { pingMs: o.pingMs });
-  const routes = sseRoutes(store, hub, o.stream ?? createStream(), p.identity);
+  const m = p.modules;
+  const routes = [
+    ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
+    ...connectionRoutes({
+      store,
+      settings,
+      ...(m ? { signin: m.signin } : {}),
+      connections: { decls: () => (m ? declsOf(m.registry, https) : []) },
+      providers: o.providers ?? [],
+      ...(o.provider ? { provider: o.provider } : {}),
+    }),
+    ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: async () => [] }, fetch: o.library.fetch, root: o.library.root }) : []),
+  ];
   mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes });
   return {
     async close() {

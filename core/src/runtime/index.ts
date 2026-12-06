@@ -220,7 +220,7 @@ export async function startCore(
   const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
   const http = listen ? startHttp(listen) : undefined;
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session });
-  const board = http && deps.board ? startBoard(http, { store, identity, settings, view, writes, secret: deps.secret }, deps.board) : undefined;
+  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, secret: deps.secret, ...(host ? { modules: host } : {}) }, deps.board) : undefined;
   return {
     store,
     identity,

@@ -17,6 +17,7 @@ import { pointEntries, writeHome, type Seed } from "./declarations.ts";
 import { loadModules, publishModule, type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { signins, type Signin } from "./signin.ts";
+import { reportModuleStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
@@ -29,9 +30,12 @@ export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { ceilingOf, seedGrants, WEB_SEARCH, writeHome, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
 export { publishModule, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
+export { KERNEL_DIGEST, loadModules, seedKernelModule, type PinnedDir } from "./registry.ts";
+export { browse, fetchListed, fetchLocal, fetchThirdParty, listedAt, marketplacesOf, pinnedRoots, SHA, sourceOf, THIRD_PARTY_HOSTS, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
 export { mountSignin, type Signin } from "./signin.ts";
+export { reportModuleStatus, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
 export { HostRefused, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
@@ -268,8 +272,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     ops,
     hung: (module, kills) => {
       if (kills < HUNG_KILLS) return;
-      void store.pool
-        .query("update core.connections set status = 'problem', problem = 'keeps hanging' where workspace_id = $1 and module = $2 and status <> 'disabled'", [o.ws, module])
+      void store
+        .tx((tx) => reportModuleStatus(tx, o.ws, module, { status: "problem", problem: "keeps hanging" }))
         .catch((err: unknown) => console.error("modhost: recording a hanging module failed", err));
     },
   });
