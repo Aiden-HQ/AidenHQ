@@ -25,7 +25,7 @@ The `notion` connection, granted to no agent until one names it.
   edits, files, calendar events and Custom Agent sessions.
 
 The tags come from Notion's tool list (developers.notion.com/guides/mcp/tools-faqs); a tool Notion adds later reaches
-nobody until it is tagged. `notion-create-comment` and `notion-update-comment` are left untagged on purpose: a comment lands as yours and its text
+nobody until it is tagged. `notion-create-comment`, `notion-update-comment` and `notion-create-suggested-edit` (its optional `comment` starts a discussion) are left untagged on purpose: a comment lands as yours and its text
 argument isn't documented, so it can't carry the agent signature yet. Probe them on a signed-in instance, then tag them
 with `signed`. `notion-fetch` and `notion-search` can return a connected app's results when the workspace connects one,
 within your own Notion access.
