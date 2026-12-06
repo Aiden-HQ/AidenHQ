@@ -156,8 +156,10 @@ export function snapshots(ask: Ask): (module: string) => Snapshot {
 type Ask = (module: string, op: string, body: Record<string, unknown>) => Promise<Answer>;
 
 /** The kernel's check jobs (checkjobs.ts) on these: the launcher's check boxes, the snapshot provider, `check` model tokens. */
-export function checkJobsFrom({ db, pool, secret, recipes, ask, call, workDir, gatewayUrl, spent, tokens, refused, cancelModel, modelSettled, log, spawnRun, pollMs, kube }: {
+export function checkJobsFrom({ db, pool, secret, recipes, ask, call, workDir, gatewayUrl, spent, tokens, refused, cancelModel, modelSettled, log, spawnRun, pollMs, kube, frozen }: {
   kube?: KubeChecks;
+  /** The cutover freeze (freeze.ts, checkjobs.ts createChecks). */
+  frozen?: () => boolean;
   db: DatabaseSync; secret: (name: string) => string;
   /** The computer pool (pool.ts): a check takes one of the check computers before it asks the launcher for a box. */
   pool: Pool;
@@ -181,7 +183,7 @@ export function checkJobsFrom({ db, pool, secret, recipes, ask, call, workDir, g
   spawnRun?: Spawn; pollMs?: number;
 }) {
   return createChecks({
-    db, log, workDir, gatewayUrl, recipes, box: checkBoxes({ call, pool, ...(spawnRun ? { spawnRun } : {}), ...(pollMs ? { pollMs } : {}), ...(kube ? { kube } : {}) }),
+    db, log, workDir, gatewayUrl, recipes, ...(frozen ? { frozen } : {}), box: checkBoxes({ call, pool, ...(spawnRun ? { spawnRun } : {}), ...(pollMs ? { pollMs } : {}), ...(kube ? { kube } : {}) }),
     secret: () => secret("receipt_secret"),
     snapshot: snapshots(ask),
     modelToken: (component, { ttlMs }) => mintToken(secret("gateway_job_secret"), { kind: "check", component, ttlMs }),

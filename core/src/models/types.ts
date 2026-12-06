@@ -1,0 +1,90 @@
+import { z } from "zod";
+
+export const ROLES = ["default", "checker", "advisor", "chat"] as const;
+export type Role = (typeof ROLES)[number];
+export type ProviderId = "openrouter" | "chatgpt" | "claude";
+
+export type ModelPick = { model: string; effort: string };
+/** A provider's picks per role; a provider with no `chat` pick uses its `default` one for chat. */
+export type Picks = Record<"default" | "checker" | "advisor", ModelPick> & { chat?: ModelPick };
+
+/** A model a provider serves: prices in USD per million tokens (an estimate on a plan), `output` is its output ceiling. */
+export type CatalogModel = { id: string; in: number; cachedIn: number; out: number; output: number };
+
+export type Item = Record<string, unknown>;
+export type ToolSchema = { name: string; description: string; parameters: Record<string, unknown> };
+
+export type TurnRequest = {
+  model: string;
+  effort: string;
+  instructions: string;
+  input: Item[];
+  tools: ToolSchema[];
+  affinity: string;
+  /** 0 means up to the model's ceiling; `estimateUsd` returns the bound to send. */
+  maxOutput: number;
+};
+
+const ItemSchema = z.record(z.string(), z.unknown());
+const CallSchema = z.object({ id: z.string(), name: z.string(), arguments: z.string() });
+export type Call = z.infer<typeof CallSchema>;
+/** A model turn as stored and replayed by the model step. */
+export const Turn = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("calls"), text: z.string(), calls: z.array(CallSchema), output: z.array(ItemSchema) }),
+  z.object({ kind: z.literal("final"), text: z.string(), output: z.array(ItemSchema) }),
+  z.object({ kind: z.literal("incomplete"), reason: z.string(), text: z.string(), output: z.array(ItemSchema) }),
+]);
+export type Turn = z.infer<typeof Turn>;
+
+export type Tokens = { input: number; cached: number; output: number };
+export type Receipt = { generationId?: string; costUsd?: number; model: string; tokens: Tokens };
+
+export const ModelErrorKind = z.enum(["quota", "auth", "transient", "refused", "unlisted"]);
+export type ModelErrorKind = z.infer<typeof ModelErrorKind>;
+
+export class ModelError extends Error {
+  readonly kind: ModelErrorKind;
+  readonly resetAt: string | undefined;
+  constructor(kind: ModelErrorKind, message: string, resetAt?: string) {
+    super(message);
+    this.name = "ModelError";
+    this.kind = kind;
+    this.resetAt = resetAt;
+  }
+}
+
+/** A provider's reading of a refusal: its kind and, for a plan limit, when it resets. */
+export type Classified = { kind: ModelErrorKind; message: string; resetAt?: string };
+
+export type RequestBody = Record<string, unknown>;
+
+export type Provider = {
+  id: ProviderId;
+  /** The data terms shown beside this choice in the provider selector. */
+  terms: string;
+  picks(): Picks;
+  prices(): Promise<CatalogModel[]>;
+  send(body: RequestBody, x: { signal: AbortSignal; affinity: string }): Promise<Response>;
+  trueUp?(gen: string): Promise<number | undefined>;
+  classify(status: number, text: string): Classified;
+  /** False when the vendor refuses an output bound: the whole ceiling is reserved. */
+  boundsOutput: boolean;
+  /** Names whose catalog a loaded price list is (a plan's login): a change reloads it. */
+  catalogKey?(): string;
+  /** How long its stream may stay silent; a provider with its own liveness bounds sets it longer. */
+  idleMs?: number;
+  close?(): void;
+};
+
+/** Per-provider workload picks stored on an agent (`core.agents.models`). */
+export const AgentModels = z.partialRecord(
+  z.enum(["openrouter", "chatgpt", "claude"]),
+  z.object({ model: z.string().min(1), effort: z.string() }),
+);
+export type AgentModels = z.infer<typeof AgentModels>;
+
+/** Ports a provider reads its credential through; never logged, never put in a body. */
+export type SecretPort = { secret(name: string): string | undefined };
+export type SaveSecretPort = SecretPort & { saveSecret(name: string, value: string): void };
+
+export type Log = (msg: string, fields?: Record<string, unknown>) => void;

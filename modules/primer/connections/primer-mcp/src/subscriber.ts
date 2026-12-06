@@ -72,6 +72,8 @@ export function createSubscriber(o: {
   recordOwner: (documentId: string, owner: Owner) => void;
   stateFile: string;
   log: Log;
+  /** The cutover's ingress tap (ingress-capture.ts): each stream event once it is handled and its cursor stored. Never awaited. */
+  capture?: (ev: { id?: string; event?: string; data: string }, self: string) => void;
   fetch?: typeof fetch;
   now?: () => number;
 }) {
@@ -234,6 +236,7 @@ export function createSubscriber(o: {
           const type = ev.event ?? (typeof data.namespace === "string" && !t.startsWith(`${data.namespace}.`) ? `${data.namespace}.${t}` : t);
           const payload = { ...(typeof data.documentId === "string" ? { document_id: data.documentId } : {}), ...((data.payload && typeof data.payload === "object" ? data.payload : data) as Record<string, unknown>) };
           await handle({ id: ev.id, type, data: payload });
+          o.capture?.(ev, me?.self ?? "");
           wait = 1000; // only an event handled resets the backoff: a stream that closes at once, or an event that keeps failing, doesn't hammer
         }
       } catch (e) {

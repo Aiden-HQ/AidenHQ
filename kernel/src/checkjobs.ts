@@ -345,8 +345,10 @@ const runKey = (token: string) => sha256(token);
 /** The result's sha256 as the receipt carries it. */
 export const resultHash = (text: string) => sha256(text);
 
-export function createChecks({ db, secret, recipes, box, snapshot, modelToken, spent = () => 0, tokens, refused = () => [], cancelModel = () => false, modelSettled = async () => true, gatewayUrl, workDir, log, now = Date.now }: {
+export function createChecks({ db, secret, recipes, box, snapshot, modelToken, frozen = () => false, spent = () => 0, tokens, refused = () => [], cancelModel = () => false, modelSettled = async () => true, gatewayUrl, workDir, log, now = Date.now }: {
   db: DatabaseSync;
+  /** The cutover freeze (freeze.ts): no new run starts (503); an ask that joins a run or reads a result still answers. */
+  frozen?: () => boolean;
   /** The installed modules' recipes (compiled `check_jobs:`), read fresh. */
   recipes: () => Recipes;
   /** The kernel's receipt_secret (kernel-only), read fresh. */
@@ -754,6 +756,7 @@ export function createChecks({ db, secret, recipes, box, snapshot, modelToken, s
       // A check restarts have lost MAX_LOST times runs no more (each lost run may have spent).
       const again = had && (had.state === "done" ? Boolean(recipe.result && (had.result === EXPIRED_RESULT || (!had.result && had.retry))) : had.state !== "running") && had.lost < MAX_LOST;
       if (had && !again) return view(had);
+      if (frozen()) throw new CheckError(503, "draining", "the kernel is frozen for a cutover; start the check again once it is lifted");
       const id = had?.id ?? `c-${randomBytes(8).toString("hex")}`;
       // The task is the latest asker's: a re-run for another task is that task's evidence from here on.
       rmSync(keptPath(id), { force: true });

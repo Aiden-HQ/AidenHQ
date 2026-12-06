@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
 import { append, lockHead } from "../events/index.ts";
-import { AgentId, TaskId, UserId, WorkspaceId, WriteId, type Actor, type Authority, type Input } from "../kinds/index.ts";
-import { isOwnerPrincipal } from "../policy/index.ts";
+import { AgentId, Authority, TaskId, UserId, WorkspaceId, WriteId, type Actor, type Input } from "../kinds/index.ts";
+import { authorityOf, isOwnerPrincipal } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
+import type { TaskWaits } from "../writes/index.ts";
 import { pendingStep, taskStep, type Assignee, type PendingEvent, type PendingState, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 
 export const ATTEMPT_CONTRACT = 1;
@@ -239,23 +240,39 @@ export async function createTask(
   return id;
 }
 
-export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; authority: Authority; effect?: { key: string; item: string } }): Promise<string> {
+// The sender's authority, loaded fresh: an agent's is that of the attempt that acted.
+export async function authorityFor(w: W, actor: Actor): Promise<Authority> {
+  let role: "owner" | "member" | undefined;
+  let attempt: Authority = "external";
+  if (actor.kind === "user") {
+    const { rows } = await w.tx.query("select role from core.users where workspace_id = $1 and id = $2 and disabled_at is null", [w.ws, actor.user]);
+    role = z.enum(["owner", "member"]).optional().parse(rows[0]?.role);
+  } else if (actor.kind === "agent") {
+    const { rows } = await w.tx.query("select authority from core.attempts where workspace_id = $1 and id = $2", [w.ws, actor.attempt]);
+    attempt = Authority.optional().parse(rows[0]?.authority) ?? "external";
+  }
+  return authorityOf(actor, { userRole: () => role, attests: w.attests, attemptAuthority: () => attempt, scheduleAuthority: "owner" });
+}
+
+// A comment's authority comes from its verified author, never from its caller.
+export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; effect?: { key: string; item: string } }): Promise<string> {
   if (b.effect) {
     const c = await claimEffect(w, b.effect.key, b.effect.item, "comment");
     if (!c.fresh) return c.ref;
   }
   // The task lock comes before the event head's, the order every attempt transaction takes.
   await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
+  const authority = await authorityFor(w, b.by);
   const { rows } = await w.tx.query(
     "insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, $4, $5) returning id",
-    [w.ws, task, JSON.stringify(b.by), b.authority, b.body],
+    [w.ws, task, JSON.stringify(b.by), authority, b.body],
   );
   const id = z.string().parse(rows[0]?.id);
   await emit(w, "comment.added", { actor: b.by, task, body: { comment: id }, sourceId: `comment:${id}` });
   const role = b.by.kind === "user" ? await userRole(w, b.by.user) : undefined;
   const ownerPrincipal = isOwnerPrincipal(b.by, { userRole: () => role, attests: w.attests });
   const fromTask = b.by.kind === "agent" ? await attemptTask(w, b.by.attempt) : undefined;
-  await applyTask(w, task, { kind: "comment", from: b.by, ...(fromTask ? { fromTask } : {}), authority: b.authority, ownerPrincipal, body: b.body }, b.by);
+  await applyTask(w, task, { kind: "comment", from: b.by, ...(fromTask ? { fromTask } : {}), authority, ownerPrincipal, body: b.body }, b.by);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
 }
@@ -273,6 +290,24 @@ async function userRole(w: W, user: UserId) {
 export const assign = (w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority }) => applyTask(w, task, { kind: "assign", ...b }, b.by);
 export const close = (w: W, task: TaskId, as: "done" | "cancelled", by: Actor) => applyTask(w, task, { kind: "close", as }, by);
 export const waitOn = (w: W, task: TaskId, on: WaitOn) => applyTask(w, task, { kind: "wait", on });
+
+// The write record's view of the task lifecycle: a decision or delivery wait is A2 on the run and a task wait; its end is A3.
+export function taskWaits(deps: WorkDeps): TaskWaits {
+  const at = (tx: Tx, ws: WorkspaceId): W => ({ ...deps, tx, ws });
+  return {
+    async wait(tx, ws, task, on) {
+      await tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2 and state = 'running'", [ws, on.run, JSON.stringify({ kind: on.kind, name: on.wait })]);
+      await waitOn(at(tx, ws), task, on);
+    },
+    async resumed(tx, ws, task, wait, payload) {
+      const { rows } = await tx.query("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [ws, task]);
+      const on = WaitOnRow.nullable().parse(rows[0]?.waiting_on ?? null);
+      if (!on || on.wait !== wait || on.kind === "reply") return;
+      await tx.query("update core.attempts set waiting = null where workspace_id = $1 and id = $2 and state = 'running'", [ws, on.run]);
+      await applyTask(at(tx, ws), task, { kind: on.kind === "decision" ? "decided" : "delivery_resolved", payload });
+    },
+  };
+}
 
 // P5: the owner, or the requester's attempt, asks a failed item to run again after its backoff.
 export const retry = (w: W, agent: AgentId, task: TaskId, by: Actor) => applyPending(w, { agent, task }, { kind: "retry", now: w.now() }, { actor: by });

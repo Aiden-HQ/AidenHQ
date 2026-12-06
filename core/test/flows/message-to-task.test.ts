@@ -86,7 +86,7 @@ async function askAfterParentCloses(x: { b: AgentId; standing: TaskId; intake: A
     await a.ask("q1", "which repo?");
     return {};
   });
-  await w.tx((t) => comment(t, child.id, { body: "go", by: w.owner, authority: "owner" }));
+  await w.tx((t) => comment(t, child.id, { body: "go", by: w.owner }));
   return { child, intakeRuns };
 }
 

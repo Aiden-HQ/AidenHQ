@@ -130,7 +130,8 @@ export function useTaskBoard({ ready, routed, toast, go }: { ready: boolean; rou
       await api.deleteView(view);
       setViews((vs) => (vs ?? []).filter((x) => x.id !== view.id));
       toast(`Deleted “${view.name}”`);
-      select(null, (views ?? []).filter((x) => x.id !== view.id));
+      // A late answer must not clear the draft of a board the owner has since moved to.
+      if (selectedRef.current === view.id) select(null, (views ?? []).filter((x) => x.id !== view.id));
     } catch (e) {
       fail(view, e);
     }

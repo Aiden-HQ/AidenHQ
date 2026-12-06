@@ -76,7 +76,7 @@ export const message = (chat: string, o: Partial<Record<string, any>> = {}) => (
 });
 
 /** The real openWa over test/fake-wa.ts: the events are sent one by one, each waiting for its ack. Returns the child's log. */
-export function runFake(events: unknown[], handler: (e: WaEvent) => Promise<void>, opts: { fail?: string } = {}) {
+export function runFake(events: unknown[], handler: (e: WaEvent) => Promise<unknown>, opts: { fail?: string } = {}) {
   const dir = tmpDir();
   const logFile = join(dir, "fake.log");
   const prev = { ...process.env };
@@ -86,7 +86,7 @@ export function runFake(events: unknown[], handler: (e: WaEvent) => Promise<void
   let fatal: string | undefined;
   const wa = openWa({ bin: process.execPath, args: [join(import.meta.dirname, "fake-wa.ts")], dataDir: dir, onFatal: (why) => void (fatal = why) });
   process.env = prev;
-  wa.onEvent(handler);
+  wa.onEvent(async (e) => void (await handler(e)));
   const lines = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   return { wa, lines, fatal: () => fatal };
 }

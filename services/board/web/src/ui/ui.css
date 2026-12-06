@@ -104,6 +104,8 @@ a.ui-tag:hover { color: var(--text); border-color: var(--border-strong); }
 .btn.primary:disabled { background: var(--pressed); color: var(--faint); border-color: var(--border); box-shadow: none; opacity: 1; }
 @media (pointer: coarse) { .btn.primary, .btn.primary.sm { min-height: 44px; } }
 .btn.danger { color: var(--danger); box-shadow: none; }
+/* The variants clear the shadow above; the ring still shows where keyboard focus is. */
+.btn.danger:focus-visible, .btn.quiet:focus-visible { box-shadow: var(--ring); }
 .btn.danger:hover { border-color: color-mix(in srgb, var(--danger) 50%, var(--border)); background: color-mix(in srgb, var(--danger) 7%, var(--surface)); }
 .btn.quiet { background: transparent; border-color: transparent; box-shadow: none; color: var(--muted); }
 .btn.quiet:hover { background: var(--hover); color: var(--text); }

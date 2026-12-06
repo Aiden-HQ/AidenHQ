@@ -7,6 +7,7 @@ import pino from "pino";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { serveExecutor } from "@aidenhq/sdk/executor";
 import { fenceDigest } from "./digest.js";
+import { captureEnvelope } from "./ingress-capture.js";
 import { kernelClient } from "./kernel.js";
 import { getOwner, recordOwner } from "./owners.js";
 import { fileLedger } from "./ledger.js";
@@ -86,6 +87,7 @@ const subscriber = createSubscriber({
   recordOwner,
   stateFile: `${stateDir}/comments.json`,
   log: (msg, f) => log.info(f ?? {}, msg),
+  capture: (ev, self) => void captureEnvelope(`${stateDir}/ingress-capture`, { source: "primer", account: self, transport: "sse", raw: ev }, { log: (m, err) => log.warn({ err }, m) }),
 });
 if (url && moduleKey) void subscriber.run();
 

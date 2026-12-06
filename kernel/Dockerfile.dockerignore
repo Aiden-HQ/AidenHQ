@@ -11,3 +11,5 @@ compose.modules*.yaml
 config.next
 .claude
 .deepsec
+# The new core (core/) is not part of any legacy image.
+core

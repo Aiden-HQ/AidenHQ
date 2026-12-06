@@ -14,7 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Cap } from "./tier.ts";
 import { decider, openFacts, type Fact } from "./facts.ts";
 import { inTx } from "./factlog.ts";
-import { sha256 } from "./http.ts";
+import { httpError, sha256 } from "./http.ts";
 import { ensureColumns } from "./schema.ts";
 import { addObjects, objectOf, objectsSince } from "./objects.ts";
 import type { ReviewContext } from "../sdk/src/executor.ts";
@@ -114,7 +114,8 @@ const prOf = (args: unknown): { pr?: string } => {
   const p = [...(a.prs ?? []), ...(a.only ?? [])].find((x) => typeof x?.repo === "string" && Number.isInteger(x.number));
   return p ? { pr: `${p.repo}#${p.number}`.toLowerCase() } : {};
 };
-export function openRecords(file: string, now = () => new Date()) {
+/** `frozen`: the cutover freeze (freeze.ts): while it stands nothing is claimed, so no write starts. */
+export function openRecords(file: string, now = () => new Date(), frozen = () => false) {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(file);
   db.exec(`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL; PRAGMA cache_size = -16384; PRAGMA mmap_size = 67108864;
@@ -242,6 +243,7 @@ export function openRecords(file: string, now = () => new Date()) {
     expire,
     /** `stale`: the claimed record this one re-files, closed stale naming it in the same transaction (a reader never sees it stale without its successor). */
     file(r: Filing, stale?: { id: string; text: string }): Rec {
+      if (r.state === "claimed" && frozen()) throw httpError(503, "draining", "the kernel is frozen for a cutover: nothing runs now; ask again once it is lifted");
       const id = `k-${randomBytes(8).toString("hex")}`;
       const at = iso();
       const digest = digestOf(r);
@@ -411,7 +413,7 @@ export function openRecords(file: string, now = () => new Date()) {
       return db.prepare("UPDATE records SET identifier_checked = 1 WHERE id = ? AND identifier IS NULL AND identifier_checked IS NULL").run(id).changes === 1;
     },
     /** approved → claimed, once, within its 7 days. */
-    claim: (id: string) => moved(() => move(id, ["approved"], "claimed", {}, true), () => fact(id, "record.claimed", "claimed", "kernel", (r) => ({ kind: r.kind }))),
+    claim: (id: string) => !frozen() && moved(() => move(id, ["approved"], "claimed", {}, true), () => fact(id, "record.claimed", "claimed", "kernel", (r) => ({ kind: r.kind }))),
     /**
      * A claimed record's live wait reason (its executor's, POST /v1/writes/:id/wait). Only while it is claimed; false when it
      * has left that state. It never moves the record's state or its updated_at (a wait is not progress).
