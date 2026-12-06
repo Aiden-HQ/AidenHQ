@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   allowedKeysOf,
   boardRoutes,
@@ -12,6 +13,7 @@ import {
   startHub,
   startSearchIndexer,
   type ConnectionDecl,
+  type McpPorts,
   type PageDecl,
   type PagesPort,
   type ProviderInfo,
@@ -26,7 +28,7 @@ import type { Identity } from "../identity/index.ts";
 import { refuse, type WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
 import { EMBEDDING_MODEL } from "../models/index.ts";
-import { resolveRoute, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { KERNEL_DIGEST, resolveRoute, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkDeps } from "../work/index.ts";
@@ -85,6 +87,33 @@ function declsOf(registry: Registry, board: URL | undefined): ConnectionDecl[] {
   );
 }
 
+const ModRow = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), enabled: z.boolean(), state: z.enum(["loaded", "refused"]), why: z.string().nullable() });
+const ConnRow = z.object({ name: z.string(), module: z.string(), status: z.enum(["connected", "needs_connect", "problem", "disabled"]), problem: z.string().nullable() });
+
+// The owner MCP's modules and connections: the rows the loader and `reportStatus` keep, titled from the manifests.
+function mcpPorts(store: Store, m: ModuleHost | undefined): McpPorts {
+  return {
+    modules: {
+      async list(ws) {
+        const { rows } = await store.pool.query("select name, tier, enabled, state, why from core.modules where workspace_id = $1 and digest <> $2 order by name", [ws, KERNEL_DIGEST]);
+        return rows.map((raw) => {
+          const r = ModRow.parse(raw);
+          return { name: r.name, description: m?.registry.modules.get(r.name)?.manifest.description ?? "", tier: r.tier === "third-party" ? "third_party" : r.tier, enabled: r.enabled, state: r.enabled ? r.state : "off", ...(r.why ? { why: r.why } : {}) };
+        });
+      },
+    },
+    connect: {
+      async tiles(ws) {
+        const { rows } = await store.pool.query("select name, module, status, problem from core.connections where workspace_id = $1 order by name", [ws]);
+        return rows.map((raw) => {
+          const r = ConnRow.parse(raw);
+          return { module: r.module, connection: r.name, title: m?.registry.modules.get(r.module)?.manifest.title ?? r.name, status: r.status, ...(r.problem ? { problem: r.problem } : {}) };
+        });
+      },
+    },
+  };
+}
+
 /** The Board on the kernel's listener: its routes, live streams, module pages, Connections, Modules and the owner MCP. */
 export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ close(): Promise<void> }> {
   const { store, settings } = p;
@@ -128,7 +157,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     }),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: async () => [] }, pages, fetch: o.library.fetch, root: o.library.root }) : []),
   ];
-  const mcp = ownerMcp({ store, routes: all, origin: () => origin, settings });
+  const mcp = ownerMcp({ store, routes: all, origin: () => origin, settings, ports: mcpPorts(store, m) });
   mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...all, ...mcp.routes] });
   return {
     async close() {

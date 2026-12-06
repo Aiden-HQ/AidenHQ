@@ -30,5 +30,11 @@ export function boardListen(o: HttpOptions): HttpOptions {
 export function mountBoard(http: Http, d: BoardMountDeps): void {
   const origin = d.origin ?? http.url;
   const auth = authRoutes({ ...d, origin: () => origin });
+  const seen = new Set<string>();
+  for (const r of [...auth.routes, ...(d.routes ?? [])]) {
+    const k = `${r.method} ${r.path}`;
+    if (seen.has(k)) throw new Error(`board: ${k} is served twice`);
+    seen.add(k);
+  }
   http.catchAll(serveBoard({ identity: d.identity, ws: d.ws, origin: () => origin, closed: auth.closed }, [...auth.routes, ...(d.routes ?? [])]));
 }

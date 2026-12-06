@@ -170,7 +170,8 @@ test("a module connection connects, checks and disconnects through 3a's sign-in"
   const c = await setup();
   expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "/#/connections" } })).body).toEqual({ url: "https://vendor.test/authorize?c=glean" });
   expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "https://evil.test/" } })).status).toBe(422);
-  expect((await c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: {} })).body).toEqual({ state: "checked", status: "problem", problem: "glean is not connected" });
+  // What the check found is read back from the row: never connected is not a problem.
+  expect((await c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: {} })).body).toEqual({ state: "checked", status: "needs_connect", problem: null });
   expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "glean" }, input: {} })).body).toEqual({ ok: true });
   expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "nope" }, input: {} })).status).toBe(404);
   expect(c.signin.calls).toEqual(["start:glean:board.test:/#/connections", "check:glean", "disconnect:glean:default"]);

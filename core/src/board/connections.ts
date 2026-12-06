@@ -253,8 +253,11 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       if (isProvider(id)) return d.provider ? d.provider.test(ctx.ws, id, ctx.input.code) : notWired("model sign-in");
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
       if (!d.signin) return notWired("sign-in");
-      const r = await d.signin.check(id);
-      return r.ok ? { state: "checked" as const, status: "connected" } : { state: "checked" as const, status: "problem", problem: r.problem };
+      // The check records what it found on the row; the answer is the row, so a never-connected one isn't a problem.
+      await d.signin.check(id);
+      const { rows } = await store.pool.query("select status, problem from core.connections where workspace_id = $1 and name = $2", [ctx.ws, id]);
+      const row = z.object({ status: z.string(), problem: z.string().nullable() }).parse(rows[0]);
+      return { state: "checked" as const, status: row.status, problem: row.problem };
     },
   });
 

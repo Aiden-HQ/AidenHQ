@@ -304,6 +304,7 @@ export async function loadModules(
 ): Promise<Registry> {
   const modules = new Map<string, LoadedModule>();
   const refused = new Map<string, string>();
+  const kernel = new Set((await store.pool.query("select name from core.modules where workspace_id = $1 and digest = $2", [ws, KERNEL_DIGEST])).rows.map((r) => String(r.name)));
   // Reading a module touches only its own files, so any error there is that module's refusal; database failures
   // (publishing, provisioning) still stop the load, and a failed migration is already a refusal.
   const own = async (f: () => Promise<LoadedModule | Refused>): Promise<LoadedModule | Refused> => {
@@ -321,6 +322,7 @@ export async function loadModules(
     if (!why && "name" in r && f.pin !== undefined && r.name !== f.pin) why = `manifest name ${r.name} differs from its pin ${f.pin}`;
     if (!why && "name" in r && f.pin === undefined && r.name !== folder && f.tier !== "third-party") why = `manifest name ${r.name} differs from its folder ${folder}`;
     if (!why && (modules.has(name) || refused.has(name))) why = `another module is already named ${name}`;
+    if (!why && kernel.has(name)) why = `the kernel's own connections use the name ${name}`;
     // A module turned off (the settings `module` subject) is not started; its tools are retracted below.
     if (!why && "name" in r && (await isOff(store, ws, name))) continue;
     if (!why && "name" in r) {
@@ -331,7 +333,8 @@ export async function loadModules(
     }
     if (why) {
       refused.set(name, why);
-      if (!modules.has(name)) await refuseModule(store, ws, name, f.tier, why, "name" in r ? r.digest : sha256(f.dir || name));
+      // The kernel's row keeps its connections: the refusal is only reported.
+      if (!modules.has(name) && !kernel.has(name)) await refuseModule(store, ws, name, f.tier, why, "name" in r ? r.digest : sha256(f.dir || name));
     }
   }
   // Nothing still recorded reaches a module that is off, wherever its folder is.
