@@ -4,8 +4,8 @@ The code review module's reviewer reads this file from the base commit. Edit it 
 
 # Purpose
 
-This codebase follows the `engineering-standards` rules (`[R:design.simplest]`, `[R:code.seam-tests]`). Report what would hurt
-a user or the system; leave taste to the author.
+This codebase is kept deliberately simple: the simplest thing that works, few moving parts, minimal tests. Report what
+would hurt a user or the system; leave taste to the author.
 
 # Checks
 

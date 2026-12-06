@@ -37,13 +37,14 @@ check("rule-ids: every definition is well formed and unique", () => {
   for (const f of docs) {
     let current: string | undefined;
     read(f).split("\n").forEach((line, i) => {
-      const m = /^- \*\*\[R:([^\]]*)\]\*\*\s*(.*)$/.exec(line);
+      const m = /^- (\*\*)?\[R:([^\]]*)\](\*\*)?\s*(.*)$/.exec(line);
       if (m) {
-        const id = m[1]!;
+        const id = m[2]!;
+        if (!m[1] || !m[3]) bad.push(`${f}:${i + 1} defines [R:${id}] without the bold markers; write it as - **[R:${id}]** <rule>`);
         current = id;
         if (!ID.test(id)) bad.push(`${f}:${i + 1} defines [R:${id}], which does not match <${AREAS.join("|")}>.<lowercase-slug>`);
         else if (ruleIds.has(id)) bad.push(`${f}:${i + 1} defines [R:${id}] a second time; ids are unique, rename one and update its citations`);
-        else ruleIds.set(id, m[2]!);
+        else ruleIds.set(id, m[4]!);
         defined.push(id);
       } else if (/^- /.test(line)) current = undefined;
       else if (current && /^\s+\S/.test(line) && ruleIds.has(current)) ruleIds.set(current, `${ruleIds.get(current)} ${line.trim()}`);
