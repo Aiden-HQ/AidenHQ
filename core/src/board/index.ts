@@ -4,7 +4,7 @@ export { laneOf } from "./reads/tasks.ts";
 export type { AfterSetupPort, BoardDeps, BoardPorts, PageKeysPort, SourcesPort, StatusFacts, StatusPort, TodayPort } from "./ports.ts";
 export { boardEventOf, sseRoutes, startHub, type BoardEvent, type StreamBus } from "./sse.ts";
 export { buildDoc, indexTask, queryVector, search, searchTasks, startSearchIndexer, type Embedded, type SearchPorts, type SearchRow } from "./search.ts";
-export { SearchResult } from "./contract.ts";
+export { SearchResult, type WhyHit } from "./contract.ts";
 export { authRoutes, type AuthDeps } from "./auth-routes.ts";
 export { DEVICE_HEADER, SECURITY_HEADERS, serveBoard, type Gate } from "./http.ts";
 export { boardListen, mountBoard, type BoardMountDeps } from "./serve.ts";

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { read } from "../events/index.ts";
 import type { Identity } from "../identity/index.ts";
+import type { StreamBus as LoopStream } from "../loop/index.ts";
 import { TaskId, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { type RawRoute } from "./route.ts";
@@ -8,10 +9,8 @@ import { type RawRoute } from "./route.ts";
 const BOARD_EVENTS = ["approvals", "tasks", "chat", "fleet", "connections", "setup", "home", "settings"] as const;
 export type BoardEvent = (typeof BOARD_EVENTS)[number];
 
-/** Phase 2's live-text bus; the kernel injects it. */
-export type StreamBus = {
-  subscribe(ws: WorkspaceId, task: TaskId, fn: (e: { attempt: string; delta: string } | { attempt: string; done: true }) => void): () => void;
-};
+/** The loop's live-text bus, of which the Board only listens. */
+export type StreamBus = Pick<LoopStream, "subscribe">;
 
 /** The Board names one log event reaches. `chatTasks` are the task ids that are some agent's chat. */
 export function boardEventOf(kind: string, task?: string | null, chatTasks?: ReadonlySet<string>): BoardEvent[] {

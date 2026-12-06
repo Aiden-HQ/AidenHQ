@@ -30,5 +30,5 @@ export function boardListen(o: HttpOptions): HttpOptions {
 export function mountBoard(http: Http, d: BoardMountDeps): void {
   const origin = d.origin ?? http.url;
   const auth = authRoutes({ ...d, origin: () => origin });
-  http.fallback(serveBoard({ identity: d.identity, ws: d.ws, origin: () => origin, closed: auth.closed }, [...auth.routes, ...(d.routes ?? [])]));
+  http.catchAll(serveBoard({ identity: d.identity, ws: d.ws, origin: () => origin, closed: auth.closed }, [...auth.routes, ...(d.routes ?? [])]));
 }

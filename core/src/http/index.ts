@@ -7,7 +7,7 @@ import { normalize, resolve, sep } from "node:path";
 export type HttpOptions = {
   port: number;
   hostname?: string;
-  // The built web (`core/web/dist`); absent or unbuilt, only routes and the fallback answer.
+  // The built web (`core/web/dist`); absent or unbuilt, only routes and the catch-all answer.
   webDir?: string;
   // Request bodies above this many bytes are refused before a handler reads them.
   maxBodyBytes?: number;
@@ -21,11 +21,11 @@ export type HttpOptions = {
   headers?: Record<string, string>;
 };
 export type Handler = (req: Request, params: Record<string, string>) => Response | Promise<Response>;
-export type Fallback = (req: Request) => Promise<Response>;
+export type CatchAll = (req: Request) => Promise<Response>;
 export type Http = {
   route(method: "GET" | "POST", pattern: string, h: Handler): void;
   // What answers a request no route or static file took; one per listener.
-  fallback(h: Fallback): void;
+  catchAll(h: CatchAll): void;
   readonly port: number;
   // The listener's origin, e.g. `http://127.0.0.1:3121`.
   readonly url: string;
@@ -68,7 +68,7 @@ async function within(req: Request, max: number): Promise<Request | undefined> {
 
 export function startHttp(o: HttpOptions): Http {
   const routes: Route[] = [];
-  let fallback: Fallback | undefined;
+  let rest: CatchAll | undefined;
   const root = o.webDir ? resolve(o.webDir) : undefined;
   const asset = async (req: Request, path: string): Promise<Response | undefined> => {
     if (!root || (req.method !== "GET" && req.method !== "HEAD")) return undefined;
@@ -113,7 +113,7 @@ export function startHttp(o: HttpOptions): Http {
         if (seconds !== undefined) srv.timeout(req, seconds);
         const bounded = await within(req, large.find((l) => l.path.test(path))?.maxBytes ?? small);
         if (!bounded) return Response.json({ code: "too_large", why: "the request body is too large" }, { status: 413 });
-        const res = (await routed(bounded, path)) ?? (await asset(bounded, path)) ?? (fallback ? await fallback(bounded) : new Response("not found", { status: 404 }));
+        const res = (await routed(bounded, path)) ?? (await asset(bounded, path)) ?? (rest ? await rest(bounded) : new Response("not found", { status: 404 }));
         // Its own pings keep it alive; the listener's idle cut would end it before the first.
         if (res.headers.get("content-type")?.startsWith("text/event-stream")) srv.timeout(req, 0);
         return res;
@@ -130,9 +130,9 @@ export function startHttp(o: HttpOptions): Http {
       if (routes.some((r) => r.method === method && r.parts.join("/") === parts.join("/"))) throw new Error(`http: ${method} ${pattern} is already registered`);
       routes.push({ method, parts, h });
     },
-    fallback(h) {
-      if (fallback) throw new Error("http: the fallback is already set");
-      fallback = h;
+    catchAll(h) {
+      if (rest) throw new Error("http: the catch-all is already set");
+      rest = h;
     },
     port,
     url: server.url.origin,

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { indexTask, laneOf, type SourcesPort } from "../../src/board/index.ts";
+import { indexTask, laneOf, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
 import { prune } from "../../src/events/index.ts";
 import { AgentId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
 import { close, createTask, type AttemptCtx } from "../../src/work/index.ts";
@@ -279,13 +279,16 @@ test("Home with its ports: Get started and today, and a failing calendar is left
 // A fake of phase 4's source functions: dispositions held in memory, behaving as Q5 and Q6 describe.
 function fakeSources() {
   const log: string[] = [];
-  const hits: Awaited<ReturnType<SourcesPort["whyNot"]>> = [{ outcome: "poison", at: new Date().toISOString(), scope: null, subscription: "sub-1", position: "7", detail: "handler threw", resolved: false }];
+  const hits: WhyHit[] = [{ outcome: "poison", at: new Date().toISOString(), scope: null, subscription: "sub-1", position: "7", detail: "handler threw", resolved: false }];
   const port: SourcesPort = {
     async whyNot() {
       return hits;
     },
-    async resync(_tx, _ws, target) {
-      log.push(`resync:${JSON.stringify(target)}`);
+    async resync(_ws, source, account, scope) {
+      log.push(`resync:${source}/${account}/${scope}`);
+    },
+    async resyncSubscription(_tx, _ws, sub) {
+      log.push(`resync:${sub}`);
       return undefined;
     },
     async replay(_tx, _ws, sub, position) {
@@ -320,8 +323,8 @@ test("a subscription past retention resyncs from the Board", async () => {
   const attention = z.object({ attention: z.object({ behind: z.array(z.object({ id: z.string(), agent: z.object({ key: z.string(), name: z.string() }) })) }) }).parse((await x.call("GET", "/api/agents")).body).attention;
   expect(attention.behind).toEqual([expect.objectContaining({ id: sub, agent: { key: "watcher", name: "watcher" } })]);
   expect((await x.call("POST", "/api/subscriptions/:id/resync", { params: { id: sub } })).status).toBe(200);
-  expect((await x.call("POST", "/api/sources/:scope/resync", { params: { scope: "gmail:me" } })).status).toBe(200);
-  expect(s.log).toEqual([`resync:{"subscription":"${sub}"}`, `resync:{"scope":"gmail:me"}`]);
+  expect((await x.call("POST", "/api/sources/:source/:account/:scope/resync", { params: { source: "gmail", account: "me", scope: "inbox" } })).status).toBe(200);
+  expect(s.log).toEqual([`resync:${sub}`, "resync:gmail/me/inbox"]);
 });
 
 test("without the sources port the routes refuse rather than guess", async () => {

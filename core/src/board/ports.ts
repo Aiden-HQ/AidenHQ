@@ -16,11 +16,14 @@ export type TodayPort = { today(ws: WorkspaceId, user: UserId): Promise<Today | 
 export type StatusFacts = { model: { ready: boolean; state: "ready" | "quota" | "auth" }; reach: { set: boolean; transports: string[] }; connected: string[] };
 export type StatusPort = { facts(ws: WorkspaceId): Promise<StatusFacts> };
 
-/** Phase 4's source functions: `whyNot` (Dispositions), `resync` (S7 for a scope, Q5 for a subscription) and `replay` (Q6). */
+/** Phase 4's source functions. `resync` is the runner's own (S7 for a scope; it calls the vendor, so never inside a
+ * transaction). `whyNot` (Dispositions), a subscription's resync (Q5) and `replay` (Q6) have no runner function yet:
+ * absent, their routes refuse `not_wired`. */
 export type SourcesPort = {
-  whyNot(tx: Tx, ws: WorkspaceId, q: string, o: { since?: Date; limit: number }): Promise<WhyHit[]>;
-  resync(tx: Tx, ws: WorkspaceId, target: { scope: string } | { subscription: string }, by: Actor): Promise<undefined | Refusal>;
-  replay(tx: Tx, ws: WorkspaceId, subscription: string, position: bigint, by: Actor): Promise<undefined | Refusal>;
+  resync(ws: WorkspaceId, source: string, account: string, scope: string): Promise<void | Refusal>;
+  whyNot?(tx: Tx, ws: WorkspaceId, q: string, o: { since?: Date; limit: number }): Promise<WhyHit[]>;
+  resyncSubscription?(tx: Tx, ws: WorkspaceId, subscription: string, by: Actor): Promise<undefined | Refusal>;
+  replay?(tx: Tx, ws: WorkspaceId, subscription: string, position: bigint, by: Actor): Promise<undefined | Refusal>;
 };
 
 /** A module page's own setting keys (its `board.pages` `settings`), which a page-limited save may touch. */

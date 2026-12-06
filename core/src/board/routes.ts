@@ -545,7 +545,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     }),
   ];
 
-  // Sources: phase 4's functions through a port; absent, each refuses rather than guessing.
+  // Sources: phase 4's functions through a port; a function it lacks refuses rather than guessing.
   const sources = ports?.sources;
   const unwired = refuse("not_wired", "sources are not connected in this build");
   const sourceRoutes: AnyRoute[] = [
@@ -555,15 +555,24 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: WhyInput,
       output: Why,
-      handle: async (ctx) => (!ctx.user ? noOwner : !sources ? unwired : { hits: await store.tx((tx) => sources.whyNot(tx, ctx.ws, ctx.input.q, { limit: ctx.input.limit })) }),
+      handle: async (ctx) => {
+        const whyNot = sources?.whyNot;
+        return !ctx.user ? noOwner : !whyNot ? unwired : { hits: await store.tx((tx) => whyNot(tx, ctx.ws, ctx.input.q, { limit: ctx.input.limit })) };
+      },
     }),
     route({
       method: "POST",
-      path: "/api/sources/:scope/resync",
+      path: "/api/sources/:source/:account/:scope/resync",
       auth: "session",
       input: NoInput,
       output: Ok,
-      handle: async (ctx) => (!sources ? unwired : asOwner(ctx, async (tx, o) => (await sources.resync(tx, ctx.ws, { scope: ctx.params.scope ?? "" }, o.by)) ?? { ok: true as const })),
+      // The owner check commits first: the resync calls the vendor, which never runs inside a transaction.
+      handle: async (ctx) => {
+        if (!sources) return unwired;
+        const o = await asOwner(ctx, async () => ({ ok: true as const }));
+        if ("kind" in o) return o;
+        return (await sources.resync(ctx.ws, ctx.params.source ?? "", ctx.params.account ?? "", ctx.params.scope ?? "")) ?? { ok: true as const };
+      },
     }),
     route({
       method: "POST",
@@ -571,7 +580,10 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: NoInput,
       output: Ok,
-      handle: async (ctx) => (!sources ? unwired : asOwner(ctx, async (tx, o) => (await sources.resync(tx, ctx.ws, { subscription: ctx.params.id ?? "" }, o.by)) ?? { ok: true as const })),
+      handle: async (ctx) => {
+        const resync = sources?.resyncSubscription;
+        return !resync ? unwired : asOwner(ctx, async (tx, o) => (await resync(tx, ctx.ws, ctx.params.id ?? "", o.by)) ?? { ok: true as const });
+      },
     }),
     route({
       method: "POST",
@@ -579,7 +591,10 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: Replay,
       output: Ok,
-      handle: async (ctx) => (!sources ? unwired : asOwner(ctx, async (tx, o) => (await sources.replay(tx, ctx.ws, ctx.params.id ?? "", BigInt(ctx.input.position), o.by)) ?? { ok: true as const })),
+      handle: async (ctx) => {
+        const replay = sources?.replay;
+        return !replay ? unwired : asOwner(ctx, async (tx, o) => (await replay(tx, ctx.ws, ctx.params.id ?? "", BigInt(ctx.input.position), o.by)) ?? { ok: true as const });
+      },
     }),
   ];
 

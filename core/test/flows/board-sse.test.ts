@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { sseRoutes, startHub, type StreamBus } from "../../src/board/index.ts";
 import { append, prune } from "../../src/events/index.ts";
-import { TaskId, UserId, WorkspaceId } from "../../src/kinds/index.ts";
+import { AttemptId, TaskId, UserId, WorkspaceId } from "../../src/kinds/index.ts";
+import { createStream } from "../../src/loop/index.ts";
 import { withDb } from "../harness.ts";
 import { until } from "../until.ts";
 
@@ -171,23 +172,25 @@ function z_n(row: unknown): number {
 test("progress deltas reach only that task's stream", async () => {
   const { db, ws, user, task } = await setup();
   const hub = startHub(db.store);
-  const subs = new Map<string, (e: { attempt: string; delta: string } | { attempt: string; done: true }) => void>();
-  const bus: StreamBus = {
-    subscribe(_ws, t, fn) {
-      subs.set(t, fn);
-      return () => void subs.delete(t);
+  const bus = createStream();
+  let subscribed = 0;
+  const counted: StreamBus = {
+    subscribe(w, t, fn) {
+      subscribed++;
+      return bus.subscribe(w, t, fn);
     },
   };
   const [one, two] = [await task(), await task()];
-  const route = sseRoutes(db.store, hub, bus, { session: async () => ({ user: UserId.parse(user), workspace: ws, role: "owner" }) }).find((r) => r.path === "/api/tasks/:id/stream")!;
+  const route = sseRoutes(db.store, hub, counted, { session: async () => ({ user: UserId.parse(user), workspace: ws, role: "owner" }) }).find((r) => r.path === "/api/tasks/:id/stream")!;
   const open = async (t: string) => { const r = req().r; return tap(await route.raw(r, { ws, via: "board", params: { id: t }, req: r })); };
   const a = await open(one);
   const b = await open(two);
   try {
-    await until("both subscribed", async () => (subs.size === 2 ? true : undefined));
-    subs.get(one)?.({ attempt: "at1", delta: "hel" });
-    subs.get(one)?.({ attempt: "at1", done: true });
-    subs.get(two)?.({ attempt: "at2", delta: "other" });
+    await until("both subscribed", async () => (subscribed === 2 ? true : undefined));
+    const at1 = { ws, task: TaskId.parse(one), attempt: AttemptId.parse("at1") };
+    bus.publish(at1, "hel");
+    bus.done(at1);
+    bus.publish({ ws, task: TaskId.parse(two), attempt: AttemptId.parse("at2") }, "other");
     await until("a", async () => (a.frames().length >= 2 ? true : undefined));
     await until("b", async () => (b.frames().length >= 1 ? true : undefined));
     expect(a.frames()).toEqual([{ event: "delta", data: JSON.stringify({ attempt: "at1", delta: "hel" }) }, { event: "done", data: JSON.stringify({ attempt: "at1" }) }]);
