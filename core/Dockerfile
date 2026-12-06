@@ -35,6 +35,8 @@ COPY core/src src
 COPY core/migrations migrations
 COPY core/prompts prompts
 COPY core/sdk sdk
+# The workspace SDK's own dependencies (installed beside it, not hoisted).
+COPY --from=deps /opt/aidenhq/core/sdk/node_modules sdk/node_modules
 COPY core/modules modules
 COPY core/launcher launcher
 COPY --from=web /src/core/web/dist web/dist
