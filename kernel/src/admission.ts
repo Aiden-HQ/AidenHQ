@@ -113,7 +113,9 @@ export type Admitted = { id: string; module: string; agent: string; task: string
 const LIVE = "state IN ('admitted', 'running')";
 const ID = /^[\w.:-]{1,200}$/;
 
-export function createAdmission({ db, grants, kinds, capacity, pool, spend, paused = () => undefined, provider, mayDispatch, cp, wakes, nextTurn, launch, release, facts, routineKey = () => undefined, routineKnown = () => true, log }: {
+export function createAdmission({ db, grants, kinds, capacity, pool, spend, paused = () => undefined, frozen = () => false, provider, mayDispatch, cp, wakes, nextTurn, launch, release, facts, routineKey = () => undefined, routineKnown = () => true, log }: {
+  /** The cutover freeze (freeze.ts): while it stands no job is admitted (503, so the dispatcher keeps the wake and asks again). */
+  frozen?: () => boolean;
   /** A Paperclip routine's compiled key (grants.json routine_keys): a routine run's task names its routine (originId), so a
    * later job on it (a retry, a reopen) is still that routine's. */
   routineKey?: (id: string) => string | undefined;
@@ -237,6 +239,8 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
   }
 
   async function admit(module: string, b: { wake: string; prompt: string; full_prompt?: string; saw?: string; notice_prompt?: string; notice_full_prompt?: string }) {
+    const refuseFrozen = () => { if (frozen()) throw new JobError(503, "draining", "the kernel is frozen for a cutover; the job starts once it is lifted"); };
+    refuseFrozen();
     const string = (v: unknown) => v === undefined || typeof v === "string";
     if (!b || typeof b !== "object" || !ID.test(String(b.wake)) || typeof b.prompt !== "string" || !string(b.full_prompt) || !string(b.notice_prompt) || !string(b.notice_full_prompt)) throw new JobError(400, "bad-request", "send {wake, prompt, full_prompt?, notice_prompt?, notice_full_prompt?}");
     const first = wakes.claimed(module, b.wake);
@@ -256,6 +260,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
 
     db.exec("BEGIN IMMEDIATE");
     try {
+      refuseFrozen();
       const w = wakes.claimed(module, b.wake);
       if (!w || w.task !== task || w.agent !== agent) throw new JobError(409, "wake-not-claimed", `wake ${b.wake} isn't one this module claimed`);
       if (db.prepare(`SELECT 1 FROM jobs WHERE task = ? AND ${LIVE}`).get(task)) throw new JobError(409, "job-running", `task ${task} already has a job`);

@@ -300,6 +300,24 @@ Never delete stateful data — an app's, the warehouse's or a module's files und
 using: a closed task's workspace goes through the kernel's own sweep (`kernel/src/workspaces.ts`), and anything a running
 job holds waits until it holds none.
 
+## Cutover freeze and ingress capture
+
+Two tools for moving an instance onto the new core, both inert unless used:
+
+- **Freeze.** `sudo ops/aidenhq-freeze on|off|status`. `on` writes `data/kernel/FROZEN`. While it exists the kernel admits no job
+  (dispatch keeps the wake and asks again), starts no check, claims no write (approved ones wait; a write that would run at
+  once is refused with 503), takes or sends no owner message or task notice, refuses agents' task writes, fires no live
+  routine and skips every timer pass of its own (releases, reviews, sweeps, digests). The event log and every source's
+  ingest keep running, and running jobs finish. The kernel reads the marker at each gate, so `on` and `off` act at once and a
+  restarted kernel stays frozen; claimed writes still settle from their executors' status. Each command prints the jobs and
+  checks still running, the writes claimed and the event log's head.
+- **Ingress capture.** A push transport (Slack's Socket Mode and HTTP events, its agents' apps, Telegram's TDLib account and
+  owner bot, WhatsApp, Primer's event stream) appends each raw envelope it acked to `<folder>/ingress-capture/<UTC day>.ndjson`
+  (mode 0600), only while that folder exists; nothing creates it. Files over 7 days old go on the first write of a day, so
+  an idle folder keeps its files: delete the folder once the capture is done. The folders: `data/modules/slack/slack-live/`,
+  `data/modules/telegram/telegram-live/`, `data/modules/channel-telegram/telegram/`, `data/modules/whatsapp/whatsapp-live/` and
+  the vault's `modules/primer/`. Create the folder owned by the container's user to start capturing, delete it to stop.
+
 ## Logs and debugging a run
 
 - `docker compose logs -f <service>` for any service; `systemctl --user status aidenhq-kernel` and

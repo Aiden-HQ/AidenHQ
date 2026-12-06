@@ -11,7 +11,7 @@ import { createPool } from "../src/pool.ts";
 import { createWakes } from "../src/wakes.ts";
 import { createJobTools } from "../src/jobtools.ts";
 
-function setup({ capacity = 12, spend = () => [], launch = async () => {}, grants: g, routineKey = undefined, routineKnown = undefined, provider = OPENROUTER_ACTIVE, paused = undefined } = {}) {
+function setup({ capacity = 12, spend = () => [], launch = async () => {}, grants: g, routineKey = undefined, routineKnown = undefined, provider = OPENROUTER_ACTIVE, paused = undefined, frozen = undefined } = {}) {
   const db = new DatabaseSync(":memory:");
   const facts = openFacts(db);
   // `capacity` is a number, or a function of the test's own state to switch the computers' room mid-test.
@@ -49,6 +49,7 @@ function setup({ capacity = 12, spend = () => [], launch = async () => {}, grant
     routineKey,
     routineKnown,
     ...(paused ? { paused } : {}),
+    ...(frozen ? { frozen } : {}),
     log: () => {},
   });
   return { db, facts, adm, jobs, grants, wake, wakes, inbox, launched, released, origins };
@@ -77,6 +78,15 @@ test("the job's authority is frozen at admission: later grant edits neither wide
   const row = db.prepare("SELECT authority FROM jobs WHERE id = ?").get(job.id);
   assert.deepEqual(JSON.parse(row.authority).tools, { slack: ["search"], tasks: ["create"] });
   assert.deepEqual(adm.authority(job.id).writes, ["tasks.create_task"]);
+});
+
+test("frozen for a cutover: 503 with the wake still claimed and no job row; lifted, the same wake admits", async () => {
+  let frozen = true;
+  const { adm, wake, wakes, db, launched } = setup({ frozen: () => frozen });
+  await assert.rejects(adm.admit("acme-dispatch", req(wake("w1", "task-1", "agent-1"))), (e) => e.status === 503 && e.code === "draining");
+  assert.deepEqual([wakes.get("w1").state, wakes.get("w1").job, db.prepare("SELECT COUNT(*) AS n FROM jobs").get().n, launched.length], ["claimed", null, 0, 0]);
+  frozen = false;
+  assert.equal((await adm.admit("acme-dispatch", req("w1"))).task, "task-1");
 });
 
 test("at capacity or at the agent's max_parallel → 429 and the wake stays claimed for a retry", async () => {

@@ -58,6 +58,7 @@ import { checksFile, createChecks } from "./checks.ts";
 import { createAsCaller, createBoardCp, createCp } from "./cp.ts";
 import { createIdentity, type Connection, type Grant, type Jobcap } from "./identity.ts";
 import { createAdvisories } from "./advisories.ts";
+import { createFreeze, freezeMarker } from "./freeze.ts";
 import { hostFetch } from "../../scripts/compiler/sources.ts";
 import { convertFeedback } from "../../scripts/compiler/apps-move.ts";
 import { createResolver } from "./net.ts";
@@ -136,7 +137,7 @@ import { createHosted, hostedRuntime } from "./kube/hosted.ts";
 import { kubeRun, kubeRunSync } from "./kube/exec.ts";
 import { dnsResolver, kubeApply, ready as hostedReady } from "./kube/apply.ts";
 import { boxListener } from "./kube/box.ts";
-import { sendJson } from "./http.ts";
+import { httpError, sendJson } from "./http.ts";
 
 const log = (msg: string, fields: Record<string, unknown> = {}) => console.log(new Date().toISOString(), msg, JSON.stringify(fields));
 const errText = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 300);
@@ -175,7 +176,9 @@ const resolver = hostedRuntime(env) ? dnsResolver : createResolver({ project: en
 // A record's task: still open, and the notices on it (written with the board key, as the board's approval notices are).
 const issueOf = async (task: string) => { const r = await cpApi(`/api/issues/${encodeURIComponent(task)}`); return r.ok ? ((await r.json()) as { id: string; identifier?: string; status?: string; assigneeAgentId?: string | null; createdByAgentId?: string | null; parentId?: string | null }) : undefined; };
 const cpJson = async (p: string) => { const r = await cpApi(p); if (!r.ok) throw Object.assign(new Error(`control plane GET ${p} → ${r.status}`), { status: r.status }); return r.json(); };
-const records = openRecords(path.join(dataDir, "kernel", "kernel.db"));
+// The cutover freeze (freeze.ts, ops/aidenhq-freeze): with no marker every gate below passes.
+const freeze = createFreeze(freezeMarker(dataDir));
+const records = openRecords(path.join(dataDir, "kernel", "kernel.db"), undefined, freeze.frozen);
 // Agents' memory (memory.ts): one document per agent, filled into a job's handbook when it starts.
 const memory = createMemory({ dir: path.join(dataDir, "kernel", "memory"), timezone: () => modulesFile().owner?.timezone });
 // The event log (events.ts): every source's events in data/kernel/events.db, owned by a worker (events-db.ts); code services and
@@ -188,7 +191,9 @@ const issueStatus = async (task: string) => {
   if (!r.ok) throw new Error(`control plane GET issue → ${r.status}`);
   return { status: String(((await r.json()) as { status?: string }).status ?? "") };
 };
-const runRoutine = routineRun(async (p, body) => { const r = await cpApi(p, { method: "POST", body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => ({})) }; });
+const startRoutine = routineRun(async (p, body) => { const r = await cpApi(p, { method: "POST", body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => ({})) }; });
+// Frozen (freeze.ts): no routine run starts; a 503 keeps the caller's range or connect hook for its retry once the freeze is lifted.
+const runRoutine: typeof startRoutine = (id, key) => (freeze.frozen() ? Promise.resolve({ status: 503 }) : startRoutine(id, key));
 const events = createEvents({
   store: eventsStore, db: records.db, grants: grantsTable as never, connections: connections as never, log, issue: issueStatus,
   subscriptions: () => Object.fromEntries(Object.entries(modulesFile().modules ?? {}).flatMap(([m, d]) => (d.subscribes ? [[m, d.subscribes]] : []))),
@@ -208,7 +213,7 @@ const events = createEvents({
 const eventsOn = (async function start(): Promise<boolean> {
   try { return await events.activate(); } catch (e) { log("events start failed; tried again", { err: errText(e) }); await new Promise((r) => setTimeout(r, 10_000)); return start(); }
 })();
-eventsStore.onAppend(() => { if (previousGone()) events.appended(); });
+eventsStore.onAppend(() => { if (previousGone() && !freeze.frozen()) events.appended(); });
 // Flow's fact log (facts.ts) on the same file, so a kernel change and its fact commit together.
 const facts = openFacts(records.db);
 // A job's start and end are also ops events (ops-events.ts: allowlisted fields only).
@@ -241,7 +246,7 @@ const polledKey = (holder: string) => {
 const taskStates = createTaskStateRead({ file: path.join(dataDir, "kernel", "kernel.db"), stages, agent: paperclipAgent, polled: polledKey });
 // A write's notices on its task (notices.ts): durable, sent every few seconds and as soon as one is queued.
 const notices = createNotices({ db: records.db, api: (m, p, b) => ownerApi(m, p, b), alert: (text) => notify.queue({ kind: "alert", text }), log });
-const sendNotices = () => void notices.send().catch((e) => log("task notices failed", { err: errText(e) }));
+const sendNotices = freeze.gate(() => void notices.send().catch((e) => log("task notices failed", { err: errText(e) })));
 const onTask = {
   // A task gone (404) is closed; any other failed read throws with its status, so a blip never reads as "closed".
   open: async (task: string) => {
@@ -380,6 +385,11 @@ const channels = createChannels({ db: records.db, records, writes, once: onceOnl
 // The approvals digest is its own once-a-day report (21:00 owner-local): kind `report` so the owner channel delivers it at once,
 // never folding it into the routine morning digest.
 const notify = createNotify({ db: records.db, modules: modulesFile, secret, resolver, log, pending: channels.pending, extra: () => [...channels.notices((id) => `${boardOrigins[0] ?? ""}/#/approvals/${id}`), ...[channels.digest()].filter((t): t is string => t !== null).map((text) => ({ kind: "report" as const, text }))] });
+// Frozen (freeze.ts): the owner channel takes and sends nothing (503: its router keeps the messages and asks again); acks still settle.
+{ const take = notify.take.bind(notify), send = notify.send.bind(notify);
+  const refuse = () => { if (freeze.frozen()) throw httpError(503, "draining", "the kernel is frozen for a cutover; owner messages wait until it is lifted"); };
+  notify.take = (roles) => (refuse(), take(roles));
+  notify.send = async (roles, b) => (refuse(), send(roles, b)); }
 // alert: something is wrong now (a page); done: a plain notice, never muted.
 const toOwner = (kind: "alert" | "done" | "owner") => (text: string) => notify.queue({ kind, text });
 // A judgement a task can't make for itself (a parked target, an agent's wait on its delegator or the owner) reaches whoever
@@ -426,10 +436,10 @@ const escalate = createEscalate({
 // Marketplace advisories (advisories.ts): read at start, then whenever a day has passed or an apply rewrote the catalog.
 // A high or critical advisory is a security warning, not routine: it passes at once as an alert, never waiting for the digest.
 const advisories = createAdvisories({ db: records.db, repo, catalog: path.join(configDir, "modules.json"), ownerLine: toOwner("alert"), log, ref: env("AIDENHQ_ADVISORY_REF", "main"), fetch: hostFetch(repo) });
-// Timers a draining kernel stops (the next one runs its own).
+// Timers a draining kernel stops (the next one runs its own); a frozen one skips their passes until the freeze is lifted.
 const timers: NodeJS.Timeout[] = [];
-const every = (fn: () => void, ms: number) => timers.push(setInterval(fn, ms).unref());
-const once = (fn: () => void, ms: number) => timers.push(setTimeout(fn, ms).unref());
+const every = (fn: () => void, ms: number) => timers.push(setInterval(freeze.gate(fn), ms).unref());
+const once = (fn: () => void, ms: number) => timers.push(setTimeout(freeze.gate(fn), ms).unref());
 /** `fn` every `ms`; a failed pass is logged as "<what> failed". */
 const loop = (what: string, fn: () => Promise<unknown>, ms: number) => every(() => void fn().catch((e) => log(`${what} failed`, { err: errText(e) })), ms);
 every(sendNotices, 5_000);
@@ -467,7 +477,7 @@ const selfHosted = !hostedRuntime(env);
 if (selfHosted) every(() => void advisories.tick(), 10 * 60_000);
 // The event log's sweep once the previous kernel has exited (and the log is on): at once and every minute.
 afterPrevious(() => {
-  const sweep = () => void events.sweep().catch((e) => log("events sweep failed", { err: errText(e) }));
+  const sweep = freeze.gate(() => void events.sweep().catch((e) => log("events sweep failed", { err: errText(e) })));
   void eventsOn.then((on) => { if (on) { sweep(); every(sweep, SWEEP_MS); } });
 });
 // The instance's products map (instance.yaml `projects:`): a repo moved into a product moves its project, at start and after an apply.
@@ -491,7 +501,7 @@ const summon = createSummon({
   chief: () => { const a = grantsTable().agents ?? {}, id = chiefOfStaff(a); return id ? a[id]?.key : undefined; },
 });
 // Only once the previous kernel has exited (a claim accepted during a drain waits for the next pass): one process files a row.
-const pumpSummons = () => void (previousGone() ? summon.pump() : Promise.resolve()).catch((e) => log("summon pass failed", { err: errText(e) }));
+const pumpSummons = freeze.gate(() => void (previousGone() ? summon.pump() : Promise.resolve()).catch((e) => log("summon pass failed", { err: errText(e) })));
 // Once the previous kernel has exited (it may be filing the same rows): at once (claimed rows left by a restart), then every 2 s.
 afterPrevious(() => { pumpSummons(); every(pumpSummons, 2_000); });
 const updates = createUpdates({
@@ -762,7 +772,7 @@ const routineNeeds = createRoutineNeeds({
 });
 { const cs = connectionState!, okModule = cs.okModule.bind(cs);
   cs.okModule = (module) => { const n = okModule(module); void routineNeeds.reconcile(); return n; }; }
-setTimeout(() => void routineNeeds.reconcile(), 30_000).unref();
+setTimeout(freeze.gate(() => void routineNeeds.reconcile()), 30_000).unref();
 every(() => void routineNeeds.reconcile(), 10 * 60_000);
 let sweeping = false;
 every(() => {
@@ -836,7 +846,7 @@ const checks = createChecks({ db: records.db, registry: checksRegistry, owner: o
   // A task's own change requests on this server: none may be open when it closes (a green-but-unmerged change is not shipped).
   localChanges: async ({ id, identifier }) => localHost() ? (await localCode.open()).filter((c) => (c.task && (c.task === id || c.task === identifier))).map((c) => ({ url: c.url, checks: c.checks.map(({ ok, pending }) => ({ ok, pending })) })) : [] });
 // Tasks the removed finish hold left in review close once their gate passes: tried hourly until none is left (a no-op after).
-setTimeout(() => void checks.releaseHolds(), 60_000).unref();
+setTimeout(freeze.gate(() => void checks.releaseHolds()), 60_000).unref();
 every(() => void checks.releaseHolds(), 60 * 60_000);
 // First-run setup (/setup): the keys the modules ask for go into the vault view (AIDENHQ_SECRETS_DIR) as new 0600 files renamed into place.
 const secretsDir = env("AIDENHQ_SECRETS_DIR", "");
@@ -969,7 +979,7 @@ const pool = createPool({ capacity: () => Number(computers().max) || 0, checkCap
 const admission = createAdmission({
   // An agent's grants on listed connections join its own here, so its job's frozen tools (and a recipe's scoping of them) hold them.
   pool, db: records.db, facts, grants: () => (listed?.withGrants(grantsTable().agents ?? {}) ?? grantsTable().agents ?? {}) as never, kinds: registry, capacity: () => Number(computers().max) || 0,
-  spend: (agent, task) => gw.exhausted(agent, task), paused: (agent) => (ops.paused() ? { kind: "instance" as const } : ops.agentHeld(agent) ? { kind: "agent" as const } : undefined) ?? gw.paused() ?? (providerSwitch.switching() ? { kind: "switch" as const, at: new Date().toISOString() } : undefined), mayDispatch,
+  spend: (agent, task) => gw.exhausted(agent, task), frozen: freeze.frozen, paused: (agent) => (ops.paused() ? { kind: "instance" as const } : ops.agentHeld(agent) ? { kind: "agent" as const } : undefined) ?? gw.paused() ?? (providerSwitch.switching() ? { kind: "switch" as const, at: new Date().toISOString() } : undefined), mayDispatch,
   provider: async () => { const a = gw.adapter(); return { state: gw.provider(), billing: a.billing, engine: a.engine, routes: a.routes, catalog: a.billing === "plan" ? (await a.catalog()).map((m) => m.id) : [] }; }, wakes: wakeInbox(records.db), nextTurn: jobTools,
   routineKey: (id) => (grantsTable().routine_keys as Record<string, string> | undefined)?.[id], routineKnown: (key) => Object.values((grantsTable().routine_keys as Record<string, string> | undefined) ?? {}).includes(key), launch: (job) => boxes!.launch(job), release: (id) => boxes!.release(id), log,
   // A task gone is none (a refusal dispatch drops); a read that fails otherwise is a 503, so the wake comes back.
@@ -995,7 +1005,7 @@ const codehost = createCodehost({ repos: codehostRepos, grants: codehostGrants, 
   // codehost-local's snapshot for `local/…` repos, when that module is enabled.
   local: () => (localHost() ? { snapshot: localSnapshot({ bare: localCode.bare }), bundle: (repo) => localCode.bundle(repo) } : undefined) , noteObject: (ref, record) => records.addObjects(record, [ref]) });
 // Check jobs (checkjobs.ts): credential-free boxes of the launcher's, snapshots from the module that provides them.
-const checkJobs = checkJobsFrom({ pool, db: records.db, secret, recipes: () => modulesFile().check_jobs ?? {}, ask: codehost.ask, call: launcherCall, ...(hosted ? { kube: hosted.computers } : {}), workDir: sandbox.workDir, gatewayUrl: `${sandbox.boxGatewayUrl}/api/v1`, spent: (runKey) => gw.spentByKey(runKey), tokens: (runKey) => gw.tokensByKey(runKey), refused: (runKey) => gw.refusedByKey(runKey), cancelModel: (runKey) => gw.cancelByKey(runKey), modelSettled: (runKey) => gw.settled(runKey), log });
+const checkJobs = checkJobsFrom({ pool, db: records.db, frozen: freeze.frozen, secret, recipes: () => modulesFile().check_jobs ?? {}, ask: codehost.ask, call: launcherCall, ...(hosted ? { kube: hosted.computers } : {}), workDir: sandbox.workDir, gatewayUrl: `${sandbox.boxGatewayUrl}/api/v1`, spent: (runKey) => gw.spentByKey(runKey), tokens: (runKey) => gw.tokensByKey(runKey), refused: (runKey) => gw.refusedByKey(runKey), cancelModel: (runKey) => gw.cancelByKey(runKey), modelSettled: (runKey) => gw.settled(runKey), log });
 ringWakes = wakes.ring;
 const lane = createLane({ latency, once: outcomes.once, owner: ownerApi, grantsFile: grantsTable, intake: () => accounts?.apps, facts, log, postAsAgent: lanePoster(outcomes) });
 // The board's reads of module services that declare a board API (providers.board), through the kernel.
@@ -1131,7 +1141,8 @@ const connectionsApi: ConnectionsApi = {
     return { record: filed.id, revision: listed!.def(String(args.name))?.revision ?? 0 };
   },
 };
-const backplane = createBackplane({ appPrincipal, connectionsApi, stateSecrets: (m, n, t) => secretStore.saveState(m, n, t), boardOrigin: () => boardOrigins[0] ?? "", delegates: (id) => delegateIds(grantsTable().agents, id, appOwners), switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, escalateRoute: escalate.route, appBuild, appContext, idle, memory, sharing, boardApi: moduleBoardApi, signinApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, gateUrl: env("AIDENHQ_GATE_URL", "http://127.0.0.1:3130"), connectionHealth, connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), repoSnapshot: (module: string, repo: string, ref: string) => codehost.ask(module, "snapshot", { repo, ref }), appToken: codehost.appToken, securityPrs, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), modelReady: () => ({ ...model.status(), provider: model.signin(model.current())?.label ?? model.current() }), modelProvider, modelPicks: (want) => model.setPicks(want), operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ db: records.db, sawn: (id) => jobs.sawn(id), selfFinished: (id, mark) => jobs.selfFinished(id, mark), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, apps: appGrants, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, reopened: (id) => idle.reopened(id), facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
+// as: a module's compiled jobtools declaration (modules.json), and the two control-plane handlers (cp.ts) as the backplane's route type
+const backplane = createBackplane({ appPrincipal, connectionsApi, stateSecrets: (m, n, t) => secretStore.saveState(m, n, t), boardOrigin: () => boardOrigins[0] ?? "", delegates: (id) => delegateIds(grantsTable().agents, id, appOwners), switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, escalateRoute: escalate.route, appBuild, appContext, idle, memory, sharing, boardApi: moduleBoardApi, signinApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, gateUrl: env("AIDENHQ_GATE_URL", "http://127.0.0.1:3130"), connectionHealth, connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), repoSnapshot: (module: string, repo: string, ref: string) => codehost.ask(module, "snapshot", { repo, ref }), appToken: codehost.appToken, securityPrs, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), modelReady: () => ({ ...model.status(), provider: model.signin(model.current())?.label ?? model.current() }), modelProvider, modelPicks: (want) => model.setPicks(want), operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ db: records.db, frozen: freeze.frozen, sawn: (id) => jobs.sawn(id), selfFinished: (id, mark) => jobs.selfFinished(id, mark), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, apps: appGrants, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, reopened: (id) => idle.reopened(id), facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
 // The admin listener's accounts (data/kernel/auth/auth.db) and pages. Accounts not moved yet, or a malformed URL setting: the
 // listener refuses while every other part of the kernel serves.
 const urlOf = (v: string) => { try { return v ? new URL(v) : undefined; } catch { log("ignoring a malformed URL setting", { value: v.slice(0, 100) }); return undefined; } };
@@ -1247,8 +1258,9 @@ const admin = accounts && createAdmin({ ...(hosted ? { ready: hostedReady(sandbo
 // Run once the previous kernel has exited (afterPrevious: it finishes what it was executing), and only on records it claimed.
 // Once the previous kernel has exited and a minute in (executors may still be starting at boot), then every 10 minutes while
 // an executor's status couldn't be read (writes.ts reconcile: an hour, then unknown).
-const reconcile = () => void writes.reconcile(undefined, new Date(started).toISOString()).then((u) => u.length && log("records left unknown", { records: u }), (e: Error) => log("reconcile failed", { err: e.message }));
-afterPrevious(() => { once(reconcile, 60_000); every(reconcile, 10 * 60_000); });
+const reconcile = () => void writes.reconcile(undefined, new Date(started).toISOString(), freeze.frozen()).then((u) => u.length && log("records left unknown", { records: u }), (e: Error) => log("reconcile failed", { err: e.message }));
+// Not gated by the freeze: frozen, it only settles claimed writes from their executors' status, so the cutover's wait ends.
+afterPrevious(() => { timers.push(setTimeout(reconcile, 60_000).unref(), setInterval(reconcile, 10 * 60_000).unref()); });
 // Approved records not yet run (a restart between the decision and the claim, a check that failed transiently): every minute.
 every(() => writes.retryApproved(), 60_000);
 once(() => writes.retryApproved(), 60_000);
