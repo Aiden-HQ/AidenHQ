@@ -5,7 +5,7 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { argsDigest, AUTH_META, canonicalJson, SEND_AUTH_TTL_MS, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer } from "@aidenhq/core-sdk/adapter";
+import { ACCOUNT_TOOL, AccountAnswer, argsDigest, AUTH_META, canonicalJson, SEND_AUTH_TTL_MS, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer } from "@aidenhq/core-sdk/adapter";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
@@ -33,6 +33,8 @@ export type AdapterClientOpts = {
   now?: () => number;
 };
 export type AdapterClient = Executor & {
+  /** The account the adapter is signed in as now, or undefined when it is signed out or cannot be reached. */
+  account(connection: string): Promise<string | undefined>;
   status: NonNullable<Executor["status"]>;
   /** The files an adapter for `service` is given (phase 7 mounts them read-only); created at first use. */
   keys(service: string): { publicKey: string; bearer: string };
@@ -130,12 +132,10 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
     if (!row || row.state !== "sending" || row.connection !== w.connection || row.tool !== w.tool || row.effect_key !== w.effectKey) {
       return { error: "the write is not the one being sent: nothing was sent" };
     }
-    // An adapter holds one session; a write naming an account has no session to choose.
-    if (row.account !== null) return { error: `${w.connection} serves one account: a write naming account ${row.account} is not sent` };
     // The adapter runs the logical args itself; a write approved as a rendered request would run something else.
     if (row.rendered !== null) return { error: `${w.connection} sends the signed args, not a rendered request: nothing was sent` };
     const digest = createHash("sha256")
-      .update(canonicalJson({ connection: row.connection, tool: row.tool, account: undefined, args: row.args, rendered: undefined }))
+      .update(canonicalJson({ connection: row.connection, tool: row.tool, account: row.account ?? undefined, args: row.args, rendered: undefined }))
       .digest("hex");
     if (digest !== row.digest) return { error: "the write changed after it was recorded: nothing was sent" };
     // The signer the write was signed as (writes' `request`), so the adapter checks the signed field independently; an
@@ -150,6 +150,8 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
       tool: row.tool,
       digest: argsDigest(row.args),
       exp: now() + SEND_AUTH_TTL_MS,
+      // The account the write was approved for (fixed at intent): the adapter refuses it once it is signed in as another.
+      ...(row.account !== null ? { account: row.account } : {}),
       signature: agentSignature(o.signature(o.ws), name),
       ...(owner ? { owner: true } : {}),
     });
@@ -191,6 +193,14 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
   }
 
   return {
+    async account(connection) {
+      const at = o.locate(connection);
+      if (!at) return undefined;
+      const r = await call({ url: at.url, bearer: bearer(at.service), tool: ACCOUNT_TOOL, args: {}, timeoutMs: 10_000 });
+      if (!("result" in r)) return undefined;
+      const a = AccountAnswer.safeParse(answerText(r.result));
+      return a.success ? (a.data.account ?? undefined) : undefined;
+    },
     keys: (service) => {
       privateKey();
       return { publicKey: z.string().parse(o.vault.get(SEND_AUTH_PUB)), bearer: bearer(service) };

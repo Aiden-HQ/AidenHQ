@@ -143,11 +143,11 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
     for (const s of a.skills ?? []) if (!skills.has(s)) refuse(`agent ${key} lists skill ${s}, which no loaded module has: add skills/${s.split(".")[1] ?? s}/SKILL.md to module ${s.split(".")[0] ?? "?"}, or drop it`);
     const handbook = [readFileSync(inside(m, `agents/${key}/AGENTS.md`, `agent ${key}'s handbook`), "utf8").trim(), o.instance?.agentRules[key]?.trim()].filter(Boolean).join("\n\n");
     const up = await tx.query(
-      `insert into core.agents (workspace_id, key, name, model, effort, skills, module) values ($1, $2, $3, $4, $5, $6, $7)
-       on conflict (workspace_id, key) do update set model = excluded.model, effort = excluded.effort, skills = excluded.skills
+      `insert into core.agents (workspace_id, key, name, model, effort, skills, module, description) values ($1, $2, $3, $4, $5, $6, $7, $8)
+       on conflict (workspace_id, key) do update set model = excluded.model, effort = excluded.effort, skills = excluded.skills, description = excluded.description
        where core.agents.module = excluded.module
        returning id`,
-      [ws, key, a.name, a.model ?? "role:default", a.effort ?? null, a.skills ?? [], m.name],
+      [ws, key, a.name, a.model ?? "role:default", a.effort ?? null, a.skills ?? [], m.name, a.description ?? ""],
     );
     const id = AgentId.parse(Row.parse(up.rows[0] ?? refuse(`agent ${key} belongs to another module`)).id);
     const seeds: [keyof typeof AGENT_COLUMN, unknown][] = [

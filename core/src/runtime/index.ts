@@ -10,6 +10,7 @@ import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal } from "
 import { appSources, mountAppCalls, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
+import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { applySchema, connectAccount, disconnectAccount, dueSources, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
 import { codeSession, gitCache, installCodeTools, launcherClient, readTools, sandboxRoutes, startReconciler, stopSandbox, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
@@ -17,7 +18,7 @@ import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type Revi
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import { bindSourceHostFns, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
-import { startBoard, type BoardOpts } from "./board.ts";
+import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
 
 export type { BoardOpts } from "./board.ts";
 
@@ -110,7 +111,10 @@ const packagedMigrations = new URL("../../migrations/", import.meta.url);
 const DAY = 86_400;
 const SOURCES_RECONCILE_MS = 3_600_000;
 const loadedModules: SourceNeeds = {
-  bulkIngest: async () => false,
+  async bulkIngest(tx, ws, connection) {
+    const { rows } = await tx.query("select bulk_ingest from core.connections where workspace_id = $1 and name = $2", [ws, connection]);
+    return rows[0]?.bulk_ingest === true;
+  },
   async enabled(tx, ws) {
     const { rows } = await tx.query("select name from core.modules where workspace_id = $1 and state = 'loaded'", [ws]);
     return { features: rows.map((r) => String(r.name)), appSources: await appSources(tx, ws) };
@@ -159,7 +163,9 @@ export async function startCore(
   const boardHttps = deps.board?.origin?.startsWith("https:") ? deps.board.origin : undefined;
   const store = openStore(cfg);
   const identity = createIdentity(store, deps.secret);
-  const ports = deps.settings ?? NO_MODULES;
+  // Absent an explicit port, settings read the module host started below (none: the core alone).
+  let loadedHost: ModuleHost | undefined;
+  const ports = deps.settings ?? (deps.modules ? registrySettingsPorts(() => loadedHost) : NO_MODULES);
   const settings = createSettings(store, ports, deps.now ?? (() => new Date()));
   const view = await startSettingsView(store, settings.catalog);
   const limits: LimitsOf = deps.limits ?? settings.limits;
@@ -169,6 +175,8 @@ export async function startCore(
     reserveKeyed: (tx, ws, o) => reserveKeyed(tx, ws, o, limits),
     settleKeyed,
   };
+  const providersWs = deps.modules?.ws ?? deps.board?.ws;
+  if (providersWs) await seedProviders(store, providersWs);
   const host = deps.modules
     ? await startModuleHost(store, {
         ...(boardHttps ? { board: boardHttps } : {}),
@@ -180,6 +188,8 @@ export async function startCore(
         verify: identity.verifyCapToken,
       })
     : undefined;
+  loadedHost = host;
+  if (host) bindSettingsHostFns(host, settings, host.registry.ws);
   const sb = deps.sandbox;
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
@@ -402,7 +412,7 @@ export async function startCore(
     if (host) bindSourceHostFns(host, { ...sd, ws: runSources.ws, holder: listeners.holder, reader });
     if (http) mountWebhooks(http, { ...sd, ws: runSources.ws, vault: runSources.vault });
   }
-  const board = http && deps.board ? startBoard(http, { store, identity, settings, view, writes, billing, work, secret: deps.secret, ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
+  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, secret: deps.secret, ...(host ? { modules: host } : {}), ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
   if (http && sb && git && reconciler) {
     const routes = sandboxRoutes(store, {
       launcherKey: sb.launcher.key,

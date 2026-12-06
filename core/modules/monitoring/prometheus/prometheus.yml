@@ -1,0 +1,27 @@
+# Scrapes the module's own services by name. The host processes (unit and container states) write node-exporter textfiles.
+# The fleet's own numbers (spend, jobs, the event log) are the monitoring module's `metrics` tool, read by agents, not scraped.
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+
+rule_files:
+  - /etc/prometheus/rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: [ "alertmanager:9093" ]
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: [ "localhost:9090" ]
+  - job_name: node
+    static_configs:
+      - targets: [ "node-exporter:9100" ]
+  - job_name: cadvisor
+    static_configs:
+      - targets: [ "cadvisor:8080" ]
+  - job_name: alertmanager
+    static_configs:
+      - targets: [ "alertmanager:9093" ]
