@@ -273,8 +273,9 @@ test("a paused third-party event routine delivers nothing", () =>
     await s.post({ id: "v1", text: "invoice while paused" });
     await s.w.core.pass();
     expect(await r.task()).toBeNull();
-    // Its install resumes the schedule row; the routine starts with news.
-    await s.w.q("update core.schedules set paused = false where id = $1", [r.sched]);
+    // Its install resumes the schedule row through settings; the routine starts with news.
+    const resumed = await s.w.core.settings.ownerSave(s.w.ws, s.w.ownerId, [{ subject: { kind: "schedule", schedule: r.sched, field: "paused" }, value: false, base: 0 }], "board");
+    expect(resumed).toMatchObject({ rev: { [`schedule:${r.sched}:paused`]: 1 } });
     await s.post({ id: "v2", text: "invoice after install" });
     await s.w.core.pass();
     const task = await r.task();

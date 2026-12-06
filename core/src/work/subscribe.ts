@@ -62,6 +62,7 @@ const AgentSub = z.object({
   state: z.enum(["active", "behind"]),
   tools: z.array(z.string()).nullable(),
   due_at: z.date().nullable(),
+  held: z.boolean(),
 });
 const ModuleSub = z.object({
   workspace_id: WorkspaceId,
@@ -83,8 +84,11 @@ const ROUTINE_HELD = `exists (select 1 from core.schedules sc join core.agents a
   where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id and (sc.paused or not a.enabled
     or exists (select 1 from unnest(sc.needs) n where not exists (select 1 from core.connections c where c.workspace_id = sc.workspace_id and c.name = n and c.status = 'connected'))))`;
 const ROUTINE_DUE = `(select min(x.next_at) from core.schedules sc join core.schedules x on x.workspace_id = sc.workspace_id and (x.key = sc.key or starts_with(x.key, sc.key || '#'))
-  where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id and x.cron is not null)`;
-const AGENT_COLS = `s.workspace_id, s.id, s.agent_id, s.task_id, s.routine, s.schedule_id, s.kinds, s.sources, s.position, s.filter, s.state, s.tools, ${ROUTINE_DUE} as due_at`;
+  where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id and x.cron is not null and not x.paused)`;
+// A recipe routine's scope is its schedule's resolved tools, read live, so a refresh that narrows them narrows delivery.
+const ROUTINE_TOOLS = `(select case when sc.task_template ? 'tools' then array(select jsonb_array_elements_text(sc.task_template->'tools')) end
+  from core.schedules sc where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id)`;
+const AGENT_COLS = `s.workspace_id, s.id, s.agent_id, s.task_id, s.routine, s.schedule_id, s.kinds, s.sources, s.position, s.filter, s.state, ${ROUTINE_TOOLS} as tools, ${ROUTINE_DUE} as due_at, ${ROUTINE_HELD} as held`;
 
 const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional() });
 
@@ -197,13 +201,16 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     return (rowCount ?? 0) > 0;
   };
 
-  const agentPass = async (s: z.infer<typeof AgentSub>) => {
+  const agentPass = async (listed: { workspace_id: WorkspaceId; id: string }) => {
     await store.tx(async (tx) => {
-      const w: W = { ...deps, tx, ws: s.workspace_id };
-      const locked = await tx.query(`select s.position, s.state, s.task_id, ${ROUTINE_HELD} as held from core.subscriptions s where s.workspace_id = $1 and s.id = $2 for update skip locked`, [s.workspace_id, s.id]);
-      if (!locked.rowCount || locked.rows[0]?.state !== "active") return;
-      const after = z.coerce.bigint().parse(locked.rows[0]?.position);
-      const sub = { ...s, task_id: TaskId.nullable().parse(locked.rows[0]?.task_id ?? null) };
+      const w: W = { ...deps, tx, ws: listed.workspace_id };
+      // The whole delivery row is read under its lock, so a publish that changed the routine since the listing is seen.
+      const locked = await tx.query(`select ${AGENT_COLS} from core.subscriptions s where s.workspace_id = $1 and s.id = $2 for update of s skip locked`, [listed.workspace_id, listed.id]);
+      if (!locked.rowCount) return;
+      const s = AgentSub.parse(locked.rows[0]);
+      if (s.state !== "active") return;
+      const after = s.position;
+      const sub = s;
       // Delivery waits while a fixed standing task belongs to another agent: nothing is queued for a former assignee and
       // the checkpoint stays put. The share lock orders this against a concurrent reassignment.
       if (!sub.routine) {
@@ -214,7 +221,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (through === undefined || through <= after) return;
       const advance = (to: bigint) => tx.query("update core.subscriptions set position = $3 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, to.toString()]);
       // A routine that may not run passes its events unread, so a resumed or installed routine starts with news.
-      if (locked.rows[0]?.held === true) return void (await advance(through));
+      if (s.held) return void (await advance(through));
       const sources = s.sources.length ? [...s.sources, ...s.sources.map((x) => `${RELEASE}${x}`)] : undefined;
       const { rows, gap, prunedThrough } = await read(tx, s.workspace_id, after, { ...(s.kinds.length ? { kinds: s.kinds } : {}), ...(sources ? { sources } : {}), limit: BATCH, through });
       if (gap) return void (await behind(tx, s.workspace_id, s.id, after, prunedThrough));
@@ -241,7 +248,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const out: { position: bigint; agent: AgentId; input: { sender: Actor; authority: Authority; body: unknown }; due?: Date; tools?: string[] }[] = [];
     for (const e of rows) {
       // Attempt and work bookkeeping reaches only a subscription that names it, or two wildcard subscribers wake each other forever.
-      if ((e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.")))) continue;
+      // Its standing task's own lifecycle is bookkeeping too (a routine reading task.created would wake on its own filing).
+      if ((e.source === "core" && e.taskId !== undefined && e.taskId === s.task_id) || (e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.")))) continue;
       const route = routes.get(e.position);
       // A summoned conversation's messages are its task's: routines never see them, only the hand-back.
       if (route === "held" || route === "pending") continue;
@@ -405,12 +413,12 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
 
   const pass = async () => {
     if (o.route) await o.route();
-    const agents = await store.pool.query(`select ${AGENT_COLS} from core.subscriptions s where (s.task_id is not null or s.routine is not null) and s.owner_kind = 'agent' and s.state = 'active'`);
+    const agents = await store.pool.query("select s.workspace_id, s.id from core.subscriptions s where (s.task_id is not null or s.routine is not null) and s.owner_kind = 'agent' and s.state = 'active'");
     // One subscription's failure is logged and the rest go on.
     const each = async <T extends { id: string }>(list: T[], fn: (s: T) => Promise<void>) => {
       for (const s of list) await fn(s).catch((err: unknown) => console.error(`consumer: subscription ${s.id} failed`, err));
     };
-    await each(agents.rows.map((r) => AgentSub.parse(r)), agentPass);
+    await each(agents.rows.map((r) => z.object({ workspace_id: WorkspaceId, id: z.string() }).parse(r)), agentPass);
     if (!ports.workspace) return;
     const modules = await store.pool.query("select workspace_id, id, module, handler, position, filter, state, tries from core.subscriptions where owner_kind = 'module' and state = 'active' and workspace_id = $1", [ports.workspace]);
     await each(modules.rows.map((r) => ModuleSub.parse(r)), modulePass);
@@ -422,7 +430,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     // Q6: one poisoned or skipped event delivered again under fresh keys, with the live pass's eligibility: an event this
     // subscription would not be handed is refused. The `replayed` record commits with the delivery.
     replay: async (ws: WorkspaceId, sub: string, at: bigint, by: Actor): Promise<void | Refusal> => {
-      const row = await store.pool.query(`select s.*, ${ROUTINE_DUE} as due_at from core.subscriptions s where s.workspace_id = $1 and s.id = $2`, [ws, sub]);
+      const row = await store.pool.query(`select s.*, ${ROUTINE_TOOLS} as tools, ${ROUTINE_DUE} as due_at, ${ROUTINE_HELD} as held from core.subscriptions s where s.workspace_id = $1 and s.id = $2`, [ws, sub]);
       const kind = z.enum(["agent", "module", "router"]).safeParse(row.rows[0]?.owner_kind);
       if (!kind.success || kind.data === "router") return refuse("unknown_subscription", "no such subscription");
       if (at > z.coerce.bigint().parse(row.rows[0]?.position)) return refuse("not_reached", "the subscription has not reached that event yet");
@@ -438,19 +446,20 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         return e && e.position === at ? e : undefined;
       };
       if (kind.data === "agent") {
-        const s = AgentSub.parse(row.rows[0]);
         return store.tx(async (tx) => {
           const e = await one(tx);
           if (!e) return refuse("pruned", "the event is not in the routed log");
-          // The live pass's guards: an active subscription whose routine may run, or whose fixed standing task is still
-          // its agent's, and its own kind and source filters.
-          const live = await tx.query(`select s.task_id from core.subscriptions s where s.workspace_id = $1 and s.id = $2 and s.state = 'active' and not ${ROUTINE_HELD} for update`, [ws, sub]);
+          // The live pass's guards, on the row read under its lock: an active subscription whose routine may run, or
+          // whose fixed standing task is still its agent's, and its own kind and source filters.
+          const live = await tx.query(`select ${AGENT_COLS} from core.subscriptions s where s.workspace_id = $1 and s.id = $2 for update of s`, [ws, sub]);
+          if (!live.rowCount) return refuse("unknown_subscription", "no such subscription");
+          const s = AgentSub.parse(live.rows[0]);
           const conn = connectionOf(e);
           const kindOk = !s.kinds.length || s.kinds.includes(e.kind);
           const sourceOk = !s.sources.length || s.sources.includes(e.source) || (conn !== undefined && e.source.startsWith(RELEASE) && s.sources.includes(conn));
-          if (!live.rowCount || !kindOk || !sourceOk) return refuse("not_deliverable", "this subscription is not handed that event");
+          if (s.state !== "active" || s.held || !kindOk || !sourceOk) return refuse("not_deliverable", "this subscription is not handed that event");
           const w: W = { ...deps, tx, ws };
-          const current = { ...s, task_id: TaskId.nullable().parse(live.rows[0]?.task_id ?? null) };
+          const current = s;
           const fixed = current.routine ? undefined : await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for share", [ws, current.task_id, s.agent_id]);
           if (fixed && !fixed.rowCount) return refuse("not_deliverable", "this subscription is not handed that event");
           const [d] = await agentInputs(w, s, [e]);
@@ -605,12 +614,12 @@ async function agentByKey(w: W, key: string): Promise<AgentId | undefined> {
   return rows[0] ? AgentId.parse(rows[0].id) : undefined;
 }
 
-const SubRow = z.object({ id: z.string(), owner_kind: z.enum(["agent", "module", "router"]), agent_id: AgentId.nullable(), task_id: TaskId.nullable(), routine: z.string().nullable(), schedule_id: z.string().nullable(), position: z.coerce.bigint() });
+const SubRow = z.object({ id: z.string(), owner_kind: z.enum(["agent", "module", "router"]), agent_id: AgentId.nullable(), task_id: TaskId.nullable(), routine: z.string().nullable(), schedule_id: z.string().nullable(), position: z.coerce.bigint(), held: z.boolean(), due_at: z.date().nullable() });
 
 // Q5: an owner's resync moves a behind subscription to the retention watermark; an agent's gets one input naming the
 // range it missed, so it can read the warehouse for it.
 export async function resync(w: W, sub: string, by: Actor): Promise<void | Refusal> {
-  const { rows } = await w.tx.query("select id, owner_kind, agent_id, task_id, routine, schedule_id, position from core.subscriptions where workspace_id = $1 and id = $2 and state = 'behind' for update", [w.ws, sub]);
+  const { rows } = await w.tx.query(`select s.id, s.owner_kind, s.agent_id, s.task_id, s.routine, s.schedule_id, s.position, ${ROUTINE_HELD} as held, ${ROUTINE_DUE} as due_at from core.subscriptions s where s.workspace_id = $1 and s.id = $2 and s.state = 'behind' for update of s`, [w.ws, sub]);
   if (!rows[0]) return refuse("not_behind", "the subscription is not behind");
   const s = SubRow.parse(rows[0]);
   const head = await w.tx.query("select coalesce((select pruned_through from events.heads where workspace_id = $1), 0) as p", [w.ws]);
@@ -621,10 +630,11 @@ export async function resync(w: W, sub: string, by: Actor): Promise<void | Refus
     [w.ws, `subscription:${sub}`],
   );
   await subscriptionDisposition(w.tx, w.ws, sub, { outcome: "resynced", why: "the owner resynced the subscription past the removed events", detail: { from: s.position.toString(), to: through.toString() } });
-  const task = s.owner_kind === "agent" && s.agent_id ? (s.routine ? await routineTask(w, { ...s, agent_id: s.agent_id }) : (s.task_id ?? undefined)) : undefined;
+  // A routine that may not run gets no notice (it starts with news when it resumes); one that batches gets it at its slot.
+  const task = s.owner_kind === "agent" && s.agent_id && !s.held ? (s.routine ? await routineTask(w, { ...s, agent_id: s.agent_id }) : (s.task_id ?? undefined)) : undefined;
   if (s.agent_id && task) {
     const body = { kind: "subscription.missed", from: s.position.toString(), to: through.toString() };
-    await enqueue(w, { agent: s.agent_id, task, key: `missed:${sub}:${through}`, input: { sender: by, authority: await authorityFor(w, by), body } });
+    await enqueue(w, { agent: s.agent_id, task, ...(s.due_at ? { due: s.due_at } : {}), key: `missed:${sub}:${through}`, input: { sender: by, authority: await authorityFor(w, by), body } });
   }
   await emit(w, "subscription.resynced", { actor: by, body: { subscription: sub, from: s.position.toString(), to: through.toString() } });
 }
@@ -646,20 +656,20 @@ export async function syncModuleSubscriptions(tx: Tx, ws: WorkspaceId, module: s
 
 // An event routine (any tier) is its agent's subscription, bound to its schedule row: the row decides whether it runs
 // and when, and removing the row removes it. A new one starts at the head (with `history`, at the oldest retained
-// event); a changed agent drops the old agent's standing task. A recipe's carries the recipe's tools as its scope.
+// event); a changed agent drops the old agent's standing task. A recipe's scope is read from the schedule row.
 export async function syncRoutineSubscription(
   tx: Tx,
   ws: WorkspaceId,
-  r: { routine: string; agent: AgentId; filter: Selector; schedule: string; tools?: string[]; history?: boolean },
+  r: { routine: string; agent: AgentId; filter: Selector; schedule: string; history?: boolean },
 ): Promise<void> {
-  const start = r.history ? "0" : "coalesce((select position from events.heads where workspace_id = $1), 0)";
+  const start = `coalesce((select ${r.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0)`;
   await tx.query(
-    `insert into core.subscriptions (workspace_id, owner_kind, agent_id, routine, filter, schedule_id, tools, position)
-     values ($1, 'agent', $2, $3, $4, $5, $6, ${start})
+    `insert into core.subscriptions (workspace_id, owner_kind, agent_id, routine, filter, schedule_id, position)
+     values ($1, 'agent', $2, $3, $4, $5, ${start})
      on conflict (workspace_id, routine) where routine is not null do update set agent_id = excluded.agent_id,
        task_id = case when core.subscriptions.agent_id = excluded.agent_id then core.subscriptions.task_id end,
-       filter = excluded.filter, schedule_id = excluded.schedule_id, tools = excluded.tools`,
-    [ws, r.agent, r.routine, JSON.stringify(Selector.parse(r.filter)), r.schedule, r.tools ?? null],
+       filter = excluded.filter, schedule_id = excluded.schedule_id`,
+    [ws, r.agent, r.routine, JSON.stringify(Selector.parse(r.filter)), r.schedule],
   );
 }
 

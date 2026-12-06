@@ -156,7 +156,7 @@ const SCHEDULE_SCHEMA = {
   paused: z.boolean(),
 };
 const SCHEDULE_COLUMN: Record<keyof typeof SCHEDULE_SCHEMA, string> = { cron: "cron", tz: "tz", paused: "paused" };
-const ScheduleRow = z.object({ cron: z.string(), tz: z.string(), paused: z.boolean() });
+const ScheduleRow = z.object({ cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean() });
 
 const schedule: SubjectKind = {
   stored: "home",
@@ -175,7 +175,9 @@ const schedule: SubjectKind = {
   async effect(tx, ws, s, before, after, ctx) {
     if (s.kind !== "schedule" || (s.field === "paused" && !(before === true && after === false))) return;
     const r = ScheduleRow.parse(await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]));
-    const next = new Cron(r.cron, { timezone: r.tz, paused: true }).nextRun(ctx.now) ?? new Date(8.64e15);
+    // A routine with no cron line (an event routine, one-off runs) has no next slot to move.
+    if (r.cron === null) return;
+    const next = new Cron(r.cron, { ...(r.tz ? { timezone: r.tz } : {}), paused: true }).nextRun(ctx.now) ?? new Date(8.64e15);
     await tx.query("update core.schedules set next_at = $3, last_slot = null where workspace_id = $1 and id = $2", [ws, s.schedule, next]);
   },
 };
