@@ -76,13 +76,13 @@ jobs:
       # The Go build and module caches (the WhatsApp bridge's `go test` compiles a pure-Go SQLite: ~60 s cold), saved by pushes to main
       # only, like the Bun cache; a shard without that suite skips both steps.
       - id: go
-        if: contains(toJSON(matrix.entries), '/whatsapp-live/wa')
+        if: contains(toJSON(matrix.entries), '/whatsapp-live/wa') || contains(toJSON(matrix.entries), '/whatsapp/adapter/wa')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod') }}
+          key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod', 'core/modules/whatsapp/adapter/wa/go.sum', 'core/modules/whatsapp/adapter/wa/go.mod') }}
       - name: Git identity (the tests make commits)
         run: git config --global user.name ci && git config --global user.email ci@example.com
       # kernel/contract.lock.json against the PR's base lock (scripts/lean/contract-lock.ts): a stable entry is never
@@ -129,7 +129,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod') }}
+          key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod', 'core/modules/whatsapp/adapter/wa/go.sum', 'core/modules/whatsapp/adapter/wa/go.mod') }}
 
   # core's flow tests on real Postgres 18 (core/compose.dev.yaml, the one image pin), only when the plan selected the `core`
   # suite. Runs PR code with no token or secret, like `suites`.
@@ -137,7 +137,7 @@ jobs:
     needs: checks
     if: contains(needs.checks.outputs.suites, '"name":"core"')
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     permissions:
       contents: read
     steps:
@@ -188,6 +188,32 @@ jobs:
       # code_session end to end runs the kernel too, on the core-pg job's Postgres.
       - run: docker compose -f core/compose.dev.yaml up -d --wait
       - run: cd core && bun install --frozen-lockfile --ignore-scripts && bun run test:sandbox
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ steps.bun.outputs.key }}
+
+  # The release image's worker boundary (core/test/image): builds core/Dockerfile, loads the kernel's AppArmor and seccomp profiles and
+  # runs the compose topology on real Docker, as root like the updater (it writes /etc/apparmor.d). Only when the plan selected
+  # the `core/image` suite. Runs PR code with no token or secret, like `suites`. It fails, never skips, without AppArmor.
+  core-image:
+    needs: checks
+    if: contains(needs.checks.outputs.suites, '"name":"core/image"')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: bun
+        uses: ./.github/actions/bun
+        with:
+          cache: core-image
+      - run: cd core && bun install --frozen-lockfile --ignore-scripts
+      - run: cd core && sudo env "PATH=$PATH" bun test --timeout 900000 ./test/image/
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -561,7 +587,7 @@ jobs:
     # No check from a run that judged nothing: a cancelled run's jobs are `cancelled`, not failed, and its aggregate would turn
     # that into a red check on the head. A run with a failed job is not cancelled and still posts `failure`.
     if: ${{ !cancelled() }}
-    needs: [checks, policy, promtool, suites, core-pg, core-sandbox, reviewer-eval, image-scan]
+    needs: [checks, policy, promtool, suites, core-pg, core-sandbox, core-image, reviewer-eval, image-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -590,7 +616,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.promtool, .suites, .["core-pg"], .["core-sandbox"], .["reviewer-eval"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
+          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.promtool, .suites, .["core-pg"], .["core-sandbox"], .["core-image"], .["reviewer-eval"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
       # A fork's PR gets no eval key, so its reviewer-eval is skipped: one that changes the reviewer's code fails here until
       # the maintainer pushes its branch to this repo, where the eval runs.
       - if: needs.checks.outputs.eval == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository

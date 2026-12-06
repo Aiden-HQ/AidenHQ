@@ -1,0 +1,104 @@
+import { readdirSync } from "node:fs";
+import type { Http } from "../http/index.ts";
+import type { Store } from "../store/index.ts";
+
+// The reopen gate (plan p7, "Rollback rule"). A new kernel starts held: it reports `prepared` and opens its writers only when
+// `core_meta.reopened` has a row for its own release, which `aidenhq open --release <r>` inserts after the updater recorded
+// `reopening`. On every later start (a crash, Docker's restart) the row is already there and the kernel opens at once.
+const CHANNEL = "core_meta_reopened";
+const BACKSTOP_MS = 2_000;
+
+export type Lifecycle = {
+  readonly release: string;
+  /** Migrations were a no-op, the sandbox works and startup checks passed; writers are still held. */
+  isPrepared(): boolean;
+  markPrepared(): void;
+  isOpen(): boolean;
+  /** Resolves when the row for this release exists: LISTEN on the channel plus a 2 s backstop poll. */
+  whenOpen(): Promise<void>;
+  close(): Promise<void>;
+};
+
+export function createLifecycle(store: Store, release: string, o: { backstopMs?: number } = {}): Lifecycle {
+  let open = false;
+  let prepared = false;
+  let waiting: Promise<void> | undefined;
+  let stopWaiting: (() => Promise<void>) | undefined;
+  const check = async () => {
+    // Only ever set: a slower check that saw no row never undoes one that did.
+    if (!open && (await store.pool.query("select 1 from core_meta.reopened where release = $1", [release])).rowCount === 1) open = true;
+    return open;
+  };
+  return {
+    release,
+    isPrepared: () => prepared,
+    markPrepared: () => void (prepared = true),
+    isOpen: () => open,
+    whenOpen() {
+      waiting ??= new Promise<void>((resolve) => {
+        let done = false;
+        const poll = () => {
+          if (done) return;
+          check().then(
+            (now) => now && finish(),
+            // A failed read is retried by the next tick: the gate never opens on a guess.
+            (err: unknown) => console.error("lifecycle: reading the reopen row failed", err),
+          );
+        };
+        const timer = setInterval(poll, o.backstopMs ?? BACKSTOP_MS);
+        const listening = store.listen(CHANNEL, { notify: poll, reconnected: poll }).then(
+          (l) => (poll(), l),
+          (err: unknown) => (console.error("lifecycle: listening for the reopen failed; polling only", err), undefined),
+        );
+        function finish() {
+          if (done) return;
+          done = true;
+          clearInterval(timer);
+          resolve();
+        }
+        stopWaiting = async () => {
+          done = true;
+          clearInterval(timer);
+          await (await listening)?.close();
+        };
+        poll();
+      });
+      return waiting;
+    },
+    async close() {
+      await stopWaiting?.();
+    },
+  };
+}
+
+/** `aidenhq open --release <r>`: inserts the row (idempotent) and wakes the held kernel. Run as the owner role. */
+export async function recordOpen(owner: Store, release: string): Promise<void> {
+  await owner.tx(async (tx) => {
+    await tx.query("insert into core_meta.reopened (release) values ($1) on conflict do nothing", [release]);
+    await tx.query("select pg_notify($1, $2)", [CHANNEL, release]);
+  });
+}
+
+/** The highest migration id in the image's migrations directory: no database (`aidenhq schema --packaged`). */
+export function packagedSchema(dir: URL): number {
+  return Math.max(0, ...readdirSync(dir).filter((f) => /^\d{4}_.+\.sql$/.test(f)).map((f) => Number(f.slice(0, 4))));
+}
+
+/** `GET /live` for the process, `GET /ready` for the gate: 200 `aidenhq-ready <release>` only when open; held answers 503
+ * (`aidenhq-held prepared` once the held kernel passed its checks, so `aidenhq prepared` can tell the two apart). */
+export function mountLifecycle(http: Http, lc: Lifecycle): void {
+  http.route("GET", "/live", () => new Response("ok"));
+  http.route("GET", "/ready", () =>
+    lc.isOpen() && lc.isPrepared()
+      ? new Response(`aidenhq-ready ${lc.release}`)
+      : new Response(lc.isPrepared() ? "aidenhq-held prepared" : "aidenhq-held", { status: 503 }),
+  );
+}
+
+/** Which of `aidenhq prepared` / `aidenhq ready` is asking, answered from the listener's own `/ready`. */
+export async function probeReady(url: string, want: "prepared" | "ready"): Promise<boolean> {
+  const res = await fetch(new URL("/ready", url), { signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
+  if (!res) return false;
+  const body = await res.text();
+  return want === "ready" ? res.status === 200 && body.startsWith("aidenhq-ready") : res.status === 200 || body.includes("prepared");
+}

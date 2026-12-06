@@ -4,10 +4,11 @@ import type { Actor, AgentId, Authority, Input, TaskId, UserId, WriteId } from "
 // lock, apply one of these and write the result back with the effects in the same transaction.
 
 export type Requester = { kind: "agent"; agent: AgentId; task: TaskId } | { kind: "owner" };
-// A decision or delivery wait with no `run` is detached: a self-task holds it for a write made elsewhere, and its end
-// enqueues the self-task's agent instead of resuming a run.
+// A wait with no `run` is detached: no suspended run waits on it, so its end enqueues the assignee instead of resuming a
+// run. A detached decision or delivery wait is a self-task holding a write made elsewhere; a detached reply wait is an
+// imported legacy owner wait (E8-6).
 export type WaitOn =
-  | { kind: "reply"; run: string; wait: string; requester: Requester }
+  | { kind: "reply"; run?: string | undefined; wait: string; requester: Requester }
   | { kind: "decision"; run?: string | undefined; wait: string; decision: string; write?: WriteId | undefined }
   | { kind: "delivery"; run?: string | undefined; wait: string; write: WriteId };
 export type Status = "open" | "waiting_owner" | "done" | "cancelled";
@@ -44,6 +45,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
       // The assignee's own words on its own task are its output, never new input for it.
       const own = e.from.kind === "agent" && e.from.agent === agent;
       if (t.waiting?.kind === "reply" && repliesTo(t.waiting.requester, e)) {
+        if (t.waiting.run === undefined) return { state: { ...t, status: "open", waiting: null }, effects: [...enqueue(input, e.id), { kind: "event", event: "task.replied" }] };
         const payload = { body: e.body, authority: e.authority };
         return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "signal", wait: t.waiting.wait, payload }, { kind: "event", event: "task.replied" }] };
       }
@@ -118,7 +120,8 @@ export type PendingState = {
   atCap?: boolean;
 };
 export type PendingEvent =
-  | { kind: "enqueue"; due: Date; now: Date }
+  // `hold`: record the input without spawning; the caller sends `due` once its whole batch is in.
+  | { kind: "enqueue"; due: Date; now: Date; hold?: boolean }
   | { kind: "due"; now: Date }
   | { kind: "finished"; run: string; now: Date }
   | { kind: "failed"; run: string; now: Date }
@@ -128,7 +131,7 @@ type PendingEffect =
   | { kind: "spawn"; key: string; item: string; origKey: string }
   | { kind: "open_item"; item: Item }
   | { kind: "end_item"; item: string; as: "done" | "abandoned" }
-  | { kind: "event"; event: string };
+  | { kind: "event"; event: string; body?: Record<string, unknown> };
 
 export const spawnKey = (agent: AgentId, task: TaskId, seq: number) => `attempt:${agent}:${task}:${seq}`;
 
@@ -153,7 +156,11 @@ function spawnIfDue(p: PendingState, now: Date, effects: PendingEffect[]): { sta
 // P1's abandon rule: a failed item with nothing running gives way to input that arrived after its snapshot.
 function abandonFailed(p: PendingState, effects: PendingEffect[]): PendingState {
   if (p.failedRev === null || p.liveRun !== null || !p.item || p.revision <= p.failedRev) return p;
-  effects.push({ kind: "end_item", item: p.item.id, as: "abandoned" }, { kind: "event", event: "work.abandoned" });
+  // The range the abandonment drops (E8-7): the soak counts owner inputs inside it.
+  effects.push(
+    { kind: "end_item", item: p.item.id, as: "abandoned" },
+    { kind: "event", event: "work.abandoned", body: { item: p.item.id, from_rev: Number(p.item.fromRev), to_rev: Number(p.item.toRev) } },
+  );
   return { ...p, acked: p.item.toRev, failedRev: null, item: null };
 }
 
@@ -164,7 +171,8 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
       // Owed input keeps the earliest due time; the first input after everything was acked sets its own.
       const owed = p.revision > p.acked;
       const next = { ...p, revision: p.revision + 1n, dueAt: owed && p.dueAt < e.due ? p.dueAt : e.due };
-      return spawnIfDue(abandonFailed(next, effects), e.now, effects);
+      const kept = abandonFailed(next, effects);
+      return e.hold ? { state: kept, effects } : spawnIfDue(kept, e.now, effects);
     }
     case "due":
       return spawnIfDue(p, e.now, effects);

@@ -1,0 +1,528 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { z } from "zod";
+import { append, prune } from "../../src/events/index.ts";
+import { TaskId, type AgentId } from "../../src/kinds/index.ts";
+import { whyNot } from "../../src/sources/index.ts";
+import { assign, close, matches, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
+import type { Executor } from "../../src/writes/index.ts";
+import { world } from "../fixture.ts";
+import { until } from "../until.ts";
+import { fakeVendor } from "../fixtures/fake-source.ts";
+import { memVault, testDecl } from "../sources-fixture.ts";
+
+setDefaultTimeout(30_000);
+const CONN = "attesting";
+
+type Handle = (events: Delivered[], handler?: string) => Promise<unknown>;
+async function setup() {
+  const sent: { tool: string; args: unknown }[] = [];
+  const executor: Executor = { execute: async (c) => (sent.push({ tool: c.tool, args: c.args }), { outcome: "delivered", result: { ok: true } }) };
+  const handled: Delivered[][] = [];
+  const ref: { handle: Handle; calls: { as?: string; tools: Record<string, string[]> } } = { handle: async () => [], calls: { tools: {} } };
+  const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
+  const w = await world({
+    executor,
+    sources: { loaded: [{ module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"] }], calls: base.calls, vault: memVault() },
+    consumer: {
+      subscribers: { handle: async (_m, h, events) => (handled.push(events), ref.handle(events, h)) },
+      callsOf: () => ref.calls,
+    },
+  });
+  const post = (m: { id: string; text?: string; owner?: boolean; connection?: string }) =>
+    w.tx((x) => {
+      const connection = m.connection ?? CONN;
+      const body = { id: m.id, kind: "message", resource: "C1", text: m.text ?? m.id, author: m.owner ? "UOWNER" : "U9", connection, ...(m.owner === undefined ? {} : { from_owner: m.owner }) };
+      return append(x.tx, x.ws, { source: connection, sourceId: m.id, kind: "message", actor: { kind: "connector", connection, externalId: body.author, attestedOwner: m.owner === true && connection === CONN }, body });
+    });
+  const position = async (id: string) => BigInt((await w.q("select position from events.log where source_id = $1", [id]))[0].position);
+  const sub = async () => {
+    await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }]));
+    return z.string().parse((await w.q("select id from core.subscriptions where module = 'watcher'"))[0]?.id);
+  };
+  const subRow = async (id: string) => (await w.q("select position, state, tries from core.subscriptions where id = $1", [id]))[0];
+  const head = async () => BigInt((await w.q("select position from events.heads"))[0].position);
+  return { w, sent, handled, ref, post, position, sub, subRow, head };
+}
+type S = Awaited<ReturnType<typeof setup>>;
+async function run(fn: (s: S) => Promise<void>) {
+  const s = await setup();
+  try {
+    await fn(s);
+  } finally {
+    await s.w.close();
+  }
+}
+const ids = (events: Delivered[]) => events.map((e) => z.object({ id: z.string() }).parse(e.body).id);
+const inputsOf = (s: S, task: TaskId) => s.w.q("select key, authority, body, tools from core.inputs where task_id = $1 and key is not null and key not like 'missed:%' order by revision", [task]);
+// Passes until the subscription has read up to the log's head.
+const drained = async (s: S, sub: string) => {
+  for (let i = 0; i < 20; i++) {
+    await s.w.core.pass();
+    if (BigInt((await s.subRow(sub)).position) >= (await s.head())) return;
+  }
+  throw new Error("the subscription never caught up");
+};
+
+test("module effects commit with the checkpoint", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("worker");
+    const task = await s.w.task(agent);
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "enqueue", position: e.position, agent: "worker", task, body: { seen: e.position } }));
+    await drained(s, sub);
+    // The checkpoint's transaction fails once while applying the handler's effects: nothing of it lands, the re-run applies it once.
+    await s.w.db.owner.tx(async (tx) => {
+      // A sequence moves outside the transaction, so the failure happens exactly once.
+      await tx.query("create sequence public.fail_seq; grant usage on sequence public.fail_seq to aidenhq_app");
+      await tx.query(`create function public.fail_once() returns trigger language plpgsql as $$ begin
+        if nextval('public.fail_seq') = 1 then raise exception 'crash before commit'; end if;
+        return new; end $$`);
+      await tx.query("create trigger fail_once before insert on core.inputs for each row when (new.key like 'sub:%') execute function public.fail_once()");
+    });
+    await s.post({ id: "a1" });
+    await s.post({ id: "a2" });
+    await drained(s, sub);
+    expect(s.handled.length).toBeGreaterThanOrEqual(2);
+    const inputs = await inputsOf(s, task);
+    // One input per event, whatever batches the two passes made.
+    expect(inputs.map((i) => String(i.key).split(":").slice(0, 3).join(":"))).toEqual([`sub:${sub}:${await s.position("a1")}`, `sub:${sub}:${await s.position("a2")}`]);
+    expect(BigInt((await s.w.db.owner.pool.query("select last_value from public.fail_seq")).rows[0].last_value)).toBeGreaterThan(1n);
+  }));
+
+test("a subscriber's call is authorized like an agent's", () =>
+  run(async (s) => {
+    const bot = await s.w.agent("sub-bot", false, "watcher");
+    await s.w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'write'), ($1, $2, 'nogrant', 'write')", [s.w.ws, CONN]);
+    await s.w.q("insert into core.tools (workspace_id, connection, tool, access, needs_owner) values ($1, $2, 'ownerpost', 'write', true)", [s.w.ws, CONN]);
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post'), ($1, $2, $3, 'ownerpost')", [s.w.ws, bot, CONN]);
+    s.ref.calls = { as: "sub-bot", tools: { [CONN]: ["post", "ownerpost", "nogrant"] } };
+    const sub = await s.sub();
+    s.ref.handle = async (events) =>
+      events.flatMap((e) => {
+        const id = z.object({ id: z.string() }).parse(e.body).id;
+        if (id === "o1") return [{ kind: "call", position: e.position, connection: CONN, tool: "post", args: { n: 1 } }, { kind: "call", position: e.position, connection: CONN, tool: "ownerpost", args: { n: 2 } }, { kind: "call", position: e.position, connection: CONN, tool: "nogrant", args: {} }];
+        return [{ kind: "call", position: e.position, connection: CONN, tool: "ownerpost", args: { n: 3 } }];
+      });
+    await s.post({ id: "o1", owner: true });
+    await s.post({ id: "x1", owner: false });
+    await drained(s, sub);
+    expect(s.sent.map((x) => x.tool)).toEqual(["post", "ownerpost"]);
+    const refused = await s.w.q("select why from core.dispositions where outcome = 'refused' order by at");
+    expect(refused.map((r) => String(r.why))).toEqual([expect.stringContaining("nogrant refused (not_granted)"), expect.stringContaining("ownerpost refused")]);
+    // A re-run batch files nothing new: each call keeps its effect key.
+    await s.w.q("update core.subscriptions set position = 0 where id = $1", [sub]);
+    await drained(s, sub);
+    expect(s.sent).toHaveLength(2);
+    // A call bound to a position outside its batch, or a tool outside `calls`, refuses the batch.
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "call", position: String(BigInt(e.position) + 100n), connection: CONN, tool: "post", args: {} }));
+    await s.post({ id: "o2", owner: true });
+    await drained(s, sub);
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "call", position: e.position, connection: CONN, tool: "elsewhere", args: {} }));
+    await s.post({ id: "o3", owner: true });
+    await drained(s, sub);
+    const poison = await s.w.q("select source_id, why from core.dispositions where outcome = 'poison' order by at");
+    expect(poison.map((p) => [p.source_id, String(p.why).includes(p.source_id === "o2" ? "not in its batch" : "not in module watcher's calls")])).toEqual([["o2", true], ["o3", true]]);
+    expect(s.sent).toHaveLength(2);
+  }));
+
+test("poison event is isolated and skipped visibly", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    const ok = new Set<string>();
+    s.ref.handle = async (events) => {
+      if (ids(events).includes("e5")) throw new Error("cannot parse e5");
+      for (const id of ids(events)) ok.add(id);
+      return [];
+    };
+    for (let i = 1; i <= 10; i++) await s.post({ id: `e${i}` });
+    await drained(s, sub);
+    expect([...ok].sort()).toEqual(["e1", "e10", "e2", "e3", "e4", "e6", "e7", "e8", "e9"]);
+    const poison = await s.w.q("select position, source_id, why from core.dispositions where outcome = 'poison'");
+    expect(poison).toHaveLength(1);
+    expect(poison[0]?.source_id).toBe("e5");
+    expect(BigInt((await s.subRow(sub)).position)).toBeGreaterThanOrEqual(await s.position("e10"));
+  }));
+
+test("replay re-delivers one poisoned event once", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("worker");
+    const task = await s.w.task(agent);
+    const sub = await s.sub();
+    let broken = true;
+    s.ref.handle = async (events) => {
+      if (broken) throw new Error("down");
+      return events.map((e) => ({ kind: "enqueue", position: e.position, agent: "worker", task, body: {} }));
+    };
+    await s.post({ id: "p1" });
+    await drained(s, sub);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(1);
+    broken = false;
+    const at = await s.position("p1");
+    const before = s.handled.length;
+    expect(await s.w.core.subscriptions.replay(s.w.ws, sub, at, s.w.owner)).toBeUndefined();
+    expect(s.handled.length - before).toBe(1);
+    expect((await inputsOf(s, task)).map((i) => String(i.key).replace(/:r[0-9a-f-]{36}:/, ":r:"))).toEqual([`sub:${sub}:${at}:r:0`]);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'replayed'")).toHaveLength(1);
+  }));
+
+test("expired replay window shows resync", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("reader");
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'history')", [s.w.ws, agent, CONN]);
+    const task = await s.w.task(agent);
+    await s.w.q("insert into core.subscriptions (workspace_id, agent_id, task_id, sources) values ($1, $2, $3, $4)", [s.w.ws, agent, task, [CONN]]);
+    const sub = z.string().parse((await s.w.q("select id from core.subscriptions where task_id = $1", [task]))[0]?.id);
+    // The router reads the first events; then retention removes them before the reader sees them.
+    await s.w.q("update core.subscriptions set state = 'behind' where id = $1", [sub]);
+    await s.post({ id: "g1" });
+    await s.post({ id: "g2" });
+    await s.w.core.pass();
+    await prune(s.w.core.store, s.w.ws, new Date(Date.now() + 60_000));
+    await s.w.q("update core.subscriptions set state = 'active' where id = $1", [sub]);
+    await s.post({ id: "g3" });
+    await s.w.core.pass();
+    expect((await s.subRow(sub)).state).toBe("behind");
+    expect(await inputsOf(s, task)).toEqual([]);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'window_expired' and resolved_at is null")).toHaveLength(1);
+    expect(await s.w.tx((x) => resync(x, sub, s.w.owner))).toBeUndefined();
+    const missed = await s.w.q("select body from core.inputs where task_id = $1 and key like 'missed:%'", [task]);
+    expect(missed).toHaveLength(1);
+    await s.w.core.pass();
+    expect((await inputsOf(s, task)).map((i) => z.object({ body: z.object({ id: z.string() }) }).parse(i.body).body.id)).toEqual(["g3"]);
+  }));
+
+test("selector filters resource, data and contains as legacy", () => {
+  const ev = { connection: "slack", resource: "C1", kind: "message", author: "U1", text: "Please pay the INVOICE", bot: false, data: { team: "T1", n: 2 } };
+  const cases: [unknown, boolean][] = [
+    [{ connection: "*", resource: "*" }, true],
+    [{ connection: "slack", resource: ["c1"] }, true],
+    [{ connection: "github", resource: "*" }, false],
+    [{ connection: "slack", resource: "*", contains: ["invoice"] }, true],
+    [{ connection: "slack", resource: "*", data: { team: "T2" } }, false],
+    [{ connection: "slack", resource: "*", data: { missing: null } }, false],
+  ];
+  for (const [sel, want] of cases) expect(matches(Selector.parse(sel), ev)).toBe(want);
+});
+
+test("whyNot finds a held, a refused and a poisoned item by text", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    s.ref.handle = async () => {
+      throw new Error("handler exploded");
+    };
+    await s.post({ id: "w1", text: "cc nobody", owner: true, connection: "plain" });
+    await s.post({ id: "w2" });
+    await drained(s, sub);
+    await s.w.q(
+      "insert into core.dispositions (workspace_id, subject_kind, subject, position, source_id, outcome, why) values ($1, 'event', $2, 1, 'h1', 'held', 'held: 00000000-0000-0000-0000-000000000001')",
+      [s.w.ws, CONN],
+    );
+    const find = (q: string) => s.w.core.store.tx((tx) => whyNot(tx, s.w.ws, q, { limit: 10 }));
+    expect((await find("unattested")).map((r) => r.outcome)).toEqual(["refused"]);
+    expect((await find("held")).map((r) => r.outcome)).toEqual(["held"]);
+    expect((await find("exploded")).map((r) => r.outcome)).toEqual(["poison"]);
+    expect((await find("exploded"))[0]?.event?.kind).toBe("message");
+  }));
+
+const filter = Selector.parse({ connection: CONN, kind: ["message"], contains: ["invoice"] });
+// An event routine as a publish leaves it: its schedule row (the one authority on whether and when it runs) and its
+// subscription. Its standing task is filed at its first event.
+const routine = async (s: S, key: string, routineKey: string, o: { cron?: string; slot?: Date; paused?: boolean; tools?: string[]; filter?: Selector; history?: boolean } = {}) => {
+  const agent = await s.w.agent(key);
+  await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'history')", [s.w.ws, agent, CONN]);
+  const template = JSON.stringify({ title: `routine ${key}`, ...(o.tools ? { tools: o.tools } : {}) });
+  const sched = z.string().parse(
+    (await s.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, paused) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id", [s.w.ws, agent, template, o.cron ?? null, o.cron ? "UTC" : null, o.slot ?? new Date(8.64e15), routineKey.split(".")[0], routineKey, o.paused ?? false]))[0]?.id,
+  );
+  await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: routineKey, agent, filter: o.filter ?? filter, schedule: sched, ...(o.history ? { history: true } : {}) }));
+  const task = async () => TaskId.nullable().parse((await s.w.q("select task_id from core.subscriptions where routine = $1", [routineKey]))[0]?.task_id ?? null);
+  return { agent, sched, task };
+};
+const routineIds = async (s: S, task: TaskId | null) => (task ? await inputsOf(s, task) : []).map((i) => z.object({ body: z.object({ id: z.string() }) }).parse(i.body).body.id);
+
+test("an event routine wakes its agent with the matching events", () =>
+  run(async (s) => {
+    const r = await routine(s, "biller", "billing.invoices");
+    // Nothing is filed before the first event, so no pass can start the routine early.
+    await s.w.core.pass();
+    expect(await r.task()).toBeNull();
+    await s.post({ id: "i1", text: "new invoice attached" });
+    await s.post({ id: "i2", text: "lunch?" });
+    await s.w.core.pass();
+    const task = await r.task();
+    expect(await routineIds(s, task)).toEqual(["i1"]);
+    // The event starts a run on the standing task, which the schedule filed.
+    await s.w.settled(TaskId.parse(task));
+    expect(await s.w.attempts(TaskId.parse(task))).toHaveLength(1);
+    expect((await s.w.q("select created_by from core.tasks where id = $1", [task]))[0]?.created_by).toEqual({ kind: "schedule", schedule: r.sched });
+    // With a cron line, its input waits for the earliest slot.
+    const slot = new Date(Date.now() + 3_600_000);
+    const later = await routine(s, "batcher", "billing.batch", { cron: "0 * * * *", slot });
+    await s.post({ id: "i3", text: "invoice 3" });
+    await s.w.core.pass();
+    const batched = TaskId.parse(await later.task());
+    expect(await routineIds(s, batched)).toEqual(["i3"]);
+    const pending = await s.w.pending(later.agent, batched);
+    expect(new Date(pending.due_at).getTime()).toBeGreaterThanOrEqual(slot.getTime() - 1000);
+    expect(await s.w.attempts(batched)).toEqual([]);
+  }));
+
+test("a paused third-party event routine delivers nothing", () =>
+  run(async (s) => {
+    const recipe = [`${CONN}.history`];
+    const r = await routine(s, "vendor-bot", "vendor.watch", { paused: true, tools: recipe });
+    // A routine that opted into history keeps the retained backlog through its pause.
+    const old = await routine(s, "historian", "vendor.history", { paused: true, history: true });
+    await s.post({ id: "v1", text: "invoice while paused" });
+    await s.w.core.pass();
+    expect(await r.task()).toBeNull();
+    // Its install resumes the schedule row through settings; the routine starts with news, whether or not a pass saw
+    // it paused.
+    await s.post({ id: "v1b", text: "invoice just before install" });
+    const resume = (sched: string) => s.w.core.settings.ownerSave(s.w.ws, s.w.ownerId, [{ subject: { kind: "schedule", schedule: sched, field: "paused" }, value: false, base: 0 }], "board");
+    expect(await resume(r.sched)).toMatchObject({ rev: { [`schedule:${r.sched}:paused`]: 1 } });
+    await resume(old.sched);
+    await s.post({ id: "v2", text: "invoice after install" });
+    await s.w.core.pass();
+    const task = await r.task();
+    expect(await routineIds(s, task)).toEqual(["v2"]);
+    // The recipe's event input carries its tools, and its standing task holds them too.
+    expect((await inputsOf(s, TaskId.parse(task)))[0]?.tools).toEqual(recipe);
+    expect((await s.w.q("select tools from core.tasks where id = $1", [task]))[0]?.tools).toEqual(recipe);
+    expect(await routineIds(s, await old.task())).toEqual(["v1", "v1b", "v2"]);
+  }));
+
+test("only a designated read tool exposes a connection's events", () =>
+  run(async (s) => {
+    const a = await s.w.agent("reader-a");
+    const b = await s.w.agent("reader-b");
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'history'), ($1, $4, $3, 'post'), ($1, $4, $3, 'channels')", [s.w.ws, a, CONN, b]);
+    const ta = await s.w.task(a);
+    const tb = await s.w.task(b);
+    await s.w.q("insert into core.subscriptions (workspace_id, agent_id, task_id, sources) values ($1, $2, $3, $5), ($1, $4, $6, $5)", [s.w.ws, a, ta, b, [CONN], tb]);
+    await s.post({ id: "r1" });
+    await s.w.core.pass();
+    expect((await inputsOf(s, ta)).length).toBe(1);
+    expect(await inputsOf(s, tb)).toEqual([]);
+    // A replay keeps the live pass's eligibility: B is never handed this connection's events.
+    const subB = z.string().parse((await s.w.q("select id from core.subscriptions where task_id = $1", [tb]))[0]?.id);
+    expect(await s.w.core.subscriptions.replay(s.w.ws, subB, await s.position("r1"), s.w.owner)).toMatchObject({ code: "not_deliverable" });
+    await s.w.q("delete from core.grants where agent_id = $1", [a]);
+    await s.post({ id: "r2" });
+    await s.w.core.pass();
+    expect((await inputsOf(s, ta)).length).toBe(1);
+  }));
+
+test("a module reads task ends by number and enqueues to an agent's standing task", () =>
+  run(async (s) => {
+    // The agent's standing task is its event routine's, filed at the first enqueue.
+    const r = await routine(s, "tracker", "tracker.watch", { filter: Selector.parse({ connection: "nothing", resource: "*" }) });
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_task", filter: { connection: "core", resource: "*", kind: ["task.done", "task.assigned"] } }]));
+    const sub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'watcher'"))[0]?.id);
+    s.ref.handle = async (events) => events.filter((e) => e.kind === "task.done").map((e) => ({ kind: "enqueue", position: e.position, agent: "tracker", body: { done: e.body } }));
+    const other = await s.w.agent("doer");
+    const t = await s.w.task(other, { title: "finish me" });
+    // A reassignment names its number, its new assignee by key and the task's markers, with the verified actor.
+    await s.w.tx((x) => assign(x, t, { to: { agent: r.agent }, by: s.w.owner, authority: "owner" }));
+    await drained(s, sub);
+    const moved = s.handled.flat().filter((e) => e.kind === "task.assigned");
+    const n = Number((await s.w.q("select number from core.tasks where id = $1", [t]))[0].number);
+    expect(moved.map((e) => [e.taskId, e.body, e.actor])).toEqual([[t, { number: n, to: "tracker", markers: [] }, s.w.owner]]);
+    s.handled.length = 0;
+    await s.w.tx((x) => close(x, t, "done", s.w.owner));
+    await drained(s, sub);
+    const seen = s.handled.flat().filter((e) => e.kind === "task.done");
+    expect(seen.map((e) => [e.kind, e.taskId])).toEqual([["task.done", t]]);
+    const number = Number((await s.w.q("select number from core.tasks where id = $1", [t]))[0].number);
+    expect(seen[0]?.body).toEqual({ number });
+    const created = await s.w.q("select body from events.log where kind = 'task.created' and task_id = $1", [t]);
+    expect(created.map((e) => e.body)).toEqual([{ number, markers: [] }]);
+    const inputs = await s.w.q("select body from core.inputs where task_id = $1 and key like 'sub:%'", [await r.task()]);
+    expect(inputs.map((i) => i.body)).toEqual([{ kind: "subscriber", module: "watcher", position: seen[0]?.position, body: { done: { number } } }]);
+    // A routine that may not run refuses an enqueue addressed to it.
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "enqueue", position: e.position, agent: "tracker", routine: "tracker.watch", body: {} }));
+    await s.w.q("update core.schedules set paused = true where id = $1", [r.sched]);
+    const t2 = await s.w.task(other, { title: "and me" });
+    await s.w.tx((x) => close(x, t2, "done", s.w.owner));
+    await drained(s, sub);
+    expect((await s.w.q("select why from core.dispositions where outcome = 'refused'")).map((d) => String(d.why))).toEqual([expect.stringContaining("routine tracker.watch may not run now")]);
+  }));
+
+test("a batch of N enqueues to an idle agent gives one run", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("batcher");
+    const task = await s.w.task(agent, { title: "standing" });
+    await s.w.settled(task);
+    const sub = await s.sub();
+    await drained(s, sub);
+    // A module comment in the middle holds its spawn too.
+    s.ref.handle = async (events) => events.flatMap((e, i) => [{ kind: "enqueue", position: e.position, agent: "batcher", task, body: {} }, ...(i === 0 ? [{ kind: "comment", position: e.position, task, body: "noted" }] : [])]);
+    // All five land before the consumer's next pass, so they arrive as one batch.
+    await s.w.tx(async (x) => {
+      for (let i = 1; i <= 5; i++) {
+        const body = { id: `b${i}`, kind: "message", resource: "C1", text: `b${i}`, author: "U9", connection: CONN };
+        await append(x.tx, x.ws, { source: CONN, sourceId: `b${i}`, kind: "message", actor: { kind: "connector", connection: CONN, externalId: "U9", attestedOwner: false }, body });
+      }
+    });
+    await drained(s, sub);
+    expect(s.handled.at(-1)?.length).toBe(5);
+    await s.w.settled(task, 2);
+    const attempts = await s.w.attempts(task);
+    expect(attempts).toHaveLength(2);
+    const item = await s.w.q("select from_rev, to_rev from core.work_items where task_id = $1 order by to_rev desc limit 1", [task]);
+    const owed = await s.w.q("select revision from core.inputs where task_id = $1 and key like 'sub:%' order by revision", [task]);
+    expect(owed).toHaveLength(5);
+    expect(BigInt(item[0].from_rev)).toBeLessThan(BigInt(owed[0].revision));
+    expect(BigInt(item[0].to_rev)).toBe(BigInt(owed[4].revision));
+    expect(await s.w.q("select 1 from core.comments where task_id = $1 and body = 'noted'", [task])).toHaveLength(1);
+  }));
+
+test("kernel events reach only a core subscription, and only the task lifecycle", () =>
+  run(async (s) => {
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "any", filter: { connection: "*", resource: "*" } }, { handler: "kernel", filter: { connection: "core", resource: "*" } }]));
+    const ids = await s.w.q("select id from core.subscriptions where module = 'watcher'");
+    const seen: Record<string, string[]> = { any: [], kernel: [] };
+    s.ref.handle = async (events, handler) => {
+      seen[handler ?? ""]?.push(...events.map((e) => e.kind));
+      return [];
+    };
+    const agent = await s.w.agent("doer");
+    const t = await s.w.task(agent, { title: "finish me" });
+    await s.w.settled(t);
+    await s.w.tx((x) => close(x, t, "done", s.w.owner));
+    for (const r of ids) await drained(s, z.string().parse(r.id));
+    expect(seen.any).toEqual([]);
+    expect(seen.kernel).toEqual(["task.created", "task.done"]);
+  }));
+
+test("a reply speaks only for an attested owner's event and only to the wait it names", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("asker");
+    const task = await s.w.task(agent, { title: "asks the owner" });
+    await s.w.settled(task);
+    const waiting = { kind: "reply", run: "r-ask", wait: "o:reply:q", requester: { kind: "owner" } };
+    await s.w.q("update core.tasks set status = 'waiting_owner', waiting_on = $2 where id = $1", [task, JSON.stringify(waiting)]);
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "reply", position: e.position, task, wait: (e.body as { text: string }).text === "stale" ? "o:reply:old" : "o:reply:q", body: "yes" }));
+    await s.post({ id: "n1", text: "now" });
+    await s.post({ id: "s1", text: "stale", owner: true });
+    await drained(s, sub);
+    const refused = await s.w.q("select why from core.dispositions where outcome = 'refused' order by at");
+    expect(refused.map((r) => String(r.why))).toEqual([expect.stringContaining("does not carry the owner's authority"), expect.stringContaining("no longer waits on o:reply:old")]);
+    expect(await s.w.q("select 1 from core.comments where task_id = $1", [task])).toEqual([]);
+    // A module that does not own the connection cannot reply, even for the owner's own message.
+    const reader = await s.w.agent("reader", false, "other");
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'history')", [s.w.ws, reader, CONN]);
+    s.ref.calls = { as: "reader", tools: {} };
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "chat", filter: { connection: CONN, resource: "*" } }]));
+    const otherSub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'other'"))[0]?.id);
+    const handle = s.ref.handle;
+    const id = (e: Delivered) => (e.body as { id: string }).id;
+    s.ref.handle = async (events, handler) =>
+      handler === "chat" ? events.filter((e) => id(e) === "x1").map((e) => ({ kind: "reply", position: e.position, task, wait: "o:reply:q", body: "yes" })) : handle(events.filter((e) => id(e) !== "x1"), handler);
+    await s.post({ id: "x1", text: "now", owner: true });
+    await drained(s, otherSub);
+    await drained(s, sub);
+    expect(await s.w.q("select 1 from core.comments where task_id = $1", [task])).toEqual([]);
+    expect((await s.w.q("select why from core.dispositions where outcome = 'refused' and why like 'other.%'")).length).toBe(1);
+    await s.post({ id: "o1", text: "now", owner: true });
+    await drained(s, sub);
+    const said = await s.w.q("select authority, author from core.comments where task_id = $1", [task]);
+    expect(said).toEqual([{ authority: "owner", author: expect.objectContaining({ kind: "connector", attestedOwner: true }) }]);
+    expect((await s.w.q("select status, waiting_on from core.tasks where id = $1", [task]))[0]).toEqual({ status: "open", waiting_on: null });
+    // Each reply's outcome comes back as its module's own event, once, naming the event that asked.
+    const outcomes = await s.w.q("select source, actor, body from events.log where kind = 'reply.outcome' order by position");
+    expect(outcomes.map((o) => [o.source, o.body.outcome, o.body.position])).toEqual([
+      ["watcher", "refused", String(await s.position("n1"))],
+      ["watcher", "refused", String(await s.position("s1"))],
+      ["other", "refused", String(await s.position("x1"))],
+      ["watcher", "applied", String(await s.position("o1"))],
+    ]);
+    expect(outcomes.every((o) => o.actor.kind === "system")).toBe(true);
+    expect(outcomes[1]?.body.why).toContain("no longer waits on o:reply:old");
+    // The owner replaying the event whose reply landed adds no second reply and no second receipt.
+    expect(await s.w.core.subscriptions.replay(s.w.ws, sub, await s.position("o1"), s.w.owner)).toBeUndefined();
+    expect((await s.w.q("select 1 from core.comments where task_id = $1", [task])).length).toBe(1);
+    expect((await s.w.q("select 1 from events.log where kind = 'reply.outcome'")).length).toBe(4);
+  }));
+
+test("an unbound reply never answers a pending question, and its receipt reaches only its own module", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("asker");
+    const task = await s.w.task(agent, { title: "asks the owner" });
+    await s.w.settled(task);
+    await s.w.q("update core.tasks set status = 'waiting_owner', waiting_on = $2 where id = $1", [task, JSON.stringify({ kind: "reply", run: "r-ask", wait: "o:reply:q", requester: { kind: "owner" } })]);
+    // Another module reading everything the watcher module emits.
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "notes", filter: { connection: "watcher", resource: "*" } }]));
+    const otherSub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'other'"))[0]?.id);
+    const sub = await s.sub();
+    // The watcher module also reads its own emitted events.
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }, { handler: "receipts", filter: { connection: "watcher", resource: "*" } }]));
+    const receiptsSub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'watcher' and handler = 'receipts'"))[0]?.id);
+    const seen: Record<string, string[]> = { notes: [], on_chat: [], receipts: [] };
+    s.ref.handle = async (events, handler) => {
+      seen[handler ?? ""]?.push(...events.map((e) => e.kind));
+      return handler === "on_chat" ? events.filter((e) => e.kind === "message").map((e) => ({ kind: "reply", position: e.position, task, body: "yes" })) : [];
+    };
+    await s.post({ id: "u1", text: "now", owner: true });
+    await drained(s, sub);
+    await drained(s, otherSub);
+    await drained(s, receiptsSub);
+    expect(await s.w.q("select 1 from core.comments where task_id = $1 and kind = 'comment'", [task])).toEqual([]);
+    expect((await s.w.q("select body from events.log where kind = 'reply.outcome'"))[0]?.body).toMatchObject({ outcome: "refused", why: expect.stringContaining("does not name") });
+    expect(seen.on_chat).toEqual(["message"]);
+    expect(seen.receipts).toEqual(["reply.outcome"]);
+    expect(seen.notes).toEqual([]);
+    // A wait on another agent's answer is not the owner's to answer: the owner's unbound reply lands beside it.
+    await s.w.q("update core.tasks set waiting_on = $2 where id = $1", [task, JSON.stringify({ kind: "reply", run: "r-ask", wait: "o:reply:p", requester: { kind: "agent", agent: agent, task } })]);
+    await s.post({ id: "u2", text: "now", owner: true });
+    await drained(s, sub);
+    expect((await s.w.q("select 1 from core.comments where task_id = $1 and kind = 'comment'", [task])).length).toBe(1);
+  }));
+
+test("module code reads a source only as its owner or through a designated read grant; emitted events by producer", () =>
+  run(async (s) => {
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "chat", filter: { connection: CONN, resource: "*" } }, { handler: "notes", filter: { connection: "watcher", resource: "*", kind: ["note.made"] } }]));
+    const sub = await s.sub();
+    const ids = (await s.w.q("select id from core.subscriptions where module = 'other'")).map((r) => z.string().parse(r.id));
+    const got: Record<string, string[]> = { chat: [], notes: [], on_chat: [] };
+    s.ref.handle = async (events, handler) => {
+      got[handler ?? ""]?.push(...events.map((e) => e.kind));
+      return handler === "on_chat" ? events.map((e) => ({ kind: "emit", position: e.position, event: "note.made", body: { from: e.position } })) : [];
+    };
+    await s.post({ id: "g1" });
+    await drained(s, sub);
+    for (const id of ids) await drained(s, id);
+    // The owner of the source reads it; another module with no read grant does not, but gets the owner's emitted note.
+    expect(got).toEqual({ on_chat: ["message"], chat: [], notes: ["note.made"] });
+    // Another module's agent, even holding the read grant, is not this module's identity.
+    const stranger = await s.w.agent("stranger", false, "elsewhere");
+    const reader = await s.w.agent("reader", false, "other");
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $4, 'history'), ($1, $3, $4, 'history')", [s.w.ws, stranger, reader, CONN]);
+    s.ref.calls = { as: "stranger", tools: {} };
+    await s.post({ id: "g2" });
+    await drained(s, sub);
+    for (const id of ids) await drained(s, id);
+    expect(got.chat).toEqual([]);
+    s.ref.calls = { as: "reader", tools: {} };
+    await s.post({ id: "g3" });
+    await drained(s, sub);
+    for (const id of ids) await drained(s, id);
+    expect(got.chat).toEqual(["message"]);
+    // The emitted notes stay with their producer's name; the wildcard reader never saw them.
+    expect(got.notes).toEqual(["note.made", "note.made", "note.made"]);
+  }));
+
+test("a history routine that has not run reads what is still retained, past any pruning", () =>
+  run(async (s) => {
+    await s.post({ id: "h0", text: "invoice before the routine" });
+    const r = await routine(s, "keeper", "keeper.history", { paused: true, history: true });
+    await s.post({ id: "h1", text: "invoice soon pruned" });
+    await s.w.core.pass();
+    await prune(s.w.core.store, s.w.ws, new Date(Date.now() + 60_000));
+    await s.post({ id: "h2", text: "invoice kept" });
+    await s.w.q("update core.schedules set paused = false where id = $1", [r.sched]);
+    await until("the retained invoice", async () => (await routineIds(s, await r.task())).length > 0 || (await s.w.core.pass(), false));
+    expect(await routineIds(s, await r.task())).toEqual(["h2"]);
+    expect((await s.w.q("select state from core.subscriptions where routine = 'keeper.history'"))[0]?.state).toBe("active");
+  }));

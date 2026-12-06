@@ -6,7 +6,7 @@ import { SandboxId, refuse, type Actor, type AttemptRef, type Refusal, type Task
 import { AgentModels, OPENROUTER_PICKS } from "../models/index.ts";
 import { authorize, closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { attach, type AttemptCtx } from "../work/index.ts";
+import { attachOnce, type AttemptCtx } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { repoParts, repoScope, type CodeHost } from "./codehost.ts";
 import { CODE_STATUSES, codeStatus, type Completion, type Synthesized } from "./decide.ts";
@@ -282,7 +282,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       }
       // A box stopped at its deadline timed out, whoever wrote its result.
       const status = row.stop_reason === "deadline" && result.exit === "stopped" ? "timed_out" : codeStatus(result, spec.declared);
-      const ids = files.length ? await attach({ tx, ws: a.ws }, a.task, files.map((f) => f.file), { key: a.effectKey(`code:${name}:collect`), item: a.item }) : [];
+      const ids = files.length ? await attachOnce({ tx, ws: a.ws }, a.task, files.map((f) => f.file), { key: a.effectKey(`code:${name}:collect`), item: a.item, by: { kind: "agent", agent: a.agent, attempt: a.attempt } }) : [];
       const at = (file: string) => ids[files.findIndex((f) => f.file.name === file)] ?? "";
       const done = "commits" in result ? result : undefined;
       const cost = await tx.query(

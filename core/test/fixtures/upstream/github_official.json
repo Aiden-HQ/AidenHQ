@@ -1,0 +1,33 @@
+{
+  "connection": "github_official",
+  "unverified": "owner: a test GitHub account (device flow)",
+  "source": "built from modules/github/module.yaml tags; replace with a real tools/list capture",
+  "tools": [
+    {"name":"get_me","inputSchema":{"type":"object"}},
+    {"name":"get_file_contents","inputSchema":{"type":"object"}},
+    {"name":"get_commit","inputSchema":{"type":"object"}},
+    {"name":"list_commits","inputSchema":{"type":"object"}},
+    {"name":"list_branches","inputSchema":{"type":"object"}},
+    {"name":"list_tags","inputSchema":{"type":"object"}},
+    {"name":"get_tag","inputSchema":{"type":"object"}},
+    {"name":"list_releases","inputSchema":{"type":"object"}},
+    {"name":"get_latest_release","inputSchema":{"type":"object"}},
+    {"name":"get_release_by_tag","inputSchema":{"type":"object"}},
+    {"name":"get_label","inputSchema":{"type":"object"}},
+    {"name":"get_teams","inputSchema":{"type":"object"}},
+    {"name":"get_team_members","inputSchema":{"type":"object"}},
+    {"name":"list_repository_collaborators","inputSchema":{"type":"object"}},
+    {"name":"list_issue_types","inputSchema":{"type":"object"}},
+    {"name":"list_issue_fields","inputSchema":{"type":"object"}},
+    {"name":"issue_read","inputSchema":{"type":"object"}},
+    {"name":"list_issues","inputSchema":{"type":"object"}},
+    {"name":"search_issues","inputSchema":{"type":"object"}},
+    {"name":"pull_request_read","inputSchema":{"type":"object"}},
+    {"name":"list_pull_requests","inputSchema":{"type":"object"}},
+    {"name":"search_pull_requests","inputSchema":{"type":"object"}},
+    {"name":"search_code","inputSchema":{"type":"object"}},
+    {"name":"search_commits","inputSchema":{"type":"object"}},
+    {"name":"search_repositories","inputSchema":{"type":"object"}},
+    {"name":"search_users","inputSchema":{"type":"object"}}
+  ]
+}
