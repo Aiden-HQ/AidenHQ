@@ -56,10 +56,25 @@ export default {
       to: { path: "^core/src/(?!proc/)" },
     },
     {
+      name: "web-contract-only",
+      severity: "error",
+      comment: "core/web imports nothing from core/src except the Board contract: add the shape to core/src/board/contract.ts.",
+      from: { path: "^core/web/" },
+      to: { path: "^core/src/", pathNot: "^core/src/board/contract\\.ts$" },
+    },
+    {
+      name: "web-contract-type-only",
+      severity: "error",
+      comment: "core/web imports the Board contract as types only, so no server code reaches the browser bundle: use `import type`.",
+      from: { path: "^core/web/" },
+      to: { path: "^core/src/board/contract\\.ts$", dependencyTypesNot: ["type-only"] },
+    },
+    {
       name: "no-circular",
       severity: "error",
       comment: "Break the cycle: move the shared part into a third module both import, or pass it in as a parameter. [R:code.module-entries]",
-      from: {},
+      // The web's own component cycles are the copied legacy code's, judged by its own lint.
+      from: { pathNot: "^core/web/" },
       to: { circular: true },
     },
     {
@@ -81,8 +96,6 @@ export default {
     parser: "swc",
     tsPreCompilationDeps: true,
     doNotFollow: { path: "node_modules" },
-    // core/web is the Board web copied once (core/web/PORTED.txt): its own lint and the web-contract rule judge it, not these module rules.
-    exclude: { path: "^core/web/" },
     enhancedResolveOptions: { extensions: [".ts", ".tsx", ".js", ".mjs", ".json"] },
   },
 }

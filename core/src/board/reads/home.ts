@@ -1,0 +1,139 @@
+import { z } from "zod";
+import type { UserId, WorkspaceId } from "../../kinds/index.ts";
+import type { Tx } from "../../store/index.ts";
+import type { StatusFacts } from "../ports.ts";
+import type { GetStarted, Home, NeedRow, SinceItem, Today, Waiting } from "../contract.ts";
+import { roster } from "./agents.ts";
+import { decisionRows } from "./decisions.ts";
+import { Day, identifier, iso, Num } from "./common.ts";
+
+const PER_CARD = 10;
+const NeedsRow = z.object({ kind: z.enum(["answer", "approval", "open", "failed", "delivery"]), id: z.string(), since: z.date(), task_id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable(), agent_key: z.string().nullable(), agent_name: z.string().nullable(), extra: z.string().nullable(), total: Num });
+
+// Not snoozed: a snooze names `task:<id>` or `decision:<id>` until a time.
+const awake = (ref: string) => `not exists (select 1 from core.snoozes z where z.workspace_id = $1 and z.user_id = $2 and z.ref = ${ref} and z.until > $3)`;
+
+// What waits on the owner: asks (a reply wait on the owner), cards (pending decisions), the owner's tasks labelled
+// needs-response, failed work awaiting a retry on owner-created tasks, and handed-back deliveries. A task waiting on a
+// decision shows as its card only, and a task waiting on another agent's reply is that agent's to answer.
+const NEEDS = `with n as (
+    select 'answer' as kind, t.id::text as id, t.updated_at as since, t.id as task_id, t.number, t.title, g.key as agent_key, g.name as agent_name,
+      (select c.body from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.kind = 'comment' and c.author->>'kind' = 'agent' order by c.at desc limit 1) as extra
+    from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
+    where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'owner' and t.merged_into is null and ${awake("'task:' || t.id")}
+    union all
+    select 'approval', d.id::text, w.created_at, t.id, t.number, t.title, g.key, g.name, w.id::text
+    from core.decisions d join core.writes w on w.workspace_id = d.workspace_id and w.id = d.write_id
+      left join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
+    where d.workspace_id = $1 and d.state = 'pending' and d.expires_at > $3 and ${awake("'decision:' || d.id")}
+    union all
+    select 'open', t.id::text, t.updated_at, t.id, t.number, t.title, null, null, null
+    from core.tasks t where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and 'needs-response' = any(t.labels) and t.merged_into is null and ${awake("'task:' || t.id")}
+    union all
+    select 'failed', t.id::text, coalesce(f.at, t.updated_at), t.id, t.number, t.title, g.key, g.name, f.why
+    from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id join core.agents g on g.workspace_id = p.workspace_id and g.id = p.agent_id
+      left join lateral (select coalesce(a.ended_at, a.started_at) as at, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.state = 'failed' order by a.started_at desc limit 1) f on true
+    where p.workspace_id = $1 and p.failed_rev is not null and p.live_run is null and t.status = 'open' and t.created_by->>'kind' = 'user' and t.merged_into is null and ${awake("'task:' || t.id")}
+    union all
+    select 'delivery', t.id::text, t.updated_at, t.id, t.number, t.title, g.key, g.name, t.waiting_on->>'write'
+    from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
+    where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'delivery' and t.merged_into is null and ${awake("'task:' || t.id")}
+  ) select *, count(*) over () as total from n order by since desc, id limit ${PER_CARD}`;
+
+async function needs(tx: Tx, ws: WorkspaceId, user: UserId, now: Date): Promise<Home["needs"]> {
+  const { rows } = await tx.query(NEEDS, [ws, user, now]);
+  const list = rows.map((r) => NeedsRow.parse(r));
+  const cards = new Map((await decisionRows(tx, ws, { ids: list.filter((r) => r.kind === "approval" && r.extra).map((r) => z.string().parse(r.extra)), limit: PER_CARD })).map((d) => [d.id, d]));
+  const out: NeedRow[] = [];
+  for (const r of list) {
+    const task = r.task_id && r.number !== null && r.title !== null ? { id: r.task_id, identifier: identifier(r.number), title: r.title } : null;
+    const agent = r.agent_key && r.agent_name ? { key: r.agent_key, name: r.agent_name } : null;
+    const since = iso(r.since);
+    if (r.kind === "approval") {
+      const decision = r.extra ? cards.get(r.extra) : undefined;
+      if (decision) out.push({ kind: "approval", id: r.id, since, task, agent, decision });
+    } else if (task && r.kind === "answer") out.push({ kind: "answer", id: r.id, since, task, agent, question: { text: r.extra ?? "", untrusted: true } });
+    else if (task && r.kind === "open") out.push({ kind: "open", id: r.id, since, task, agent });
+    else if (task && agent && r.kind === "failed") out.push({ kind: "failed", id: r.id, since, task, agent, why: r.extra ? { text: r.extra, untrusted: true } : null });
+    else if (task && r.kind === "delivery" && r.extra) out.push({ kind: "delivery", id: r.id, since, task, agent, write: r.extra });
+  }
+  return { total: list[0]?.total ?? 0, rows: out };
+}
+
+async function waiting(tx: Tx, ws: WorkspaceId, user: UserId, now: Date): Promise<Home["waiting"]> {
+  const { rows } = await tx.query(
+    `select t.id, t.number, t.title, t.created_at, t.updated_at, count(*) over () as total from core.tasks t
+     where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and 'waiting-on' = any(t.labels) and t.merged_into is null order by t.updated_at asc limit ${PER_CARD}`,
+    [ws, user],
+  );
+  const list: Waiting[] = [];
+  let total = 0;
+  for (const x of rows) {
+    const r = z.object({ id: z.string(), number: Num, title: z.string(), created_at: z.date(), updated_at: z.date(), total: Num }).parse(x);
+    total = r.total;
+    list.push({ id: r.id, task: { id: r.id, identifier: identifier(r.number), title: r.title }, ageDays: Math.floor((now.getTime() - r.created_at.getTime()) / Day), quietDays: Math.floor((now.getTime() - r.updated_at.getTime()) / Day) });
+  }
+  return { total, rows: list };
+}
+
+const DIGEST = { "task.done": "done", "task.cancelled": "closed", "notice.owner": "fyi" } as const;
+
+// "Since you last looked": the digest events after the user's seen position. A window that starts before what the log
+// still holds is clamped to the retention watermark, and no count is claimed for it.
+async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since"]> {
+  const kinds = Object.keys(DIGEST);
+  const seen = await tx.query("select position from core.user_seen where workspace_id = $1 and user_id = $2", [ws, user]);
+  const head = await tx.query("select position, pruned_through from events.heads where workspace_id = $1", [ws]);
+  const after = z.coerce.bigint().catch(0n).parse(seen.rows[0]?.position ?? 0);
+  const h = z.object({ position: z.coerce.string(), pruned_through: z.coerce.string() }).catch({ position: "0", pruned_through: "0" }).parse(head.rows[0]);
+  const clamped = after < BigInt(h.pruned_through);
+  const from = clamped ? h.pruned_through : after.toString();
+  const { rows } = await tx.query(
+    `select l.kind, l.at, l.actor, t.id, t.number, t.title, g.key, g.name, count(*) over () as total
+     from events.log l left join core.tasks t on t.workspace_id = l.workspace_id and t.id = l.task_id
+       left join core.agents g on g.workspace_id = l.workspace_id and g.id::text = l.actor->>'agent'
+     where l.workspace_id = $1 and l.position > $2 and l.kind = any($3) order by l.position desc limit 30`,
+    [ws, from, kinds],
+  );
+  let total = 0;
+  const items: SinceItem[] = [];
+  for (const x of rows) {
+    const r = z.object({ kind: z.string(), at: z.date(), id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable(), key: z.string().nullable(), name: z.string().nullable(), total: Num }).parse(x);
+    total = r.total;
+    const kind = r.kind === "task.done" || r.kind === "task.cancelled" || r.kind === "notice.owner" ? DIGEST[r.kind] : "fyi";
+    items.push({ text: r.title ?? "", at: iso(r.at), task: r.id && r.number !== null && r.title !== null ? { id: r.id, identifier: identifier(r.number), title: r.title } : null, agent: r.key && r.name ? { key: r.key, name: r.name } : null, kind });
+  }
+  return { position: h.position, from, clamped, total: clamped ? null : total, items };
+}
+
+async function getStarted(tx: Tx, ws: WorkspaceId, f: StatusFacts): Promise<GetStarted> {
+  // The recommended teammate is the first enabled agent that holds a tool on a source the owner has connected.
+  const { rows } = await tx.query(
+    `select g.id, g.key, g.name, exists (select 1 from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id) as ran from core.agents g
+     where g.workspace_id = $1 and g.enabled and exists (select 1 from core.grants x where x.workspace_id = g.workspace_id and x.agent_id = g.id and x.connection = any($2)) order by g.key limit 1`,
+    [ws, f.connected],
+  );
+  const t = z.object({ key: z.string(), name: z.string(), ran: z.boolean() }).safeParse(rows[0]);
+  const steps = [
+    { id: "model" as const, state: f.model.ready ? ("done" as const) : ("todo" as const) },
+    { id: "teammate" as const, state: t.success && t.data.ran ? ("done" as const) : ("todo" as const) },
+    { id: "reach" as const, state: f.reach.set ? ("done" as const) : ("todo" as const) },
+  ];
+  return { phase: steps.every((s) => s.state === "done") ? "done" : "open", steps, model: f.model, teammate: t.success ? { key: t.data.key, name: t.data.name } : null, reach: f.reach };
+}
+
+type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined };
+export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
+  const n = await needs(tx, i.ws, i.user, i.now);
+  const team = (await roster(tx, i.ws)).filter((a) => a.state !== "paused").map((a) => ({ agent: { key: a.key, name: a.name }, state: a.state }));
+  return {
+    asOf: iso(i.now),
+    greeting: { needs: n.total },
+    needs: n,
+    waiting: await waiting(tx, i.ws, i.user, i.now),
+    since: await since(tx, i.ws, i.user),
+    ...(i.today ? { today: i.today } : {}),
+    ...(i.status ? { getStarted: await getStarted(tx, i.ws, i.status) } : {}),
+    team,
+  };
+}

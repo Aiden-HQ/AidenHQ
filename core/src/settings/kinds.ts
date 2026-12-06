@@ -155,6 +155,11 @@ const SCHEDULE_SCHEMA = {
   tz: z.string().max(64).refine(validTz, "not a time zone"),
   paused: z.boolean(),
 };
+/** Why a cron or time zone can't be a schedule's (the rules a save of the schedule subject applies), or undefined. */
+export const scheduleProblem = (field: "cron" | "tz", value: string): string | undefined => {
+  const r = SCHEDULE_SCHEMA[field].safeParse(value);
+  return r.success ? undefined : r.error.issues.map((i) => i.message).join("; ");
+};
 const SCHEDULE_COLUMN: Record<keyof typeof SCHEDULE_SCHEMA, string> = { cron: "cron", tz: "tz", paused: "paused" };
 const ScheduleRow = z.object({ cron: z.string(), tz: z.string(), paused: z.boolean() });
 

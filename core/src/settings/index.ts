@@ -16,7 +16,7 @@ export { CORE_SETTINGS } from "./core-settings.ts";
 export { classify, gateOf, numberProblem, SettingDecl, shapeProblem, Subject, subjectKey, validateValue, whenActive, withDecision, type Autonomy, type Rating } from "./decide.ts";
 export { CORE_CONNECTION, installCoreTools } from "./executor.ts";
 export { startHostApply, type HostConfig, type HostResult, type UpdaterClient } from "./host-apply.ts";
-export type { SettingsPorts } from "./kinds.ts";
+export { scheduleProblem, type SettingsPorts } from "./kinds.ts";
 export { moduleScope, signatureOf, startSettingsView, type SettingsView } from "./live.ts";
 export { seedDefault, type Change, type SaveRefusal, type Via } from "./revisions.ts";
 
