@@ -343,21 +343,25 @@ test("a subscribes block that stops parsing keeps its subscriptions and their ch
   const dir = root({ kit });
   const file = join(dir, "kit", "manifest.yaml");
   const original = readFileSync(file, "utf8");
-  writeFileSync(file, `${original}subscribes:\n  kit: { handler: on_note, filter: { resource: "*", kind: [note] } }\n`);
+  writeFileSync(file, `${original}subscribes:\n  kit: { handler: on_note, filter: { resource: "*", kind: [note] } }\n  core: { handler: on_task, filter: { resource: "*", kind: [task.done] } }\n`);
   h = await world({ local: dir });
   const x = h;
-  const rowOf = async () => (await x.q("select id, filter, position, state from core.subscriptions where module = 'kit' and handler = 'on_note'"))[0];
-  const before = await rowOf();
-  expect(before?.filter).toEqual({ connection: "kit", resource: "*", kind: ["note"] });
-  await x.q("update core.subscriptions set position = 42 where id = $1", [before?.id]);
-  // The next start reads a block that no longer parses (a filter value of the wrong type).
-  writeFileSync(file, `${original}subscribes:\n  kit: { handler: on_note, filter: { resource: 5 } }\n`);
+  const rows = () => x.q("select id, handler, filter, position, state from core.subscriptions where module = 'kit' order by handler");
+  await x.q("update core.subscriptions set position = 42 where module = 'kit'");
+  const before = await rows();
+  expect(before.map((r) => [r.handler, r.filter])).toEqual([
+    ["on_note", { connection: "kit", resource: "*", kind: ["note"] }],
+    ["on_task", { connection: "core", resource: "*", kind: ["task.done"] }],
+  ]);
+  // The next start reads a block with one entry that no longer parses (a filter value of the wrong type) beside a
+  // changed valid one: the whole block is left as it was.
+  writeFileSync(file, `${original}subscribes:\n  kit: { handler: on_note, filter: { resource: 5 } }\n  core: { handler: on_task, filter: { resource: "*", kind: [task.created] } }\n`);
   const logged: string[] = [];
   const error = console.error;
   console.error = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
   const second = await x.restart().finally(() => (console.error = error));
   try {
-    expect(await rowOf()).toEqual({ ...before, position: "42" });
+    expect(await rows()).toEqual(before);
     expect(logged.some((l) => l.includes("module kit's subscribes block does not parse"))).toBe(true);
   } finally {
     await second.close();
