@@ -5,7 +5,7 @@ create view core.ledger as
   from core.spend;
 grant select on core.ledger to aidenhq_app;
 
--- A kernel-composed write (an allow-listed receipt) has no attempt, task or agent; every other write has all three.
+-- A write with no attempt (an allow-listed system receipt, or an owner's own action) has no attempt, task or agent.
 alter table core.writes
   alter column attempt_id drop not null,
   alter column task_id drop not null,
@@ -15,4 +15,4 @@ alter table core.writes
   add column origin jsonb,
   add constraint writes_origin check (
     (origin is null and attempt_id is not null and task_id is not null and agent_id is not null)
-    or (origin->>'kind' = 'system' and attempt_id is null and task_id is null and agent_id is null));
+    or (origin->>'kind' in ('system', 'owner') and attempt_id is null and task_id is null and agent_id is null));

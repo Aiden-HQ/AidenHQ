@@ -17,6 +17,8 @@ export type WriteDeps = {
   executor: Executor;
   review: ReviewHook;
   ports?: ToolPorts;
+  // Kernel-composed receipts that may be written with no attempt (a tool on any connection when `connection` is absent).
+  systemTools?: readonly { connection?: string; tool: string }[];
   authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string }): Promise<Authorized | Refused>;
   signature: string;
   // Seconds.
@@ -35,8 +37,6 @@ export type ToolAttempt = AttemptRef & {
 };
 export type Decider = { user: UserId } | { device: string };
 
-// Kernel-composed receipts that may be written with no attempt; their args come from kernel code, never from a model.
-export const SYSTEM_TOOLS: readonly string[] = ["summon.react"];
 const SYSTEM_SIGNER = "AidenHQ";
 
 const WriteRow = z.object({
@@ -67,8 +67,9 @@ const Decided = z.object({ decision: z.enum(["approve", "reject", "expired"]) })
 const Resolved = z.object({ outcome: z.enum(["delivered", "failed"]) });
 type First = { kind: "read"; result: ToolResult } | { kind: "write"; id: WriteId; review: "none" | "destructive" } | Refusal;
 type Gate = { kind: "go" } | { kind: "decision"; id: string } | Refusal;
-// Who a write's intent belongs to: an attempt (its row's attempt, task and agent) or an allow-listed system receipt.
-type Owner = { kind: "attempt"; ref: AttemptRef; authority: Authority } | { kind: "system"; run: string };
+// Who a write's intent belongs to: an attempt (its row's attempt, task and agent), an allow-listed system receipt, or
+// an action the owner started from their own session.
+type Owner = { kind: "attempt"; ref: AttemptRef; authority: Authority } | { kind: "system"; run: string } | { kind: "owner"; user: UserId };
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const event = (tx: Tx, ws: WorkspaceId, kind: string, id: string, actor: Actor, task: TaskId | null, body: unknown = {}) =>
@@ -125,6 +126,21 @@ function signed(args: unknown, field: string | null, template: string, agent: st
   return { kind: "signed", args: { ...args, [field]: signText(template, agent, text) } };
 }
 
+function actorOf(o: Owner): Actor {
+  switch (o.kind) {
+    case "attempt":
+      return { kind: "agent", agent: o.ref.agent, attempt: o.ref.attempt };
+    case "system":
+      return { kind: "system" };
+    case "owner":
+      return { kind: "user", user: o.user };
+    default: {
+      const never: never = o;
+      return never;
+    }
+  }
+}
+
 export function createWrites(d: WriteDeps) {
   const { store } = d;
   const ports = d.ports ?? defaultPorts;
@@ -150,7 +166,7 @@ export function createWrites(d: WriteDeps) {
         owner.kind === "attempt" ? owner.ref.attempt : null,
         owner.kind === "attempt" ? owner.ref.task : null,
         owner.kind === "attempt" ? owner.ref.agent : null,
-        owner.kind === "system" ? JSON.stringify({ kind: "system", run: owner.run }) : null,
+        owner.kind === "attempt" ? null : JSON.stringify(owner),
         o.call.connection,
         o.call.tool,
         account ?? null,
@@ -158,12 +174,12 @@ export function createWrites(d: WriteDeps) {
         rendered ? JSON.stringify(rendered.rendered) : null,
         digest,
         o.key,
-        owner.kind === "attempt" ? owner.authority : "external",
+        owner.kind === "attempt" ? owner.authority : owner.kind === "owner" ? "owner" : "external",
       ],
     );
     if (ins.rows[0]) {
       const id = WriteId.parse(ins.rows[0].id);
-      const actor: Actor = owner.kind === "attempt" ? { kind: "agent", agent: owner.ref.agent, attempt: owner.ref.attempt } : { kind: "system" };
+      const actor = actorOf(owner);
       await event(tx, ws, "write.intent", id, actor, owner.kind === "attempt" ? owner.ref.task : null, { connection: o.call.connection, tool: o.call.tool });
       return { kind: "write", id };
     }
@@ -335,17 +351,35 @@ export function createWrites(d: WriteDeps) {
     };
   }
 
-  // A kernel-composed receipt with no attempt: allow-listed tools only, the same record and executor, once per key.
-  async function systemWrite(ws: WorkspaceId, w: { run: string; name: string; connection: string; tool: string; args: unknown }): Promise<ToolResult> {
-    if (!SYSTEM_TOOLS.includes(w.tool)) return refuse("not_allowed", `${w.tool} is not a kernel receipt`);
-    const call = { connection: w.connection, tool: w.tool, args: w.args };
+  // A write with no attempt: the same record, executor and effect key, once per key; no review hook.
+  async function unattended(ws: WorkspaceId, owner: Exclude<Owner, { kind: "attempt" }>, key: string, call: ToolCall, check: (tx: Tx) => Promise<Refusal | undefined>): Promise<ToolResult> {
     const rec = await store.tx(async (tx) => {
-      const tool = await tx.query("select signs from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, w.connection, w.tool]);
-      const signs = z.string().nullable().catch(null).parse(tool.rows[0]?.signs ?? null);
-      return intent(tx, ws, { owner: { kind: "system", run: w.run }, key: sha256(`system:${w.run}:${w.name}`), call, signs, signer: SYSTEM_SIGNER });
+      const refused = await check(tx);
+      if (refused) return refused;
+      const tool = await tx.query("select signs from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, call.connection, call.tool]);
+      // A system receipt is signed as the product; an owner's own action carries the owner's words unsigned.
+      const signs = owner.kind === "system" ? z.string().nullable().parse(tool.rows[0]?.signs ?? null) : null;
+      return intent(tx, ws, { owner, key, call, signs, signer: SYSTEM_SIGNER });
     });
     if (rec.kind === "refused") return rec;
-    return send(ws, rec.id, { kind: "system" }, async () => undefined);
+    return send(ws, rec.id, actorOf(owner), async () => undefined);
+  }
+
+  // A kernel-composed receipt: only tools on the runtime's allow-list; its args come from kernel code, never from a model.
+  function systemWrite(ws: WorkspaceId, w: ToolCall & { run: string; name: string }): Promise<ToolResult> {
+    const call = { connection: w.connection, tool: w.tool, args: w.args };
+    const allowed = (d.systemTools ?? []).some((t) => t.tool === w.tool && (t.connection === undefined || t.connection === w.connection));
+    return unattended(ws, { kind: "system", run: w.run }, sha256(`system:${w.run}:${w.name}`), call, async () =>
+      allowed ? undefined : refuse("not_allowed", `${w.connection} ${w.tool} is not a kernel receipt`),
+    );
+  }
+
+  // An action the owner pressed in their own session (a connection's setup step): owner authority, checked by identity.
+  function ownerWrite(ws: WorkspaceId, w: ToolCall & { user: UserId; key: string }): Promise<ToolResult> {
+    const call = { connection: w.connection, tool: w.tool, args: w.args };
+    return unattended(ws, { kind: "owner", user: w.user }, sha256(`owner:${w.user}:${w.key}`), call, async (tx) =>
+      (await ownerOf(tx, ws, { user: w.user })) ? undefined : refuse("not_owner", "only the owner's own session starts this action"),
+    );
   }
 
   // D2, guarded on the deadline: the decision expires, its write is cancelled and the owner hears of it once.
@@ -424,7 +458,7 @@ export function createWrites(d: WriteDeps) {
     const origKey = z.string().nullable().parse(rows[0].origin_key);
     const actor: Actor = { kind: "user", user };
     await move(tx, ws, { id, state: "unknown", task_id: task }, { kind: "resolved", outcome }, actor);
-    // A system write has no run waiting on it; an attempt's run has two waits naming this write.
+    // A write with no attempt has no run waiting on it; an attempt's run has two waits naming this write.
     if (task && origKey) {
       await d.taskWaits.resumed(tx, task, "delivery_resolved");
       await d.engine.signal(tx, `${origKey}:delivery:${id}`, { outcome });
@@ -434,6 +468,6 @@ export function createWrites(d: WriteDeps) {
     return { id };
   }
 
-  return { toolStep, systemWrite, decide, resolveUnknown };
+  return { toolStep, systemWrite, ownerWrite, decide, resolveUnknown };
 }
 export type Writes = ReturnType<typeof createWrites>;

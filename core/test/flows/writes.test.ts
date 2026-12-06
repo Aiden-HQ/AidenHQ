@@ -23,7 +23,7 @@ async function setup(o: { access: "write" | "destructive"; signs?: string; revie
   let reviews = 0;
   const seen: Parameters<ReviewHook>[0][] = [];
   const review: ReviewHook = async (r) => (reviews++, seen.push(r), o.review ? o.review(r) : { decision: "approve", reason: "fine" });
-  w = await world({ executor: v.executor, review, ...(o.tools ? { tools: o.tools } : {}) });
+  w = await world({ executor: v.executor, review, systemTools: [{ tool: "summon.react" }], ...(o.tools ? { tools: o.tools } : {}) });
   const agent = await w.agent("mailer");
   await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'chat', 'send', $2, $3)", [w.ws, o.access, o.signs ?? null]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
@@ -162,6 +162,18 @@ test("a system write runs once and refuses tools off the allow-list", async () =
   expect(v.calls.length - before).toBe(1);
   expect(await w.core.writes.systemWrite(w.ws, { ...react, name: "post", tool: "send" })).toMatchObject({ kind: "refused", code: "not_allowed" });
   expect(v.calls.length - before).toBe(1);
+});
+
+test("an owner write needs an owner session and records owner authority", async () => {
+  const { v } = await setup({ access: "write" });
+  const create = { key: "setup:slack:create-app", connection: "chat", tool: "apps.create", args: { manifest: "{}" } };
+  const member = (await w.q("insert into core.users (workspace_id, email, name, role) values ($1, 'm@x.test', 'M', 'member') returning id", [w.ws]))[0].id;
+  expect(await w.core.writes.ownerWrite(w.ws, { ...create, user: member })).toMatchObject({ kind: "refused", code: "not_owner" });
+  expect(v.calls).toHaveLength(0);
+  expect(await w.core.writes.ownerWrite(w.ws, { ...create, user: w.owner.user })).toMatchObject({ kind: "ok" });
+  const [row] = await w.q("select authority, origin, state from core.writes where tool = 'apps.create'");
+  expect(row).toEqual({ authority: "owner", origin: { kind: "owner", user: w.owner.user }, state: "delivered" });
+  expect(v.calls).toHaveLength(1);
 });
 
 test("expired approval is refused at decide", async () => {
