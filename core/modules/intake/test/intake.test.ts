@@ -285,7 +285,10 @@ test("day 0 settles the newest items once and refuses a second take", async () =
   const item = (n: number) => ({ resource: "C1", id: `C1:17650000${String(n).padStart(2, "0")}.000100`, text: `ask ${n}`, at: new Date(Date.parse(T0) - n * 60_000).toISOString(), open: "ask", author: "U2" });
   expect(await tool(h, "intake_day0", { connection: "slack", found: 1, items: [item(1)] })).toEqual({ error: expect.stringContaining("no day 0 waiting for slack") });
   await sql(h, "insert into intake.day0 (connection, first) values ('slack', $1)", [T0]);
-  expect(await tool(h, "intake_day0", { connection: "slack", found: 2, items: [item(1), item(2)] })).toEqual({ ok: { queued: 2, set_aside: 0, more: 0 } });
+  // A message from after the source's first live event is the subscriber's, routed first: day 0 leaves it.
+  const live = { ...item(9), id: "C1:1765009999.000100", at: "2026-12-06T11:00:00.000Z" };
+  expect(await tool(h, "intake_day0", { connection: "slack", found: 3, items: [item(1), item(2), live] })).toEqual({ ok: { queued: 2, set_aside: 0, more: 0 } });
+  expect(await sql(h, "select 1 from intake.items where id like '%1765009999%'")).toEqual([]);
   expect((await sql(h, "select count(*)::int as n from intake.items where state = 'queued'"))[0]).toEqual({ n: 2 });
   expect(await tool(h, "intake_day0", { connection: "slack", found: 1, items: [item(3)] })).toEqual({ error: expect.stringContaining("already taken") });
 }, 60_000);

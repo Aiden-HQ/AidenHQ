@@ -195,10 +195,14 @@ async function day0(a: Record<string, unknown>, ctx: HostApi) {
   const list = day0Items(a.items);
   const found = Math.max(Number(a.found) || 0, list.length);
   return ctx.db.tx(async ({ query: q }) => {
-    const s = (await q("select done from day0 where connection = $1 for update", [connection])).rows[0];
+    const s = (await q("select done, first from day0 where connection = $1 for update", [connection])).rows[0];
     if (!s) fail(`Refused: Intake has no day 0 waiting for ${connection}.`);
     if (s?.done) fail(`Refused: ${connection}'s day 0 was already taken.`);
-    const newest = [...list].sort((x, y) => Date.parse(y.at) - Date.parse(x.at)).slice(0, DAY0_MAX);
+    // Day 0 is the history before the source's first live event; everything since reaches Intake through its subscriber,
+    // routed first (a summoned line held for its teammate).
+    const since = ms(s?.first);
+    const history = list.filter((i) => Date.parse(i.at) < since);
+    const newest = [...history].sort((x, y) => Date.parse(y.at) - Date.parse(x.at)).slice(0, DAY0_MAX);
     const evs: Ev[] = newest.map((i) => ({ connection, resource: i.resource.slice(0, 200), id: i.id.slice(0, 300), kind: "message", text: i.text.slice(0, 2000), at: i.at, ...(i.thread ? { thread: i.thread } : {}), ...(i.author ? { author: i.author } : {}), ...(i.author_name ? { author_name: i.author_name } : {}), ...(i.url ? { url: i.url } : {}), data: { day0: i.open } }));
     const b = await base(ctx, q, [connection]);
     const done = new Set((await q("select object from processed where object = any($1)", [evs.map(objectOf)])).rows.map((r) => String(r.object)));
@@ -211,7 +215,7 @@ async function day0(a: Record<string, unknown>, ctx: HostApi) {
       await settleItem(q, { ev, s: out, c, effects: false, owner: false });
       if (out.action === "judge" || out.action === "route") queued++;
     }
-    const more = Math.max(0, found - newest.length);
+    const more = Math.max(0, found - (list.length - history.length) - newest.length);
     await q("update day0 set done = now() where connection = $1", [connection]);
     if (more) await ctx.notify(`Intake's first look at ${connection} found ${found} open conversations from the last 7 days; it took the newest ${newest.length} (${queued} to judge) and left the other ${more} in the source.`, { urgency: "low" });
     return { queued, set_aside: newest.length - queued, more };
