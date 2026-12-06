@@ -60,8 +60,10 @@ the audit by hand instead.
 ## How a scan pass settles findings
 
 `scanner/src/scan.ts` matches the host's SBOMs against grype's database and keeps one `src_security` row per (target, package, version, vuln_id). A pass refreshes grype's
-database (a failure fails the pass: transient), then scans each target oldest-scanned first within a time budget. A target that can't be matched (bad SBOM, grype error) is an
-error `ingest_run` row and is skipped; database errors rethrow. A finding no longer matched in a target that scanned cleanly is marked `present = false`.
+database (a failure fails the pass: transient), then scans each target least-recently-attempted first within a time budget (`src_security.scan_attempt`), so a target that keeps
+failing does not hold its place at the front and starve the targets the budget never reached. A target that can't be matched (bad SBOM, grype error) is an
+error `ingest_run` row and is skipped; database errors rethrow. A fresh batch that scans no target cleanly is a total failure and records it on its own
+`ingest_run` pass row (one error, with the distinct skip reasons), so a watcher of that row never reads it as a clean pass; a pass that scanned any target has no such error. A finding no longer matched in a target that scanned cleanly is marked `present = false`.
 
 A batch is read through one handle on its directory: the host swaps `current/` between passes, so re-opening it per file could mix one generation's index with another's SBOMs.
 One target can list several SBOMs (two containers on one image index, or a configured tag naming what a container runs): they are reconciled as one inventory, and a failed
