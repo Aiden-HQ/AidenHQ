@@ -156,7 +156,9 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
   const effects: PendingEffect[] = [];
   switch (e.kind) {
     case "enqueue": {
-      const next = { ...p, revision: p.revision + 1n, dueAt: e.due < p.dueAt ? e.due : p.dueAt };
+      // Owed input keeps the earliest due time; the first input after everything was acked sets its own.
+      const owed = p.revision > p.acked;
+      const next = { ...p, revision: p.revision + 1n, dueAt: owed && p.dueAt < e.due ? p.dueAt : e.due };
       return spawnIfDue(abandonFailed(next, effects), e.now, effects);
     }
     case "due":

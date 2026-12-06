@@ -2,14 +2,16 @@ import { Cron } from "croner";
 import pg from "pg";
 import { z } from "zod";
 import { prune } from "../events/index.ts";
-import { AgentId, AttemptId, TaskId, WorkspaceId } from "../kinds/index.ts";
+import { AgentId, AttemptId, Authority, TaskId, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
+import { end } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
 import { applyPending, createTask, type W, type WorkDeps } from "./tasks.ts";
 
 const DAY = 86_400_000;
 const Key = z.object({ workspace_id: WorkspaceId, agent_id: AgentId, task_id: TaskId });
 const Orphan = Key.extend({ live_run: AttemptId });
+const RunRow = z.object({ fence: z.number(), authority: Authority });
 const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: z.object({ title: z.string(), body: z.string().default("") }), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable() });
 
 export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: number; owner?: Store } = {}) {
@@ -31,8 +33,11 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     );
     for (const r of orphans.rows.map((x) => Orphan.parse(x))) {
       await inWs(r.workspace_id, async (w) => {
-        await w.tx.query("update core.attempts set state = 'failed', why = 'engine retries exhausted', waiting = null, ended_at = $3 where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, r.live_run, now]);
-        await applyPending(w, { agent: r.agent_id, task: r.task_id }, { kind: "failed", run: r.live_run, now });
+        const run = await w.tx.query("select fence, authority from core.attempts where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, r.live_run]);
+        const a = RunRow.safeParse(run.rows[0]);
+        if (!a.success) return void (await applyPending(w, { agent: r.agent_id, task: r.task_id }, { kind: "failed", run: r.live_run, now }));
+        const ref = { ws: w.ws, agent: r.agent_id, task: r.task_id, attempt: r.live_run, fence: a.data.fence, authority: a.data.authority };
+        await end(w, ref, { state: "failed", why: "engine retries exhausted", actor: { kind: "system" } });
       });
     }
   };

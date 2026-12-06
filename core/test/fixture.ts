@@ -57,7 +57,10 @@ export async function world(o: { attests?: (c: string) => boolean; replyExpiryMs
     attempts: (task: TaskId) => q("select id, agent_id, state, spawn_key, handled, authority, why from core.attempts where task_id = $1 order by started_at", [task]),
     pending: async (agent: AgentId, task: TaskId) => (await q("select * from core.pending where agent_id = $1 and task_id = $2", [agent, task]))[0],
     events: (kind: string) => q("select * from events.log where kind = $1 order by position", [kind]),
-    steps: async (run: string): Promise<string[]> => (await q("select checkpoint_name from absurd.c_runs where task_id = $1 order by updated_at", [run])).map((r) => r.checkpoint_name),
+    steps: async (run: string): Promise<string[]> => {
+      await until("the engine run completes", async () => (await q("select state from absurd.t_runs where task_id = $1", [run]))[0]?.state === "completed");
+      return (await q("select checkpoint_name from absurd.c_runs where task_id = $1 order by updated_at", [run])).map((r) => r.checkpoint_name);
+    },
     settled: (task: TaskId, n = 1) => until(`${n} finished attempt(s)`, async () => (await q("select 1 from core.attempts where task_id = $1 and state <> 'running'", [task])).length >= n && true),
     async close() {
       await core.close();

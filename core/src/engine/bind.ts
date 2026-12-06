@@ -38,18 +38,21 @@ export type StepCtx = {
 export type Handler = {
   contract: number;
   run(input: unknown, ctx: StepCtx, spec: RunSpec): Promise<unknown>;
-  // Row P7, in the successor's spawn transaction: move whatever points at the old run to the successor.
-  replaced?(tx: Tx, old: string, successor: string): Promise<void>;
+  // Row P7, in the successor's spawn transaction: move whatever points at the old run to the successor. False means the
+  // old run no longer owns its work, and the successor is rolled back.
+  replaced?(tx: Tx, old: string, successor: string): Promise<boolean>;
 };
 
 export function handler<I>(o: {
   contract: number;
   input: z.ZodType<I>;
   run(input: I, ctx: StepCtx, spec: RunSpec): Promise<unknown>;
-  replaced?(tx: Tx, old: string, successor: string): Promise<void>;
+  replaced?(tx: Tx, old: string, successor: string): Promise<boolean>;
 }): Handler {
   return { ...o, run: (raw, ctx, spec) => o.run(o.input.parse(raw), ctx, spec) };
 }
+
+class Retired extends Error {}
 
 // Suspension, cancellation and fencing unwind through the handler; a catch must rethrow them untouched.
 export const isEngineControl = (err: unknown): boolean =>
@@ -94,11 +97,16 @@ export async function startEngine(store: Store, handlersFor: (engine: Engine) =>
       if (!claimed) throw new Error(`engine: run ${tctx.taskID} executed outside the wake loop`);
       const origKey = spec.origKey ?? spec.key;
       if (spec.contract !== h.contract) {
-        const successor = await store.tx(async (tx) => {
-          const id = await engine.spawn(tx, { ...spec, key: `${origKey}:c${h.contract}`, contract: h.contract, origKey });
-          await h.replaced?.(tx, tctx.taskID, id);
-          return id;
-        });
+        const successor = await store
+          .tx(async (tx) => {
+            const id = await engine.spawn(tx, { ...spec, key: `${origKey}:c${h.contract}`, contract: h.contract, origKey });
+            if (h.replaced && !(await h.replaced(tx, tctx.taskID, id))) throw new Retired();
+            return id;
+          })
+          .catch((err: unknown) => {
+            if (err instanceof Retired) return null;
+            throw err;
+          });
         return { incompatible: true, from: spec.contract, successor };
       }
       return h.run(spec.input, stepCtx(tctx, claimed, origKey), spec);

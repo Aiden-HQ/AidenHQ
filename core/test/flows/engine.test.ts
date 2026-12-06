@@ -118,7 +118,7 @@ test("incompatible contract is resolved, never dropped", async () => {
     job: {
       contract: 1,
       run: async (_i, ctx) => mark(d.store, `ran:${ctx.origKey}`),
-      replaced: async (_tx, old, successor) => void moved.push([old, successor]),
+      replaced: async (_tx, old, successor) => moved.push([old, successor]) > 0,
     },
   });
   const old = await d.store.tx((tx) => engine.spawn(tx, { kind: "job", key: "job:1", input: {}, contract: 0 }));

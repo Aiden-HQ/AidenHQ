@@ -97,6 +97,12 @@ describe("reducers", () => {
     expect(keys.slice(0, 2)).toEqual([`attempt:${A}:${T}:1`, `attempt:${A}:${T}:2`]);
   });
 
+  test("input after everything was acked keeps its own due time", () => {
+    const idle = { ...fresh, revision: 1n, acked: 1n };
+    const r = pendingStep(idle, { kind: "enqueue", due: at(100), now: at(0) });
+    expect([r.state.dueAt, kinds(r.effects)]).toEqual([at(100), []]);
+  });
+
   test("a stale finish is a no-op", () => {
     const p = pendingStep(fresh, { kind: "enqueue", due: t0, now: t0 }).state;
     expect(pendingStep(p, { kind: "finished", run: "someone-else", now: t0 })).toEqual({ state: p, effects: [] });

@@ -36,7 +36,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         const after = z.coerce.bigint().parse(locked.rows[0]?.position);
         const { rows } = await read(tx, s.workspace_id, after, { ...(s.kinds.length ? { kinds: s.kinds } : {}), ...(s.sources.length ? { sources: s.sources } : {}), limit: BATCH });
         for (const e of rows) {
-          if (e.actor.kind === "agent" && e.actor.agent === s.agent_id) continue;
+          // Attempt bookkeeping reaches only a subscription that names it, or two wildcard subscribers wake each other forever.
+          if ((e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.kind.startsWith("attempt."))) continue;
           const body = { kind: "event", position: e.position.toString(), source: e.source, event: e.kind, body: e.body };
           await enqueue(w, { agent: s.agent_id, task: s.task_id, key: `event:${e.position}`, input: { sender: e.actor, authority: await authorityFor(w, e.actor), body } });
         }

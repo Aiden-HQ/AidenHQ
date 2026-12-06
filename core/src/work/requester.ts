@@ -34,12 +34,13 @@ export async function requesterOf(w: W, task: TaskId): Promise<Route> {
   return { kind: "owner", fallthrough: true };
 }
 
-// Tells the requester once per key: the requesting agent gets keyed input, the settler its own keyed task, the owner a
-// notice (always for a failure, only as the last resort for a question).
+// Tells the requester once per key: the requesting agent gets keyed input, the settler its own keyed task. The owner gets
+// a notice when it is the last resort, or when it asked directly and the caller says so (a failure, not a question); a
+// failure an agent requester handles never pages the owner.
 export async function tellRequester(
   w: W,
   task: TaskId,
-  o: { key: string; item: string; title: string; body: unknown; by: Actor; authority: Authority; ownerNotice: "always" | "fallthrough" },
+  o: { key: string; item: string; title: string; body: unknown; by: Actor; authority: Authority; noticeDirectOwner: boolean },
 ): Promise<Requester> {
   const r = await requesterOf(w, task);
   const input = { sender: o.by, authority: o.authority, body: o.body };
@@ -59,7 +60,7 @@ export async function tellRequester(
       return { kind: "agent", agent: r.agent, task: settle };
     }
     case "owner":
-      if (o.ownerNotice === "always" || r.fallthrough) await emit(w, "notice.owner", { actor: o.by, task, body: o.body, sourceId: `notice.owner:${o.key}` });
+      if (o.noticeDirectOwner || r.fallthrough) await emit(w, "notice.owner", { actor: o.by, task, body: o.body, sourceId: `notice.owner:${o.key}` });
       return { kind: "owner" };
     default: {
       const never: never = r;
