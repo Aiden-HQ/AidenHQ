@@ -4,26 +4,30 @@ import { LABEL } from "./protocol.ts";
 
 export type Result = { exitCode: number | null; timedOut: boolean; stdout: string; stderr: string };
 
-export function exec(cmd: string, args: string[], o: { timeoutMs?: number } = {}): Promise<Result> {
+// `max` keeps only the last bytes of each stream, for output a box controls (its logs).
+export function exec(cmd: string, args: string[], o: { timeoutMs?: number; max?: number } = {}): Promise<Result> {
   return new Promise((resolve) => {
     const c = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "", timedOut = false;
     const t = setTimeout(() => ((timedOut = true), c.kill("SIGKILL")), o.timeoutMs ?? 60_000);
-    c.stdout.on("data", (d) => (stdout += d));
-    c.stderr.on("data", (d) => (stderr += d));
+    const keep = (s: string) => (o.max !== undefined && s.length > o.max ? s.slice(-o.max) : s);
+    c.stdout.on("data", (d) => (stdout = keep(stdout + d)));
+    c.stderr.on("data", (d) => (stderr = keep(stderr + d)));
     c.on("error", (e) => (clearTimeout(t), resolve({ exitCode: 1, timedOut: false, stdout, stderr: e.message })));
     c.on("close", (code) => (clearTimeout(t), resolve({ exitCode: timedOut ? null : code, timedOut, stdout, stderr })));
   });
 }
 
-export const docker = (args: string[], o: { timeoutMs?: number } = {}) => exec("docker", args, o);
+export const docker = (args: string[], o: { timeoutMs?: number; max?: number } = {}) => exec("docker", args, o);
 
 // The label names the launcher adds beside protocol.ts's: when a check or build must be killed, and what a build tags.
-export const EXTRA = { deadline: "aidenhq.deadline", tag: "aidenhq.tag" } as const;
+// `app` marks an app's own network (appnet.ts); `port` and `health` are where an app's health is probed.
+export const EXTRA = { deadline: "aidenhq.deadline", tag: "aidenhq.tag", app: "aidenhq.app", port: "aidenhq.port", health: "aidenhq.health" } as const;
 
 const Inspect = z.array(
   z.object({
     Name: z.string(),
+    RestartCount: z.number(),
     Config: z.object({ Labels: z.record(z.string(), z.string()).nullable() }),
     State: z.object({ Status: z.string(), ExitCode: z.number(), OOMKilled: z.boolean(), StartedAt: z.string(), FinishedAt: z.string() }),
   }),
@@ -39,6 +43,7 @@ export type Box = {
   state: "running" | "created" | "exited";
   exitCode: number | null;
   oom: boolean;
+  restarts: number;
   startedAt: string | null;
   finishedAt: string | null;
 };
@@ -72,6 +77,7 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
         state: created ? "created" : running ? "running" : "exited",
         exitCode: running || created ? null : x.State.ExitCode,
         oom: x.State.OOMKilled,
+        restarts: x.RestartCount,
         startedAt: stamp(x.State.StartedAt),
         finishedAt: running || created ? null : stamp(x.State.FinishedAt),
       } satisfies Box,
@@ -80,3 +86,4 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
 }
 
 export const removeBox = (name: string) => docker(["rm", "-f", "-v", name], { timeoutMs: 30_000 });
+

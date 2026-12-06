@@ -4,7 +4,9 @@
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadConfig } from "../../../src/config/index.ts";
 import { fileVault, type ModuleHost } from "../../../src/modhost/index.ts";
+import { startCore } from "../../../src/runtime/index.ts";
 import { world } from "../../../test/fixture.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { createApi } from "../service/src/api.ts";
@@ -42,20 +44,25 @@ async function hostWorld(o: { dirs: { official: string }; livenessMs: number; se
   const vaultDir = mkdtempSync(join(tmpdir(), "ahq-vault-"));
   writeFileSync(join(vaultDir, "agent_token_key"), "k".repeat(48), { mode: 0o600 });
   writeFileSync(join(vaultDir, "send_auth_key"), "send-auth-key-0123456789-0123456789", { mode: 0o600 });
-  const w = await world({
-    leaseSeconds: 300,
-    modules: {
-      dirs: o.dirs,
-      runDir: mkdtempSync(join(tmpdir(), "ahq-run-")),
-      vault: fileVault(vaultDir),
-      livenessMs: o.livenessMs,
-      serviceUrl: o.serviceUrl,
-      credentials: { headers: async () => undefined },
-    },
-  });
+  const modules = {
+    dirs: o.dirs,
+    runDir: mkdtempSync(join(tmpdir(), "ahq-run-")),
+    vault: fileVault(vaultDir),
+    livenessMs: o.livenessMs,
+    serviceUrl: o.serviceUrl,
+    credentials: { headers: async () => undefined },
+  };
+  const w = await world({ leaseSeconds: 300, modules });
   const host: ModuleHost | undefined = w.core.modules;
   if (!host) throw new Error("the module host did not start");
-  return { ...w, host, vault: { dir: vaultDir, vault: fileVault(vaultDir), put: () => undefined }, runDir: "" };
+  // A second core on the same database and module dirs: what a restart loads. The caller closes it.
+  const restart = () =>
+    startCore(loadConfig({ DATABASE_URL: w.db.url }), {
+      body: async () => ({}),
+      secret: () => "test-secret-0123456789-0123456789-0123456789",
+      modules: { ...modules, runDir: mkdtempSync(join(tmpdir(), "ahq-run-")), ws: w.ws },
+    });
+  return { ...w, host, vault: { dir: vaultDir, vault: fileVault(vaultDir), put: () => undefined }, runDir: modules.runDir, restart };
 }
 
 export type Seen = { method: string; path: string; fields: string[] };
