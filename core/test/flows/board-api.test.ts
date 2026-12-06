@@ -1,0 +1,582 @@
+import { afterEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { indexTask, InputError, laneOf, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
+import { prune } from "../../src/events/index.ts";
+import { AgentId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
+import { close, createTask, type AttemptCtx } from "../../src/work/index.ts";
+import type { Executor, ReviewHook } from "../../src/writes/index.ts";
+import { boardWorld, type BoardWorld } from "../board-fixture.ts";
+import { until } from "../until.ts";
+
+let w: BoardWorld | undefined;
+const gates: (() => void)[] = [];
+afterEach(async () => {
+  for (const g of gates.splice(0)) g();
+  await w?.close();
+  w = undefined;
+});
+const open = async (o: Parameters<typeof boardWorld>[0] = {}) => (w = await boardWorld(o));
+const gate = () => {
+  const g = Promise.withResolvers<void>();
+  gates.push(g.resolve);
+  return g;
+};
+const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
+
+// A destructive tool that the reviewer escalates: its pending decision is an owner card.
+async function cardWorld(extra: { execute?: Executor["execute"]; ports?: Parameters<typeof boardWorld>[0] extends infer T ? (T extends { ports?: infer P } ? P : never) : never } = {}) {
+  const calls: unknown[] = [];
+  const executor: Executor = { execute: extra.execute ?? (async (c) => (calls.push(c.args), { outcome: "delivered", result: { id: "m1" } })) };
+  const review: ReviewHook = async () => ({ decision: "escalate", reason: "deletes data" });
+  const x = await open({ executor, review, ...(extra.ports ? { ports: extra.ports } : {}) });
+  const agent = await x.agent("mailer");
+  await x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'destructive')", [x.ws]);
+  await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [x.ws, agent]);
+  x.bodies.set(agent, async (a: AttemptCtx) => {
+    await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello" } });
+    return {};
+  });
+  const task = await x.task(agent, { title: "Send the note" });
+  const decision = await until("a pending decision", async () => (await x.q("select * from core.decisions where task_id = $1", [task]))[0]);
+  return { x, agent, task, decision, calls };
+}
+
+test("laneOf covers the five lanes, and a wait on another agent is blocked, not the owner's", () => {
+  const open = { status: "open" as const, needsOwner: false };
+  expect(laneOf(open, { owed: true }, { state: "running" }, 0)).toBe("working");
+  expect(laneOf({ status: "waiting_owner", needsOwner: true }, null, { state: "running" }, 0)).toBe("needs_you");
+  expect(laneOf({ status: "waiting_owner", needsOwner: false }, null, { state: "running" }, 0)).toBe("blocked");
+  expect(laneOf(open, null, null, 2)).toBe("blocked");
+  expect(laneOf(open, { owed: true }, null, 0)).toBe("queued");
+  expect(laneOf({ status: "done", needsOwner: false }, null, null, 0)).toBe("done_today");
+});
+
+test("needs you holds asks, cards, people waiting and failed work, newest first, snoozes excluded", async () => {
+  const { x, task: cardTask } = await cardWorld();
+  const scout = await x.agent("scout");
+  // The owner's other agent-asks: one waits on the owner, one on another agent (never the owner's).
+  const ask = await x.tx((t) => createTask(t, { title: "Which vendor?", assignee: { agent: scout }, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r1", wait: "o:reply:q", requester: { kind: "owner" } } }));
+  await x.tx((t) => createTask(t, { title: "Child waits on parent", assignee: { agent: scout }, parent: ask, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r2", wait: "o:reply:p", requester: { kind: "agent", agent: scout, task: ask } } }));
+  const people = await x.call("POST", "/api/tasks", { input: { title: "Reply to Dana", assignee: "me", labels: ["needs-response"] } });
+  const waitingOn = await x.call("POST", "/api/tasks", { input: { title: "Legal review", assignee: "me", labels: ["waiting-on"] } });
+  expect([people.status, waitingOn.status]).toEqual([200, 200]);
+  // Failed work on an owner-created task.
+  const broken = await x.agent("broken");
+  x.bodies.set(broken, async () => Promise.reject(new Error("boom")));
+  const failedTask = await x.task(broken, { title: "Doomed" });
+  await until("failed work", async () => (await x.pending(broken, failedTask))?.failed_rev !== null && (await x.pending(broken, failedTask))?.live_run === null);
+
+  const home = await x.call("GET", "/api/home");
+  expect(home.status).toBe(200);
+  const rows = z.object({ needs: z.object({ total: z.number(), rows: z.array(z.object({ kind: z.string(), task: z.object({ id: z.string() }).nullable() })) }) }).parse(home.body).needs;
+  expect(new Set(rows.rows.map((r) => r.kind))).toEqual(new Set(["answer", "approval", "open", "failed"]));
+  expect(rows.total).toBe(4);
+  // Newest first: the failed task's attempt ended last, the ask was filed before the owner's own task and the card.
+  const order = rows.rows.map((r) => r.kind);
+  expect(order[0]).toBe("failed");
+  expect(order.indexOf("open")).toBeLessThan(order.indexOf("answer"));
+  expect(rows.rows.find((r) => r.kind === "answer")?.task?.id).toBe(ask);
+  expect(rows.rows.some((r) => r.task?.id === cardTask && r.kind !== "approval")).toBe(false);
+  expect(home.body).toMatchObject({ waiting: { total: 1 }, greeting: { needs: 4 } });
+
+  // A snooze hides one row until its time.
+  const waitingId = z.object({ id: z.string() }).parse(waitingOn.body).id;
+  for (const ref of [`task:${ask}`, `task:${waitingId}`]) await x.q("insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, now() + interval '1 hour')", [x.ws, x.ownerId, ref]);
+  const after = await x.call("GET", "/api/home");
+  expect(after.body).toMatchObject({ needs: { total: 3 }, waiting: { total: 0, rows: [] } });
+});
+
+test("since clamps to retention", async () => {
+  const x = await open();
+  const agent = await x.agent("scout");
+  const t = await x.task(agent);
+  await x.tx((c) => close(c, t, "done", x.owner));
+  const fresh = await x.call("GET", "/api/home");
+  expect(fresh.body).toMatchObject({ since: { clamped: false, total: 1, items: [{ kind: "done" }] } });
+  // The user has seen everything: nothing new, still not clamped.
+  const head = (await x.q("select position from events.heads where workspace_id = $1", [x.ws]))[0].position;
+  await x.q("insert into core.user_seen (workspace_id, user_id, position) values ($1, $2, $3)", [x.ws, x.ownerId, head]);
+  expect((await x.call("GET", "/api/home")).body).toMatchObject({ since: { clamped: false, total: 0, items: [] } });
+  // Every event in the window is pruned: a seen position below the watermark is clamped and claims no count of zero.
+  await x.q("delete from core.user_seen");
+  expect(await prune(x.core.store, x.ws, new Date(Date.now() + 60_000))).toBeGreaterThan(0);
+  const pruned = (await x.q("select pruned_through from events.heads where workspace_id = $1", [x.ws]))[0].pruned_through;
+  expect(BigInt(pruned)).toBeGreaterThanOrEqual(BigInt(head));
+  const clamped = await x.call("GET", "/api/home");
+  expect(clamped.body).toMatchObject({ since: { clamped: true, total: null, items: [], from: String(pruned) } });
+});
+
+test("delegated lanes, one fixture per lane", async () => {
+  const x = await open();
+  const worker = await x.agent("worker");
+  const asker = await x.agent("asker");
+  const parent = await x.agent("parent");
+  const kid = await x.agent("kid");
+  const later = await x.agent("later");
+  const finisher = await x.agent("finisher");
+  const g = gate();
+  x.bodies.set(worker, async () => (await g.promise, {}));
+  const working = await x.task(worker, { title: "working" });
+  await until("a running attempt", async () => (await x.attempts(working)).find((a) => a.state === "running"));
+  const needsYou = await x.tx((t) => createTask(t, { title: "needs", assignee: { agent: asker }, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r1", wait: "o:reply:q", requester: { kind: "owner" } } }));
+  const blocked = await x.task(parent, { title: "blocked" });
+  await x.settled(blocked);
+  await x.task(kid, { title: "child", parent: blocked });
+  const queued = await x.tx((t) => createTask(t, { title: "queued", assignee: { agent: later }, by: x.owner, authority: "owner", due: new Date(Date.now() + 3_600_000) }));
+  const finished = await x.task(finisher, { title: "finished" });
+  await x.settled(finished);
+  await x.tx((c) => close(c, finished, "done", x.owner));
+
+  const board = z.object({ work: z.array(z.object({ id: z.string(), lane: z.string(), failed: z.boolean() })) }).parse((await x.call("GET", "/api/board")).body);
+  const laneOfTask = (id: TaskId) => board.work.find((c) => c.id === id)?.lane;
+  expect([working, needsYou, blocked, queued, finished].map(laneOfTask)).toEqual(["working", "needs_you", "blocked", "queued", "done_today"]);
+});
+
+test("assign stops the previous run and the new agent gets the note", async () => {
+  const x = await open();
+  const a = await x.agent("first");
+  const b = await x.agent("second");
+  const g = gate();
+  x.bodies.set(a, async () => (await g.promise, {}));
+  const t = await x.task(a, { title: "Pick a colour" });
+  await until("the first agent running", async () => (await x.attempts(t)).find((r) => r.state === "running"));
+  const res = await x.call("POST", "/api/tasks/:id/assign", { params: { id: t }, input: { to: b, note: "use the blue one" } });
+  expect(res.status).toBe(200);
+  expect((await x.attempts(t)).find((r) => r.agent_id === a)?.state).toBe("superseded");
+  const bodies = (agent: AgentId) => x.q("select body from core.inputs where task_id = $1 and agent_id = $2 order by revision", [t, agent]);
+  expect((await bodies(b)).map((r) => r.body.kind)).toEqual(["assigned", "comment"]);
+  expect((await bodies(b))[1].body.body).toBe("use the blue one");
+  expect(await bodies(a)).toHaveLength(1);
+  await until("the new agent to run", async () => x.calls.get(b));
+});
+
+test("stale base reaches the web with subject, value and rev", async () => {
+  const x = await open();
+  const save = (value: number) => x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "spend_day_usd" }, value, base: 0 }] } });
+  expect(await save(70)).toMatchObject({ status: 200, body: { rev: { "setting:spend_day_usd": 1 } } });
+  const second = await save(90);
+  expect(second.status).toBe(409);
+  expect(second.body).toMatchObject({ code: "stale_base", subject: "setting:spend_day_usd", value: 70, rev: 1 });
+  // A missing value is refused, never read as a reset.
+  await expect(x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "spend_day_usd" }, base: 1 }] } })).rejects.toThrow();
+});
+
+test("settings: read, undo and history, and a page may touch only its own keys", async () => {
+  const x = await open({ ports: { pages: { keysOf: (_ws, page) => (page === "costs" ? ["spend_day_usd"] : undefined) } } });
+  const saved = await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "spend_day_usd" }, value: 80, base: 0 }] } });
+  const read = await x.call("GET", "/api/settings", { input: { scope: "core" } });
+  expect(read.body).toMatchObject({ rows: expect.arrayContaining([expect.objectContaining({ key: "setting:spend_day_usd", value: 80, rev: 1, overridden: true, active: true })]), revisions: [{ via: "board", by: { name: "You" } }] });
+  const revision = z.object({ revision: z.string() }).parse(saved.body).revision;
+  expect((await x.call("POST", "/api/settings/undo", { input: { revision } })).status).toBe(200);
+  expect((await x.call("POST", "/api/settings/undo", { input: { revision } })).status).toBe(409);
+  const hist = await x.call("GET", "/api/settings/revisions", { input: { subject: "setting:spend_day_usd" } });
+  expect(z.object({ revisions: z.array(z.object({ undoes: z.string().nullable() })) }).parse(hist.body).revisions.map((r) => r.undoes !== null)).toEqual([true, false]);
+  const outside = await x.call("POST", "/api/settings", { input: { page: "costs", changes: [{ subject: { kind: "setting", key: "task_usd" }, value: 5, base: 0 }] } });
+  expect(outside).toMatchObject({ status: 422, body: { code: "outside_page" } });
+  expect((await x.call("POST", "/api/settings", { input: { page: "nope", changes: [{ subject: { kind: "setting", key: "task_usd" }, value: 5, base: 0 }] } })).body).toMatchObject({ code: "unknown_page" });
+});
+
+test("a scope's history and host state survive activity on other settings", async () => {
+  const x = await open();
+  const saved = await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "timezone" }, value: "Asia/Dubai", base: 0 }] } });
+  const revision = z.object({ revision: z.string() }).parse(saved.body).revision;
+  await x.q("update core.revisions set host_state = 'failed' where id = $1", [revision]);
+  // Newer revisions of a subject outside the core scope, past the history's page.
+  await x.q(
+    `with r as (insert into core.revisions (workspace_id, id, by, authority, via) select $1, gen_random_uuid(), '{"kind":"user"}', 'owner', 'board' from generate_series(1, 250) returning id)
+     insert into core.revision_changes (workspace_id, revision_id, subject_key, subject, after, before_inherited, rev) select $1, id, 'setting:elsewhere', '{"kind":"setting","key":"elsewhere"}', '1', true, 1 from r`,
+    [x.ws],
+  );
+  const read = z.object({ rows: z.array(z.object({ key: z.string(), host: z.string().optional() }).loose()), revisions: z.array(z.object({ id: z.string() }).loose()) }).parse((await x.call("GET", "/api/settings", { input: { scope: "core" } })).body);
+  expect(read.rows.find((r) => r.key === "setting:timezone")?.host).toBe("failed");
+  expect(read.revisions.map((r) => r.id)).toEqual([revision]);
+});
+
+test("a conditional setting reads active once its condition holds", async () => {
+  const x = await open();
+  const active = async () => {
+    const r = await x.call("GET", "/api/settings", { input: { scope: "core" } });
+    return z.object({ rows: z.array(z.object({ key: z.string(), active: z.boolean() })) }).parse(r.body).rows.find((row) => row.key === "setting:oidc_issuer")?.active;
+  };
+  expect(await active()).toBe(false);
+  expect((await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "login" }, value: "oidc", base: 0 }] } })).status).toBe(200);
+  expect(await active()).toBe(true);
+});
+
+test("today's cost is the owner's ledger day, compared with the day before", async () => {
+  const x = await open();
+  // Charged an hour ago but stamped on yesterday's ledger day (just before the owner's midnight): not today's.
+  const today = new Date().toISOString().slice(0, 10);
+  await x.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd, at, day) values ($1, 'k1', 's', 'settled', 2, now() - interval '1 hour', $2::date - 1)", [x.ws, today]);
+  await x.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd, day) values ($1, 'k2', 's', 'settled', 0.5, $2::date)", [x.ws, today]);
+  const costs = await x.call("GET", "/api/costs");
+  expect(costs.body).toMatchObject({ overview: { today: { usd: 0.5, calls: 1, prev: 2 } } });
+});
+
+test("Run now is idempotent per click", async () => {
+  const x = await open();
+  const agent = await x.agent("reporter");
+  const template = await x.task(agent, { title: "Daily report" });
+  await x.settled(template);
+  const rec = await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "0 9 * * *", tz: "UTC" } });
+  const schedule = z.object({ schedule: z.string() }).parse(rec.body).schedule;
+  const run = (request: string) => x.call("POST", "/api/schedules/:id/run", { params: { id: schedule }, input: { request } });
+  const click = randomUUID();
+  const first = z.object({ task: z.string() }).parse((await run(click)).body).task;
+  expect(z.object({ task: z.string() }).parse((await run(click)).body).task).toBe(first);
+  expect(await x.q("select 1 from core.tasks where title = 'Daily report' and id <> $1", [template])).toHaveLength(1);
+  expect(await x.q("select 1 from core.inputs where task_id = $1", [first])).toHaveLength(1);
+  const second = z.object({ task: z.string() }).parse((await run(randomUUID())).body).task;
+  expect(second).not.toBe(first);
+  expect(await x.q("select 1 from core.inputs where task_id = $1", [second])).toHaveLength(1);
+  expect(await x.q("select 1 from core.tasks where title = 'Daily report'")).toHaveLength(3);
+  expect((await run(randomUUID())).status).toBe(200);
+  expect((await x.call("POST", "/api/schedules/:id/run", { params: { id: randomUUID() }, input: { request: randomUUID() } })).status).toBe(404);
+
+  // The schedule's own rules hold on create and on change: no more often than every 15 minutes, and a real zone.
+  expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "* * * * *", tz: "UTC" } })).body).toMatchObject({ code: "invalid" });
+  expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "0 9 * * *", tz: "Nowhere/Land" } })).body).toMatchObject({ code: "invalid" });
+  // A second call changes the existing schedule through its settings subjects, as any save does.
+  expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "30 7 * * 1", tz: "Asia/Dubai" } })).body).toMatchObject({ schedule });
+  expect((await x.q("select cron, tz from core.schedules where id = $1", [schedule]))[0]).toEqual({ cron: "30 7 * * 1", tz: "Asia/Dubai" });
+  expect((await x.call("GET", "/api/settings/revisions", { input: { subject: `schedule:${schedule}:cron` } })).body).toMatchObject({ revisions: [{ via: "board" }] });
+});
+
+test("a task's fields go through plan, and a refused field leaves no task behind", async () => {
+  const x = await open();
+  const before = (await x.q("select count(*)::int as n from core.tasks"))[0].n;
+  expect((await x.call("POST", "/api/tasks", { input: { title: "Blank label", assignee: "me", labels: [" "] } })).body).toMatchObject({ code: "bad_label" });
+  expect((await x.q("select count(*)::int as n from core.tasks"))[0].n).toBe(before);
+  const ok = await x.call("POST", "/api/tasks", { input: { title: "Planned", assignee: "me", bucket: "later", labels: ["ops"], priority: "urgent" } });
+  expect(ok.status).toBe(200);
+  expect((await x.q("select bucket, labels, priority from core.tasks where title = 'Planned'"))[0]).toEqual({ bucket: "later", labels: ["ops"], priority: "urgent" });
+  expect((await x.q("select name from core.labels"))).toEqual([{ name: "ops" }]);
+});
+
+test("Home with its ports: Get started and today, and a failing calendar is left out", async () => {
+  let calendar: "ok" | "down" = "ok";
+  const x = await open({
+    ports: {
+      status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: ["gmail"] }) },
+      today: { today: async () => (calendar === "down" ? Promise.reject(new Error("calendar down")) : { timezone: "Asia/Dubai", events: [{ id: "e1", start: "2026-12-06T09:00:00.000Z", title: "Standup", all_day: false }] }) },
+    },
+  });
+  await x.agent("scout");
+  const mailer = await x.agent("mailer");
+  await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'gmail', 'read')", [x.ws, mailer]);
+  const home = await x.call("GET", "/api/home");
+  expect(home.body).toMatchObject({
+    today: { timezone: "Asia/Dubai", events: [{ title: "Standup" }] },
+    getStarted: { phase: "open", steps: [{ id: "model", state: "done" }, { id: "teammate", state: "todo" }, { id: "reach", state: "todo" }], teammate: { key: "mailer" } },
+  });
+  calendar = "down";
+  const down = await x.call("GET", "/api/home");
+  expect("today" in (down.body as object)).toBe(false);
+  expect(down.status).toBe(200);
+});
+
+// A fake of phase 4's source functions: dispositions held in memory, behaving as Q5 and Q6 describe.
+function fakeSources() {
+  const log: string[] = [];
+  const hits: WhyHit[] = [{ outcome: "poison", at: new Date().toISOString(), scope: null, subscription: "sub-1", position: "7", detail: "handler threw", resolved: false }];
+  const port: SourcesPort = {
+    async whyNot() {
+      return hits;
+    },
+    async resync(_ws, source, account, scope) {
+      log.push(`resync:${source}/${account}/${scope}`);
+    },
+    async resyncSubscription(_tx, _ws, sub) {
+      log.push(`resync:${sub}`);
+      return undefined;
+    },
+    async replay(_tx, _ws, sub, position) {
+      log.push(`replay:${sub}:${position}`);
+      hits.push({ outcome: "replayed", at: new Date().toISOString(), scope: null, subscription: sub, position: String(position), detail: null, resolved: true });
+      return undefined;
+    },
+  };
+  return { port, log, hits };
+}
+
+test("a poisoned event replays from the Board", async () => {
+  const s = fakeSources();
+  const x = await open({ ports: { sources: s.port } });
+  const why = await x.call("GET", "/api/why", { input: { q: "handler" } });
+  const poison = z.object({ hits: z.array(z.object({ outcome: z.string(), subscription: z.string().nullable(), position: z.string().nullable() })) }).parse(why.body).hits.find((h) => h.outcome === "poison");
+  expect(poison).toMatchObject({ subscription: "sub-1", position: "7" });
+  const res = await x.call("POST", "/api/subscriptions/:id/replay", { params: { id: "sub-1" }, input: { position: "7" } });
+  expect(res.status).toBe(200);
+  expect(s.log).toEqual(["replay:sub-1:7"]);
+  expect((await x.call("GET", "/api/why", { input: { q: "handler" } })).body).toMatchObject({ hits: expect.arrayContaining([expect.objectContaining({ outcome: "replayed", resolved: true })]) });
+  expect((await x.call("POST", "/api/subscriptions/:id/replay", { params: { id: "sub-1" }, input: { position: "7" }, user: null })).status).toBe(403);
+});
+
+test("a subscription past retention resyncs from the Board", async () => {
+  const s = fakeSources();
+  const x = await open({ ports: { sources: s.port } });
+  const agent = await x.agent("watcher");
+  await x.tx((c) => createTask(c, { title: "t", assignee: { agent }, by: x.owner, authority: "owner" }));
+  const sub = (await x.q("insert into core.subscriptions (workspace_id, agent_id, kinds, position) values ($1, $2, '{task.*}', 0) returning id", [x.ws, agent]))[0].id;
+  await prune(x.core.store, x.ws, new Date(Date.now() + 60_000));
+  const attention = z.object({ attention: z.object({ behind: z.array(z.object({ id: z.string(), agent: z.object({ key: z.string(), name: z.string() }) })) }) }).parse((await x.call("GET", "/api/agents")).body).attention;
+  expect(attention.behind).toEqual([expect.objectContaining({ id: sub, agent: { key: "watcher", name: "watcher" } })]);
+  expect((await x.call("POST", "/api/subscriptions/:id/resync", { params: { id: sub } })).status).toBe(200);
+  expect((await x.call("POST", "/api/sources/:source/:account/:scope/resync", { params: { source: "gmail", account: "me", scope: "inbox" } })).status).toBe(200);
+  expect(s.log).toEqual([`resync:${sub}`, "resync:gmail/me/inbox"]);
+});
+
+test("without the sources port the routes refuse rather than guess", async () => {
+  const x = await open();
+  expect((await x.call("GET", "/api/why", { input: { q: "x" } })).body).toMatchObject({ code: "not_wired" });
+});
+
+test("the owner decides a card and resolves an unknown delivery from the Board", async () => {
+  const { x, task, decision, calls } = await cardWorld();
+  const list = await x.call("GET", "/api/writes", { input: { pending: "true" } });
+  expect(list.body).toMatchObject({ rows: [{ connection: "chat", tool: "send", state: "awaiting_decision", decision: { id: decision.id, state: "pending" }, decidedBy: null }] });
+  const wrong = await x.call("POST", "/api/decisions/:id/decide", { params: { id: decision.id }, input: { digest: "not-it", decision: "approve" } });
+  expect(wrong).toMatchObject({ status: 422, body: { code: "digest_mismatch" } });
+  const right = await x.call("POST", "/api/decisions/:id/decide", { params: { id: decision.id }, input: { digest: decision.digest, decision: "approve" } });
+  expect(right).toMatchObject({ status: 200, body: { id: decision.id, state: "approved" } });
+  await until("the write to land", async () => (await x.q("select 1 from core.writes where task_id = $1 and state = 'delivered'", [task]))[0]);
+  expect(calls).toHaveLength(1);
+  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
+  const why = await x.call("GET", "/api/writes/:id", { params: { id: write } });
+  expect(why.body).toMatchObject({ decider: { kind: "owner" }, review: { note: "deletes data" }, request: { connection: "chat", tool: "send", args: { untrusted: true } } });
+  expect((await x.call("POST", "/api/decisions/:id/decide", { params: { id: decision.id }, input: { digest: decision.digest, decision: "approve" } })).body).toMatchObject({ code: "not_pending" });
+  expect((await x.call("POST", "/api/writes/:id/resolve", { params: { id: write }, input: { outcome: "failed" } })).body).toMatchObject({ code: "not_unknown" });
+});
+
+test("an explanation carries the whole digest-bound request, a long one marked partial until read in full", async () => {
+  const { x, task } = await cardWorld();
+  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
+  const long = "x".repeat(5000);
+  // As a module's prepare and render would have stored them.
+  await x.q("update core.writes set account = 'work', args = $2, rendered = $3 where id = $1", [write, JSON.stringify({ text: long }), JSON.stringify({ body: `Hi, ${long}` })]);
+  const Request = z.object({ request: z.object({ account: z.string().nullable(), args: z.object({ text: z.string() }), rendered: z.object({ text: z.string() }).nullable(), partial: z.boolean() }) });
+  const preview = Request.parse((await x.call("GET", "/api/writes/:id", { params: { id: write } })).body).request;
+  expect(preview.account).toBe("work");
+  expect(preview.partial).toBe(true);
+  expect(preview.args.text.length).toBeLessThan(long.length);
+  expect(preview.rendered?.text.startsWith("{")).toBe(true);
+  const whole = Request.parse((await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } })).body).request;
+  expect(whole.partial).toBe(false);
+  expect(JSON.parse(whole.args.text)).toEqual({ text: long });
+  expect(JSON.parse(whole.rendered?.text ?? "")).toEqual({ body: `Hi, ${long}` });
+});
+
+test("a write the reviewer rejected is explained as refused, with its reason", async () => {
+  const x = await open({ executor: { execute: async () => ({ outcome: "delivered", result: {} }) }, review: async () => ({ decision: "reject", reason: "it deletes the inbox" }) });
+  const agent = await x.agent("mailer");
+  await x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'destructive')", [x.ws]);
+  await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [x.ws, agent]);
+  x.bodies.set(agent, async (a: AttemptCtx) => {
+    await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello" } });
+    return {};
+  });
+  const task = await x.task(agent, { title: "Send the note" });
+  const write = (await until("a refused write", async () => (await x.q("select id from core.writes where task_id = $1 and state = 'refused'", [task]))[0])).id;
+  const r = await x.call("GET", "/api/writes/:id", { params: { id: write } });
+  const e = z.object({ decider: z.object({ kind: z.string() }), path: z.array(z.string()), review: z.object({ note: z.string() }).nullable() }).parse(r.body);
+  expect(e.path.some((p) => /approved/.test(p))).toBe(false);
+  expect(e.decider.kind).toBe("none");
+  expect(e.review?.note).toBe("it deletes the inbox");
+});
+
+test("an unknown delivery is resolved from the Board", async () => {
+  const { x, task, decision } = await cardWorld({ execute: async () => ({ outcome: "unknown", why: "timed out after sending" }) });
+  await x.call("POST", "/api/decisions/:id/decide", { params: { id: decision.id }, input: { digest: decision.digest, decision: "approve" } });
+  const write = (await until("an unknown write", async () => (await x.q("select id from core.writes where task_id = $1 and state = 'unknown'", [task]))[0])).id;
+  // A self-task holds the delivery for the owner (as a detached send does): Home hands it back as a delivery row.
+  const holder = await x.agent("holder");
+  await x.tx((c) => createTask(c, { title: "Delivery unknown", assignee: { agent: holder }, by: x.owner, authority: "owner", waiting: { kind: "delivery", wait: `write:${write}:delivery`, write: WriteId.parse(write) } }));
+  expect((await x.call("GET", "/api/home")).body).toMatchObject({ needs: { rows: expect.arrayContaining([expect.objectContaining({ kind: "delivery", write })]) } });
+  expect((await x.call("POST", "/api/writes/:id/resolve", { params: { id: write }, input: { outcome: "delivered" } })).body).toMatchObject({ id: write });
+  expect((await x.q("select state from core.writes where id = $1", [write]))[0].state).toBe("delivered");
+});
+
+test("task mutations: create, comment, close, reopen, attach, retry, chat; only the owner", async () => {
+  const x = await open();
+  const agent = await x.agent("helper");
+  const created = await x.call("POST", "/api/tasks", { input: { title: "Plan the offsite", assignee: agent, labels: ["trip"], priority: "high" } });
+  const id = z.object({ id: z.string(), identifier: z.string() }).parse(created.body);
+  expect(id.identifier).toMatch(/^T-\d+$/);
+  const mine = z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title: "Book flights", assignee: "me", planOn: "2020-01-01" } })).body).id;
+  const board = await x.call("GET", "/api/board");
+  expect(board.body).toMatchObject({ buckets: { today: [{ id: mine, scheduled: { date: "2020-01-01" } }] } });
+  expect((await x.call("POST", "/api/tasks", { input: { title: "x", assignee: randomUUID() } })).body).toMatchObject({ code: "unknown_agent" });
+
+  expect((await x.call("POST", "/api/tasks/:id/comments", { params: { id: id.id }, input: { body: "Start with venues" } })).status).toBe(200);
+  const file = Buffer.from("hello").toString("base64");
+  const att = z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks/:id/attachments", { params: { id: id.id }, input: { name: "a.txt", mime: "text/plain", data: file } })).body);
+  const raw = x.routes.find((r) => "raw" in r && r.path === "/api/tasks/:id/attachments/:file");
+  const dl = await (raw && "raw" in raw ? raw.raw(new Request("http://t/"), { ws: x.ws, user: x.ownerId, via: "board", params: { id: id.id, file: att.id }, req: new Request("http://t/") }) : Promise.reject(new Error("no download route")));
+  expect([dl.status, await dl.text(), dl.headers.get("content-disposition")?.startsWith("attachment")]).toEqual([200, "hello", true]);
+  const issue = await x.call("GET", "/api/tasks/:id", { params: { id: id.id } });
+  expect(issue.body).toMatchObject({ labels: [{ name: "trip" }], priority: "high", comments: [{ body: "Start with venues", author: { kind: "me" }, untrusted: false }], files: [{ name: "a.txt", size: 5 }] });
+
+  await x.settled(id.id as TaskId);
+  expect((await x.call("POST", "/api/tasks/:id/close", { params: { id: id.id }, input: { as: "done" } })).status).toBe(200);
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: id.id } })).body).toMatchObject({ status: "done" });
+  expect((await x.call("POST", "/api/tasks/:id/reopen", { params: { id: id.id } })).status).toBe(200);
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: id.id } })).body).toMatchObject({ status: "open" });
+  expect((await x.call("POST", "/api/tasks/:id/retry", { params: { id: id.id } })).body).toMatchObject({ code: "not_failed" });
+  // Assigning an owner task to an agent and back keeps the bucket rule.
+  expect((await x.call("POST", "/api/tasks/:id/assign", { params: { id: mine }, input: { to: agent } })).status).toBe(200);
+  expect((await x.call("POST", "/api/tasks/:id/assign", { params: { id: mine }, input: { to: "me" } })).status).toBe(200);
+
+  // Retry: failed work on a task the owner made.
+  const broken = await x.agent("broken");
+  x.bodies.set(broken, async () => Promise.reject(new Error("boom")));
+  const failed = await x.task(broken, { title: "Doomed" });
+  await until("failed work", async () => (await x.pending(broken, failed))?.failed_rev !== null && (await x.pending(broken, failed))?.live_run === null);
+  expect((await x.call("POST", "/api/tasks/:id/retry", { params: { id: failed } })).status).toBe(200);
+
+  // Chat: the owner's comment on the agent's chat task; none yet means a clear refusal.
+  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } })).body).toMatchObject({ code: "no_chat" });
+  await x.q("update core.agents set chat_task = $2 where id = $1", [agent, id.id]);
+  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } })).status).toBe(200);
+  expect((await x.call("GET", "/api/agents/:key/chats", { params: { key: "helper" } })).body).toMatchObject({ current: id.id, earlier: [] });
+
+  // Every mutation is the owner's.
+  const member = (await x.q("insert into core.users (workspace_id, email, name, role) values ($1, 'm@x.test', 'M', 'member') returning id", [x.ws]))[0].id;
+  for (const user of [null, member]) {
+    const r = await x.call("POST", "/api/tasks", { input: { title: "nope", assignee: "me" }, user: user === null ? null : UserId.parse(user) });
+    expect(r).toMatchObject({ status: 403, body: { code: "not_owner" } });
+  }
+});
+
+test("every route's output parses with its contract", async () => {
+  const { x, task } = await cardWorld();
+  const comment = await x.call("POST", "/api/tasks/:id/comments", { params: { id: task }, input: { body: "ping" } });
+  expect(comment.status).toBe(200);
+  expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: task }, input: { cron: "0 8 * * *", tz: "UTC" } })).status).toBe(200);
+  const attempt = (await x.q("select id from core.attempts where task_id = $1", [task]))[0].id;
+  await x.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, model, tokens) values ($1, $2, 'k1', 'model:1', 'settled', 0.25, 'm/one', '{\"input\":10,\"cached\":2,\"output\":5}')", [x.ws, attempt]);
+  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
+  await x.q("insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, 'f', 'text/plain', 'x', 'h')", [x.ws, task]);
+
+  // Every GET route, with its seed; the guard below fails when a GET route has no row here.
+  const table: [string, { input?: unknown; params?: Record<string, string> }][] = [
+    ["/api/home", {}],
+    ["/api/board", {}],
+    ["/api/tasks/:id", { params: { id: task } }],
+    ["/api/agents", {}],
+    ["/api/agents/:key", { params: { key: "mailer" } }],
+    ["/api/agents/:key/chats", { params: { key: "mailer" } }],
+    ["/api/writes", {}],
+    ["/api/writes/:id", { params: { id: write } }],
+    ["/api/costs", {}],
+    ["/api/flow", {}],
+    ["/api/attempts/:id", { params: { id: attempt } }],
+    ["/api/why", { input: { q: "x" } }],
+    ["/api/settings", { input: { scope: "core" } }],
+    ["/api/settings/revisions", {}],
+    ["/api/search", { input: { q: "note" } }],
+  ];
+  const gets = x.json.filter((r) => r.method === "GET").map((r) => r.path);
+  expect(new Set(table.map(([p]) => p))).toEqual(new Set(gets));
+  for (const [path, c] of table) {
+    const r = await x.call("GET", path, c);
+    // `/api/why` is not wired in this world: it answers its refusal, which is still the route's shape.
+    expect([path, r.status]).toEqual([path, path === "/api/why" ? 422 : 200]);
+  }
+  const costs = await x.call("GET", "/api/costs");
+  expect(costs.body).toMatchObject({ totals: { usd: 0.25, calls: 1, input: 10, cached: 2, output: 5 }, models: [{ model: "m/one" }], agents: [{ name: "mailer" }] });
+  expect((await x.call("GET", "/api/attempts/:id", { params: { id: attempt } })).body).toMatchObject({ agent: { key: "mailer" }, usd: 0.25, writes: [{ connection: "chat", tool: "send" }] });
+  expect((await x.call("GET", "/api/flow")).body).toMatchObject({ journeys: [{ task: { id: task }, attempts: 1 }] });
+  expect((await x.call("GET", "/api/agents/:key", { params: { key: "mailer" } })).body).toMatchObject({ profile: { key: "mailer", state: "waiting" }, grants: [{ id: "chat", tools: [{ name: "send", granted: true }] }] });
+});
+
+test("plan, merge, read, snooze, seen and search from the Board", async () => {
+  const x = await open();
+  const made = async (title: string) => z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title, assignee: "me", bucket: "triage" } })).body).id;
+  const a = await made("Draft the venue note");
+  const b = await made("Offsite plan");
+  const row = async (id: string) => (await x.q("select bucket, priority, labels, merged_into, status from core.tasks where id = $1", [id]))[0];
+
+  // Plan answers what it replaced, and planning with that is Undo, back to the day it entered its bucket.
+  await x.q("update core.tasks set bucket_since = '2026-12-01' where id = $1", [a]);
+  const planned = await x.call("POST", "/api/tasks/:id/plan", { params: { id: a }, input: { bucket: "today", priority: "high", labels: ["ops"] } });
+  expect(planned).toMatchObject({ status: 200, body: { undo: { bucket: "triage", priority: "none", labels: [] } } });
+  expect(await row(a)).toMatchObject({ bucket: "today", priority: "high", labels: ["ops"] });
+  const undo = z.object({ undo: z.object({ bucket: z.string(), priority: z.string(), labels: z.array(z.string()), planOn: z.string().nullable(), rank: z.number().nullable(), since: z.string().nullable() }) }).parse(planned.body).undo;
+  expect((await x.call("POST", "/api/tasks/:id/plan", { params: { id: a }, input: undo })).status).toBe(200);
+  expect(await row(a)).toMatchObject({ bucket: "triage", priority: "none", labels: [] });
+  expect((await x.q("select bucket_since::text as since from core.tasks where id = $1", [a]))[0].since).toBe("2026-12-01");
+  expect((await x.call("POST", "/api/tasks/:id/plan", { params: { id: randomUUID() }, input: { bucket: "today" } })).status).toBe(404);
+  // The contract refuses a day that isn't on the calendar (the gate answers 400), before it reaches the date column.
+  const bad = await x.call("POST", "/api/tasks/:id/plan", { params: { id: a }, input: { planOn: "2026-02-30" } }).catch((e: unknown) => e);
+  expect(bad).toBeInstanceOf(InputError);
+  expect(bad instanceof InputError && bad.errors.map((e) => e.field)).toEqual(["planOn"]);
+
+  // Merge moves the thread and closes the from task as merged.
+  await x.call("POST", "/api/tasks/:id/comments", { params: { id: a }, input: { body: "Venue shortlist attached" } });
+  expect((await x.call("POST", "/api/tasks/:id/merge", { params: { id: a }, input: { into: b } })).status).toBe(200);
+  expect(await row(a)).toMatchObject({ merged_into: b, status: "cancelled" });
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: b } })).body).toMatchObject({ comments: expect.arrayContaining([expect.objectContaining({ body: "Venue shortlist attached" })]) });
+  expect((await x.call("POST", "/api/tasks/:id/merge", { params: { id: b }, input: { into: b } })).body).toMatchObject({ code: "self_merge" });
+
+  // Read, snooze and seen are the owner's own rows.
+  expect((await x.call("POST", "/api/tasks/:id/read", { params: { id: b } })).status).toBe(200);
+  expect(await x.q("select task_id from core.task_reads where user_id = $1", [x.ownerId])).toEqual([{ task_id: b }]);
+  const until = new Date(Date.now() + 86_400_000).toISOString();
+  expect((await x.call("POST", "/api/home/snooze", { input: { ref: `task:${b}`, until } })).status).toBe(200);
+  expect(await x.q("select ref from core.snoozes")).toEqual([{ ref: `task:${b}` }]);
+  expect((await x.call("POST", "/api/home/snooze", { input: { ref: `task:${b}`, until: null } })).status).toBe(200);
+  expect(await x.q("select ref from core.snoozes")).toEqual([]);
+  expect((await x.call("POST", "/api/home/snooze", { input: { ref: "nonsense", until } })).body).toMatchObject({ code: "bad_ref" });
+  expect((await x.call("POST", "/api/home/seen", { input: { position: "42" } })).status).toBe(200);
+  expect((await x.call("POST", "/api/home/seen", { input: { position: "7" } })).status).toBe(200);
+  expect(await x.q("select position::int as p from core.user_seen")).toEqual([{ p: 42 }]);
+
+  // Without an embedder, search answers by keyword and says so.
+  await x.core.store.tx((tx) => indexTask(tx, x.ws, TaskId.parse(b), "m"));
+  expect((await x.call("GET", "/api/search", { input: { q: "venue shortlist" } })).body).toEqual({ rows: [expect.objectContaining({ id: b, title: "Offsite plan" })], semantic: false });
+
+  // Only the owner.
+  expect((await x.call("POST", "/api/home/seen", { input: { position: "1" }, user: null })).body).toMatchObject({ code: "not_owner" });
+});
+
+test("a merge locks both tasks in one order, never the source first", async () => {
+  const x = await open();
+  const made = async (title: string) => z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title, assignee: "me", bucket: "triage" } })).body).id;
+  const [lo, hi] = [await made("One"), await made("Two")].sort();
+  // Another transaction holds the lower task, as an opposite merge would after taking it first.
+  const holder = await x.db.owner.pool.connect();
+  await holder.query("begin");
+  await holder.query("select 1 from core.tasks where id = $1 for no key update", [lo]);
+  const merging = x.call("POST", "/api/tasks/:id/merge", { params: { id: hi ?? "" }, input: { into: lo } });
+  await until("the merge waiting on the lower task", async () => ((await x.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%core.tasks%'")).rowCount ?? 0) > 0);
+  // While it waits, it holds nothing on the higher task, so the opposite merge can take both in turn.
+  const probe = await x.db.owner.pool.connect();
+  await probe.query("begin");
+  const free = await probe.query("select 1 from core.tasks where id = $1 for no key update nowait", [hi]).then(() => true, () => false);
+  await probe.query("rollback");
+  probe.release();
+  await holder.query("rollback");
+  holder.release();
+  expect(await merging).toMatchObject({ status: 200 });
+  expect(free).toBe(true);
+});
+
+test("a detached card is found on the self-task that waits for it, and Home links there", async () => {
+  const executor: Executor = { execute: async () => ({ outcome: "delivered", result: { id: "m1" } }) };
+  const review: ReviewHook = async () => ({ decision: "escalate", reason: "deletes data" });
+  const x = await open({ executor, review });
+  const agent = await x.agent("mailer");
+  await x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'destructive')", [x.ws]);
+  await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [x.ws, agent]);
+  x.bodies.set(agent, async (a: AttemptCtx) => {
+    await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello" }, detachDelivery: true });
+    return {};
+  });
+  const task = await x.task(agent, { title: "Send the note" });
+  const d = await until("a pending decision", async () => (await x.q("select id, task_id from core.decisions where state = 'pending'"))[0]);
+  expect(d.task_id).not.toBe(task);
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: d.task_id } })).body).toMatchObject({ decisions: [{ decision: { id: d.id } }] });
+  const needs = z.object({ needs: z.object({ rows: z.array(z.object({ kind: z.string(), task: z.object({ id: z.string() }).nullable() }).loose()) }) }).parse((await x.call("GET", "/api/home")).body).needs.rows;
+  expect(needs.filter((r) => r.kind === "approval").map((r) => r.task?.id)).toEqual([d.task_id]);
+});
