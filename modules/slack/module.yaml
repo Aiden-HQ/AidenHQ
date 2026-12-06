@@ -41,7 +41,7 @@ contributes:
         help: |
           1. Open [Slack's app page](https://api.slack.com/apps) and sign in to your workspace if it asks.
           2. Scroll past your list of apps to **Your App Configuration Tokens** and press **Generate Token**.
-          3. Pick your workspace and press **Generate**, then **Copy** the **Access Token** (it starts xoxe.xoxp-) and paste it below.
+          3. Pick your workspace and press **Generate**, then **Copy** the **Access Token** (it starts xoxe.xoxp-) and paste it into the **App Configuration Token** box.
 
           It lasts 12 hours. AidenHQ uses it once to make your app and keeps nothing.
       steps: |
