@@ -1,8 +1,8 @@
-import { spawn, type ChildProcess, type Serializable } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 
 export type Supervised = {
   pid(): number | undefined;
-  send(msg: Serializable): void;
+  send(msg: unknown): void;
   // Marks the child alive: with `ipc: "socket"` the owner of the socket calls it on each answered ping.
   alive(): void;
   stop(): Promise<void>;
@@ -165,7 +165,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
   return {
     pid: () => child?.pid,
     send(msg) {
-      if (child?.connected) child.send(msg);
+      if (child?.connected) child.send(JSON.stringify(msg));
     },
     alive() {
       lastSeen = Date.now();

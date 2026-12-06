@@ -59,6 +59,18 @@ cite them) for any change under `core/`.
   deletes the legacy part; new-core code imports nothing outside `core/` (a helper it needs is copied in with its tests).
   See the rebuild roadmap, "Where the code lives". Enforced by: `scripts/test/legacy-unaffected.test.ts`,
   `.dependency-cruiser.mjs` (`core-standalone`).
+- **[R:core.module-capabilities]** Module code holds no ambient credential. Every host call carries the worker's current
+  capability token and names a live invoke on that worker, before its deadline and not cancelled; it then acts with
+  the kernel's record of that invoke (module, attempt, bound connection and account), never values the worker names,
+  and only through a function the module declares. Enforced by: `core/test/flows/modhost.test.ts`,
+  `core/test/flows/host-api.test.ts`.
+- **[R:core.module-sandbox]** Every module worker, official or third-party, and every third-party build runs only in
+  the `bwrap` sandbox, with no network and no vault, kernel data directory or kernel `/proc` in its view; where the
+  sandbox can't start on Linux, module code is refused, never run unsandboxed. Enforced by:
+  `core/test/flows/modhost.test.ts` (the sandbox tests, which fail on Linux without `bwrap`). See ADR 0014.
+- **[R:core.writes-through-executor]** Module code never sends a mutating vendor request with a credential: a
+  credentialed host request may use GET or HEAD, a declared read POST or a named GraphQL query document, and every
+  mutation is planned and sent by the kernel's write executor. Enforced by: `core/test/flows/host-api.test.ts`.
 - **[R:core.zdr-one-builder]** One provider-neutral builder, `models` `buildRequest`, makes every model request body,
   for every caller; a provider's `send` only finishes that body for its vendor. The OpenRouter provider is the only place
   an OpenRouter body is finished, and it always sets `provider: { zdr: true, ignore: IGNORED_UPSTREAMS }`. Enforced by:

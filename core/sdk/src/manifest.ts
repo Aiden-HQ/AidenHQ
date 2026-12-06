@@ -291,28 +291,14 @@ export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
   return { ok: true, manifest, later };
 }
 
-// Each tool with its send declaration as written: `signs` names the signed field, `none` is a reasoned unsigned write,
-// and `refuse` keeps the tool listed while refusing every call.
-export type Send = { signs: string } | { none: string } | { refuse: string };
-export function toolsOf(c: Connection): { tool: string; access: Access; signs: string | null; send: Send | null; review: "ai" | "owner" | "none" | string; named: boolean }[] {
+export function toolsOf(c: Connection): { tool: string; access: Access; signs: string | null; review: "ai" | "owner" | "none" | string; named: boolean }[] {
   const named = new Set(c.tools.named ?? []);
-  const sendOf = (tool: string): Send | null => {
-    const s = Object.hasOwn(c.sends, tool) ? c.sends[tool] : undefined;
-    if (s?.signs !== undefined) return { signs: s.signs };
-    if (s?.none !== undefined) return { none: s.none };
-    if (s?.refuse !== undefined) return { refuse: s.refuse };
-    return null;
-  };
-  const row = (tool: string, access: Access) => {
-    const send = sendOf(tool);
-    return {
-      tool,
-      access,
-      signs: send && "signs" in send ? send.signs : null,
-      send,
-      review: access === "destructive" && c.tools.review && Object.hasOwn(c.tools.review, tool) ? (c.tools.review[tool] ?? "ai") : "ai",
-      named: named.has(tool),
-    };
-  };
+  const row = (tool: string, access: Access) => ({
+    tool,
+    access,
+    signs: Object.hasOwn(c.sends, tool) ? (c.sends[tool]?.signs ?? null) : null,
+    review: access === "destructive" && c.tools.review && Object.hasOwn(c.tools.review, tool) ? (c.tools.review[tool] ?? "ai") : "ai",
+    named: named.has(tool),
+  });
   return [...c.tools.read.map((t) => row(t, "read")), ...c.tools.write.map((t) => row(t, "write")), ...c.tools.destructive.map((t) => row(t, "destructive"))];
 }

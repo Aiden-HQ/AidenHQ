@@ -1,0 +1,27 @@
+protocol: 2
+name: probe
+title: Probe
+description: A test module whose one tool runs the host calls it is given, in order.
+migrations: true
+events: { kinds: [probe.seen] }
+http:
+  hosts: [vendor.test, 169.254.169.254]
+  read_posts:
+    - { host: vendor.test, path: /search }
+    - { host: vendor.test, path: /graphql, graphql: [viewer] }
+secrets:
+  hook_key: { header: x-hook-key, hosts: [hooks.test] }
+worker: { entry: src/main.ts }
+calls:
+  as: probe-bot
+  probe: [run, peek, note, guarded, forward]
+  other: [look, change]
+connections:
+  probe:
+    transport: { kind: worker }
+    tools: { read: [run, peek, hidden, guarded], write: [note, forward] }
+    sends: { note: { none: "a test write with no message text" }, forward: { refuse: "forwarding is not offered" } }
+  probe-vendor:
+    transport: { kind: http, base: "https://vendor.test/api", auth: { header: authorization, secret: token, prefix: "Bearer " } }
+    accounts: many
+    tools: { read: [items] }

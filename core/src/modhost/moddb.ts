@@ -1,0 +1,257 @@
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import pg from "pg";
+import type { WorkspaceId } from "../kinds/index.ts";
+import type { Store } from "../store/index.ts";
+import type { LoadedModule } from "./registry.ts";
+
+export type Vault = { get(name: string): string | undefined; put(name: string, value: string): void };
+export type ModDb = {
+  // One parameterised statement, confined to the module's schema and ending by the call's absolute deadline (epoch ms).
+  // `alive` is asked before committing, so a call that ended meanwhile leaves nothing behind.
+  query(module: string, sql: string, params: unknown[], deadline: number, o?: { tx?: pg.PoolClient; alive?(): boolean }): Promise<{ rows: Record<string, unknown>[]; rowCount: number }>;
+  begin(module: string, deadline: number): Promise<pg.PoolClient>;
+  provision(m: LoadedModule): Promise<{ ok: true } | { refused: string }>;
+  close(): Promise<void>;
+};
+
+const MAX_ROWS = 10_000;
+const LEDGER = "aidenhq_migrations";
+// A migration waits at most this long, for a lock or a statement, then the module is refused and the rest load on.
+const MIGRATION_MS = 60_000;
+// Statements that would end or split a host-managed transaction or change the login's identity.
+const TX_CONTROL = /^(begin|commit|rollback|end|abort|start|savepoint|release|prepare|set (session |local )?(role|session authorization)|reset (role|session))( |$)/;
+
+// The statement's first words as PostgreSQL reads them: comments (nested block comments included) and whitespace
+// between tokens skipped, stopping at the first quote or symbol.
+function leadingWords(sql: string): string {
+  const words: string[] = [];
+  let i = 0;
+  while (i < sql.length && words.length < 4) {
+    if (/\s/.test(sql.charAt(i))) i++;
+    else if (sql.startsWith("--", i)) {
+      while (i < sql.length && sql.charAt(i) !== "\n") i++;
+    } else if (sql.startsWith("/*", i)) {
+      let depth = 0;
+      do {
+        if (sql.startsWith("/*", i)) {
+          depth++;
+          i += 2;
+        } else if (sql.startsWith("*/", i)) {
+          depth--;
+          i += 2;
+        } else i++;
+      } while (depth > 0 && i < sql.length);
+    } else if (/[A-Za-z_]/.test(sql.charAt(i))) {
+      let j = i;
+      while (j < sql.length && /[A-Za-z0-9_$]/.test(sql.charAt(j))) j++;
+      words.push(sql.slice(i, j).toLowerCase());
+      i = j;
+    } else break;
+  }
+  return words.join(" ");
+}
+const ident = pg.escapeIdentifier;
+const schemaOf = (module: string) => `mod_${module}`;
+
+class Expired extends Error {
+  constructor() {
+    super("the call's deadline passed before the database answered");
+  }
+}
+
+// Each module with migrations gets its own schema and two logins that hold no other role and no rights elsewhere: the
+// migrator owns the schema and runs the module's migration files, recording each in a ledger only it may append to;
+// the runtime login behind `db.query` reads and writes the migrator's tables. Nothing runs on a privileged login
+// switched to a module role. Role names are cluster-wide, so they carry a tag of this database, and one workspace
+// claims a module's schema for good.
+export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store; ws: WorkspaceId; vault: Vault }): ModDb {
+  const pools = new Map<string, pg.Pool>();
+  let tag: string | undefined;
+  const roleOf = async (module: string) => {
+    if (!tag) {
+      const { rows } = await o.store.pool.query("select current_database() as db");
+      tag = createHash("sha256").update(String(rows[0]?.db)).digest("hex").slice(0, 8);
+    }
+    return { runtime: `mod_${tag}_r_${module}`, migrator: `mod_${tag}_m_${module}` };
+  };
+  const password = (key: string) => {
+    let p = o.vault.get(key);
+    if (!p) {
+      p = randomBytes(24).toString("base64url");
+      o.vault.put(key, p);
+    }
+    return p;
+  };
+  // DATABASE_URL with only the login replaced: its host, TLS and other parameters stay as pg parses them, and a `user`,
+  // `password` or `options` parameter that could override the login is removed.
+  const urlFor = (user: string, pass: string) => {
+    const url = new URL(o.databaseUrl);
+    url.username = user;
+    url.password = pass;
+    for (const k of ["user", "password", "options"]) url.searchParams.delete(k);
+    return url.toString();
+  };
+  const loginPool = async (user: string, pass: string, max: number) => {
+    const pool = new pg.Pool({ connectionString: urlFor(user, pass), max });
+    pool.on("error", (err) => console.error(`modhost: ${user} database connection failed`, err.message));
+    const who = await pool.query("select current_user as u");
+    if (who.rows[0]?.u !== user) {
+      await pool.end();
+      throw new Error(`the module's database login came up as ${String(who.rows[0]?.u)}, not ${user}`);
+    }
+    return pool;
+  };
+  const poolOf = (module: string) => {
+    const p = pools.get(module);
+    if (!p) throw new Error(`module ${module} has no database`);
+    return p;
+  };
+  // A client from the module's pool by the deadline; one that arrives later goes straight back.
+  const client = async (module: string, deadline: number) => {
+    const pending = poolOf(module).connect();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<"late">((r) => (timer = setTimeout(() => r("late"), Math.max(0, deadline - Date.now()))));
+    const got = await Promise.race([pending, late]);
+    clearTimeout(timer);
+    if (got === "late") {
+      void pending.then((c) => c.release(), () => undefined);
+      throw new Expired();
+    }
+    return got;
+  };
+  const run = async (c: pg.PoolClient, module: string, sql: string, params: unknown[], deadline: number) => {
+    const ms = deadline - Date.now();
+    if (ms <= 0) throw new Expired();
+    await c.query(`set local search_path = ${ident(schemaOf(module))}`);
+    await c.query(`set local statement_timeout = ${Math.max(1, Math.floor(ms))}`);
+    // The extended protocol takes one statement only, even with no parameters.
+    const q: pg.QueryConfig & { queryMode: "extended" } = { text: sql, values: params, queryMode: "extended" };
+    const r = await c.query(q);
+    const rows: Record<string, unknown>[] = r.rows.slice(0, MAX_ROWS);
+    return { rows, rowCount: r.rowCount ?? rows.length };
+  };
+  return {
+    async query(module, sql, params, deadline, q) {
+      if (TX_CONTROL.test(leadingWords(sql))) throw new Error("transactions are the host's: use db.tx");
+      if (q?.tx) return run(q.tx, module, sql, params, deadline);
+      const c = await client(module, deadline);
+      try {
+        await c.query("begin");
+        const out = await run(c, module, sql, params, deadline);
+        if (q?.alive && !q.alive()) throw new Error("the call ended before the statement committed");
+        await c.query("commit");
+        return out;
+      } catch (err) {
+        await c.query("rollback").catch(() => undefined);
+        throw err;
+      } finally {
+        c.release();
+      }
+    },
+    async begin(module, deadline) {
+      const c = await client(module, deadline);
+      await c.query("begin");
+      return c;
+    },
+    async provision(m) {
+      if (m.manifest.migrations !== true) return { ok: true };
+      if (m.name.length > 40) return { refused: "a module with migrations has a name of at most 40 characters" };
+      const schema = schemaOf(m.name);
+      const claim = await o.store.pool.query(
+        "insert into core.module_schemas (workspace_id, module, schema) values ($1, $2, $3) on conflict (schema) do nothing returning 1",
+        [o.ws, m.name, schema],
+      );
+      if (!claim.rowCount) {
+        const mine = await o.store.pool.query("select 1 from core.module_schemas where workspace_id = $1 and schema = $2", [o.ws, schema]);
+        if (!mine.rowCount) return { refused: `another workspace in this database holds module ${m.name}'s schema` };
+      }
+      const role = await roleOf(m.name);
+      const pass = { runtime: password(`pg/runtime/${m.name}`), migrator: password(`pg/migrator/${m.name}`) };
+      const admin = o.admin();
+      try {
+        await admin.tx(async (tx) => {
+          for (const [r, p] of [[role.runtime, pass.runtime], [role.migrator, pass.migrator]] as const) {
+            const exists = await tx.query("select 1 from pg_roles where rolname = $1", [r]);
+            await tx.query(`${exists.rowCount ? "alter" : "create"} role ${ident(r)} login noinherit nocreatedb nocreaterole nobypassrls password ${pg.escapeLiteral(p)}`);
+            await tx.query(`do $$ begin execute format('grant connect on database %I to %I', current_database(), ${pg.escapeLiteral(r)}); end $$`);
+            await tx.query(`revoke create on schema public from ${ident(r)}`);
+          }
+          await tx.query(`create schema if not exists ${ident(schema)} authorization ${ident(role.migrator)}`);
+          // The ledger is the kernel's: the migrator appends in its migration's own transaction, the runtime can't touch it.
+          await tx.query(`create table if not exists ${ident(schema)}.${LEDGER} (file text primary key, sha256 text not null, applied_at timestamptz not null default now())`);
+          await tx.query(`alter table ${ident(schema)}.${LEDGER} owner to current_user`);
+          await tx.query(`revoke all on ${ident(schema)}.${LEDGER} from public`);
+          await tx.query(`grant select, insert on ${ident(schema)}.${LEDGER} to ${ident(role.migrator)}`);
+          // History recorded before this ledger existed counts as applied.
+          await tx.query(`insert into ${ident(schema)}.${LEDGER} (file, sha256) select file, sha256 from core.module_migrations where workspace_id = $1 and module = $2 on conflict do nothing`, [o.ws, m.name]);
+        });
+      } finally {
+        await admin.close();
+      }
+      const migrator = await loginPool(role.migrator, pass.migrator, 1);
+      try {
+        // The runtime login gets the migrator's tables, now and as later migrations add them.
+        await migrator.query(`grant usage on schema ${ident(schema)} to ${ident(role.runtime)}`);
+        await migrator.query(`alter default privileges in schema ${ident(schema)} grant select, insert, update, delete on tables to ${ident(role.runtime)}`);
+        await migrator.query(`alter default privileges in schema ${ident(schema)} grant usage, select, update on sequences to ${ident(role.runtime)}`);
+        const r = await migrate(m, migrator, schema);
+        if ("refused" in r) return r;
+        await migrator.query(`grant select, insert, update, delete on all tables in schema ${ident(schema)} to ${ident(role.runtime)}`);
+      } finally {
+        await migrator.end();
+      }
+      await pools.get(m.name)?.end();
+      pools.set(m.name, await loginPool(role.runtime, pass.runtime, 3));
+      return { ok: true };
+    },
+    async close() {
+      await Promise.all([...pools.values()].map((p) => p.end()));
+    },
+  };
+
+  // Forward-only, one transaction per file on the module's own login, which records the file in the module's ledger in
+  // that same transaction; the kernel copies the ledger into core.module_migrations and refuses a file edited after it
+  // was applied.
+  async function migrate(m: LoadedModule, pool: pg.Pool, schema: string): Promise<{ ok: true } | { refused: string }> {
+    const record = async () => {
+      const { rows } = await pool.query(`select file, sha256 from ${ident(schema)}.${LEDGER}`);
+      for (const r of rows) {
+        await o.store.pool.query("insert into core.module_migrations (workspace_id, module, file, sha256) values ($1, $2, $3, $4) on conflict do nothing", [o.ws, m.name, String(r.file), String(r.sha256)]);
+      }
+      return new Map(rows.map((r) => [String(r.file), String(r.sha256)]));
+    };
+    const done = await record();
+    const dir = join(m.dir, "migrations");
+    if (!existsSync(dir)) return { ok: true };
+    for (const file of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
+      const sql = readFileSync(join(dir, file), "utf8");
+      const sha = createHash("sha256").update(sql).digest("hex");
+      const was = done.get(file);
+      if (was === sha) continue;
+      if (was !== undefined) return { refused: `migration ${file} was edited after it was applied` };
+      const c = await pool.connect();
+      try {
+        await c.query("begin");
+        await c.query(`set local search_path = ${ident(schema)}`);
+        await c.query(`set local statement_timeout = ${MIGRATION_MS}`);
+        await c.query(`set local lock_timeout = ${MIGRATION_MS}`);
+        // Run through plpgsql EXECUTE, which refuses BEGIN, COMMIT and ROLLBACK: a file can't commit its changes apart
+        // from its ledger row. The random quote tags can't occur in the file, so nothing in it ends the quoting.
+        const q = () => `$m${randomBytes(12).toString("hex")}$`;
+        const [outer, inner] = [q(), q()];
+        await c.query(`do ${outer} begin execute ${inner}${sql}${inner}; end ${outer}`);
+        await c.query(`insert into ${ident(schema)}.${LEDGER} (file, sha256) values ($1, $2)`, [file, sha]);
+        await c.query("commit");
+      } catch (err) {
+        await c.query("rollback").catch(() => undefined);
+        return { refused: `migration ${file} failed: ${err instanceof Error ? err.message : String(err)}` };
+      } finally {
+        c.release();
+      }
+    }
+    await record();
+    return { ok: true };
+  }
+}

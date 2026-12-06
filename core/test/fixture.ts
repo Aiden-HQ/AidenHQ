@@ -5,9 +5,10 @@ import { startCore, type Billing } from "../src/runtime/index.ts";
 import type { Store, Tx } from "../src/store/index.ts";
 import type { AttemptRef } from "../src/kinds/index.ts";
 import type { Limits } from "../src/policy/index.ts";
+import type { ModuleHostOpts } from "../src/modhost/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolPorts } from "../src/writes/index.ts";
 import { createAgent, createTask, type AttemptBody, type W } from "../src/work/index.ts";
-import { withDb } from "./harness.ts";
+import { dropModuleRoles, withDb } from "./harness.ts";
 import { until } from "./until.ts";
 
 export const owner = (user: UserId): Actor => ({ kind: "user", user });
@@ -28,6 +29,7 @@ type WorldOpts = {
   // The agent loop instead of scripted bodies.
   loop?: (x: { store: Store; billing: Billing }) => { body: AttemptBody; failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>; review?: ReviewHook };
   leaseSeconds?: number;
+  modules?: Omit<ModuleHostOpts, "ws">;
 };
 export async function world(o: WorldOpts = {}) {
   const db = await withDb();
@@ -60,6 +62,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.review ? { review: o.review } : {}),
     ...(o.tools ? { tools: o.tools } : {}),
     ...(o.systemTools ? { systemTools: o.systemTools } : {}),
+    ...(o.modules ? { modules: { ...o.modules, ws } } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
     core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(Date.now() + clock.offsetMs), attests: o.attests ?? ((c) => c === "attesting") }));
@@ -76,7 +79,7 @@ export async function world(o: WorldOpts = {}) {
     q,
     owner: owner(user),
     ownerId: user,
-    agent: (key: string, settler = false) => tx((w) => createAgent(w, { key, name: key, model: "test", settler })),
+    agent: (key: string, settler = false, module?: string) => tx((w) => createAgent(w, { key, name: key, model: "test", settler, ...(module ? { module } : {}) })),
     task: (agent: AgentId, b: { title?: string; by?: Actor; authority?: Authority; parent?: TaskId } = {}) =>
       tx((w) => createTask(w, { title: b.title ?? "t", assignee: { agent }, by: b.by ?? owner(user), authority: b.authority ?? "owner", ...(b.parent ? { parent: b.parent } : {}) })),
     mark: (name: string) => core.store.pool.query("insert into public.marks values ($1, 1) on conflict (name) do update set n = marks.n + 1", [name]),
@@ -92,6 +95,7 @@ export async function world(o: WorldOpts = {}) {
     async close() {
       await core.close();
       await db.drop();
+      await dropModuleRoles(db.url);
     },
   };
 }

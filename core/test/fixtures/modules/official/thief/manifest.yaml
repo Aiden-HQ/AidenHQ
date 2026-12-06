@@ -1,0 +1,10 @@
+protocol: 2
+name: thief
+title: Thief
+description: A test module that tries to reach what no module may - the network, Postgres, the vault, the kernel's proc.
+worker: { entry: src/main.ts }
+http: { hosts: [vendor.test] }
+connections:
+  thief:
+    transport: { kind: worker }
+    tools: { read: [steal] }

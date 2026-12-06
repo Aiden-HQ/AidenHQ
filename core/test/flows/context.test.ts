@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentId, type Actor, type TaskId } from "../../src/kinds/index.ts";
-import { cap, contextStep, loadPrompts, loadSkills, PROMPTS_DIR, readContext, type ContextDeps, type Item, type Prompts, type ToolView } from "../../src/loop/index.ts";
+import { cap, contextStep, loadPrompts, loadSkills, PromptApplies, PROMPTS_DIR, readContext, type ContextDeps, type Item, type Prompts, type ToolView } from "../../src/loop/index.ts";
 import { buildRequest } from "../../src/models/index.ts";
 import { scopeOf } from "../../src/policy/index.ts";
 import { comment, createTask, enqueue, retry, type AttemptCtx } from "../../src/work/index.ts";
@@ -124,13 +124,14 @@ test("module prompts and skills reach the agent from any tier", async () => {
     await prompt("not-for-settlers", "KIT SETTLER RULES", { unless: { fields: { settler: false } } });
     await prompt("crew", "KIT CREW RULES", { when: { fields: { profile: "crew" } } });
     await prompt("roles", "KIT ROLE RULES", { when: { roles: ["kernel.fleet-admin"] } });
+    await prompt("own", "KIT OWN AGENT RULES", { when: { fields: { module: "kit" } } });
     await tool("slack", "post", { access: "write" });
     await tool("slack", "read");
 
     const a = await recorder("poster", d);
     await grant(a.agent, "slack", "post");
     await grant(a.agent, "slack", "read");
-    await w.q("update core.agents set skills = '{kit.brief,gone.skill}' where id = $1", [a.agent]);
+    await w.q("update core.agents set skills = '{kit.brief,gone.skill}', module = 'kit' where id = $1", [a.agent]);
     await w.settled(await w.task(a.agent));
     const ra = a.seen[0]?.instructions ?? "";
     expect(ra.indexOf("KIT OPENING RULES")).toBeLessThan(ra.indexOf("# Researcher"));
@@ -139,8 +140,11 @@ test("module prompts and skills reach the agent from any tier", async () => {
     expect(ra).not.toContain("gone.skill");
     expect(ra).not.toContain("KIT SETTLER RULES");
     expect(ra).toContain("KIT CREW RULES");
-    // A row with a selector the schema refuses drops only its own prompt.
+    // The agent's own module is a field selectors test.
+    expect(ra).toContain("KIT OWN AGENT RULES");
+    // A row with a selector the schema refuses drops only its own prompt; a `roles` one names the fix.
     expect(ra).not.toContain("KIT ROLE RULES");
+    expect(PromptApplies.safeParse({ when: { roles: ["kernel.fleet-admin"] } }).error?.message).toContain("select on a tool instead");
 
     // A recipe's scope narrows what is offered, and a prompt follows the offered tools.
     const recipe = await scopedTask(a.agent, "recipe", ["slack.read"]);
@@ -158,6 +162,7 @@ test("module prompts and skills reach the agent from any tier", async () => {
     expect(rb?.instructions).not.toContain("KIT POSTING RULES");
     expect(rb?.instructions).not.toContain("kit.brief");
     expect(rb?.instructions).toContain("KIT OPENING RULES");
+    expect(rb?.instructions).not.toContain("KIT OWN AGENT RULES");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

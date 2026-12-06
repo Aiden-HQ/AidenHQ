@@ -46,9 +46,10 @@ export type Executor = {
   >;
   status?(w: { connection: string; effectKey: string }): Promise<"delivered" | "failed" | "unknown">;
 };
-// The module host's side of a tool call. `ref` is absent only for an allow-listed system write.
+// The module host's side of a tool call. `ref` is absent for a write with no attempt (system, owner, module); `ws` is
+// always the write's workspace.
 export type ToolPorts = {
-  prepare(ref: AttemptRef | undefined, c: ToolCall): Promise<{ args: unknown; account?: string } | Refusal>;
+  prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown; account?: string } | Refusal>;
   render?(ref: AttemptRef | undefined, c: ToolCall & { account?: string }): Promise<{ rendered: unknown } | Refusal>;
   read(ref: AttemptRef, c: ToolCall): Promise<ToolResult>;
 };

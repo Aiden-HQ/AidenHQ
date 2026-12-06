@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Authority, type AttemptRef } from "../kinds/index.ts";
+import { AgentId, Authority, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { check, lowest, type Access, type Verdict } from "./decide.ts";
 import { held } from "./held.ts";
@@ -7,19 +7,32 @@ import { scopeOf } from "./scope.ts";
 import { spent, type Limits } from "./spend.ts";
 
 type Refused = Extract<Verdict, { kind: "refused" }>;
-export type Authorized = Exclude<Verdict, { kind: "refused" }> & { access: Access; signs: string | null; authority: Authority };
+// `rule` is the destructive tool's declared review ('ai', 'owner' or 'none'), part of the rules a write is claimed under.
+export type Authorized = Exclude<Verdict, { kind: "refused" }> & { access: Access; signs: string | null; rule: string; authority: Authority };
 
-const Tool = z.object({ access: z.enum(["read", "write", "destructive"]), signs: z.string().nullable(), needs_owner: z.boolean() });
+const Tool = z.object({ access: z.enum(["read", "write", "destructive"]), signs: z.string().nullable(), needs_owner: z.boolean(), review: z.string(), sends: z.object({ refuse: z.string().optional() }).nullable() });
+// The tool as `check` sees it; a tool with no row is unknown, so the strictest.
+const toolInput = (tool: z.infer<typeof Tool> | undefined) => ({
+  access: tool?.access ?? "destructive",
+  needsOwner: tool?.needs_owner ?? true,
+  ...(tool?.sends?.refuse !== undefined ? { refuses: tool.sends.refuse } : {}),
+});
 
 const stale: Refused = { kind: "refused", code: "stale_authority", why: "this attempt no longer holds the task" };
+const off: Refused = { kind: "refused", code: "not_granted", why: "the owner disabled this connection" };
+// The owner's off switch on a connection holds for every grant on it.
+// The row is locked whatever its status, so a disable that races a claim waits for it or is seen.
+const disabled = async (tx: Tx, ws: WorkspaceId, connection: string) =>
+  (await tx.query("select status from core.connections where workspace_id = $1 and name = $2 for share", [ws, connection])).rows[0]?.status === "disabled";
 
 // The only caller of `check`: everything it decides on is read fresh and share-locked in the caller's transaction, so a
 // revocation either commits first and is seen, or waits until the caller's write is claimed.
 export async function authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string }, limits: Limits): Promise<Authorized | Refused> {
   const r = await held(tx, ref);
   if (!r) return stale;
+  if (await disabled(tx, ref.ws, call.connection)) return off;
   const grant = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4 for share", [ref.ws, r.agent_id, call.connection, call.tool]);
-  const toolRow = await tx.query("select access, signs, needs_owner from core.tools where workspace_id = $1 and connection = $2 and tool = $3 for share", [ref.ws, call.connection, call.tool]);
+  const toolRow = await tx.query("select access, signs, needs_owner, review, sends from core.tools where workspace_id = $1 and connection = $2 and tool = $3 for share", [ref.ws, call.connection, call.tool]);
   const tool = toolRow.rows[0] ? Tool.parse(toolRow.rows[0]) : undefined;
   // A recipe's work is held to its scope: a tool it does not name counts as ungranted, whatever the agent holds.
   const scope = await scopeOf(tx, ref.ws, r.work_item);
@@ -33,10 +46,34 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: { connection: str
     enabled: r.enabled,
     // A tool with no row is unknown to the install, so nobody holds a grant for it.
     granted: Boolean(grant.rowCount) && tool !== undefined && inScope,
-    tool: { access: tool?.access ?? "destructive", needsOwner: tool?.needs_owner ?? true },
+    tool: toolInput(tool),
     authority,
     spend: await spent(tx, ref.ws, limits),
   });
   if (v.kind === "refused") return v;
-  return { ...v, access: tool?.access ?? "destructive", signs: tool?.signs ?? null, authority };
+  return { ...v, access: tool?.access ?? "destructive", signs: tool?.signs ?? null, rule: tool?.review ?? "owner", authority };
+}
+
+// A module's own call outside any attempt (E8): its declared `calls.as` agent's grant, the tool's rules, the authority
+// the caller carries, the agent enabled and spend, read the same way as `authorize` and decided by the same `check`.
+// The agent must be the module's own (the kernel's binding, never the manifest's word), so no module borrows another's grants.
+export async function authorizeAgent(tx: Tx, ws: WorkspaceId, by: { module: string; agent: string }, call: { connection: string; tool: string }, authority: Authority, limits: Limits): Promise<(Authorized & { agent: AgentId }) | Refused> {
+  const { rows } = await tx.query("select id, enabled, module from core.agents where workspace_id = $1 and key = $2 for share", [ws, by.agent]);
+  if (!rows[0]) return { kind: "refused", code: "not_granted", why: `no agent ${by.agent} to make this module's calls` };
+  if (rows[0].module !== by.module) return { kind: "refused", code: "not_granted", why: `agent ${by.agent} is not module ${by.module}'s own agent` };
+  const agent = AgentId.parse(rows[0].id);
+  if (await disabled(tx, ws, call.connection)) return off;
+  const grant = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4 for share", [ws, agent, call.connection, call.tool]);
+  const toolRow = await tx.query("select access, signs, needs_owner, review, sends from core.tools where workspace_id = $1 and connection = $2 and tool = $3 for share", [ws, call.connection, call.tool]);
+  const tool = toolRow.rows[0] ? Tool.parse(toolRow.rows[0]) : undefined;
+  const v = check({
+    agent,
+    enabled: rows[0].enabled === true,
+    granted: Boolean(grant.rowCount) && tool !== undefined,
+    tool: toolInput(tool),
+    authority,
+    spend: await spent(tx, ws, limits),
+  });
+  if (v.kind === "refused") return v;
+  return { ...v, access: tool?.access ?? "destructive", signs: tool?.signs ?? null, rule: tool?.review ?? "owner", authority, agent };
 }
