@@ -222,7 +222,7 @@ test("decide through the owner MCP decides the card as the route does", async ()
   // The second is refused alone: the decision is no longer pending.
   expect(out).toMatchObject({ outcomes: [{ id: d.id, ok: true, state: "approved" }, { id: d.id, ok: false }] });
   expect(unfence(out)).toMatchObject({ outcomes: [{}, { code: "not_pending" }] });
-  expect((await x.w.q("select state, decided_by from core.decisions where id = $1", [d.id]))[0]).toMatchObject({ state: "approved", decided_by: { user: x.user } });
+  expect((await x.w.q("select state, decided_by, via from core.decisions where id = $1", [d.id]))[0]).toMatchObject({ state: "approved", decided_by: { user: x.user }, via: "mcp" });
 });
 
 test("untrusted text comes back fenced", async () => {
