@@ -1,0 +1,92 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import pg from "pg";
+import { SourceStore } from "../src/source-store.ts";
+
+// A pool whose every connect-level call fails the way a fresh install without the warehouse does: the name does not resolve.
+// `attempts` counts the calls that reached it, so the test proves the backoff kept them off the pool, not just quiet.
+function unreachable(code = "ENOTFOUND") {
+  const attempts: string[] = [];
+  const fail = () => Object.assign(new Error(`getaddrinfo ${code} app-warehouse-postgres-1`), { code });
+  const pool = { query: async () => (attempts.push("query"), Promise.reject(fail())), connect: async () => (attempts.push("connect"), Promise.reject(fail())), on: () => undefined };
+  return { pool, attempts };
+}
+
+test("an unreachable warehouse is retried on a bounded interval, not per poll, and logs one warning", async () => {
+  const warning = console.warn, info = console.info, warned: string[] = [], resumed: string[] = [];
+  console.warn = (...a: unknown[]) => void warned.push(a.join(" "));
+  console.info = (...a: unknown[]) => void resumed.push(a.join(" "));
+  try {
+    const { pool, attempts } = unreachable();
+    let at = 1_000_000;
+    const store = new SourceStore("src_x", pool as unknown as pg.Pool, { now: () => at });
+    // A pass that does no warehouse work of its own still lands (its own rows are observation only): the poll neither throws
+    // nor writes, and its retry is the store's to pace.
+    const poll = () => store.run("gmail_feed", "me@x.com", async () => 0);
+
+    // 20 s polls across the first minute: one attempt reaches the pool, every poll after it is short-circuited, and the
+    // writer's own start/finish rows do not each log a failure.
+    for (let i = 0; i < 3; i++) {
+      assert.equal(await poll(), 0);
+      at += 20_000;
+    }
+    assert.equal(attempts.length, 1);
+    assert.deepEqual(warned.length, 1);
+    assert.match(warned[0]!, /warehouse unreachable \(ENOTFOUND\).*source writes back off/);
+
+    // Its interval passed: the next poll probes once (and fails again), then the polls after it stay off the pool. The
+    // writer's rows are bounded client-side (10 s), so the probe's own attempt is what the pool counts.
+    at += 41_000;
+    assert.equal(await poll(), 0);
+    assert.equal(attempts.length, 2);
+    assert.equal(warned.length, 1, "a repeated probe is not warned a second time");
+    at += 20_000;
+    assert.equal(await poll(), 0);
+    assert.equal(attempts.length, 2);
+
+    // The warehouse comes up after at least one more failed probe (each warns no more than the first): the next probe reaches
+    // it, and the writer resumes.
+    let live = false;
+    pool.connect = async () => (attempts.push("connect"), live ? { query: async () => ({ rows: [] }), release: () => undefined } : Promise.reject(Object.assign(new Error("getaddrinfo ENOTFOUND app-warehouse-postgres-1"), { code: "ENOTFOUND" })));
+    at += 61_000;
+    assert.equal(await poll(), 0);
+    assert.equal(warned.length, 1);
+    at += 61_000;
+    live = true;
+    assert.equal(await store.run("gmail_feed", "me@x.com", async () => 0), 0);
+    assert.equal(store.down, false);
+    assert.equal(warned.length, 1);
+    assert.deepEqual(resumed, ["warehouse reachable again; source writes resume"]);
+  } finally {
+    console.warn = warning;
+    console.info = info;
+  }
+});
+
+test("a refused warehouse backs off the same way, and a statement-level failure still reaches the caller every time", async () => {
+  const warning = console.warn;
+  console.warn = () => undefined;
+  try {
+    const refused = Object.assign(new Error("connect ECONNREFUSED 10.0.0.1:5432"), { code: "ECONNREFUSED" });
+    let tries = 0;
+    const pool = { query: async () => (tries++, Promise.reject(refused)), connect: async () => { tries++; throw refused; }, on: () => undefined };
+    let at = 1_000_000;
+    const store = new SourceStore("src_x", pool as unknown as pg.Pool, { now: () => at });
+    assert.equal(await store.run("x", "scope", async () => 0), 0, "an unreachable warehouse does not fail a pass that needs nothing from it");
+    await assert.rejects(store.scope("all"), (err: Error) => (assert.match(err.message, /warehouse unreachable \(ECONNREFUSED\)/), true));
+    assert.equal(tries, 1);
+    assert.equal(store.down, true);
+    at += 61_000;
+    assert.equal(store.down, false);
+
+    // A statement-level failure (the warehouse answered) is not a backoff: it surfaces every call.
+    const broken = Object.assign(new Error("relation does not exist"), { code: "42P01" });
+    const healthy = { query: async () => Promise.reject(broken), connect: async () => ({ query: async () => Promise.reject(broken), release: () => undefined }), on: () => undefined };
+    const s2 = new SourceStore("src_y", healthy as unknown as pg.Pool, { now: () => at });
+    await assert.rejects(s2.scope("all"), broken);
+    await assert.rejects(s2.scope("all"), broken);
+    assert.equal(s2.down, false);
+  } finally {
+    console.warn = warning;
+  }
+});
