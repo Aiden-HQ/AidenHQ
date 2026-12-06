@@ -1,0 +1,9 @@
+protocol: 2
+name: svc3
+title: Third-party service module
+description: A third-party module whose only part is its own service.
+services:
+  worker:
+    image: registry.example/tool@sha256:3333333333333333333333333333333333333333333333333333333333333333
+    port: 9000
+    limits: { memory: 512m, cpus: 1 }

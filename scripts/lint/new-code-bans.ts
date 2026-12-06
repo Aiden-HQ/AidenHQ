@@ -22,7 +22,21 @@ const RULE_OF: Record<string, string> = { "typescript(no-explicit-any)": "code.n
 // core/web is the Board web copied once from services/board/web (core/web/PORTED.txt): it has its own lint config and is exempt here
 // until phase 5 ports it onto the Board contract (its last PR removes this line).
 const source = (f: string) => /\.tsx?$/.test(f) && !/(^|\/)(node_modules|vendor|dist)\//.test(f) && !f.startsWith("core/web/");
-const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f);
+// A skill script the port codemod copied byte for byte from the legacy module (core/modules/<m>/skills/... and
+// modules/<m>/skills/...) keeps its legacy lint level until phase 9 deletes the legacy copy; any edit makes it judged.
+const verbatimSkill = (f: string) => {
+  const m = /^core\/modules\/([^/]+)\/skills\/(.+)$/.exec(f);
+  if (!m) return false;
+  try {
+    const mine = staged ? git("show", `:${f}`) : readFileSync(join(cwd, f), "utf8");
+    const legacy = `modules/${m[1] ?? ""}/skills/${m[2] ?? ""}`;
+    return mine === (staged ? git("show", `:${legacy}`) : readFileSync(join(cwd, legacy), "utf8"));
+  } catch {
+    // ignore: no legacy counterpart means the file is new code, judged like any other.
+    return false;
+  }
+};
+const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f) && !verbatimSkill(f);
 
 // Fixed prefixes and no external diff or colour: the user's git config must not change the format parsed below.
 const DIFF = ["--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-color", "-U0", "--diff-filter=ACMR"];
