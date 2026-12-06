@@ -722,16 +722,18 @@ export function createWrites(d: WriteDeps) {
     tx: Tx,
     ws: WorkspaceId,
     id: string,
-    b: { digest: string; decision: "approve" | "reject"; by: Decider; via: "board" | "mcp" | "telegram" | "device"; reason?: string },
+    // `stale`: a reject that clears a stale or duplicate decision, never the owner's veto.
+    b: { digest: string; decision: "approve" | "reject"; by: Decider; via: "board" | "mcp" | "telegram" | "device"; reason?: string; stale?: boolean },
   ): Promise<{ id: string; state: "approved" | "rejected" } | Refusal> {
     const user = await ownerOf(tx, ws, b.by);
     if (!user) return refuse("not_owner", "only the owner or the owner's paired device decides");
+    if (b.stale && b.decision !== "reject") return refuse("invalid", "only a reject can mark a decision stale");
     const state = b.decision === "approve" ? "approved" : "rejected";
     if (!(await lockDecisionTask(tx, ws, id))) return refuse("not_found", "no such decision");
     const { rows } = await tx.query(
-      `update core.decisions set state = $4, decided_by = $5, via = $6, reason = $7
+      `update core.decisions set state = $4, decided_by = $5, via = $6, reason = $7, stale = $8
        where workspace_id = $1 and id = $2 and state = 'pending' and digest = $3 and expires_at > clock_timestamp() returning *`,
-      [ws, id, b.digest, state, JSON.stringify(b.by), b.via, b.reason ?? null],
+      [ws, id, b.digest, state, JSON.stringify(b.by), b.via, b.reason ?? null, b.stale === true],
     );
     if (!rows[0]) {
       if (await expire(tx, ws, id)) return refuse("expired", "the decision expired before it was made");
@@ -743,10 +745,12 @@ export function createWrites(d: WriteDeps) {
     const dec = DecisionRow.parse(rows[0]);
     const actor: Actor = { kind: "user", user };
     await move(tx, ws, await loadWrite(tx, ws, dec.write_id), { kind: "decided", decision: b.decision }, actor);
+    // The write never sends either way; a stale reject tells the run it was cleared, not refused by the owner.
+    const said = { decision: b.decision, ...(b.stale ? { stale: true } : {}) };
     const wait = waitName(dec.origin_key, "decision", dec.id);
-    await d.taskWaits.resumed(tx, ws, dec.task_id, wait, { decision: b.decision }, actor);
-    await d.engine.signal(tx, wait, { decision: b.decision });
-    await event(tx, ws, "decision.made", dec.id, actor, dec.task_id, { decision: b.decision, via: b.via });
+    await d.taskWaits.resumed(tx, ws, dec.task_id, wait, said, actor);
+    await d.engine.signal(tx, wait, said);
+    await event(tx, ws, "decision.made", dec.id, actor, dec.task_id, { decision: b.decision, via: b.via, ...(b.stale ? { stale: true } : {}) });
     return { id: dec.id, state };
   }
 

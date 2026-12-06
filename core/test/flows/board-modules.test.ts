@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isRefusal, moduleRoutes, refusalBody, statusOf, type LibraryPort, type Route } from "../../src/board/index.ts";
@@ -258,10 +258,12 @@ test("a pinned module installs from its sha", async () => {
   const installed = await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget" });
   expect(installed).toMatchObject({ status: 200, body: { revision: expect.any(String) } });
   const row = await w.row("gadget");
-  expect(row).toMatchObject({ tier: "third-party", enabled: true, source: { marketplace: "acme" } });
+  // The approval carries the repository and folder the marketplace resolved, with the sha.
+  expect(row).toMatchObject({ tier: "third-party", enabled: true, source: { marketplace: "acme", url: mkt.url, path: "gadget" } });
   const sha = String(row?.source?.sha);
   expect(sha).toMatch(/^[0-9a-f]{40}$/);
-  expect(existsSync(join(w.root, "third-party", "gadget", sha, "manifest.yaml"))).toBe(true);
+  const fetched = () => readdirSync(join(w.root, "third-party", "gadget"));
+  expect(fetched()).toEqual([expect.stringMatching(new RegExp(`^${sha}-[0-9a-f]{16}$`))]);
   const reg = await w.load({ pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [] }) });
   expect(reg.modules.get("gadget")?.tier).toBe("third-party");
   expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", on: true, running: true, tier: "third-party" }], library: [] } });
@@ -298,10 +300,10 @@ test("a pinned module installs from its sha", async () => {
   const acme = marketplacesOf([{ name: "acme", source: { source: "url", url: mkt.url }, sha: mkt.sha }]);
   rmSync(join(w.root, "third-party", "gadget"), { recursive: true });
   expect((await w.load({ pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: acme }) })).modules.has("gadget")).toBe(true);
-  expect(existsSync(join(w.root, "third-party", "gadget", sha, "manifest.yaml"))).toBe(true);
+  expect(fetched()).toEqual([expect.stringMatching(new RegExp(`^${sha}-`))]);
   rmSync(join(w.root, "third-party", "gadget"), { recursive: true });
   expect((await w.load({ pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [] }) })).modules.has("gadget")).toBe(false);
-  expect(await w.row("gadget")).toMatchObject({ state: "refused", why: expect.stringContaining("no marketplace acme") });
+  expect(await w.row("gadget")).toMatchObject({ state: "refused", why: expect.stringContaining("only at https") });
 
   // A marketplace pinned at a branch name is refused whole: nothing is listed or installed from it.
   w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: "main" }]);
@@ -341,7 +343,7 @@ test("the credential helper and local paths reach only a repository the owner na
   const f: FetchOpts = { ...w.fetch, credentialHelper: "!owner-helper", run: recording };
   const fetches = () => seen.filter((a) => a.includes("fetch"));
 
-  expect(await fetchThirdParty(f, w.root, "probe", { url: repo.dir, path: "", sha, owned: true })).toEqual({ dir: join(w.root, "third-party", "probe", sha) });
+  expect(await fetchThirdParty(f, w.root, "probe", { url: repo.dir, path: "", sha, owned: true })).toEqual({ dir: expect.stringContaining(join(w.root, "third-party", "probe", `${sha}-`)) });
   for (const a of fetches()) {
     expect(a).toContain("credential.helper=!owner-helper");
     expect(a).toContain("protocol.file.allow=always");
@@ -360,7 +362,7 @@ test("the credential helper and local paths reach only a repository the owner na
 
   // A well-formed sha the repository doesn't hold is refused.
   expect(await fetchThirdParty(f, w.root, "probe", { url: repo.dir, path: "", sha: "c".repeat(40), owned: true })).toMatchObject({ refused: expect.stringContaining("has no commit") });
-  expect(existsSync(join(w.root, "third-party", "probe", "c".repeat(40)))).toBe(false);
+  expect(readdirSync(join(w.root, "third-party", "probe")).filter((d) => d.startsWith("c".repeat(40)))).toEqual([]);
 
   // A local path not named by the owner is not readable at all.
   seen.length = 0;
@@ -375,7 +377,7 @@ test("an agent turning on an installed third-party module waits for the owner, b
   const mkt = fakeMarketplace();
   w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: mkt.sha }]);
   expect((await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget" })).status).toBe(200);
-  const sha = String((await w.row("gadget"))?.source?.sha);
+  const source: unknown = (await w.row("gadget"))?.source;
   expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "gadget" })).status).toBe(200);
 
   await w.core.store.tx((tx) => installCoreTools(tx, w.ws));
@@ -383,10 +385,50 @@ test("an agent turning on an installed third-party module waits for the owner, b
   for (const t of ["change_settings", "change_authority"]) await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', $3)", [w.ws, agent, t]);
   const results: ToolResult[] = [];
   const rev = (await w.core.settings.read(w.ws, [{ kind: "module", module: "gadget" }]))[0]?.rev ?? 0;
-  const args = { changes: [{ subject: { kind: "module", module: "gadget" }, value: { on: true, source: { marketplace: "acme", sha } }, base: rev }] };
+  const args = { changes: [{ subject: { kind: "module", module: "gadget" }, value: { on: true, source }, base: rev }] };
   w.bodies.set(agent, async (ctx) => (results.push(await ctx.tool("change", { connection: "core", tool: "change_authority", args })), {}));
   const task = await w.task(agent);
   // The registry knows nothing of gadget yet; its row says third-party, so the reviewer's approve goes to the owner.
   await until("an owner decision", async () => (await w.q("select 1 from core.decisions where state = 'pending' and write_id in (select id from core.writes where task_id = $1)", [task])).length > 0);
   expect(await w.row("gadget")).toMatchObject({ enabled: false });
+});
+
+test("a missing third-party folder comes back from the approved source, never the marketplace's current listing", async () => {
+  const w = await modulesWorld();
+  const repo = fakeRepo();
+  const plugins = (folder: string) => JSON.stringify({ plugins: [{ name: "gadget", source: `./${folder}` }] });
+  // At the approved commit the repository also holds a decoy claiming the same name.
+  const s1 = repo.commit({ "marketplace.json": plugins("gadget"), "gadget/manifest.yaml": manifest("gadget"), "gadget/notes.md": "approved", "decoy/manifest.yaml": manifest("gadget"), "decoy/notes.md": "decoy" });
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: repo.dir }, sha: s1 }]);
+  expect(await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget" })).toMatchObject({ status: 200 });
+  expect((await w.row("gadget"))?.source).toEqual({ marketplace: "acme", url: repo.dir, path: "gadget", sha: s1 });
+
+  // The marketplace moves on and now lists gadget at the decoy folder; the cached tree is gone.
+  const s2 = repo.commit({ "marketplace.json": plugins("decoy") });
+  const moved = marketplacesOf([{ name: "acme", source: { source: "url", url: repo.dir }, sha: s2 }]);
+  rmSync(join(w.root, "third-party", "gadget"), { recursive: true });
+  const reg = await w.load({ pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: moved }) });
+  expect(readFileSync(join(reg.modules.get("gadget")?.dir ?? "", "notes.md"), "utf8")).toBe("approved");
+
+  // With its marketplace gone the pin recovers as a public source would, so a local path is refused by the host check.
+  rmSync(join(w.root, "third-party", "gadget"), { recursive: true });
+  const orphan = await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [] });
+  expect(orphan.find((x) => x.name === "gadget")).toMatchObject({ refused: expect.stringContaining("only at https") });
+
+  // Two sources at one sha never share a folder: the decoy fetched under the same name lands beside it.
+  const decoy = await fetchThirdParty(w.fetch, w.root, "gadget", { url: repo.dir, path: "decoy", sha: s1, owned: true });
+  if ("refused" in decoy) throw new Error(decoy.refused);
+  expect(decoy.dir).not.toBe(reg.modules.get("gadget")?.dir);
+  expect(readFileSync(join(decoy.dir, "notes.md"), "utf8")).toBe("decoy");
+});
+
+test("a listing too long to pin is refused before anything is fetched or recorded", async () => {
+  const w = await modulesWorld();
+  const repo = fakeRepo();
+  const deep = `${"d".repeat(150)}/${"e".repeat(155)}`;
+  const s = repo.commit({ "marketplace.json": JSON.stringify({ plugins: [{ name: "gadget", source: `./${deep}` }] }), [`${deep}/manifest.yaml`]: manifest("gadget") });
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url: repo.dir }, sha: s }]);
+  expect(await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget" })).toMatchObject({ status: 422, body: { code: "fetch_refused", why: expect.stringContaining("too long to pin") } });
+  expect(await w.row("gadget")).toBeUndefined();
+  expect(existsSync(join(w.root, "third-party", "gadget"))).toBe(false);
 });
