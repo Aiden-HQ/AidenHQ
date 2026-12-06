@@ -82,11 +82,15 @@ check("new code adds no any, unmarked as, ts directive or lint suppression", () 
         if (f && isAdded(added, f, line)) found.push(`${f}:${line}: ${d.message}${RULE_OF[d.code] ? ` [R:${RULE_OF[d.code]}]` : ""}`);
       }
     }
-    // A file-level disable directive silences the rules above, so the directive itself is read from the added lines.
+    // A file-level disable directive silences the rules above, so the directive itself is read from the comments of the added lines.
     for (const f of sources) {
-      content(f).split("\n").forEach((text, i) => {
-        if (/(\/\/|\/\*|^\s*\*)\s*(oxlint|eslint)-(disable|enable)/.test(text) && isAdded(added, f, i + 1)) found.push(`${f}:${i + 1}: Fix the code the rule flags instead of switching the rule off: the message names the fix. [R:code.no-suppressions]`);
-      });
+      const text = content(f);
+      for (const c of text.matchAll(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g)) {
+        const hit = /(oxlint|eslint)-(disable|enable)/.exec(c[0]);
+        if (!hit) continue;
+        const line = text.slice(0, c.index + hit.index).split("\n").length;
+        if (isAdded(added, f, line)) found.push(`${f}:${line}: Fix the code the rule flags instead of switching the rule off: the message names the fix. [R:code.no-suppressions]`);
+      }
     }
     if (found.length) throw new Error(found.join("\n"));
   } finally {

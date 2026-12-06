@@ -77,13 +77,13 @@ const rules = {
     meta: { type: "problem", schema: [] },
     create: (context) => {
       const message = "Parse the value at the boundary and derive the type from the schema, or mark a parsed boundary with `// as: <why>`. [R:code.as-at-boundaries]"
-      const marked = (line) => context.sourceCode.getAllComments().some((c) => /^\s*as:\s*\S/.test(c.value) && c.loc.start.line >= line - 1 && c.loc.start.line <= line)
+      const marked = (from, to) => context.sourceCode.getAllComments().some((c) => /^\s*as:\s*\S/.test(c.value) && c.loc.start.line >= from - 1 && c.loc.start.line <= to)
       return {
         TSAsExpression(node) {
           const t = node.typeAnnotation
           if (t.type === "TSUnknownKeyword" || (t.type === "TSTypeReference" && t.typeName?.name === "const")) return
-          // The `as` sits just before its type: that line is the one a diff adds when the assertion is new.
-          if (!marked(t.loc.start.line)) context.report({ loc: t.loc, message })
+          // Reported from where the value ends: the line a diff adds when the assertion is new.
+          if (!marked(node.loc.start.line, node.loc.end.line)) context.report({ loc: { start: node.expression.loc.end, end: t.loc.end }, message })
         },
       }
     },
