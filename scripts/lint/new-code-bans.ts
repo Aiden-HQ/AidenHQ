@@ -29,7 +29,8 @@ const verbatimSkill = (f: string) => {
   if (!m) return false;
   try {
     const mine = staged ? git("show", `:${f}`) : readFileSync(join(cwd, f), "utf8");
-    return mine === readFileSync(join(cwd, "modules", m[1] ?? "", "skills", m[2] ?? ""), "utf8");
+    const legacy = `modules/${m[1] ?? ""}/skills/${m[2] ?? ""}`;
+    return mine === (staged ? git("show", `:${legacy}`) : readFileSync(join(cwd, legacy), "utf8"));
   } catch {
     // ignore: no legacy counterpart means the file is new code, judged like any other.
     return false;

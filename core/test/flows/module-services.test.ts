@@ -159,7 +159,7 @@ async function servicesWorld(host: { runsc: boolean }) {
     svc3: { worker: { image: `registry.example/tool@sha256:${"3".repeat(64)}`, port: 9000, limits: { memory: "512m", cpus: 1 } } },
   };
   await x.addModule(moduleFacts("voice", { foreign: true }));
-  await x.addModule(moduleFacts("svc", { tier: "local", foreign: true, settings: { svc_greeting: { title: "Greeting", default: "hello" } }, serviceSettings: ["svc_greeting", "timezone"] }));
+  await x.addModule(moduleFacts("svc", { tier: "local", foreign: true, settings: { svc_greeting: { title: "Greeting", type: "string", max: 100, default: "hello" } }, serviceSettings: ["svc_greeting", "timezone"] }));
   await x.addModule(moduleFacts("svc3", { tier: "third-party", foreign: true }));
   for (const [name, s] of Object.entries(declared)) await x.q("update core.modules set services = $3 where workspace_id = $1 and name = $2", [x.ws, name, JSON.stringify(s)]);
   const turn = async (module: string, on: boolean) => {
@@ -192,8 +192,9 @@ test("official services stay on foreign_enabled; enable names the image digest a
   ]);
   expect(u.placed.at(-1)).toEqual({ "svc.echo": `runsc registry.example/echo@sha256:${"1".repeat(64)}` });
   // Saving a setting the service reads is pushed, with the value as of that revision.
-  await set("svc_greeting", "hey");
-  expect(u.pushes.at(-1)?.module_services[0]?.env).toEqual({ GREETING: "hey", TZ: "" });
+  // A value is text: no replacement pattern in it is read.
+  await set("svc_greeting", "hey $& $$ $1");
+  expect(u.pushes.at(-1)?.module_services[0]?.env).toEqual({ GREETING: "hey $& $$ $1", TZ: "" });
   await turn("svc", false);
   expect(u.pushes.at(-1)).toMatchObject({ foreign_enabled: ["voice"], module_services: [] });
 }, 60_000);

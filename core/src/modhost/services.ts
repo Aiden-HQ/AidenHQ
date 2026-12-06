@@ -24,12 +24,11 @@ export async function moduleServices(tx: Tx, ws: WorkspaceId, modules: string[],
   const out: ModuleServiceSpec[] = [];
   for (const r of rows.map((x) => Row.parse(x))) {
     for (const [service, s] of Object.entries(r.services).sort(([a], [b]) => a.localeCompare(b))) {
-      const env: Record<string, string> = {};
-      for (const [k, v] of Object.entries(s.env ?? {})) {
-        let text = v;
-        for (const [ref, key = ""] of v.matchAll(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g)) text = text.replace(ref, asEnv(await setting(r.name, key)));
-        env[k] = text;
-      }
+      // Every referenced value first, then one substitution over the template: a value's text is never read as a pattern.
+      const refs = /\$\{settings\.([A-Za-z0-9_.-]+)\}/g;
+      const values = new Map<string, string>();
+      for (const v of Object.values(s.env ?? {})) for (const [, key = ""] of v.matchAll(refs)) if (!values.has(key)) values.set(key, asEnv(await setting(r.name, key)));
+      const env = Object.fromEntries(Object.entries(s.env ?? {}).map(([k, v]) => [k, v.replace(refs, (_m, key: string) => values.get(key) ?? "")]));
       out.push(
         ModuleServiceSpec.parse({
           module: r.name,
