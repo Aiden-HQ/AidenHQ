@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { fence, loadPrompts, loadSkills, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
 import { createModels, createOpenRouter, ROLES, type Models, type Provider } from "../src/models/index.ts";
-import { action } from "./tool-map.ts";
+import { action, effectful } from "./tool-map.ts";
 import { AGENTS, buildCases, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, CORRECTION_DAYS, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
@@ -241,7 +241,11 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             const c = byId.get(r.id);
             if (c?.reference.kind !== "aiden") return;
             const work = [`Task: ${c.task.title}\n${c.task.body}`, ...c.task.comments.map((l) => `${l.label}: ${l.text}`), ...c.inputs.map((n) => `${n.kind === "owner" ? c.ownerName : "Request"}: ${n.text ?? ""}`)].join("\n\n");
-            const now = outcomeText(r.final, [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects], r.actions);
+            const now = outcomeText(
+              r.final,
+              [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects],
+              r.actions.filter((a) => effectful(a.split(" ")[0] ?? "", {})),
+            );
             const today = outcomeText(c.reference.final, c.reference.actions, c.reference.asked);
             const v = await judge(m1, { id: r.id, work, today, now, hint: c.reference.nextOwnerComment });
             if (v) verdicts.set(r.id, v);

@@ -11,16 +11,13 @@ import { migrate, openStore } from "../src/store/index.ts";
 import { assign, comment, createAgent, createTask, enqueue, type W } from "../src/work/index.ts";
 import type { Executor, ToolPorts } from "../src/writes/index.ts";
 import type { EvalCase, TapeCall } from "./cases.ts";
-import { action, canonicalJSON, toolMap } from "./tool-map.ts";
+import { action, canonicalJSON, toolMap, writes } from "./tool-map.ts";
 
 // Tape replay: the real loop on a disposable Postgres through `startCore`, with connection reads served from the
 // recorded tape and connection writes recorded as outcomes, never sent. Core tools run for real on the replay's tasks.
 
 const migrations = new URL("../migrations/", import.meta.url);
 const QUIET_MS = 15 * 60_000;
-// A tool name's verb says whether it writes: the eval has no manifest access tags until phase 3a brings them.
-const WRITE_VERB = /(^|_)(decide|send|post|reply|create|update|delete|remove|add|set|ack|react|mark|move|archive|label|close|edit|write|upload|publish|invite|schedule|cancel|forward|draft|pin|unpin|share)(_|$)/;
-export const writes = (tool: string) => WRITE_VERB.test(tool);
 
 /** One disposable database per replay, copied from a template migrated once per process. */
 export function evalDatabases(adminUrl: string) {
@@ -274,13 +271,13 @@ export type OpenTask = { task: string; markers: string[]; assignee: "owner" | st
 // `run`: the case whose attempt filed it (unset for seeded tasks and tasks filed outside a case).
 export type TaskState = { number: number; status: string; assignee: string; markers: string[]; comments: number; seeded: boolean; run?: string };
 // `after`: the task state right after each run, so a decision is checked against what its own run left.
-export type IntakeReplay = { runs: CaseRun[]; tasks: TaskState[]; after: Record<string, TaskState[]>; alerts: { run: string; n: number }[] };
+export type IntakeReplay = { runs: CaseRun[]; tasks: TaskState[]; start: TaskState[]; after: Record<string, TaskState[]>; alerts: { run: string; n: number }[] };
 
 /** Replays an Intake window: batches in recorded order (refused otherwise), core task mutations applied for real. */
 export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], seed: readonly OpenTask[]): Promise<IntakeReplay> {
   for (let i = 1; i < cases.length; i++) if ((cases[i]?.at ?? 0) < (cases[i - 1]?.at ?? 0)) throw new Error("replay: Intake batches must be delivered in their recorded order");
   const first = cases[0];
-  if (!first) return { runs: [], tasks: [], after: {}, alerts: [] };
+  if (!first) return { runs: [], tasks: [], start: [], after: {}, alerts: [] };
   const clock = { at: first.at };
   const w = await world(d, first.agent, { ownerName: first.ownerName, clock });
   try {
@@ -311,6 +308,8 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
     });
     };
     const after: Record<string, TaskState[]> = {};
+    // The state before the first batch: what the first run's effects are measured against.
+    const start = await snapshot();
     const alerts: { run: string; n: number }[] = [];
     for (const c of cases) {
       // Each batch runs on its own day's handbook, skills and memory.
@@ -332,7 +331,7 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
       after[c.id] = await snapshot();
       alerts.push({ run: c.id, n: (await alerted()) - before });
     }
-    return { runs, tasks: await snapshot(), after, alerts };
+    return { runs, tasks: await snapshot(), start, after, alerts };
   } finally {
     await w.close();
   }

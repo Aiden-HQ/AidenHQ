@@ -147,7 +147,7 @@ export function effectHolds(d: NewDecision, state: IntakeReplay, on: { conv: str
   const i = state.runs.findIndex((r) => r.id === run);
   const now = state.after[run] ?? state.tasks;
   const prevRun = i > 0 ? state.runs[i - 1]?.id : undefined;
-  const prev = prevRun ? (state.after[prevRun] ?? []) : now.filter((t) => t.seeded);
+  const prev = prevRun ? (state.after[prevRun] ?? []) : state.start;
   const mine = now.filter((t) => carries(t, conv) && (d.task === undefined || t.number === d.task));
   switch (d.outcome) {
     case "owner":

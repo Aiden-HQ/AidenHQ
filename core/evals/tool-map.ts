@@ -74,6 +74,17 @@ export function toolMap(name: string, args: unknown): Mapped {
   return { kind: "connection", connection, tool };
 }
 
+// A tool name's verb says whether it writes: the eval has no manifest access tags until phase 3a brings them.
+const WRITE_VERB = /(^|_)(decide|send|post|reply|create|update|delete|remove|add|set|ack|react|mark|move|archive|label|close|edit|write|upload|publish|invite|schedule|cancel|forward|draft|pin|unpin|share)(_|$)/;
+export const writes = (tool: string) => WRITE_VERB.test(tool);
+const CORE_WRITES = new Set(["task_create", "task_comment", "task_close", "notify", "remind_at", "memory_note", "memory_forget"]);
+
+/** Whether a recorded call changed something: what the judge lists as done, on both sides (reads are never listed). */
+export function effectful(tool: string, args: unknown): boolean {
+  const m = toolMap(tool, args);
+  return (m.kind === "connection" && writes(m.tool)) || (m.kind === "core" && CORE_WRITES.has(m.tool));
+}
+
 /** One action as the judge reads it: the tool and its arguments, capped. */
 export const action = (tool: string, args: unknown) => `${tool} ${(typeof args === "string" ? args : JSON.stringify(args ?? {})).slice(0, 300)}`;
 

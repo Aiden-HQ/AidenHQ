@@ -200,7 +200,7 @@ test("batches of one conversation replay in order on shared task state", async (
 }, 120_000);
 
 test("an owner decision is backed only by an owner task, and noise past the cap fails", () => {
-  const state: IntakeReplay = { runs: [], alerts: [], after: {}, tasks: [{ number: 2, status: "open", assignee: "researcher", markers: ["source:c1"], comments: 0, seeded: false, run: "r1" }] };
+  const state: IntakeReplay = { runs: [], alerts: [], start: [], after: {}, tasks: [{ number: 2, status: "open", assignee: "researcher", markers: ["source:c1"], comments: 0, seeded: false, run: "r1" }] };
   const on = { conv: "c1", run: "r1", intakeAgent: "inbox-agent" };
   expect(effectHolds({ outcome: "owner" }, state, on)).toBe(false);
   expect(effectHolds({ outcome: "agent", agent: "researcher" }, state, on)).toBe(true);
@@ -209,11 +209,16 @@ test("an owner decision is backed only by an owner task, and noise past the cap 
   const prefixed: IntakeReplay = { ...state, tasks: [{ number: 3, status: "open", assignee: "owner", markers: ["source:c12"], comments: 0, seeded: false, run: "r1" }] };
   expect(effectHolds({ outcome: "owner" }, prefixed, on)).toBe(false);
   expect(effectHolds({ outcome: "nothing" }, prefixed, on)).toBe(true);
+  // A first run's note on a seeded task is measured against the state before the run.
+  const seededTask = { number: 4, status: "open", assignee: "owner", markers: ["source:c1"], comments: 0, seeded: true };
+  const noted: IntakeReplay = { runs: [], alerts: [], start: [seededTask], after: { r1: [{ ...seededTask, comments: 1 }] }, tasks: [] };
+  noted.runs.push({ id: "r1", writes: [], misses: [], attempts: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false });
+  expect(effectHolds({ outcome: "note" }, noted, on)).toBe(true);
 
   const items: ItemRef[] = Array.from({ length: 100 }, (_, i) => ({ item: `i${i}`, conv: `c${i}`, day: "2030-01-01", run: "r", today: "nothing", reference: "nothing", corrected: false }));
   const run1 = new Map(items.map((i) => [i.item, "nothing"]));
   const run2 = new Map(items.map((i, n) => [i.item, n < 6 ? "owner" : "nothing"]));
-  const s = scoreIntake({ items, run1, run2, judged: new Map(), state: { runs: [], tasks: [], after: {}, alerts: [] }, closed: new Set(), coverage: 1, days: 5 });
+  const s = scoreIntake({ items, run1, run2, judged: new Map(), state: { runs: [], tasks: [], start: [], after: {}, alerts: [] }, closed: new Set(), coverage: 1, days: 5 });
   expect(s.noise).toBe(0.06);
   expect(s.new_accuracy).toBe(s.today_accuracy);
   expect(s.verdict).toBe("fail");
