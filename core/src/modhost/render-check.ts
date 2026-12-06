@@ -21,7 +21,12 @@ export const Verify = z.object({
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   // The pins hold only on requests whose body value at `at` is one of `in` (Drive takes sendNotificationEmail only on
   // a user or group grant, the only kinds that mail anyone).
-  routes: z.array(z.string()).optional(),
+  // A route may hold only when an argument has one of the listed values (a permanent delete only in mode permanent).
+  routes: z.array(z.union([z.string(), z.object({ route: z.string(), when: z.object({ arg: z.string(), in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }) })])).optional(),
+  // The top-level body fields and query parameters a request may carry at all.
+  only: z.object({ body: z.array(z.string()).optional(), query: z.array(z.string()).optional() }).optional(),
+  // A body value, when present, must be the argument or one of its items (a grant names one of the given emails).
+  member: z.array(Pointer).optional(),
   // The values a body field may hold: a scalar, or each item of a list, must match one of the patterns (whole match);
   // an absent field passes, and `[]` allows only an absent or empty one.
   allowed: z.record(z.string(), z.array(z.string())).optional(),
@@ -254,6 +259,7 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
   if (new Set(names).size !== names.length) return "a header is named twice";
   for (const k of names) if (!PLAN_HEADERS.has(k)) return `header ${k} is the kernel's to set`;
   if (req.body !== undefined && req.body_base64 !== undefined) return "a request carries `body` or `body_base64`, not both";
+  if (v.only?.query) for (const k of url.searchParams.keys()) if (!v.only.query.includes(k)) return `query parameter ${k} is not one the tool may send`;
   const d = await decode(v, req);
   if (typeof d === "string") return d;
   if ("mime" in d) return checkMime(v, d.mime, args);
@@ -272,6 +278,14 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
     if (!same(got, args[pt.arg], v.format === "form")) return `the ${name} in the request (${pt.at}) is not the argument ${pt.arg} the agent gave`;
     // A response reference inside a checked value is replaced at send time, so what was checked is not what is sent.
     if (hasRef(got)) return `the ${name} (${pt.at}) may not hold a response reference`;
+  }
+  if (v.only?.body && isMap(d.doc)) for (const k of Object.keys(d.doc)) if (!v.only.body.includes(k)) return `body field ${k} is not one the tool may send`;
+  for (const pt of v.member ?? []) {
+    const got = pointerGet(d.doc, pt.at);
+    if (got === undefined) continue;
+    const arg = args[pt.arg];
+    const form = v.format === "form";
+    if (!(Array.isArray(arg) ? arg.some((x) => same(x, got, form)) : same(arg, got, form))) return `${pt.at} is not one of the argument ${pt.arg} the agent gave`;
   }
   for (const [at, patterns] of Object.entries(v.allowed ?? {})) {
     const got = pointerGet(d.doc, at);
@@ -375,7 +389,8 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     if (typeof target === "string") return `request ${i}: ${target}`;
     // The routes a tool may write to: its review and access are decided from its name, so it may reach only its own.
     const route = `${req.method} ${target.pathname}`;
-    if (verify.routes && !verify.routes.some((r) => new RegExp(`^(?:${r})$`).test(route))) return `request ${i}: ${route} is not one of the tool's routes`;
+    const open = (r: NonNullable<Verify["routes"]>[number]) => typeof r === "string" || (Object.hasOwn(args, r.when.arg) && r.when.in.some((x) => same(args[r.when.arg], x)));
+    if (verify.routes && !verify.routes.some((r) => open(r) && new RegExp(`^(?:${typeof r === "string" ? r : r.route})$`).test(route))) return `request ${i}: ${route} is not one of the tool's routes for these arguments`;
     const bad = await checkRequest(verify, req, args, target);
     if (bad) return `request ${i}: ${bad}`;
   }

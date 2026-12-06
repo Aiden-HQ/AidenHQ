@@ -40,14 +40,14 @@ export type Google = {
   api: Api;
   get<S extends z.ZodType>(schema: S, url: string, params?: Params): Promise<z.infer<S>>;
   /** A body as text, at most `maxBytes` (cut back to a whole character): a file export. */
-  getText(url: string, params?: Params, maxBytes?: number): Promise<{ text: string; truncated: boolean }>;
+  getText(url: string, params?: Params, maxBytes?: number, o?: { range?: boolean }): Promise<{ text: string; truncated: boolean }>;
   /** A POST the manifest declares as a read (`http.read_posts`): Calendar's freeBusy. */
   readPost<S extends z.ZodType>(schema: S, url: string, body: unknown): Promise<z.infer<S>>;
 };
 
 export function client(ctx: HostApi, api: Api): Google {
-  const call = async (url: string, method: "GET" | "POST", body?: unknown) => {
-    const res = await ctx.http.fetch({ url, method, credential: true, headers: { accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const call = async (url: string, method: "GET" | "POST", body?: unknown, extra: Record<string, string> = {}) => {
+    const res = await ctx.http.fetch({ url, method, credential: true, headers: { accept: "application/json", ...extra, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     if (res.status < 200 || res.status > 299) throw problem(res.status, res.body);
     return res.body;
   };
@@ -59,8 +59,13 @@ export function client(ctx: HostApi, api: Api): Google {
   return {
     api,
     get: async (schema, url, params = {}) => json(schema, await call(withParams(url, params), "GET")),
-    async getText(url, params = {}, maxBytes = 2_000_000) {
-      const text = await call(withParams(url, params), "GET");
+    async getText(url, params = {}, maxBytes = 2_000_000, o = {}) {
+      // A byte range asks Google for no more than the page needs, so a large file never meets the kernel's body limit.
+      const text = await call(withParams(url, params), "GET", undefined, o.range ? { range: `bytes=0-${maxBytes}` } : {}).catch((err: unknown) => {
+        // An empty file has no byte 0 to start a range at.
+        if (o.range && err instanceof GoogleApiError && err.status === 416) return "";
+        throw err;
+      });
       const buf = Buffer.from(text, "utf8");
       if (buf.length <= maxBytes) return { text, truncated: false };
       let end = maxBytes;

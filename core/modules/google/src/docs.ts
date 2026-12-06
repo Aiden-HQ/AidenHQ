@@ -47,23 +47,45 @@ const listFiles = (g: Google, q: string, max: number, pageToken?: string) =>
     corpora: "allDrives",
   });
 
-/** `max` rows over pages: truncated only when the cap stopped it with a page still to come, or Drive said the all-drives search was incomplete. */
+// What one reply's rows may weigh: the model reads a tool result up to 16,000 characters, and the envelope needs the rest.
+const ROWS_BUDGET = 12_000;
+
+/**
+ * Up to `max` rows over pages, never more than fit one reply: a page that would overflow is fetched again smaller from
+ * the same token, so the returned token resumes exactly after the last row delivered. The token names its account, so
+ * it never continues another account's listing.
+ */
 async function collectFiles(c: Ctx, q: string, max: number, pageToken?: string) {
-  const files: DriveFile[] = [];
-  let token = pageToken;
+  const owner = c.ctx.call.bound?.account ?? "default";
+  let token: string | undefined;
+  if (pageToken !== undefined) {
+    const at = pageToken.indexOf("|");
+    const from = at < 0 ? "" : pageToken.slice(0, at);
+    if (from !== owner) throw new Refused(`this page_token continues account ${from || "unknown"}'s listing: pass account "${from}" with it`);
+    token = pageToken.slice(at + 1);
+  }
+  const rows: (DriveFile & { account: string })[] = [];
   let incomplete = false;
-  for (;;) {
-    const page = await listFiles(c.g, q, max - files.length, token);
-    files.push(...(page.files ?? []));
+  for (let size = Math.min(25, max); rows.length < max; ) {
+    const page = await listFiles(c.g, q, Math.min(size, max - rows.length), token);
+    const add = (page.files ?? []).map((f) => ({ account: owner, ...f }));
+    if (JSON.stringify([...rows, ...add]).length > ROWS_BUDGET) {
+      if (size > 1) {
+        size = Math.max(1, Math.floor(size / 2));
+        continue;
+      }
+      // One row alone over the budget still goes out once, so the walk always moves on.
+      if (rows.length) break;
+    }
+    rows.push(...add);
     token = page.nextPageToken;
     incomplete ||= !!page.incompleteSearch;
-    if (files.length >= max || !token) break;
+    if (!token) break;
   }
-  const rows = files.slice(0, max).map((f) => ({ account: c.ctx.call.bound?.account, ...f }));
-  return { files: rows, ...(token ? { next_page_token: token } : {}), truncated: !!token || incomplete, ...(incomplete ? { incomplete_search: true } : {}) };
+  return { files: rows, ...(token ? { next_page_token: `${owner}|${token}` } : {}), truncated: !!token || incomplete, ...(incomplete ? { incomplete_search: true } : {}) };
 }
 
-const pageToken = z.string().max(2048).optional().describe("next_page_token from an earlier call: continues the same sweep");
+const pageToken = z.string().max(2200).optional().describe("next_page_token from an earlier call, with the same account it came from: continues that account's listing");
 
 const Recent = z.object({ since: z.string(), max_results: z.number().int().min(1).max(1000).default(50), page_token: pageToken, account });
 const Meetings = z.object({ since: z.string(), max_results: z.number().int().min(1).max(100).default(50), page_token: pageToken, account });
@@ -124,12 +146,12 @@ async function readFile(g: Google, rawId: string, o: { maxChars: number; offset:
   const start = Math.max(0, Math.floor(o.offset));
   const cap = Math.max(1, Math.floor(o.maxChars));
   // Fetch at least this page (getText's own cap would stop a later page short): at most 4 bytes a character.
-  const maxBytes = Math.max(2_000_000, start * 4 + cap * 4 + 8);
+  const maxBytes = start * 4 + cap * 4 + 8;
   let result: { text: string; truncated: boolean };
   if (file.mimeType === "application/vnd.google-apps.document" || file.mimeType === "application/vnd.google-apps.presentation") {
     result = await g.getText(`${url}/export`, { mimeType: "text/plain" }, maxBytes);
   } else if (file.mimeType?.startsWith("text/") || file.mimeType === "application/json") {
-    result = await g.getText(url, { alt: "media", supportsAllDrives: true }, maxBytes);
+    result = await g.getText(url, { alt: "media", supportsAllDrives: true }, maxBytes, { range: true });
   } else {
     throw new Refused(file.mimeType === "application/vnd.google-apps.spreadsheet" ? "A Google Sheet can't be read as a file: use sheets_read (tabs, then a tab-qualified range)" : `Unsupported file type ${file.mimeType}; only Google Docs, Slides and text files can be read`);
   }
@@ -190,7 +212,9 @@ async function readDoc(g: Google, a: z.infer<typeof DocsRead>) {
   }
   const tabs = flattenTabs(doc.tabs);
   const wanted = a.tab_id ?? urlTab;
-  const chosen = (wanted && tabs.find((t) => t.id === wanted || t.title.toLowerCase() === wanted.toLowerCase())) || tabs[0];
+  // The first tab only when none was asked for: a tab that was named and is gone is reported, never replaced.
+  const chosen = wanted ? tabs.find((t) => t.id === wanted || t.title.toLowerCase() === wanted.toLowerCase()) : tabs[0];
+  if (wanted && !chosen) throw new Refused(`no tab "${wanted}" in this document (it may have been deleted): the document's tabs are ${tabs.map((t) => `"${t.title}" (${t.id})`).join(", ") || "none"}`);
   const revision = doc.revisionId;
   // Suggestion runs are marked whenever Google left them in the tab (its default for an editor is inline too); offsets stay unmarked.
   const body = chosen?.tab.documentTab?.body?.content ?? [];

@@ -130,6 +130,18 @@ connections:
           routes:
           - "PATCH /calendar/v3/calendars/primary/events/[^/]+"
           format: json
+          only:
+            body:
+              - attendees
+              - attendeesOmitted
+            query: []
+          member:
+            - arg: response
+              at: /attendees/0/responseStatus
+          allowed:
+            /attendees/1: []
+          fixed:
+            /attendeesOmitted: true
       gmail_draft:
         none: a draft stays in the owner's own Drafts until the owner sends it; it reaches no one
         verify:
@@ -219,7 +231,12 @@ connections:
         none: changes labels or folders only; it sends no message
         verify:
           routes:
-          - "POST /gmail/v1/users/me/messages/(batchModify|batchDelete)"
+          - "POST /gmail/v1/users/me/messages/batchModify"
+          - route: "POST /gmail/v1/users/me/messages/batchDelete"
+            when:
+              arg: mode
+              in:
+                - permanent
           format: json
           recipient:
             arg: message_ids
@@ -281,6 +298,21 @@ connections:
           - "POST /drive/v3/files/[^/]+/permissions"
           - "DELETE /drive/v3/files/[^/]+/permissions/[^/]+"
           format: json
+          only:
+            body:
+              - role
+              - type
+              - emailAddress
+              - domain
+          member:
+            - arg: role
+              at: /role
+            - arg: type
+              at: /type
+            - arg: emails
+              at: /emailAddress
+            - arg: domain
+              at: /domain
           fixed:
             "?sendNotificationEmail": "false"
           fixed_when:
@@ -294,7 +326,10 @@ connections:
       - status:
           - 412
         doc: https://developers.google.com/workspace/calendar/api/guides/version-resources
-
+      - status:
+          - 409
+        error: The requested identifier already exists
+        doc: https://developers.google.com/workspace/calendar/api/v3/reference/events/insert
     hosts:
       - gmail.googleapis.com
       - docs.googleapis.com

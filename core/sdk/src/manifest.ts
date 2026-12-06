@@ -86,13 +86,18 @@ const Verify = z.strictObject({
   content: Pointer.optional(),
   raw: text.optional(),
   // `METHOD /path` patterns (regular expressions, whole match) each request must fit: a tool reaches only its own routes.
-  routes: z.array(Regex).min(1).optional(),
+  // An entry `{ route, when: { arg, in } }` holds only when the argument has one of those values.
+  routes: z.array(z.union([Regex, z.strictObject({ route: Regex, when: z.strictObject({ arg: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }) })])).min(1).optional(),
+  // The top-level body fields and query parameters a request may carry at all.
+  only: z.strictObject({ body: z.array(text).optional(), query: z.array(text).optional() }).optional(),
+  // A body value, when present, must equal the argument or be one of its items.
+  member: z.array(Pointer).optional(),
   // Patterns (regular expressions, whole match) for the values a body field may hold: a scalar or each item of a list.
   allowed: z.record(z.string(), z.array(Regex)).optional(),
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   // The pins hold only on requests whose body value at `at` is one of `in`.
   fixed_when: z.strictObject({ at: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }).optional(),
-}).refine((v) => v.allowed === undefined || ["json", "form", "related"].includes(v.format), { message: "allowed checks body fields: it applies to json, form and related requests", path: ["allowed"] });
+}).refine((v) => (v.allowed === undefined && v.member === undefined && v.only?.body === undefined) || ["json", "form", "related"].includes(v.format), { message: "allowed, member and only.body check body fields: they apply to json, form and related requests", path: ["allowed"] });
 
 // Exactly one of signs, none, refuse; a flat object keeps the error path on the tool.
 const Send = z

@@ -1,5 +1,5 @@
 import { z, type PlanResult } from "@aidenhq/core-sdk";
-import { request, Refused } from "./client.ts";
+import { GoogleApiError, request, Refused } from "./client.ts";
 import { conflictRange, eventIdFor, eventsUrl, GEvent, rawEvents, RECURRENCE_LINE, RECURRENCE_LINE_CHARS, RECURRENCE_LINES } from "./events.ts";
 import { blocksOf, conflictWith } from "./find-times.ts";
 import { account, type Ctx, type Write } from "./tool.ts";
@@ -124,6 +124,9 @@ export const calendarWrites: Record<string, Write> = {
       if (a.recurrence?.length && a.start.includes("T") && !a.timezone) throw new Refused("a recurring event with a time needs timezone (an IANA zone, e.g. Asia/Dubai): Google expands the series from it");
       // Guests are emailed with the agent's own words: those words carry the signature, which goes on the description.
       if (a.attendees?.length && a.send_updates !== "none" && a.description === undefined) throw new Refused("an invitation that notifies guests needs a description (the agent signature goes on it): add one, or set send_updates to none");
+      // The key names one event: one already made under it (a retry whose answer was lost) is reported, never made twice.
+      const made = await c.g.get(GEvent, eventsUrl(c.g, id)).catch((err: unknown) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
+      if (made) throw new Refused(made.status === "cancelled" ? `request_key ${a.request_key} names an event that was made and then cancelled (${id}): use a new key to book again` : `this booking already exists: event ${id} was made with request_key ${a.request_key}; read it with calendar_get_event`);
       await assertFree(c, a, id, a.allow_conflict);
       const body = {
         id,
