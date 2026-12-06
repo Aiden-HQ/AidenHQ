@@ -15,7 +15,7 @@ import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
-import { codeRefused, loadModules, refuseModule, publishModule, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { codeRefused, KERNEL_DIGEST, loadModules, readNamed, refuseModule, publishModule, retractModule, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
@@ -92,6 +92,8 @@ export type ModuleHost = {
   skills(): SkillIndex;
   // Publishes one module revision's rows (the loader's entry on `module.changed`) against the loaded modules.
   publish(m: LoadedModule): Promise<{ ok: true } | { refused: string }>;
+  // Converges the running modules on their rows after a `module` revision; answers the modules it started or stopped.
+  converge(): Promise<string[]>;
   workers: Workers;
   // The sandbox module code runs in, with the bwrap form its probe chose, or why none could start.
   sandbox: string;
@@ -216,16 +218,20 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       return [];
     }
   };
-  const pinned: PinnedDir[] = o.pins
-    ? await pinnedRoots(store, o.ws, { ...o.pins, marketplaces: await marketplaces() })
-    : (await store.pool.query("select name, tier from core.modules where workspace_id = $1 and enabled and source is not null order by name", [o.ws])).rows.map((r) => ({
-        name: String(r.name),
-        tier: r.tier === "local" ? ("local" as const) : ("third-party" as const),
-        refused: "its pinned source can't be fetched: this install has no module fetch configured",
-      }));
-  const registry = await loadModules(store, o.ws, { ...o.dirs, pinned: [...pinned, ...(o.dirs.pinned ?? [])] }, {
+  const pinnedNow = async (): Promise<PinnedDir[]> =>
+    o.pins
+      ? await pinnedRoots(store, o.ws, { ...o.pins, marketplaces: await marketplaces() })
+      : (await store.pool.query("select name, tier from core.modules where workspace_id = $1 and enabled and source is not null order by name", [o.ws])).rows.map((r) => ({
+          name: String(r.name),
+          tier: r.tier === "local" ? ("local" as const) : ("third-party" as const),
+          refused: "its pinned source can't be fetched: this install has no module fetch configured",
+        }));
+  // Where modules are read from now: the folders, with every enabled module's saved pin ahead of them.
+  const dirsNow = async (): Promise<ModuleDirs> => ({ ...o.dirs, pinned: [...(await pinnedNow()), ...(o.dirs.pinned ?? [])] });
+  const bundles = { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname };
+  const registry = await loadModules(store, o.ws, await dirsNow(), {
     settings: o.settings ?? declared,
-    bundles: { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname },
+    bundles,
     sandbox,
     decl,
     prepare: async (m) => {
@@ -279,6 +285,59 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       return r;
     });
     publishing = run.catch(() => undefined);
+    return run;
+  };
+  // A module turned off: its code leaves its worker (the rest of that worker keeps serving), and nothing recorded
+  // reaches it any more, as for a module off at start.
+  const unpublish = (m: LoadedModule) => {
+    const run = publishing.then(async () => {
+      const { bundle: _code, ...bare } = m;
+      const code = await workers.stage(bare);
+      if ("refused" in code) throw new Error(`modhost: stopping module ${m.name}'s code failed: ${code.refused}`);
+      code.commit();
+      registry.modules.delete(m.name);
+      skills = skillIndex();
+      await store.tx((tx) => retractModule(tx, o.ws, m.name));
+      await apps.reconcile();
+    });
+    publishing = run.catch(() => undefined);
+    return run;
+  };
+  // The owner's on/off and pin (the `module` subject a `module.changed` revision writes): the host converges on its
+  // rows. A module whose row changed since this host last read it is stopped, or read again from its folder or pin
+  // as a load reads it and published; one refused keeps its reason on its row. Answers the modules it changed.
+  const rowKey = (r: { enabled: unknown; source: unknown }) => JSON.stringify([r.enabled === true, r.source ?? null]);
+  const ModRow = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), enabled: z.boolean(), source: z.unknown() });
+  const modRows = async () => (await store.pool.query("select name, tier, enabled, source from core.modules where workspace_id = $1 and digest <> $2", [o.ws, KERNEL_DIGEST])).rows.map((r) => ModRow.parse(r));
+  const seen = new Map((await modRows()).map((r) => [r.name, rowKey(r)]));
+  let converging: Promise<unknown> = Promise.resolve();
+  const converge = () => {
+    const run = converging.then(async () => {
+      const changed: string[] = [];
+      for (const r of await modRows()) {
+        if (seen.get(r.name) === rowKey(r)) continue;
+        seen.set(r.name, rowKey(r));
+        changed.push(r.name);
+        const live = registry.modules.get(r.name);
+        if (!r.enabled) {
+          if (live) await unpublish(live);
+          continue;
+        }
+        // Turned on, or pinned elsewhere: read from disk again, never a cached revision; a refused new pin leaves the
+        // running revision as it was.
+        const found = await readNamed(store, o.ws, await dirsNow(), r.name, { bundles, sandbox });
+        const why = !found ? "no module folder or pinned source holds it" : found.why;
+        const res = found?.module && !why ? await publish(found.module) : { refused: why ?? "it could not be read" };
+        if (!("refused" in res)) registry.refused.delete(r.name);
+        else if (live) console.error(`modhost: module ${r.name}'s new source is refused, its running revision stays: ${res.refused}`);
+        else {
+          registry.refused.set(r.name, res.refused);
+          await refuseModule(store, o.ws, r.name, found?.tier ?? r.tier, res.refused, found?.digest);
+        }
+      }
+      return changed;
+    });
+    converging = run.catch(() => undefined);
     return run;
   };
   const fns = new Map<string, HostFn>();
@@ -457,6 +516,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     loaded: () => [...registry.modules.keys()].sort(),
     skills: () => skills,
     publish,
+    converge,
     workers,
     sandbox: "unavailable" in sandbox ? `unavailable: ${sandbox.unavailable}` : sandbox.describe(),
     tools: toolHost.ports,

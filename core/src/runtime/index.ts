@@ -118,7 +118,7 @@ const loadedModules: SourceNeeds = {
     return rows[0]?.bulk_ingest === true;
   },
   async enabled(tx, ws) {
-    const { rows } = await tx.query("select name from core.modules where workspace_id = $1 and state = 'loaded'", [ws]);
+    const { rows } = await tx.query("select name from core.modules where workspace_id = $1 and state = 'loaded' and enabled", [ws]);
     return { features: rows.map((r) => String(r.name)), appSources: await appSources(tx, ws) };
   },
 };
@@ -333,6 +333,13 @@ export async function startCore(
         )
       : undefined;
   if (host) await syncSubscribers(store, host.registry.ws, host);
+  // A module turned on or off (a `module.changed` revision) starts or stops on the next settings notice, and its
+  // subscriptions follow; the scheduler's reconcile pass is the backstop.
+  const convergeModules = async () => {
+    if (host && (await host.converge()).length) await syncSubscribers(store, host.registry.ws, host);
+  };
+  const converging = () => void convergeModules().catch((err: unknown) => console.error("modhost: converging the modules on their rows failed", err));
+  const modulesSub = host ? await store.listen("core_settings", { notify: (ws) => ws === host.registry.ws && converging(), reconnected: converging }) : undefined;
   const router = startRouter({ ...work, store, summonOf, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE) });
   // The lease keeper starts a source's `listen`, which takes vendor traffic: a held kernel starts none (it opens with the writers).
   const gatedListeners = sd ? gateListeners(sd) : undefined;
@@ -349,6 +356,7 @@ export async function startCore(
           const seen = String(rows[0]?.f);
           if (modulesSeen === undefined) modulesSeen = seen;
           else if (seen !== modulesSeen || Date.now() - lastAppsReconcile >= SOURCES_RECONCILE_MS) {
+            if (seen !== modulesSeen) await convergeModules().catch((err: unknown) => console.error("modhost: converging the modules on their rows failed", err));
             // Recorded only once it succeeds, so a failed pass is retried on the next one.
             const ok = await host.apps.reconcile().then(
               () => true,
@@ -470,6 +478,7 @@ export async function startCore(
       await writers?.scheduler.close();
       await sourcesReconciling;
       await started.close();
+      await modulesSub?.close();
       await host?.stop();
       await reader?.close();
       await store.close();
