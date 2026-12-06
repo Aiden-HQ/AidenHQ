@@ -91,10 +91,11 @@ const VOLUME = /^([a-z][a-z0-9-]{0,40}):(\/[A-Za-z0-9._/-]*)(:ro)?$/;
 
 /** What `aidenhq provision` must create before `up`: the gate's files (a release with a gate image) and each enabled adapter's service. */
 export function provisionPlan(m: CoreManifest, foreignEnabled: string[]): { gate: boolean; adapters: string[] } {
+  // `service` or `service:secret,secret`: the secrets are the adapter's own credential files, created empty until the owner pastes them.
   const adapters: string[] = [];
   for (const name of foreignEnabled) {
     const f = Foreign.safeParse(m.foreign[name]);
-    if (f.success && f.data.adapter) adapters.push(f.data.adapter.service);
+    if (f.success && f.data.adapter) adapters.push(f.data.adapter.secrets.length ? `${f.data.adapter.service}:${f.data.adapter.secrets.join(",")}` : f.data.adapter.service);
   }
   return { gate: Boolean(m.images.gate), adapters: adapters.sort() };
 }
@@ -113,6 +114,8 @@ function foreignService(m: CoreManifest, name: string, paths: Paths, workspace: 
     return `${volume}:${parsed[2]}${parsed[3] ?? ""}`;
   });
   const a = f.data.adapter;
+  // An adapter's own credentials are named for its module; the kernel's private send key and every other credential are not mountable.
+  for (const secret of a?.secrets ?? []) if (!secret.startsWith(`${name}_`)) throw new Error(`adapter module ${name} asks for ${secret}: an adapter may mount only files named ${name}_*`);
   if (a && !workspace) throw new Error(`adapter module ${name} needs the install's workspace id, which the database does not have yet`);
   // The adapter's files: its own bearer and the kernel's public send key (made by `aidenhq provision` before `up`), plus the secrets
   // its manifest names, each a single read-only file; the vault's other files never reach it.

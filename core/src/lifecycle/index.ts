@@ -8,3 +8,4 @@ export { createUpdateLoop, socketCall, startUpdateLoop, UpdaterStatus, updaterCl
 export { createUpdateReviewer, githubDiff, type UpdateReviewerDeps } from "./update-reviewer.ts";
 export { ownerNotice, socketClient, startUpdates, updateRefusals, UPDATER_SOCKET } from "./updates.ts";
 export { runProvision } from "./provision.ts";
+export { adapterAt } from "./adapters.ts";

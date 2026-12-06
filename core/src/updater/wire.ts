@@ -14,12 +14,13 @@ import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, verifyManifest, type ReleaseSource } from "./manifest.ts";
 import { EXIT_RESTART, Restart, archKey, replaceBinary } from "./run.ts";
 import { hostSetup } from "./setup.ts";
-import { STATE_DIR, fileStore, withLock } from "./state.ts";
+import { Busy, STATE_DIR, fileStore, withLock } from "./state.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
-import type { ApiDeps, Available } from "./api.ts";
+import type { ApiDeps, Available, Config, ConfigResult } from "./api.ts";
 
 export const BIN = "/usr/local/lib/aidenhq/aidenhq-updater";
 const LOCAL: Exposure = { mode: "local", lan: false };
+const good = (r: { status: number } | { error: string }) => "status" in r && r.status === 200;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const envValue = (file: string, key: string): string | undefined => (existsSync(file) ? new RegExp(`^${key}=(.*)$`, "m").exec(readFileSync(file, "utf8"))?.[1] : undefined);
 
@@ -33,12 +34,21 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const cfg = configStore(dir);
   const compose = ["docker", "compose", "-p", PROJECT, "-f", join(paths.opt, "compose.yaml")];
   const probe = () => hostProbe(exec, (k => (k ? { probeKey: k } : {}))(envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY")));
-  const verifyExposure = (e: Exposure) => verifyRoute(e, probe());
+  const shipsGate = () => {
+    try {
+      return Boolean(CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8"))).images.gate);
+    } catch {
+      return false;
+    }
+  };
+  const verifyExposure = (e: Exposure) => verifyRoute(e, probe(), { gate: shipsGate() });
 
+  // The foreign set a settings push is applying: an exposure switch in the same push renders it too, never the old one.
+  let staged: string[] | undefined;
   const host = dockerHost({
     paths,
     exec,
-    state: async () => ({ exposure: expo.read(), launcher: true, foreignEnabled: cfg.read().foreign_enabled }),
+    state: async () => ({ exposure: expo.read(), launcher: true, foreignEnabled: staged ?? cfg.read().foreign_enabled }),
     verifyRoute: async () => {
       const r = await verifyExposure(expo.read());
       return r.ok ? { ok: true } : { ok: false, hop: r.hop };
@@ -88,10 +98,13 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     return s ? runningOf(s) : null;
   };
   /** A published release, checked end to end (the owner's own authority for the root CLI and an explicit request). */
-  async function verified(release: string, explicit: boolean) {
+  async function verified(release: string, explicit: boolean, selfUpdate = false) {
     const { raw, sha256 } = await fetchPublished(source, release);
     const v = await verifyManifest(raw, { source, assetSha256: sha256, runningKernel: (await running())?.kernel ?? null, explicit, origin: "cli", review: null });
     if ("needsSelfUpdate" in v) {
+      // A release in a newer format than this binary reads: only the owner's own root command replaces the updater (never a check, a
+      // dry run, or a request whose review has not been matched yet).
+      if (!selfUpdate) throw new Refused(`${release} needs a newer updater: run \`aidenhq-updater update ${release}\` as root`);
       await replaceBinary({ source, release: v.release, sha256: v.updater[archKey()], bin: BIN, stateDir: dir });
       process.exit(EXIT_RESTART);
     }
@@ -107,13 +120,21 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         if (!(e instanceof Refused)) throw e;
       }
     }
-    const pick = chooseRelease(ok.map((x) => x.manifest), { release: "core-0" });
-    const manifest = pick && "release" in pick ? pick : null;
+    // Relative to what is installed (a fresh host: anything), and the installer performs a `manual` upgrade itself.
+    const pick = chooseRelease(ok.map((x) => x.manifest), (await running()) ?? { release: "core-0" });
+    const manifest = pick && "manual" in pick ? pick.manual : pick;
     const found = ok.find((x) => x.manifest.release === manifest?.release);
     if (!found) throw new Refused("no graduated core release is published yet: name one with --release");
     return found;
   }
 
+  const applyOnce = (f: (c: Config) => Promise<ConfigResult>) => async (c: Config) => {
+    try {
+      return await f(c);
+    } finally {
+      staged = undefined;
+    }
+  };
   let available: Available | null = null;
   const apiDeps: ApiDeps = {
     store,
@@ -155,19 +176,20 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return available;
     },
     available: () => available,
-    config: applyConfig({
+    config: applyOnce(applyConfig({
       config: cfg,
       exposure: expo,
       ops,
       verify: verifyExposure,
       resolve,
       foreign: async (enabled) => {
+        staged = enabled;
         await host.rerender(expo.read(), enabled);
         const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
         if (r.code !== 0) throw new Error(`starting the foreign modules failed: ${(r.err || r.out).trim().slice(0, 300)}`);
       },
       alert: (id, text) => store.alert(id, text),
-    }),
+    })),
     disk: async () => {
       const d = await host.disk();
       return { free: d.free, reserve: Math.max(15_000_000_000, Math.ceil(d.total / 10)) };
@@ -179,11 +201,14 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     now: () => Date.now(),
     disk: apiDeps.disk,
     prune: async () => {
-      const s = await store.read();
-      if (s) await host.prune([s.to]);
+      const keep = ["manifest.json", "manifest.prev.json"].flatMap((f) => (existsSync(join(paths.opt, f)) ? [CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, f), "utf8")))] : []));
+      // Never while an upgrade or a settings push holds the lock: a busy lock skips this round.
+      await withLock(dir, () => host.prune(keep)).catch((e: unknown) => {
+        if (!(e instanceof Busy)) throw e;
+      });
     },
-    live: async () => "status" in (await probe().get("http://127.0.0.1:3121/live")),
-    ready: async () => "status" in (await probe().get("http://127.0.0.1:3121/ready")),
+    live: async () => good(await probe().get("http://127.0.0.1:3121/live")),
+    ready: async () => good(await probe().get("http://127.0.0.1:3121/ready")),
     deadman: async () => cfg.read().deadman_url,
     ping: publicPing({ lookup: async (h) => (await lookup(h, { family: 4, all: true })).map((a) => a.address), get: (url, init) => fetch(url, init) }),
   });
@@ -199,7 +224,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     say,
     store,
     host,
-    manifest: (release) => (release ? verified(release, true).then((v) => ({ ...v })) : newest()),
+    manifest: (release) => (release ? verified(release, true, true) : newest()),
     setup: { packages: () => hostSetup({ run: exec, paths, log: say, tailscale: f.tailscale !== false }).packages(), dirs: setup.dirs, vault: setup.vault, unit: (start) => setup.unit(BIN, start), removeUnit: setup.removeUnit },
     daemon: async (runsc) => void (await host.applyDaemonConfig(runsc)),
     seed: async () => {

@@ -1,11 +1,11 @@
 // `aidenhq-updater install` (plan p7 Task 6): a fresh host becomes a running, verified AidenHQ, and a rerun converges: the same
 // release only re-verifies, a newer one takes the upgrade path with the owner's authority, another mode switches. Every step is a
 // Host or Setup call, so the whole sequence is tested with fakes. No URL is printed that was not verified on its real route.
-import { type CoreManifest, type UpdaterState, settled } from "./decide.ts";
+import { type CoreManifest, type UpdaterState, runningOf, settled } from "./decide.ts";
 import { type Exposure } from "./compose.ts";
 import { chooseDefault, type HostFacts, type Switch } from "./exposure.ts";
 import { Refused } from "./manifest.ts";
-import { runUpgrade, type Host } from "./run.ts";
+import { resume, runUpgrade, type Host } from "./run.ts";
 import type { StateStore } from "./state.ts";
 
 export type Mode = Exposure["mode"];
@@ -14,7 +14,7 @@ export type InstallFlags = { exposure: "auto" | Mode; domain?: string; oneClick:
 export type InstallDeps = {
   say(line: string): void;
   store: StateStore;
-  host: Host;
+  host: Host & { bootstrap(release: CoreManifest): Promise<void> };
   /** The verified manifest for the named release, or the newest graduated one. */
   manifest(release: string | undefined): Promise<{ manifest: CoreManifest; sha256: string }>;
   setup: {
@@ -71,12 +71,19 @@ export async function install(d: InstallDeps, f: InstallFlags): Promise<number> 
   await d.seed();
 
   progress(d.say, 2);
-  // The release path every upgrade takes, gate and reopen record included; a rerun of the running release is only verified.
-  const running = before && settled(before) ? before.to : null;
-  if (!running || running.release !== manifest.release) {
+  // An unfinished run (the updater replaced itself and was restarted by hand, a kill) carries on from its recorded phase first.
+  if (before && !settled(before)) await resume(d.host, d.store);
+  const now = await d.store.read();
+  const running = now && settled(now) ? runningOf(now) : null;
+  // The same release only re-verifies, once its services answer; a host whose containers are gone (an uninstall kept the record) is
+  // brought up again by the same run, forced.
+  const same = running?.release === manifest.release;
+  const up = same ? await d.host.ready(10_000).then(() => true, () => false) : false;
+  if (!same || !up) {
+    await d.host.bootstrap(manifest);
     let end: UpdaterState;
     try {
-      end = await runUpgrade(d.host, d.store, manifest, { origin: "install", manifestSha256: sha256 });
+      end = await runUpgrade(d.host, d.store, manifest, { origin: "install", manifestSha256: sha256, force: same });
     } catch (e) {
       if (e instanceof Refused) {
         d.say(`install refused: ${e.message}`);
@@ -109,14 +116,25 @@ export async function install(d: InstallDeps, f: InstallFlags): Promise<number> 
   let route = await d.exposure.verify(live);
   if (!route.ok && !failed) failed = route.hop;
   if (failed) {
-    // A route that does not work is never printed as the way in: the board stays on the mode that verified (local), loudly.
-    d.say(`AIDENHQ_EXPOSURE=local`);
     d.say(`${mode} could not be verified: ${failed}`);
     if (f.oneClick) return 1;
-    live = { mode: "local", lan: false };
-    route = await d.exposure.verify(live);
+    // The board stays on the route that verified: the restored previous one, else local (switched to and verified, never assumed).
+    if (!route.ok) {
+      const home: Exposure = { mode: "local", lan: false };
+      const r = await d.exposure.switch(live, home).catch((e: unknown) => ({ ok: false as const, hop: why(e) }));
+      if (!r.ok) {
+        d.say(`putting the board back on local failed too (${r.hop}): run the installer again to repair access`);
+        return 1;
+      }
+      live = home;
+      route = await d.exposure.verify(live);
+    }
   }
-  const url = route.ok ? route.url : "http://localhost:3121";
+  if (!route.ok) {
+    d.say(`no route could be verified: ${route.hop}`);
+    return 1;
+  }
+  const url = route.url;
 
   progress(d.say, 4);
   const args = ["setup-link", ...(f.oneClick && f.setupTokenHash ? ["--hash", f.setupTokenHash] : []), ...(f.ownerEmail ? ["--email", f.ownerEmail] : [])];

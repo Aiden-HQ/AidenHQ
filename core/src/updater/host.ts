@@ -8,6 +8,7 @@ import { z } from "zod";
 import { mergeDaemon } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
 import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure } from "./compose.ts";
+import { renderCaddy } from "./exposure.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
@@ -93,7 +94,7 @@ const Services = z.object({ services: z.object({ kernel: z.object({ image: z.str
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; networkUp(): Promise<void>; rerender(e: Exposure, foreignEnabled?: string[]): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
+export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<void>; rerender(e: Exposure, foreignEnabled?: string[]): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   const composeFile = join(paths.opt, "compose.yaml");
@@ -156,7 +157,11 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       await ok(["docker", "run", "--rm", "--user", `${UID}:${UID}`, "-e", `AIDENHQ_SECRETS=${paths.secrets}`, "-v", `${paths.secrets}:${paths.secrets}`, kernelImage, "provision", ...(plan.gate ? ["--gate"] : []), ...plan.adapters], "provisioning the vault files");
     }
     const workspace = plan.adapters.length ? await workspaceId() : undefined;
-    writeWhole(join(paths.opt, "manifest.json"), `${JSON.stringify(release)}\n`);
+    // The release before this one stays beside it (its images are kept by a prune); Caddy's file exists before Docker could make a directory of it.
+    const current = join(paths.opt, "manifest.json");
+    if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
+    writeWhole(current, `${JSON.stringify(release)}\n`);
+    writeWhole(join(paths.opt, "Caddyfile"), renderCaddy(exposure));
     writeWhole(composeFile, renderCompose(release, exposure, { launcher, foreignEnabled: enabled, ...(workspace ? { workspace } : {}) }, paths));
   }
 
@@ -272,6 +277,15 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       await loadProfiles();
       if (s.launcher) await networkUp();
       await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${release.release}`);
+    },
+
+    /** A clean host (or one whose containers are gone): the compose file written and Postgres running, so the upgrade's preflight can
+     * read the schema and size before anything else starts. */
+    async bootstrap(release: CoreManifest) {
+      const s = await o.state();
+      await render(release, s.exposure, [], s.launcher);
+      await ok([...compose, "up", "-d", pgService], "starting postgres");
+      await poll("postgres to accept connections", 120_000, async () => (await run([...compose, "exec", "-T", pgService, "pg_isready", "-h", "127.0.0.1"])).code === 0);
     },
 
     /** The compose file again for the running release (written by the last `up`) and another exposure: a mode switch or a changed

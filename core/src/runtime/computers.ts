@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { codeHostFor, githubCodeHost, localCodeHost } from "../sandbox/index.ts";
 import { fileVault } from "../modhost/index.ts";
 import type { Models } from "../models/index.ts";
-import type { startCore } from "../runtime/index.ts";
+import type { startCore } from "./index.ts";
 
 type Env = Record<string, string | undefined>;
 export type Sandbox = NonNullable<Parameters<typeof startCore>[1]["sandbox"]>;

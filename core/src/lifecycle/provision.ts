@@ -3,16 +3,22 @@
 // what is missing and never replaces a value: the adapters' bearers and the kernel's send key (the same code the kernel uses at first
 // use), and the apps gate's secret and key.
 import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { adapterKeys, fileVault } from "../modhost/index.ts";
 
 type Env = Record<string, string | undefined>;
 
 export function runProvision(env: Env, o: { gate: boolean; adapters: string[] }): string[] {
-  const vault = fileVault(env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets");
+  const dir = env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets";
+  const vault = fileVault(dir);
   const made: string[] = [];
   const keys = adapterKeys(vault);
-  for (const service of o.adapters) {
+  for (const spec of o.adapters) {
+    const [service = "", secrets = ""] = spec.split(":");
     keys.keys(service);
+    // The credentials the owner pastes later: a regular file must exist for the container's single-file mount (an empty one reads as unset).
+    for (const name of secrets.split(",").filter(Boolean)) if (!existsSync(join(dir, name))) vault.put(name, "");
     made.push(`adapter ${service}`);
   }
   if (o.gate) {

@@ -114,9 +114,9 @@ export default {
     {
       name: "sandbox-launcher-protocol-only",
       severity: "error",
-      comment: "The kernel reaches the launcher only over its HTTP API: import core/launcher/protocol.ts, never another launcher file. [R:core.sandbox-one-record]",
+      comment: "The kernel reaches the launcher only over its HTTP API: import core/launcher/protocol.ts, never another launcher file (the updater alone embeds computer-net.sh as text, to run it on the host). [R:core.sandbox-one-record]",
       from: { path: "^core/src/" },
-      to: { path: "^core/launcher/", pathNot: "^core/launcher/protocol\\.ts$" },
+      to: { path: "^core/launcher/", pathNot: "^core/launcher/(protocol\\.ts|computer-net\\.sh)$" },
     },
     {
       name: "sandbox-above",

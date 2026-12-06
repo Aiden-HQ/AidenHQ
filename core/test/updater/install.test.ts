@@ -18,7 +18,7 @@ function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean }
   const deps: InstallDeps = {
     say: (l) => out.push(l),
     store,
-    host,
+    host: Object.assign(host, { bootstrap: async () => void log.push("bootstrap") }),
     manifest: async () => ({ manifest: manifest(), sha256: SHA }),
     setup: { packages: async () => (log.push("packages"), "/usr/bin/runsc"), dirs: () => void log.push("dirs"), vault: async () => void log.push("vault"), unit: async (s) => void log.push(`unit ${s}`), removeUnit: async () => void log.push("removeUnit") },
     daemon: async (p) => void log.push(`daemon ${p}`),
@@ -40,7 +40,7 @@ function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean }
 test("a fresh install runs the steps in order and prints only verified lines", async () => {
   const w = world();
   expect(await install(w.deps, FLAGS)).toBe(0);
-  const order = ["packages", "daemon /usr/bin/runsc", "dirs", "vault", "seed", "pull", "up core-2026.12.20", "prepared", "open core-2026.12.20", "ready", "unit true", "kernel setup-link"];
+  const order = ["packages", "daemon /usr/bin/runsc", "dirs", "vault", "seed", "bootstrap", "pull", "up core-2026.12.20", "prepared", "open core-2026.12.20", "ready", "unit true", "kernel setup-link"];
   const at = order.map((s) => w.log.findIndex((l) => l === s));
   expect(at.every((i) => i >= 0)).toBe(true);
   expect(at).toEqual([...at].sort((a, b) => a - b));
@@ -65,6 +65,8 @@ test("a failed public route ends in local, names the hop and exits 0; --one-clic
   expect(await install(w.deps, { ...FLAGS, exposure: "public" })).toBe(0);
   expect(w.out).toContain("AIDENHQ_EXPOSURE=local");
   expect(w.out.some((l) => l.includes("no certificate for 203.0.113.7"))).toBe(true);
+  // The restored route is what is reported, and it was verified.
+  expect(w.out).toContain("AIDENHQ_BOARD_URL=http://localhost:3121");
   expect(w.out.some((l) => l.startsWith("AIDENHQ_SETUP_URL=https://"))).toBe(false);
   const one = world({ routeFail: "public: down" });
   expect(await install(one.deps, { ...FLAGS, exposure: "public", oneClick: true, setupTokenHash: "b".repeat(64) })).toBe(1);

@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runProvision } from "../src/lifecycle/index.ts";
-import { adapterAt } from "../src/lifecycle/adapters.ts";
+import { adapterAt, runProvision } from "../src/lifecycle/index.ts";
 import { fileVault, type Registry } from "../src/modhost/index.ts";
 
 test("provision makes the adapter's bearer, the send key pair and the gate's two files, and never replaces one", () => {
@@ -17,6 +16,13 @@ test("provision makes the adapter's bearer, the send key pair and the gate's two
   runProvision(env, { gate: true, adapters: ["telegram-live"] });
   expect(["adapter_telegram-live_key", "send_auth_key", "send_auth_key.pub", "gate/secret", "identity/gate.pem"].map((n) => [n, v.get(n)])).toEqual(before);
   expect(() => runProvision(env, { gate: false, adapters: ["Bad Name"] })).toThrow("bad adapter service name");
+  // The credentials the owner pastes later exist as empty files (a single-file mount needs one) that read as unset, and a pasted value survives a rerun.
+  runProvision(env, { gate: false, adapters: ["telegram-live:telegram_api_id,telegram_api_hash"] });
+  expect(readFileSync(join(dir, "telegram_api_id"), "utf8")).toBe("");
+  expect(v.get("telegram_api_id")).toBeUndefined();
+  v.put("telegram_api_id", "12345");
+  runProvision(env, { gate: false, adapters: ["telegram-live:telegram_api_id,telegram_api_hash"] });
+  expect(v.get("telegram_api_id")).toBe("12345");
 });
 
 test("an adapter connection is found by its transport service's name on the internal network", () => {

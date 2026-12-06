@@ -6,9 +6,8 @@ import { WorkspaceId } from "../kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { adapterClient, detectSandbox, fileVault, type Registry } from "../modhost/index.ts";
 import { createModels, createOpenRouter } from "../models/index.ts";
-import { startCore } from "../runtime/index.ts";
+import { computersOpts, startCore } from "../runtime/index.ts";
 import { migrate, openStore } from "../store/index.ts";
-import { computersOpts } from "./computers.ts";
 import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
@@ -101,7 +100,7 @@ export async function runKernel(env: Env): Promise<void> {
   const adapter = adapterClient({ store: lcStore, ws, vault, locate: (c) => adapterAt(started?.registry, c) });
   const updater = socketClient(env.AIDENHQ_UPDATER_SOCKET ?? UPDATER_SOCKET);
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
-  const computers = computersOpts(env, { vault, models, dataDir, agentsOrgs: () => [] });
+  const computers = computersOpts(env, { vault, models, dataDir, agentsOrgs: () => (env.AIDENHQ_AGENTS_ORGS ?? "").split(",").map((o) => o.trim()).filter(Boolean) });
   const core = await startCore(cfg, {
     ...(computers ? { sandbox: computers } : {}),
     ...(updater ? { updater } : {}),

@@ -34,10 +34,19 @@ if (cmd === "selftest") {
   const hash = flag("--setup-token-hash");
   const email = process.env.AIDENHQ_OWNER_EMAIL;
   const oneClick = args.includes("--one-click");
-  const code = await install(
+  const { Restart } = await import("../src/updater/run.ts");
+  const { withLock } = await import("../src/updater/state.ts");
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(w.dir, { recursive: true, mode: 0o700 });
+  // The installer holds the updater's one lock for every mutation, so it never overlaps the service's own update or settings push.
+  const code = await withLock(w.dir, () => install(
     w.installDeps({ ...(release ? { release } : {}), ...(openrouterKey ? { openrouterKey } : {}), tailscale: !args.includes("--no-tailscale") }),
     { exposure, ...(domain ? { domain } : {}), oneClick, ...(hash ? { setupTokenHash: hash } : {}), dryRun: args.includes("--dry-run"), ...(email ? { ownerEmail: email } : {}), uninstall: args.includes("--uninstall"), ...(release ? { release } : {}) },
-  );
+  )).catch((e: unknown) => {
+    // The new updater binary is on disk and the run is recorded: it carries on from there, with the same arguments.
+    if (e instanceof Restart) return Bun.spawnSync([process.execPath, ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] }).exitCode;
+    throw e;
+  });
   process.exit(code);
 } else if (cmd === "serve") {
   const { serve } = await import("../src/updater/serve.ts");

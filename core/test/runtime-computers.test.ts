@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { computersOpts } from "../src/lifecycle/computers.ts";
+import { computersOpts } from "../src/runtime/index.ts";
 import { fileVault } from "../src/modhost/index.ts";
 import type { Models } from "../src/models/index.ts";
 

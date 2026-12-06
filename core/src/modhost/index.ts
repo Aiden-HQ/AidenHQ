@@ -130,7 +130,9 @@ export function fileVault(dir: string): Vault {
   return {
     get(name) {
       const p = path(name);
-      return existsSync(p) ? readFileSync(p, "utf8").trim() : undefined;
+      // An empty file is a placeholder (a container mounts it before the owner pastes the secret): it reads as unset.
+      const text = existsSync(p) ? readFileSync(p, "utf8").trim() : "";
+      return text === "" ? undefined : text;
     },
     put(name, value) {
       const p = path(name);
