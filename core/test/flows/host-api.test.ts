@@ -157,17 +157,23 @@ test("graphql reads take only named query documents", async () => {
   expect(r[1]).toEqual({ error: expect.stringContaining("is a write: plan it") });
   expect(r[2]).toEqual({ error: expect.stringContaining("graphql document other is not declared") });
   expect(seen.map((s) => [s.path, JSON.parse(s.body).query])).toEqual([["/graphql", "query Viewer { viewer { login } }\n"]]);
-  // A declared document holding a mutation refuses the module at load.
-  const local = mkdtempSync(join(tmpdir(), "ahq-gql-"));
-  cpSync(join(fixtures, "official", "probe"), join(local, "probe2"), { recursive: true });
-  writeFileSync(join(local, "probe2", "graphql", "viewer.graphql"), "mutation Drop { drop }\n");
-  const m = join(local, "probe2", "manifest.yaml");
-  writeFileSync(m, (await Bun.file(m).text()).replace("name: probe\n", "name: probe2\n").replace(/^connections:[\s\S]*$/m, ""));
-  await h.close();
-  h = await hostWorld({ dirs: { local }, net: net() });
-  const row = (await h.q("select state, why from core.modules where name = 'probe2'"))[0];
-  expect(row).toMatchObject({ state: "refused", why: expect.stringContaining("holds a mutation") });
-}, 40_000);
+  // A declared document holding a mutation, a type definition or text that does not parse refuses the module at load.
+  for (const [doc, why] of [
+    ["mutation Drop { drop }\n", "holds a mutation"],
+    ['query Q { a(note: """ mutation """) }\ntype T { x: Int }\n', "holds a mutation"],
+    ["query Q { a\n", "does not parse"],
+  ]) {
+    const local = mkdtempSync(join(tmpdir(), "ahq-gql-"));
+    cpSync(join(fixtures, "official", "probe"), join(local, "probe2"), { recursive: true });
+    writeFileSync(join(local, "probe2", "graphql", "viewer.graphql"), doc);
+    const m = join(local, "probe2", "manifest.yaml");
+    writeFileSync(m, (await Bun.file(m).text()).replace("name: probe\n", "name: probe2\n").replace(/^connections:[\s\S]*$/m, ""));
+    await h.close();
+    h = await hostWorld({ dirs: { local }, net: net() });
+    const row = (await h.q("select state, why from core.modules where name = 'probe2'"))[0];
+    expect(row).toMatchObject({ state: "refused", why: expect.stringContaining(why) });
+  }
+}, 60_000);
 
 test("streamed text arrives whole across packets", async () => {
   let text = "";
