@@ -27,7 +27,7 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; sources?: WorldOpts["sources"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads } = {},
+  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; sources?: WorldOpts["sources"]; apps?: WorldOpts["apps"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
@@ -38,6 +38,7 @@ export async function hostWorld(
     ...(o.http ? { http: { port: 0 } } : {}),
     ...(o.withBoard ? { board: { listen: { port: 0 } } } : {}),
     ...(o.sources ? { sources: o.sources } : {}),
+    ...(o.apps ? { apps: o.apps } : {}),
     modules: {
       dirs: { official: join(fixtures, "official"), ...o.dirs },
       runDir,

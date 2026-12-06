@@ -37,6 +37,7 @@ export type WorldOpts = {
   http?: { port: number };
   consumer?: Parameters<typeof startCore>[1]["consumer"];
   board?: Omit<BoardOpts, "ws">;
+  apps?: Parameters<typeof startCore>[1]["apps"];
 };
 export async function world(o: WorldOpts = {}) {
   const db = await withDb();
@@ -77,6 +78,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.http ? { http: o.http } : {}),
     ...(o.consumer ? { consumer: o.consumer } : {}),
     ...(o.board ? { board: { ...o.board, ws } } : {}),
+    ...(o.apps ? { apps: o.apps } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
     core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(Date.now() + clock.offsetMs), attests: o.attests ?? ((c) => c === "attesting") }));

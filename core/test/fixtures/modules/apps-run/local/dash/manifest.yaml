@@ -1,0 +1,20 @@
+protocol: 2
+name: dash
+title: Dash
+description: A local module with one app that has a database, a secret and calls.
+agents:
+  dash-bot:
+    name: Dash bot
+    description: Owns the dash app.
+apps:
+  - name: dash
+    description: A dashboard whose container listens on 8080 while its host port is 8081.
+    owner: dash-bot
+    own_repo: example-org/dash
+    port: 8081
+    health: { url: "http://app:8080/api/health?deep=1" }
+    database: warehouse
+    stateful: true
+    secrets: [DASH_SALT]
+    calls: { apps: [app_list] }
+    limits: { memory: 1g, cpus: 2, pids: 300 }

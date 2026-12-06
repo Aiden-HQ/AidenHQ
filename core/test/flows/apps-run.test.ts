@@ -1,0 +1,156 @@
+import { afterEach, expect, test } from "bun:test";
+import { cpSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseManifest } from "@aidenhq/core-sdk";
+import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
+import { appTokenSecret } from "../../src/modhost/index.ts";
+import type { AppImages } from "../../src/runtime/index.ts";
+import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
+
+// Phase 3b Task 9, the run path: the real apps-platform module deploys, restarts and rolls back a local module's app on
+// the deploy port, with its spec assembled by the kernel from the app's declaration and the vault.
+
+const MODULES = join(import.meta.dir, "../../modules");
+const RUN = join(fixtures, "apps-run");
+const digest = (n: number) => `example.test/dash@sha256:${String(n).repeat(64).slice(0, 64)}`;
+
+// The deploy port: records each start; an image in `bad` never answers healthy.
+function fakePort() {
+  const starts: { name: string; gen: number; spec: AppSpec }[] = [];
+  const bad = new Set<string>();
+  const now = new Map<string, AppStatus>();
+  const port: AppPort = {
+    async start(name, gen, spec) {
+      const cur = now.get(name);
+      if (cur && cur.gen > gen) throw new Error(`app ${name} is at generation ${cur.gen}`);
+      starts.push({ name, gen, spec });
+      const s: AppStatus = { gen, state: "running", healthy: !bad.has(spec.image), restarts: 0, exitCode: null, oom: false, address: `10.232.0.2:${spec.port}`, startedAt: new Date().toISOString() };
+      now.set(name, s);
+      return s;
+    },
+    async stop() {},
+    async status(name) {
+      return now.get(name) ?? null;
+    },
+    async logs(name) {
+      return `${name} log`;
+    },
+  };
+  return { port, starts, bad };
+}
+
+let h: HostWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+}, 30_000);
+
+async function runWorld() {
+  const official = mkdtempSync(join(tmpdir(), "ahq-apps-run-"));
+  cpSync(join(RUN, "official"), official, { recursive: true });
+  cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
+  const fake = fakePort();
+  let built = 0;
+  const images: AppImages = {
+    async image(app, sha) {
+      built++;
+      return { image: digest(built), sha: sha ?? "a".repeat(40) };
+    },
+  };
+  const w = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(RUN, "local") }, apps: { port: fake.port, images, toolsUrl: "http://gate:3130/apps/v1" } });
+  const refused = [...w.host.registry.refused.entries()];
+  if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
+  w.vault.put("apps/dash/DASH_SALT", "salt-value");
+  let n = 0;
+  // The app builder's own write, through its grants, the write record and the executor, as any module write.
+  const write = async (tool: string, args: Record<string, unknown>) => {
+    const r = await w.core.writes.moduleWrite(w.ws, { module: "apps-platform", agent: "app-maintainer", authority: "external", key: `t${n++}`, connection: "apps", tool, args });
+    if (r.kind !== "ok") throw new Error(`${tool}: ${JSON.stringify(r)}`);
+    return r.result;
+  };
+  const read = async (tool: string, args: Record<string, unknown>) => {
+    const r = await w.host.readAs({ module: "apps-platform", agent: "app-maintainer" }, { connection: "apps", tool, args }, "external");
+    if (r.kind !== "ok") throw new Error(`${tool}: ${JSON.stringify(r)}`);
+    return r.result;
+  };
+  return { ...w, fake, write, read };
+}
+
+test("an app declared by a local module deploys with the spec the kernel assembles", async () => {
+  const a = await runWorld();
+  h = a;
+  expect(await a.write("app_deploy", { name: "dash" })).toEqual({ ok: true, app: "dash", gen: 1, image: digest(1) });
+  const [first] = a.fake.starts;
+  if (!first) throw new Error("nothing started");
+  const login = await a.host.apps.login("dash");
+  const db = String((await a.q("select current_database() as d"))[0]?.d);
+  expect(first).toEqual({
+    name: "dash",
+    gen: 1,
+    spec: {
+      image: digest(1),
+      // The container side of health.url, not the host port.
+      port: 8080,
+      health: "/api/health?deep=1",
+      limits: { memoryMb: 1024, cpus: 2, pids: 300 },
+      stateful: true,
+      env: { AIDENHQ_APP: "dash", AIDENHQ_TOOLS_URL: "http://gate:3130/apps/v1" },
+      secrets: {
+        DASH_SALT: "salt-value",
+        DATABASE_URL: `postgres://${login}:${encodeURIComponent(a.host.apps.password("dash"))}@postgres:5432/${db}`,
+        AIDENHQ_APP_TOKEN: a.vault.vault.get(appTokenSecret("dash")) ?? "",
+      },
+    },
+  });
+  expect(first.spec.secrets.AIDENHQ_APP_TOKEN).toStartWith("ahqa_");
+  // The gate reaches the generation that started.
+  expect(await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: "10.232.0.2:8080", gen: 1 }]);
+  expect(await a.events("app.deployed")).toHaveLength(1);
+  expect(await a.read("app_status", { name: "dash" })).toMatchObject({ name: "dash", status: { gen: 1, healthy: true }, deploys: [{ gen: 1, image: digest(1), kind: "deploy", state: "healthy" }] });
+  expect(await a.read("app_list", {})).toMatchObject([{ name: "dash", module: "dash", owner: "dash-bot", status: { gen: 1 } }]);
+  expect(await a.read("app_logs", { name: "dash" })).toEqual({ log: "dash log" });
+
+  // A restart is the same image at the next generation, with a fresh credential: the old one stops working.
+  const before = a.vault.vault.get(appTokenSecret("dash"));
+  expect(await a.write("app_restart", { name: "dash" })).toEqual({ ok: true, app: "dash", gen: 2 });
+  expect(a.fake.starts[1]?.spec.image).toBe(digest(1));
+  expect(a.fake.starts[1]?.spec.secrets.AIDENHQ_APP_TOKEN).not.toBe(before);
+  expect(await a.host.apps.caller(undefined, before ?? "")).toBeUndefined();
+}, 60_000);
+
+test("a deploy that never answers healthy rolls back to the last healthy image, and rollback runs the one before", async () => {
+  const a = await runWorld();
+  h = a;
+  await a.write("app_deploy", { name: "dash" });
+  await a.write("app_deploy", { name: "dash" });
+  a.fake.bad.add(digest(3));
+  const r = await a.write("app_deploy", { name: "dash", grace_sec: 1 });
+  expect(r).toMatchObject({ ok: false, gen: 3, rolled_back: { gen: 4, to: 2, healthy: true } });
+  expect(a.fake.starts.map((s) => [s.gen, s.spec.image])).toEqual([[1, digest(1)], [2, digest(2)], [3, digest(3)], [4, digest(2)]]);
+  // The healthy rollback raised no incident.
+  expect(await a.events("app.incident")).toHaveLength(0);
+  expect(await a.write("app_rollback", { name: "dash" })).toEqual({ ok: true, app: "dash", gen: 5, image: digest(1) });
+  // A pinned image deploys as given; one that fails with nothing healthy before it raises an incident.
+  a.fake.bad.add(digest(1));
+  a.fake.bad.add(digest(2));
+  const pinned = `example.test/dash@sha256:${"f".repeat(64)}`;
+  a.fake.bad.add(pinned);
+  expect(await a.write("app_deploy", { name: "dash", image: pinned, grace_sec: 1 })).toMatchObject({ ok: false, rolled_back: { healthy: false } });
+  expect(await a.events("app.incident")).toHaveLength(1);
+}, 60_000);
+
+test("a missing secret or a disabled app starts nothing, and only the apps platform runs apps", async () => {
+  const a = await runWorld();
+  h = a;
+  a.vault.vault.remove("apps/dash/DASH_SALT");
+  expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ ok: false, detail: expect.stringContaining("secret DASH_SALT is not set") });
+  expect(a.fake.starts).toEqual([]);
+  a.vault.put("apps/dash/DASH_SALT", "salt-value");
+  await a.db.owner.pool.query("update core.modules set enabled = false where workspace_id = $1 and name = 'dash'", [a.ws]);
+  expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ ok: false, detail: expect.stringContaining("no enabled app dash") });
+  expect(a.fake.starts).toEqual([]);
+  // apps_host is product-only.
+  const r = parseManifest({ protocol: 2, name: "m", title: "M", description: "A module.", apps_host: true }, "local");
+  expect(r.ok ? [] : r.errors).toEqual(["apps_host: true is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it"]);
+}, 60_000);

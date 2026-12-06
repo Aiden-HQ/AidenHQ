@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type Config } from "../config/index.ts";
@@ -6,7 +6,8 @@ import { WorkspaceId } from "../kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { detectSandbox, fileVault } from "../modhost/index.ts";
 import { createModels, createOpenRouter } from "../models/index.ts";
-import { startCore } from "../runtime/index.ts";
+import { launcherApps, startCore } from "../runtime/index.ts";
+
 import { migrate, openStore } from "../store/index.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
@@ -94,7 +95,13 @@ export async function runKernel(env: Env): Promise<void> {
   });
   const runDir = env.AIDENHQ_RUN_DIR ?? join(tmpdir(), "aidenhq-run");
   mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  // The launcher runs the declared apps when the updater gives the kernel its address and key; the gate's app door is
+  // where an app reaches the caller route.
+  const launcherUrl = env.AIDENHQ_LAUNCHER_URL;
+  const launcherKey = env.AIDENHQ_LAUNCHER_KEY_FILE;
+  const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), toolsUrl: "http://gate:3131/apps/v1" } : undefined;
   const core = await startCore(cfg, {
+    ...(apps ? { apps } : {}),
     loop: (x) => loop.build(x),
     secret,
     limits: () => LIMITS,

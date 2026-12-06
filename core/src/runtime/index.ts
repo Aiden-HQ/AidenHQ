@@ -14,9 +14,13 @@ import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type Revi
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import { bindSourceHostFns, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
+import { bindAppHostFns, type AppsHost } from "./apps.ts";
 import { startBoard, type BoardOpts } from "./board.ts";
 
 export type { BoardOpts } from "./board.ts";
+export type { AppImages } from "./apps.ts";
+// The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
+export { launcherApps } from "../sandbox/index.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
@@ -65,6 +69,9 @@ type CoreDeps = {
   // start), the port that runs their ops, and what decides bulk-off streams (default: bulk off, every loaded module
   // enabled, no app sources). With the module host and no `sources`, every source a loaded module declares runs on its
   // worker. Absent both, no source runs.
+  // The apps platform's deploy port (the launcher's `app` kind), its image builder and the app-facing caller address;
+  // absent, the `apps.*` host functions are not registered and no app runs.
+  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl">;
   sources?: {
     ws: WorkspaceId;
     loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react: string } }[];
@@ -162,6 +169,10 @@ export async function startCore(
   const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}) };
   const sourceList = new Map<string, LoadedSource>();
   if (host) registerSourceOps(host);
+  if (host && deps.apps && deps.modules) {
+    const db = String((await store.pool.query("select current_database() as db")).rows[0]?.db);
+    bindAppHostFns(host, { ...deps.apps, ws: host.registry.ws, store, vault: deps.modules.vault, database: db });
+  }
   const srcCfg = deps.sources ?? (host && deps.modules ? { ws: host.registry.ws, vault: deps.modules.vault, calls: workerSourceCalls(host), loaded: [] } : undefined);
   const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
   if (srcCfg && schemaDeps) {
