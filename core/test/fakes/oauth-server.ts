@@ -8,9 +8,10 @@ export function oauthServer(o: { expiresIn?: number } = {}) {
   const codes = new Map<string, { client: string; redirect: string; challenge: string; scope: string }>();
   const refreshes = new Map<string, string>();
   const devices = new Map<string, { user: string; approved: boolean; client: string }>();
-  const stats = { register: 0, refresh: 0, tokens: 0 };
+  const stats = { register: 0, refresh: 0, tokens: 0, followed: 0 };
   // `hold`: a refresh answers only once the test releases it.
-  const cfg: { expiresIn: number; revoked: boolean; hold?: Promise<void> } = { expiresIn: o.expiresIn ?? 3600, revoked: false };
+  // `redirect`: the token endpoint answers a same-origin 307, which a client must not follow.
+  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; hold?: Promise<void> } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false };
   let n = 0;
   const issue = (client: string) => {
     n += 1;
@@ -32,14 +33,14 @@ export function oauthServer(o: { expiresIn?: number } = {}) {
         case "/.well-known/oauth-protected-resource/mcp":
           return json({ resource: `${base}/mcp`, authorization_servers: [base], scopes_supported: ["read", "write", "offline_access"] });
         case "/.well-known/oauth-authorization-server":
-          return json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`, device_authorization_endpoint: `${base}/device`, scopes_supported: ["read", "write", "offline_access"] });
+          return json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`, device_authorization_endpoint: `${base}/device`, scopes_supported: ["read", "write", "offline_access"], response_types_supported: ["code"] });
         case "/register": {
           stats.register += 1;
           const b: unknown = await req.json();
           const uris = typeof b === "object" && b !== null && "redirect_uris" in b && Array.isArray(b.redirect_uris) ? b.redirect_uris.map(String) : [];
           const id = `client-${stats.register}`;
           clients.set(id, uris);
-          return json({ client_id: id }, 201);
+          return json({ client_id: id, redirect_uris: uris }, 201);
         }
         case "/authorize": {
           const p = url.searchParams;
@@ -60,8 +61,12 @@ export function oauthServer(o: { expiresIn?: number } = {}) {
           devices.set(device, { user, approved: false, client: form?.get("client_id") ?? "" });
           return json({ device_code: device, user_code: user, verification_uri: `${base}/activate`, interval: 1, expires_in: 60 });
         }
+        case "/token-moved":
+          stats.followed += 1;
+          return json({ error: "invalid_request" }, 400);
         case "/token": {
           stats.tokens += 1;
+          if (cfg.redirect) return new Response(null, { status: 307, headers: { location: `${base}/token-moved` } });
           const grant = form?.get("grant_type");
           if (grant === "authorization_code") {
             const c = codes.get(form?.get("code") ?? "");

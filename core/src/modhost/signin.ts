@@ -9,7 +9,7 @@ import type { ToolResult } from "../writes/index.ts";
 import { ACCOUNT, connectionDir, type CredentialStore } from "./credentials.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { authorizeUrl, deviceStart, devicePoll, discover, exchange, pkce, register, SignInError, type Client, type Pair } from "./oauth.ts";
+import { authorize, deviceStart, devicePoll, discover, exchange, register, SignInError, type Client, type Pair } from "./oauth.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { hostMatches } from "./host-api.ts";
 import { resolveRoute, type Redirect, type Route } from "./route.ts";
@@ -219,15 +219,15 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
             d.vault.put(clientPath(connection, redirectUri, ep.issuer), JSON.stringify({ client_id: client.id, ...(client.secret ? { client_secret: client.secret } : {}), redirect_uri: redirectUri, issuer: ep.issuer }));
           }
         }
-        const p = pkce();
+        const resource = d.creds.binding(connection).resource;
+        const p = await authorize(ep, { client: client.id, redirectUri, ...(resource ? { resource } : {}), scopes: scopesOf(t, o.groups) });
         await d.store.pool.query(
           `with gone as (delete from core.signin_states where workspace_id = $1 and expires_at < now() and (used_at is null or used_at < now() - interval '5 minutes'))
            insert into core.signin_states (workspace_id, state_hash, connection, account, callback_path, redirect_uri, verifier, client_id, token_endpoint, issuer, binding, return_to, expires_at)
            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now() + make_interval(secs => $13))`,
           [d.ws, sha256(p.state), connection, account, pathOf(t.decl), redirectUri, p.verifier, client.id, ep.token, ep.issuer, JSON.stringify(d.creds.binding(connection)), o.returnTo ?? null, STATE_MS / 1000],
         );
-        const resource = d.creds.binding(connection).resource;
-        return { url: authorizeUrl(ep, { client: client.id, redirectUri, challenge: p.challenge, state: p.state, ...(resource ? { resource } : {}), scopes: scopesOf(t, o.groups) }), route };
+        return { url: p.url, route };
       } catch (err) {
         if (err instanceof SignInError) return refuse("vendor", words(err));
         throw err;

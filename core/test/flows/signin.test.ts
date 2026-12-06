@@ -135,6 +135,16 @@ test("revoked refresh token asks to reconnect", async () => {
   expect(await s.status("sgn-dyn")).toEqual({ status: "needs_connect", problem: null });
 });
 
+test("a token endpoint's redirect is never followed", async () => {
+  const s = await setup({ expiresIn: 30 });
+  await s.connect("sgn-dyn");
+  s.v.cfg.redirect = true;
+  const before = s.v.stats.tokens;
+  expect(await s.w.host.credentials.get("sgn-dyn")).toBeUndefined();
+  expect(s.v.stats.tokens).toBe(before + 1);
+  expect(s.v.stats.followed).toBe(0);
+});
+
 test("account routing never crosses accounts", async () => {
   const s = await setup();
   await s.connect("sgn-dyn", { account: "a" });

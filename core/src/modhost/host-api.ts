@@ -249,22 +249,18 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       if (streams.get(call) === slot) streams.delete(call);
       e.done();
     };
-    // The cap counts what arrived since the last whole event, before the parser buffers it.
-    let pending = 0;
+    // The cap is on one event: the parser counts what it holds since the last blank line, so keepalives never add up.
     const parser = createParser({
+      maxBufferSize: MAX_EVENT,
       onEvent: (m) => {
-        pending = 0;
         if (m.data) call.data(m.data);
+      },
+      onError: (e) => {
+        if (e.type === "max-buffer-size-exceeded") ctrl.abort();
       },
     });
     const sse = (chunk: string) => {
-      if (call.ended) return;
-      pending += chunk.length;
-      if (pending > MAX_EVENT) {
-        ctrl.abort();
-        return;
-      }
-      parser.feed(chunk);
+      if (!call.ended && !ctrl.signal.aborted) parser.feed(chunk);
     };
     const status = await new Promise<number>((resolve, reject) => {
       d.net

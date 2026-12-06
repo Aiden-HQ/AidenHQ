@@ -1,12 +1,24 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import {
+  discoverAuthorizationServerMetadata,
+  discoverOAuthProtectedResourceMetadata,
+  exchangeAuthorization,
+  extractWWWAuthenticateParams,
+  refreshAuthorization,
+  registerClient,
+  startAuthorization,
+} from "@modelcontextprotocol/sdk/client/auth.js";
+import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { OAuthTokensSchema, type AuthorizationServerMetadata, type OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { z } from "zod";
 import type { NetPolicy } from "./netpolicy.ts";
 
-// OAuth 2.1 for a connection, ported from kernel/sdk/src/vendor/oauth.ts: PKCE, dynamic client registration (RFC 7591),
-// pre-registered clients, device flow (RFC 8628) and refresh. Every request goes through the kernel's net policy (no
-// private address, the check made as the socket opens) and never follows a redirect, so a code, refresh token or client
-// secret can't be led to another host. Discovery takes only https endpoints, metadata whose issuer names itself, and a
-// resource on the MCP server's own origin.
+// OAuth 2.1 for a connection on the MCP SDK's client helpers: discovery (RFC 9728, RFC 8414), dynamic client
+// registration (RFC 7591), PKCE, the code exchange and refresh; the device flow (RFC 8628) is ours. Every request goes
+// through the kernel's net policy (no private address, the check made as the socket opens) and never follows a
+// redirect, so a code, refresh token or client secret can't be led to another host. On top of the SDK, discovery takes
+// only https endpoints, metadata whose issuer names itself, and a resource on the MCP server's own origin.
 
 export class SignInError extends Error {}
 
@@ -34,15 +46,12 @@ export const StoredToken = z.object({
 export type StoredToken = z.infer<typeof StoredToken>;
 export type Pair = Pick<StoredToken, "access_token" | "refresh_token" | "expires_at" | "scope">;
 
-export type Endpoints = { authorize: string; token: string; registration?: string; device?: string; issuer: string; supported: string[]; offline: boolean };
+export type Endpoints = { authorize: string; token: string; registration?: string; device?: string; issuer: string; supported: string[]; offline: boolean; metadata: AuthorizationServerMetadata };
+export type Client = { id: string; secret?: string };
 
-const Obj = z.record(z.string(), z.unknown());
-const strings = (v: unknown): string[] | undefined => {
-  const r = z.array(z.unknown()).safeParse(v);
-  return r.success ? r.data.filter((s): s is string => typeof s === "string") : undefined;
-};
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const sameIssuer = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
+const Obj = z.record(z.string(), z.unknown());
 
 type OAuthNet = { net: NetPolicy };
 
@@ -53,155 +62,199 @@ const secureUrl = (net: NetPolicy, u: string): boolean => {
   return p === "https:" || (net.allowHttp && p === "http:");
 };
 
-async function call(net: NetPolicy, url: string, o: { method?: string; form?: URLSearchParams; json?: unknown; headers?: Record<string, string> } = {}) {
-  if (!secureUrl(net, url)) throw new SignInError(`refused ${url.slice(0, 100)}: only https addresses`);
-  const body = o.form ? Buffer.from(o.form.toString()) : o.json === undefined ? undefined : Buffer.from(JSON.stringify(o.json));
-  const headers: Record<string, string> = { accept: "application/json", ...o.headers };
-  if (o.form) headers["content-type"] = "application/x-www-form-urlencoded";
-  if (o.json !== undefined) headers["content-type"] = "application/json";
-  const r = await net.request(new URL(url), { method: o.method ?? (body ? "POST" : "GET"), headers, ...(body ? { body } : {}), timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES });
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(r.body.toString("utf8"));
-  } catch {
-    parsed = {};
-  }
-  const json = Obj.safeParse(parsed);
-  return { status: r.status, ok: r.status >= 200 && r.status < 300, headers: r.headers, body: json.success ? json.data : {} };
+const NULL_BODY = new Set([101, 103, 204, 205, 304]);
+
+// The SDK's fetch: https only, through the net policy, 1 MiB and 15 s at most. A redirect comes back without its
+// location, so neither the SDK nor anything else follows it. `seen` hears each answer's status.
+function policyFetch(net: NetPolicy, seen?: (status: number) => void): FetchLike {
+  return async (input, init) => {
+    const req = new Request(input, init);
+    if (!secureUrl(net, req.url)) throw new SignInError(`refused ${req.url.slice(0, 100)}: only https addresses`);
+    const body = req.body ? Buffer.from(await req.arrayBuffer()) : undefined;
+    const r = await net.request(new URL(req.url), { method: req.method, headers: Object.fromEntries(req.headers), ...(body ? { body } : {}), timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES });
+    seen?.(r.status);
+    const headers = new Headers(r.headers);
+    if (r.status >= 300 && r.status < 400) headers.delete("location");
+    if (r.status < 200 || r.status > 599) throw new SignInError(`${req.url.slice(0, 100)} answered ${r.status}`);
+    return new Response(NULL_BODY.has(r.status) ? null : new Uint8Array(r.body), { status: r.status, headers });
+  };
+}
+
+// The vendor's words for a failed call: its OAuth error code and description, never a raw body.
+function vendorWords(err: unknown): string {
+  if (err instanceof OAuthError) return `${err.errorCode}${err.message ? `: ${err.message}` : ""}`.slice(0, 200);
+  if (err instanceof z.ZodError) return "its answer was not a valid OAuth answer";
+  return (err instanceof Error ? err.message : String(err)).slice(0, 200);
+}
+
+// Metadata for a token request whose endpoint is already known (the fixed one, or the one a sign-in or token saved):
+// the SDK posts to `token_endpoint` and reads nothing else here.
+const tokenOnly = (token: string): AuthorizationServerMetadata => ({ issuer: new URL(token).origin, authorization_endpoint: token, token_endpoint: token, response_types_supported: ["code"] });
+
+// Client credentials ride in the form body, as every connected vendor takes them.
+const formAuth = (c: Client) => (_h: Headers, params: URLSearchParams) => {
+  params.set("client_id", c.id);
+  if (c.secret) params.set("client_secret", c.secret);
+};
+
+function pairOf(t: OAuthTokens, now = Date.now()): Pair {
+  if (!t.access_token) throw new SignInError("the vendor's answer had no access token");
+  const expiresIn = Number(t.expires_in);
+  return {
+    access_token: t.access_token,
+    ...(t.refresh_token ? { refresh_token: t.refresh_token } : {}),
+    ...(Number.isFinite(expiresIn) && expiresIn > 0 ? { expires_at: now + expiresIn * 1000 } : {}),
+    ...(t.scope ? { scope: t.scope } : {}),
+  };
 }
 
 // The vendor's endpoints and scopes: the MCP server's 401 names its resource metadata, else the well-known paths.
 export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Record<string, string>; resource: boolean; endpoints?: { authorize: string; token: string; device?: string | undefined } }): Promise<Endpoints> {
-  if (o.endpoints) return { authorize: o.endpoints.authorize, token: o.endpoints.token, ...(o.endpoints.device ? { device: o.endpoints.device } : {}), issuer: new URL(o.endpoints.authorize).origin, supported: [], offline: false };
+  if (o.endpoints) {
+    const issuer = new URL(o.endpoints.authorize).origin;
+    const metadata: AuthorizationServerMetadata = { issuer, authorization_endpoint: o.endpoints.authorize, token_endpoint: o.endpoints.token, response_types_supported: ["code"] };
+    return { authorize: o.endpoints.authorize, token: o.endpoints.token, ...(o.endpoints.device ? { device: o.endpoints.device } : {}), issuer, supported: [], offline: false, metadata };
+  }
   if (!o.mcpUrl) throw new SignInError("this connection has neither an MCP address nor fixed sign-in endpoints");
+  const fetchFn = policyFetch(d.net);
   const mcp = new URL(o.mcpUrl);
-  const path = mcp.pathname.replace(/\/$/, "");
-  const probe = await call(d.net, o.mcpUrl, { json: { jsonrpc: "2.0", id: 1, method: "ping" }, headers: { accept: "application/json, text/event-stream", ...o.headers } }).catch(() => undefined);
-  const named = /resource_metadata="([^"]+)"/.exec(probe?.headers["www-authenticate"] ?? "")?.[1];
-  if (named && !secureUrl(d.net, named)) throw new SignInError(`the resource metadata isn't on https (${named.slice(0, 100)})`);
+  // The tenant headers go on this probe only, never to the metadata hosts.
+  const probe = await fetchFn(o.mcpUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...o.headers },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+  }).catch(() => undefined);
+  const named = probe ? extractWWWAuthenticateParams(probe).resourceMetadataUrl : undefined;
+  if (named && !secureUrl(d.net, named.href)) throw new SignInError(`the resource metadata isn't on https (${named.href.slice(0, 100)})`);
+  const prm = async (resourceMetadataUrl?: URL) => {
+    const r = await discoverOAuthProtectedResourceMetadata(o.mcpUrl ?? "", resourceMetadataUrl ? { resourceMetadataUrl } : {}, fetchFn).catch(() => undefined);
+    return r?.authorization_servers?.[0] ? { r, server: r.authorization_servers[0] } : undefined;
+  };
+  const found = (named ? await prm(named) : undefined) ?? (await prm());
   let issuer = mcp.origin;
   let resourceScopes: string[] | undefined;
-  for (const u of [...(named ? [named] : []), `${mcp.origin}/.well-known/oauth-protected-resource${path}`, `${mcp.origin}/.well-known/oauth-protected-resource`]) {
-    const r = await call(d.net, u).catch(() => undefined);
-    const server = r?.ok ? strings(r.body.authorization_servers)?.[0] : undefined;
-    if (!r || !server) continue;
-    const said = r.body.resource;
-    if (o.resource && typeof said === "string" && (!URL.canParse(said) || new URL(said).origin !== mcp.origin)) throw new SignInError(`the resource metadata names another resource (${said.slice(0, 100)})`);
-    if (!secureUrl(d.net, server)) throw new SignInError(`the sign-in server isn't on https (${server.slice(0, 100)})`);
-    issuer = server.replace(/\/$/, "");
-    resourceScopes = strings(r.body.scopes_supported);
-    break;
+  if (found) {
+    if (o.resource && (!URL.canParse(found.r.resource) || new URL(found.r.resource).origin !== mcp.origin)) throw new SignInError(`the resource metadata names another resource (${found.r.resource.slice(0, 100)})`);
+    if (!secureUrl(d.net, found.server)) throw new SignInError(`the sign-in server isn't on https (${found.server.slice(0, 100)})`);
+    issuer = found.server.replace(/\/$/, "");
+    resourceScopes = found.r.scopes_supported;
   }
-  const is = new URL(issuer);
-  const isPath = is.pathname.replace(/\/$/, "");
-  for (const u of [`${is.origin}/.well-known/oauth-authorization-server${isPath}`, `${is.origin}${isPath}/.well-known/openid-configuration`, `${is.origin}/.well-known/oauth-authorization-server`]) {
-    const r = await call(d.net, u).catch(() => undefined);
-    const authorize = str(r?.body.authorization_endpoint);
-    const token = str(r?.body.token_endpoint);
-    if (!r?.ok || !authorize || !token) continue;
-    // RFC 8414 §3.3: the metadata names the issuer it was asked for, and every endpoint is https.
-    const said = str(r.body.issuer);
-    if (!said || !sameIssuer(said, issuer)) throw new SignInError(`the sign-in server doesn't name its issuer ${issuer.slice(0, 100)}`);
-    const registration = str(r.body.registration_endpoint);
-    const device = str(r.body.device_authorization_endpoint);
-    for (const e of [authorize, token, ...(registration ? [registration] : []), ...(device ? [device] : [])]) if (!secureUrl(d.net, e)) throw new SignInError(`sign-in endpoints must be https (got ${e.slice(0, 100)})`);
-    const offered = strings(r.body.scopes_supported) ?? [];
-    return {
-      authorize,
-      token,
-      ...(registration ? { registration } : {}),
-      ...(device ? { device } : {}),
-      issuer,
-      supported: (resourceScopes?.length ? resourceScopes : offered).filter((s) => s !== "offline_access"),
-      // Without offline_access there may be no refresh token, and the sign-in would end with the first access token.
-      offline: offered.includes("offline_access") || Boolean(resourceScopes?.includes("offline_access")),
-    };
+  let metadata: AuthorizationServerMetadata | undefined;
+  try {
+    metadata = await discoverAuthorizationServerMetadata(issuer, { fetchFn });
+  } catch (err) {
+    throw new SignInError(`couldn't read the sign-in server's metadata for ${o.mcpUrl}: ${vendorWords(err)}`);
   }
-  throw new SignInError(`couldn't find the sign-in server for ${o.mcpUrl}`);
+  if (!metadata) throw new SignInError(`couldn't find the sign-in server for ${o.mcpUrl}`);
+  // RFC 8414 §3.3: the metadata names the issuer it was asked for, and every endpoint is https.
+  if (!sameIssuer(metadata.issuer, issuer)) throw new SignInError(`the sign-in server doesn't name its issuer ${issuer.slice(0, 100)}`);
+  const registration = metadata.registration_endpoint;
+  const device = "device_authorization_endpoint" in metadata ? str(metadata.device_authorization_endpoint) : undefined;
+  for (const e of [metadata.authorization_endpoint, metadata.token_endpoint, ...(registration ? [registration] : []), ...(device ? [device] : [])]) if (!secureUrl(d.net, e)) throw new SignInError(`sign-in endpoints must be https (got ${e.slice(0, 100)})`);
+  const offered = metadata.scopes_supported ?? [];
+  return {
+    authorize: metadata.authorization_endpoint,
+    token: metadata.token_endpoint,
+    ...(registration ? { registration } : {}),
+    ...(device ? { device } : {}),
+    issuer,
+    supported: (resourceScopes?.length ? resourceScopes : offered).filter((s) => s !== "offline_access"),
+    // Without offline_access there may be no refresh token, and the sign-in would end with the first access token.
+    offline: offered.includes("offline_access") || Boolean(resourceScopes?.includes("offline_access")),
+    metadata,
+  };
 }
-
-export type Client = { id: string; secret?: string };
 
 export async function register(d: OAuthNet, ep: Endpoints, redirectUri: string): Promise<Client> {
   if (!ep.registration) throw new SignInError("the vendor doesn't offer client registration (ask an admin to enable its OAuth authorization server)");
-  const r = await call(d.net, ep.registration, {
-    json: { client_name: "AidenHQ", redirect_uris: [redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" },
-  });
-  const id = str(r.body.client_id);
-  if (!r.ok || !id) throw new SignInError(`the vendor refused to register AidenHQ (${String(r.body.error_description ?? r.body.error ?? r.status).slice(0, 200)})`);
-  const secret = str(r.body.client_secret);
-  return { id, ...(secret ? { secret } : {}) };
+  try {
+    const c = await registerClient(ep.issuer, {
+      metadata: ep.metadata,
+      clientMetadata: { client_name: "AidenHQ", redirect_uris: [redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" },
+      fetchFn: policyFetch(d.net),
+    });
+    return { id: c.client_id, ...(c.client_secret ? { secret: c.client_secret } : {}) };
+  } catch (err) {
+    throw new SignInError(`the vendor refused to register AidenHQ (${vendorWords(err)})`);
+  }
 }
 
-export const pkce = () => {
-  const verifier = randomBytes(48).toString("base64url");
-  return { verifier, state: randomBytes(24).toString("base64url"), challenge: createHash("sha256").update(verifier).digest("base64url") };
-};
-
-export function authorizeUrl(ep: Endpoints, o: { client: string; redirectUri: string; challenge: string; state: string; resource?: string; scopes: string[] }): string {
-  const url = new URL(ep.authorize);
+/** The browser's sign-in address, with a fresh PKCE verifier and state for the caller to keep. */
+export async function authorize(ep: Endpoints, o: { client: string; redirectUri: string; resource?: string; scopes: string[] }): Promise<{ url: string; verifier: string; state: string }> {
   const scopes = o.scopes.filter((s) => s !== "offline_access");
   // A declared offline_access is kept; discovery only adds it where the vendor offers it.
   const asked = o.scopes.includes("offline_access") ? o.scopes : scopes.length && ep.offline ? [...scopes, "offline_access"] : scopes;
-  // Added to the endpoint's own query (Grafana's names the stack), never replacing it.
-  const params: Record<string, string> = {
-    response_type: "code",
-    client_id: o.client,
-    redirect_uri: o.redirectUri,
-    code_challenge: o.challenge,
-    code_challenge_method: "S256",
-    state: o.state,
-    ...(o.resource ? { resource: o.resource } : {}),
-    ...(asked.length ? { scope: asked.join(" ") } : {}),
-  };
-  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-  return url.toString();
-}
-
-// A token answer in the standard shape; a refusal or an answer without a token throws.
-function parsePair(raw: Record<string, unknown>, now = Date.now()): Pair {
-  if (typeof raw.error === "string") throw new SignInError(`the vendor refused: ${String(raw.error_description ?? raw.error).slice(0, 200)}`);
-  const access = str(raw.access_token);
-  if (!access) throw new SignInError("the vendor's answer had no access token");
-  const expiresIn = Number(raw.expires_in);
-  const refresh = str(raw.refresh_token);
-  const scope = str(raw.scope);
-  return { access_token: access, ...(refresh ? { refresh_token: refresh } : {}), ...(Number.isFinite(expiresIn) && expiresIn > 0 ? { expires_at: now + expiresIn * 1000 } : {}), ...(scope ? { scope } : {}) };
+  const state = randomBytes(24).toString("base64url");
+  try {
+    // The SDK sets its parameters on the endpoint's own query (Grafana's names the stack), never replacing it.
+    const a = await startAuthorization(ep.issuer, {
+      metadata: ep.metadata,
+      clientInformation: { client_id: o.client },
+      redirectUrl: o.redirectUri,
+      state,
+      ...(asked.length ? { scope: asked.join(" ") } : {}),
+      ...(o.resource ? { resource: o.resource } : {}),
+    });
+    return { url: a.authorizationUrl.toString(), verifier: a.codeVerifier, state };
+  } catch (err) {
+    throw new SignInError(vendorWords(err));
+  }
 }
 
 export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: string; verifier: string; redirectUri: string; client: Client; resource?: string }): Promise<Pair> {
-  const form = new URLSearchParams({ grant_type: "authorization_code", code: o.code, client_id: o.client.id, code_verifier: o.verifier, redirect_uri: o.redirectUri, ...(o.resource ? { resource: o.resource } : {}) });
-  if (o.client.secret) form.set("client_secret", o.client.secret);
-  const r = await call(d.net, tokenEndpoint, { form });
-  if (!r.ok && typeof r.body.error !== "string") throw new SignInError(`the vendor refused the sign-in (${r.status})`);
-  return parsePair(r.body);
+  try {
+    const t = await exchangeAuthorization(tokenEndpoint, {
+      metadata: tokenOnly(tokenEndpoint),
+      clientInformation: { client_id: o.client.id },
+      addClientAuthentication: formAuth(o.client),
+      authorizationCode: o.code,
+      codeVerifier: o.verifier,
+      redirectUri: o.redirectUri,
+      ...(o.resource ? { resource: o.resource } : {}),
+      fetchFn: policyFetch(d.net),
+    });
+    return pairOf(t);
+  } catch (err) {
+    throw new SignInError(vendorWords(err));
+  }
 }
 
 // A refresh: the new pair, `refused` when the vendor said no (the owner must connect again), or a throw for a failure
-// that may pass (a 5xx, a timeout).
+// that may pass (a 5xx, a rate limit, a timeout).
 export async function refresh(d: OAuthNet, t: StoredToken): Promise<Pair | { refused: string }> {
   if (!t.refresh_token || !t.token_endpoint || !t.client_id) return { refused: "the sign-in has no refresh token" };
   // A refresh token goes only to an https token endpoint (one saved before this check included).
   if (!secureUrl(d.net, t.token_endpoint)) return { refused: "the saved token endpoint isn't https" };
-  const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: t.client_id });
-  if (t.client_secret) form.set("client_secret", t.client_secret);
-  if (t.resource) form.set("resource", t.resource);
-  const r = await call(d.net, t.token_endpoint, { form });
-  // A 5xx or a rate limit may pass: neither says the grant was revoked.
-  if (r.status >= 500 || r.status === 429) throw new SignInError(`the token endpoint answered ${r.status}`);
+  let status = 0;
   try {
-    if (!r.ok && typeof r.body.error !== "string") return { refused: `the token endpoint answered ${r.status}` };
-    const p = parsePair(r.body);
+    const n = await refreshAuthorization(t.token_endpoint, {
+      metadata: tokenOnly(t.token_endpoint),
+      clientInformation: { client_id: t.client_id },
+      addClientAuthentication: formAuth({ id: t.client_id, ...(t.client_secret ? { secret: t.client_secret } : {}) }),
+      refreshToken: t.refresh_token,
+      ...(t.resource ? { resource: t.resource } : {}),
+      fetchFn: policyFetch(d.net, (s) => (status = s)),
+    });
+    const p = pairOf(n);
     return { ...p, refresh_token: p.refresh_token ?? t.refresh_token, scope: p.scope ?? t.scope };
   } catch (err) {
-    return { refused: err instanceof Error ? err.message : String(err) };
+    // No answer, a 5xx or a rate limit may pass: none says the grant was revoked.
+    if (status === 0 || status >= 500 || status === 429) throw new SignInError(`the token endpoint failed (${status || vendorWords(err)})`);
+    return { refused: vendorWords(err) };
   }
+}
+
+// A form POST through the same policy, for the device flow: the status and the JSON object answered.
+async function postForm(d: OAuthNet, url: string, form: URLSearchParams): Promise<{ status: number; ok: boolean; body: Record<string, unknown> }> {
+  const r = await policyFetch(d.net)(url, { method: "POST", headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" }, body: form });
+  const body = Obj.safeParse(await r.json().catch(() => ({})));
+  return { status: r.status, ok: r.ok, body: body.success ? body.data : {} };
 }
 
 type DeviceStart = { deviceCode: string; userCode: string; verifyUrl: string; interval: number; expiresIn: number };
 
 export async function deviceStart(d: OAuthNet, endpoint: string, clientId: string, scopes: string[]): Promise<DeviceStart> {
-  const r = await call(d.net, endpoint, { form: new URLSearchParams({ client_id: clientId, ...(scopes.length ? { scope: scopes.join(" ") } : {}) }) });
+  const r = await postForm(d, endpoint, new URLSearchParams({ client_id: clientId, ...(scopes.length ? { scope: scopes.join(" ") } : {}) }));
   const b = r.body;
   const deviceCode = str(b.device_code);
   const userCode = str(b.user_code);
@@ -216,16 +269,15 @@ export async function devicePoll(d: OAuthNet, tokenEndpoint: string, deviceCode:
   const form = new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: deviceCode, client_id: client.id });
   // A confidential client authenticates here too (Google's limited-input clients).
   if (client.secret) form.set("client_secret", client.secret);
-  const r = await call(d.net, tokenEndpoint, { form }).catch(() => undefined);
+  const r = await postForm(d, tokenEndpoint, form).catch(() => undefined);
   if (!r || r.status >= 500) return { kind: "pending" };
   const err = str(r.body.error) ?? "";
   if (err === "authorization_pending") return { kind: "pending" };
   if (err === "slow_down") return { kind: "slow_down" };
   if (err === "expired_token") return { kind: "ended", why: "the code expired before it was entered" };
   if (err === "access_denied") return { kind: "ended", why: "access was denied on the vendor's page" };
-  try {
-    return { kind: "done", pair: parsePair(r.body) };
-  } catch (e) {
-    return { kind: "ended", why: e instanceof Error ? e.message : String(e) };
-  }
+  if (err) return { kind: "ended", why: `the vendor refused: ${String(r.body.error_description ?? err).slice(0, 200)}` };
+  const t = OAuthTokensSchema.safeParse(r.body);
+  if (!r.ok || !t.success) return { kind: "ended", why: "the vendor's answer had no access token" };
+  return { kind: "done", pair: pairOf(t.data) };
 }
