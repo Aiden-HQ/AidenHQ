@@ -15,16 +15,19 @@ const MODULES = join(import.meta.dir, "../../modules");
 const RUN = join(fixtures, "apps-run");
 const digest = (n: number) => `example.test/dash@sha256:${String(n).repeat(64).slice(0, 64)}`;
 
-// The deploy port: records each start; an image in `bad` never answers healthy.
+// The deploy port: records each start; an image in `bad` never answers healthy, one in `refused` is refused at start
+// (the running generation stays).
 function fakePort() {
   const starts: { name: string; gen: number; spec: AppSpec }[] = [];
   const stops: [string, number][] = [];
   const bad = new Set<string>();
+  const refused = new Set<string>();
   const now = new Map<string, AppStatus>();
   const port: AppPort = {
     async start(name, gen, spec) {
       const cur = now.get(name);
       if (cur && cur.gen > gen) throw new Error(`app ${name} is at generation ${cur.gen}`);
+      if (refused.has(spec.image)) throw new Error(`docker refused ${spec.image}`);
       starts.push({ name, gen, spec });
       const s: AppStatus = { gen, state: "running", healthy: !bad.has(spec.image), restarts: 0, exitCode: null, oom: false, address: `10.232.0.2:${spec.port}`, startedAt: new Date().toISOString() };
       now.set(name, s);
@@ -40,7 +43,7 @@ function fakePort() {
       return `${name} log`;
     },
   };
-  return { port, starts, stops, bad };
+  return { port, starts, stops, bad, refused };
 }
 
 let h: HostWorld | undefined;
@@ -151,10 +154,13 @@ test("a failed generation keeps the serving credential and route, and a second o
   await a.write("app_deploy", { name: "dash" });
   const serving = a.vault.vault.get(appTokenSecret("dash")) ?? "";
   a.fake.bad.add(digest(2));
-  a.fake.bad.add(digest(1));
+  a.fake.refused.add(digest(1));
   expect(await a.write("app_deploy", { name: "dash", grace_sec: 1 })).toMatchObject({ ok: false, gen: 2, rolled_back: { gen: 3, healthy: false } });
-  // Nothing healthy was activated: the gen 1 credential still answers; the last failed generation was stopped.
+  // Nothing healthy was activated: the gen 1 credential still answers, the refused rollback's does not, and the failed
+  // generation (the last one that started) was stopped.
   expect(await a.host.apps.caller(undefined, serving)).toMatchObject({ app: "dash" });
+  expect(await a.host.apps.caller(undefined, a.vault.vault.get(appTokenSecret("dash")) ?? "")).toBeUndefined();
+  expect(a.fake.stops).toEqual([["dash", 2]]);
   expect(await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: null }]);
   // An operation already running on the app (its claim is fresh) turns the next one away before anything starts.
   await a.db.owner.pool.query("insert into \"mod_apps-platform\".ops (app) values ('dash')");

@@ -114,9 +114,22 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     const env: Record<string, string> = { AIDENHQ_APP: a.name, ...(calls && d.toolsUrl ? { AIDENHQ_TOOLS_URL: d.toolsUrl } : {}), ...(url ? { AIDENHQ_APP_URL: url } : {}) };
     const l = decl.limits;
     const spec = AppSpec.parse({ image: a.image, ...healthOf(decl), limits: l ? { memoryMb: megabytes(l.memory), cpus: l.cpus, pids: l.pids } : DEFAULT_LIMITS, stateful: decl.stateful === true, env, secrets });
-    const s = await d.port.start(a.name, a.gen, spec);
-    // The launcher has replaced the routed container: the gate stops sending visitors to it until this one is healthy.
-    await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen < $3", [d.ws, a.name, a.gen]);
+    // The launcher replaces the routed container: the gate stops sending visitors there before the cutover, and gets the
+    // route back only if the launcher refused and kept the previous generation running.
+    const prev = (
+      await d.store.pool.query("update core.apps n set address = null from core.apps o where o.workspace_id = n.workspace_id and o.name = n.name and n.workspace_id = $1 and n.name = $2 and n.gen < $3 returning o.address, o.gen", [d.ws, a.name, a.gen])
+    ).rows[0];
+    let s;
+    try {
+      s = await d.port.start(a.name, a.gen, spec);
+    } catch (err) {
+      await host.apps.discard(a.name, a.gen);
+      const now = prev?.address ? await d.port.status(a.name).catch(() => null) : null;
+      if (now && now.gen === prev?.gen && now.state === "running") {
+        await d.store.pool.query("update core.apps set address = $3 where workspace_id = $1 and name = $2 and gen = $4 and address is null", [d.ws, a.name, prev.address, prev.gen]);
+      }
+      throw err;
+    }
     return { ...s, grace_sec: decl.health?.grace_sec ?? DEFAULT_GRACE_S, liveness: !decl.health?.url };
   });
   // The generation proved itself: the gate routes to it and its credential becomes the app's only one. Only a generation
@@ -150,6 +163,12 @@ export async function retireApps(d: Pick<AppsHost, "ws" | "store" | "port">): Pr
     const name = String(r.name);
     const s = await d.port.status(name);
     if (s?.state === "running") await d.port.stop(name, s.gen);
-    await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and address is not null", [d.ws, name]);
+    // Only while the app is still switched off, and never past the generation just stopped (a re-enabled app may have
+    // deployed a newer one meanwhile).
+    await d.store.pool.query(
+      `update core.apps a set address = null where a.workspace_id = $1 and a.name = $2 and a.address is not null and ($3::int is null or a.gen <= $3)
+         and (not a.enabled or not exists (select 1 from core.modules m where m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled))`,
+      [d.ws, name, s?.gen ?? null],
+    );
   }
 }
