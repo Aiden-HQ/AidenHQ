@@ -272,11 +272,26 @@ describe("cutover offsets", () => {
     expect((await s.w.q("select 1 from core.task_markers where marker like 'summon:%' and task_id = $1", [task])).length).toBe(1);
   });
 
+  test("routing again leaves the newest claim open and recovers a line the log lacks", async () => {
+    const s = await setup();
+    evt(s, { seq: 1, id: "m1", held: true, owner: true });
+    summons(s, { id: 1, message: "m1", state: "claimed", reacted: 0, events: [{ id: "m1", connection: CONN, resource: "D1", kind: "message" }] });
+    summons(s, { id: 2, message: "m2", state: "claimed", reacted: 0, events: [{ id: "m2", connection: CONN, resource: "D1", kind: "message", text: "only in the summons", from_owner: true, author: "UOWNER" }] });
+    await tail(s);
+    await routingTail(s.ctx);
+    const claims = await s.w.q("select state, events from core.summon_claims order by opened_at");
+    expect(claims.map((c) => c.state).sort()).toEqual(["closed", "pending"]);
+    // The newest summons stays open and holds both lines.
+    expect(claims.find((c) => c.state === "pending")?.events).toHaveLength(2);
+    expect((await s.w.q("select body->>'text' t from events.log where source_id = $1", [`${ACCT}/m2`]))[0].t).toBe("only in the summons");
+    expect(await head(s)).toBe(BigInt((await s.w.q("select position from core.subscriptions where owner_kind = 'router'"))[0].position));
+  });
+
   test("a pending line joins the claim still filing, and a landed post is not repeated", async () => {
     const s = await setup();
     const task = await s.w.task(s.ada, { title: "held" });
     await s.w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'task', 'pc-task', $2)", [s.w.ws, task]);
-    await s.w.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, '{\"kind\":\"system\"}', 'external', 'x <!-- summon-line:1 -->')", [s.w.ws, task]);
+    await s.w.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, '{\"kind\":\"system\"}', 'external', E'x\n<!-- summon-line:1 -->')", [s.w.ws, task]);
     evt(s, { seq: 1, id: "m1", held: true, owner: true });
     evt(s, { seq: 2, id: "m2", held: true, owner: true });
     evt(s, { seq: 3, id: "m3", held: true, owner: true });

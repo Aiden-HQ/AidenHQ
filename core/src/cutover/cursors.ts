@@ -28,7 +28,7 @@ async function subscriptionOf(tx: Tx, ws: WorkspaceId, reader: string): Promise<
   const { rows } = m?.["module"]
     ? await tx.query("select id from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 and filter->>'connection' = $3", [ws, m["module"], reader.slice(`module:${m["module"]}:`.length)])
     // An event routine is `<module>.<routine>` in the new core; legacy named it by its routine key alone.
-    : await tx.query("select id from core.subscriptions where workspace_id = $1 and (routine = $2 or routine like '%.' || $2)", [ws, m?.["routine"] ?? ""]);
+    : await tx.query("select id from core.subscriptions where workspace_id = $1 and (routine = $2 or right(routine, length($2) + 1) = '.' || $2)", [ws, m?.["routine"] ?? ""]);
   if (rows.length !== 1) throw new Error(`legacy reader ${reader} maps to ${rows.length} subscriptions in the new core, the import needs exactly one`);
   return Id.parse(rows[0]).id;
 }
