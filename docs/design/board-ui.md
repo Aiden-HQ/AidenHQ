@@ -6,9 +6,8 @@ components in `web/src/ui/` (import from `./ui`), their styles in `web/src/ui/ui
 (shadcn on Radix palettes, MIT, synced into the starter): [design-system.md](design-system.md). The two share the taste
 below, not tokens; change one without the other.
 
-The board meets the same floors as every app, the "Clarity" section of
-[guidelines.md](../../modules/apps-platform/design-system/guidelines.md#clarity) (plain words, high contrast, one visible primary
-action, low noise); its checks are in `review-checklist.md` beside it.
+The board meets the same floors as every app (`[R:delivery.board-ui]`); its checks are in `review-checklist.md` beside the
+design system's guidelines.
 
 **The look:** Stripe's polish and Linear's crispness, with more colour. Moderate radius that shrinks with the element,
 never a pill. Dense but calm, little wasted space. Fluid at every size (1512, 1920, 2560 and a phone): clamp() gutters

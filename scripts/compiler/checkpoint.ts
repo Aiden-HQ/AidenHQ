@@ -1,4 +1,4 @@
-// The checkpoint (docs/conventions-safety-delivery.md "Upgrades go through checkpoints"): kernel/checkpoint.json names the oldest
+// The checkpoint ([R:delivery.checkpoints]): kernel/checkpoint.json names the oldest
 // release this product upgrades from, `{}` for none. The updater hops through it (kernel/src/updates.ts); compile refuses a jump past it.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";

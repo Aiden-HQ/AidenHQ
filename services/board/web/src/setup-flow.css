@@ -49,7 +49,10 @@
 .setup-help { color: var(--muted); }
 .setup-bad { color: var(--bad-text); }
 .setup-field input[aria-invalid="true"] { border-color: var(--danger); }
-.setup-steps code { padding: 1px 5px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border); font-size: var(--text-sm); word-break: break-all; }
+.setup-steps code { padding: 1px 5px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border); font-size: var(--text-sm); white-space: nowrap; }
+/* A value and its Copy wrap as one unit; a long address (`.long`) may break only at its slashes. */
+.setup-chip { display: inline-block; max-width: 100%; }
+.setup-chip.long code { white-space: normal; }
 .setup-copy { margin-left: 6px; padding: 1px 7px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--surface); color: var(--accent); font: 600 var(--text-xs)/1.5 inherit; cursor: pointer; vertical-align: 1px; }
 .setup-copy:hover { background: var(--accent-soft); }
 .setup-paired { align-items: center; justify-content: space-between; }

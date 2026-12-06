@@ -34,22 +34,31 @@ We considered and rejected the community `@softeria/ms-365-mcp-server` (MIT, 300
   (work, school and personal accounts). Uses the SDK's `oauth()` with fixed endpoints. Entra returns a refresh token only
   when `offline_access` is asked for, and the SDK never adds it for fixed endpoints, so the module appends it to the
   authorize URL (`auth.ts`).
-- **The redirect is loopback for both clients:** the board's `http://localhost:3121/microsoft/callback` (`redirect: loopback`).
-  Entra ignores the port of a localhost redirect URI, so the app registers `http://localhost/microsoft/callback` under
-  **Mobile and desktop applications** ([redirect URI rules](https://learn.microsoft.com/entra/identity-platform/reply-url#localhost-exceptions)).
-  A board opened on loopback or through the SSH tunnel lands by itself; elsewhere the owner pastes the address back. The
-  shipped client can't list every install's https board address, and one way for both clients keeps a single path.
+- **The redirect is the board's own https callback.** The app is a public client on the **Mobile and desktop applications**
+  platform (Entra's table for "an app that runs natively on a mobile device or desktop machine"; the Web platform wants a
+  secret and the SPA platform redeems tokens from a browser origin), and Entra allows an https redirect URI there
+  ([redirect URI rules](https://learn.microsoft.com/entra/identity-platform/reply-url): "The HTTPS scheme is supported for all
+  HTTP-based redirect URIs"; [which platform](https://learn.microsoft.com/entra/identity-platform/reply-url#what-platform-should-i-add-my-redirect-uris-to)).
+  - The sign-in is `redirect: preregistered`, like HubSpot's hand-made client: a new sign-in returns to
+    `<board origin>/microsoft/callback` (`signin-route.ts`, the same decision Connect and the setup steps' `{redirect_url}`
+    ask), and a sign-in made before keeps the redirect its client was registered with.
+  - The one exposure with no https board address is local. There the redirect is `http://localhost:3121/microsoft/callback`:
+    Entra accepts `http://localhost` for a public client and ignores the port when matching
+    ([localhost exceptions](https://learn.microsoft.com/entra/identity-platform/reply-url#localhost-exceptions)), and the
+    owner pastes the redirected address back. A board opened over the SSH tunnel while it has an https address also takes the
+    loopback way, which works only if the app lists the loopback address too.
+  - Public exposure on a bare IPv4 address returns to `https://<ip>/microsoft/callback`, since Entra documents https for any
+    HTTP-based redirect and (unlike Google, Slack and HubSpot) no IP-host refusal. If Entra refuses it there, the
+    `named_host` route is the fix.
+  - Decision: no AidenHQ-owned shared Microsoft app, for now (owner, 2026-12-06). The earlier loopback-for-both design
+    existed only because one shipped client could not list every install's https address; with each owner's own app it
+    can, so paste-back survives only where no https address exists.
 - **Not the device-code flow.** Microsoft creates a managed Conditional Access policy, *Block device code flow*, in eligible
   tenants. It starts report-only and Microsoft turns it on after 30 days unless an admin opts out
   ([Microsoft-managed policies](https://learn.microsoft.com/entra/identity/conditional-access/managed-policies)), so device
   code would fail for many work accounts.
-- **Two clients, one field.** The client ID is the `microsoft_client_id` secret, marked `public_client`.
-  - The owner's own Entra app: its ID is pasted in the module's advanced setup (`#/setup/microsoft?path=advanced`).
-  - With the secret empty, the service uses `MICROSOFT_DEFAULT_CLIENT_ID` from `module.yaml`: the AidenHQ-owned multi-tenant
-    public client, empty until the owner registers it.
-  - The basic setup flow has no paste field, so the board never sends Connect to setup first. Filling that one line makes
-    Connect work with nothing to make.
-  - While the line is empty, Connect answers "No Microsoft app is set up yet" and links the advanced setup.
+- **One client, the owner's own.** The client ID is the `microsoft_client_id` secret, marked `public_client`, pasted in the
+  setup steps (`#/setup/microsoft`). There is no shipped client: while it is empty, Connect says to follow the setup steps.
 - **Scopes are the owner's pick** on Connect. Offered: `Mail.Read`, `Mail.ReadWrite`, `Mail.Send`, `Calendars.Read`,
   `Calendars.ReadWrite` and `Files.Read`. Recommended, so a first connect takes them: `Mail.ReadWrite`, `Mail.Send`,
   `Calendars.ReadWrite`, `Files.Read`. `User.Read` (it names the account, for the feeds and the check) and `offline_access`
@@ -57,28 +66,23 @@ We considered and rejected the community `@softeria/ms-365-mcp-server` (MIT, 300
   - The recommended set is a strict subset on purpose: when it equals everything offered, the board asks a first connect
     for read-only scopes alone.
   - A tool whose scope wasn't granted answers what to reconnect with.
-- **The own app** is registered for "any organizational directory and personal accounts", so `/common` takes it; a
+- **The app** is registered for "any organizational directory and personal accounts", so `/common` takes it; a
   single-tenant app fails with AADSTS50194, and the setup's error notes link back to that step.
 
-### Publisher verification and consent (checked 2026-12-06)
+### Consent (checked 2026-12-06)
 
-- **(a) Publisher verification is free.** "Microsoft doesn't charge developers for publisher verification. No license is
-  required." It needs a verified Microsoft AI Cloud Partner Program (formerly MPN) account, whose Partner One ID is free,
-  and a DNS-verified custom domain ([publisher verification](https://learn.microsoft.com/entra/identity-platform/publisher-verification-overview)).
-- **(b) Users can still consent to an unverified multi-tenant app in default tenants, but not to mail or calendar.**
+- **Users can consent to an unverified multi-tenant app in default tenants, but not to mail or calendar.**
   - Unverified apps are blocked from user consent only where risk-based step-up consent is on.
   - The default for new tenants is the Microsoft-managed consent policy. It excludes `Mail.Read`, `Mail.ReadWrite`,
     `Calendars.*` and others from user consent, whoever the publisher is
     ([app consent policies](https://learn.microsoft.com/entra/identity/enterprise-apps/manage-app-consent-policies#microsoft-recommended-user-consent-policy)).
-  - So in such a tenant an admin consents once for mail and calendar, verified or not. `Mail.Send`, `Files.Read` and
+  - So in such a tenant an admin consents once for mail and calendar. `Mail.Send`, `Files.Read` and
     `User.Read` stay user-consentable.
   - Personal Microsoft accounts are not affected.
-  - The setup's `admin:` line and the Connect notes say this, with the admin's path: Entra admin center, Enterprise
-    applications, the app, Permissions, **Grant admin consent**. The path is the same for both clients. On a first approval
-    the shared app isn't in the tenant yet, so the admin presses Connect once and ticks **Consent on behalf of your
-    organization**.
-  - Risk-based step-up consent can also ask an admin before anyone consents to a new unverified cross-tenant app.
-    Publisher verification lifts that one.
+  - The setup's `admin:` line and the Connect notes say this, with the admin's path: Entra admin center, App registrations,
+    the app, **API permissions**, **Grant admin consent**.
+  - Risk-based step-up consent, where a tenant turns it on, can also ask an admin before anyone consents to an unverified
+    app.
 
 ## Tools
 
@@ -172,8 +176,7 @@ The module is not in the default bundle: an owner on Outlook enables it from the
 
 - the tools say how to connect, and the feeds idle;
 - `/healthz` reports "not connected";
-- the setup page shows the own-app steps;
-- with the shipped client filled in, Connect on Settings, Connections needs nothing else;
+- the setup page shows the steps to register the owner's own Entra app (`#/setup/microsoft`), and Connect waits for its client ID;
 - in a tenant on Microsoft's default consent policy, the owner's admin approves mail and calendar once.
 
 Other owners' modules read the same `microsoft_365` events and tools by grant.
@@ -188,4 +191,4 @@ Other owners' modules read the same `microsoft_365` events and tools by grant.
 - **More than one account.**
 - **SharePoint sites.**
 - **A `src_m365` warehouse schema** with its first reader.
-- **Returning own-app sign-ins to the board's https callback.**
+- **An AidenHQ-owned shared Microsoft app** (no paste of a client ID, publisher-verified). Not now (owner, 2026-12-06).

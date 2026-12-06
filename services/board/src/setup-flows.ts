@@ -12,6 +12,9 @@ import type { Store } from "./store.js";
 const PAIR_CODE_TTL_S = 15 * 60;
 
 /** One compiled flow (modules/board/schemas/setup_flows.json) plus the module's name. */
+/** A sign-in's redirect as the steps show it (`url`) and how a start returns (`callback`: the tab comes back to the board by itself; `loopback`: it ends on the loopback page that is pasted back). */
+export interface Redirect { url: string; via: "callback" | "loopback" }
+
 export interface SetupFlowPoint {
   module: string;
   order: number;
@@ -169,14 +172,14 @@ interface SetupFlowDeps {
   connected: (path: string, fresh?: boolean) => Promise<boolean | "unknown" | undefined>;
   /** The board's own address, where its sign-ins return (the flows' {board_url}). */
   boardUrl: (host: string) => string;
-  /** The exact redirect the sign-in `signin` sends for a request to `host` (the flows' {redirect_url}). */
-  redirectUrl: (signin: string, host: string) => string | undefined | Promise<string | undefined>;
+  /** The exact redirect the sign-in `signin` sends for a request to `host` (the flows' {redirect_url}), and how it returns (as `connectRedirect`'s `via`). */
+  redirectUrl: (signin: string, host: string) => Redirect | undefined | Promise<Redirect | undefined>;
   /**
    * A connect-path flow's own connection (a flow with `connect_url`/`status_url` but no board.signins `signin`): the exact
    * redirect its client registers (`{redirect_url}`), and how a start returns (`callback`: the tab comes back to the board by
    * itself; `loopback`: it ends on the loopback page that is pasted back).
    */
-  connectRedirect?: (path: string, host: string) => { url: string; via: "callback" | "loopback" } | undefined | Promise<{ url: string; via: "callback" | "loopback" } | undefined>;
+  connectRedirect?: (path: string, host: string) => Redirect | undefined | Promise<Redirect | undefined>;
   /** The compiled config's settings (what is live now). */
   settings: () => SettingsView;
   /** Files settings changes as the owner's own task (the board's settings change path); resolves to its task. */
@@ -430,14 +433,15 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
             if (!f.signin && !connect_url && !f.pair_url && f.secrets?.length) d.store.setMeta(secretsKey(f.module), JSON.stringify({ done, secrets: f.secrets }));
             const adv = advanced && ((a: NonNullable<typeof advanced>) => ({ ...a, done: (a.secrets ?? []).every((s) => present[s]) && (a.pair_url ? pairing?.paired === true : true) }))(advanced);
             const connectRedirect = !f.signin && connect_url ? await d.connectRedirect?.(connect_url, host) : undefined;
-            const redirect_url = f.signin ? await d.redirectUrl(f.signin, host) : connectRedirect?.url;
+            const redirect = f.signin ? await d.redirectUrl(f.signin, host) : connectRedirect;
+            const redirect_url = redirect?.url;
             const choose = full.choose ? { choose: chooseView(full.choose, f.module) } : {};
             const app = appSpec ? { app: { label: appSpec.label, pattern: appSpec.pattern, help: appSpec.help, ...(appSpec.console_url ? { console_url: appSpec.console_url } : {}), status: (await appStatusOf(full)) ?? null, org_secrets: (d.orgSecrets?.(f.module) ?? []).filter((x) => [...(f.secrets ?? []), ...(advanced?.secrets ?? [])].includes(x)) } } : {};
             const mode = f.signin ? d.signInMode?.(f.signin) : undefined;
             const signinMode = mode === "device" || mode === "qr" ? { signin_mode: mode } : {};
             // How long the wait has left, not when it ends: the page counts it down on its own clock, which need not agree with the board's.
             const restarting_for = Number(d.store.meta(RESTARTING(f.module)) ?? 0) - Date.now();
-            return { ...f, ...choose, ...app, ...signinMode, ...(adv ? { advanced: adv } : {}), ...(connected !== undefined ? { connect_url } : {}), ...(redirect_url ? { redirect_url } : {}), ...(connectRedirect ? { redirect_via: connectRedirect.via } : {}), present, signedIn, scopes, paired: pairing?.paired === true, done, dismissed: gone.has(f.module), ...(restarting_for > 0 ? { restarting: true, restarting_for } : {}) };
+            return { ...f, ...choose, ...app, ...signinMode, ...(adv ? { advanced: adv } : {}), ...(connected !== undefined ? { connect_url } : {}), ...(redirect_url ? { redirect_url } : {}), ...(redirect ? { redirect_via: redirect.via } : {}), present, signedIn, scopes, paired: pairing?.paired === true, done, dismissed: gone.has(f.module), ...(restarting_for > 0 ? { restarting: true, restarting_for } : {}) };
           }),
         );
         const boardUrl = d.boardUrl(host);

@@ -120,7 +120,7 @@ agents:
         hair_color: 6
         palette: 6
     department: platform
-    skills: [ apps-platform.design-system, engineering.supply-chain, engineering.write-code, tasks.delegate-work, tasks.look-first ]
+    skills: [ apps-platform.design-system, engineering.supply-chain, engineering.engineering-standards, engineering.write-code, tasks.delegate-work, tasks.look-first ]
     max_parallel: 2 # independent app jobs; a backlog also made a 30-minute routine pile up duplicates
     # Delegated deliverables carry a rubric: its done report is checked against it after the task closes.
     graded: true

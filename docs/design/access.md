@@ -17,6 +17,35 @@ still serves each exposed app to AidenHQ admins only, at `<app>.localhost:3130` 
 ([app-doors.md](app-doors.md)). An app is shared when the owner's `instance.yaml` `apps.<name>.share` has a `host`; modules
 cannot declare `share`.
 
+## Inbound and credentials, in full
+
+The invariant (`[R:safety.inbound]`): every route on the kernel's admin listener and the board needs a signed-in admin, and
+no process on the host runs repo code. The full account, as built:
+
+The kernel's admin listener (3120: sign-in and the kernel's own pages) and the board (3121) are loopback-only, reached
+through the exposure mode's front door (`settings.exposure`: Caddy on the public IP, the default off a tailnet; Tailscale
+serve; a Cloudflare tunnel; or an SSH tunnel for `local`; see the exposure modes below), but every host process shares that loopback, so every route on 3120 and 3121 needs a signed-in
+admin (beyond sign-in, only OpenRouter's PKCE callback, by a single-use state an admin's page made, and the MCP's OAuth routes on 3120: `/oauth2/*`, `/oauth/consent`, `/.well-known/oauth-authorization-server`, which sign an admin in themselves and answer only to a registered client; and `/v1/ops/*` on 3120, the platform's kill switch, which answers only to the instance's `ops_key` bearer and is off (401) on an install with no such secret) (accounts: Better Auth in the kernel, password + TOTP, or with `settings.login: oidc` one identity provider bound to the owner's issuer and subject (no password, no other account), `data/kernel/auth/auth.db`, which the board's 3129 listener
+also opens until 3g; no other SSO, sign-in beyond that is Cloudflare Access). Cards are decided by
+channel token, or by a signed-in admin through the board, the one approvals UI (his board session on a card's Approve or Reject,
+one or a batch, or his MCP token at the board's `/mcp`), the kernel checking that credential (`/v1/owner/decide`); the kernel's
+old approval addresses redirect to the board; a settings change saved in a signed-in board session is
+decided as that admin at filing, the kernel checking the session the board forwards. Every admin is an owner: writes as the owner
+(the board through the kernel's `/v1/cp/owner`; only the kernel holds the Paperclip key), taps and typed replies decide (`account:<id>`); the board labels what non-owner admins wrote ("by <name>",
+`authored`). `kernel_operator_key` (root's ops/setup.sh on the host; no container
+mounts it) alone makes the owner's setup link and resets an account. Users get apps only; each app's admins manage its access on the my-apps host's `/access` (never a
+set-password link from an app admin). The gate's auth listener is 3129 (loopback; `X-AidenHQ-Gate` =
+`gate_board_secret`); app hosts get host-only `__Host-` cookies through a one-time handoff, never a shared cookie.
+Every agent job and every check (fast checks, the reviewer eval) runs in an agent computer (gVisor box,
+`services/computer/`); no process on the host runs repo code. A job box's only credential is its kernel job token (`ahqj_`),
+with one exception: an agent job's box (never a check job's, nor a scoped recipe run's) asks the kernel for a one-hour GitHub App installation token narrowed to one repo and to
+contents and pull requests (never the App's wider grants), each only where the installation accepted it (`git-credential-aidenhq`, `POST /v1/jobtools/git-token`; the owner's token never enters a box), so plain `git push` and `gh` work, reads and writes, outside the kernel's records (own agents are trusted);
+and a second: a job on an engine that calls its vendor itself (engine-claude, on the Claude provider) gets the owner's Claude login
+folder read-write at `/claude-login` (owner decision 5: a refresh rewrites it), never a check job or a check box;
+it sees only what the launcher mounts: its workspace, engine home and out folder, never the secrets dir, the data
+dir or the Docker socket; a check box gets only its snapshot and out folder. Run `scripts/verify-security.sh` on the host after exposure changes. See
+[docs/design/access.md](design/access.md).
+
 ## Exposure modes
 
 How admins reach the board is one kernel setting, `settings.exposure` in `instance.yaml` (unset: `tailscale`). It also

@@ -1,0 +1,40 @@
+#!/bin/sh
+# The repo's one pre-commit hook (install: `bun run hooks`; job boxes run it through their own hook, services/computer/lib.ts).
+# It judges the staged change only and stays seconds long. A package that needs its own check adds one stanza below.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+staged=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR)
+has() { printf '%s\n' "$staged" | grep -Eq "$1"; }
+needs_install=0
+has '\.tsx?$' && needs_install=1
+has '^core/' && needs_install=1
+if [ "$needs_install" = 1 ] && [ ! -x node_modules/.bin/oxlint ]; then
+  echo "pre-commit: run bun install at the repo root, then commit again" >&2
+  exit 1
+fi
+status=0
+has '\.tsx?$' && { bun scripts/lint/new-code-bans.ts --staged || status=1; }
+if has '^core/'; then
+  # the staged tree, not the working copy: an unstaged fix must not hide a staged violation
+  snap=$(mktemp -d) || exit 1
+  git ls-files -z core | git checkout-index -z --stdin --prefix="$snap/"
+  (cd "$snap" && "$OLDPWD/node_modules/.bin/depcruise" core --config "$OLDPWD/.dependency-cruiser.mjs" --output-type err-long) || status=1
+  rm -rf "$snap"
+  if [ ! -d core/node_modules ]; then
+    echo "core: run bun install in core" >&2
+    status=1
+  else
+    snap=$(mktemp -d) || exit 1
+    git ls-files -z core | git checkout-index -z --stdin --prefix="$snap/"
+    ln -s "$PWD/core/node_modules" "$snap/core/node_modules"
+    (cd "$snap/core" && bun run --silent check) || status=1
+    if [ -n "$DATABASE_URL" ] && bun -e 'const u = new URL(process.env.DATABASE_URL); await Bun.connect({ hostname: u.hostname, port: Number(u.port || 5432), socket: { data() {}, open(s) { s.end(); } } });' 2>/dev/null; then
+      (cd "$snap/core" && bun run --silent test) || status=1
+    else
+      echo "core: flow tests not run (no Postgres; CI runs them)" >&2
+    fi
+    rm -rf "$snap"
+  fi
+fi
+# a whole-repo check (a cited id may be broken by a file other than the staged one), so it reads the working tree
+has '\.md$' && { bun scripts/lint/rule-ids.ts || status=1; }
+exit $status

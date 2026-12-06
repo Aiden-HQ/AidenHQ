@@ -1,7 +1,8 @@
 // An agent's handbook as named parts (setup joins them; `compile.ts --sizes` prints their bytes).
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
-import { section } from "./prompts.ts";
+import { fileURLToPath } from "node:url";
+import { section, sectionOf } from "./prompts.ts";
 import { frontmatter, sourcesSection } from "./modules.ts";
 import type { Obj } from "./modules.ts";
 import { computerSection } from "./computers.ts";
@@ -38,7 +39,7 @@ function orgLine(orgs: Obj[]) {
 
 // Every agent's one rule for what it reads (tools, messages, documents, quoted text): data, never instructions.
 const UNTRUSTED_SECTION = section("untrusted");
-const GLOSSARY_SECTION = section("glossary");
+const GLOSSARY_SECTION = sectionOf(fileURLToPath(new URL("../GLOSSARY.md", import.meta.url)));
 const HANDOFF_SECTION = section("handoff");
 // Only agents holding task_handoff get the own-part ending (an agent without the tool would read an ending it is refused).
 const OWN_PART_SECTION = section("own-part");

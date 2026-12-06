@@ -49,18 +49,18 @@ get its permission first. Pull requests without the box ticked fail the `communi
 
 ## Language
 
-New code is TypeScript (`.ts`/`.tsx`), run directly by Node 24 with `.ts` import specifiers. The few JavaScript files that stay
-are files something loads by a fixed `.js`/`.mjs` name.
+TypeScript: `[R:code.typescript]`.
 
 ## Running the tests
 
 Before you push, run `node scripts/ci-local.ts`: it runs the suites CI would run for your diff, with CI's own selection
 and commands (`--list` shows the selection only, `--base <ref>` changes the base, default `origin/main`).
 
-No live instance and no paid keys are needed. Use Node 24 (the product's runtime) and Bun 1.4.5 (the test runner: `bun test`, run by each package's `bun run test`). Get Bun with `. ops/lib/bun.sh && ensureBun` in your shell (it fetches the pinned, checksummed binary once and puts it on that shell's PATH; add `~/.local/share/aidenhq/bun-1.4.5` to PATH to keep it), and run `bun install --frozen-lockfile --ignore-scripts` once in each package.
+No live instance and no paid keys are needed. Use Node 24 (the product's runtime) and Bun 1.4.5 (the test runner: `bun test`, run by each package's `bun run test`). Get Bun with `. ops/lib/bun.sh && ensureBun` in your shell (it fetches the pinned, checksummed binary once and puts it on that shell's PATH; add `~/.local/share/aidenhq/bun-1.4.5` to PATH to keep it), and run `bun install --frozen-lockfile --ignore-scripts` once in each package. At the repo root also run `bun run hooks` once: it turns on the pre-commit hook, which refuses staged code that adds `any`, an unmarked `as` or a lint suppression, and breaks a `core/` module boundary.
 
 | Package | Commands |
 |---|---|
+| repo root (lint, `core/` boundaries, the checks' self-test) | `bun run lint && (cd scripts && bun test ./test/standards-checks.test.ts)` |
 | `scripts` (compiler, setup, shared-code drift) | `bun run test && bun run typecheck` |
 | `kernel` | `bun run test && bun run typecheck` |
 | `services/computer` | `bun test --parallel=2 --timeout=60000 ./test/` |
@@ -80,25 +80,25 @@ No live instance and no paid keys are needed. Use Node 24 (the product's runtime
 
 ## What a good change looks like
 
-Read [CLAUDE.md](CLAUDE.md) and the [conventions](docs/conventions-design.md) ([part 2](docs/conventions-safety-delivery.md)) first; they are also the guide coding agents follow. In short:
+Read [CLAUDE.md](CLAUDE.md) and the conventions ([code](docs/conventions-code.md), [design](docs/conventions-design.md), [safety and delivery](docs/conventions-safety-delivery.md)) first; they are also the guide coding agents follow. In short:
 
-- **Generic core.** New behaviour is an agent definition, handbook text or a tool, not a special-case branch.
+- **Generic core** (`[R:design.generic-core]`).
 - **Gates in code.** Writes, approvals and access checks are enforced below the model. Don't move a gate into a
   prompt. Changes to gate files (`kernel/src/tier.ts`, `kernel/`, `modules/apps-platform/gate/`,
   `ops/`, `scripts/paperclip-setup.ts`) get extra review.
-- **Minimal tests.** A few tests that prove the change works end to end. No tests for obvious code.
-- **Simple.** Less code, no speculative options or compatibility shims.
-- **Commits.** One focused change per PR, titled as a Conventional Commit, with a body that says why, not only what.
+- **Minimal tests** (`[R:code.seam-tests]`) and **simple** code (`[R:design.simplest]`, `[R:design.one-way]`).
+- **Commits** (`[R:delivery.commits]`): one focused change per PR, titled as a Conventional Commit.
 
 ## No secrets, no personal data
 
 Never commit secrets, tokens, `.env` files, generated config, or anyone's real data: names, emails, Slack or Telegram
-ids, hostnames, IPs, org names. Those belong in your instance repo or your gitignored `CLAUDE.local.md`. Tests and
-docs use neutral examples (`acme`, `acme-agents`, `alice`, `example.com`, `<tailnet>`, documentation IP ranges).
+ids, hostnames, IPs, org names. Those belong in your instance repo or your gitignored `CLAUDE.local.md`. See `[R:delivery.no-owner-data]` for
+neutral examples.
 
 ## Supply chain
 
-Supply chain: unless it is a security fix, never adopt or upgrade to a dependency, library, package or image version published less than 7 days ago. Pin versions, and state the release date of any image or action you bump.
+The rule is `[R:safety.supply-chain]`; the working detail:
+
 Pin everything: lockfiles, images by digest (`name:tag@sha256:…`, the tag kept for reading), GitHub Actions by commit
 SHA with the tag in a comment, apt packages from vendor repos as `name=version` (held), `npm i -g name@1.2.3`,
 `pip install name==1.2.3`, downloads by checksum, never `curl … | sh`. Pick a version with

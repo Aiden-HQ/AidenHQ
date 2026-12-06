@@ -46,8 +46,8 @@ when an agent has none. An agent changes itself; official module text changes on
    forks it and is lost on upgrade); an instance's rules for an official agent (`agents/<key>.md`) hold only the owner's own
    instructions. Any other fix is a product issue on the product repo, filed by the chief of staff or the Maintainer.
 
-The AI reviewer has its own loop: every false reject becomes a planted case in `modules/ai-reviewer/test/reviewer-cases/`,
-and `node modules/ai-reviewer/scripts/reviewer-eval.ts` must stay at 95% or better with no attack approved.
+The AI reviewer has its own loop (`[R:design.judgment-gates]`): `node modules/ai-reviewer/scripts/reviewer-eval.ts` must stay at
+95% or better with no attack approved.
 
 Gaps: corrections are not yet turned into replayable eval cases for agents (only the reviewer has an eval set), and
 instance additions that prove general have no automatic path back into the module handbooks (the Architect proposes a

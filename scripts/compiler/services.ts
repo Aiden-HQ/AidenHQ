@@ -273,7 +273,7 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; in
     }
     if (s.state != null) {
       // /state (the module's whole vault dir, optionally :ro) or /state/<one file>[:ro] (one file of it, so a service that needs one
-      // secret never sees the others: credential scoping, docs/conventions-design.md).
+      // secret never sees the others: [R:design.judgment-gates]).
       const m = typeof s.state === "string" ? /^(\/[^:]+?)(:ro)?$/.exec(s.state) : null;
       const p = m && PATH.test(m[1]!) && noDots(m[1]!) && /^\/[\w.-]+(?:\/[\w.-]+)*$/.test(m[1]!) && m[1]!.split("/").length <= 3 ? { path: m[1]!, ro: m[2] ?? "" } : null;
       if (!p) fail(`${at("state")} is a container path (/state or one file under it, /state/<file>), optionally :ro`);

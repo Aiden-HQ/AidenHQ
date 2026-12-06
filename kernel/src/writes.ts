@@ -952,7 +952,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
       try {
         let v = b.verdict ?? (await ask(b.request ?? {}));
         // A review that didn't finish: once more, then fail open — but a reply to someone other than the owner is held for the owner instead
-        // (an outbound disclosure check: its failure must not send the text unreviewed; docs/conventions-design.md, security gates).
+        // (an outbound disclosure check: its failure must not send the text unreviewed; [R:design.judgment-gates]).
         if (v.decision === "escalate" && v.code === "reviewer_failed") {
           if (!wait) {
             retries.set(id, { n: 1, next: Date.now() + RETRY_MS });

@@ -301,7 +301,7 @@ When you are done, your final message is only this JSON: {"fixed": ["<id>", ...]
 
 
 
-const words = (t: string) => new Set(t.toLowerCase().split(/\W+/).filter((w) => w.length > 2));
+const words = (t: string) => new Set(t.toLowerCase().replace(/\[r:[^\]]*\]/g, " ").split(/\W+/).filter((w) => w.length > 2));
 /** One finding per problem (same file and either the same line and severity, or lines within 3 and titles mostly alike: the
  * higher severity, the longer evidence), ranked. */
 export function dedupe(findings: Placed[]) {
