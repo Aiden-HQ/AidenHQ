@@ -12,6 +12,7 @@ export const DESTRUCTIVE_NAME = /delete|trash|remove|purge/i;
 const name = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/, "use lowercase letters, digits, - and _");
 const text = z.string().min(1);
 const reason = z.string().min(10, "give a reason of at least 10 characters");
+const secretName = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_-]*$/, "a plain secret name: letters, digits, _ and -");
 const settingsRef = z.string().regex(/^\$\{settings\.[A-Za-z0-9_.-]+\}$/);
 
 const validRegex = (source: string): boolean => {
@@ -44,7 +45,8 @@ const Auth = z.union([
   z.strictObject({
     oauth: z.strictObject({
       register: z.enum(["dynamic", "preregistered"]),
-      client: z.strictObject({ id_secret: text, secret_secret: text.optional() }).optional(),
+      // Names of the module's own vault secrets, one plain name each (no path).
+      client: z.strictObject({ id_secret: secretName, secret_secret: secretName.optional() }).optional(),
       scopes: z.strictObject({ always: z.array(z.string()), optional: z.record(z.string(), z.array(z.string())).optional() }),
       resource: z.boolean().optional(),
       device: z.boolean().optional(),

@@ -21,7 +21,8 @@ export type CredentialStore = Credentials & {
   // `still`, when given, runs under the account's lock in the same transaction; false saves nothing (a disconnect
   // landed meanwhile).
   put(connection: string, account: string, token: StoredToken, still?: (tx: Tx) => Promise<boolean>): Promise<boolean>;
-  // Whether the default account's token no longer matches the connection's destination.
+  // Whether calls naming no account get nothing: no default account, or its token no longer matches the connection's
+  // destination. Always false for a connection that holds no credentials.
   unbound(connection: string): Promise<boolean>;
   remove(connection: string, account: string): Promise<void>;
   accounts(connection: string): Promise<{ account: string; isDefault: boolean }[]>;
@@ -190,9 +191,12 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       });
     },
     async unbound(connection) {
+      const c = connOf(connection);
+      const auth = c ? authOf(c) : "none";
+      if (auth === "none" || "pairing" in auth) return false;
       const account = await resolve(connection);
       const t = account ? read(connection, account) : undefined;
-      return Boolean(account) && (!t || !bound(connection, t));
+      return !t || !bound(connection, t);
     },
     async remove(connection, account) {
       await d.store.tx(async (tx) => {

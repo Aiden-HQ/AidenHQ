@@ -212,8 +212,11 @@ export async function deviceStart(d: OAuthNet, endpoint: string, clientId: strin
 
 export type DevicePoll = { kind: "pending" } | { kind: "slow_down" } | { kind: "done"; pair: Pair } | { kind: "ended"; why: string };
 
-export async function devicePoll(d: OAuthNet, tokenEndpoint: string, deviceCode: string, clientId: string): Promise<DevicePoll> {
-  const r = await call(d.net, tokenEndpoint, { form: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: deviceCode, client_id: clientId }) }).catch(() => undefined);
+export async function devicePoll(d: OAuthNet, tokenEndpoint: string, deviceCode: string, client: Client): Promise<DevicePoll> {
+  const form = new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: deviceCode, client_id: client.id });
+  // A confidential client authenticates here too (Google's limited-input clients).
+  if (client.secret) form.set("client_secret", client.secret);
+  const r = await call(d.net, tokenEndpoint, { form }).catch(() => undefined);
   if (!r || r.status >= 500) return { kind: "pending" };
   const err = str(r.body.error) ?? "";
   if (err === "authorization_pending") return { kind: "pending" };

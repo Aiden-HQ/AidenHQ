@@ -158,6 +158,9 @@ test("account routing never crosses accounts", async () => {
   expect(await (await s.post("/c/sgn-dyn/auth/disconnect", { account: "a" })).json()).toEqual({ ok: true });
   expect((await s.land(open.back)).status).toBe(400);
   expect(await s.w.host.credentials.get("sgn-dyn")).toBeUndefined();
+  // Calls naming no account now get nothing, and status says so while b stays connected.
+  const st: unknown = await (await fetch(`${s.http.url}/c/sgn-dyn/auth/status`, { headers: { cookie: s.cookie } })).json();
+  expect(st).toMatchObject({ status: "needs_connect", accounts: [{ account: "b", isDefault: false }] });
   expect((await s.w.host.credentials.get("sgn-dyn", "b"))?.value).toBe(b?.value);
 });
 
@@ -173,6 +176,12 @@ test("callback state is single use", async () => {
   const wrong = await fetch(`${s.http.url}/callback${other.back.search}`);
   expect(wrong.status).toBe(400);
   expect((await s.land(other.back)).status).toBe(400);
+  // The paste way redeems the same single-use state from the address the owner pastes.
+  const pasted = await s.authorize("sgn-dyn");
+  // Pasted into another connection's dialog, it is refused and stays redeemable for its own.
+  expect((await s.post("/c/sgn-glean/auth/finish", { url: pasted.back.toString() })).status).toBe(409);
+  expect(await (await s.post("/c/sgn-dyn/auth/finish", { url: pasted.back.toString() })).json()).toEqual({ ok: true, account: "default" });
+  expect((await s.post("/c/sgn-dyn/auth/finish", { url: pasted.back.toString() })).status).toBe(409);
   // The owner routes need the owner's session; the callback never does.
   expect((await s.post("/c/sgn-dyn/auth/start", {}, "")).status).toBe(401);
 });
