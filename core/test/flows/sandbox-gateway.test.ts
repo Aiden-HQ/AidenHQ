@@ -1,0 +1,415 @@
+import { afterEach, expect, test } from "bun:test";
+import { generateKeyPairSync, createVerify } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { LAUNCHER_HEADER, type SessionSpec } from "../../launcher/protocol.ts";
+import { startHttp, type Http } from "../../src/http/index.ts";
+import { createIdentity } from "../../src/identity/index.ts";
+import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
+import { ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
+import { reserveEnvelope } from "../../src/policy/index.ts";
+import { codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, type CodeHost } from "../../src/sandbox/index.ts";
+import type { ToolCall } from "../../src/writes/index.ts";
+import { fakeServer, type Reply } from "../fake-openrouter.ts";
+import { withDb } from "../harness.ts";
+import { until } from "../until.ts";
+
+const vault = (n: string) => `${n}-test-secret-0123456789abcdef0123456789`;
+const LAUNCHER_KEY = "launcher-key-0123456789";
+const MODEL = "~deepseek/deepseek-flash-latest";
+const PRICE: CatalogModel = { id: MODEL, in: 1, cachedIn: 0.1, out: 2, output: 8192 };
+const limits = { dayUsd: 100, monthUsd: 1000, taskUsd: 50 };
+
+const cleanup: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+  for (const f of cleanup.splice(0).reverse()) await f();
+});
+
+const sh = async (cwd: string, ...cmd: string[]) => {
+  const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null" } });
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  if (code !== 0) throw new Error(`${cmd.join(" ")}: ${err}`);
+  return out.trim();
+};
+
+// A bare repo at `bare` with `n` commits on main; returns each commit's sha, oldest first.
+async function makeRepo(bare: string, n: number): Promise<string[]> {
+  const work = mkdtempSync(join(tmpdir(), "p6b-work-"));
+  cleanup.push(() => rmSync(work, { recursive: true, force: true }));
+  await sh(work, "git", "init", "-q", "-b", "main");
+  const shas: string[] = [];
+  for (let i = 0; i < n; i++) {
+    await Bun.write(join(work, `f${i}.txt`), `${i}\n`);
+    await sh(work, "git", "add", "-A");
+    await sh(work, "git", "commit", "-q", "-m", `c${i}`);
+    shas.push(await sh(work, "git", "rev-parse", "HEAD"));
+  }
+  await sh(tmpdir(), "git", "clone", "-q", "--bare", work, bare);
+  return shas;
+}
+
+// A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
+async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; listed?: (repo: string) => boolean; reads?: (ref: AttemptRef, c: ToolCall) => unknown } = {}) {
+  const db = await withDb();
+  cleanup.push(() => db.drop());
+  const ws = WorkspaceId.parse(crypto.randomUUID());
+  const dir = mkdtempSync(join(tmpdir(), "p6b-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const sbx = SandboxId.parse("sbx_0123456789abcdef01234567");
+  const ids = await db.owner.tx(async (tx) => {
+    await tx.query("insert into core.workspaces (id) values ($1)", [ws]);
+    const agent = AgentId.parse((await tx.query("insert into core.agents (workspace_id, key, name, model) values ($1, 'a', 'A', 'm') returning id", [ws])).rows[0].id);
+    const task = TaskId.parse(
+      (await tx.query(`insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, 1, 't', $2, '{"kind":"system"}', 'owner') returning id`, [ws, agent])).rows[0].id,
+    );
+    await tx.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, 'w1', $2, $3, 0, 1, 'o')", [ws, agent, task]);
+    await tx.query("insert into core.pending (workspace_id, agent_id, task_id, revision, item, live_run) values ($1, $2, $3, 1, 'w1', 'run-1')", [ws, agent, task]);
+    await tx.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, 'run-1', $2, $3, 's', 'w1', 'owner', 1)", [ws, agent, task]);
+    return { agent, task };
+  });
+  const ref: AttemptRef = { ws, agent: ids.agent, task: ids.task, attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" };
+  const env = await db.store.tx((tx) => reserveEnvelope(tx, { workItem: "w1", attempt: ref }, "code:a", 5, limits));
+  if (!("id" in env)) throw new Error(env.why);
+  const spec: SessionSpec = {
+    sandbox: sbx,
+    repo: "acme/app",
+    branch: "aidenhq/t1",
+    base: "0".repeat(40),
+    also: [],
+    prompt: "p",
+    preamble: "",
+    agent: "A",
+    harness: "codex",
+    model: MODEL,
+    effort: "high",
+    models: [MODEL],
+    skills: [],
+    computer: {},
+    computerFrom: "0".repeat(40),
+    declared: [],
+    deadlineAt: new Date(Date.now() + 3_600_000).toISOString(),
+    kernelUrl: "http://10.0.0.1:8200",
+    ...o.spec,
+  };
+  await db.owner.tx((tx) =>
+    tx.query("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec, envelope) values ($1, $2, 'session', 'w1', 'run-1', $3, $4, 'running', $5, $6)", [
+      ws,
+      sbx,
+      ids.agent,
+      ids.task,
+      JSON.stringify(spec),
+      env.id,
+    ]),
+  );
+  const or = fakeServer();
+  cleanup.push(() => or.stop());
+  const id = createIdentity(db.store, vault);
+  const local = localCodeHost(join(dir, "local"));
+  const codeHost = o.codeHost ?? codeHostFor({ local });
+  let woken = 0;
+  const reads: { ref: AttemptRef; c: ToolCall }[] = [];
+  const http: Http = startHttp({ port: 0 });
+  cleanup.push(() => http.stop());
+  for (const r of sandboxRoutes(db.store, {
+    launcherKey: () => LAUNCHER_KEY,
+    read: id.readSandboxToken,
+    codeHost,
+    git: gitCache(dir, codeHost),
+    listed: o.listed ?? (() => true),
+    tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: o.reads?.(r, c) ?? { ok: c.tool } }) }, () => limits),
+    gateway: { limits: () => limits, price: (m) => (m === MODEL ? PRICE : "unlisted"), openrouterKey: () => "or-key", upstream: or.url, trueUp: async () => 0.25 },
+    wake: () => void woken++,
+  }))
+    http.route(r.method, r.pattern, r.handler, r);
+  const token = id.mintSandboxToken(sbx, 1);
+  const headers = (t = token) => ({ authorization: `Bearer ${t}`, [LAUNCHER_HEADER]: LAUNCHER_KEY });
+  const post = (path: string, body: unknown, h: Record<string, string> = headers()) =>
+    fetch(`${http.url}/sandbox${path}`, { method: "POST", headers: { "content-type": "application/json", ...h }, body: JSON.stringify(body) });
+  const children = async () =>
+    (await db.store.pool.query("select status, cost_usd::float8 as cost, generation_id from core.spend where parent_id = $1 order by try", [env.id])).rows;
+  const mcp = async (t = token) => {
+    const client = new Client({ name: "box", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${http.url}/sandbox/mcp`), { requestInit: { headers: headers(t) } }));
+    cleanup.push(() => client.close());
+    return client;
+  };
+  return { db, ws, dir, sbx, id, ref, env: env.id, spec, or, http, token, headers, post, children, mcp, reads, local, woken: () => woken, ...ids };
+}
+
+const sse = (...events: Record<string, unknown>[]): Reply => ({ events });
+
+test("gateway forces ZDR and the model list", async () => {
+  const w = await world();
+  // The body tries to unset ZDR, add a fallback model and buy a plugin.
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-r1" } }, { type: "response.completed", response: { id: "gen-r1", usage: { input_tokens: 10, output_tokens: 5, cost: 0.01 } } }));
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "hi", stream: true, provider: { allow_fallbacks: true, data_collection: "allow" }, models: ["openai/gpt-x"], plugins: [{ id: "web" }] });
+  expect(r.status).toBe(200);
+  expect(await r.text()).toContain("response.completed");
+  const sent = w.or.requests[0];
+  expect(sent?.path).toBe("/responses");
+  expect(sent?.body["provider"]).toEqual({ ...ZDR_ROUTING, ignore: [...ZDR_ROUTING.ignore] });
+  expect(sent?.body["store"]).toBe(false);
+  expect(sent?.body["models"]).toBeUndefined();
+  expect(sent?.body["plugins"]).toBeUndefined();
+  expect(sent?.headers.get("authorization")).toBe("Bearer or-key");
+
+  // A model outside the session's list: refused, and nothing goes upstream.
+  const no = await w.post("/api/v1/chat/completions", { model: "openai/gpt-sol", messages: [] });
+  expect(no.status).toBe(400);
+  expect(((await no.json()) as { error: { type: string } }).error.type).toBe("model_not_allowed");
+  expect(w.or.requests).toHaveLength(1);
+
+  // Chat and Messages shapes pass with their streams intact.
+  w.or.reply(sse({ id: "gen-c1", choices: [{ delta: { content: "hey" } }] }, { id: "gen-c1", choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 3, completion_tokens: 2, cost: 0.002 } }));
+  const chat = await w.post("/api/v1/chat/completions", { model: MODEL, messages: [{ role: "user", content: "hi" }], stream: true });
+  expect(await chat.text()).toContain('"content":"hey"');
+  w.or.reply(
+    sse(
+      { type: "message_start", message: { id: "gen-m1", usage: { input_tokens: 4, cache_read_input_tokens: 1 } } },
+      { type: "content_block_delta", delta: { type: "text_delta", text: "yo" } },
+      { type: "message_delta", usage: { output_tokens: 3, cost: 0.003 } },
+      { type: "message_stop" },
+    ),
+  );
+  const msg = await fetch(`${w.http.url}/sandbox/api/v1/messages?beta=true`, {
+    method: "POST",
+    headers: { ...w.headers(), "content-type": "application/json", "anthropic-version": "2023-06-01", "anthropic-beta": "claude-code-20250219,some-paid-beta" },
+    body: JSON.stringify({ model: MODEL, messages: [], max_tokens: 100, stream: true, speed: "fast", provider: { zdr: false } }),
+  });
+  expect(await msg.text()).toContain('"text":"yo"');
+  const m = w.or.requests[2];
+  expect(m?.path).toBe("/messages");
+  expect(m?.body["speed"]).toBeUndefined();
+  expect(m?.body["provider"]).toEqual({ ...ZDR_ROUTING, ignore: [...ZDR_ROUTING.ignore] });
+  expect(m?.headers.get("anthropic-beta")).toBe("claude-code-20250219");
+  // A server tool is billed outside the reservation: refused.
+  const tool = await w.post("/api/v1/messages", { model: MODEL, messages: [], max_tokens: 10, tools: [{ type: "web_search_20250305", name: "web_search" }] });
+  expect(tool.status).toBe(403);
+  await until("three calls settled", async () => (await w.children()).filter((c) => c.status === "settled").length === 3);
+});
+
+test("harness spend is charged to the parent's envelope", async () => {
+  const w = await world();
+  for (const n of [1, 2]) {
+    w.or.reply({ ...sse({ type: "response.created", response: { id: `gen-s${n}` } }, { type: "response.completed", response: { id: `gen-s${n}`, usage: { input_tokens: 10, output_tokens: 5, cost: 0.04 } } }), firstEventMs: 0 });
+  }
+  // The first call: read its first event, then look at the child before the stream ends.
+  const r1 = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  const reader = r1.body?.getReader();
+  await reader?.read();
+  const stampedMidStream = (await w.children())[0]?.generation_id ?? null;
+  while (!(await reader?.read())?.done);
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true })).text();
+  expect(stampedMidStream).toBe("gen-s1");
+  const kids = await until("both children settled", async () => {
+    const k = await w.children();
+    return k.length === 2 && k.every((c) => c.status === "settled") ? k : undefined;
+  });
+  expect(kids.map((k) => [k.cost, k.generation_id])).toEqual([
+    [0.04, "gen-s1"],
+    [0.04, "gen-s2"],
+  ]);
+  // The ledger counts each child once; the envelope holds only what its children left unused.
+  const ledger = Number((await w.db.store.pool.query("select sum(usd)::float8 as usd from core.ledger")).rows[0].usd);
+  expect(ledger).toBeCloseTo(5, 6);
+});
+
+test("a box hang-up still settles", async () => {
+  const w = await world();
+  w.or.reply({ ...sse({ type: "response.created", response: { id: "gen-h1" } }, { type: "response.output_text.delta", delta: "x" }, { type: "response.completed", response: { id: "gen-h1", usage: { input_tokens: 1, output_tokens: 1, cost: 0.07 } } }), firstEventMs: 300 });
+  const ac = new AbortController();
+  const r = await fetch(`${w.http.url}/sandbox/api/v1/responses`, { method: "POST", headers: { ...w.headers(), "content-type": "application/json" }, body: JSON.stringify({ model: MODEL, input: "a", stream: true }), signal: ac.signal });
+  expect(r.status).toBe(200);
+  ac.abort();
+  const kid = await until("the cut call settled", async () => (await w.children()).find((c) => c.status === "settled"));
+  expect(kid.cost).toBeCloseTo(0.07, 6);
+});
+
+test("a refused or unreachable upstream holds nothing", async () => {
+  const w = await world();
+  w.or.reply({ status: 400, body: JSON.stringify({ error: { message: "bad request" } }) });
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(400);
+  expect(await w.children()).toEqual([{ status: "settled", cost: 0, generation_id: null }]);
+});
+
+test("stale or foreign tokens get nothing", async () => {
+  const w = await world();
+  const routes: [string, string][] = [
+    ["POST", "/api/v1/responses"],
+    ["GET", "/api/v1/models"],
+    ["POST", "/mcp"],
+    ["GET", "/git/acme/app/bundle"],
+  ];
+  const call = (method: string, path: string, h: Record<string, string>) =>
+    fetch(`${w.http.url}/sandbox${path}`, { method, headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...h }, ...(method === "POST" ? { body: JSON.stringify({ model: MODEL }) } : {}) });
+  const other = w.id.mintSandboxToken(SandboxId.parse("sbx_ffffffffffffffffffffffff"), 1);
+  const agent = w.id.mintAgentToken(AttemptId.parse("run-1"), 1);
+  await w.db.owner.tx((tx) => tx.query("update core.sandboxes set gen = 2"));
+  for (const [method, path] of routes) {
+    for (const t of [w.token, other, agent, "garbage"]) expect((await call(method, path, w.headers(t))).status).toBe(401);
+    // Without the launcher's key, nothing is even looked at.
+    expect((await call(method, path, { authorization: `Bearer ${w.id.mintSandboxToken(w.sbx, 2)}` })).status).toBe(403);
+  }
+  expect((await call("POST", "/hint", {})).status).toBe(403);
+  expect(w.or.requests).toHaveLength(0);
+  const gen2 = w.headers(w.id.mintSandboxToken(w.sbx, 2));
+  expect((await call("GET", "/api/v1/models", gen2)).status).toBe(200);
+  expect((await fetch(`${w.http.url}/sandbox/hint`, { method: "POST", headers: { [LAUNCHER_HEADER]: LAUNCHER_KEY }, body: JSON.stringify({ id: w.sbx, gen: 2, exitCode: 0 }) })).status).toBe(204);
+  expect(w.woken()).toBe(1);
+});
+
+test("local repos need no code host account", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "p6b-local-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const base = await makeRepo(join(dir, "demo.git"), 2);
+  let tokens = 0;
+  const local = localCodeHost(dir);
+  const counting: CodeHost = { ...local, token: (r, a) => (tokens++, local.token(r, a)) };
+  const w = await world({ spec: { repo: "local/demo", base: base[1] ?? "" }, codeHost: codeHostFor({ local: counting }), listed: () => false });
+  const r = await fetch(`${w.http.url}/sandbox/git/local/demo/bundle`, { headers: w.headers() });
+  expect(r.status).toBe(200);
+  const file = join(w.dir, "got.bundle");
+  await Bun.write(file, r);
+  expect(await sh(w.dir, "git", "bundle", "list-heads", file)).toContain(`${base[1]} refs/heads/main`);
+  // The local arm hands git no credential: the empty token is all there is.
+  expect(tokens).toBe(1);
+  expect((await local.token("local/demo", "read")).token).toBe("");
+});
+
+test("bundles serve only the session's repos", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "p6b-gh-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const shas = await makeRepo(join(dir, "acme", "app.git"), 3);
+  await makeRepo(join(dir, "acme", "lib.git"), 1);
+  await makeRepo(join(dir, "acme", "secret.git"), 1);
+  const fake: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`) };
+  const w = await world({ spec: { base: shas[0] ?? "", also: ["acme/lib"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }) });
+  const get = (path: string) => fetch(`${w.http.url}/sandbox/git/${path}`, { headers: w.headers() });
+  expect((await get("acme/secret/bundle")).status).toBe(403);
+  expect((await get("acme/lib/bundle")).status).toBe(200);
+  expect((await get("acme/app/bundle?have=nope")).status).toBe(400);
+  // With `have`, the bundle needs it and carries only the newer commits.
+  const r = await get(`acme/app/bundle?have=${shas[1]}`);
+  expect(r.status).toBe(200);
+  const file = join(w.dir, "inc.bundle");
+  await Bun.write(file, r);
+  // The bundle's header names what it needs (`-<sha>`): the box's commit, and nothing older travels.
+  const header = (await Bun.file(file).text()).split("\n\n")[0] ?? "";
+  expect(header).toContain(`-${shas[1]}`);
+  expect(await sh(w.dir, "git", "bundle", "list-heads", file)).toContain(`${shas[2]} refs/heads/main`);
+  // The box already holds the tip: it still gets a bundle it can fetch, as the runner does.
+  const tip = await get(`acme/app/bundle?have=${shas[2]}`);
+  expect(tip.status).toBe(200);
+  const box = mkdtempSync(join(tmpdir(), "p6b-box-"));
+  cleanup.push(() => rmSync(box, { recursive: true, force: true }));
+  await sh(box, "git", "clone", "-q", join(dir, "acme", "app.git"), "repo");
+  await Bun.write(join(box, "tip.bundle"), tip);
+  await sh(join(box, "repo"), "git", "fetch", "-q", join(box, "tip.bundle"), "+refs/heads/*:refs/remotes/kernel/*");
+
+  // A base off the default branch travels under its own ref, so the box can check it out.
+  const bare = join(dir, "acme", "app.git");
+  const side = await sh(bare, "git", "commit-tree", `${shas[2]}^{tree}`, "-p", shas[2] ?? "", "-m", "side");
+  await sh(bare, "git", "update-ref", "refs/heads/feat", side);
+  await w.db.owner.tx((tx) => tx.query("update core.sandboxes set spec = jsonb_set(spec, '{base}', to_jsonb($1::text))", [side]));
+  const off = await get("acme/app/bundle");
+  await Bun.write(join(box, "off.bundle"), off);
+  expect(await sh(box, "git", "bundle", "list-heads", join(box, "off.bundle"))).toContain(`${side} refs/aidenhq/base/${side}`);
+});
+
+test("scope and provenance hold at use", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "p6b-scope-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const shas = await makeRepo(join(dir, "acme", "app.git"), 1);
+  await makeRepo(join(dir, "other", "lib.git"), 1);
+  const fake: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => join(dir, `${r}.git`) };
+  const codeHost = codeHostFor({ local: localCodeHost(dir), github: fake });
+  const listed = (repo: string) => repo.startsWith("acme/");
+  // The App covers it, but it is outside the legacy scope.
+  expect(await repoScope("other/lib", { codeHost, listed })).toBe(false);
+  expect(await repoScope("acme/app", { codeHost, listed })).toBe(true);
+  expect(await repoScope("../etc", { codeHost, listed: () => true })).toBe(false);
+  const w = await world({ spec: { base: shas[0] ?? "", also: ["other/lib"] }, codeHost, listed });
+  expect((await fetch(`${w.http.url}/sandbox/git/other/lib/bundle`, { headers: w.headers() })).status).toBe(403);
+
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'gh', 'pr_read', 'read')", [w.ws]);
+    await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'gh', 'pr_read')", [w.ws, w.agent]);
+  });
+  const client = await w.mcp();
+  expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["gh__pr_read"]);
+  // Marked untrusted mid-session: the next calls see it at once.
+  await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
+  expect((await client.listTools()).tools).toEqual([]);
+  const r = await client.callTool({ name: "gh__pr_read", arguments: {} });
+  expect(r.isError).toBe(true);
+  expect(JSON.stringify(r.content)).toContain("unknown tool");
+  expect(w.reads).toHaveLength(0);
+});
+
+test("read tools only, and none when untrusted", async () => {
+  const w = await world({ reads: (_r, c) => ({ read: c.tool }) });
+  await w.db.owner.tx(async (tx) => {
+    for (const [conn, tool, access] of [["gh", "pr_read", "read"], ["gh", "pr_comment", "write"], ["core", "code_session", "write"], ["code", "push", "write"], ["core", "task_get", "read"]] as const) {
+      await tx.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, $3, $4)", [w.ws, conn, tool, access]);
+      await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4)", [w.ws, w.agent, conn, tool]);
+    }
+  });
+  const client = await w.mcp();
+  expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["gh__pr_read"]);
+  const ok = await client.callTool({ name: "gh__pr_read", arguments: { n: 1 } });
+  expect(ok.isError).toBeFalsy();
+  expect(JSON.stringify(ok.content)).toContain("pr_read");
+  // The call acts as the attempt that holds the work item now.
+  expect(w.reads[0]?.ref.attempt).toBe(AttemptId.parse("run-1"));
+  for (const name of ["gh__pr_comment", "core__code_session", "code__push"]) {
+    const r = await client.callTool({ name, arguments: {} });
+    expect(r.isError).toBe(true);
+    expect(JSON.stringify(r.content)).toContain("unknown tool");
+  }
+  expect(w.reads).toHaveLength(1);
+  // A successor not yet claimed: the harness retries.
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("update core.pending set live_run = 'run-2'");
+    await tx.query("update core.attempts set state = 'superseded'");
+  });
+  const between = await fetch(`${w.http.url}/sandbox/mcp`, { method: "POST", headers: { ...w.headers(), "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{}" });
+  expect(between.status).toBe(503);
+  // An untrusted session gets no tools at all.
+  await w.db.owner.tx((tx) => tx.query("update core.sandboxes set untrusted = true"));
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, 'run-2', $2, $3, 's2', 'w1', 'owner', 1)", [w.ws, w.agent, w.task]);
+  });
+  expect((await (await w.mcp()).listTools()).tools).toEqual([]);
+});
+
+test("the App's token is narrowed to one repo and cached", async () => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const calls: { method: string; path: string; body: unknown; auth: string }[] = [];
+  const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const auth = new Headers(init?.headers).get("authorization") ?? "";
+    calls.push({ method: init?.method ?? "GET", path: url.pathname, body: init?.body ? JSON.parse(String(init.body)) : undefined, auth });
+    if (url.pathname === "/repos/acme/app/installation") return Response.json({ id: 7 });
+    if (url.pathname === "/repos/acme/none/installation") return Response.json({}, { status: 404 });
+    if (url.pathname === "/app/installations/7/access_tokens") return Response.json({ token: `ghs_${calls.length}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+    return Response.json({}, { status: 500 });
+  };
+  const gh = githubCodeHost((n) => (n === "github-app/app_id" ? "123" : n === "github-app/key.pem" ? pem : undefined), { fetchImpl: Object.assign(fetchImpl, { preconnect: () => {} }), api: "https://api.test" });
+  expect(await gh.reach("acme/app")).toBe(true);
+  expect(await gh.reach("acme/none")).toBe(false);
+  const t1 = await gh.token("acme/app", "read");
+  const t2 = await gh.token("acme/app", "read");
+  expect(t2.token).toBe(t1.token);
+  const minted = calls.filter((c) => c.path.endsWith("/access_tokens"));
+  expect(minted).toHaveLength(1);
+  expect(minted[0]?.body).toEqual({ repositories: ["app"], permissions: { contents: "read" } });
+  // The JWT is the App's, signed RS256 with its key.
+  const [h, p, s] = (minted[0]?.auth.slice("Bearer ".length) ?? "").split(".");
+  expect(JSON.parse(Buffer.from(p ?? "", "base64url").toString())).toMatchObject({ iss: "123" });
+  expect(createVerify("RSA-SHA256").update(`${h}.${p}`).verify(publicKey, s ?? "", "base64url")).toBe(true);
+  await expect(gh.token("../x", "read")).rejects.toThrow("not a repository");
+});

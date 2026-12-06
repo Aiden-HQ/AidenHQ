@@ -18,10 +18,11 @@ import {
 } from "./types.ts";
 
 export { buildRequest } from "./request.ts";
-export { createOpenRouter, IGNORED_UPSTREAMS, OPENROUTER_PICKS } from "./providers/openrouter.ts";
+export { createOpenRouter, IGNORED_UPSTREAMS, OPENROUTER, OPENROUTER_PICKS, ZDR_ROUTING } from "./providers/openrouter.ts";
 export { createChatGPT } from "./providers/chatgpt.ts";
 export { createClaude, CLAUDE_PICKS, startClaudeBox } from "./providers/claude.ts";
-export { MAX_OUTPUT, MIN_OUTPUT } from "./prices.ts";
+export { COLD_PRICE, createPriceCache, MAX_OUTPUT, MIN_OUTPUT, type PriceCache } from "./prices.ts";
+export { GENERATION } from "./stream.ts";
 export { AgentModels, ModelError, ModelErrorKind, ROLES, Turn } from "./types.ts";
 export type {
   CatalogModel,

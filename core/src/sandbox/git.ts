@@ -1,0 +1,102 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { repoParts, type CodeHost } from "./codehost.ts";
+
+// The kernel's bare cache of each repo a session uses (`<dir>/git/<owner>/<repo>.git`), fetched with a read token
+// handed to git through GIT_ASKPASS from the environment, never on argv or in a log. Boxes get bundles made from it.
+export type GitCache = {
+  fetch(repo: string): Promise<{ head: string; defaultBranch: string }>;
+  // A bundle file of `refs` (full ref names that exist in the cache, plus `HEAD`), and `extra` commits reachable under
+  // their own refs; without the objects `have` already holds. The caller removes the file once sent.
+  bundle(repo: string, refs: string[], o?: { have?: string; extra?: string[] }): Promise<{ file: string; done(): void }>;
+  has(repo: string, ref: string): Promise<boolean>;
+  readFile(repo: string, sha: string, path: string): Promise<Buffer | undefined>;
+};
+
+export const SHA = /^[0-9a-f]{40}$/;
+const ASKPASS = `#!/bin/sh\ncase "$1" in Username*) echo x-access-token ;; *) printf '%s\\n' "$AIDENHQ_GIT_TOKEN" ;; esac\n`;
+
+export function gitCache(dir: string, codeHost: CodeHost): GitCache {
+  const root = join(dir, "git");
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const askpass = join(root, ".askpass");
+  writeFileSync(askpass, ASKPASS, { mode: 0o700 });
+  const tmp = join(root, ".tmp");
+  mkdirSync(tmp, { recursive: true, mode: 0o700 });
+  // One fetch per repo at a time; bundles of the same repo wait for it.
+  const locks = new Map<string, Promise<unknown>>();
+  const serial = <T>(repo: string, f: () => Promise<T>): Promise<T> => {
+    const prev = locks.get(repo) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(f);
+    locks.set(repo, next);
+    return next;
+  };
+  const pathOf = (repo: string) => {
+    const [owner, name] = repoParts(repo);
+    return join(root, owner, `${name}.git`);
+  };
+  const env = (token = "") => ({
+    PATH: process.env.PATH ?? "",
+    HOME: root,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_ASKPASS: askpass,
+    AIDENHQ_GIT_TOKEN: token,
+  });
+  const git = async (repo: string, args: string[], token?: string): Promise<{ code: number; out: Buffer; err: string }> => {
+    const p = Bun.spawn(["git", "--git-dir", pathOf(repo), "-c", "credential.helper=", ...args], { stdout: "pipe", stderr: "pipe", env: env(token) });
+    const [out, err, code] = await Promise.all([new Response(p.stdout).arrayBuffer(), new Response(p.stderr).text(), p.exited]);
+    return { code, out: Buffer.from(out), err };
+  };
+  const ok = async (repo: string, args: string[], token?: string): Promise<string> => {
+    const r = await git(repo, args, token);
+    // git's own words, with any token it might echo removed.
+    if (r.code !== 0) throw new Error(`git ${args[0]} on ${repo} failed: ${(token ? r.err.replaceAll(token, "***") : r.err).trim().slice(0, 300)}`);
+    return r.out.toString("utf8").trim();
+  };
+  const has = async (repo: string, rev: string) => (await git(repo, ["rev-parse", "--verify", "-q", `${rev}^{commit}`])).code === 0;
+
+  return {
+    fetch: (repo) =>
+      serial(repo, async () => {
+        mkdirSync(pathOf(repo), { recursive: true, mode: 0o700 });
+        await ok(repo, ["init", "-q", "--bare"]);
+        const defaultBranch = await codeHost.defaultBranch(repo);
+        if (!/^[\w./-]{1,200}$/.test(defaultBranch) || defaultBranch.includes("..")) throw new Error(`${repo}'s default branch has a name git refuses`);
+        const { token } = await codeHost.token(repo, "read");
+        await ok(repo, ["fetch", "-q", "--prune", "--no-tags", "--", codeHost.remote(repo), "+refs/heads/*:refs/heads/*"], token);
+        await ok(repo, ["symbolic-ref", "HEAD", `refs/heads/${defaultBranch}`]);
+        return { head: await ok(repo, ["rev-parse", "HEAD"]), defaultBranch };
+      }),
+    has: (repo, ref) => has(repo, ref),
+    bundle: (repo, refs, o = {}) =>
+      serial(repo, async () => {
+        const extra = (o.extra ?? []).filter((s) => SHA.test(s));
+        // A commit that is not on any bundled ref travels under its own ref, so the box can check it out.
+        for (const s of extra) await ok(repo, ["update-ref", `refs/aidenhq/base/${s}`, s]);
+        const all = [...refs, ...extra.map((s) => `refs/aidenhq/base/${s}`)];
+        let exclude: string[] = [];
+        if (o.have && SHA.test(o.have) && (await has(repo, o.have))) {
+          // git refuses an empty bundle: when the box already holds everything, the bundle carries its tip again, else
+          // (the box is ahead of every ref) the whole history.
+          const parents = (await ok(repo, ["rev-list", "--parents", "-n", "1", o.have])).split(" ").slice(1);
+          for (const ex of [[`^${o.have}`], parents.map((p) => `^${p}`)]) {
+            if (ex.length && Number(await ok(repo, ["rev-list", "--count", ...all, ...ex])) > 0) {
+              exclude = ex;
+              break;
+            }
+          }
+        }
+        const d = mkdtempSync(join(tmp, "b-"));
+        const file = join(d, "repo.bundle");
+        await ok(repo, ["bundle", "create", "-q", file, ...all, ...exclude]);
+        return { file, done: () => rmSync(d, { recursive: true, force: true }) };
+      }),
+    async readFile(repo, sha, path) {
+      if (!SHA.test(sha) || path.startsWith("-")) return undefined;
+      const r = await git(repo, ["cat-file", "blob", `${sha}:${path}`]);
+      return r.code === 0 ? r.out : undefined;
+    },
+  };
+}

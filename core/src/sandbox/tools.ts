@@ -1,0 +1,106 @@
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import type { AttemptRef } from "../kinds/index.ts";
+import { authorize, scopeOf, type Limits } from "../policy/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+import type { ToolPorts, ToolResult } from "../writes/index.ts";
+import type { SandboxCaller } from "./token.ts";
+
+// A box's read tools: the parent agent's granted reads, offered over MCP at `/mcp`. There are no write tools by
+// construction: the list keeps only `access = 'read'` and never the core connections, so a box can never start a session.
+
+export type ReadTool = { name: string; connection: string; tool: string; description: string; inputSchema: Record<string, unknown> };
+export type ReadTools = {
+  list(ref: AttemptRef): Promise<ReadTool[]>;
+  call(ref: AttemptRef, connection: string, tool: string, args: unknown): Promise<ToolResult>;
+};
+
+const NAME = /^[a-zA-Z0-9_-]{1,64}$/;
+// The connections a box never reaches: the agent's own core tools and the coding tool itself.
+const CORE = ["core", "code"];
+const Row = z.object({ connection: z.string(), tool: z.string(), description: z.string().nullable(), input_schema: z.unknown() });
+const lockTask = (tx: Tx, ref: AttemptRef) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
+
+// A thin adapter over the module host's read port: listed from the grants as the loop lists them, and each call
+// authorized as the attempt that holds the work item now, before the read and again before its result is released.
+export function readTools(store: Store, ports: Pick<ToolPorts, "read">, limits: () => Limits): ReadTools {
+  const list = (ref: AttemptRef) =>
+    store.tx(async (tx) => {
+      const { rows } = await tx.query(
+        `select t.connection, t.tool, t.description, t.input_schema from core.grants g
+         join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+         left join core.connections c on c.workspace_id = g.workspace_id and c.name = g.connection
+         where g.workspace_id = $1 and g.agent_id = $2 and t.access = 'read' and t.drift is null and not (t.connection = any($3))
+           and coalesce(c.status, '') <> 'disabled'
+         order by t.connection, t.tool`,
+        [ref.ws, ref.agent, CORE],
+      );
+      const item = (await tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [ref.ws, ref.attempt])).rows[0]?.work_item;
+      const scope = typeof item === "string" ? await scopeOf(tx, ref.ws, item) : null;
+      return rows.flatMap((r) => {
+        const t = Row.parse(r);
+        const name = `${t.connection}__${t.tool}`;
+        if (!NAME.test(name) || (scope !== null && !scope.includes(`${t.connection}.${t.tool}`))) return [];
+        const schema = t.input_schema;
+        const inputSchema = typeof schema === "object" && schema !== null && !Array.isArray(schema) ? Object.fromEntries(Object.entries(schema)) : { type: "object" };
+        return [{ name, connection: t.connection, tool: t.tool, description: t.description ?? "", inputSchema }];
+      });
+    });
+  return {
+    list,
+    async call(ref, connection, tool, args) {
+      if (!(await list(ref)).some((t) => t.connection === connection && t.tool === tool)) return { kind: "refused", code: "unknown_tool", why: `unknown tool ${connection}.${tool}` };
+      const c = { connection, tool, args };
+      const before = await store.tx(async (tx) => (await lockTask(tx, ref), authorize(tx, ref, c, limits())));
+      if (before.kind === "refused") return before;
+      if (before.access !== "read") return { kind: "refused", code: "unknown_tool", why: `unknown tool ${connection}.${tool}` };
+      const result = await ports.read(ref, c);
+      // A revocation that commits while the read runs withholds its data.
+      const after = await store.tx(async (tx) => (await lockTask(tx, ref), authorize(tx, ref, c, limits())));
+      return after.kind === "refused" ? after : result;
+    },
+  };
+}
+
+const text = (r: ToolResult) => {
+  switch (r.kind) {
+    case "ok":
+      return { content: [{ type: "text", text: typeof r.result === "string" ? r.result : JSON.stringify(r.result) }] };
+    case "refused":
+      return { content: [{ type: "text", text: `refused: ${r.code}: ${r.why}` }], isError: true };
+    case "failed":
+      return { content: [{ type: "text", text: `failed: ${r.error}` }], isError: true };
+    case "unknown":
+      return { content: [{ type: "text", text: "the call's outcome is unknown" }], isError: true };
+    default: {
+      const never: never = r;
+      return never;
+    }
+  }
+};
+
+// One stateless MCP server per request, so every call re-reads the caller: a token that died, a task marked untrusted
+// since the last call, or a grant withdrawn all hold at once.
+export async function serveMcp(caller: SandboxCaller, req: Request, tools: ReadTools): Promise<Response> {
+  if (caller.kind !== "session") return new Response("forbidden", { status: 403 });
+  const ref = caller.ref;
+  // The work item's successor has not claimed it yet: the harness retries.
+  if (!ref) return new Response("the session's work item is between attempts; retry shortly", { status: 503, headers: { "retry-after": "2" } });
+  const listed = caller.untrusted ? [] : await tools.list(ref);
+  const server = new Server({ name: "aidenhq", version: "1" }, { capabilities: { tools: {} } });
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listed.map((t) => ({ name: t.name, description: t.description, inputSchema: { type: "object", ...t.inputSchema } })) }));
+  server.setRequestHandler(CallToolRequestSchema, async (r) => {
+    const t = listed.find((x) => x.name === r.params.name);
+    if (!t) return { content: [{ type: "text", text: `unknown tool ${r.params.name.slice(0, 80)}` }], isError: true };
+    return text(await tools.call(ref, t.connection, t.tool, r.params.arguments ?? {}));
+  });
+  const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+  await server.connect(transport);
+  try {
+    return await transport.handleRequest(req);
+  } finally {
+    await server.close();
+  }
+}

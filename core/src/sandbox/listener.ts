@@ -1,0 +1,156 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import { BOX_BODY_MAX, Hint, LAUNCHER_HEADER, SessionSpec } from "../../launcher/protocol.ts";
+import type { Identity } from "../identity/index.ts";
+import type { Store } from "../store/index.ts";
+import { repoScope, type CodeHost } from "./codehost.ts";
+import { forwardModel, modelList, type GatewayDeps, type ModelRoute } from "./gateway.ts";
+import { SHA, type GitCache } from "./git.ts";
+import { verifySandboxToken, type SandboxCaller } from "./token.ts";
+import { serveMcp, type ReadTools } from "./tools.ts";
+
+// The kernel's side of the box route, mounted under `/sandbox/` on the one kernel listener. Every request must come
+// through the launcher (its key in `x-aidenhq-launcher`, else 403); every box route then verifies the box's sandbox
+// token against the row in its own transaction (else 401, with no detail). [R:core.box-token]
+
+export type SandboxRoute = {
+  method: "GET" | "POST";
+  pattern: string;
+  handler(req: Request, params: Record<string, string>): Promise<Response>;
+  maxBody?: number;
+  stream?: boolean;
+};
+export type SandboxDeps = {
+  launcherKey(): string | undefined;
+  read: Identity["readSandboxToken"];
+  codeHost: CodeHost;
+  git: GitCache;
+  // The repos legacy scope lets a session reach besides `local/*` (the agents orgs, the product repo, the repos listed
+  // for the Maintainer or Ship; never the instance repo). Default deny.
+  listed(repo: string): boolean;
+  tools: ReadTools;
+  gateway: Omit<GatewayDeps, "store">;
+  // Wakes the reconciler (a launcher's exit hint).
+  wake(): void;
+};
+
+const MCP_MAX = 1024 * 1024;
+const MODEL_ROUTES: ModelRoute[] = ["responses", "chat/completions", "messages"];
+const status = (n: number, text: string) => new Response(text, { status: n });
+const digest = (s: string) => createHash("sha256").update(s).digest();
+
+export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
+  const fromLauncher = (req: Request) => {
+    const want = d.launcherKey();
+    const got = req.headers.get(LAUNCHER_HEADER);
+    return Boolean(want && got && timingSafeEqual(digest(want), digest(got)));
+  };
+  // The caller and, for a session, the record it was launched with, read in the token check's own transaction.
+  const caller = (req: Request) => {
+    const m = /^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "");
+    const token = m?.[1];
+    if (!token) return Promise.resolve(undefined);
+    return store.tx(async (tx) => {
+      const c = await verifySandboxToken(tx, token, d.read);
+      if (!c) return undefined;
+      if (c.kind !== "session") return { c, spec: undefined };
+      const { rows } = await tx.query("select spec from core.sandboxes where workspace_id = $1 and id = $2", [c.ws, c.sandbox]);
+      const spec = SessionSpec.safeParse(rows[0]?.spec);
+      // A session whose record does not parse speaks for nothing.
+      return spec.success ? { c, spec: spec.data } : undefined;
+    });
+  };
+  type Who = { c: SandboxCaller; spec: SessionSpec | undefined };
+  const box = (h: (who: Who, req: Request, params: Record<string, string>) => Promise<Response>) => async (req: Request, params: Record<string, string>) => {
+    if (!fromLauncher(req)) return status(403, "forbidden");
+    const who = await caller(req);
+    if (!who) return status(401, "unauthorized");
+    return h(who, req, params);
+  };
+  const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec } : undefined);
+
+  const models: SandboxRoute[] = MODEL_ROUTES.map((route) => ({
+    method: "POST",
+    pattern: `/sandbox/api/v1/${route}`,
+    maxBody: BOX_BODY_MAX,
+    stream: true,
+    handler: box(async (who, req) => {
+      const s = session(who);
+      if (!s || !s.c.envelope) return status(403, "forbidden");
+      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req }, { ...d.gateway, store });
+    }),
+  }));
+
+  const bundle = box(async (who, req, params) => {
+    const s = session(who);
+    if (!s) return status(403, "forbidden");
+    const repo = `${params["owner"] ?? ""}/${params["repo"] ?? ""}`;
+    const own = repo === s.spec.repo;
+    if ((!own && !s.spec.also.includes(repo)) || !(await repoScope(repo, d))) return status(403, "forbidden");
+    const have = new URL(req.url).searchParams.get("have") ?? undefined;
+    if (have !== undefined && !SHA.test(have)) return status(400, "have must be a full commit sha");
+    let made: { file: string; done(): void };
+    try {
+      const { defaultBranch } = await d.git.fetch(repo);
+      const refs = ["HEAD", `refs/heads/${defaultBranch}`];
+      const extra: string[] = [];
+      if (own) {
+        const branch = `refs/heads/${s.spec.branch}`;
+        if (s.spec.branch !== defaultBranch && (await d.git.has(repo, branch))) refs.push(branch);
+        if (!(await d.git.has(repo, s.spec.base))) return status(409, "the session's base commit is not in its repository");
+        extra.push(s.spec.base);
+      }
+      made = await d.git.bundle(repo, refs, { ...(have ? { have } : {}), extra });
+    } catch (e) {
+      console.error(`sandbox: the bundle of ${repo} failed`, e);
+      return status(502, "the repository could not be fetched");
+    }
+    const reader = Bun.file(made.file).stream().getReader();
+    const body = new ReadableStream<Uint8Array>({
+      async pull(c) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            c.close();
+            made.done();
+          } else c.enqueue(value);
+        } catch (e) {
+          made.done();
+          c.error(e);
+        }
+      },
+      async cancel() {
+        await reader.cancel().catch(() => undefined);
+        made.done();
+      },
+    });
+    return new Response(body, { headers: { "content-type": "application/octet-stream" } });
+  });
+
+  const mcp = box(async (who, req) => serveMcp(who.c, req, d.tools));
+
+  return [
+    ...models,
+    {
+      method: "GET",
+      pattern: "/sandbox/api/v1/models",
+      handler: box(async (who) => {
+        const s = session(who);
+        return s ? modelList(s.spec.models, d.gateway.price) : status(403, "forbidden");
+      }),
+    },
+    { method: "POST", pattern: "/sandbox/mcp", maxBody: MCP_MAX, handler: mcp },
+    { method: "GET", pattern: "/sandbox/mcp", handler: mcp },
+    { method: "GET", pattern: "/sandbox/git/:owner/:repo/bundle", stream: true, handler: bundle },
+    {
+      method: "POST",
+      pattern: "/sandbox/hint",
+      async handler(req) {
+        if (!fromLauncher(req)) return status(403, "forbidden");
+        const h = Hint.safeParse(await req.json().catch(() => undefined));
+        if (!h.success) return status(400, "bad hint");
+        d.wake();
+        return new Response(null, { status: 204 });
+      },
+    },
+  ];
+}
