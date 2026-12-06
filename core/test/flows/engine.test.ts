@@ -1,0 +1,145 @@
+import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { z } from "zod";
+import { loadConfig } from "../../src/config/index.ts";
+import { handler, startEngine, type Handler } from "../../src/engine/index.ts";
+import { migrate, openStore, type Store } from "../../src/store/index.ts";
+import { emptyDb, migrationsDir, withDb } from "../harness.ts";
+import { until } from "../until.ts";
+
+const VENDOR_SHA256 = "9119e6ae8cee54e3aca5d98bb3279bded79e44cc82d02fdff83bbc95d6c7d0dc";
+const cleanups: (() => Promise<unknown>)[] = [];
+afterEach(async () => {
+  for (const c of cleanups.splice(0).reverse()) await c();
+});
+
+async function db() {
+  const d = await withDb();
+  await d.owner.tx((tx) => tx.query("create table public.marks (name text primary key, n int not null); grant all on public.marks to aidenhq_app"));
+  cleanups.push(() => d.drop());
+  return d;
+}
+const mark = (s: Store, name: string) =>
+  s.tx((tx) => tx.query("insert into public.marks values ($1, 1) on conflict (name) do update set n = marks.n + 1", [name]));
+const marks = async (s: Store, name: string) =>
+  (await s.tx((tx) => tx.query("select n from public.marks where name = $1", [name]))).rows[0]?.n ?? 0;
+const taskState = async (s: Store, id: string) =>
+  (await s.tx((tx) => tx.query("select state from absurd.t_runs where task_id = $1", [id]))).rows[0]?.state;
+async function engineOn(s: Store, handlers: Record<string, Handler>, o: { backstopMs?: number } = {}) {
+  const e = await startEngine(s, () => handlers, { leaseSeconds: 30, retry: { attempts: 3, baseSeconds: 0 }, ...o });
+  cleanups.push(() => e.close());
+  return e.engine;
+}
+const spec = (kind: string, key: string, input: unknown = {}) => ({ kind, key, input, contract: 1 });
+
+test("migration matches Absurd 0.5.1", async () => {
+  expect(createHash("sha256").update(readFileSync(new URL("0004_engine_vendor.sql", migrationsDir))).digest("hex")).toBe(VENDOR_SHA256);
+  const d = await emptyDb();
+  cleanups.push(() => d.drop());
+  await migrate(d.store, migrationsDir);
+  const app = openStore(loadConfig({ DATABASE_URL: d.url }));
+  cleanups.push(() => app.close());
+  const engine = await engineOn(app, { noop: handler({ contract: 1, input: z.object({}), run: async () => "ok" }) });
+  const id = await app.tx((tx) => engine.spawn(tx, spec("noop", "noop:1")));
+  await until("noop completes", async () => (await taskState(app, id)) === "completed");
+  expect((await migrate(d.store, migrationsDir)).applied).toEqual([]);
+});
+
+test("spawn joins the caller's transaction", async () => {
+  const d = await db();
+  const engine = await engineOn(d.store, { count: handler({ contract: 1, input: z.object({}), run: async () => mark(d.store, "ran") }) });
+  await d.store
+    .tx(async (tx) => {
+      await engine.spawn(tx, spec("count", "c:rolled"));
+      throw new Error("rollback");
+    })
+    .catch(() => undefined);
+  await d.store.tx((tx) => engine.spawn(tx, spec("count", "c:1")));
+  await until("the committed run", async () => (await marks(d.store, "ran")) === 1);
+  await Bun.sleep(200);
+  expect(await marks(d.store, "ran")).toBe(1);
+  expect((await d.store.tx((tx) => tx.query("select count(*)::int as n from absurd.t_runs"))).rows[0].n).toBe(1);
+});
+
+test("signal commits with the decision row, and completed steps return their stored result", async () => {
+  const d = await db();
+  const engine = await engineOn(d.store, {
+    wait: handler({
+      contract: 1,
+      input: z.object({}),
+      async run(_i, ctx) {
+        await ctx.step("one", () => mark(d.store, "one"));
+        await ctx.step("two", () => mark(d.store, "two"));
+        if (ctx.attempt === 1) throw new Error("fail once after step two");
+        const got = await ctx.waitFor("d1", { kind: "decision", schema: z.object({ ok: z.boolean() }) });
+        await ctx.step("after", () => mark(d.store, got === "expired" ? "expired" : "after"));
+      },
+    }),
+  });
+  const id = await d.store.tx((tx) => engine.spawn(tx, { ...spec("wait", "w:1"), origKey: "item-1" }));
+  await until("parked on the decision", async () => (await taskState(d.store, id)) === "sleeping");
+  await d.store
+    .tx(async (tx) => {
+      await engine.signal(tx, "item-1:decision:d1", { ok: true });
+      throw new Error("rollback");
+    })
+    .catch(() => undefined);
+  await Bun.sleep(300);
+  expect(await marks(d.store, "after")).toBe(0);
+  await d.store.tx((tx) => engine.signal(tx, "item-1:decision:d1", { ok: true }));
+  await until("resumed", async () => (await taskState(d.store, id)) === "completed");
+  expect([await marks(d.store, "one"), await marks(d.store, "two"), await marks(d.store, "after")]).toEqual([1, 1, 1]);
+});
+
+test("wake survives a lost connection", async () => {
+  const d = await db();
+  const engine = await engineOn(d.store, { count: handler({ contract: 1, input: z.object({ n: z.string() }), run: async (i) => mark(d.store, i.n) }) }, { backstopMs: 3_600_000 });
+  await d.owner.tx((tx) => tx.query("select pg_terminate_backend(pid) from pg_stat_activity where query ilike 'listen%' and datname = current_database()"));
+  await d.store.tx((tx) => engine.spawn(tx, spec("count", "k:1", { n: "while-down" })));
+  await until("rescan after reconnect", async () => (await marks(d.store, "while-down")) === 1, 5_000);
+  await Promise.all(["a", "b", "c"].map((n) => d.store.tx((tx) => engine.spawn(tx, spec("count", `k:${n}`, { n })))));
+  await until("hints drain every run", async () => (await Promise.all(["a", "b", "c"].map((n) => marks(d.store, n)))).every((n) => n === 1));
+});
+
+test("a missed hint still runs on the backstop", async () => {
+  const d = await db();
+  await engineOn(d.store, { count: handler({ contract: 1, input: z.object({}), run: async () => mark(d.store, "polled") }) }, { backstopMs: 200 });
+  await d.store.tx((tx) =>
+    tx.query("select absurd.spawn_task('runs', 'count', $1::jsonb, '{}'::jsonb)", [JSON.stringify(spec("count", "silent"))]),
+  );
+  await until("backstop poll", async () => (await marks(d.store, "polled")) === 1, 3_000);
+});
+
+test("incompatible contract is resolved, never dropped", async () => {
+  const d = await db();
+  const moved: [string, string][] = [];
+  const engine = await engineOn(d.store, {
+    job: {
+      contract: 1,
+      run: async (_i, ctx) => mark(d.store, `ran:${ctx.origKey}`),
+      replaced: async (_tx, old, successor) => moved.push([old, successor]) > 0,
+    },
+  });
+  const old = await d.store.tx((tx) => engine.spawn(tx, { kind: "job", key: "job:1", input: {}, contract: 0 }));
+  await until("successor ran", async () => (await marks(d.store, "ran:job:1")) === 1);
+  const r = await d.store.tx((tx) => tx.query("select completed_payload from absurd.t_runs where task_id = $1", [old]));
+  expect(r.rows[0].completed_payload).toMatchObject({ incompatible: true, from: 0 });
+  const succ = await d.store.tx((tx) => tx.query("select task_id from absurd.t_runs where params->>'key' = 'job:1:c1'"));
+  expect(moved).toEqual([[old, succ.rows[0].task_id]]);
+});
+
+test("wake latency (printed, not asserted)", async () => {
+  const d = await db();
+  let started = Promise.withResolvers<number>();
+  const engine = await engineOn(d.store, { lat: handler({ contract: 1, input: z.object({}), run: async () => started.resolve(performance.now()) }) });
+  const samples: number[] = [];
+  for (let i = 0; i < 200; i++) {
+    started = Promise.withResolvers<number>();
+    await d.store.tx((tx) => engine.spawn(tx, spec("lat", `lat:${i}`)));
+    const committed = performance.now();
+    samples.push(Math.max(0, (await started.promise) - committed));
+  }
+  samples.sort((a, b) => a - b);
+  console.log(`wake latency commit -> first step: p50 ${samples[100]?.toFixed(1)} ms, p95 ${samples[190]?.toFixed(1)} ms`);
+}, 60_000);

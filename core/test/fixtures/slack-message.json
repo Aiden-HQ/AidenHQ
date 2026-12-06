@@ -1,0 +1,13 @@
+{
+  "flow": "source_event",
+  "source_key": "slack:C0TEST:1765000000.000100",
+  "at": "2026-12-06T09:00:00Z",
+  "input": {
+    "source": "slack",
+    "sourceId": "C0TEST:1765000000.000100",
+    "kind": "message",
+    "actor": { "kind": "connector", "connection": "slack", "externalId": "U0TEST", "attestedOwner": false },
+    "body": { "channel": "C0TEST", "text": "Please check the staging deploy" }
+  },
+  "expected": { "task": { "title": "Please check the staging deploy", "created_authority": "external" } }
+}

@@ -1,0 +1,290 @@
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import type { Engine } from "../engine/index.ts";
+import { append, lockHead } from "../events/index.ts";
+import { AgentId, TaskId, UserId, WorkspaceId, WriteId, type Actor, type Authority, type Input } from "../kinds/index.ts";
+import { isOwnerPrincipal } from "../policy/index.ts";
+import type { Tx } from "../store/index.ts";
+import { pendingStep, taskStep, type Assignee, type PendingEvent, type PendingState, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
+
+export const ATTEMPT_CONTRACT = 1;
+export type WorkDeps = { engine: Engine; now(): Date; attests(connection: string): boolean };
+export type W = WorkDeps & { tx: Tx; ws: WorkspaceId };
+export const AttemptInput = z.object({ ws: WorkspaceId, agent: AgentId, task: TaskId, item: z.string() });
+
+const big = z.coerce.bigint();
+const PendingRow = z.object({
+  revision: big,
+  acked: big,
+  due_at: z.date(),
+  live_run: z.string().nullable(),
+  seq: z.number(),
+  fails: z.number(),
+  failed_rev: big.nullable(),
+  item: z.string().nullable(),
+  from_rev: big.nullish().transform((v) => v ?? null),
+  to_rev: big.nullish().transform((v) => v ?? null),
+  origin_key: z.string().nullish().transform((v) => v ?? null),
+});
+export const RequesterRow = z.discriminatedUnion("kind", [z.object({ kind: z.literal("agent"), agent: AgentId, task: TaskId }), z.object({ kind: z.literal("owner") })]);
+const WaitOnRow = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("reply"), run: z.string(), wait: z.string(), requester: RequesterRow }),
+  z.object({ kind: z.literal("decision"), run: z.string(), wait: z.string(), decision: z.string() }),
+  z.object({ kind: z.literal("delivery"), run: z.string(), wait: z.string(), write: WriteId }),
+]);
+const TaskRow = z.object({
+  status: z.enum(["open", "waiting_owner", "done", "cancelled"]),
+  assignee_agent_id: AgentId.nullable(),
+  assignee_user_id: UserId.nullable(),
+  waiting_on: WaitOnRow.nullable(),
+  live_run: z.string().nullable(),
+});
+
+export async function emit(w: W, kind: string, o: { actor?: Actor; task?: TaskId; body?: unknown; sourceId?: string } = {}) {
+  await append(w.tx, w.ws, {
+    source: "core",
+    sourceId: o.sourceId ?? `${kind}:${randomUUID()}`,
+    kind,
+    actor: o.actor ?? { kind: "system" },
+    ...(o.task ? { taskId: o.task } : {}),
+    body: o.body ?? {},
+  });
+}
+
+// Claims a local step's effect key; on a rerun returns the recorded reference instead, so the step acts once.
+export async function claimEffect(w: W, key: string, item: string, kind: string): Promise<{ fresh: true } | { fresh: false; ref: string; result: unknown }> {
+  const ins = await w.tx.query(
+    "insert into core.effects (workspace_id, effect_key, work_item, kind) values ($1, $2, $3, $4) on conflict do nothing",
+    [w.ws, key, item, kind],
+  );
+  if (ins.rowCount) return { fresh: true };
+  const { rows } = await w.tx.query("select ref_id, result from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, key]);
+  return { fresh: false, ref: z.string().parse(rows[0]?.ref_id), result: rows[0]?.result };
+}
+export const recordEffect = (w: W, key: string, ref: string, result: unknown = null) =>
+  w.tx.query("update core.effects set ref_id = $3, result = $4 where workspace_id = $1 and effect_key = $2", [w.ws, key, ref, JSON.stringify(result)]);
+
+async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingState> {
+  // One lock order everywhere: the event head, then the pending row, because most pending transitions emit an event.
+  await lockHead(w.tx, w.ws);
+  await w.tx.query("insert into core.pending (workspace_id, agent_id, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, agent, task]);
+  const locked = await w.tx.query(
+    "select revision, acked, due_at, live_run, seq, fails, failed_rev, item from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 for no key update",
+    [w.ws, agent, task],
+  );
+  // The item is read in a fresh statement, after the lock, so it sees the row the lock waited for.
+  const held = await w.tx.query("select from_rev, to_rev, origin_key from core.work_items where workspace_id = $1 and id = $2", [w.ws, locked.rows[0]?.item ?? null]);
+  const r = PendingRow.parse({ ...locked.rows[0], ...held.rows[0] });
+  const item = r.item && r.from_rev !== null && r.to_rev !== null && r.origin_key ? { id: r.item, fromRev: r.from_rev, toRev: r.to_rev, originKey: r.origin_key } : null;
+  return { agent, task, revision: r.revision, acked: r.acked, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev };
+}
+
+// Applies one pending-work row (P1-P6) under the row lock; a spawn joins this transaction.
+export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, e: PendingEvent, o: { loaded?: PendingState; actor?: Actor } = {}): Promise<PendingState> {
+  const { agent, task } = row;
+  const { state, effects } = pendingStep(o.loaded ?? (await loadPending(w, agent, task)), e);
+  let liveRun = state.liveRun;
+  for (const fx of effects) {
+    if (fx.kind === "open_item") {
+      await w.tx.query(
+        "insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, $5, $6, $7)",
+        [w.ws, fx.item.id, agent, task, fx.item.fromRev.toString(), fx.item.toRev.toString(), fx.item.originKey],
+      );
+    } else if (fx.kind === "end_item") {
+      await w.tx.query("update core.work_items set state = $3, ended_at = $4 where workspace_id = $1 and id = $2 and state = 'open'", [w.ws, fx.item, fx.as, w.now()]);
+    } else if (fx.kind === "spawn") {
+      const input = { ws: w.ws, agent, task, item: fx.item };
+      liveRun = await w.engine.spawn(w.tx, { kind: "attempt", key: fx.key, input, contract: ATTEMPT_CONTRACT, origKey: fx.origKey });
+    } else if (fx.kind === "event") {
+      await emit(w, fx.event, { task, body: { agent }, ...(o.actor ? { actor: o.actor } : {}) });
+    } else {
+      const never: never = fx;
+      return never;
+    }
+  }
+  await w.tx.query(
+    `update core.pending set revision = $4, acked = $5, due_at = $6, live_run = $7, item = $8, seq = $9, fails = $10, failed_rev = $11
+     where workspace_id = $1 and agent_id = $2 and task_id = $3`,
+    [w.ws, agent, task, state.revision.toString(), state.acked.toString(), state.dueAt, liveRun, state.item?.id ?? null, state.seq, state.fails, state.failedRev?.toString() ?? null],
+  );
+  return { ...state, liveRun };
+}
+
+// P1: records independent input (owed once per key) and spawns the attempt in this transaction when the row is eligible.
+export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Date; key?: string; input: Input }): Promise<{ revision: bigint; spawn?: string }> {
+  const p = await loadPending(w, b.agent, b.task);
+  const ins = await w.tx.query(
+    `insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body) values ($1, $2, $3, $4, $5, $6, $7, $8)
+     on conflict (workspace_id, agent_id, task_id, key) do nothing`,
+    [w.ws, b.agent, b.task, (p.revision + 1n).toString(), b.key ?? null, JSON.stringify(b.input.sender), b.input.authority, JSON.stringify(b.input.body ?? null)],
+  );
+  if (!ins.rowCount) return { revision: p.revision };
+  const now = w.now();
+  const next = await applyPending(w, { agent: b.agent, task: b.task }, { kind: "enqueue", due: b.due ?? now, now }, { loaded: p });
+  return next.liveRun && next.liveRun !== p.liveRun ? { revision: next.revision, spawn: next.liveRun } : { revision: next.revision };
+}
+
+async function loadTask(w: W, task: TaskId): Promise<TaskState> {
+  const { rows } = await w.tx.query(
+    `select t.status, t.assignee_agent_id, t.assignee_user_id, t.waiting_on, p.live_run
+     from core.tasks t left join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id and p.agent_id = t.assignee_agent_id
+     where t.workspace_id = $1 and t.id = $2 for no key update of t`,
+    [w.ws, task],
+  );
+  const r = TaskRow.parse(rows[0]);
+  const assignee: Assignee = r.assignee_agent_id ? { agent: r.assignee_agent_id } : { user: UserId.parse(r.assignee_user_id) };
+  return { status: r.status, assignee, waiting: r.waiting_on, run: r.live_run };
+}
+
+// Applies one task row under the task lock, with every effect in the caller's transaction.
+export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor): Promise<TaskState> {
+  const loaded = await loadTask(w, task);
+  // Children are locked before any effect takes the event head, the order a child's own transitions use.
+  if (e.kind === "assign" || e.kind === "close") await expireQuestions(w, task);
+  const { state, effects } = taskStep(loaded, e);
+  await w.tx.query(
+    "update core.tasks set status = $3, waiting_on = $4, assignee_agent_id = $5, assignee_user_id = $6, updated_at = now() where workspace_id = $1 and id = $2",
+    [w.ws, task, state.status, state.waiting ? JSON.stringify(state.waiting) : null, "agent" in state.assignee ? state.assignee.agent : null, "user" in state.assignee ? state.assignee.user : null],
+  );
+  for (const fx of effects) await applyTaskEffect(w, task, fx, actor);
+  return state;
+}
+
+// A child's question waits for the requester who was asked; once that task is reassigned or closed nobody can answer it
+// as asked, so the child's wait ends as expired and its attempt decides what to do next.
+async function expireQuestions(w: W, parent: TaskId) {
+  const { rows } = await w.tx.query(
+    `select id, waiting_on->>'wait' as wait from core.tasks
+     where workspace_id = $1 and parent_id = $2::uuid and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'task' = $2::uuid::text
+     order by id for no key update`,
+    [w.ws, parent],
+  );
+  for (const r of rows) {
+    const wait = z.string().parse(r.wait);
+    const payload = JSON.stringify({ expired: true });
+    await w.tx.query("insert into core.wait_results (workspace_id, wait, payload) values ($1, $2, $3) on conflict do nothing", [w.ws, wait, payload]);
+    await applyTask(w, TaskId.parse(r.id), { kind: "wait_expired", wait });
+    if (!isWaitName(wait)) throw new Error(`malformed wait name ${wait}`);
+    await w.engine.signal(w.tx, wait, { expired: true });
+  }
+}
+
+async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor) {
+  switch (fx.kind) {
+    case "enqueue":
+      await enqueue(w, { agent: fx.agent, task, input: fx.input });
+      return;
+    case "signal": {
+      // The row is the result and the engine event only a wake hint: Absurd prunes events by age, the first result wins.
+      const payload = JSON.stringify(fx.payload);
+      await w.tx.query("insert into core.wait_results (workspace_id, wait, payload) values ($1, $2, $3) on conflict do nothing", [w.ws, fx.wait, payload]);
+      if (!isWaitName(fx.wait)) throw new Error(`malformed wait name ${fx.wait}`);
+      await w.engine.signal(w.tx, fx.wait, JSON.parse(payload));
+      return;
+    }
+    case "supersede":
+      await supersede(w, fx.run);
+      return;
+    case "retire_pending":
+      await applyPending(w, { agent: fx.agent, task }, { kind: "retire" });
+      return;
+    case "event":
+      await emit(w, fx.event, { task, ...(actor ? { actor } : {}) });
+      return;
+    default: {
+      const never: never = fx;
+      return never;
+    }
+  }
+}
+
+const isWaitName = (w: string): w is `${string}:${string}` => w.includes(":");
+
+// A7: whether or not the run has started, it is cancelled with its open decisions and parked writes.
+async function supersede(w: W, run: string) {
+  await w.tx.query("update core.attempts set state = 'superseded', waiting = null, ended_at = $3, why = 'reassigned or closed' where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, run, w.now()]);
+  await w.engine.cancel(w.tx, run);
+  await w.tx.query(
+    "update core.decisions d set state = 'cancelled' from core.writes x where d.workspace_id = $1 and x.workspace_id = $1 and x.id = d.write_id and x.attempt_id = $2 and d.state = 'pending'",
+    [w.ws, run],
+  );
+  await w.tx.query("update core.writes set state = 'cancelled', updated_at = now() where workspace_id = $1 and attempt_id = $2 and state = 'awaiting_decision'", [w.ws, run]);
+}
+
+export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string };
+
+export async function createTask(
+  w: W,
+  b: NewTask & { by: Actor; authority: Authority; effect?: { key: string; item: string }; input?: { key?: string; body: unknown } },
+): Promise<TaskId> {
+  if (b.effect) {
+    const c = await claimEffect(w, b.effect.key, b.effect.item, "create_task");
+    if (!c.fresh) return TaskId.parse(c.ref);
+  }
+  await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
+  const { rows } = await w.tx.query(
+    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority)
+     values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), $2, $3,
+             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9)
+     returning id`,
+    [w.ws, b.title, b.body ?? "", b.project ?? null, b.parent ?? null, "agent" in b.assignee ? b.assignee.agent : null, "user" in b.assignee ? b.assignee.user : null, JSON.stringify(b.by), b.authority],
+  );
+  const id = TaskId.parse(rows[0]?.id);
+  await emit(w, "task.created", { actor: b.by, task: id });
+  if ("agent" in b.assignee) {
+    const input = { sender: b.by, authority: b.authority, body: b.input?.body ?? { kind: "assigned" } };
+    await enqueue(w, { agent: b.assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), input });
+  }
+  if (b.effect) await recordEffect(w, b.effect.key, id);
+  return id;
+}
+
+export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; authority: Authority; effect?: { key: string; item: string } }): Promise<string> {
+  if (b.effect) {
+    const c = await claimEffect(w, b.effect.key, b.effect.item, "comment");
+    if (!c.fresh) return c.ref;
+  }
+  // The task lock comes before the event head's, the order every attempt transaction takes.
+  await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
+  const { rows } = await w.tx.query(
+    "insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, $4, $5) returning id",
+    [w.ws, task, JSON.stringify(b.by), b.authority, b.body],
+  );
+  const id = z.string().parse(rows[0]?.id);
+  await emit(w, "comment.added", { actor: b.by, task, body: { comment: id }, sourceId: `comment:${id}` });
+  const role = b.by.kind === "user" ? await userRole(w, b.by.user) : undefined;
+  const ownerPrincipal = isOwnerPrincipal(b.by, { userRole: () => role, attests: w.attests });
+  const fromTask = b.by.kind === "agent" ? await attemptTask(w, b.by.attempt) : undefined;
+  await applyTask(w, task, { kind: "comment", from: b.by, ...(fromTask ? { fromTask } : {}), authority: b.authority, ownerPrincipal, body: b.body }, b.by);
+  if (b.effect) await recordEffect(w, b.effect.key, id);
+  return id;
+}
+
+async function attemptTask(w: W, attempt: string) {
+  const { rows } = await w.tx.query("select task_id from core.attempts where workspace_id = $1 and id = $2", [w.ws, attempt]);
+  return TaskId.optional().parse(rows[0]?.task_id);
+}
+
+async function userRole(w: W, user: UserId) {
+  const { rows } = await w.tx.query("select role from core.users where workspace_id = $1 and id = $2 and disabled_at is null", [w.ws, user]);
+  return z.enum(["owner", "member"]).optional().parse(rows[0]?.role);
+}
+
+export const assign = (w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority }) => applyTask(w, task, { kind: "assign", ...b }, b.by);
+export const close = (w: W, task: TaskId, as: "done" | "cancelled", by: Actor) => applyTask(w, task, { kind: "close", as }, by);
+export const waitOn = (w: W, task: TaskId, on: WaitOn) => applyTask(w, task, { kind: "wait", on });
+
+// P5: the owner, or the requester's attempt, asks a failed item to run again after its backoff.
+export const retry = (w: W, agent: AgentId, task: TaskId, by: Actor) => applyPending(w, { agent, task }, { kind: "retry", now: w.now() }, { actor: by });
+
+export async function createAgent(w: W, b: { key: string; name: string; model: string; reportsTo?: AgentId; settler?: boolean }): Promise<AgentId> {
+  const { rows } = await w.tx.query(
+    "insert into core.agents (workspace_id, key, name, model, reports_to, settler) values ($1, $2, $3, $4, $5, $6) returning id",
+    [w.ws, b.key, b.name, b.model, b.reportsTo ?? null, b.settler ?? false],
+  );
+  return AgentId.parse(rows[0]?.id);
+}
+
+export async function grant(w: W, agent: AgentId, connection: string, tool: string) {
+  await w.tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, agent, connection, tool]);
+}
