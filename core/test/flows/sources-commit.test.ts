@@ -159,6 +159,8 @@ test("history never revives a tombstone or overwrites a newer edit", () =>
     await s.commit([msg("2", at(5000), "newest", { edited_at: at(5000) })]);
     await s.commit([msg("2", at(-HOUR), "older", { edited_at: at(-HOUR) })], { walk: "history" });
     expect((await s.q("select text from src_test.message where ts = '2'"))[0].text).toBe("newest");
+    await s.commit([{ at: at(-HOUR), table: "message", row: { channel_id: "c1", ts: "2", deleted: true }, tombstone: true }], { walk: "history" });
+    expect((await s.q("select text, deleted from src_test.message where ts = '2'"))[0]).toEqual({ text: "", deleted: true });
   }));
 
 test("a value that does not fit its column is one invalid item", () =>

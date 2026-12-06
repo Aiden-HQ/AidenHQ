@@ -337,7 +337,8 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
   }
   if (o.history) {
     if (t.deleted && cur[`x_${t.deleted}`] === true && row[t.deleted] !== true) return { up: "same", row };
-    if (t.edited) {
+    // A delete always lands: only a non-tombstone history write yields to a newer edit.
+    if (t.edited && !o.tombstone) {
       const had = cur[`x_${t.edited}`];
       const got = row[t.edited];
       if (had instanceof Date && (typeof got !== "string" || had > new Date(got))) return { up: "same", row };
