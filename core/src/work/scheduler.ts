@@ -2,21 +2,25 @@ import { Cron } from "croner";
 import pg from "pg";
 import { z } from "zod";
 import { prune } from "../events/index.ts";
-import { AgentId, AttemptId, Authority, TaskId, WorkspaceId } from "../kinds/index.ts";
+import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
+import { lowest } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { end } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
 import { plan } from "./board.ts";
-import { applyPending, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, authorityFor, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
 
 const DAY = 86_400_000;
 const STALE_DAYS = 14;
+/** How long spend rows (and the other run records) are kept: the Board's cost windows reach no further. */
+export const RECORD_DAYS = 62;
 const Key = z.object({ workspace_id: WorkspaceId, agent_id: AgentId, task_id: TaskId });
 const Orphan = Key.extend({ live_run: AttemptId });
 const StaleKey = z.object({ workspace_id: WorkspaceId, id: TaskId });
 const RunRow = z.object({ fence: z.number(), authority: Authority });
 // `settings`: each setting the body names (`${settings.<key>}`) with its declared default, so a run reads the saved value.
-const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional() });
+// `authority`: a task made recurring keeps the authority it was made with; a routine's runs are the owner's.
+const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), authority: Authority.optional() });
 const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean() });
 const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template, tz: z.string().nullable() });
 
@@ -47,13 +51,35 @@ async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: 
     body: await render(w, s.task_template, w.now(), s.tz),
     assignee: { agent: s.agent_id },
     by: { kind: "schedule", schedule: s.id },
-    authority: "owner",
+    authority: s.task_template.authority ?? "owner",
     ...(s.task_template.tools ? { tools: s.task_template.tools } : {}),
     input,
     ...(markers ? { markers } : {}),
   });
   await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2 and schedule_id is null", [w.ws, id, s.id]);
   return id;
+}
+
+/**
+ * The owner's Run now: one run of the schedule, rendered and scoped as the scheduler files it, under the click's own
+ * request id (a resent click returns the recorded task). It sets no `schedule_id`: the run is a one-off, not the routine.
+ */
+export async function runNow(w: W, schedule: string, b: { request: string; by: Actor }): Promise<TaskId | undefined> {
+  const { rows } = await w.tx.query("select agent_id, task_template, tz from core.schedules where workspace_id = $1 and id = $2", [w.ws, schedule]);
+  const s = z.object({ agent_id: AgentId, task_template: Template, tz: z.string().nullable() }).safeParse(rows[0]);
+  if (!s.success) return undefined;
+  const t = s.data.task_template;
+  const key = `run:${schedule}:${b.request}`;
+  return createTask(w, {
+    title: t.title,
+    body: await render(w, t, w.now(), s.data.tz),
+    ...(t.tools ? { tools: t.tools } : {}),
+    assignee: { agent: s.data.agent_id },
+    by: b.by,
+    authority: lowest([t.authority ?? "owner", await authorityFor(w, b.by)]),
+    effect: { key, item: key },
+    input: { key, body: { kind: "run_now" } },
+  });
 }
 
 // A routine's one-off runs (after its connection first connects, after Get started, the teammate's trial) are owed on
@@ -214,7 +240,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
   const retention = async () => {
     const now = deps.now().getTime();
     const events = new Date(now - 14 * DAY);
-    const record = new Date(now - 62 * DAY);
+    const record = new Date(now - RECORD_DAYS * DAY);
     const wss = await store.pool.query("select id from core.workspaces");
     for (const ws of wss.rows.map((r) => WorkspaceId.parse(r.id))) {
       await prune(store, ws, events);

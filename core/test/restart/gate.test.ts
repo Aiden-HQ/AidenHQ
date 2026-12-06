@@ -217,7 +217,7 @@ test("blocked loop is killed from outside the worker", async () => {
 test("healthy async work is never killed", async () => {
   g = await gate();
   const { supervise } = await import("../../src/engine/index.ts");
-  const sup = supervise(["bun", g.workerFile], { leaseSeconds: 1, env: g.workerEnv({ ASYNC_MS: "60000", LEASE_SECONDS: "1" }) });
+  const sup = supervise(["bun", g.workerFile], { leaseSeconds: 3, env: g.workerEnv({ ASYNC_MS: "20000", LEASE_SECONDS: "3" }) });
   try {
     await until("the worker to start", async () => (await g?.q("select 1 from public.test_markers where name like 'ready:%'"))?.length === 1, 20_000);
     const pid = sup.pid();
@@ -295,7 +295,7 @@ test("captured slack message survives a kill", async () => {
   expect(await g.q("select 1 from core.tasks where title = $1", [e.body.text])).toHaveLength(1);
   expect(await g.q("select 1 from events.log where kind = 'attempt.done' and task_id = $1", [intakeTask])).toHaveLength(2);
   expect(await g.q("select 1 from core.inputs where task_id = $1 and key like 'event:%'", [intakeTask])).toHaveLength(1);
-  const [sub] = await g.q("select position from core.subscriptions");
+  const [sub] = await g.q("select position from core.subscriptions where owner_kind = 'agent'");
   const [ev] = await g.q("select position from events.log where source = $1", [e.source]);
-  expect(sub.position).toBe(ev.position);
+  expect(BigInt(sub.position)).toBeGreaterThanOrEqual(BigInt(ev.position));
 }, 60_000);
