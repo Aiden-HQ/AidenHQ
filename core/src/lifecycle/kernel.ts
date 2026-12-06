@@ -11,6 +11,7 @@ import { launcherApps, startCore } from "../runtime/index.ts";
 import { migrate, openStore } from "../store/index.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
+import { socketClient, startUpdates, UPDATER_SOCKET } from "./updates.ts";
 
 type Env = Record<string, string | undefined>;
 const packaged = new URL("../../migrations/", import.meta.url);
@@ -52,9 +53,6 @@ async function assertMigrated(cfg: Config, dir: URL) {
   }
 }
 
-// The bounds phase 5 binds to settings; until then the install-wide defaults.
-const LIMITS = { dayUsd: 1000, monthUsd: 5000 };
-
 /** `aidenhq kernel`: a held kernel that reports `prepared`, opens when its release has a reopen row, and drains on SIGTERM. */
 export async function runKernel(env: Env): Promise<void> {
   const release = env.AIDENHQ_RELEASE;
@@ -95,26 +93,33 @@ export async function runKernel(env: Env): Promise<void> {
   });
   const runDir = env.AIDENHQ_RUN_DIR ?? join(tmpdir(), "aidenhq-run");
   mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  // The updater's socket (mounted in the release topology): host settings are pushed through it and updates asked of it.
+  const updater = socketClient(env.AIDENHQ_UPDATER_SOCKET ?? UPDATER_SOCKET);
   // The launcher runs the declared apps when the updater gives the kernel its address and key; the gate's app door is
   // where an app reaches the caller route.
   const launcherUrl = env.AIDENHQ_LAUNCHER_URL;
   const launcherKey = env.AIDENHQ_LAUNCHER_KEY_FILE;
   const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), toolsUrl: "http://gate:3131/apps/v1" } : undefined;
   const core = await startCore(cfg, {
+    ...(updater ? { updater } : {}),
     ...(apps ? { apps } : {}),
     loop: (x) => loop.build(x),
     secret,
-    limits: () => LIMITS,
     migrations: dir,
     reopen: lifecycle,
-    http: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0" },
-    modules: { ws, dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
+    ...(env.AIDENHQ_PROBE_KEY ? { probeKey: env.AIDENHQ_PROBE_KEY } : {}),
+    // The Board is the listener: its API, the sign-in callbacks, first run and the built web (core/web/dist in the image).
+    board: { ws, stream: loop.stream, ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
+    modules: { ws, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });
   if (!core.http) throw new Error("kernel: the listener did not start");
-  mountLifecycle(core.http, lifecycle);
+  mountLifecycle(core.http, lifecycle, { install: ws });
   lifecycle.markPrepared();
   console.error(`kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
+  let updates: { stop(): void } | undefined;
+  if (updater) void lifecycle.whenOpen().then(() => void (updates = startUpdates({ store: core.store, ws, models, billing: core.billing, view: core.view, client: updater })));
   process.on("SIGTERM", () => {
+    updates?.stop();
     models.close();
     void drain(core).then(() => lifecycle.close()).then(() => process.exit(0));
   });

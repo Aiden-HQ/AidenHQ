@@ -7,6 +7,8 @@ requires:
   - board
 worker:
   entry: src/main.ts
+# Its own schema holds the Docs and Slides summaries (migrations/, read through the `summaries` view).
+migrations: true
 http:
   hosts:
     - www.googleapis.com
@@ -14,6 +16,18 @@ http:
     - host: www.googleapis.com
       path: /calendar/v3/freeBusy
 connections:
+  # The Docs and Slides summaries the doc-summaries recipe writes, in the module's own schema.
+  google_docs:
+    transport:
+      kind: worker
+    tools:
+      read:
+        - doc_summaries
+      write:
+        - doc_summary_save
+    sends:
+      doc_summary_save:
+        none: a summary kept in the module's own storage; it reaches no one
   google_workspace:
     transport:
       kind: http

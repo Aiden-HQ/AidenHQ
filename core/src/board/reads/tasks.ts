@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { UserId, WorkspaceId } from "../../kinds/index.ts";
-import { spent, type Limits } from "../../policy/index.ts";
+import { openTaskSpend, spent, TASK_USD, type Limits } from "../../policy/index.ts";
 import type { Tx } from "../../store/index.ts";
 import { Bucket, type Assignee, type Board, type Card, type IssueView, type Label, type Lane, type SpendNow, type WorkCard } from "../contract.ts";
 import { decisionRows } from "./decisions.ts";
@@ -127,10 +127,16 @@ async function labelColors(tx: Tx, ws: WorkspaceId): Promise<Label[]> {
   return rows.map((r) => z.object({ name: z.string(), color: z.string() }).parse(r));
 }
 
-/** The install's spend against its two limits, as policy counts it. */
-export async function spendNow(tx: Tx, ws: WorkspaceId, limits: Limits): Promise<SpendNow> {
+/** The install's spend against its two limits, and the open tasks nearest the per-task cap, as policy counts them. */
+export async function spendNow(tx: Tx, ws: WorkspaceId, limits: Limits, now: Date): Promise<SpendNow> {
   const s = await spent(tx, ws, limits);
-  return { day: { spent: s.spentDay, cap: s.limitDay }, month: { spent: s.spentMonth, cap: s.limitMonth } };
+  const top = await openTaskSpend(tx, ws, { now, timezone: limits.timezone ?? "UTC", limit: 5 });
+  const refs = new Map((await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = any($2::uuid[])", [ws, top.map((t) => t.task)])).rows.map((r) => [z.string().parse(r.id), { id: z.string().parse(r.id), identifier: identifier(Num.parse(r.number)), title: z.string().parse(r.title) }]));
+  const tasks = top.flatMap((t) => {
+    const task = refs.get(t.task);
+    return task ? [{ task, spent: t.spent }] : [];
+  });
+  return { day: { spent: s.spentDay, cap: s.limitDay }, month: { spent: s.spentMonth, cap: s.limitMonth }, task: { cap: limits.taskUsd ?? TASK_USD, tasks } };
 }
 
 // A field with no revision row has never been saved: its revision is 0.
@@ -192,7 +198,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     timezone: tz,
     timeFormat: i.timeFormat,
     agentsActive: Num.parse(active.rows[0]?.n),
-    spend: i.limits ? await spendNow(tx, i.ws, i.limits) : null,
+    spend: i.limits ? await spendNow(tx, i.ws, i.limits, i.now) : null,
   };
 }
 
