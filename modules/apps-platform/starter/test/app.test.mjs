@@ -84,11 +84,11 @@ test("built app: page, CSP, assets, routes, health and API", async () => {
     assert.deepEqual((await (await fetch(`${base}/api/health`)).json()).checks.map((c) => c.count), [0, 0]);
 
     // A 5xx response turns http-5xx on its own, and an error reaching the top-level catch turns both: its own 500 counts once
-    // as a 5xx (the catch is not counted a second time) and its message is the sample. recordStatus and recordError are the
+    // as a 5xx (the catch is not counted a second time) and its class is the sample. recordStatus and recordError are the
     // plain exports the request path itself calls (the response's `finish` hook and the catch), so no test-only route is
     // added to the served app.
     recordStatus(503);
-    recordError(new Error("Invalid URL"));
+    recordError(new TypeError("Invalid URL"));
     const failed = await fetch(`${base}/api/health`);
     assert.equal(failed.status, 200);
     const body = await failed.json();
@@ -97,13 +97,14 @@ test("built app: page, CSP, assets, routes, health and API", async () => {
       { name: "http-5xx", ok: false, count: 1 },
       { name: "unhandled-errors", ok: false, count: 1 },
     ]);
-    assert.equal(body.checks[1].sample, "Invalid URL");
-    assert.ok(body.checks[1].sample.length <= 200);
+    assert.equal(body.checks[1].sample, "TypeError", "the sample is the error's class, not its message");
 
-    // The sample goes out on the unauthenticated health route, so the personal data an error can carry is scrubbed from it.
-    recordError(new Error("duplicate key: owner ana.silva@example.com, id 9f2c1e6a-3b4d-4c5e-8f90-1a2b3c4d5e6f, host 10.1.2.3, token=tok_live_test"));
-    const scrubbed = (await (await fetch(`${base}/api/health`)).json()).checks[1].sample;
-    for (const secret of ["ana.silva", "example.com", "9f2c1e6a", "10.1.2.3", "tok_live_test"]) assert.ok(!scrubbed.includes(secret), `${secret} is scrubbed`);
+    // The sample goes out on the unauthenticated health route, so the error's message never does: a database error quotes the
+    // value it rejected (here a person's name and email), and the sample must carry only the error's class or code.
+    recordError(Object.assign(new Error("Key (owner)=(Ana Silva) already exists: ana.silva@example.com"), { code: "23505" }));
+    const sample = (await (await fetch(`${base}/api/health`)).json()).checks[1].sample;
+    assert.equal(sample, "23505", "the sample is the error's code");
+    for (const secret of ["Ana Silva", "ana.silva", "example.com", "already exists"]) assert.ok(!sample.includes(secret), `${secret} never reaches the sample`);
 
     // A client that drops mid-upload is the client's stop, not a server failure: the catch sees the abort but counts and logs
     // nothing, so one interrupted request cannot turn the checks for 15 minutes.

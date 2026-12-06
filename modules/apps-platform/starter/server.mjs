@@ -5,6 +5,8 @@
 //   checks to `checks`). The two starter checks count 5xx responses and errors that reach the top-level catch over a rolling
 //   15 minutes: a failing check is a finding for the app's owner, never an outage, so the route stays HTTP 200 with ok: true.
 //   A client that drops mid-upload is not a server error: the catch answers it without counting or logging it.
+//   `/api/health` is unauthenticated, so a check's `sample` is a bounded error class or code, never the error's message:
+//   the message can echo user data (a form value a database error quotes back). The full message stays in the server log.
 // - /api/items is the example API: replace ITEMS with the app's real store and keep the shapes the page reads.
 // - Every page gets a strict CSP: scripts and styles from 'self' only, plus a fresh nonce for the few <style> tags Radix
 //   adds at run time (src/lib/csp.ts reads it from <meta name="csp-nonce">). Never add 'unsafe-inline' or a CDN.
@@ -72,25 +74,15 @@ const WORST = [
 // grow it without bound; a saturated count still fails the check.
 const WINDOW_MS = 15 * 60_000;
 const MAX_EVENTS = 10_000;
-const events = { "http-5xx": [], "unhandled-errors": [] }; // { at, message? }, oldest first, pruned when the checks are read
+const events = { "http-5xx": [], "unhandled-errors": [] }; // { at, label? }, oldest first, pruned when the checks are read
 
-// A message only: no stack, no request headers or identity. `/api/health` is unauthenticated, so the message is scrubbed of
-// the personal data an error can carry (emails, URLs with credentials, IPs, UUIDs, long identifiers and digit runs) as well
-// as anything that looks like a credential. 200 chars.
-const message = (e) =>
-  String(e?.message ?? e)
-    .replace(/[\p{Cc}]+/gu, " ")
-    .replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [redacted]")
-    .replace(/\b(password|passwd|token|secret|api[_-]?key|authorization)\b\s*[:=]\s*\S+/gi, "$1=[redacted]")
-    .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "[email]")
-    .replace(/\/\/[^/@\s]+:[^/@\s]+@/g, "//[redacted]@")
-    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "[id]")
-    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, "[ip]")
-    .replace(/\b[A-Za-z0-9_-]{24,}\b/g, "[redacted]")
-    .replace(/\b\d{6,}\b/g, "[number]")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 200);
+// The health route is unauthenticated, so a failed check's sample is the error's class (`TypeError`, `RangeError`, a SQLSTATE)
+// or its code (`ECONNRESET`), never its message: a message can echo a form value or a record's field (a database's unique
+// violation quotes the rejected value). The label is a short identifier, capped so it can't carry free text.
+const ERROR_NAME = /^[A-Za-z][A-Za-z0-9]{0,39}$/;
+const ERROR_CODE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/; // a SQLSTATE (23505) starts with a digit
+const label = (e) =>
+  [e?.code, e?.name].find((v) => typeof v === "string" && (ERROR_CODE.test(v) || ERROR_NAME.test(v))) || null;
 
 const record = (name, event) => {
   const list = events[name];
@@ -104,7 +96,7 @@ export const recordStatus = (code) => {
 };
 
 /** Records an error that reached the top-level catch (the ones it logs and answers 500 for). */
-export const recordError = (e) => record("unhandled-errors", { at: Date.now(), message: message(e) });
+export const recordError = (e) => record("unhandled-errors", { at: Date.now(), label: label(e) });
 
 /**
  * A client that hung up while its request was still being read: the catch sees an abort (ECONNRESET / ECONNABORTED), the
@@ -125,10 +117,10 @@ const pathOf = (target = "") => {
   }
 };
 
-/** The two checks at `now`: the counts inside the rolling window, and the newest unhandled error's redacted message. */
+/** The two checks at `now`: the counts inside the rolling window, and the newest unhandled error's class or code. */
 export const healthChecks = (now = Date.now()) => {
   for (const name of Object.keys(events)) events[name] = events[name].filter((e) => now - e.at < WINDOW_MS);
-  const failed = events["unhandled-errors"].at(-1)?.message || null;
+  const failed = events["unhandled-errors"].at(-1)?.label || null;
   return [
     { name: "http-5xx", ok: events["http-5xx"].length === 0, count: events["http-5xx"].length, sample: null },
     { name: "unhandled-errors", ok: events["unhandled-errors"].length === 0, count: events["unhandled-errors"].length, sample: failed },
