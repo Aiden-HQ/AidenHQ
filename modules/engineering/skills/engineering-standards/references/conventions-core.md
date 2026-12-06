@@ -129,7 +129,7 @@ cite them) for any change under `core/`.
 - **[R:core.evals-on-recorded-tasks]** A change to a prompt file, a model pick or the loop's render cites an eval
   report on recorded tasks (`core/evals`, `bun run eval`), run on the owner's Mac from the private fixture store with the
   capped eval key and OpenRouter ZDR: it matches or beats today on the pass rules fixed in `core/evals/score.ts`, at 80%
-  coverage or more; the report informs and does not block, and is re-run as tape days arrive. Reports hold counts only; no case text enters a repo, a log or CI. See ADR 0020. Enforced by:
+  coverage or more; the report informs and does not block, and is re-run as tape days arrive; each task is scored against its recorded outcome, an owner correction in the capture overriding it. Reports hold counts only; no case text enters a repo, a log or CI. See ADR 0020. Enforced by:
   `core/test/flows/evals.test.ts`.
 - **[R:core.page-transaction]** A source page's `src_*` rows, change log, events, module state and cursor commit in one
   transaction (a page over 200 items in chunks, the cursor with the last) that takes the workspace's `events.heads` lock first, so warehouse `seq` and event positions follow commit
