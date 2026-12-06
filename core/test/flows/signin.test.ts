@@ -328,8 +328,8 @@ test("a shared sign-in's status waits for a row another report holds instead of 
   });
   await isLocked;
   const shared = s.w.host.credentials.setStatus("sgn-public", "connected");
-  // The shared report is now waiting on the lender's row; it must not hold the event head while it waits.
-  await Bun.sleep(300);
+  // Once the shared report waits on the lender's row, it must not hold the event head while it waits.
+  await until("the shared report waits on a row lock", async () => (await s.w.q("select 1 from pg_locks where not granted")).length > 0);
   release();
   await Promise.all([other, shared]);
   expect(await s.status("sgn-borrow")).toEqual({ status: "connected", problem: null });

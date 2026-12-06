@@ -340,9 +340,11 @@ export async function startCore(
     await syncSubscribers(store, host.registry.ws, host);
     if (!runSources || !schemaDeps || deps.sources) return;
     for (const [k, s] of sourceList) if (changed.includes(s.module)) sourceList.delete(k);
+    // A summon reaction stays only where it is one of this start's kernel receipts; a new one joins at the next start.
     for (const l of await hostSources(host, schemaDeps, host.registry.ws, changed)) {
       const { summon, ...rest } = l;
-      sourceList.set(l.decl.name, summon && !reactionAllowed(host, l) ? rest : l);
+      const receipt = summon && systemTools.some((t) => t.connection === l.connection && t.tool === summon.react);
+      sourceList.set(l.decl.name, receipt ? l : rest);
     }
   };
   const router = startRouter({ ...work, store, summonOf, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE) });

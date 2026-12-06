@@ -10,10 +10,15 @@ import type { Store } from "../store/index.ts";
 export async function startModuleConvergence(store: Store, host: ModuleHost, changed: (modules: string[]) => Promise<void>) {
   let running: Promise<void> = Promise.resolve();
   let closed = false;
+  // Modules started or stopped whose subscriptions and sources are not updated yet: kept until `changed` succeeds.
+  const owed = new Set<string>();
   const pass = async () => {
     if (closed) return;
-    const names = await host.converge();
-    if (names.length) await changed(names);
+    for (const n of await host.converge()) owed.add(n);
+    if (!owed.size) return;
+    const names = [...owed];
+    await changed(names);
+    for (const n of names) owed.delete(n);
   };
   const kick = (): Promise<void> => {
     running = running.then(pass).catch((err: unknown) => console.error("modhost: converging the modules on their revisions failed", err));
