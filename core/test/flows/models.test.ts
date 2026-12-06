@@ -139,8 +139,8 @@ describe("models: the OpenRouter provider", () => {
       kinds.push(e instanceof ModelError ? e.kind : "none");
     }
     expect(kinds).toEqual(["quota", "auth", "transient", "transient", "transient"]);
-    // The answer with a generation id began: it is never released.
-    expect(p.log).toEqual(["release", "release", "release", "release"]);
+    // The answer with a generation id began: it is stamped for the true-up and never released.
+    expect(p.log).toEqual(["release", "release", "release", "release", "stamp:gen-9"]);
   });
 
   test("an in-band failure after the answer opened is classified and never released", async () => {
@@ -150,6 +150,24 @@ describe("models: the OpenRouter provider", () => {
     const e = await errorOf(models, req("~deepseek/deepseek-flash-latest"), p.x);
     expect(e instanceof ModelError ? e.kind : "none").toBe("quota");
     expect(p.log).toEqual(["stamp:gen-7"]);
+  });
+
+  test("a generation id seen only in the stream is stamped before its text, and missing usage is no cost", async () => {
+    const { or, models } = setup();
+    or.reply({ events: [{ type: "response.created", response: { id: "gen-55" } }, { type: "response.output_text.delta", delta: "hi" }, { type: "response.completed", response: { status: "completed" } }] });
+    const p = ports();
+    const r = await models.turn(req("~deepseek/deepseek-flash-latest"), p.x);
+    expect(p.log).toEqual(["stamp:gen-55", "text:hi"]);
+    expect(r.receipt.generationId).toBe("gen-55");
+    expect(r.receipt.costUsd).toBeUndefined();
+  });
+
+  test("a refused connection releases the reservation", async () => {
+    const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "k" }, upstream: "http://127.0.0.1:1" })], active: () => undefined, log: () => undefined });
+    stop.push(async () => models.close());
+    const p = ports();
+    expect(await errorOf(models, req("m"), p.x)).toBeInstanceOf(ModelError);
+    expect(p.log).toEqual(["release"]);
   });
 
   test("estimate bounds output to the room", async () => {

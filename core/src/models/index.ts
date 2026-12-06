@@ -1,7 +1,7 @@
 import { COLD_PRICE, MIN_OUTPUT, createPriceCache, type PriceCache } from "./prices.ts";
 import { buildRequest } from "./request.ts";
 import { agentPick, resolveId } from "./roles.ts";
-import { StreamCut, StreamFailure, readStream } from "./stream.ts";
+import { GENERATION, StreamCut, StreamFailure, readStream } from "./stream.ts";
 import {
   ModelError,
   type AgentModels,
@@ -44,7 +44,6 @@ export type {
 /** Ported from the gateway: a stream silent this long, before or after its first event, is cut as `transient`. */
 const STREAM_IDLE_MS = 120_000;
 const REFRESH_MS = 3_600_000;
-const GENERATION = /^gen-[\w-]{1,190}$/;
 
 type TurnPorts = {
   signal: AbortSignal;
@@ -78,6 +77,9 @@ type ModelsOptions = {
 };
 
 class IdleCut extends Error {}
+
+const UNCONNECTED = new Set(["ConnectionRefused", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "FailedToOpenSocket"]);
+const unconnected = (e: unknown) => e instanceof Error && "code" in e && typeof e.code === "string" && UNCONNECTED.has(e.code);
 
 export function createModels(o: ModelsOptions): Models {
   const caches = new Map<string, PriceCache>(o.providers.map((p) => [p.id, createPriceCache(p, o.log)]));
@@ -125,24 +127,36 @@ export function createModels(o: ModelsOptions): Models {
       try {
         res = await p.send(body, { signal, affinity });
       } catch (e) {
-        // Nothing reached the vendor (no connection), so no generation can bill: the reservation is released.
-        if (!signal.aborted) await x.release();
+        // Only a refused connection proves nothing reached the vendor; any other transport failure keeps the hold.
+        if (!signal.aborted && unconnected(e)) await x.release();
         throw e;
       }
       poke();
       const header = res.headers.get("x-generation-id") ?? "";
       const gen = GENERATION.test(header) ? header : undefined;
+      if (gen) await x.stamp(gen);
       if (!res.ok) {
         const text = await res.text().catch(() => "");
         if (!gen) await x.release();
         const c = p.classify(res.status, text);
         throw new ModelError(c.kind, c.message, c.resetAt);
       }
-      if (gen) await x.stamp(gen);
       if (!res.body) throw new ModelError("transient", "the model call answered without a body");
-      const s = await readStream(res.body, { model: r.model, onBytes: poke, ...(x.onText ? { onText: x.onText } : {}) });
-      const costUsd = s.costUsd ?? costOf(prices, r.model, s.tokens);
-      const receipt: Receipt = { model: s.model, tokens: s.tokens, ...(gen ? { generationId: gen } : {}), ...(costUsd === undefined ? {} : { costUsd }) };
+      let streamGen: string | undefined;
+      const s = await readStream(res.body, {
+        model: r.model,
+        onBytes: poke,
+        generation: async (id) => {
+          if (gen) return;
+          streamGen = id;
+          await x.stamp(id);
+        },
+        ...(x.onText ? { onText: x.onText } : {}),
+      });
+      const generationId = gen ?? streamGen;
+      // No usage reported means the cost is unknown: the reservation's estimate stands, never a zero.
+      const costUsd = s.costUsd ?? (s.usage ? costOf(prices, r.model, s.tokens) : undefined);
+      const receipt: Receipt = { model: s.model, tokens: s.tokens, ...(generationId ? { generationId } : {}), ...(costUsd === undefined ? {} : { costUsd }) };
       return { value: s.turn, receipt };
     } catch (e) {
       if (e instanceof ModelError) throw e;

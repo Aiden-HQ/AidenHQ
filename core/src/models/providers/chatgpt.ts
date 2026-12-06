@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { CatalogModel, Classified, Item, Picks, Provider, RequestBody } from "../types.ts";
-import { RefreshError, accountHeaders, createRefresher, read, same, usable, type TokenPorts, type TokenSet } from "./chatgpt-tokens.ts";
+import { AccountChanged, RefreshError, accountHeaders, createRefresher, read, same, usable, type TokenPorts, type TokenSet } from "./chatgpt-tokens.ts";
 
 const API = "https://chatgpt.com/backend-api/codex";
 // Fields the Codex backend rejects, plus OpenRouter's own.
@@ -21,8 +21,6 @@ const priceOf = (id: string): CatalogModel => ({ id, ...(/-luna(-|$)/.test(id) ?
 
 const json = (status: number, code: string, message: string) =>
   new Response(JSON.stringify({ error: { code, message } }), { status, headers: { "content-type": "application/json" } });
-/** A refresh that returned another account: the request is never sent on it. */
-class AccountChanged extends Error {}
 
 const Part = z.looseObject({ text: z.string().optional() });
 const InputItem = z.looseObject({ role: z.string().optional(), type: z.string().optional(), content: z.union([z.string(), z.array(Part)]).optional() });
@@ -68,10 +66,11 @@ function classifyChatGPT(status: number, text: string, now: number): Classified 
   }
   const p = ErrBody.safeParse(raw);
   const j = p.success ? p.data : {};
-  const e = ("error" in j ? j.error : undefined) ?? ("response" in j ? j.response?.error : undefined) ?? j;
+  const detail = "detail" in j ? ErrFields.safeParse(j.detail) : undefined;
+  const e = ("error" in j ? j.error : undefined) ?? ("response" in j ? j.response?.error : undefined) ?? (detail?.success ? detail.data : undefined) ?? j;
   const code = String(e.code ?? e.type ?? "");
-  const detail = "detail" in j ? j.detail : undefined;
-  const message = String(e.message ?? detail ?? (text.slice(0, 200) || `ChatGPT answered ${status}`)).slice(0, 500);
+  const said = typeof e.message === "string" ? e.message : "detail" in j && typeof j.detail === "string" ? j.detail : "";
+  const message = (said || text.slice(0, 200) || `ChatGPT answered ${status}`).slice(0, 500);
   const resets = Number(e.resets_at) > 0 ? Number(e.resets_at) * 1000 : Number(e.resets_in_seconds) > 0 ? now + Number(e.resets_in_seconds) * 1000 : 0;
   const resetAt = resets ? { resetAt: new Date(resets).toISOString() } : {};
   if (code === "usage_limit_reached" || code === "quota" || (status === 429 && resets)) {

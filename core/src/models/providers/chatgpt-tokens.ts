@@ -112,6 +112,7 @@ export function tokenSet(raw: unknown, now: number, prior?: TokenSet): TokenSet 
 }
 
 const TERMINAL = new Set(["invalid_grant", "invalid_token", "invalid_request", "refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated"]);
+export class AccountChanged extends Error {}
 export class RefreshError extends Error {
   readonly terminal: boolean;
   constructor(terminal: boolean, message: string) {
@@ -158,6 +159,8 @@ export function createRefresher(o: TokenPorts): (stale: string) => Promise<Token
       }
       throw new RefreshError(false, `the token refresh answered ${r.status}`);
     }
+    // A refresh answered for another workspace or member is never saved: this login stays as it was.
+    if (!same(next, t)) throw new AccountChanged("the ChatGPT refresh answered for another account");
     write(o.store, next);
     return next;
   };

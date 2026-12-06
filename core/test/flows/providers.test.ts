@@ -105,6 +105,8 @@ describe("models: ChatGPT and Claude providers", () => {
     const p = ports();
     expect(await kindOf(w.models, req("gpt-6-luna", ""), p.x)).toBe("transient");
     expect(w.codex.requests.some((r) => r.path === "/oauth/token")).toBe(true);
+    // The other account's tokens were never saved: the login is still the original one.
+    expect(w.store.v.get("chatgpt_tokens")).toContain('"account_id":"acct-1"');
     expect(w.codex.requests.filter((r) => r.path === "/responses")).toHaveLength(0);
     expect(p.log).toEqual(["release"]);
   });

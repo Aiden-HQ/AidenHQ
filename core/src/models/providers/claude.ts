@@ -21,7 +21,7 @@ export const CLAUDE_PICKS: Picks = {
 const TERMS = "Runs under your own plan's terms; zero data retention applies only to OpenRouter.";
 const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 const effortOf = (e: unknown) => (e === "minimal" || e === "none" ? "low" : typeof e === "string" && EFFORTS.has(e) ? e : undefined);
-/** A process silent (no stream line) this long is cut; no call, its repair included, runs longer than CALL_MS. */
+/** A process silent (no stream line) this long is cut; no call runs longer than CALL_MS. */
 export const STALL_MS = 180_000;
 export const CALL_MS = 20 * 60_000;
 const BOX_DOWN = /No such container|is not running/i;
@@ -277,19 +277,16 @@ export function createClaude(o: ClaudePorts): Provider {
       warmShape = shape;
       if (slot && slot.key !== shapeKey(shape)) drop();
     }
-    let streamed = false;
-    const text = (t: string) => {
-      if (t) {
-        streamed = true;
-        onText(t);
-      }
-    };
     const end = Date.now() + CALL_MS;
+    const live = () => {
+      if (signal.aborted) throw new ClaudeError("transient", "the call was cut off");
+    };
     const once = (content: Block[], p: Proc) => {
       const fin = ask.tools.length ? finalStreamer() : undefined;
-      return drive(p, content, { signal, end, stallMs, ...(fin ? { onJson: (f: string) => text(fin(f)) } : { onText: text }) });
+      return drive(p, content, { signal, end, stallMs, ...(fin ? { onJson: (f: string) => onText(fin(f)) } : { onText }) });
     };
     const fresh = async (s: Shape, content: Block[]): Promise<Done> => {
+      live();
       const p = proc(spawn(s), o.now());
       try {
         return await once(content, p);
@@ -297,34 +294,18 @@ export function createClaude(o: ClaudePorts): Provider {
         // The launcher stops the box while another provider runs: start it and try once more.
         if (!(e instanceof ClaudeError) || !BOX_DOWN.test(e.message)) throw e;
         await o.startBox();
+        live();
         return once(content, proc(spawn(s), o.now()));
       }
     };
+    live();
     const taken = take(shape);
     if (taken) fill();
-    let content = userContent(ask);
-    const first = taken ? await once(content, taken) : await fresh(shape, content);
-    let done = first;
-    let ans = readAnswer(ask, first);
-    if ("invalid" in ans) {
-      // One repair turn within what is left of the reserved output, unless text already went out. Both turns are billed.
-      const room = shape.maxOutput - first.output;
-      if (streamed || room < 1024) throw new Invalid(`Claude's answer wasn't valid: ${ans.invalid}`, first);
-      o.log("claude: invalid envelope, one repair turn", { why: ans.invalid });
-      const [head, ...rest] = content;
-      const lead = head?.type === "text" ? head.text : "";
-      content = [{ type: "text", text: `${lead}\n\nYour last reply wasn't valid: ${ans.invalid}. Reply again, following <reply>.` }, ...rest];
-      let second: Done;
-      try {
-        second = await fresh({ ...shape, maxOutput: room }, content);
-      } catch (e) {
-        if (e instanceof ClaudeError && e.kind !== "transient") throw e;
-        throw new Invalid(`Claude's repair failed: ${e instanceof Error ? e.message : String(e)}`, first);
-      }
-      done = { ...second, input: first.input + second.input, cached: first.cached + second.cached, output: first.output + second.output, cost: first.cost + second.cost };
-      ans = readAnswer(ask, second);
-      if ("invalid" in ans) throw new Invalid(`Claude's answer wasn't valid after one repair: ${ans.invalid}`, done);
-    }
+    const content = userContent(ask);
+    const done = taken ? await once(content, taken) : await fresh(shape, content);
+    const ans = readAnswer(ask, done);
+    // The loop's own corrective call (with its own reservation) answers an invalid envelope.
+    if ("invalid" in ans) throw new Invalid(`Claude's answer wasn't valid: ${ans.invalid}`, done);
     fill();
     return { ans, done: { ...done, model: done.model || shape.model } };
   }
@@ -348,7 +329,8 @@ export function createClaude(o: ClaudePorts): Provider {
       const model = parsed.shape.model;
       const enc = new TextEncoder();
       const cut = new AbortController();
-      x.signal.addEventListener("abort", () => cut.abort(), { once: true });
+      if (x.signal.aborted) cut.abort();
+      else x.signal.addEventListener("abort", () => cut.abort(), { once: true });
       let ctl: ReadableStreamDefaultController<Uint8Array> | undefined;
       const stream = new ReadableStream<Uint8Array>({
         start(c) {

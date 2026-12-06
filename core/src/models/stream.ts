@@ -20,6 +20,7 @@ const Usage = z.looseObject({
   cost: z.number().optional(),
 });
 const Done = z.looseObject({
+  id: z.string().optional(),
   model: z.string().optional(),
   status: z.string().optional(),
   output: z.array(ItemSchema).optional(),
@@ -43,7 +44,9 @@ const FnCall = z.looseObject({
   arguments: z.string().optional(),
 });
 
-type StreamResult = { turn: Turn; model: string; tokens: Tokens; costUsd?: number };
+type StreamResult = { turn: Turn; model: string; tokens: Tokens; costUsd?: number; usage: boolean };
+
+export const GENERATION = /^gen-[\w-]{1,190}$/;
 
 const eventData = (raw: string) =>
   raw
@@ -55,7 +58,7 @@ const eventData = (raw: string) =>
 /** Reads one Responses SSE stream to its end; `onBytes` sees every chunk (the idle cut), `onText` every text delta. */
 export async function readStream(
   body: ReadableStream<Uint8Array>,
-  o: { model: string; onBytes(): void; onText?: (d: string) => void },
+  o: { model: string; onBytes(): void; onText?: (d: string) => void; generation: (id: string) => Promise<void> },
 ): Promise<StreamResult> {
   let text = "";
   let model = o.model;
@@ -65,6 +68,9 @@ export async function readStream(
   const output: Item[] = [];
   const tokens: Tokens = { input: 0, cached: 0, output: 0 };
   let costUsd: number | undefined;
+  let reported = false;
+  let gen: string | undefined;
+  let stamped = false;
 
   const handle = (data: string) => {
     if (!data || data === "[DONE]") return;
@@ -77,6 +83,7 @@ export async function readStream(
     const parsed = Event.safeParse(raw);
     if (!parsed.success) return;
     const e = parsed.data;
+    if (!gen && e.response?.id && GENERATION.test(e.response.id)) gen = e.response.id;
     if (e.type === "response.output_text.delta" && typeof e.delta === "string") {
       text += e.delta;
       o.onText?.(e.delta);
@@ -93,6 +100,7 @@ export async function readStream(
     if (e.type === "response.incomplete" || r.status === "incomplete") incomplete = r.incomplete_details?.reason || "the answer was cut off";
     // A stream that sent no output_item.done events still carries the whole output here.
     if (!output.length && r.output) output.push(...r.output);
+    reported = Boolean(r.usage);
     const u = r.usage ?? {};
     const cached = u.input_tokens_details?.cached_tokens ?? 0;
     tokens.input = Math.max(0, (u.input_tokens ?? 0) - cached);
@@ -111,7 +119,14 @@ export async function readStream(
       buf += r.done ? dec.decode() : dec.decode(r.value, { stream: true });
       const events = buf.split(/\r?\n\r?\n/);
       buf = r.done ? "" : (events.pop() ?? "");
-      for (const ev of events) handle(eventData(ev));
+      for (const ev of events) {
+        handle(eventData(ev));
+        // A generation id first seen in an event is stamped before any later event is handled.
+        if (gen && !stamped) {
+          stamped = true;
+          await o.generation(gen);
+        }
+      }
       if (r.done || done) break;
     }
   } finally {
@@ -136,5 +151,5 @@ export async function readStream(
     : calls.length
       ? { kind: "calls", text, calls, output }
       : { kind: "final", text, output };
-  return { turn, model, tokens, ...(costUsd === undefined ? {} : { costUsd }) };
+  return { turn, model, tokens, usage: reported, ...(costUsd === undefined ? {} : { costUsd }) };
 }
