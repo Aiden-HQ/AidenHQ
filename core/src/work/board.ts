@@ -140,3 +140,14 @@ export async function seen(w: W, user: UserId, position: bigint): Promise<{ ok: 
   );
   return { ok: true };
 }
+
+// A Get started step the user set aside (or brought back); the model step can't be skipped.
+export async function skipStep(w: W, user: UserId, step: "teammate" | "reach", skipped: boolean): Promise<{ ok: true } | Refusal> {
+  if (!(await ownUser(w, user))) return refuse("not_found", "no such user");
+  await w.tx.query(
+    `insert into core.get_started (workspace_id, user_id, skipped) values ($1, $2, case when $4 then array[$3] else '{}' end)
+     on conflict (workspace_id, user_id) do update set skipped = case when $4 then array(select distinct unnest(core.get_started.skipped || $3::text)) else array_remove(core.get_started.skipped, $3::text) end`,
+    [w.ws, user, step, skipped],
+  );
+  return { ok: true };
+}

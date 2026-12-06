@@ -60,7 +60,7 @@ test("/ready is held, then held prepared, then ready", async () => {
   let held = true;
   const http = startHttp({ port: 0, held: () => held });
   stops.push(() => http.stop());
-  mountLifecycle(http, lc);
+  mountLifecycle(http, lc, { install: "install-1" });
   http.route("POST", "/webhook", () => Response.json({ ok: true }));
   const status = async (path: string, method = "GET") => {
     const r = await fetch(`${http.url}${path}`, { method });
@@ -80,7 +80,7 @@ test("/ready is held, then held prepared, then ready", async () => {
   void lc.whenOpen();
   await until("open", async () => lc.isOpen() || undefined, 2_000);
   held = false;
-  expect(await status("/ready")).toEqual([200, "aidenhq-ready r1"]);
+  expect(await status("/ready")).toEqual([200, "aidenhq-ready r1 install-1"]);
   expect(await probeReady(http.url, "ready")).toBe(true);
   expect(await status("/webhook", "POST")).toEqual([200, '{"ok":true}']);
 });

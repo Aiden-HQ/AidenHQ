@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { effectKey, handler, isEngineControl, type Handler, type StepCtx } from "../engine/index.ts";
+import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
 import { AgentId, AttemptId, Authority, Input, TaskId, type Actor, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { admit, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -19,6 +19,7 @@ import {
   enqueue,
   lockQuestions,
   remind,
+  wake,
   notice,
   recordEffect,
   RequesterRow,
@@ -52,7 +53,9 @@ export type AttemptCtx = {
   close(name: string, task: TaskId, status: "done" | "cancelled"): Promise<void>;
   createTask(name: string, b: Omit<NewTask, "parent">): Promise<TaskId>;
   // A self-task under `on` (default this task), due at `due`, that reports the note there and closes itself.
-  remind(name: string, b: { due: Date; note: string; body?: string; on?: TaskId; check?: TaskId }): Promise<TaskId>;
+  remind(name: string, b: { due: Date; note: string; body: string; on?: TaskId; check: TaskId }): Promise<TaskId>;
+  // A timed wake of this task: at `due` its agent runs again on it with the note as input.
+  wake(name: string, b: { due: Date; note: string }): Promise<void>;
   assign(name: string, task: TaskId, to: AgentId): Promise<void>;
   ask(name: string, question: string): Promise<{ reply: string } | "expired">;
   sleepUntil(name: string, at: Date): Promise<void>;
@@ -122,7 +125,7 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   if (before.rows[0]?.live_run === ref.attempt) {
     const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
     const body = { kind: "child.failed", child: ref.task, why };
-    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { notice: "alert", text: `A task failed: ${String(why).slice(0, 1000)}` }, by: actor, authority: ref.authority, noticeDirectOwner: true });
+    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text: `A task failed: ${String(why).slice(0, 1000)}` }, by: actor, authority: ref.authority, noticeDirectOwner: true });
   }
   // A5/P4 runs only after the engine's last retry, so the failure reply is posted once per failed attempt.
   const reply = state === "failed" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
@@ -230,8 +233,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             local(`createTask:${name}`, (w) => createTask(w, { ...b, parent: i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`) })),
           remind: (name, b) =>
             local(`remind:${name}`, (w) =>
-              remind(w, { agent: i.agent, parent: b.on ?? i.task, due: b.due, note: b.note, ...(b.body ? { body: b.body } : {}), ...(b.check ? { check: b.check } : {}), by: actor, authority: ref.authority, key: effectKey(i.item, `remind:${name}`), item: i.item }),
+              remind(w, { agent: i.agent, parent: b.on ?? i.task, due: b.due, note: b.note, body: b.body, check: b.check, by: actor, authority: ref.authority, key: effectKey(i.item, `remind:${name}`), item: i.item }),
             ),
+          wake: (name, b) => local(`wake:${name}`, (w) => wake(w, { agent: i.agent, task: i.task, due: b.due, note: b.note, sender: actor, authority: ref.authority, key: effectKey(i.item, `wake:${name}`) })),
           assign: async (name, task, to) =>
             void (await local(`assign:${name}`, async (w) => {
               const k = key(`assign:${name}`);
@@ -262,7 +266,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           ask: (name, question) => ask(name, question),
           origKey: ctx.origKey,
           async waitOn(name, o) {
-            const wait = `${ctx.origKey}:${o.kind}:${name}`;
+            const wait = waitName(ctx.origKey, o.kind, name);
             const stored = (w: W) => w.tx.query("select payload from core.wait_results where workspace_id = $1 and wait = $2", [w.ws, wait]).then((r) => r.rows[0]?.payload);
             await local(`wait:${o.kind}:${name}`, (w) =>
               w.tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2", [w.ws, ref.attempt, JSON.stringify({ kind: o.kind, name: wait, expires_at: o.expiresAt })]),
@@ -293,7 +297,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
 
         // A2 then the reply wait; the answer lives in core.wait_results, so a retry or successor of the item finds it.
         const ask = async (name: string, question: string): Promise<{ reply: string } | "expired"> => {
-          const wait = `${ctx.origKey}:reply:${name}`;
+          const wait = waitName(ctx.origKey, "reply", name);
           const stored = (w: W) => w.tx.query("select payload from core.wait_results where workspace_id = $1 and wait = $2", [w.ws, wait]).then((r) => (r.rows[0] ? Result.parse(r.rows[0].payload) : undefined));
           const asked = Asked.parse(
             await ctx.step(`ask:${name}`, () =>
@@ -306,7 +310,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 if (claim.fresh) {
                   const asked = await comment(w, i.task, { body: question, by: actor });
                   const body = { kind: "child.needs", child: i.task, question };
-                  const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { notice: "decision", text: question.slice(0, 4000) }, by: actor, authority: ref.authority, noticeDirectOwner: false });
+                  const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { kind: "decision", text: question.slice(0, 4000) }, by: actor, authority: ref.authority, noticeDirectOwner: false });
                   rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
                   await recordEffect(w, k.key, asked, rec);
                 } else rec = AskRecord.parse(claim.result);

@@ -1,6 +1,7 @@
 import { defineModule, type HostApi, type PlanResult } from "@aidenhq/core-sdk";
 import { MANIFESTS } from "./app-manifests.ts";
 import { toSlackMrkdwn } from "./mrkdwn.ts";
+import { handle } from "./owner.ts";
 
 // The Slack bot's code on the new core: `slack_post` and `send_notice` are plans the kernel checks and sends over the
 // `slack_bot` connection (the pasted xoxb token), the owner's app is created by an owner write on `slack_config` (the
@@ -206,6 +207,10 @@ const TOOLS = {
 
 export default defineModule({
   hooks: { tools: () => TOOLS },
+  ops: {
+    // `subscriber:slack.<handler>`, the handler the `subscribes` entry names (the owner's presses, src/owner.ts).
+    subscriber: (rest, input, ctx) => handle(rest.startsWith("slack.") ? rest.slice("slack.".length) : rest, input, ctx),
+  },
   plans: {
     slack_bot: { slack_post: slackPost, send_notice: sendNotice },
     slack_config: { create_app: createApp },

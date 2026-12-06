@@ -16,6 +16,8 @@ const Step = z.discriminatedUnion("do", [
   z.object({ do: z.literal("lock") }),
   z.object({ do: z.literal("sleep"), ms: z.number() }),
   z.object({ do: z.literal("say"), text: z.string() }),
+  // Never returns and ignores every signal it is sent (a hung harness).
+  z.object({ do: z.literal("hang") }),
 ]);
 
 const OUT = process.env.AIDENHQ_OUT ?? "/aidenhq-out";
@@ -58,6 +60,7 @@ const harness: Harness = {
         chmodSync(join(OUT, "checkpoint"), 0o555);
       } else if (s.do === "ready") writeFileSync(join(OUT, "ready"), "1");
       else if (s.do === "say") final = s.text;
+      else if (s.do === "hang") await new Promise(() => undefined);
       else {
         await new Promise((r) => setTimeout(r, Math.min(s.ms, Math.max(0, o.deadline.getTime() - Date.now()))));
         if (Date.now() >= o.deadline.getTime()) return { exit: "timeout", final, session };

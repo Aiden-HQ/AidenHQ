@@ -1,32 +1,22 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { read } from "../events/index.ts";
+import { NOTICE_EVENT, NOTICE_KINDS, OwnerNotice, read } from "../events/index.ts";
 import { TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { serialPass } from "../work/index.ts";
 import type { ToolCall, ToolResult } from "../writes/index.ts";
 
 // Owner notices ([R:core.writes-through-executor], [R:design.event-log]): whatever tells the owner something appends a
-// `notice.owner` event; this module follows the log and gives each one a `core.notices` row, the dedupe record, the
+// `notice.owner` event through `recordNotice`; this module follows the log and gives each one a `core.notices` row, the dedupe record, the
 // delivery queue and the ledger in one. A notice is committed with its channel order before any channel is tried; each
 // try is a kernel-composed system write of that channel's `send` tool, so a try is recorded, keyed and reconciled like
 // every vendor write, and a restart re-files the same try instead of sending again. The first channel that delivers
 // wins, a failure moves on, an unknown outcome stops (never a second channel for an uncertain first), and a notice every
-// channel failed waits and retries with backoff until one delivers. Routine notices (`done`, `fyi`) wait for the owner's
+// channel failed waits and retries with backoff until one delivers. Routine notices (`done`, `info`) wait for the owner's
 // 9:00 digest instead; the channel the owner last wrote from goes first.
 
-const NOTICE_KINDS = ["decision", "done", "fyi", "alert", "report"] as const;
 type NoticeKind = (typeof NOTICE_KINDS)[number];
-/** The body every `notice.owner` event carries (beside any fields of its own): what the owner reads, and how urgent. */
-// `questions`: options the owner may pick from, which a channel may render (one-tap answers are a later lane's).
-export const NoticeBody = z.object({
-  notice: z.enum(NOTICE_KINDS),
-  text: z.string().trim().min(1).max(4000),
-  dedupe_key: z.string().min(1).max(200).optional(),
-  questions: z.array(z.string().trim().min(1).max(200)).min(1).max(5).optional(),
-});
-export type NoticeBody = z.infer<typeof NoticeBody>;
-type Notice = NoticeBody & { source: string; task?: TaskId };
+type Notice = OwnerNotice & { source: string; task?: TaskId };
 /** A channel module's notice transport: its connection's declared `channel.send` tool. */
 export type Channel = { module: string; connection: string; tool: string; silent: boolean };
 /** A notice transport, and whether its connection can send now. */
@@ -62,7 +52,7 @@ const DIGEST_HOUR = 9;
 const DIGEST_MAX = 3000;
 const LINE_MAX = 300;
 /** The kinds that wait for the digest; a decision, an alert and a scheduled report go at once. */
-const ROUTINE: readonly NoticeKind[] = ["done", "fyi"];
+const ROUTINE: readonly NoticeKind[] = ["done", "info"];
 /** The `channels` setting's default (owner-channel's notify_transports), when it holds no list. */
 const DEFAULT_CHANNELS = ["slack", "channel-telegram", "channel-push", "whatsapp"];
 
@@ -105,21 +95,21 @@ function ownerClock(zone: string, at: Date): { date: string; hour: number } {
 export function createNotices(d: Deps) {
   const now = d.now ?? (() => new Date());
 
-  // Records a notice once per source: queued for delivery, held for the digest (routine), muted (an fyi while the owner
+  // Records a notice once per source: queued for delivery, held for the digest (routine), muted (an info notice while the owner
   // mutes them) or a duplicate (the same key, by default the same words about the same task, within 10 minutes).
   async function record(tx: Tx, n: Notice, last: string | null, all: Channel[]): Promise<void> {
     const key = n.dedupe_key ?? sha256(`${n.task ?? ""}\n${n.text}`);
     // One writer per key at a time, so two notices with the same words can't both pass the dedupe.
     await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`core.notices:${d.ws}:${key}`]);
-    const muted = n.notice === "fyi" && d.setting("notify_fyi") === "mute";
+    const muted = n.kind === "info" && d.setting("notify_fyi") === "mute";
     const dup = !muted && (await tx.query("select 1 from core.notices where workspace_id = $1 and dedupe_key = $2 and state in ('queued', 'delivered', 'unknown', 'digest', 'digested') and created_at > $3", [d.ws, key, new Date(now().getTime() - DEDUPE_MS)])).rowCount !== 0;
     // A notice with options waits for no digest: the owner is asked something.
-    const routine = ROUTINE.includes(n.notice) && !n.questions;
+    const routine = ROUTINE.includes(n.kind) && !n.questions;
     const state = muted ? "muted" : dup ? "duplicate" : routine ? "digest" : "queued";
-    const order = channelOrder(d.setting("channels"), all, n.notice, last).map((c) => c.module);
+    const order = channelOrder(d.setting("channels"), all, n.kind, last).map((c) => c.module);
     await tx.query(
       `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (workspace_id, source) do nothing`,
-      [d.ws, n.source, n.task ?? null, n.notice, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order],
+      [d.ws, n.source, n.task ?? null, n.kind, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order],
     );
   }
 
@@ -137,12 +127,12 @@ export function createNotices(d: Deps) {
       if (gap) console.error(`notify: events up to ${prunedThrough} were pruned before the notice intake read them`);
       for (const e of rows) {
         if (e.actor.kind === "connector" && e.actor.attestedOwner) last = d.moduleOf(e.actor.connection) ?? last;
-        // Only the kernel's own producers tell the owner something; a module's event of that kind is not a notice.
-        if (e.kind !== "notice.owner" || e.source !== "core") continue;
-        const b = NoticeBody.safeParse(e.body);
-        // A producer that wrote no notice body is a bug in that producer: say so, and keep the queue moving.
+        // Only `recordNotice` writes this kind (the event log refuses it from anything else), so every one is a notice.
+        if (e.kind !== NOTICE_EVENT) continue;
+        const b = OwnerNotice.safeParse(e.body);
         if (!b.success) console.error(`notify: event ${e.position} (${e.source}) is not a notice: ${b.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
-        else await record(tx, { ...b.data, source: `event:${e.position}`, ...(e.taskId ? { task: e.taskId } : {}) }, last, all);
+        // Keyed by the id the recorder gave it, so the notice is the same one however often it was handed over.
+        else await record(tx, { ...b.data, source: `${e.source}:${e.sourceId}`, ...(e.taskId ? { task: e.taskId } : {}) }, last, all);
       }
       const end = rows.at(-1)?.position;
       const to = end !== undefined && end > prunedThrough ? end : gap ? prunedThrough : end;

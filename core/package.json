@@ -7,7 +7,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check": "bun run typecheck",
-    "test": "bun test --timeout 30000 ./test/flows/ ./test/updater/",
+    "test": "bun test --timeout 30000 ./test/flows/ ./test/updater/ ./modules/",
     "db": "docker compose -f compose.dev.yaml up -d --wait",
     "dev:board": "bun scripts/dev-board.ts",
     "test:restart": "bun test --timeout 120000 ./test/restart/",
@@ -31,6 +31,7 @@
     "better-auth": "1.7.28",
     "croner": "11.0.1",
     "eventsource-parser": "3.1.1",
+    "graphql": "17.1.0",
     "openid-client": "6.9.1",
     "pg": "8.23.1",
     "postal-mime": "4.2.1",

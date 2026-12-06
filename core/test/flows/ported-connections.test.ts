@@ -46,7 +46,7 @@ test("every ported connection module loads and publishes its tools and connectio
     "primer.primer_create_document": "content", "primer.primer_add_version": "content", "primer.primer_reply_to_thread": "body", "primer.primer_create_thread": "body",
     "microsoft_365.outlook_send": "body", "microsoft_365.calendar_create_event": "description", "microsoft_365.calendar_update_event": "description",
     "github.github_issue_comment": "body", "github.github_issue_create": "body", "github.github_pr_review": "body", "github.github_pr_thread_reply": "body", "github.github_product_issue": "body",
-    "telegram_account.telegram_save_draft": "text", "telegram_account.telegram_send": "text", "telegram_account.telegram_reply": "text", "telegram_account.telegram_edit_own": "text",
+    "telegram_account.telegram_send": "text", "telegram_account.telegram_reply": "text", "telegram_account.telegram_edit_own": "text",
     "whatsapp_account.whatsapp_send": "text", "whatsapp_account.whatsapp_reply": "text", "whatsapp_account.whatsapp_edit_own": "text",
   });
   const status = Object.fromEntries((await h.q("select name, status from core.connections where module = any($1)", [PORTED])).map((r) => [String(r.name), String(r.status)]));
@@ -75,6 +75,17 @@ test("a tenant address is a setting: unset sends nothing, set reaches the vendor
     await h.host.settingsChanged();
     const seen = await h.q("select tools_seen from core.connections where name = 'glean'");
     expect(JSON.stringify(seen[0]?.tools_seen)).toContain("search");
+    // Signed in at this address; moved to another, the saved token can't be used there, and the record says so.
+    await h.host.credentials.put("glean", "default", { access_token: "token-not-real" });
+    const status = async () => (await h!.q("select status, last_ok_at from core.connections where name = 'glean'"))[0];
+    expect(await status()).toMatchObject({ status: "connected" });
+    address = `${vendor.url}/moved`;
+    await h.host.settingsChanged();
+    expect(await status()).toMatchObject({ status: "needs_connect", last_ok_at: expect.any(Date) });
+    // Moved back: the saved token fits again, and the connection is connected again with no new sign-in.
+    address = vendor.url;
+    await h.host.settingsChanged();
+    expect(await status()).toMatchObject({ status: "connected" });
   } finally {
     await vendor.close();
   }

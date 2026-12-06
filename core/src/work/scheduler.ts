@@ -8,7 +8,7 @@ import type { Store } from "../store/index.ts";
 import { end } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
 import { plan } from "./board.ts";
-import { applyPending, authorityFor, createTask, emit, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, authorityFor, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
 
 const DAY = 86_400_000;
 const STALE_DAYS = 14;
@@ -146,8 +146,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
       `select workspace_id, agent_id, task_id from core.pending
        where live_run is null and revision > acked and due_at <= $1 and (failed_rev is null or revision > failed_rev)
          -- Agents already at max_parallel are skipped here so they never crowd the batch; the spawn rechecks under lock.
-         and (select count(*) from core.pending q join absurd.t_runs r on r.task_id::text = q.live_run
-              where q.workspace_id = core.pending.workspace_id and q.agent_id = core.pending.agent_id and r.state in ('pending', 'running'))
+         and (select count(*) from core.pending q join core.engine_runs r on r.run = q.live_run
+              where q.workspace_id = core.pending.workspace_id and q.agent_id = core.pending.agent_id and r.holds_slot)
              < (select max_parallel from core.agents g where g.workspace_id = core.pending.workspace_id and g.id = core.pending.agent_id)
        limit 500`,
       [now],
@@ -156,7 +156,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     // A run killed on its last engine try never reaches its handler's catch: settle it as failed (A6, P4) here.
     const orphans = await store.pool.query(
       `select p.workspace_id, p.agent_id, p.task_id, p.live_run from core.pending p
-       join absurd.t_runs t on t.task_id::text = p.live_run where t.state = 'failed' limit 500`,
+       join core.engine_runs t on t.run = p.live_run where t.outcome = 'failed' limit 500`,
     );
     for (const r of orphans.rows.map((x) => Orphan.parse(x))) {
       await inWs(r.workspace_id, async (w) => {
@@ -295,9 +295,17 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     if (o.owner) await partitionUpkeep(o.owner);
   };
 
+  // Timed wakes due now become input on their tasks, before the due pass starts runs.
+  const wakes = async () => {
+    const now = deps.now();
+    const { rows } = await store.pool.query("select workspace_id, key from core.wakes where due_at <= $1 order by due_at limit 500", [now]);
+    for (const r of rows.map((x) => z.object({ workspace_id: WorkspaceId, key: z.string() }).parse(x))) await inWs(r.workspace_id, (w) => fireWake(w, r.key, now));
+  };
+
   const loop = serialPass(
     "scheduler",
     async () => {
+      await wakes();
       await due();
       await schedules();
       if (Date.now() - lastStale >= 3_600_000) {

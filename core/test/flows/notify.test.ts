@@ -6,7 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import webpush from "web-push";
-import { append } from "../../src/events/index.ts";
+import { append, recordNotice, type OwnerNotice } from "../../src/events/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
 import type { TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
@@ -95,8 +95,8 @@ async function setChannels(x: HostWorld, modules: string[]) {
 }
 
 let n = 0;
-const notice = (x: HostWorld, body: Record<string, unknown>, task?: TaskId) =>
-  x.db.store.tx((tx) => append(tx, x.ws, { source: "core", sourceId: `n:${++n}`, kind: "notice.owner", actor: { kind: "system" }, ...(task ? { taskId: task } : {}), body }));
+const notice = (x: HostWorld, notice: OwnerNotice, task?: TaskId) =>
+  x.db.store.tx((tx) => recordNotice(tx, x.ws, { source: "core", key: `n:${++n}`, actor: { kind: "system" }, ...(task ? { task } : {}), notice }));
 const pass = async (x: HostWorld) => {
   const notices = x.core.notices;
   if (!notices) throw new Error("notices are not running");
@@ -109,13 +109,13 @@ test("notify falls through on failure and stops on unknown", async () => {
   const { x, v } = await world();
   // ch-a refuses (403: nothing happened), ch-b takes the request and drops the connection (it may have posted).
   v.state.answer = (r) => (r.path === "/ch-a" ? { status: 403, body: { error: "no" } } : r.path === "/ch-b" ? { drop: true } : { status: 200, body: {} });
-  await notice(x, { notice: "alert", text: "The build is red." });
+  await notice(x, { kind: "alert", text: "The build is red." });
   await pass(x);
   const [row] = await notices(x);
   expect([row?.state, row?.channel, paths()]).toEqual(["unknown", "ch-b", ["/ch-a", "/ch-b"]]);
   // A decision tries the silent channel last; nothing retries an unknown one.
   v.state.answer = (r) => (r.path === "/ch-s" ? { status: 200, body: {} } : { status: 403, body: {} });
-  await notice(x, { notice: "decision", text: "Ship it?", questions: ["Yes", "Not yet"] });
+  await notice(x, { kind: "decision", text: "Ship it?", questions: ["Yes", "Not yet"] });
   await pass(x);
   expect(paths()).toEqual(["/ch-a", "/ch-b", "/ch-a", "/ch-b", "/ch-s"]);
   expect((await notices(x)).map((r) => r.state)).toEqual(["unknown", "delivered"]);
@@ -125,11 +125,11 @@ test("identical text on two tasks reaches the owner twice", async () => {
   const { x } = await world();
   const agent = await x.agent("mailer");
   const [t1, t2] = [await x.task(agent), await x.task(agent)];
-  await notice(x, { notice: "alert", text: "Deploy finished." }, t1);
-  await notice(x, { notice: "alert", text: "Deploy finished." }, t2);
-  await notice(x, { notice: "alert", text: "Deploy finished." }, t1);
-  // A module's own event of the notice kind is not a notice: only the kernel's producers reach the owner.
-  await x.db.store.tx((tx) => append(tx, x.ws, { source: "ch-a", sourceId: "forged", kind: "notice.owner", actor: { kind: "system" }, body: { notice: "alert", text: "Forged." } }));
+  await notice(x, { kind: "alert", text: "Deploy finished." }, t1);
+  await notice(x, { kind: "alert", text: "Deploy finished." }, t2);
+  await notice(x, { kind: "alert", text: "Deploy finished." }, t1);
+  // Only the notice recorder writes a notice: a module's own event of that kind is refused.
+  await expect(x.db.store.tx((tx) => append(tx, x.ws, { source: "ch-a", sourceId: "forged", kind: "notice.owner", actor: { kind: "system" }, body: { kind: "alert", text: "Forged." } }))).rejects.toThrow("recordNotice");
   await pass(x);
   expect((await notices(x)).map((r) => r.state)).toEqual(["delivered", "delivered", "duplicate"]);
   expect(paths()).toEqual(["/ch-a", "/ch-a"]);
@@ -138,7 +138,7 @@ test("identical text on two tasks reaches the owner twice", async () => {
 test("a queued notice is delivered once a channel recovers", async () => {
   const { x, v } = await world();
   v.state.answer = () => ({ status: 403, body: {} });
-  await notice(x, { notice: "alert", text: "Backups are failing." });
+  await notice(x, { kind: "alert", text: "Backups are failing." });
   await pass(x);
   const [queued] = await notices(x);
   expect([queued?.state, queued?.attempts]).toEqual(["queued", 1]);
@@ -161,9 +161,9 @@ test("routine notices wait for the digest, and the owner's last channel goes fir
   await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
   // The owner wrote on ch-b (an attested message on its connection): it goes first from now on.
   await x.db.store.tx((tx) => append(tx, x.ws, { source: "test", sourceId: "owner-msg", kind: "message", actor: { kind: "connector", connection: "ch_b", externalId: "u1", attestedOwner: true }, body: {} }));
-  await notice(x, { notice: "done", text: "Report filed." });
-  await notice(x, { notice: "fyi", text: "A new release is out." });
-  await notice(x, { notice: "alert", text: "Disk is full." });
+  await notice(x, { kind: "done", text: "Report filed." });
+  await notice(x, { kind: "info", text: "A new release is out." });
+  await notice(x, { kind: "alert", text: "Disk is full." });
   await pass(x);
   expect((await notices(x)).map((r) => r.state)).toEqual(["digest", "digest", "delivered"]);
   expect(paths()).toEqual(["/ch-b"]);
@@ -183,7 +183,7 @@ test("slack and push deliver notices", async () => {
   const { x, v } = await world({ modules: ["slack"] });
   v.state.answer = () => ({ status: 200, body: { ok: true, ts: "1.2" } });
   // Not paired yet: Slack refuses the notice, so it waits.
-  await notice(x, { notice: "alert", text: "Prod is *down*." });
+  await notice(x, { kind: "alert", text: "Prod is *down*." });
   await pass(x);
   expect((await notices(x))[0]?.state).toBe("queued");
   await x.db.owner.pool.query('insert into "mod_slack".owner (user_id, channel) values ($1, $2)', ["U0OWNER1", "D0OWNER1"]);
@@ -197,12 +197,12 @@ test("slack and push deliver notices", async () => {
   // Slack's 200 with `"ok": false` is a refusal: nothing was posted, so the next channel gets it.
   await setChannels(x, ["slack", "ch-a"]);
   v.state.answer = (r) => (r.path === "/api/chat.postMessage" ? { status: 200, body: { ok: false, error: "channel_not_found" } } : { status: 200, body: {} });
-  await notice(x, { notice: "alert", text: "Still down." });
+  await notice(x, { kind: "alert", text: "Still down." });
   await pass(x);
   expect([(await notices(x))[1]?.state, (await notices(x))[1]?.channel]).toEqual(["delivered", "ch-a"]);
   // An `ok: false` Slack may have acted on (internal_error) is unknown: no second channel.
   v.state.answer = (r) => (r.path === "/api/chat.postMessage" ? { status: 200, body: { error: "internal_error", ok: false } } : { status: 200, body: {} });
-  await notice(x, { notice: "alert", text: "Down again." });
+  await notice(x, { kind: "alert", text: "Down again." });
   await pass(x);
   expect([(await notices(x))[2]?.state, (await notices(x))[2]?.channel]).toEqual(["unknown", "slack"]);
 
@@ -216,7 +216,7 @@ test("slack and push deliver notices", async () => {
     await x.q("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth) values ($1, $2, $3, $4, $5)", [x.ws, id, `${v.url}/push/${id}`, ua.getPublicKey().toString("base64url"), randomBytes(16).toString("base64url")]);
   }
   v.state.answer = (r) => (r.path === "/push/laptop" ? { status: 410, body: {} } : { status: 201, body: {} });
-  await notice(x, { notice: "decision", text: "Approve the deploy?" });
+  await notice(x, { kind: "decision", text: "Approve the deploy?" });
   await pass(x);
   expect((await notices(x))[3]?.state).toBe("delivered");
   const pushes = v.seen.filter((r) => r.path.startsWith("/push/"));
@@ -236,7 +236,7 @@ test("slack create-app is an owner write", async () => {
   const id = createIdentity(x.core.store, () => "test-secret-0123456789-0123456789-0123456789");
   await x.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [x.ownerId]));
   const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
-  const user = await id.signUpOwner(x.ws, owner);
+  const user = await id.signUp(x.ws, owner, "owner");
   if (typeof user !== "string") throw new Error(user.why);
   const enrolled = await id.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);

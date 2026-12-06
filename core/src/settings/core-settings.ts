@@ -195,7 +195,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   notify_fyi: {
     title: "FYI messages",
-    doc: "fyi notices (news to read later): send = in the 9:00 digest with done results; mute = not sent (the agents' notify_recent still lists them). Decisions, alerts and reports are never muted.",
+    doc: "info notices (news to read later, fyi): send = in the 9:00 digest with done results; mute = not sent (the agents' notify_recent still lists them). Decisions, alerts and reports are never muted.",
     default: "send",
     values: ["send", "mute"],
   },

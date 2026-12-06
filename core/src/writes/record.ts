@@ -1,8 +1,8 @@
-import { canonicalJson } from "@aidenhq/core-sdk";
+import { writeDigest } from "@aidenhq/core-sdk";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { effectKey, type Engine, type StepCtx } from "../engine/index.ts";
-import { append } from "../events/index.ts";
+import { effectKey, waitName, type Engine, type StepCtx } from "../engine/index.ts";
+import { append, recordNotice } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -74,7 +74,7 @@ const DecisionRow = z.object({
   id: z.string(),
   task_id: TaskId,
   write_id: WriteId,
-  wait_key: z.string(),
+  origin_key: z.string(),
   digest: z.string(),
   state: z.enum(["pending", "approved", "rejected", "expired", "cancelled"]),
   expires_at: z.date(),
@@ -225,7 +225,7 @@ export function createWrites(d: WriteDeps) {
     // Hashed in the form it is stored and sent, so the digest names exactly the request that executes.
     const args: unknown = JSON.parse(JSON.stringify(s.args));
     const sent: unknown = rendered === undefined || rendered.rendered === undefined ? undefined : JSON.parse(JSON.stringify(rendered.rendered));
-    const digest = sha256(canonicalJson({ connection: call.connection, tool: call.tool, account, args, rendered: sent }));
+    const digest = writeDigest({ connection: call.connection, tool: call.tool, account, args, rendered: sent });
     return { kind: "request", call, account, args, rendered: sent, digest, signed: s.signed };
   }
 
@@ -394,7 +394,7 @@ export function createWrites(d: WriteDeps) {
     // self-task under that task holds it and no run waits.
     async function openDecision(tx: Tx, w: WriteRow, reason: string, detach: boolean): Promise<string> {
       const decision = randomUUID();
-      const wait = `${a.origKey}:decision:${decision}`;
+      const wait = waitName(a.origKey, "decision", decision);
       let task = a.task;
       if (detach) {
         const held = await d.taskWaits.detach(tx, a.ws, {
@@ -411,7 +411,7 @@ export function createWrites(d: WriteDeps) {
         await tx.query("update core.writes set wait_task = $3 where workspace_id = $1 and id = $2", [a.ws, w.id, task]);
       }
       await tx.query(
-        `insert into core.decisions (workspace_id, id, task_id, write_id, wait_key, digest, reason, expires_at)
+        `insert into core.decisions (workspace_id, id, task_id, write_id, origin_key, digest, reason, expires_at)
          values ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8))`,
         [a.ws, decision, task, w.id, a.origKey, w.digest, reason, d.decisionExpiry],
       );
@@ -457,7 +457,7 @@ export function createWrites(d: WriteDeps) {
           if (!(await holds(tx, ref))) throw new PolicyRefused("stale_authority", "this attempt no longer holds the task");
           // The owner may have resolved it since the deadline passed: then there is nothing to show them.
           if ((await loadWrite(tx, a.ws, id)).state !== "unknown") return;
-          await d.taskWaits.wait(tx, a.ws, a.task, { kind: "delivery", run: a.runId, wait: `${a.origKey}:delivery:${id}`, write: WriteId.parse(id) });
+          await d.taskWaits.wait(tx, a.ws, a.task, { kind: "delivery", run: a.runId, wait: waitName(a.origKey, "delivery", id), write: WriteId.parse(id) });
         }),
       );
       await a.waitFor(`${id}:escalated`, { kind: "delivery", schema: Resolved });
@@ -671,7 +671,8 @@ export function createWrites(d: WriteDeps) {
 
   // A module's own write outside an attempt (E8: a subscriber's returned call effect), as its `calls.as` agent through
   // the same grant check, record, effect key and executor. Nothing here can wait on a review or a decision, so a
-  // destructive tool is refused: an agent's attempt makes it.
+  // destructive tool is refused (an agent's attempt makes it) unless its declared review is none and the autonomy lets
+  // the reviewer decide: that reviewer approves it unread, so the write goes as a reversible one would.
   // `app`: an app's call (the apps platform's caller route), as the app's owner agent, signed and recorded as the app and
   // keyed by the app's own request id; `live` re-reads the app's entry wherever the grant is checked.
   async function moduleWrite(ws: WorkspaceId, w: ToolCall & { module: string; agent: string; authority: Authority; key: string; app?: { name: string; live(tx: Tx): Promise<Refusal | undefined> } }): Promise<ToolResult> {
@@ -685,9 +686,9 @@ export function createWrites(d: WriteDeps) {
       const v = await authorizeAgent(tx, ws, { module: w.module, agent: w.agent }, call, w.authority);
       if (v.kind === "refused") return v;
       if (v.access === "read") return refuse("not_a_write", `${w.connection} ${w.tool} is a read`);
-      if (v.access === "destructive") return refuse("needs_review", `${w.connection} ${w.tool} is destructive: an agent's attempt makes it, where it is reviewed`);
-      // No owner can be asked here: while the install's autonomy holds reversible writes, a module's own write waits for an agent's attempt.
-      if (d.route && (await d.route(tx, ws, "write")) !== "run") return refuse("autonomy_holds", `the install's autonomy holds ${w.connection} ${w.tool} for the owner: an agent's attempt makes it`);
+      if (v.access === "destructive" && v.rule !== "none") return refuse("needs_review", `${w.connection} ${w.tool} is destructive: an agent's attempt makes it, where it is reviewed`);
+      // No owner can be asked here: while the install's autonomy holds the write for the owner, a module's own write waits for an agent's attempt.
+      if (d.route && (await d.route(tx, ws, v.access)) === "review_then_owner") return refuse("autonomy_holds", `the install's autonomy holds ${w.connection} ${w.tool} for the owner: an agent's attempt makes it`);
       return undefined;
     };
     return unattended(ws, owner, w.app ? appEffectKey(w.app.name, w.key) : sha256(`module:${w.module}:${w.key}`), call, check);
@@ -711,9 +712,10 @@ export function createWrites(d: WriteDeps) {
     const dec = DecisionRow.parse(rows[0]);
     const system: Actor = { kind: "system" };
     await move(tx, ws, await loadWrite(tx, ws, dec.write_id), { kind: "decided", decision: "expired" }, system);
-    await d.taskWaits.resumed(tx, ws, dec.task_id, `${dec.wait_key}:decision:${dec.id}`, { decision: "expired" }, system);
-    await d.engine.signal(tx, `${dec.wait_key}:decision:${dec.id}`, { decision: "expired" });
-    await event(tx, ws, "notice.owner", `decision.expired:${dec.id}`, system, dec.task_id, { decision: dec.id, write: dec.write_id, notice: "fyi", text: "A decision you were asked for expired before you answered, so its write was cancelled." });
+    const wait = waitName(dec.origin_key, "decision", dec.id);
+    await d.taskWaits.resumed(tx, ws, dec.task_id, wait, { decision: "expired" }, system);
+    await d.engine.signal(tx, wait, { decision: "expired" });
+    await recordNotice(tx, ws, { source: "core", key: `decision.expired:${dec.id}`, actor: system, task: dec.task_id, notice: { kind: "info", text: "A decision you were asked for expired before you answered, so its write was cancelled." } });
     return true;
   }
 
@@ -756,8 +758,9 @@ export function createWrites(d: WriteDeps) {
     const dec = DecisionRow.parse(rows[0]);
     const actor: Actor = { kind: "user", user };
     await move(tx, ws, await loadWrite(tx, ws, dec.write_id), { kind: "decided", decision: b.decision }, actor);
-    await d.taskWaits.resumed(tx, ws, dec.task_id, `${dec.wait_key}:decision:${dec.id}`, { decision: b.decision }, actor);
-    await d.engine.signal(tx, `${dec.wait_key}:decision:${dec.id}`, { decision: b.decision });
+    const wait = waitName(dec.origin_key, "decision", dec.id);
+    await d.taskWaits.resumed(tx, ws, dec.task_id, wait, { decision: b.decision }, actor);
+    await d.engine.signal(tx, wait, { decision: b.decision });
     await event(tx, ws, "decision.made", dec.id, actor, dec.task_id, { decision: b.decision, via: b.via });
     return { id: dec.id, state };
   }
@@ -788,9 +791,9 @@ export function createWrites(d: WriteDeps) {
     // write with no attempt has no run waiting on it.
     if (waitTask) await d.taskWaits.resumed(tx, ws, waitTask, `write:${id}:delivery`, { outcome }, actor);
     else if (task && origKey) {
-      await d.taskWaits.resumed(tx, ws, task, `${origKey}:delivery:${id}`, { outcome });
-      await d.engine.signal(tx, `${origKey}:delivery:${id}`, { outcome });
-      await d.engine.signal(tx, `${origKey}:delivery:${id}:escalated`, { outcome });
+      await d.taskWaits.resumed(tx, ws, task, waitName(origKey, "delivery", id), { outcome });
+      await d.engine.signal(tx, waitName(origKey, "delivery", id), { outcome });
+      await d.engine.signal(tx, waitName(origKey, "delivery", `${id}:escalated`), { outcome });
     }
     await event(tx, ws, "delivery.resolved", id, actor, task, { outcome });
     return { id };

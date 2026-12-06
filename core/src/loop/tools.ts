@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { append } from "../events/index.ts";
+import { OwnerNotice, recordNotice } from "../events/index.ts";
 import { AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note } from "../memory/index.ts";
-import { NoticeBody, recentNotices } from "../notify/index.ts";
+import { recentNotices } from "../notify/index.ts";
 import { ModelError, modelCall, Turn, type Models, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, PolicyRefused, releaseUnstarted, stampGeneration, TASK_USD, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -63,10 +63,14 @@ const Schemas = {
   task_comment: z.object({ task: Num.optional(), body: z.string().min(1).max(20_000) }),
   report: z.object({ body: z.string().min(1).max(20_000) }),
   team: z.object({}),
-  notify: NoticeBody.pick({ text: true, dedupe_key: true, questions: true }).extend({ kind: NoticeBody.shape.notice }),
+  notify: z.object(OwnerNotice.shape),
   notify_recent: z.object({}),
   task_assign: z.object({ task: Num, to: z.string().min(1) }),
-  ask: z.object({ question: z.string().min(1).max(4_000) }),
+  // `questions`: choices the owner can answer with one tap (recommended option first); they may always answer in their own words.
+  ask: z.object({
+    question: z.string().min(1).max(4_000),
+    questions: z.array(z.object({ question: z.string().min(1).max(300), options: z.array(z.string().min(1).max(100)).min(1).max(5), multi: z.boolean().optional() })).min(1).max(4).optional(),
+  }),
   task_list: z.object({ mine: z.boolean().optional(), due: z.boolean().optional() }),
   task_get: z.object({ task: Num }),
   task_search: z.object({ marker: z.string().min(1).max(300) }),
@@ -86,20 +90,20 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   task_create: { access: "write", fenced: false, text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search." },
   task_comment: { access: "write", fenced: false, text: "Comment on a task (by number; this task when omitted). The task's agent reads it as new input." },
   report: { access: "write", fenced: false, text: "Report on the task this one is part of (its parent), without waking anyone: how a reminder, check or follow-up delivers its note." },
-  team: { access: "read", fenced: false, text: "The enabled agents, by key and name." },
+  team: { access: "read", fenced: true, text: "The enabled agents, by key and name, each with what it does (as its module describes it)." },
   notify: {
     access: "write",
     fenced: false,
-    text: "Tell the owner directly, on the first of their channels that delivers it. `kind`: `decision` needs their call, `alert` something wrong now, `report` one they scheduled (these go at once); `done` a finished result and `fyi` news wait for their 9:00 digest. The same words about the same task within 10 minutes go once (`dedupe_key` names that sameness yourself). `questions`: up to 5 options for a decision, the recommended one first.",
+    text: "Tell the owner directly, on the first of their channels that delivers it. `kind`: `decision` needs their call, `alert` something wrong now, `report` one they scheduled (these go at once); `done` a finished result and `info` news wait for their 9:00 digest. The same words about the same task within 10 minutes go once (`dedupe_key` names that sameness yourself). `questions`: up to 5 options for a decision, the recommended one first.",
   },
   notify_recent: { access: "read", fenced: true, text: "What the owner was told in the last 14 days, from any agent or task, and what waits in their next digest: each notice's time, kind, text, task and state." },
   task_assign: { access: "write", fenced: false, text: "Reassign this task, or a task under it, to another agent by key." },
-  ask: { access: "write", fenced: false, text: "Ask whoever decides this task a question, and wait for the answer." },
+  ask: { access: "write", fenced: false, text: "Ask whoever decides this task a question, and wait for the answer. Offer `questions` with options (recommended first) when the answer is a choice: the owner taps one." },
   task_list: { access: "read", fenced: true, text: "Open tasks: `mine` for those assigned to you, `due` for your own reminders and checks still to come." },
   task_get: { access: "read", fenced: true, text: "A task by number: its title, status, body and latest comments." },
   task_search: { access: "read", fenced: true, text: "Open tasks carrying a marker (such as source:<conversation>), whoever filed them." },
   task_close: { access: "write", fenced: false, text: "Close a task (by number) as done or cancelled, with an optional note. Without a task it closes this one when your run ends; in a standing chat, your reply ends the turn instead." },
-  remind_at: { access: "write", fenced: false, text: "Set a reminder: at the given UTC instant a run of yours posts the note on this task. The chat stays free meanwhile." },
+  remind_at: { access: "write", fenced: false, text: "Set a reminder: at the given UTC instant you run again on this task, with the note as your input. The chat stays free meanwhile." },
   memory_note: { access: "write", fenced: false, text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link)." },
   memory_forget: { access: "write", fenced: false, text: "Forget every remembered fact containing this text, for good." },
   skill_read: { access: "read", fenced: false, text: "Load one of your skills by id (or one of its references) and follow it." },
@@ -231,20 +235,19 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       return ok("reported");
     }
     case "team": {
-      const rows = await read(async (tx) => (await tx.query("select key, name from core.agents where workspace_id = $1 and enabled order by key", [ws])).rows);
-      return ok(z.array(z.object({ key: z.string(), name: z.string() })).parse(rows).map((r) => `- ${r.key}: ${r.name}`).join("\n") || "No agents.");
+      const rows = await read(async (tx) => (await tx.query("select key, name, description from core.agents where workspace_id = $1 and enabled order by key", [ws])).rows);
+      return ok(z.array(z.object({ key: z.string(), name: z.string(), description: z.string() })).parse(rows).map((r) => `- ${r.key}: ${r.name}${r.description ? ` (${r.description})` : ""}`).join("\n") || "No agents.");
     }
     case "notify": {
       const p = Schemas.notify.parse(raw);
       await a.step(name, () =>
         store.tx(async (tx) => {
           if (!(await holds(tx, refOf(a)))) throw stale();
-          const body = { notice: p.kind, text: p.text, ...(p.dedupe_key ? { dedupe_key: p.dedupe_key } : {}), ...(p.questions ? { questions: p.questions } : {}) };
-          await append(tx, ws, { source: "core", sourceId: a.effectKey(name), kind: "notice.owner", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body });
+          await recordNotice(tx, ws, { source: "core", key: a.effectKey(name), actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, task: a.task, notice: p });
           return true;
         }),
       );
-      return ok(p.kind === "done" || p.kind === "fyi" ? "queued for the owner's next digest" : "queued for the owner's channels");
+      return ok(p.kind === "done" || p.kind === "info" ? "queued for the owner's next digest" : "queued for the owner's channels");
     }
     case "notify_recent": {
       Schemas.notify_recent.parse(raw);
@@ -263,7 +266,9 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     }
     case "ask": {
       const p = Schemas.ask.parse(raw);
-      const r = await a.ask(name, p.question);
+      // The choices ride on the question as the Board's form marker, kept to one line and unable to close the comment early.
+      const form = p.questions ? `\n<!-- aidenhq-questions:${JSON.stringify(p.questions).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->` : "";
+      const r = await a.ask(name, `${p.question}${form}`);
       return ok(r === "expired" ? "No answer came before the question expired." : `The answer:\n${fence(r.reply, "answer")}`);
     }
     case "task_list": {
@@ -271,11 +276,12 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       const rows = await read(async (tx) => {
         const due = p.due === true;
         const { rows } = await tx.query(
-          `select t.number, t.title, t.status, pe.due_at from core.tasks t
+          `select t.number, t.title, t.status, least(case when pe.due_at > $5 and pe.revision > pe.acked then pe.due_at end, k.due_at) as due_at from core.tasks t
            left join core.pending pe on pe.workspace_id = t.workspace_id and pe.task_id = t.id and pe.agent_id = t.assignee_agent_id
+           left join lateral (select min(due_at) as due_at from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.agent_id = $3 and k.agent_id = t.assignee_agent_id and k.due_at > $5) k on true
            where t.workspace_id = $1 and t.status not in ('done', 'cancelled')
              and ($2::boolean is not true or t.assignee_agent_id = $3)
-             and ($4::boolean is not true or (t.assignee_agent_id = $3 and pe.due_at > $5 and pe.revision > pe.acked))
+             and ($4::boolean is not true or (t.assignee_agent_id = $3 and ((pe.due_at > $5 and pe.revision > pe.acked) or k.due_at is not null)))
            order by t.number desc limit ${LIST_MAX}`,
           [ws, p.mine === true || due, a.agent, due, e.now()],
         );
@@ -327,8 +333,8 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     }
     case "remind_at": {
       const p = Schemas.remind_at.parse(raw);
-      const id = await a.remind(name, { due: new Date(p.at), note: p.note });
-      return ok(`reminder set for ${new Date(p.at).toISOString()} (task #${await numberOf(store, ws, id)})`);
+      await a.wake(name, { due: new Date(p.at), note: p.note });
+      return ok(`reminder set for ${new Date(p.at).toISOString()}: you run again on this task then, with the note`);
     }
     case "memory_note": {
       const p = Schemas.memory_note.parse(raw);

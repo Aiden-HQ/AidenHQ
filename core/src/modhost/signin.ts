@@ -1,5 +1,5 @@
 import type { Connection } from "@aidenhq/core-sdk";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { Handler, Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
@@ -13,6 +13,7 @@ import { authorize, deviceStart, devicePoll, discover, exchange, register, SignI
 import { hasSettingRef, type LoadedModule, type Registry } from "./registry.ts";
 import { hostMatches } from "./host-api.ts";
 import { resolveRoute, type Redirect, type Route } from "./route.ts";
+import { reportStatus } from "./status.ts";
 
 // Sign-ins for a module's connections, held by the kernel: the browser flow (PKCE state single use, 10 minutes, bound
 // to its callback path and redirect), the device flow, and the live check. The owner's routes call these; the
@@ -138,8 +139,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const hosts = [...(t.mcpUrl ? [new URL(t.mcpUrl).host] : []), ...(t.m.manifest.connections?.[t.decl.connection]?.hosts ?? [])];
     return hosts.some((h) => hostMatches(h, u.hostname, u.port));
   };
-  const setProblem = (connection: string, problem: string) =>
-    d.store.pool.query("update core.connections set status = 'problem', problem = $3 where workspace_id = $1 and name = $2 and status <> 'disabled'", [d.ws, connection, problem.slice(0, 2000)]);
+  const setProblem = (connection: string, problem: string) => d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "problem", problem }));
 
   const startDevice = async (t: Target, account: string, groups?: string[]): Promise<StartResult | Refusal> => {
     const connection = t.decl.connection;
@@ -372,7 +372,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
 
 // The owner's sign-in routes and every vendor callback path, on the kernel's listener. Each owner route needs the
 // workspace owner's session; a POST takes JSON only, so a cross-site form can't post one.
-export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session(cookie: string): Promise<Session | undefined> }): void {
+export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session(cookie: string): Promise<Session | undefined>; probeKey?: string }): void {
+  const probeKey = o.probeKey;
   const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
   const answer = (r: object) => ("kind" in r && r.kind === "refused" ? json(r, 409) : json(r));
   const owner = (h: (req: Request, connection: string) => Promise<Response>): Handler => async (req, params) => {
@@ -403,6 +404,15 @@ export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session
     if (!b.success || !b.data.account) return json(refuse("bad_request", "disconnect takes { account }"), 400);
     return answer(await s.disconnect(c, b.data.account));
   }));
+  // The callback paths the enabled modules declare, for the updater route check.
+  http.route("GET", "/v1/signin/routes", async (req) => {
+    // Only the updater: it holds this install's probe key (AIDENHQ_PROBE_KEY, in the kernel's env file) and sends it. A Host or a
+    // forwarded header proves nothing (a LAN peer reaches the same Caddy listener), so a missing key disables the route.
+    const key = probeKey ?? "";
+    const given = req.headers.get("x-aidenhq-probe") ?? "";
+    if (key.length < 32 || given.length !== key.length || !timingSafeEqual(Buffer.from(given), Buffer.from(key))) return new Response("not found", { status: 404 });
+    return json({ callbacks: s.callbackPaths() });
+  });
   // Plain text, never HTML: nothing the vendor sent is rendered as markup.
   for (const path of s.callbackPaths()) {
     http.route("GET", path, async (req) => {

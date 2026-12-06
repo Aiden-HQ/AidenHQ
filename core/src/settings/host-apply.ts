@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { append } from "../events/index.ts";
+import { recordNotice } from "../events/index.ts";
 import { Actor, Authority, WorkspaceId, type ModuleServiceSpec } from "../kinds/index.ts";
 import { moduleServices } from "../modhost/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -123,19 +123,11 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
         const u = changes.length ? await save(tx, ws, { changes, by: { kind: "system" }, authority: r.authority, via: "updater" }, ctxOf(ws, ports, now()), { undoes: r.id }) : undefined;
         current = u !== undefined && !("kind" in u);
       }
-      await append(tx, ws, {
+      await recordNotice(tx, ws, {
         source: "core",
-        sourceId: `notice.owner:host-failed:${r.id}`,
-        kind: "notice.owner",
+        key: `host-failed:${r.id}`,
         actor: { kind: "system" },
-        body: {
-          revision: r.id,
-          detail,
-          undone: current,
-          ...(rollback ? { rollback: true } : {}),
-          notice: "alert",
-          text: `${rollback ? "Undoing a settings change" : "A settings change"} failed on the server: ${detail.slice(0, 500)}.${current ? " It was undone." : rollback ? "" : " A newer change stands."}`,
-        },
+        notice: { kind: "alert", text: `${rollback ? "Undoing a settings change" : "A settings change"} failed on the server: ${detail.slice(0, 500)}.${current ? " It was undone." : rollback ? "" : " A newer change stands."}` },
       });
     });
   }

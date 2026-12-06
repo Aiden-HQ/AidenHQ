@@ -198,8 +198,14 @@ test("excluded chat never starts work", async () => {
     await pass(s.w);
     expect(await s.w.q("select 1 from events.log where source = $1", [`release:${CONN}`])).toHaveLength(2);
     expect(await s.intakeInputs()).toHaveLength(2);
-    // The module subscriber saw each original once, flagged, and no copy.
-    expect(s.seen.map((e) => [z.object({ id: z.string() }).parse(e.body).id, e.route])).toEqual([["m1", "pending"], ["m2", "pending"]]);
+    // The module subscriber saw each original once, flagged, then its hand-back once, as the original sender's.
+    expect(s.seen.map((e) => [z.object({ id: z.string() }).parse(e.body).id, e.route ?? null, e.released ?? null, e.connection])).toEqual([
+      ["m1", "pending", null, CONN],
+      ["m2", "pending", null, CONN],
+      ["m1", null, true, CONN],
+      ["m2", null, true, CONN],
+    ]);
+    expect(s.seen.filter((e) => e.released).every((e) => e.actor.kind === "connector" && e.actor.attestedOwner)).toBe(true);
     // An id that merely ends in `:released` is a worker's event like any other: it can summon.
     await s.post({ id: "m9:released", text: "cc Ada again", owner: true, resource: "D2" });
     await pass(s.w);
@@ -259,7 +265,7 @@ test("captured releases deliver once", async () => {
     await pass(s.w);
     const copies = (await s.intakeInputs()).map((i) => z.object({ released: z.literal(true), body: z.object({ id: z.string() }) }).parse(i.body).body.id);
     expect(copies.map((id) => `${CONN}:${id}:reoffer`).sort()).toEqual(reoffers.map((r) => r.source_key).sort());
-    expect(s.seen.filter((e) => e.source.startsWith("release:"))).toEqual([]);
+    expect(s.seen.filter((e) => e.released).map((e) => `${CONN}:${z.object({ id: z.string() }).parse(e.body).id}:reoffer`).sort()).toEqual(reoffers.map((r) => r.source_key).sort());
   });
 });
 

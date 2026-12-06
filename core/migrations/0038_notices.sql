@@ -4,10 +4,10 @@
 create table core.notices (
   workspace_id uuid not null references core.workspaces,
   id uuid not null default gen_random_uuid(),
-  -- The `notice.owner` event it came from (`event:<position>`): one notice per event.
+  -- The id `recordNotice` gave it (`<source>:<key>`): one notice per recorded notice.
   source text not null,
   task_id uuid,
-  kind text not null check (kind in ('decision', 'done', 'fyi', 'alert', 'report')),
+  kind text not null check (kind in ('decision', 'done', 'info', 'alert', 'report')),
   text text not null,
   -- Options the owner may pick from, which a channel may render.
   questions jsonb,

@@ -2,7 +2,7 @@ import { Cursor, Item, SourceEvent, type Json, type Page, type ParsedSourceDecl,
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import { z } from "zod";
-import { append, lockHead } from "../events/index.ts";
+import { append, lockHead, NOTICE_EVENT } from "../events/index.ts";
 import { refuse, type Refusal, type SourceKey, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { classify, deriveEvent, scopeStep, type Disposition, type ScopeEffect, type ScopeEvent, type ScopeState, type Up, type Walk } from "./decide.ts";
@@ -236,6 +236,11 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
         const parsed = SourceEvent.parse(ev);
         const { text: _text, data: _data, ...scrubbed } = parsed;
         const e = item.tombstone && item.events ? scrubbed : parsed;
+        // Only the kernel's notice recorder tells the owner something.
+        if (e.kind === NOTICE_EVENT) {
+          await disposition(tx, ws, subject, { outcome: "invalid_item", why: "reserved event kind", detail: { kind: e.kind } }, { sourceId: e.id, kind: "event" });
+          continue;
+        }
         if (e.connection !== undefined && e.connection !== key.connection) {
           await disposition(tx, ws, subject, { outcome: "invalid_item", why: "connection mismatch", detail: { claimed: e.connection, connection: key.connection } }, { sourceId: e.id, kind: "event" });
           continue;
