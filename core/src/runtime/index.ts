@@ -34,7 +34,7 @@ type SandboxOpts = {
   price: GatewayDeps["price"];
   openrouterKey(): string | undefined;
   image(): string;
-  skillDir?(id: string): string | undefined;
+  skillDir?(ws: WorkspaceId, id: string): string | undefined;
   harness?(agent: { models: unknown }): SessionHarness;
   // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory in GB / 1.5 within 4..64.
   computersMax?(ws: WorkspaceId): number;
@@ -261,7 +261,13 @@ export async function startCore(
             engine: started.engine,
             mint: identity.mintSandboxToken,
             // The module host's skill index by default: an agent's skills reach its harness.
-            skillDir: sb.skillDir ?? ((id) => { const f = host?.skills().get(id)?.file; return f ? dirname(f) : undefined; }),
+            skillDir:
+              sb.skillDir ??
+              ((ws, id) => {
+                // Only the module host's own workspace: another workspace's session never gets its skill files.
+                const f = host && host.registry.ws === ws ? host.skills().get(id)?.file : undefined;
+                return f ? dirname(f) : undefined;
+              }),
             image: sb.image,
             computersMax: sb.computersMax ?? ((ws) => computersMaxOf(view.get(ws, "computers_max"))),
             now,

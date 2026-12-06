@@ -53,6 +53,9 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
   if (!list.length) return [];
   // A container removed between the two calls leaves the rest of the answer intact.
   const r = await docker(["inspect", ...list]);
+  // A container removed between the two calls fails the inspect but leaves the rest of the answer; no answer at all
+  // (the daemon gone) is a failure, never "no boxes".
+  if (r.exitCode !== 0 && !r.stdout.trim().startsWith("[")) throw new Error(`docker inspect failed: ${r.stderr.trim()}`);
   const rows = Inspect.parse(JSON.parse(r.stdout || "[]"));
   return rows.flatMap((x) => {
     const l = x.Config.Labels ?? {};

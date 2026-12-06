@@ -22,7 +22,7 @@ export type ReconcileDeps = {
   // The box's one credential, bound to the sandbox and generation.
   mint(id: SandboxId, gen: number): string;
   // A skill's folder by id (the module host's skill index), copied read-only into the harness home.
-  skillDir(id: string): string | undefined;
+  skillDir(ws: WorkspaceId, id: string): string | undefined;
   // The computer image a session runs (prebuilt repo images are Task 8's).
   image(): string;
   // The live setting `computers_max` for a workspace.
@@ -37,6 +37,7 @@ export const SESSION_LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
 const LOCK = "select pg_try_advisory_lock(hashtext('sandbox-reconciler')) as ok";
 const UNLOCK = "select pg_advisory_unlock(hashtext('sandbox-reconciler'))";
 const RECORD_DAYS = 62;
+const RETAIN_BATCH = 25;
 const RUN_DAYS = 14;
 const DAY = 86_400_000;
 
@@ -150,7 +151,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     if (s.state === "launching" && !view && now.getTime() - r.queued_at.getTime() > queuedExpiryMs) apply({ kind: "queued_expired" });
 
     const exit = effects.find((e) => e.kind === "exited");
-    if (exit?.kind === "exited") return exited(r, exit.result, s.stopReason);
+    if (exit?.kind === "exited") return exited(r, kept(r, exit.result), s.stopReason);
     const relaunch = effects.find((e) => e.kind === "relaunch");
     const checkpoint = read?.checkpoint?.n ?? null;
     const moved = await store.tx(async (tx) => {
@@ -184,7 +185,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const { rows } = await store.pool.query("select spec from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3", [r.workspace_id, r.id, gen]);
     if (!rows[0]) return false;
     const spec = SessionSpec.parse(rows[0].spec);
-    await d.launcher.context(r.id, await contextTar(spec.skills, d.skillDir));
+    await d.launcher.context(r.id, await contextTar(spec.skills, (id) => d.skillDir(r.workspace_id, id)));
     const launch: LaunchSpec = {
       kind: "session", image: d.image(), token: d.mint(r.id, gen), limits: SESSION_LIMITS, deadlineAt: spec.deadlineAt, sessionJson: spec,
       ...(r.volume ? { volume: r.volume } : {}),
@@ -241,7 +242,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     try {
       if (!(await lock.query(LOCK)).rows[0]?.ok) return;
       try {
-        await sandboxRetention(store, d.launcher, d.now());
+        // A bounded batch per hold of the lock, so a backlog never keeps stops and launches waiting.
+        await sandboxRetention(store, d.launcher, d.now(), RETAIN_BATCH);
       } finally {
         await lock.query(UNLOCK).catch(() => undefined);
       }
@@ -270,19 +272,26 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
 
 // Retention (E7): a terminal work item's session rows go with its metadata (62 days), check and build rows after 14 days,
 // and the launcher purges their run folders first.
-export async function sandboxRetention(store: Store, launcher: LauncherClient, now: Date): Promise<void> {
+export async function sandboxRetention(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<void> {
   const { rows } = await store.pool.query(
     `select s.workspace_id, s.id, s.gen from core.sandboxes s left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item
      where s.state in ('exited', 'collected') and (
        (s.kind = 'session' and wi.state in ('done', 'abandoned') and wi.ended_at < $1 and s.ended_at < $1)
        or (s.kind in ('check', 'build') and s.ended_at < $2))
-     limit 500`,
-    [new Date(now.getTime() - RECORD_DAYS * DAY), new Date(now.getTime() - RUN_DAYS * DAY)],
+     limit $3`,
+    [new Date(now.getTime() - RECORD_DAYS * DAY), new Date(now.getTime() - RUN_DAYS * DAY), batch],
   );
   for (const r of rows) {
     await launcher.stop(z.string().parse(r.id), z.number().parse(r.gen), "purge");
     await store.pool.query("delete from core.sandboxes where workspace_id = $1 and id = $2", [r.workspace_id, r.id]);
   }
+}
+
+// A generation that never started left no checkpoint of its own: the one it was to resume from stands.
+function kept(r: Row, result: Completion): Completion {
+  if (r.kind !== "session" || !("exit" in result) || result.exit !== "stopped" || result.checkpoint !== null) return result;
+  const from = SessionSpec.safeParse(r.spec).data?.resumeFrom;
+  return from?.sandbox === r.id ? { ...result, checkpoint: from.checkpoint } : result;
 }
 
 function completion(kind: Row["kind"], raw: unknown): Completion | null {

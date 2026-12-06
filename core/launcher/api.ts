@@ -261,7 +261,8 @@ export function controlServer(cfg: Config, runtime: string) {
       throw e instanceof Missing || e instanceof URIError ? new Problem(404, "not_found") : e;
     }
     res.writeHead(200, { "content-type": "application/octet-stream" });
-    createReadStream("", { fd }).on("error", () => res.destroy()).pipe(res);
+    // Torn down with the response: a client that stops reading never leaves the file open.
+    void pipeline(createReadStream("", { fd }), res).catch(() => res.destroy());
   }
 
   // Stop keeps the exited containers and the folder, so the result is still there to collect; remove takes the containers

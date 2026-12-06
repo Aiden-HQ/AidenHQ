@@ -186,13 +186,13 @@ export function codeSession(d: SessionDeps): CodeSession {
     if (args.base && !(await d.git.has(args.repo, args.base))) return refuse("bad_base", `${args.base} is not a commit of ${args.repo}`);
     const foreign = args.base !== undefined && !(await d.git.reachable(args.repo, args.base));
     const branchTip = args.branch !== defaultBranch && (await d.git.has(args.repo, `refs/heads/${args.branch}`)) ? await d.git.resolve(args.repo, `refs/heads/${args.branch}`) : undefined;
-    // The box checks out an existing branch at its tip: a different base for it would be ignored, so it is refused.
-    if (args.base && branchTip && branchTip !== args.base && !args.continue) return refuse("branch_exists", `\`${args.branch}\` already exists at ${branchTip.slice(0, 12)}: work on it without a base, or name a new branch`);
 
     const out = await store.tx(async (tx): Promise<{ id: SandboxId; deadline: string } | Refusal> => {
       const limits = await d.limits(tx, a.ws);
       const az = await authorize(tx, ref, { connection: CODE, tool: "code_session" }, limits);
       if (az.kind === "refused") return refuse(az.code, az.why);
+      // A base that is not the existing branch's tip would drop its commits: refused, after authority is rechecked.
+      if (args.base && branchTip && branchTip !== args.base && !args.continue) return refuse("branch_exists", `\`${args.branch}\` already exists: work on it without a base, or name a new branch`);
       if (args.branch === defaultBranch && !inAgentsOrg(args.repo, d.agentsOrgs())) return refuse("default_branch", `\`${args.branch}\` is ${args.repo}'s default branch: work on a branch of this task's own`);
       let resumeFrom: { sandbox: string; checkpoint: number } | undefined;
       let prevUntrusted = false;
@@ -246,7 +246,8 @@ export function codeSession(d: SessionDeps): CodeSession {
     // withholds its result, stored or not.
     const allowed = async (tx: Tx): Promise<Refusal | undefined> => {
       if (!(await holds(tx, ref))) return refuse("stale_authority", "this attempt no longer holds the task");
-      const az = await authorize(tx, ref, { connection: CODE, tool: "code_session" }, await d.limits(tx, a.ws));
+      // The spend gate is for new calls: a result already paid for is collected at any spend.
+      const az = await authorize(tx, ref, { connection: CODE, tool: "code_session" }, { ...(await d.limits(tx, a.ws)), dayUsd: Infinity, monthUsd: Infinity, taskUsd: Infinity });
       return az.kind === "refused" ? refuse(az.code, az.why) : undefined;
     };
     const first = await store.tx(async (tx) => (await allowed(tx)) ?? (await loadRow(tx, a.ws, id)) ?? refuse("lost", "the session's record is gone"));
