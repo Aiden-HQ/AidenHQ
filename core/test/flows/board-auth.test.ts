@@ -340,8 +340,10 @@ test("a backup code recovers the account once", async () => {
   expect([replay.status, replay.headers.getSetCookie()]).toEqual([401, []]);
   expect((await use("not-a-code")).status).toBe(401);
   expect((await use(codes[1])).status).toBe(200);
-  await b.set("login", "oidc");
-  expect((await use(codes[2])).status).toBe(403);
+  // Committed but not yet in the view: refused as the session is issued.
+  await b.row("login", "oidc");
+  const late = await use(codes[2]);
+  expect([late.status, late.headers.getSetCookie()]).toEqual([403, []]);
 });
 
 test("password sign-in rechecks the login policy as the session is issued", async () => {

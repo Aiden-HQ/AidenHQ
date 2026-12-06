@@ -98,7 +98,8 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string): Promise<Expl
   const asked = r.task_id ? await tx.query("select body, created_authority, created_by->>'kind' as by_kind from core.tasks where workspace_id = $1 and id = $2", [ws, r.task_id]) : undefined;
   const path = [`${r.agent_name ?? "An agent"} asked to ${r.tool} on ${r.connection}`];
   if (who === "code") path.push("It ran at once: nothing about it needs a person");
-  if (who === "reviewer") path.push(PAST_GATE.has(r.state) ? "The AI reviewer read it and approved it" : "The AI reviewer is reading it");
+  if (who === "reviewer" && PAST_GATE.has(r.state)) path.push("The AI reviewer read it and approved it");
+  if (who === "reviewer" && r.state === "intent") path.push("The AI reviewer is reading it");
   const refusedWhy = r.state === "refused" && !r.d_state ? z.string().optional().catch(undefined).parse(r.outcome) : undefined;
   if (r.state === "refused" && !r.d_state) path.push("It was refused before it ran");
   if (r.d_state === "pending") path.push("It waits for you");
