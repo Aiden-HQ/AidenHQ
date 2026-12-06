@@ -501,7 +501,7 @@ export function App() {
       {mobile && !fullPhone && <PhoneSub view={view} onNav={nav} />}
 
       {error && <div className="offline">Offline: {error}. Retrying…</div>}
-      <ReconnectBanner can={{ signIn: signInConnect }} />
+      {view !== "connections" && <ReconnectBanner />}
 
 
       <ErrorBoundary resetKey={`${view}:${JSON.stringify(route)}`}>
