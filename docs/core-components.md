@@ -1,6 +1,6 @@
 # Core components: ours vs. Paperclip's
 
-AidenHQ runs on [Paperclip](https://github.com/paperclipai/paperclip), the control plane (release 2026.1117.0, pinned by digest in `services/paperclip/Dockerfile`).
+AidenHQ runs on [Paperclip](https://github.com/paperclipai/paperclip), the control plane (release 2026.1202.0, pinned by digest in `services/paperclip/Dockerfile`).
 This page lists what AidenHQ adds on top, so it is clear what is ours and what is Paperclip's. Component
 descriptions were checked against the code. The overlap column comes from a review of the pinned Paperclip image;
 items marked *(unverified)* were not confirmed against its source. See [architecture.md](architecture.md) for how the

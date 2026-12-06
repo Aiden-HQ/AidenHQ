@@ -21,7 +21,7 @@ x-hardening: &hardening
 services:
   paperclip:
     <<: *hardening
-    # Upstream Paperclip 2026.1117.0 (pinned by digest in the Dockerfile) without its agent CLIs and provider pack.
+    # Upstream Paperclip 2026.1202.0 (pinned by digest in the Dockerfile) without its agent CLIs and provider pack.
     build: ./services/paperclip
     image: aidenhq/paperclip:local
     user: "${PUID:-1000}:${PGID:-100}"
@@ -44,7 +44,7 @@ services:
         PAPERCLIP_AGENT_JWT_SECRET="$$(cat /run/secrets/paperclip_agent_jwt_secret)";
         exec /usr/bin/tini -- docker-entrypoint.sh "$$@"
       - paperclip
-    # The image CMD (overriding entrypoint drops it); 2026.1117 boots from the precompiled runtime bundle.
+    # The image CMD (overriding entrypoint drops it); 2026.1202 boots from the precompiled runtime bundle.
     command: [ "node", "server/dist-runtime/index.mjs" ]
     environment:
       HOST: 0.0.0.0
