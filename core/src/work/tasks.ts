@@ -293,7 +293,7 @@ export async function createTask(
     `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools)
      values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), $2, $3,
              (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12)
-     returning id`,
+     returning id, number`,
     [
       w.ws,
       b.title,
@@ -311,7 +311,8 @@ export async function createTask(
   );
   const id = TaskId.parse(rows[0]?.id);
   for (const m of new Set(b.markers ?? [])) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, m, id]);
-  await emit(w, "task.created", { actor: b.by, task: id });
+  // The number people see and the markers a source conversation finds the task by, for subscribers that map them.
+  await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.number().parse(rows[0]?.number), markers: [...new Set(b.markers ?? [])] } });
   if (b.waiting) await emit(w, "task.waiting_owner", { actor: b.by, task: id });
   else if ("agent" in b.assignee) {
     const input = { sender: b.by, authority: b.authority, body: b.input?.body ?? { kind: "assigned" } };
