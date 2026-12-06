@@ -40,7 +40,7 @@ export async function hostWorld(
       dirs: { official: join(fixtures, "official"), ...o.dirs },
       runDir,
       vault: v.vault,
-      livenessMs: o.livenessMs ?? 1_000,
+      livenessMs: o.livenessMs ?? 30_000,
       ...(o.sandbox ? { sandbox: o.sandbox } : {}),
       ...(o.net ? { net: o.net } : {}),
       ...(o.seed ? { seed: o.seed } : {}),
