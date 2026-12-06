@@ -44,6 +44,24 @@ test("an unreachable warehouse is retried on a bounded interval, not per poll, a
     assert.equal(await poll(), 0);
     assert.equal(attempts.length, 2);
 
+    // The polls' own cached rejections do not push the probe deadline further out: at most one interval elapses before one
+    // probe runs, and the polls after it stay off the pool again.
+    for (let i = 0; i < 6; i++) {
+      at += 10_000;
+      assert.equal(await poll(), 0);
+    }
+    assert.equal(attempts.length, 3);
+
+    // A probe inside the window stays closed even while it is in flight: a slow connect does not let a second poll start one.
+    let release!: () => void;
+    pool.connect = async () => (attempts.push("connect"), new Promise((_, reject) => (release = () => reject(Object.assign(new Error("getaddrinfo ENOTFOUND app-warehouse-postgres-1"), { code: "ENOTFOUND" })))));
+    at += 61_000;
+    const slow = poll();
+    await poll();
+    assert.equal(attempts.length, 4);
+    release();
+    assert.equal(await slow, 0);
+
     // The warehouse comes up after at least one more failed probe (each warns no more than the first): the next probe reaches
     // it, and the writer resumes.
     let live = false;
@@ -76,6 +94,11 @@ test("a refused warehouse backs off the same way, and a statement-level failure 
     await assert.rejects(store.scope("all"), (err: Error) => (assert.match(err.message, /warehouse unreachable \(ECONNREFUSED\)/), true));
     assert.equal(tries, 1);
     assert.equal(store.down, true);
+
+    // A callback caller (pg's `connect(cb)`) is answered while backed off, rather than waiting on a promise it never sees.
+    await new Promise<void>((resolve, reject) => {
+      (store.pool.connect as (cb: (err: Error | null) => void) => void)((err) => (err && /ECONNREFUSED/.test(err.message) ? resolve() : reject(new Error(`expected the cached refusal, got ${String(err)}`))));
+    });
     at += 61_000;
     assert.equal(store.down, false);
 

@@ -251,46 +251,68 @@ export class SourceStore {
   }
 
   /** Wraps the pool so a connect-level failure backs the writer off for `UNREACHABLE_RETRY_MS` and is logged once. Calls made
-   * while backed off reject with the cached failure at once (no connection, no log), and a call after the interval probes once:
-   * it succeeds and clears the flag, or fails again and extends it. Everything else, and the pool's own fields and events, pass
-   * through. */
+   * while backed off reject at once with the cached failure (no connection, no log); the first call due after the interval is
+   * the one probe and the rest stay off the pool until it settles. A probe that succeeds clears the backoff, one that fails
+   * extends it. Everything else, and the pool's own fields and events, pass through. */
   private unreachableAware(pool: pg.Pool): pg.Pool {
-    const call = <T>(fn: () => Promise<T>) => {
+    const call = <T>(fn: () => Promise<T>, cb?: (err: Error) => void) => {
       if (this.unreachable) {
         const wait = this.unreachable.probeAt - this.now();
         if (wait > 0) {
           // The cached failure keeps the network code, so a caller that inspects it (or logs it) sees what the first probe saw.
           const code = this.unreachable.code;
-          return Promise.reject(Object.assign(new Error(`warehouse unreachable (${code}); next probe in ${Math.ceil(wait / 1000)} s`), { code }));
+          const err = Object.assign(new Error(`warehouse unreachable (${code}); next probe in ${Math.ceil(wait / 1000)} s`), { code });
+          // `pg`'s callback form returns nothing and hands the error to the callback: answer it there, and return no unhandled
+          // rejection the caller would never look at.
+          if (cb) {
+            queueMicrotask(() => cb(err));
+            return Promise.resolve<T | undefined>(undefined);
+          }
+          return Promise.reject(err);
         }
-        this.unreachable = undefined;
+        // The gate stays closed while the probe runs: a concurrent caller neither starts a second probe nor clears the flag.
+        this.unreachable = { ...this.unreachable, probeAt: this.now() + UNREACHABLE_RETRY_MS };
       }
       return fn().then(
         (r) => {
           if (this.warned) console.info(`warehouse reachable again; source writes resume`);
+          this.unreachable = undefined;
           this.warned = false;
           return r;
         },
         (err: unknown) => {
           const code = unreachableCode(err);
-          if (!code) throw err;
+          if (!code) {
+            // The warehouse answered (a statement error): it is reachable, so the next call must see that error, not a cached
+            // "unreachable" one. Only a real connect failure keeps the backoff.
+            if (this.warned) console.info(`warehouse reachable again; source writes resume`);
+            this.unreachable = undefined;
+            this.warned = false;
+            throw err;
+          }
           this.offline(code);
           throw err;
         },
       );
     };
+    /** A `pg` callback (`connect(cb)`, `query(text, values, cb)`) is answered when the call fails before it starts. */
+    const callbackOf = (args: unknown[]): ((err: Error) => void) | undefined => {
+      const last = args.at(-1);
+      // as: a `pg` callback is the trailing function argument; a non-function trailing value is a query parameter.
+      return typeof last === "function" ? (last as (err: Error) => void) : undefined;
+    };
     return new Proxy(pool, {
       get(target, prop) {
         const v = Reflect.get(target, prop) as unknown;
         if (typeof v !== "function") return v;
-        if (prop === "query") return (...args: unknown[]) => call(() => poolCall(v, target, args) ?? Promise.resolve(undefined));
+        if (prop === "query") return (...args: unknown[]) => call(() => poolCall(v, target, args) ?? Promise.resolve(undefined), callbackOf(args));
         if (prop === "connect")
           return (...args: unknown[]) =>
             call(() => {
               const got = poolCall(v, target, args);
               // `connect()` with a callback returns nothing; otherwise it is the pool's client promise, which `call` handles.
               return got ?? Promise.resolve(undefined);
-            });
+            }, callbackOf(args));
         // as: any other pool method is a function, which the branch above returned unbound only for fields.
         return (v as (...args: unknown[]) => unknown).bind(target);
       },
@@ -459,10 +481,9 @@ export class SourceStore {
     try {
       // The marker is observation only: a pass whose start row is lost or unanswered still runs and still writes its finish row.
       await write(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status) VALUES ($1, $2, $3, 0, NULL, $4)`, [source, scope, started, RUNNING_STATUS], startBound).catch((err) => {
-        // An unreachable warehouse warned once when the store backed off; a row that cannot be written then is not news.
-        const code = unreachableCode(err);
-        if (code) this.offline(code);
-        else console.warn(`ingest_run start row not written for ${source}/${scope}: ${why(err)}`);
+        // An unreachable warehouse warned once when the store backed off (the wrapped pool records the first failure), so a row
+        // that cannot be written then is not news; going through this path must not move the retry deadline again.
+        if (!unreachableCode(err)) console.warn(`ingest_run start row not written for ${source}/${scope}: ${why(err)}`);
       });
       rows = await passRuns.run(state, () => withDeadline(fn(pass), { ms: deadlineMs, source, scope, started, state }));
       return rows;
