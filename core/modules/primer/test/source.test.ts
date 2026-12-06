@@ -3,11 +3,10 @@ import { sourceWorld } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
 import { primerSource } from "../src/source.ts";
 
-const EPOCH = Date.parse("2030-06-01T00:00:00Z");
 const BASE = "https://primer.example.test";
 
 async function primer(fn: (s: Awaited<ReturnType<typeof sourceWorld>>) => Promise<void>) {
-  const s = await sourceWorld({ module: "primer", connection: "primer", epoch: EPOCH, make: (now) => [primerSource({ now, base: BASE })] });
+  const s = await sourceWorld({ module: "primer", connection: "primer", make: (now) => [primerSource({ now, base: BASE })] });
   try {
     await fn(s);
   } finally {

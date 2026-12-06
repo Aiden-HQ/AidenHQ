@@ -74,14 +74,14 @@ function listenCtx(ref: { w?: Awaited<ReturnType<typeof world>> }, source: strin
   };
 }
 
-export async function sourceWorld(o: { module: string; connection: string; make: (now: () => Date) => SourceImpl[]; features?: string[]; bulk?: boolean; epoch: number }) {
+export async function sourceWorld(o: { module: string; connection: string; make: (now: () => Date) => SourceImpl[]; features?: string[]; bulk?: boolean; epoch?: number }) {
   const ref: { w?: Awaited<ReturnType<typeof world>> } = {};
-  const now = () => new Date(o.epoch + (ref.w?.clock.offsetMs ?? 0));
+  const now = () => new Date((o.epoch ?? Date.now()) + (ref.w?.clock.offsetMs ?? 0));
   const impls = o.make(now);
   const streams: Stream[] = [];
   const needs = { bulk: o.bulk ?? false, features: new Set(o.features ?? ["intake", "aria", "meetings"]) };
   const w = await world({
-    epoch: o.epoch,
+    ...(o.epoch === undefined ? {} : { epoch: o.epoch }),
     attests: (c) => c === o.connection,
     sources: {
       loaded: impls.map((i) => ({ module: o.module, connection: o.connection, decl: i.decl, listen: i.listen !== undefined, reads: [] })),
@@ -124,7 +124,8 @@ export async function sourceWorld(o: { module: string; connection: string; make:
         return Number(s.runs) > before && s.live_run === null;
       });
     },
-    events: async (connection: string) => (await w.q("select source_id, kind, body from events.log where source = $1 order by position", [connection])).map((r) => ({ id: String(r.source_id), kind: String(r.kind), body: r.body })),
+    // A pushed or polled event's dedupe key carries its account (`<account>/<id>`); tests name events by the id the module gave.
+    events: async (connection: string) => (await w.q("select source_id, kind, body from events.log where source = $1 order by position", [connection])).map((r) => ({ id: String(r.source_id).replace(/^[^/]+\//, ""), kind: String(r.kind), body: r.body })),
     dispositions: () => w.q("select outcome, why, detail from core.dispositions order by at"),
     close: () => w.close(),
   };

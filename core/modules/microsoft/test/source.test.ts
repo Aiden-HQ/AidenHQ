@@ -38,7 +38,7 @@ test("microsoft: a first connect maps Inbox, Sent Items and OneDrive and posts n
     expect(by(msg("A2"))).toMatchObject({ data: { automated: "list", cc_only: true, category: "other" } });
     expect(by(msg("S1"))).toMatchObject({ text: "cc Aria please", data: { from_owner: true } });
     expect(by(file("F1", "e2"))).toMatchObject({ kind: "drive_file", text: "Plan.docx", data: { mime_type: "application/msword" } });
-    const attested = await s.w.q("select actor from events.log where source_id = $1", [msg("S1")]);
+    const attested = await s.w.q("select actor from events.log where body->>'id' = $1", [msg("S1")]);
     expect(attested[0].actor.attestedOwner).toBe(false); // from_owner is data only, as legacy: Microsoft never marked it for the kernel
     expect((await s.scope("microsoft", "drive")).live).toEqual({ kind: "token", token: "https://graph.microsoft.com/v1.0/me/drive/root/delta?token=d2" });
   }), 30_000);

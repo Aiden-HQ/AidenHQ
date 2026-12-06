@@ -181,7 +181,7 @@ export function mayUse(list: Sender[], address: string): boolean {
 }
 
 /** The event id of a message as seen through one address, so two agents cc'd on one mail are two events. */
-export const reachId = (account: string, message: string, address: string) => `${account}:${message}:${address}`;
+const reachId = (account: string, message: string, address: string) => `${account}:${message}:${address}`;
 const EVENT_TEXT = 2000;
 
 /** The event for mail to or cc an agent's address (`to_agent`, `entry`); nothing for a draft, an echo or automated mail. */

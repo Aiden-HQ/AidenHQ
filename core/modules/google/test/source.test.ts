@@ -41,7 +41,7 @@ test("gmail: a first connect maps mail, label changes and the Aiden seed to even
     expect(by("m1:label:102")).toMatchObject({ kind: "label_change", data: { added: ["Clients"], removed: [] } });
     expect(by("m4:label:new")).toMatchObject({ kind: "label_change", data: { added: ["Aiden"] } });
     // The owner's own mail is attested in code, anyone else's is not.
-    const attested = await s.w.q("select source_id, actor from events.log where source = 'google_workspace' and source_id in ($1, $2)", [`${MAIL}:m1`, `${MAIL}:m2`]);
+    const attested = await s.w.q("select body->>'id' as source_id, actor from events.log where source = 'google_workspace' and body->>'id' in ($1, $2)", [`${MAIL}:m1`, `${MAIL}:m2`]);
     expect(Object.fromEntries(attested.map((r) => [r.source_id, r.actor.attestedOwner]))).toEqual({ [`${MAIL}:m1`]: false, [`${MAIL}:m2`]: true });
     // The next poll finds nothing and the scope stays live.
     await s.nextPass("gmail", "mail");
@@ -208,7 +208,7 @@ test("gmail: mail to an agent's own address is that agent's event, and the owner
       expect(by(`${MAIL}:x2`)).toMatchObject({ from_owner: true, data: { agent_address: ["aria"] } });
       expect(by(`${MAIL}:x4`)).not.toHaveProperty("to_agent");
       // The module's own fields are honoured only because google_workspace attests: the connector actor carries the owner's attestation.
-      const actor = await s.w.q("select actor from events.log where source_id like $1", [`%x2:${A}`]);
+      const actor = await s.w.q("select actor from events.log where body->>'id' = $1", [`${MAIL}:x2:${A}`]);
       expect(actor[0]?.actor.attestedOwner).toBe(true);
     },
     { addresses: async () => parseAddresses([{ agent: "aria", address: "Aria@Example.com" }, { agent: "pending", address: "pending@example.com" }, { agent: "bad", address: "not an address" }]) },
