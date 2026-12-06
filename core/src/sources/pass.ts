@@ -314,7 +314,7 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
   // S10: a run killed on its last try never reaches its handler's catch.
   const orphans = await deps.store.pool.query(
     `select s.workspace_id, s.source, s.account, s.scope, s.live_run from core.source_scopes s
-     join absurd.t_runs t on t.task_id::text = s.live_run where t.state in ('failed', 'cancelled', 'completed') limit 500`,
+     join core.engine_runs t on t.run = s.live_run where t.outcome is not null limit 500`,
   );
   for (const o of orphans.rows.map((x) => Due.extend({ live_run: z.string() }).parse(x))) {
     const src = deps.source(o.source);

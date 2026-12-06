@@ -126,7 +126,9 @@ export type PendingEvent =
   | { kind: "finished"; run: string; now: Date }
   | { kind: "failed"; run: string; now: Date }
   | { kind: "retry"; now: Date }
-  | { kind: "retire" };
+  | { kind: "retire" }
+  // The owner stopped `run`: its snapshot is abandoned and acked; input that arrived since stays owed.
+  | { kind: "stopped"; run: string; now: Date };
 type PendingEffect =
   | { kind: "spawn"; key: string; item: string; origKey: string }
   | { kind: "open_item"; item: Item }
@@ -192,6 +194,12 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
       const backoffMs = Math.min(60_000 * 2 ** Math.max(0, p.fails - 1), 3_600_000);
       effects.push({ kind: "event", event: "attempt.retry" });
       return { state: { ...p, failedRev: null, dueAt: new Date(e.now.getTime() + backoffMs) }, effects };
+    }
+    case "stopped": {
+      if (e.run !== p.liveRun) return { state: p, effects };
+      if (p.item) effects.push({ kind: "end_item", item: p.item.id, as: "abandoned" });
+      const next = { ...p, acked: p.item?.toRev ?? p.acked, item: null, liveRun: null, failedRev: null };
+      return spawnIfDue(next, e.now, effects);
     }
     case "retire": {
       if (p.item) effects.push({ kind: "end_item", item: p.item.id, as: "abandoned" });

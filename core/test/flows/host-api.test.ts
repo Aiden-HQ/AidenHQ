@@ -193,17 +193,24 @@ test("graphql reads take only named query documents", async () => {
   expect(r[1]).toEqual({ error: expect.stringContaining("is a write: plan it") });
   expect(r[2]).toEqual({ error: expect.stringContaining("graphql document other is not declared") });
   expect(seen.map((s) => [s.path, JSON.parse(s.body).query])).toEqual([["/graphql", "query Viewer { viewer { login } }\n"]]);
-  // A declared document holding a mutation refuses the module at load.
-  const local = mkdtempSync(join(tmpdir(), "ahq-gql-"));
-  cpSync(join(fixtures, "official", "probe"), join(local, "probe2"), { recursive: true });
-  writeFileSync(join(local, "probe2", "graphql", "viewer.graphql"), "mutation Drop { drop }\n");
-  const m = join(local, "probe2", "manifest.yaml");
-  writeFileSync(m, (await Bun.file(m).text()).replace("name: probe\n", "name: probe2\n").replace(/^connections:[\s\S]*$/m, ""));
-  await h.close();
-  h = await hostWorld({ dirs: { local }, net: net() });
-  const row = (await h.q("select state, why from core.modules where name = 'probe2'"))[0];
-  expect(row).toMatchObject({ state: "refused", why: expect.stringContaining("holds a mutation") });
-}, 40_000);
+  // A declared document holding a mutation, a type definition or text that does not parse refuses the module at load.
+  const docs: [string, string][] = [
+    ["mutation Drop { drop }\n", "holds a mutation"],
+    ['query Q { a(note: """ mutation """) }\ntype T { x: Int }\n', "holds a mutation"],
+    ["query Q { a\n", "does not parse"],
+  ];
+  for (const [doc, why] of docs) {
+    const local = mkdtempSync(join(tmpdir(), "ahq-gql-"));
+    cpSync(join(fixtures, "official", "probe"), join(local, "probe2"), { recursive: true });
+    writeFileSync(join(local, "probe2", "graphql", "viewer.graphql"), doc);
+    const m = join(local, "probe2", "manifest.yaml");
+    writeFileSync(m, (await Bun.file(m).text()).replace("name: probe\n", "name: probe2\n").replace(/^connections:[\s\S]*$/m, ""));
+    await h.close();
+    h = await hostWorld({ dirs: { local }, net: net() });
+    const row = (await h.q("select state, why from core.modules where name = 'probe2'"))[0];
+    expect(row).toMatchObject({ state: "refused", why: expect.stringContaining(why) });
+  }
+}, 60_000);
 
 test("streamed text arrives whole across packets", async () => {
   let text = "";
@@ -306,4 +313,27 @@ test("a credential goes only over https to the declared origin", async () => {
   ], asVendor("a")));
   expect(r).toEqual([{ error: expect.stringContaining("is not an https origin") }, { error: expect.stringContaining("is not an https origin") }]);
   expect(seen).toEqual([]);
+}, 30_000);
+
+test("a module's notice is recorded once under its key and handed to delivery under one id", async () => {
+  const delivered: { id: string; kind: string; text: string }[] = [];
+  h = await hostWorld({ deliver: async (_ws, n) => void delivered.push({ id: n.id, kind: n.kind, text: n.text }) });
+  const w = h;
+  const agent = await w.agent("notifier");
+  await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'run')", [w.ws, agent]);
+  // The same notice twice, as a retry would make it (its text changed), then another one: delivery gets what was recorded.
+  const notify = (key: string, text: string) => ({ fn: "notify", args: { key, text } });
+  let done = false;
+  w.bodies.set(agent, async (a) => {
+    await a.tool("probe", { connection: "probe", tool: "run", args: { steps: [notify("k1", "Disk is full."), notify("k1", "Disk is nearly full."), notify("k2", "Fixed.")] } });
+    done = true;
+    return {};
+  });
+  const task = await w.task(agent);
+  await until("the probe's notices", async () => done, 15_000);
+  const notices = await w.q("select source_id, body from events.log where kind = 'notice.owner' and task_id = $1 order by position", [task]);
+  expect(notices.map((n) => n.body)).toEqual([{ kind: "info", text: "Disk is full." }, { kind: "info", text: "Fixed." }]);
+  expect(delivered.map((d) => d.text)).toEqual(["Disk is full.", "Disk is full.", "Fixed."]);
+  expect(delivered[0]?.id).toBe(delivered[1]?.id);
+  expect(delivered[0]?.id).not.toBe(delivered[2]?.id);
 }, 30_000);
