@@ -416,10 +416,12 @@ vendor_tags="$(node --input-type=module -e '
     primer: ["primer_record_changes", "primer_widget_get"],
     jira: ["atlassianUserInfo"],
     lightdash: ["grep_fields", "run_metric_query", "render_chart"],
+    linear: ["extract_images"],
+    notion: ["notion-ai-search", "notion-connector-search", "notion-memory-search", "notion-view-version", "notion-wait-session", "notion-calendar-list-calendars", "notion-calendar-list-events", "notion-calendar-list-coworkers-events", "notion-calendar-list-contacts", "notion-calendar-list-calendar-resources"],
   };
   // Fail closed: a read tag passes only when its first word (vendor prefix stripped) is a reading verb, or the tool is in
   // the reviewed exception list for its module. Anything else is refused, whatever else its name says.
-  const words = (t) => t.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().split("_").filter((w) => !["slack", "primer", "grafana", "github"].includes(w));
+  const words = (t) => t.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().split(/[_-]/).filter((w) => !["slack", "primer", "grafana", "github", "notion"].includes(w));
   const READS = /^(get|list|read|search|query|find|lookup|fetch|describe|show|check|analyze|diff|download|export|discover|whoami|resolve)$/;
   const tags = (k, c) => {
     seen.push(k);
@@ -445,7 +447,7 @@ vendor_tags="$(node --input-type=module -e '
     // A connection declared as an `upstream` is served by the connector (its tags decide what the kernel grants).
     for (const [k, c] of Object.entries(def.connections ?? {})) if (c.upstream) tags(k, c);
   }
-  for (const k of ["clickhouse", "glean", "grafana", "jira", "lightdash", "primer", "slack", "hubspot", "github", "github_official"]) if (!seen.includes(k)) bad.push(`vendor connection ${k} was not checked`);
+  for (const k of ["clickhouse", "glean", "grafana", "jira", "lightdash", "linear", "notion", "primer", "slack", "hubspot", "github", "github_official"]) if (!seen.includes(k)) bad.push(`vendor connection ${k} was not checked`);
   console.log(bad.length ? `BAD ${bad.join("; ")}` : `ok ${seen.join(" ")}`);
 ' 2>&1)"
 case "$vendor_tags" in ok*) pass "vendor connections (${vendor_tags#ok }): every read tag is a reading verb or a reviewed exception; each read endpoint serves only its read tags";; *) fail "vendor connections: $vendor_tags";; esac

@@ -202,6 +202,13 @@ const permissionOf = (rest: string) => PERMISSIONS.find(([re]) => re.test(rest))
 const NOT_ACCESSIBLE = /not accessible by integration/i;
 const CACHE_BYTES = 32 * 1024 * 1024, CACHE_ENTRY_BYTES = 1024 * 1024;
 const ownerOf = (path: string) => /^\/(?:repos|orgs)\/([^/?#]+)/.exec(path)?.[1];
+/** A search for one org, refused by that org's SAML SSO: GitHub's search validator answers 422 and names the org rather than sending the 403 an endpoint read gets. */
+const SAML_SEARCH = /Access to the requested organization \(([A-Za-z0-9][A-Za-z0-9-]*)\) is blocked by SAML(?: single sign-on)?/i;
+/** GitHub's own words for a refusal: the `errors[]` entries' messages (a 422's `message` alone is only "Validation Failed"), else its top-level message. */
+const refusalText = (body: any): string => {
+  const errors = (Array.isArray(body?.errors) ? body.errors : []).map((e: any) => String(e?.message ?? "")).filter(Boolean);
+  return (errors.length ? errors : [String(body?.message ?? "")]).filter(Boolean).join("; ").slice(0, 1000);
+};
 
 type Rate = { remaining: number; limit: number; reset: number };
 /** One identity's limits (the owner, or one App installation): GitHub counts each separately, so each has its own rate limits, serial write queue and secondary-limit backoff; a new installation token keeps its identity's. */
@@ -294,13 +301,15 @@ export function createAccess(o: {
   let granted: string[] | undefined;
   /** The sign-in's scopes as they stood when the API gave `granted`: a reconnect that changes them makes the cache stale. */
   let grantedFor: string | undefined;
-  /** `at`: when a GraphQL refusal last came (those warnings expire, see PROBLEM_TTL_MS); an org's GraphQL answer that works clears it. */
-  const problems = new Map<string, { org: string; cause: "sso" | "restricted"; url: string; message?: string; at?: number }>();
+  /** `at`: when a refusal last came (those warnings expire, see PROBLEM_TTL_MS). `search`: a `/search/issues` 422, which a public GraphQL read in the org doesn't clear (search answers regardless of SSO). */
+  const problems = new Map<string, { org: string; cause: "sso" | "restricted"; url: string; message?: string; at?: number; search?: true }>();
   let me: { login: string; name: string; email: string; for: string } | undefined;
 
   const connected = () => o.auth.signedIn() && o.auth.status().state !== "expired";
 
   const orgOk = (org: string) => {
+    // A public GraphQL read works while an org's SSO filters search, so it never clears a search-derived warning: that one waits for its TTL.
+    if (problems.get(org.toLowerCase())?.search) return;
     problems.delete(org.toLowerCase());
     try { o.onOrgOk?.(org); } catch { /* ignore: a report never breaks the call it reports */ }
   };
@@ -313,9 +322,9 @@ export function createAccess(o: {
     return t;
   }
 
-  function fail(n: Need, refusedAt?: number): never {
+  function fail(n: Need, refusedAt?: number, search = false): never {
     if (n.cause === "sso" || n.cause === "restricted") {
-      problems.set(n.org.toLowerCase(), { org: n.org, cause: n.cause, url: n.url, ...(n.message ? { message: n.message } : {}), ...(refusedAt ? { at: refusedAt } : {}) });
+      problems.set(n.org.toLowerCase(), { org: n.org, cause: n.cause, url: n.url, ...(n.message ? { message: n.message } : {}), ...(refusedAt ? { at: refusedAt } : {}), ...(search ? { search: true as const } : {}) });
     }
     throw new GitHubNeed(n, (n.cause === "sso" || n.cause === "restricted") && n.message ? `${needText(n)}. GitHub said: ${n.message}` : undefined);
   }
@@ -361,6 +370,12 @@ export function createAccess(o: {
   /** The need a refusal means, or undefined when it's just an answer. For another identity (`app`) only rate limits are needs: its 401/403s are its own errors, never the owner's sign-in to fix. */
   function classify(p: Pace, path: string, res: Response, body: any, app: boolean): Need | undefined {
     if (res.status === 401 && !app) return { cause: "expired" };
+    // One org's SAML SSO can block its search alone, while every other org answers: the org is the one GitHub's message names.
+    const saml = !app && res.status === 422 && path.startsWith("/search/issues") ? SAML_SEARCH.exec(refusalText(body)) : null;
+    if (saml) {
+      const org = saml[1]!;
+      return { cause: "sso", org, url: `https://github.com/orgs/${org}/sso`, message: refusalText(body) };
+    }
     if (res.status !== 403 && res.status !== 404 && res.status !== 429) return undefined;
     const message = String(body?.message ?? "");
     const retry = Number(res.headers.get("retry-after"));
@@ -703,7 +718,9 @@ export function createAccess(o: {
     const need = classify(p, path, res, parsed, Boolean(as) || stray);
     if (need?.cause === "rate_limited") need.by = "github";
     if (need?.cause === "expired") o.auth.mark("expired", "GitHub refused the token (401)");
-    if (need) fail(need);
+    // A search-derived SSO warning expires like the GraphQL ones: a search answers even when the org is partly filtered
+    // (an `x-github-sso: partial-results` 200, or public-only results), so its success never proves access. Each failing pass refreshes it.
+    if (need) fail(need, need.cause === "sso" && res.status === 422 ? now() : undefined, need.cause === "sso" && res.status === 422);
     if (as) {
       // Its writes' answers are its health (a permission the installation hasn't granted is a 403 here, not at the token).
       if (createsContent(method, path, body) && (res.ok || res.status === 401 || res.status === 403)) as.wrote?.(res.ok ? undefined : `GitHub refused ${method} ${path.split("?")[0]!.replace(/[0-9a-f]{40}/g, ":sha")}: ${res.status} ${String(parsed?.message ?? "").slice(0, 120)}`);
@@ -802,7 +819,7 @@ export function createAccess(o: {
       const have = scopes();
       const rate = core ? { remaining: core.remaining, limit: core.limit, reset: new Date(core.reset).toISOString() } : undefined;
       for (const [k, p] of problems) if (p.at !== undefined && now() - p.at > PROBLEM_TTL_MS) problems.delete(k);
-      const list = [...problems.values()].map(({ at: _at, ...p }) => p);
+      const list = [...problems.values()].map(({ at: _at, search: _search, ...p }) => p);
       const env = o.env ?? process.env;
       return {
         ...(me ? { login: me.login } : {}),

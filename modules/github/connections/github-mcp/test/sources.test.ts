@@ -1,14 +1,22 @@
 import { expect, it } from "bun:test";
 import { itemRow, syncEmails, syncOrg, syncPass } from "../src/sources.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
+import { createAccess } from "../src/client.js";
+import { Projects } from "../src/projects.js";
+import { accessFor } from "./fake-access.js";
 
 // The writer side against a fake store: what lands, and with which baseline flag (the SQL itself was smoke-run on postgres:17).
 function fakeStore() {
   const scopes = new Map<string, { baselined: boolean; cursor: string | null }>();
   const writes: { table: string; row: Record<string, any>; baseline: boolean }[] = [];
+  const runs: { scope: string; error: string | null }[] = []; // each pass's finish row, as SourceStore.run records it (a failure keeps its message, then rethrows)
   const onBoard = new Map<string, string | null>(); // item_id -> its stored content_type (null: stored without content)
   const store = {
     migrate: async () => undefined,
+    run: async (_source: string, scope: string, fn: () => Promise<number>) => {
+      try { return await fn(); } catch (err) { runs.push({ scope, error: String((err as Error).message) }); throw err; }
+    },
+    scopesByPrefix: async () => new Map(),
     scope: async (s: string) => scopes.get(s) ?? { baselined: false, cursor: null },
     saveScope: async (s: string, cursor: string | null, baselined = false) => void scopes.set(s, { baselined: baselined || !!scopes.get(s)?.baselined, cursor: cursor ?? scopes.get(s)?.cursor ?? null }),
     upsert: async (t: { name: string }, row: Record<string, any>, o: { baseline: boolean }) => {
@@ -17,7 +25,7 @@ function fakeStore() {
     },
     pool: { query: async () => ({ rows: [...onBoard].map(([item_id, content_type]) => ({ item_id, content_type })) }) },
   };
-  return { store: store as unknown as SourceStore, writes, scopes };
+  return { store: store as unknown as SourceStore, writes, scopes, runs };
 }
 
 it("src_github: an org's first sync is a baseline (issues, PRs, boards); later passes read from the cursor; items gone from a board are removed", async () => {
@@ -374,4 +382,54 @@ it("src_github: a scope whose first scan came back incomplete is not marked base
   await syncOrg(store, gh as any, "o", Date.parse("2026-11-11T01:00:00Z"));
   expect(writes.find((w) => w.table === "issue")?.baseline).toBe(true);
   expect(scopes.get("issues:o")?.baselined).toBe(true);
+});
+
+// GitHub's answer to `GET /search/issues` for an org whose SAML SSO the owner hasn't authorized: a 422 that names the org.
+const samlSearch = (org: string) => new Response(JSON.stringify({ message: "Validation Failed", errors: [{ resource: "Search", field: "q", code: "invalid", message: `Access to the requested organization (${org}) is blocked by SAML single sign-on. Your session or token does not satisfy the organization's or enterprise's conditional access policies.` }] }), { status: 422 });
+/** An org that answers: one issue, in the shape the search returns. */
+const listing = (org: string) => new Response(JSON.stringify({ total_count: 1, items: [{ id: 1, number: 1, title: "t", state: "open", user: { id: 1, login: "ann" }, assignees: [], labels: [], html_url: `https://github.com/${org}/r/issues/1`, repository_url: `https://api.github.com/repos/${org}/r`, created_at: "2026-11-11T00:10:00Z", updated_at: "2026-11-11T00:10:00Z" }] }), { status: 200 });
+
+it("src_github: an org blocked by SAML SSO on /search/issues fails its scope as the typed sso need (that ingest_run error, no cursor, no rows), and a pass after authorizing clears it", async () => {
+  const { store, writes, scopes, runs } = fakeStore();
+  let blocked = true;
+  let fail = "";
+  // The one real client (src/client.ts) over a fake GitHub, so its classifier runs; `request` rethrows exactly as projects.ts does.
+  let clock = Date.parse("2026-11-11T00:00:00Z");
+  const access = createAccess({ auth: { headers: async () => ({ authorization: "Bearer gho_owner" }), refresh: async () => {}, status: () => ({ state: "ok", since: "" }), mark: () => {}, signedIn: () => true }, now: () => clock, sleep: async (ms) => void (clock += ms), fetchImpl: (async (url: string) => {
+    if (!url.includes("/search/issues")) return new Response(JSON.stringify({ user: false, projects: false }), { status: 200 });
+    const org = decodeURIComponent(url).match(/org:(\w+)/)![1]!;
+    return blocked && org === "acme" ? samlSearch(org) : listing(org);
+  }) as typeof fetch });
+  const request = async (org: string, method: string, path: string) => {
+    try { return await new Projects(access).request(org, method, path); } catch (e) { fail = (e as Error).message; throw e; }
+  };
+  // Existing orgs with a place to keep: the blocked one's cursor must not move.
+  for (const org of ["acme", "kept"]) scopes.set(`issues:${org}`, { baselined: true, cursor: "2026-11-10T00:00:00Z" });
+  await syncPass(store, { account: async () => ({ user: false, projects: false }), request } as any, ["acme", "kept"], { info: () => {}, warn: () => {} } as any)();
+  // The failed scope says why: the org and its Authorize link, not GitHub's bare 422.
+  expect(fail).toStartWith("The acme organization needs you to authorize single sign-on for AidenHQ: https://github.com/orgs/acme/sso");
+  expect(runs.find((r) => r.scope === "org:acme")?.error).toStartWith("The acme organization needs you to authorize single sign-on for AidenHQ: https://github.com/orgs/acme/sso"); // the org's ingest_run row, never a bare 422
+  expect(scopes.get("issues:acme")?.cursor).toBe("2026-11-10T00:00:00Z"); // no cursor advance
+  expect(writes.filter((w) => w.table === "issue" && String(w.row.url).includes("/acme/"))).toEqual([]); // nothing written for it
+  expect(scopes.get("issues:kept")).toMatchObject({ baselined: true }); // the other org completed
+  expect(writes.some((w) => w.table === "issue" && String(w.row.url).includes("github.com/kept/"))).toBe(true);
+  expect(access.status().problems).toEqual([{ org: "acme", cause: "sso", url: "https://github.com/orgs/acme/sso", message: expect.stringContaining("blocked by SAML single sign-on") }]); // the card's row, with its Authorize action
+
+  // Authorized later: a normal pass reads it and baselines the scope, with no manual reset.
+  blocked = false;
+  await syncOrg(store, { account: async () => ({ user: false, projects: false }), request } as any, "acme", Date.parse("2026-11-11T00:15:00Z"));
+  expect(scopes.get("issues:acme")?.baselined).toBe(true);
+  expect(scopes.get("issues:acme")?.cursor).not.toBe("2026-11-10T00:00:00Z");
+  // A search 200 is not proof: it answers partial or public results under SSO. The search-derived warning expires with the GraphQL ones.
+  const card = () => access.status().problems;
+  clock = Date.parse("2026-11-11T02:00:01Z");
+  expect(card()).toEqual([]);
+});
+
+it("src_github: a /search/issues 422 that isn't a SAML SSO block stays an ordinary error, with no sso need", async () => {
+  const { store } = fakeStore();
+  const access = accessFor(() => new Response(JSON.stringify({ message: "Validation Failed", errors: [{ resource: "Search", field: "q", code: "missing" }] }), { status: 422 }));
+  const gh = { account: async () => ({ user: false, projects: false }), request: async (org: string, method: string, path: string) => new Projects(access).request(org, method, path) };
+  expect(await syncOrg(store, gh as any, "acme", Date.parse("2026-11-11T00:00:00Z")).catch((e: Error) => e.message)).toMatch(/failed \(422\).*Validation Failed/);
+  expect(access.status().problems).toEqual([]);
 });

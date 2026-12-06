@@ -243,6 +243,45 @@ it("maps a GraphQL FORBIDDEN flagged saml_failure to an sso need, and leaves an 
   expect(ip.status().problems).toEqual([]);
 });
 
+it("a search 422's sso warning survives a public GraphQL read in the same org, and expires on its TTL", async () => {
+  let clock = 1_000_000;
+  let search = true;
+  const cleared: string[] = [];
+  const access = createAccess({
+    auth: auth(), now: () => clock, onOrgOk: (org) => void cleared.push(org),
+    fetchImpl: async (u) => {
+      if (String(u).includes("/search/issues")) {
+        return search
+          ? answer(422, { message: "Validation Failed", errors: [{ message: "Access to the requested organization (acme) is blocked by SAML single sign-on." }] })
+          : answer(200, { total_count: 0, items: [] });
+      }
+      return answer(200, { data: { organization: { projectsV2: { nodes: [] } } } });
+    },
+  });
+  const searchErr = await access.rest("GET", "/search/issues?q=org%3Aacme+is%3Aissue").catch((e) => e);
+  expect(searchErr.need).toMatchObject({ cause: "sso", org: "acme", url: "https://github.com/orgs/acme/sso" });
+  // A public project read answers while SSO still filters search: it neither clears the warning nor reports the org ok.
+  await access.graphql("query($org: String!) { organization(login: $org) { projectsV2(first: 1) { nodes { id } } } }", { org: "acme" });
+  expect(access.status().problems).toEqual([{ org: "acme", cause: "sso", url: "https://github.com/orgs/acme/sso", message: expect.stringContaining("blocked by SAML single sign-on") }]);
+  expect(cleared).toEqual([]);
+  // A search that works again (after authorization) is not proof either: the warning is left to its TTL.
+  search = false;
+  await access.rest("GET", "/search/issues?q=org%3Aacme+is%3Aissue");
+  expect(access.status().problems).toHaveLength(1);
+  clock += 2 * 60 * 60_000 + 1;
+  expect(access.status().problems).toEqual([]);
+});
+
+it("a GraphQL refusal's warning is still cleared by the org's GraphQL answer that works", async () => {
+  let graphql = true;
+  const access = createAccess({ auth: auth(), fetchImpl: async () => (graphql ? forbidden({ saml_failure: true }, "Resource protected by organization SAML enforcement.") : answer(200, { data: { organization: { id: "o" } } })) });
+  expect((await access.graphql("q", { org: "acme" }).catch((e) => e)).need).toMatchObject({ cause: "sso", org: "acme" });
+  expect(access.status().problems).toHaveLength(1);
+  graphql = false;
+  await access.graphql("q", { org: "acme" });
+  expect(access.status().problems).toEqual([]);
+});
+
 it("a GET answered 304 returns the kept body, is free, and is counted as a 304", async () => {
   let clock = 1_000_000;
   const seen: (string | null)[] = [];
