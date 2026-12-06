@@ -39,6 +39,8 @@ test("new code is judged on its added lines: any, an unmarked as, a ts directive
   fails(staged(`/*\n * ${"oxlint"}-disable\n */`), /\[R:code\.no-suppressions\]/); // split, so this file holds no directive text itself
   put("kernel/src/old.ts", OLD.replace("\n]\n", "\n] as number[]\n")); git("add", "kernel/src/old.ts");
   fails(run("bun", ["scripts/lint/new-code-bans.ts", "--staged"]), /as-at-boundaries/);
+  const url = staged(`export const u = "https://example.com/${"eslint"}-disable/guide"`);
+  assert.ok(url.ok, url.out); // a string is not a comment
   const ok = staged("// as: parsed by the schema above\nexport const a = 1 as number");
   assert.ok(ok.ok, ok.out);
   reset();

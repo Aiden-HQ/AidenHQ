@@ -22,12 +22,15 @@ const RULE_OF: Record<string, string> = { "typescript(no-explicit-any)": "code.n
 const source = (f: string) => /\.tsx?$/.test(f) && !/(^|\/)(node_modules|vendor|dist)\//.test(f);
 const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f);
 
+// Fixed prefixes and no external diff or colour: the user's git config must not change the format parsed below.
+const DIFF = ["--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-color", "-U0", "--diff-filter=ACMR"];
+
 // file -> the line numbers the diff adds, or "all" for an untracked file
 type Added = Map<string, Set<number> | "all">;
 function addedLines(): Added | null {
   let diff: string;
   let untracked: string[] = [];
-  if (staged) diff = git("diff", "--cached", "-U0", "--diff-filter=ACMR");
+  if (staged) diff = git("diff", ...DIFF, "--cached");
   else {
     const ci = process.env.GITHUB_ACTIONS === "true";
     let base = process.env.AIDENHQ_BASE;
@@ -36,7 +39,7 @@ function addedLines(): Added | null {
       base = git("rev-parse", "HEAD^1").trim();
     }
     base ||= git("merge-base", "origin/main", "HEAD").trim();
-    diff = git("diff", "-U0", "--diff-filter=ACMR", base);
+    diff = git("diff", ...DIFF, base);
     // CI's checkout is clean, and suites running side by side may leave generated files: only a local run reads untracked ones.
     if (!ci) untracked = git("ls-files", "--others", "--exclude-standard").split("\n").filter(Boolean);
   }
@@ -54,6 +57,25 @@ function addedLines(): Added | null {
   return out;
 }
 const isAdded = (added: Added, f: string, line: number) => { const l = added.get(f); return l === "all" || !!l?.has(line); };
+
+// The comments of a source text (a string, template or regex holding `//` is not one).
+function* comments(src: string): Generator<{ text: string; line: number }> {
+  let i = 0, line = 1;
+  while (i < src.length) {
+    const c = src[i], two = src.slice(i, i + 2);
+    if (two === "//" || two === "/*") {
+      const close = src.indexOf(two === "//" ? "\n" : "*/", i + 2);
+      const stop = close === -1 ? src.length : close + (two === "//" ? 0 : 2);
+      const text = src.slice(i, stop);
+      yield { text, line };
+      line += text.split("\n").length - 1;
+      i = stop;
+    } else if (c === '"' || c === "'" || c === "`") {
+      for (i++; i < src.length && src[i] !== c; i++) { if (src[i] === "\\") i++; if (src[i] === "\n") line++; }
+      i++;
+    } else { if (c === "\n") line++; i++; }
+  }
+}
 
 check("new code adds no any, unmarked as, ts directive or lint suppression", () => {
   const added = addedLines();
@@ -78,18 +100,19 @@ check("new code adds no any, unmarked as, ts directive or lint suppression", () 
       if (!run.stdout) throw new Error(`oxlint did not run (${run.stderr.trim() || run.error?.message}): run bun install at the repo root`);
       for (const d of JSON.parse(run.stdout).diagnostics) {
         const f = copies.get(d.filename.startsWith("/") ? d.filename : join(cwd, d.filename));
-        const line = d.labels[0].span.line;
-        if (f && isAdded(added, f, line)) found.push(`${f}:${line}: ${d.message}${RULE_OF[d.code] ? ` [R:${RULE_OF[d.code]}]` : ""}`);
+        if (!f) continue;
+        const { line, offset, length } = d.labels[0].span;
+        const last = line + Buffer.from(content(f)).subarray(offset, offset + length).toString().split("\n").length - 1;
+        let hit = false;
+        for (let n = line; n <= last; n++) hit ||= isAdded(added, f, n);
+        if (hit) found.push(`${f}:${line}: ${d.message}${RULE_OF[d.code] ? ` [R:${RULE_OF[d.code]}]` : ""}`);
       }
     }
     // A file-level disable directive silences the rules above, so the directive itself is read from the comments of the added lines.
     for (const f of sources) {
-      const text = content(f);
-      for (const c of text.matchAll(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g)) {
-        const hit = /(oxlint|eslint)-(disable|enable)/.exec(c[0]);
-        if (!hit) continue;
-        const line = text.slice(0, c.index + hit.index).split("\n").length;
-        if (isAdded(added, f, line)) found.push(`${f}:${line}: Fix the code the rule flags instead of switching the rule off: the message names the fix. [R:code.no-suppressions]`);
+      for (const { text, line } of comments(content(f))) {
+        const hit = /(oxlint|eslint)-(disable|enable)/.exec(text);
+        if (hit && isAdded(added, f, line + text.slice(0, hit.index).split("\n").length - 1)) found.push(`${f}:${line}: Fix the code the rule flags instead of switching the rule off: the message names the fix. [R:code.no-suppressions]`);
       }
     }
     if (found.length) throw new Error(found.join("\n"));
