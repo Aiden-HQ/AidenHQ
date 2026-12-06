@@ -49,6 +49,7 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>) {
   let usage: Usage | undefined;
   let anthropic: Record<string, unknown> | undefined;
   let body = "";
+  let ended: Promise<{ gen: string | undefined; usage: Usage | undefined }> | undefined;
   const pending: string[] = [];
   const parser = createParser({ onEvent: (e) => void pending.push(e.data) });
   const dec = new TextDecoder();
@@ -96,9 +97,11 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>) {
       parser.feed(text);
       while (pending.length) await take(pending.shift() ?? "");
     },
-    async end(): Promise<{ gen: string | undefined; usage: Usage | undefined }> {
-      if (!sse) await take(body + dec.decode(), true);
-      return { gen, usage };
+    end(): Promise<{ gen: string | undefined; usage: Usage | undefined }> {
+      return (ended ??= (async () => {
+        if (!sse) await take(body + dec.decode(), true);
+        return { gen, usage };
+      })());
     },
   };
 }
@@ -240,9 +243,12 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       poke();
       const { done, value } = await reader.read();
       clearTimeout(idle);
-      // The box gets its end of answer at once; billing settles beside it (a true-up may take a while).
+      // An answer that reported its usage is settled before the box sees its end, so its next call is judged on the real
+      // cost; one that did not settles beside it (a true-up may take a while).
       if (done) {
-        void settle();
+        const reported = (await tap.end()).usage !== undefined;
+        const s = settle();
+        if (reported) await s;
         return undefined;
       }
       await tap.feed(value);

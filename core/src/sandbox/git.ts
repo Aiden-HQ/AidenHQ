@@ -46,9 +46,9 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     AIDENHQ_GIT_TOKEN: token,
   });
   const git = async (repo: string, args: string[], token?: string): Promise<{ code: number; out: Buffer; err: string }> => {
-    // A stalled transfer aborts itself (low-speed limit), and git is killed at the deadline; a helper still holding a pipe
+    // A transfer with no progress for two minutes aborts itself, and git is killed at the deadline; a helper still holding a pipe
     // after that is not waited for, so one stall never holds the repo's queue.
-    const p = Bun.spawn(["git", "--git-dir", pathOf(repo), "-c", "credential.helper=", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60", ...args], {
+    const p = Bun.spawn(["git", "--git-dir", pathOf(repo), "-c", "credential.helper=", "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=120", ...args], {
       stdout: "pipe",
       stderr: "pipe",
       env: env(token),
