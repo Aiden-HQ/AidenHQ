@@ -17,8 +17,11 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   `bun core/scripts/port-module.ts <module>` (`--all`, `--check`, `--force`): it writes only under `core/modules/<m>/`, keeps a
   manifest you have edited, and prints every unmapped key, step left for a person (a `TODO(port):` value the loader refuses) and
   retired key with the file, line and fix. `bun run test:modules` runs it and the completeness gate
-  (`test/flows/modules-complete.test.ts`: every legacy module has a row, ported, owned or retired; `core/modules/defaults.json`
+  (`test/gate/modules-complete.test.ts`: every legacy module has a row, ported, owned or retired; `core/modules/defaults.json`
   is the default bundle).
+- A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` and
+  local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by
+  `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`.
 - The release image and the kernel's lifecycle (phase 7): `Dockerfile` (build context: the repository root; `bun run build:image`) holds the
   kernel, the module host, the Board web and the launcher entry behind `ENTRYPOINT aidenhq` (`bin/aidenhq.ts`: `kernel`, `migrate`,
   `schema --packaged`, `prepared`, `open --release <r>`, `ready`, `sandbox-args`, `launcher`). `src/lifecycle/` is the reopen gate (a kernel
