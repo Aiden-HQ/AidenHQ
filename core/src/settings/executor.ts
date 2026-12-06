@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AgentId, Authority, refuse, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { holds } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { canonical, type Executor, type ToolCall, type ToolPorts } from "../writes/index.ts";
 import { rate, validateSettings } from "./authority.ts";
@@ -111,12 +112,22 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     return r;
   }
 
+  async function claimantRefusal(tx: Tx, ws: WorkspaceId, attempt: string, tool: string): Promise<string | undefined> {
+    const a = Claimant.safeParse((await tx.query("select agent_id, task_id, fence, authority from core.attempts where workspace_id = $1 and id = $2", [ws, attempt])).rows[0]);
+    if (!a.success) return "stale_authority: no attempt claims this write";
+    const ref: AttemptRef = { ws, agent: a.data.agent_id, task: a.data.task_id, attempt: z.string().min(1).brand<"AttemptId">().parse(attempt), fence: a.data.fence, authority: a.data.authority };
+    if (!(await holds(tx, ref))) return "stale_authority: the attempt no longer holds its task";
+    const g = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4 for share", [ws, ref.agent, CORE_CONNECTION, tool]);
+    return g.rowCount ? undefined : `not_granted: the agent no longer holds core.${tool}`;
+  }
+
   const ports$: ToolPorts = {
     prepare,
     read: async () => ({ kind: "refused", code: "not_a_read", why: "the core connection has no read tools" }),
   };
 
-  const WriteRow = z.object({ workspace_id: z.string(), agent_id: AgentId.nullable(), attempt_id: z.string().nullable(), authority: Authority });
+  const WriteRow = z.object({ workspace_id: z.string(), agent_id: AgentId.nullable(), attempt_id: z.string().nullable(), claimed_by: z.string().nullable(), authority: Authority });
+const Claimant = z.object({ agent_id: AgentId, task_id: z.uuid().brand<"TaskId">(), fence: z.number(), authority: Authority });
 
   // Execute: the stored result for a repeated effect key, else the same rating recomputed under the locks; any difference
   // from what was bound (rating, effective change or agent) refuses, and nothing is saved.
@@ -124,13 +135,17 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     async execute(w) {
       try {
         return await store.tx(async (tx) => {
-          const row = WriteRow.parse((await tx.query("select workspace_id, agent_id, attempt_id, authority from core.writes where id = $1", [w.writeId])).rows[0]);
+          const row = WriteRow.parse((await tx.query("select workspace_id, agent_id, attempt_id, claimed_by, authority from core.writes where id = $1", [w.writeId])).rows[0]);
           const ws = z.uuid().brand<"WorkspaceId">().parse(row.workspace_id);
           const had = await tx.query("select id from core.revisions where workspace_id = $1 and effect_key = $2", [ws, w.effectKey]);
           if (had.rows[0]) return { outcome: "delivered" as const, result: { revision: z.string().parse(had.rows[0].id) } };
           const args = Prepared.parse(w.args);
           if (!row.agent_id || !row.attempt_id || row.agent_id !== args.bound.actor) return { outcome: "failed" as const, error: "rating_changed: this change was bound to another agent" };
+          // The subject counters first (rateFor locks them), then the claimant's task and grant: the order a save takes.
           const now$ = await rateFor(tx, ws, w.tool, args.changes, row.agent_id);
+          // The claimant still holds its task and the tool's grant, checked in the transaction that saves.
+          const bad = await claimantRefusal(tx, ws, row.claimed_by ?? row.attempt_id, w.tool);
+          if (bad) return { outcome: "failed" as const, error: bad };
           if ("kind" in now$) return { outcome: "failed" as const, error: `${now$.code}: ${now$.why}` };
           if (now$.rating !== args.bound.rating || canonical(now$.effective) !== canonical(args.bound.effective)) {
             return { outcome: "failed" as const, error: `rating_changed: ${args.changes.map((ch) => JSON.stringify(ch.subject)).join(", ")} changed since it was reviewed (now ${now$.rating}): file the change again` };

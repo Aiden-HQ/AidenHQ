@@ -161,6 +161,9 @@ test("schedule change recomputes next_at in the same transaction", async () => {
   expect(after.next_at.getUTCMinutes()).toBe(0);
   expect(after.next_at.getTime() - Date.now()).toBeLessThanOrEqual(3_600_000);
   expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject: cron, value: "not cron", base: 1 }], "board")).toMatchObject({ code: "invalid" });
+  const fast = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: cron, value: "* * * * *", base: 1 }], "board");
+  expect(fast).toMatchObject({ code: "invalid" });
+  expect("why" in fast ? fast.why : "").toContain("15 minutes");
 });
 
 test("a repeated effect key returns the stored revision", async () => {

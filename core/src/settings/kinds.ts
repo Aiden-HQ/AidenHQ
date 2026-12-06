@@ -1,6 +1,5 @@
 import { Cron } from "croner";
 import { z } from "zod";
-import { append } from "../events/index.ts";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -136,6 +135,13 @@ const validCron = (c: string) => {
     return false;
   }
 };
+// A routine runs at most every 15 minutes, as a declared one does (schedule.ts).
+const MIN_GAP_MS = 15 * 60_000;
+const oftenEnough = (c: string) => {
+  // Thousands of upcoming runs cover month ends and midnights, where an irregular pattern bunches up.
+  const runs = new Cron(c, { paused: true }).nextRuns(3000);
+  return runs.every((r, i) => i === 0 || r.getTime() - (runs[i - 1]?.getTime() ?? 0) >= MIN_GAP_MS);
+};
 const validTz = (tz: string) => {
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: tz });
@@ -145,7 +151,7 @@ const validTz = (tz: string) => {
   }
 };
 const SCHEDULE_SCHEMA = {
-  cron: z.string().max(200).refine(validCron, "not a cron expression"),
+  cron: z.string().max(200).refine(validCron, "not a cron expression").refine((c) => !validCron(c) || oftenEnough(c), "runs more often than every 15 minutes"),
   tz: z.string().max(64).refine(validTz, "not a time zone"),
   paused: z.boolean(),
 };
@@ -200,11 +206,6 @@ const module: SubjectKind = {
     if (s.kind !== "module") return;
     const m = ModuleValue.parse(v);
     await tx.query("update core.modules set enabled = $3, source = $4 where workspace_id = $1 and name = $2", [ws, s.module, m.on, m.source ? JSON.stringify(m.source) : null]);
-  },
-  // The module host starts or stops the module, or loads the new source, from this event.
-  async effect(tx, ws, s, _before, after) {
-    if (s.kind !== "module") return;
-    await append(tx, ws, { source: "settings", sourceId: `module.changed:${s.module}:${crypto.randomUUID()}`, kind: "module.changed", actor: { kind: "system" }, body: { module: s.module, ...ModuleValue.parse(after) } });
   },
 };
 

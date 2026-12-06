@@ -55,6 +55,14 @@ test("the day limit is install-wide", async () => {
   expect(await x.core.store.tx((tx) => x.core.billing.reserveKeyed(tx, ws2, { key: "embed:2", component: "search", estimateUsd: 0.02 }))).toMatchObject({ code: "spend_limit" });
 });
 
+test("a day of spend starts at the owner's midnight", async () => {
+  const x = (w = await settingsWorld());
+  await x.s.ownerSave(x.ws, x.ownerId, [set("timezone", "Pacific/Kiritimati", 0)], "board");
+  await x.core.store.tx((tx) => x.core.billing.reserveKeyed(tx, x.ws, { key: "embed:tz", component: "search", estimateUsd: 0.01 }));
+  const [row] = await x.q("select to_char(day, 'YYYY-MM-DD') as day from core.spend where effect_key = 'embed:tz'");
+  expect(row.day).toBe(new Intl.DateTimeFormat("en-CA", { timeZone: "Pacific/Kiritimati" }).format(new Date()));
+});
+
 test("a module worker sees its setting change without a restart", async () => {
   const x = (w = await settingsWorld());
   await x.addModule(moduleFacts("kit", { settings: { kit_mode: { title: "Mode", default: "a" } } }), true);
@@ -89,7 +97,7 @@ test("a setting whose condition changes reads as its default and is reported", a
 
 test("the view survives a dropped listener", async () => {
   const x = (w = await settingsWorld());
-  await x.db.owner.tx((tx) => tx.query("select pg_terminate_backend(pid) from pg_stat_activity where query ilike 'listen%core_settings%'"));
+  await x.db.owner.tx((tx) => tx.query("select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and query ilike 'listen%core_settings%'"));
   await x.s.ownerSave(x.ws, x.ownerId, [set("summon", "off", 0)], "board");
   await until("the view sees the save", async () => x.core.view.get(x.ws, "summon") === "off");
 });
@@ -153,6 +161,24 @@ test("a failed rollback is never rolled back again", async () => {
     { revision: r1, detail: "host is broken", undone: true },
     { revision: s[1]?.id, detail: "host is broken", undone: false, rollback: true },
   ]);
+});
+
+test("a failed apply rolls back to what the host last ran, never a skipped value", async () => {
+  const { x, u, host, states, save } = await hostWorld();
+  u.box.down = true;
+  const r1 = await save("exposure", "tailscale");
+  const r2 = await save("exposure", "public");
+  u.box.answer = async (b) => ({ revision: b.revision, state: b.exposure === "public" ? "failed" : "applied" });
+  u.box.down = false;
+  await host.kick();
+  const s = await states();
+  expect(s.slice(0, 2)).toEqual([
+    { id: r1, state: "superseded", undoes: null },
+    { id: r2, state: "failed", undoes: null },
+  ]);
+  expect(s[2]).toMatchObject({ undoes: r2, state: "applied" });
+  expect(await x.q("select * from core.settings where key = 'exposure'")).toEqual([]);
+  expect(u.pushes.map((p) => p.exposure)).toEqual(["public", null]);
 });
 
 test("an updater that returns alone is caught up", async () => {

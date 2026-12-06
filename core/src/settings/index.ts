@@ -67,7 +67,9 @@ export function createSettings(store: Store, ports: SettingsPorts, now: () => Da
     // or the `core` tools.
     save: (ws: WorkspaceId, b: SaveInput) => store.tx((tx) => save(tx, ws, b, ctx(ws))),
     checkSecret: (ws: WorkspaceId, s: Parameters<typeof checkSecret>[1]) => checkSecret(ws, s, ports),
-    read: (ws: WorkspaceId, subjects?: Parameters<typeof read>[2]) => store.tx((tx) => read(tx, ws, subjects, ctx(ws))),
+    // One snapshot, so each value comes with the revision it was saved at.
+    read: (ws: WorkspaceId, subjects?: Parameters<typeof read>[2]) =>
+      store.tx(async (tx) => (await tx.query("set transaction isolation level repeatable read"), read(tx, ws, subjects, ctx(ws)))),
     revisions: (ws: WorkspaceId, o: { subject?: string; limit: number }) => store.tx((tx) => revisions(tx, ws, o)),
     limits: (tx: Tx, ws: WorkspaceId) => limitsIn(tx, ws, catalog(ws)),
     gate,

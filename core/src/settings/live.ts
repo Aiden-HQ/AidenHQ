@@ -99,7 +99,20 @@ export async function limitsIn(tx: Tx, ws: WorkspaceId, catalog: Catalog): Promi
     [ws, dflt("spend_day_usd"), dflt("spend_month_usd"), dflt("task_usd")],
   );
   const r = z.object({ day: Usd, month: Usd, task: Usd }).parse(rows[0]);
-  return { dayUsd: r.day, monthUsd: r.month, taskUsd: r.task };
+  // The owner's day: midnight in the install's timezone (its first workspace's, as the caps are install-wide) starts the
+  // next day's spend, whichever workspace is reserving.
+  const first = await tx.query("select s.value from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'timezone' order by w.created_at, w.id limit 1");
+  const tz = z.string().refine(validZone).optional().catch(undefined).parse(first.rows[0]?.value ?? undefined);
+  return { dayUsd: r.day, monthUsd: r.month, taskUsd: r.task, ...(tz ? { timezone: tz } : {}) };
+}
+
+function validZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The install's autonomy, read in the caller's transaction (write intent and the claim). */

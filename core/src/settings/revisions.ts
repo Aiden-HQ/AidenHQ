@@ -165,10 +165,17 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
       [ws, revision, p.key, JSON.stringify(p.c.subject), JSON.stringify(p.before.value ?? null), p.before.inherited, p.c.value === null ? null : JSON.stringify(p.c.value), rev[p.key]],
     );
   }
-  await append(tx, ws, { source: "core", sourceId: `settings.changed:${revision}`, kind: "settings.changed", actor: b.by, body: { revision, subjects: plan.map((p) => p.key) } });
-  await tx.query("select pg_notify('core_settings', $1)", [ws]);
-  // Last, so it waits only for claims that already read the old value (index.ts `autonomy`).
+  // After the home rows and before the event head: the order a claim takes them (grants, then autonomy, then the head),
+  // so a claim either commits first or waits and reads the new value (index.ts `autonomy`).
   if (plan.some((p) => p.key === "setting:autonomy")) await tx.query("select pg_advisory_xact_lock(hashtext('core.autonomy:' || $1))", [ws]);
+  await append(tx, ws, { source: "core", sourceId: `settings.changed:${revision}`, kind: "settings.changed", actor: b.by, body: { revision, subjects: plan.map((p) => p.key) } });
+  // The module host starts or stops a module, or loads its new source, from this event.
+  for (const p of plan) {
+    if (p.c.subject.kind !== "module") continue;
+    const after = ModuleValue.parse(effectiveAfter(p.c.subject, p.c.value, lockOf(p.c), ctx.catalog));
+    await append(tx, ws, { source: "settings", sourceId: `module.changed:${revision}:${p.c.subject.module}`, kind: "module.changed", actor: b.by, body: { module: p.c.subject.module, ...after } });
+  }
+  await tx.query("select pg_notify('core_settings', $1)", [ws]);
   return { revision, rev };
 }
 

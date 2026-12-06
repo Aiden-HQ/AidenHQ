@@ -4,8 +4,9 @@ import type { Store, Tx } from "../store/index.ts";
 import { holds } from "./held.ts";
 import type { PolicyInput } from "./decide.ts";
 
-// `taskUsd` is the per-task cap (settings.task_usd); absent, today's default.
-export type Limits = { dayUsd: number; monthUsd: number; taskUsd?: number };
+// `taskUsd` is the per-task cap (settings.task_usd); absent, today's default. `timezone`: the owner's IANA zone, whose
+// midnight starts a new day and month of spend; absent, the database's.
+export type Limits = { dayUsd: number; monthUsd: number; taskUsd?: number; timezone?: string };
 export const TASK_USD = 20;
 export type TrueUp = (generationId: string) => Promise<number | undefined>;
 export type Receipt = { generationId?: string; costUsd?: number; model: string; tokens: object };
@@ -42,8 +43,14 @@ const KEYED_ABANDONED = "15 minutes";
 const SPEND_LOCK = "select pg_advisory_xact_lock(hashtext('core.spend.limits'))";
 const HELD = "case when status = 'reserved' then reserved_usd else cost_usd end";
 
+// The day and month windows (and a new reservation's `day`) follow the owner's zone for the rest of the transaction.
+async function inZone(tx: Tx, l: Limits): Promise<void> {
+  if (l.timezone) await tx.query("select set_config('timezone', $1, true)", [l.timezone]);
+}
+
 // Settled and held spend for today and this month across the install: a reservation counts until it settles.
 export async function spent(tx: Tx, _ws: WorkspaceId, l: Limits): Promise<PolicyInput["spend"]> {
+  await inZone(tx, l);
   const { rows } = await tx.query(
     `select coalesce(sum(${HELD}) filter (where day = current_date), 0) as day, coalesce(sum(${HELD}), 0) as month
      from core.spend where day >= date_trunc('month', current_date)`,
@@ -57,6 +64,7 @@ export async function spent(tx: Tx, _ws: WorkspaceId, l: Limits): Promise<Policy
 async function fitsInstall(tx: Tx, usd: number, l: Limits): Promise<boolean> {
   if (!Number.isFinite(usd) || usd < 0) throw new Error(`a model call's estimate must be a cost in dollars, got ${usd}`);
   await tx.query(SPEND_LOCK);
+  await inZone(tx, l);
   const { rows } = await tx.query(
     `select coalesce(sum(${HELD}) filter (where day = current_date), 0) + $1::numeric <= $2::numeric
         and coalesce(sum(${HELD}), 0) + $1::numeric <= $3::numeric as fits

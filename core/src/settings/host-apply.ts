@@ -3,7 +3,7 @@ import { append } from "../events/index.ts";
 import { Actor, Authority, WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { SettingsPorts } from "./kinds.ts";
-import { ctxOf, HOST_KEYS, hostSubject, undo } from "./revisions.ts";
+import { ctxOf, HOST_KEYS, hostSubject, save } from "./revisions.ts";
 import { Subject } from "./decide.ts";
 
 export type HostConfig = {
@@ -84,15 +84,37 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     return { revision: r.id, auto_update: out.auto_update, timezone: out.timezone, exposure: out.exposure, ...opt("domain"), ...opt("board_hostname"), ...opt("deadman_url"), foreign_enabled: foreign };
   }
 
-  // A failed apply is undone only while the whole revision is still current (undo refuses otherwise, and a newer save
-  // stands and is pushed next). A failed rollback is never rolled back again: the owner is told.
+  // What the host last ran for a subject: its latest change applied before r, else its value before the first change.
+  async function lastApplied(tx: Tx, ws: WorkspaceId, key: string, seq: number): Promise<unknown> {
+    const applied = await tx.query(
+      `select c.after from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
+       where c.workspace_id = $1 and c.subject_key = $2 and v.seq < $3 and v.host_state = 'applied' order by v.seq desc limit 1`,
+      [ws, key, seq],
+    );
+    if (applied.rows[0]) return applied.rows[0].after ?? null;
+    const first = await tx.query(
+      `select c.before, c.before_inherited from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
+       where c.workspace_id = $1 and c.subject_key = $2 order by v.seq limit 1`,
+      [ws, key],
+    );
+    return first.rows[0]?.before_inherited ? null : (first.rows[0]?.before ?? null);
+  }
+
+  // A failed apply puts its host subjects back to what the host last ran, only while the revision is still current (the
+  // save's base check refuses otherwise, and a newer save stands and is pushed next). A failed rollback is never rolled
+  // back again: the owner is told.
   async function failed(r: Pending, detail: string): Promise<void> {
     await store.tx(async (tx) => {
       const ws = r.workspace_id;
       await mark(tx, ws, r.id, "failed", detail);
       const rollback = r.via === "updater" && r.undoes !== null;
-      const u = rollback ? undefined : await undo(tx, ws, r.id, { by: { kind: "system" }, authority: r.authority, via: "updater" }, ctxOf(ws, ports, now()));
-      const current = u !== undefined && !("kind" in u);
+      let current = false;
+      if (!rollback) {
+        const changes = [];
+        for (const c of await changesOf(tx, ws, r.id)) changes.push({ subject: c.subject, value: await lastApplied(tx, ws, c.subject_key, r.seq), base: c.rev });
+        const u = changes.length ? await save(tx, ws, { changes, by: { kind: "system" }, authority: r.authority, via: "updater" }, ctxOf(ws, ports, now()), { undoes: r.id }) : undefined;
+        current = u !== undefined && !("kind" in u);
+      }
       await append(tx, ws, {
         source: "core",
         sourceId: `notice.owner:host-failed:${r.id}`,
