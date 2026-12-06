@@ -221,8 +221,8 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
       });
       byConv.set(s.conv, [...(byConv.get(s.conv) ?? []), { id: made.id, task, state: ending, agent: s.agent, key: String(s.id) }]);
       if (ending === "pending" || ending === "filed") open.set(slot, made.id);
-      // A superseded claim's unsettled lines go to the claim that replaced it, so none is lost with its settle run.
-      if (superseded && winner) await tx.query("update core.summon_claims set events = (select array_agg(distinct p order by p) from unnest(events || $3::bigint[]) p) where workspace_id = $1 and id = $2 and state = 'pending'", [ws, winner, positions.map(String)]);
+      // A superseded pending claim's unsettled lines go to the claim that replaced it, so none is lost with its settle run.
+      if (superseded && final === "pending" && winner) await tx.query("update core.summon_claims set events = (select array_agg(distinct p order by p) from unnest(events || $3::bigint[]) p) where workspace_id = $1 and id = $2 and state = 'pending'", [ws, winner, positions.map(String)]);
       // The conversation's task by the marker a settle run files under: a claim that already made its task reuses it.
       if (task && (final === "pending" || final === "filed")) await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `summon:${s.connection}:${conversation}:${s.agent}`, task]);
       // Routes: a pending claim's lines are the claim's own, a filed claim's are its task's.
