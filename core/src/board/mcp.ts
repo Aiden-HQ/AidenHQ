@@ -89,6 +89,7 @@ const VALID = new Map<string, Valid>([
   ...["agent", "assignee", "filedBy"].map((k): [string, Valid] => [k, any(agentKey, uuid)]),
   ["key", any(agentKey, uuid, settingKey)],
   ["field", oneOf(...FIELDS)],
+  ...["cut", "part"].map((k): [string, Valid] => [k, any(uuid, oneOf("description"))]),
   ...["link", "connect_link", "add_connection"].map((k): [string, Valid] => [k, link]),
   ["position", re(/^\d{1,18}$/)],
   ["next_cursor", re(/^\d{1,9}$/)],
@@ -119,11 +120,10 @@ function fenceAll(v: unknown, k: Known, key = ""): unknown {
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([x, y]) => [x, OPAQUE.has(x) ? fenceOpaque(y, x) : fenceAll(y, k, x)]));
   return v;
 }
-// Every string fenced, whatever its key.
+// A string fenced as text; an object or array fenced whole as JSON, so its property names are data too.
 function fenceOpaque(v: unknown, source: string): unknown {
   if (typeof v === "string") return v ? fenceText(v, source) : v;
-  if (Array.isArray(v)) return v.map((x) => fenceOpaque(x, source));
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([x, y]) => [x, fenceOpaque(y, x)]));
+  if (v && typeof v === "object") return fenceText(JSON.stringify(v), source);
   return v;
 }
 const Obj = z.record(z.string(), z.unknown());
@@ -169,6 +169,10 @@ const cursorIn = { cursor: z.string().regex(/^\d{1,9}$/).optional().describe("ne
 const TaskRefIn = z.string().regex(/^(?:T-\d{1,12}|[0-9a-f-]{36})$/i).describe("A task id or identifier, like T-12");
 const Day = z.iso.date();
 const Recurring = z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60) }).describe("A cron line (no more often than every 15 minutes) and its IANA timezone");
+// A reply's budget (R:design.small-replies): each long text's preview, the thread's share, and one part read in full.
+const PREVIEW_CHARS = 1500;
+const THREAD_CHARS = 5000;
+const PART_CHARS = 6000;
 const page = <T>(all: T[], cursor: string | undefined, limit: number) => {
   const at = Number(cursor ?? 0);
   return { items: all.slice(at, at + limit), next_cursor: at + limit < all.length ? String(at + limit) : null };
@@ -296,8 +300,14 @@ function boardTools(): OwnerTool[] {
     }),
     ownerTool({
       name: "get_task",
-      description: "One task: its details, its newest comments (10 by default; `next_cursor` reads older ones), files, sub-tasks, pending decisions and runs.",
-      input: z.object({ id: TaskRefIn, cursor: z.string().regex(/^\d{1,9}$/).optional(), limit: z.number().int().min(1).max(50).default(10) }),
+      description: "One task: its details, its newest comments (10 by default, fewer when long; `next_cursor` reads older ones), files, sub-tasks, pending decisions and runs. A text listed in `cut` reads whole with `part` (\"description\" or the comment's id) and `offset`.",
+      input: z.object({
+        id: TaskRefIn,
+        cursor: z.string().regex(/^\d{1,9}$/).optional(),
+        limit: z.number().int().min(1).max(50).default(10),
+        part: z.string().max(60).optional().describe("\"description\" or a comment id: that text alone, from `offset`"),
+        offset: z.number().int().min(0).default(0),
+      }),
       access: "read",
       async run(c, a) {
         const id = await taskId(c, a.id);
@@ -305,8 +315,25 @@ function boardTools(): OwnerTool[] {
         const r = await c.call("GET", "/api/tasks/:id", { params: { id } });
         if (fail(r)) return r;
         const { comments, ...task } = Issue.parse(r);
-        const p = newest(comments, a.cursor, a.limit);
-        return { text: `${task.identifier}: ${p.items.length} of ${comments.length} comments.`, data: { task, thread: p.items, next_cursor: p.next_cursor } };
+        const description = z.string().catch("").parse(task.description);
+        if (a.part !== undefined) {
+          const text = a.part === "description" ? description : comments.find((x) => x.id === a.part)?.body;
+          if (text === undefined) return refuse("not_found", "no such part of this task");
+          const end = a.offset + PART_CHARS;
+          return { text: `${task.identifier}: characters ${a.offset} to ${Math.min(end, text.length)} of ${text.length}.`, data: { part: a.part, text: text.slice(a.offset, end), next_offset: end < text.length ? end : null } };
+        }
+        // Long texts are cut to a preview and the thread is trimmed from its oldest end, so the reply stays small.
+        const cut: string[] = [];
+        if (description.length > PREVIEW_CHARS) cut.push("description");
+        const thread = newest(comments, a.cursor, a.limit).items.map((x) => (x.body.length > PREVIEW_CHARS ? (cut.push(x.id), { ...x, body: x.body.slice(0, PREVIEW_CHARS) }) : x));
+        while (thread.length > 1 && JSON.stringify(thread).length > THREAD_CHARS) thread.shift();
+        const start = comments.length - Number(a.cursor ?? 0) - thread.length;
+        const shown = { ...task, ...(cut.includes("description") ? { description: description.slice(0, PREVIEW_CHARS) } : {}) };
+        const kept = cut.filter((x) => x === "description" || thread.some((t) => t.id === x));
+        return {
+          text: `${task.identifier}: ${thread.length} of ${comments.length} comments.`,
+          data: { task: shown, thread, next_cursor: start > 0 ? String(comments.length - start) : null, ...(kept.length ? { cut: kept } : {}) },
+        };
       },
     }),
     ownerTool({
@@ -671,9 +698,9 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
           guarded(tool, async () => {
             const r = await pages.call(ws, user, p.id, tool, args);
             if (fail(r)) return refusal(r);
-            // A module's answer is its words, whatever its keys: text fenced, images as they are.
+            // A module's answer is its words, keys included: text fenced, its structured answer fenced whole under `data`, images as they are.
             const content = r.content.map((x): PageContent => (x.type === "text" ? { type: "text", text: fenceText(x.text, tool) } : x));
-            return { content, ...(r.structuredContent ? { structuredContent: Obj.parse(fenceOpaque(r.structuredContent, tool)) } : {}), ...(r.isError ? { isError: true } : {}) };
+            return { content, ...(r.structuredContent ? { structuredContent: { data: fenceOpaque(r.structuredContent, tool) } } : {}), ...(r.isError ? { isError: true } : {}) };
           }),
         );
       }
