@@ -3,7 +3,9 @@ import { loadConfig } from "../src/config/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor, type Authority, type UserId } from "../src/kinds/index.ts";
 import { startCore } from "../src/runtime/index.ts";
 import type { Tx } from "../src/store/index.ts";
-import type { Executor, ReviewHook, ToolPorts } from "../src/writes/index.ts";
+import type { AttemptRef } from "../src/kinds/index.ts";
+import type { Limits } from "../src/policy/index.ts";
+import type { Executor, ReviewHook, SendGate, ToolPorts } from "../src/writes/index.ts";
 import { createAgent, createTask, type AttemptBody, type W } from "../src/work/index.ts";
 import { withDb } from "./harness.ts";
 import { until } from "./until.ts";
@@ -20,6 +22,9 @@ type WorldOpts = {
   review?: ReviewHook;
   tools?: ToolPorts;
   systemTools?: { connection?: string; tool: string }[];
+  limits?: Limits;
+  gate?: SendGate;
+  failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>;
 };
 export async function world(o: WorldOpts = {}) {
   const db = await withDb();
@@ -44,7 +49,9 @@ export async function world(o: WorldOpts = {}) {
     leaseSeconds: 30,
     retry: { attempts: o.attempts ?? 2, baseSeconds: 0 },
     ...(o.replyExpiryMs ? { replyExpiryMs: o.replyExpiryMs } : {}),
-    limits: () => ({ dayUsd: 100, monthUsd: 1000 }),
+    limits: () => o.limits ?? { dayUsd: 100, monthUsd: 1000 },
+    ...(o.gate ? { gate: o.gate } : {}),
+    ...(o.failedReply ? { failedReply: o.failedReply } : {}),
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
     ...(o.tools ? { tools: o.tools } : {}),

@@ -1,11 +1,31 @@
 import { z } from "zod";
 import { effectKey, handler, isEngineControl, type Handler, type StepCtx } from "../engine/index.ts";
 import { AttemptId, Authority, Input, type Actor, type AgentId, type AttemptRef, type TaskId, type WorkspaceId } from "../kinds/index.ts";
-import { admit, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
+import { admit, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolAttempt, ToolStep } from "../writes/index.ts";
-import { tellRequester } from "./requester.ts";
-import { applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, claimEffect, RequesterRow, comment, createTask, emit, recordEffect, waitOn, type NewTask, type W, type WorkDeps } from "./tasks.ts";
+import { requesterOf, tellRequester } from "./requester.ts";
+import {
+  applyPending,
+  applyTask,
+  ATTEMPT_CONTRACT,
+  AttemptInput,
+  assign,
+  claimEffect,
+  close,
+  comment,
+  createTask,
+  emit,
+  enqueue,
+  lockQuestions,
+  notice,
+  recordEffect,
+  RequesterRow,
+  waitOn,
+  type NewTask,
+  type W,
+  type WorkDeps,
+} from "./tasks.ts";
 
 export type AttemptCtx = {
   ws: WorkspaceId;
@@ -20,12 +40,18 @@ export type AttemptCtx = {
   model: ModelStep;
   tool: ToolStep;
   comment(name: string, body: string, on?: TaskId): Promise<void>;
+  // A keyed agent line that wakes no one, outside the journal: it may run while a step is in flight.
+  notice(name: string, body: string, on?: TaskId): Promise<void>;
+  // Closes another task (its own closes through the body's `close`, at finish).
+  close(name: string, task: TaskId, status: "done" | "cancelled"): Promise<void>;
   createTask(name: string, b: Omit<NewTask, "parent">): Promise<TaskId>;
   assign(name: string, task: TaskId, to: AgentId): Promise<void>;
   ask(name: string, question: string): Promise<{ reply: string } | "expired">;
   sleepUntil(name: string, at: Date): Promise<void>;
 };
-export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string }>;
+// `reply` is posted once by finish, and reaches an agent requester as `child.done`; `close` closes the attempt's own task
+// at finish, the only point where that cannot refuse its own outcome.
+export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; close?: "done" | "cancelled" }>;
 export type AttemptDeps = WorkDeps & {
   store: Store;
   mint(attempt: AttemptId, fence: number): string;
@@ -83,6 +109,13 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
     const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
     const body = { kind: "child.failed", child: ref.task, why };
     await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, by: actor, authority: ref.authority, noticeDirectOwner: true });
+  }
+  // A5/P4 runs only after the engine's last retry, so the failure reply is posted once per failed attempt.
+  const reply = state === "failed" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
+  if (reply) {
+    const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
+    const by: Actor = { kind: "agent", agent: ref.agent, attempt: ref.attempt };
+    await comment(w, ref.task, { body: reply, by, effect: { key: effectKey(item, `failed:${ref.attempt}`), item } });
   }
   return outcome;
 }
@@ -188,6 +221,23 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 await recordEffect(w, k.key, task);
               }
             })),
+          async notice(name, text, on) {
+            await tx(async (w) => {
+              // A superseded attempt posts nothing.
+              if (!(await holds(w.tx, ref))) return;
+              await notice(w, on ?? i.task, { body: text, by: actor, effectKey: effectKey(i.item, `notice:${name}`), item: i.item });
+            });
+          },
+          close: async (name, task, status) =>
+            void (await ctx.step(`close:${name}`, () =>
+              tx(async (w) => {
+                if (task === i.task) throw new Error("an attempt closes its own task through its result's close, at finish");
+                // Both tasks are locked in id order, so two attempts closing each other's tasks never deadlock.
+                for (const t of [task, i.task].sort()) await lockTask(w.tx, { ws: w.ws, task: t });
+                await auth(w.tx, ref);
+                await close(w, task, status, actor, key(`close:${name}`));
+              }),
+            )),
           ask: (name, question) => ask(name, question),
           async sleepUntil(name, when) {
             await local(`sleep:${name}`, (w) =>
@@ -249,6 +299,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         return await ctx.step("finish", () =>
           tx(async (w): Promise<Outcome> => {
             await lockTask(w.tx, ref);
+            if (out.close) await lockQuestions(w, i.task);
             const done = await w.tx.query(
               `update core.attempts a set state = 'done', outcome = '{"kind":"done"}', waiting = null, ended_at = $4
                from core.tasks t, core.agents g
@@ -259,7 +310,16 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             );
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: "stale_authority", actor });
             if (out.reply) await comment(w, i.task, { body: out.reply, by: actor, effect: key("finish:reply") });
-            await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
+            const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
+            // The requesting agent hears the answer in this same transaction; a child ending NO_REPLY tells nobody.
+            const requester = out.reply ? await requesterOf(w, i.task) : undefined;
+            if (out.reply && requester?.kind === "agent") {
+              const body = { kind: "child.done", child: i.task, reply: out.reply };
+              await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, input: { sender: actor, authority: ref.authority, body } });
+            }
+            // After P3, and only when nothing newer is owed: input that arrived during the run is the next item's, and closing
+            // now would ack it unread.
+            if (out.close && next.revision <= next.acked) await close(w, i.task, out.close, actor);
             await emit(w, "attempt.done", { actor, task: i.task, sourceId: `attempt.done:${ref.attempt}` });
             return { kind: "done" };
           }),
@@ -267,6 +327,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
       } catch (err) {
         if (isEngineControl(err)) throw err;
         if (err instanceof PolicyRefused && err.code === "spend_limit") return tx((w) => end(w, ref, { state: "refused", why: "spend_limit", actor }));
+        // The task's own cap fails the attempt at once (a retry would be refused the same): P4 tells the requester why.
+        if (err instanceof PolicyRefused && err.code === "task_limit") return tx((w) => end(w, ref, { state: "failed", why: err.message, actor }));
         if (err instanceof Stale || (err instanceof PolicyRefused && err.code === "stale_authority")) return tx(async (w) => ((await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "fenced" } : end(w, ref, { state: "refused", why: "stale_authority", actor })));
         // A6 only after the engine's last retry: nothing retries silently, and a failed item waits for input or retry.
         if (!ctx.final) throw err;

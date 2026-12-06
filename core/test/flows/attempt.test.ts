@@ -440,6 +440,8 @@ test("missed schedule slots fire once", async () => {
   await Promise.all([one.pass(), two.pass()]);
   await one.pass();
   await Promise.all([one.close(), two.close()]);
+  // The core's own scheduler races these two for the row and may still be committing the slots it took.
+  await until("the slots to commit", async () => (await w.q("select 1 from core.schedules where last_slot is not null")).length === 1);
   const keys = await w.q("select key from core.inputs where key like 'schedule:%' order by key");
   expect(keys.length).toBe(5);
   expect(new Set(keys.map((k) => k.key)).size).toBe(5);

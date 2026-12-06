@@ -66,10 +66,20 @@ export type Models = {
   close(): void;
 };
 
-/** The model step's `call` for one request; `release` is the try's `releaseUnstarted`, bound by the caller. */
-export function modelCall(models: Models, r: TurnRequest, o: { release(): Promise<void>; onText?: (d: string) => void }) {
-  return (signal: AbortSignal, effectKey: string, generation: (id: string) => Promise<void>) =>
-    models.turn(r, { signal, effectKey, stamp: generation, release: o.release, ...(o.onText ? { onText: o.onText } : {}) });
+/** The model step's `call` for one request: `stamp` and `release` are policy's `stampGeneration` and `releaseUnstarted`, bound by the caller and named here by the try's reservation id. */
+export function modelCall(
+  models: Models,
+  r: TurnRequest,
+  o: { stamp(reservationId: string, gen: string): Promise<void>; release(reservationId: string): Promise<void>; onText?: (d: string) => void },
+) {
+  return (signal: AbortSignal, effectKey: string, reservationId: string) =>
+    models.turn(r, {
+      signal,
+      effectKey,
+      stamp: (gen) => o.stamp(reservationId, gen),
+      release: () => o.release(reservationId),
+      ...(o.onText ? { onText: o.onText } : {}),
+    });
 }
 
 type ModelsOptions = {

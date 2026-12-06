@@ -36,8 +36,10 @@ cite them) for any change under `core/`.
 - **[R:core.policy-one-check]** Every tool call goes through `policy.authorize`, the only caller of `check`, inside the
   transaction that acts on it: fence and assignment, then the grant, then owner authority, then spend, all read fresh from
   the attempt, task, agent, grant, tool and spend rows. A write rechecks at its intent and again at its claim; a read's
-  result is released only if authority still holds after it returns. Every model call reserves spend against the
-  install-wide limit before it runs (`ModelStep`). Enforced by: `core/test/flows/policy.test.ts`.
+  result is released only if authority still holds after it returns. Every paid call reserves spend before it runs,
+  under one install-wide lock, against the install's day and month limits (summed over every workspace) and, for an
+  attempt, its task's cap (`ModelStep`, `billedCall`, `reserveKeyed`); a call refused before any generation started
+  settles at zero. Enforced by: `core/test/flows/policy.test.ts`, `core/test/flows/amendments.test.ts`.
 - **[R:core.authority-from-sender]** Authority follows the verified sender (`authorityOf`): the owner's own session, or a
   connector that attests the owner; an agent carries the authority of the attempt that acted. An attempt runs with the
   lowest authority among its inputs, a reply only lowers it, and the stored attempt row is never raised by its caller. Enforced by: `core/test/flows/policy.test.ts`.
@@ -50,7 +52,8 @@ cite them) for any change under `core/`.
   call. A process that dies after the claim leaves the write `unknown` unless the executor's `status` proves the outcome;
   a claim no run will replay (any origin) is reconciled once it is older than any vendor call, and a retry that is not
   the claim's own run leaves a recent claim alone. Nothing re-sends, and only the owner resolves `unknown`. Sending
-  again is a new write. Enforced by: `core/test/restart/gate.test.ts`.
+  again is a new write. A write that has not settled outlives retention, with the attempt that resolving it reads.
+  Enforced by: `core/test/restart/gate.test.ts`, `core/test/flows/amendments.test.ts`.
 - **[R:core.side-by-side]** New-core module files live only under `core/modules/<m>/` (`manifest.yaml`, `src/`, `test/`),
   never under `modules/`, and a port never edits a file the old core reads, so `main` stays releasable until phase 9
   deletes the legacy part; new-core code imports nothing outside `core/` (a helper it needs is copied in with its tests).

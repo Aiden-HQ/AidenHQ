@@ -1,4 +1,4 @@
-import type { AttemptRef, Authority, Input, Refusal, TaskId, WorkspaceId, WriteId } from "../kinds/index.ts";
+import type { Actor, AgentId, AttemptRef, Authority, Input, Refusal, TaskId, WorkspaceId, WriteId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 
 export type WriteRecord = {
@@ -14,15 +14,31 @@ export type WriteRecord = {
 };
 export type ToolCall = { connection: string; tool: string; args: unknown };
 export type ToolResult = { kind: "ok"; result: unknown } | { kind: "refused"; code: string; why: string } | { kind: "failed"; error: string } | { kind: "unknown" };
-export type ToolStep = (name: string, call: ToolCall) => Promise<ToolResult>;
+// `detachDelivery` (owner chat): a delivery that lands `unknown`, or a send the gate escalates, is held by a self-task
+// and the call returns at once, so the calling task never waits on the owner.
+// `resume`: the self-task holding a detached decision sends that write after the owner approved it.
+export type ToolStep = (name: string, call: (ToolCall & { detachDelivery?: boolean }) | { resume: WriteId }) => Promise<ToolResult>;
 export type WaitOn = { kind: "decision"; run: string; wait: string; decision: string } | { kind: "delivery"; run: string; wait: string; write: WriteId };
+// A wait a self-task holds for a write made on another task: no run waits on it.
+export type DetachedWait = { kind: "decision"; wait: string; decision: string; write: WriteId } | { kind: "delivery"; wait: string; write: WriteId };
 // Implemented by `work`, which owns the task lifecycle; writes moves task waits only through it.
 export type TaskWaits = {
   wait(tx: Tx, ws: WorkspaceId, task: TaskId, on: WaitOn): Promise<void>;
-  // Ends the task's wait only when it is this exact wait, so resolving an older write never releases a newer one.
-  resumed(tx: Tx, ws: WorkspaceId, task: TaskId, wait: string, payload: unknown): Promise<void>;
+  // Ends the task's wait only when it is this exact wait, so resolving an older write never releases a newer one. `by`
+  // is whoever ended it; a detached wait's end becomes that actor's input to the self-task's agent.
+  resumed(tx: Tx, ws: WorkspaceId, task: TaskId, wait: string, payload: unknown, by?: Actor): Promise<void>;
+  // The running attempt's own task holds a detached wait (an unknown delivery of a write it resumed).
+  hold(tx: Tx, ws: WorkspaceId, task: TaskId, wait: DetachedWait): Promise<void>;
+  detach(
+    tx: Tx,
+    ws: WorkspaceId,
+    o: { parent: TaskId; agent: AgentId; by: Actor; authority: Authority; title: string; wait: DetachedWait; effectKey: string; item: string },
+  ): Promise<{ task: TaskId; number: number }>;
 };
-export type ReviewHook = (r: { write: WriteRecord; authority: Authority; inputs: Input[] }) => Promise<{ decision: "approve" | "escalate" | "reject"; reason: string }>;
+// `ref` is the current, fenced attempt running the review step, not the write row's original attempt.
+export type ReviewHook = (r: { write: WriteRecord; authority: Authority; inputs: Input[]; ref: AttemptRef }) => Promise<{ decision: "approve" | "escalate" | "reject"; reason: string }>;
+// The recheck before `sending` for a write the owner did not approve; `escalate` makes it an owner decision.
+export type SendGate = (tx: Tx, ws: WorkspaceId, write: WriteRecord) => Promise<"proceed" | "escalate">;
 // `unknown` means the vendor may or may not have acted: it is recorded and never retried.
 export type Executor = {
   execute(w: { writeId: WriteId; connection: string; tool: string; account?: string; args: unknown; rendered?: unknown; effectKey: string }): Promise<

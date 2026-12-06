@@ -67,6 +67,10 @@ const scripts: Record<string, AttemptBody> = {
     if (!a.inputs.some((n) => z.object({ kind: z.literal("comment") }).safeParse(n.body).success)) return {};
     return { reply: JSON.stringify(await a.tool("send", { connection: "t", tool: "send", args: { text: "as asked" } })) };
   },
+  async judge(a) {
+    const r = await a.tool("judge", { connection: "t", tool: "judge", args: { text: "judge it" } });
+    return { reply: JSON.stringify(r) };
+  },
   async drop(a) {
     const r = await a.tool("drop", { connection: "t", tool: "drop", args: { text: "drop it" } });
     await a.step("after-send", () => at("after-send"));
@@ -123,7 +127,17 @@ const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
   retry: { attempts: 20, baseSeconds: 0 },
   limits: () => ({ dayUsd: 100, monthUsd: 1000 }),
   executor,
-  review: async () => ({ decision: "escalate", reason: "destructive" }),
+  // The `judge` tool's reviewer pays for its own call through `billedCall`, then waits at a latch before its step ends.
+  async review(r) {
+    if (r.write.tool !== "judge") return { decision: "escalate", reason: "destructive" };
+    const said = await core.billing.billedCall(r.ref, "judge:review", {
+      schema: z.string(),
+      estimateUsd: 0.01,
+      call: async () => (await count("judge-call"), { value: "fine", receipt: { model: "fake", costUsd: 0.01, tokens: {} } }),
+    });
+    await at("after-settle");
+    return { decision: "approve", reason: said };
+  },
   tools,
   decisionExpiry: env.DECISION_EXPIRY,
   deliveryExpiry: env.DELIVERY_EXPIRY,

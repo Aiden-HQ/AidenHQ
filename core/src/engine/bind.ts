@@ -98,7 +98,9 @@ export async function startEngine(store: Store, handlersFor: (engine: Engine) =>
       if (spec.contract !== h.contract) {
         const successor = await store
           .tx(async (tx) => {
-            const id = await engine.spawn(tx, { ...spec, key: `${origKey}:c${h.contract}`, contract: h.contract, origKey });
+            // Keyed by the run it replaces too: a rollback to an earlier contract spawns a fresh run, never the completed
+            // one that contract left behind. `origKey` stays the item's, so effects and waits carry over.
+            const id = await engine.spawn(tx, { ...spec, key: `${origKey}:c${h.contract}:from:${tctx.taskID}`, contract: h.contract, origKey });
             if (h.replaced && !(await h.replaced(tx, tctx.taskID, id))) throw new Retired();
             return id;
           })

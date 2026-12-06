@@ -24,7 +24,12 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     const now = deps.now();
     const { rows } = await store.pool.query(
       `select workspace_id, agent_id, task_id from core.pending
-       where live_run is null and revision > acked and due_at <= $1 and (failed_rev is null or revision > failed_rev) limit 500`,
+       where live_run is null and revision > acked and due_at <= $1 and (failed_rev is null or revision > failed_rev)
+         -- Agents already at max_parallel are skipped here so they never crowd the batch; the spawn rechecks under lock.
+         and (select count(*) from core.pending q join absurd.t_runs r on r.task_id::text = q.live_run
+              where q.workspace_id = core.pending.workspace_id and q.agent_id = core.pending.agent_id and r.state in ('pending', 'running'))
+             < (select max_parallel from core.agents g where g.workspace_id = core.pending.workspace_id and g.id = core.pending.agent_id)
+       limit 500`,
       [now],
     );
     for (const r of rows.map((x) => Key.parse(x))) await inWs(r.workspace_id, (w) => applyPending(w, { agent: r.agent_id, task: r.task_id }, { kind: "due", now }));
@@ -77,7 +82,15 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     for (const ws of wss.rows.map((r) => WorkspaceId.parse(r.id))) {
       await prune(store, ws, events);
       await inWs(ws, async (w) => {
-        await w.tx.query("delete from core.spend where workspace_id = $1 and status <> 'reserved' and at < $2", [ws, record]);
+        // A task keeps the total of what is pruned, so its spend cap holds however old its calls are. The delete and the
+        // sum are one statement, so two passes never count the same row twice.
+        await w.tx.query(
+          `with gone as (delete from core.spend where workspace_id = $1 and status <> 'reserved' and at < $2 returning attempt_id, cost_usd)
+           insert into core.task_spend_pruned (workspace_id, task_id, usd)
+           select $1, a.task_id, sum(coalesce(g.cost_usd, 0)) from gone g join core.attempts a on a.workspace_id = $1 and a.id = g.attempt_id group by a.task_id
+           on conflict (workspace_id, task_id) do update set usd = core.task_spend_pruned.usd + excluded.usd`,
+          [ws, record],
+        );
         await w.tx.query(
           `create temp table gone on commit drop as
              select id, origin_key from core.work_items where workspace_id = $1 and state in ('done', 'abandoned') and ended_at < $2`,
@@ -86,13 +99,24 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
         await w.tx.query("delete from core.effects e using gone g where e.workspace_id = $1 and e.work_item = g.id", [ws]);
         await w.tx.query("delete from core.model_outputs m using gone g where m.workspace_id = $1 and m.work_item = g.id", [ws]);
         await w.tx.query("delete from core.wait_results r using gone g where r.workspace_id = $1 and starts_with(r.wait, g.origin_key || ':')", [ws]);
+        await w.tx.query("delete from core.contexts c using gone g where c.workspace_id = $1 and c.work_item = g.id", [ws]);
+        await w.tx.query("delete from core.context_prefixes p where p.workspace_id = $1 and not exists (select 1 from core.contexts c where c.workspace_id = p.workspace_id and c.prefix_rev = p.rev)", [ws]);
+        // A write that has not settled (its delivery unknown, or still in flight) stays with its attempt until the owner
+        // resolves it, however old: resolving it reads both.
         await w.tx.query(
-          `delete from core.decisions d using core.writes x, core.attempts a, gone g
-           where d.workspace_id = $1 and x.workspace_id = $1 and a.workspace_id = $1 and d.write_id = x.id and x.attempt_id = a.id and a.work_item = g.id`,
+          `create temp table gone_writes on commit drop as
+             select x.id, x.attempt_id from core.writes x join core.attempts a on a.workspace_id = x.workspace_id and a.id = x.attempt_id join gone g on g.id = a.work_item
+             where x.workspace_id = $1 and x.state in ('delivered', 'failed', 'refused', 'cancelled')`,
           [ws],
         );
-        await w.tx.query("delete from core.writes x using core.attempts a, gone g where x.workspace_id = $1 and a.workspace_id = $1 and x.attempt_id = a.id and a.work_item = g.id", [ws]);
-        await w.tx.query("delete from core.attempts a using gone g where a.workspace_id = $1 and a.work_item = g.id", [ws]);
+        await w.tx.query("delete from core.decisions d using gone_writes x where d.workspace_id = $1 and d.write_id = x.id", [ws]);
+        await w.tx.query("delete from core.writes x using gone_writes g where x.workspace_id = $1 and x.id = g.id", [ws]);
+        await w.tx.query(
+          `delete from core.attempts a using gone g where a.workspace_id = $1 and a.work_item = g.id
+             and not exists (select 1 from core.writes x where x.workspace_id = a.workspace_id and x.attempt_id = a.id)
+             and not exists (select 1 from core.spend s where s.workspace_id = a.workspace_id and s.attempt_id = a.id)`,
+          [ws],
+        );
       });
     }
     await store.pool.query("select * from absurd.cleanup_all_queues()");
