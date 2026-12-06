@@ -13,3 +13,4 @@ export { OWNER_TOOLS, VIEW_MIME, ownerMcp, ownerTool, type ConnectPort, type Con
 export { bannerRows, connectionRoutes, connectionStatusPort, connectionView, PROVIDER_CONNECTIONS, type ConnectionDecl, type ConnectionDeps, type ConnectionsPort, type ProviderInfo, type ProviderSignin, type SecretSavePort, type SetupPort, type SigninDecl, type SigninRoute } from "./connections.ts";
 export { CLAUDE_ACCOUNT, providerSignin, type ProviderSigninDeps } from "./provider-signin.ts";
 export { Connections, SigninRoutes } from "./contract.ts";
+export { moduleRoutes, type LibraryPort, type ModulesDeps } from "./modules.ts";

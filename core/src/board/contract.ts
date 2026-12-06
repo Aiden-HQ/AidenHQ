@@ -452,6 +452,35 @@ export const RevisionsQuery = z.object({ subject: z.string().optional(), limit: 
 export const Revisions = z.object({ revisions: z.array(RevisionRow) });
 
 // --- Modules and the Library (Task 7) ---
+const ModuleName = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
+const ModuleSource = z.union([
+  z.object({ marketplace: z.string(), sha: z.string() }),
+  z.object({ repo: z.string(), path: z.string(), sha: z.string(), digest: z.string() }),
+]);
+/** One module as Agents › Modules shows it: on/off is the `module` setting (`rev` is its base), `running` whether the host loaded it now. */
+export const ModuleRow = z.object({
+  name: z.string(),
+  title: z.string(),
+  description: z.string(),
+  tier: z.enum(["official", "local", "third-party"]),
+  on: z.boolean(),
+  running: z.boolean(),
+  why: z.string().nullable(),
+  source: ModuleSource.nullable(),
+  rev: z.number(),
+});
+export type ModuleRow = z.infer<typeof ModuleRow>;
+/** A module a marketplace lists at its pin that isn't installed (the Library). */
+const LibraryListing = z.object({ name: z.string(), marketplace: z.string(), title: z.string(), description: z.string(), sha: z.string() });
+export const ModulesList = z.object({ modules: z.array(ModuleRow), library: z.array(LibraryListing), problems: z.array(z.string()) });
+export type ModulesList = z.infer<typeof ModulesList>;
+/** `base`: the `module` setting's revision the web showed; absent, the current one. */
+export const ModuleToggle = z.object({ on: z.boolean(), base: z.number().int().min(0).optional() });
+export const LibraryInstall = z.object({ marketplace: ModuleName, name: ModuleName });
+/** A module page in the Agents sidebar: enabled modules only. */
+export const PageRow = z.object({ id: z.string(), title: z.string(), icon: z.string(), order: z.number(), module: z.string() });
+export type PageRow = z.infer<typeof PageRow>;
+export const PagesList = z.object({ pages: z.array(PageRow) });
 
 // --- Connections (Task 9) ---
 
