@@ -11,6 +11,7 @@ export type Store = {
 
 export function openStore(cfg: Config): Store {
   const pool = new pg.Pool({ connectionString: cfg.databaseUrl });
+  pool.on("error", (err) => console.error("store: idle connection failed", err.message));
   return {
     async tx(fn) {
       const client = await pool.connect();
@@ -53,6 +54,7 @@ export async function migrate(store: Store, dir: URL): Promise<{ applied: string
       const sql = await readFile(new URL(name, dir), "utf8");
       const sha256 = createHash("sha256").update(sql).digest("hex");
       const was = done.get(id);
+      if (/^\s*(begin|commit|rollback)\s*;/im.test(sql)) throw new Error(`${name} controls its own transaction; the runner owns it`);
       if (was === undefined && id < highest) throw new Error(`${name} is older than the newest applied migration`);
       if (was !== undefined && was !== sha256) throw new Error(`${name} was edited after it was applied`);
       if (was === undefined) pending.push({ id, name, sql, sha256 });

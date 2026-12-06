@@ -27,7 +27,8 @@ if has '^core/'; then
     git ls-files -z core | git checkout-index -z --stdin --prefix="$snap/"
     ln -s "$PWD/core/node_modules" "$snap/core/node_modules"
     (cd "$snap/core" && bun run --silent check) || status=1
-    if [ -n "$DATABASE_URL" ] && bun -e 'const u = new URL(process.env.DATABASE_URL); await Bun.connect({ hostname: u.hostname, port: Number(u.port || 5432), socket: { data() {}, open(s) { s.end(); } } });' 2>/dev/null; then
+    export DATABASE_URL=${DATABASE_URL:-postgres://postgres:postgres@127.0.0.1:54318/postgres}
+    if bun -e 'const u = new URL(process.env.DATABASE_URL); await Bun.connect({ hostname: u.hostname, port: Number(u.port || 5432), socket: { data() {}, open(s) { s.end(); } } });' 2>/dev/null; then
       (cd "$snap/core" && bun run --silent test) || status=1
     else
       echo "core: flow tests not run (no Postgres; CI runs them)" >&2
