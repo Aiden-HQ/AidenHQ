@@ -1,0 +1,85 @@
+// Legacy tool → what it is in the new core, for a recorded tape. Pure.
+//
+// - `core`: a core tool the new loop runs for real on the replay's database (no recorded result is needed);
+// - `connection`: a connection tool under the same name, served its recorded result when it is a read;
+// - `input`: covered by the work item's inputs (Intake's routine pages), never called;
+// - `none`: needs no call in the new core (a CLI's own help);
+// - `unmapped`: nothing serves it yet (`gh` and other shell work, tools later phases bring), so its case is incomplete.
+
+export type Mapped =
+  | { kind: "core"; tool: string }
+  | { kind: "connection"; connection: string; tool: string }
+  | { kind: "input" }
+  | { kind: "none" }
+  | { kind: "unmapped"; why: string };
+
+const CORE: Record<string, string> = {
+  task_create: "task_create",
+  task_delegate: "task_create",
+  task_search: "task_search",
+  task_comment: "task_comment",
+  task_comments: "task_get",
+  task_get: "task_get",
+  task_list: "task_list",
+  task_team: "team",
+  task_wait: "remind_at",
+  task_finish: "task_close",
+  memory_note: "memory_note",
+  memory_forget: "memory_forget",
+  advisor_ask: "advisor_ask",
+  fanout_map: "fanout_map",
+};
+// The legacy task connection; `task_current` is the task in context, `routine_events` the inputs.
+const TASKS = "paperclip_tasks";
+const READ_UTILS = new Set(["cat", "sed", "head", "tail", "ls", "echo", "printf", "cd", "for", "do", "done", "true", "wc"]);
+
+/** A shell command a core tool now covers: reading skill files (`skill_read`) or the legacy `aidenhq` CLI (core task tools). */
+function shellMap(cmd: string): Mapped {
+  const words = cmd.split(/[\s;&|()]+/).filter(Boolean);
+  if (words[0] === "aidenhq") return words.length === 1 || words[1]?.startsWith("-") || words[1] === "2>&1" ? { kind: "none" } : { kind: "core", tool: "task_tools" };
+  const paths = words.filter((w) => w.includes("/"));
+  const commands = cmd.split(/[;&|]+|\bdo\b|\bthen\b/).map((s) => s.trim().split(/\s+/)[0] ?? "").filter((c) => c && !c.includes("=") && !/^\d?>/.test(c));
+  if (paths.length > 0 && paths.every((p) => p.includes("/skills/")) && commands.every((c) => READ_UTILS.has(c))) return { kind: "core", tool: "skill_read" };
+  // A label made only of the command's name, never its arguments: reports carry counts by label, no text.
+  const first = words[0] ?? "";
+  return { kind: "unmapped", why: first.includes("=") ? "shell:env" : `shell:${first.toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 20)}` };
+}
+
+export function toolMap(name: string, args: unknown): Mapped {
+  if (name === "shell") {
+    const cmd = typeof args === "object" && args !== null && "cmd" in args ? String(args.cmd) : "";
+    return shellMap(cmd);
+  }
+  const dot = name.indexOf(".");
+  if (dot < 0) return { kind: "unmapped", why: `bare:${name.slice(0, 40)}` };
+  const connection = name.slice(0, dot);
+  const tool = name.slice(dot + 1);
+  if (connection === TASKS) {
+    if (tool === "routine_events") return { kind: "input" };
+    if (tool === "task_current") return { kind: "none" };
+    const core = CORE[tool];
+    return core ? { kind: "core", tool: core } : { kind: "unmapped", why: `${TASKS}.${tool}` };
+  }
+  if (tool === "notify") return { kind: "core", tool: "notify" };
+  return { kind: "connection", connection, tool };
+}
+
+/** JSON with object keys sorted, so two calls with the same arguments match whatever their key order. */
+export function canonicalJSON(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonicalJSON).join(",")}]`;
+  if (v && typeof v === "object") {
+    const entries = Object.entries(v).filter(([, x]) => x !== undefined);
+    entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, x]) => `${JSON.stringify(k)}:${canonicalJSON(x)}`).join(",")}}`;
+  }
+  return JSON.stringify(v ?? null);
+}
+
+/** Whether a tape is fully served in the new core: every call is mapped. Lists what is not, by legacy tool. */
+export function coverage(tape: readonly { tool: string; args: unknown }[]): { complete: boolean; unmapped: string[] } {
+  const unmapped = tape.flatMap((c) => {
+    const m = toolMap(c.tool, c.args);
+    return m.kind === "unmapped" ? [m.why] : [];
+  });
+  return { complete: unmapped.length === 0, unmapped };
+}

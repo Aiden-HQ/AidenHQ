@@ -1,0 +1,245 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { parseArgs } from "node:util";
+import { fence, loadPrompts, loadSkills, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
+import { createModels, createOpenRouter, ROLES, type Models, type Provider } from "../src/models/index.ts";
+import { AGENTS, buildCases, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
+import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
+import { closedOnEvidence, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
+import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type CaseRun, type OpenTask } from "./tape.ts";
+
+// The recorded-task eval: `bun run eval --workload intake|aiden --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
+// [--limit n]`. It runs only on the owner's Mac, from the private fixture store, on OpenRouter with ZDR and the capped eval
+// key, and prints counts only. `runEval` is the entry phase 8's parity run calls with its manifest's files.
+
+const STORE_DIR = join(homedir(), "Development/Aiden/.private/core-rebuild-fixtures");
+const PAIRWISE = readFileSync(join(import.meta.dirname, "prompts/pairwise.md"), "utf8");
+const PAIRWISE_REV = createHash("sha256").update(PAIRWISE).digest("hex").slice(0, 12);
+const SKILL_ROOTS = join(import.meta.dirname, "../../modules");
+
+type EvalOptions = {
+  workload: Workload;
+  from: string;
+  to: string;
+  // The day files to read; default every store file from `from` to 7 days past `to` (the correction windows).
+  files?: { day: string; path: string }[];
+  // Model ids or role names; each runs in parallel. Default: the agent's default role pick.
+  models?: string[];
+  limit?: number;
+  concurrency?: number;
+  adminUrl: string;
+  key: string;
+  upstream?: string;
+  cacheDir: string;
+  skills?: SkillIndex;
+  log?: (msg: string, fields?: Record<string, unknown>) => void;
+};
+
+/** Reads the eval key from a 0600 file, never the fleet's `openrouter_key`. */
+function evalKey(file: string | undefined): string {
+  if (!file) throw new Error("OPENROUTER_EVAL_KEY_FILE must name the capped eval key's file");
+  if (/(^|\/)openrouter_key$/.test(file)) throw new Error("the eval never reads the fleet's openrouter_key");
+  if ((statSync(file).mode & 0o077) !== 0) throw new Error(`${file} must be readable by its owner only (chmod 600)`);
+  return readFileSync(file, "utf8").trim();
+}
+
+/**
+ * The OpenRouter provider behind a model-output cache keyed by the request body (model, effort and prompt texts are in
+ * it) and a namespace: a re-run after a scorer change costs nothing, and the noise run gets answers of its own.
+ */
+function cachedProvider(p: Provider, dir: string, ns: string): Provider {
+  return {
+    ...p,
+    async send(body, x) {
+      const key = createHash("sha256").update(ns).update("\0").update(JSON.stringify(body)).digest("hex");
+      const file = join(dir, key.slice(0, 2), `${key}.sse`);
+      if (existsSync(file)) return new Response(readFileSync(file), { headers: { "content-type": "text/event-stream" } });
+      const res = await p.send(body, x);
+      if (!res.ok || !res.body) return res;
+      const [mine, theirs] = res.body.tee();
+      void new Response(mine).text().then((text) => {
+        if (!text.includes("response.completed")) return;
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, text, { mode: 0o600 });
+      });
+      return new Response(theirs, { status: res.status, headers: res.headers });
+    },
+  };
+}
+
+export async function evalModels(o: Pick<EvalOptions, "key" | "upstream" | "cacheDir" | "log">, ns: string): Promise<Models> {
+  const p = createOpenRouter({ secret: { secret: (n) => (n === "openrouter_key" ? o.key : undefined) }, ...(o.upstream ? { upstream: o.upstream } : {}) });
+  // No install setting reaches here: whatever provider the install uses, evals run on OpenRouter with ZDR.
+  const models = createModels({ providers: [cachedProvider(p, o.cacheDir, ns)], active: () => undefined, log: o.log ?? (() => undefined) });
+  await models.refresh();
+  return models;
+}
+
+async function pool<T, R>(items: readonly T[], n: number, fn: (t: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = [];
+  // One iterator shared by the workers: each takes the next item when it is free.
+  const it = items.entries();
+  await Promise.all(
+    Array.from({ length: Math.max(1, Math.min(n, items.length)) }, async () => {
+      for (const [i, t] of it) out[i] = await fn(t);
+    }),
+  );
+  return out;
+}
+
+/** The blind pairwise judge on the checker role: `new` and `today` go in as A and B in an order fixed by the case id. */
+async function judge(models: Models, id: string, work: string, today: string, now: string, hint?: string): Promise<JudgeVerdict> {
+  const pick = models.resolve("role:checker");
+  const flip = (createHash("sha256").update(id).digest()[0] ?? 0) % 2 === 1;
+  const [a, b] = flip ? [now, today] : [today, now];
+  const text = [`The work:\n${fence(work, "work")}`, `Outcome A:\n${fence(a, "outcome A")}`, `Outcome B:\n${fence(b, "outcome B")}`, ...(hint ? [`The owner's next comment:\n${fence(hint, "owner next")}`] : [])].join("\n\n");
+  const r = await models.turn(
+    { model: pick.model, effort: pick.effort, instructions: PAIRWISE, input: [{ role: "user", content: text }], tools: [], affinity: "eval-judge", maxOutput: 2_000 },
+    { signal: AbortSignal.timeout(300_000), effectKey: `judge:${id}`, stamp: async () => undefined, release: async () => undefined },
+  );
+  const m = /\{[\s\S]*\}/.exec(r.value.text);
+  let said: unknown;
+  try {
+    said = m ? JSON.parse(m[0]) : undefined;
+  } catch {
+    said = undefined;
+  }
+  const w = said && typeof said === "object" && "winner" in said ? String(said.winner) : "tie";
+  if (w === "tie" || (w !== "A" && w !== "B")) return { winner: "tie" };
+  return { winner: (w === "A") !== flip ? "today" : "new" };
+}
+
+const outcomeText = (final: string | undefined, actions: readonly string[]) => `Said: ${final ?? "(nothing)"}\nDid: ${actions.join(", ") || "(nothing)"}`;
+
+function defaultFiles(dir: string, from: string, to: string): { day: string; path: string }[] {
+  const last = new Date(Date.parse(`${to}T00:00:00Z`) + 7 * 86_400_000).toISOString().slice(0, 10);
+  return readdirSync(dir)
+    .flatMap((f) => {
+      const day = /^(\d{4}-\d{2}-\d{2})\.ndjson\.gz$/.exec(f)?.[1];
+      return day && day >= from && day <= last ? [{ day, path: join(dir, f) }] : [];
+    })
+    .sort((a, b) => (a.day < b.day ? -1 : 1));
+}
+
+// The tasks open at the window's start, from Intake's markers (no text): each is a conversation's open owner task.
+function openAtStart(s: Store, from: string): OpenTask[] {
+  const open = new Map<string, OpenTask>();
+  for (const o of s.outcomes) {
+    if (o.day >= from || o.o.kind !== "marker") continue;
+    const conv = String(o.o["conv"] ?? "");
+    const task = String(o.o["task"] ?? "");
+    if (!conv || !task) continue;
+    if (o.o["open"] === 1 || o.o["open"] === true) open.set(task, { task, markers: [`source:${conv}`], assignee: "owner", status: "open" });
+    else open.delete(task);
+  }
+  return [...open.values()];
+}
+
+export async function runEval(o: EvalOptions): Promise<Report[]> {
+  const log = o.log ?? (() => undefined);
+  const files = o.files ?? defaultFiles(STORE_DIR, o.from, o.to);
+  const store = await readStore(files);
+  const built = buildCases(store, o.workload, o.from, o.to);
+  const cases = o.limit ? built.cases.slice(0, o.limit) : built.cases;
+  const eligible = built.cases.length + built.uncovered.length;
+  const skills = o.skills ?? loadSkills(readdirSync(SKILL_ROOTS).filter((m) => existsSync(join(SKILL_ROOTS, m, "skills"))).map((m) => ({ module: m, dir: join(SKILL_ROOTS, m) })));
+  const databases = evalDatabases(o.adminUrl);
+  const agent = AGENTS[o.workload];
+  const deps = { databases, skills, team: [...store.team].sort(), tools: vocabulary(store, agent), log };
+  const days = new Set(cases.map((c) => c.day)).size;
+  const prompts = Object.fromEntries([...Object.entries(loadPrompts(PROMPTS_DIR)).map(([k, v]) => [k, v.rev]), ["pairwise", PAIRWISE_REV]]);
+
+  return Promise.all(
+    (o.models?.length ? o.models : ["default"]).map(async (named) => {
+      const choice = ROLES.some((r) => r === named) ? `role:${named}` : named;
+      const [m1, m2] = await Promise.all([evalModels(o, "1"), evalModels(o, "2")]);
+      try {
+        const pick = m1.resolve(choice);
+        const model = choice === "role:default" ? undefined : pick;
+        const coverageOf = (missed: readonly CaseRun[]) => {
+          const miss = missed.filter((r) => r.misses.length).length;
+          const covered = cases.length - miss;
+          return {
+            eligible,
+            covered,
+            rate: eligible ? covered / eligible : 0,
+            uncovered: count(built.uncovered.map((u) => u.why)),
+            unmapped: count(built.uncovered.flatMap((u) => u.unmapped ?? [])),
+            tape_miss: miss,
+          };
+        };
+        const base = { workload: o.workload, window: { from: o.from, to: o.to, days }, model: pick.model, effort: pick.effort, prompts, baseline: baselineOf(cases) };
+        if (o.workload === "intake") {
+          const seed = openAtStart(store, o.from);
+          const [r1, r2] = await Promise.all([replayIntake({ ...deps, models: m1, ...(model ? { model } : {}) }, cases, seed), replayIntake({ ...deps, models: m2, ...(model ? { model } : {}) }, cases, seed)]);
+          const missed = new Set(r1.runs.filter((r) => r.misses.length).map((r) => r.id));
+          const refs = intakeReferences(
+            cases.filter((c) => !missed.has(c.id)),
+            store.outcomes,
+          );
+          const got1 = outcomes(refs.items, r1, agent);
+          const got2 = outcomes(refs.items, r2, agent);
+          const refText = new Map(cases.flatMap((c) => (c.inputs[0]?.items ?? []).map((b) => [b.item, JSON.stringify(b.refs)] as const)));
+          const judged = new Map<string, boolean>();
+          await pool(toJudge(refs.items, got1), o.concurrency ?? 4, async (it: ItemRef) => {
+            const v = await judge(m1, it.item, `One incoming item to triage:\n${refText.get(it.item) ?? ""}`, `Decision: ${it.reference}`, `Decision: ${got1.get(it.item) ?? "missing"}`);
+            judged.set(it.item, v.winner !== "today");
+          });
+          const coverage = { ...coverageOf(r1.runs), open_window: refs.open };
+          const score = scoreIntake({ items: refs.items, run1: got1, run2: got2, judged, state: r1, closed: closedOnEvidence(store.outcomes, agent), coverage: coverage.rate, days });
+          return { ...base, coverage, cost: costOf(r1.runs), score };
+        }
+        const runs = await pool(cases, o.concurrency ?? 4, (c: EvalCase) => replayAiden({ ...deps, models: m1, ...(model ? { model } : {}) }, c));
+        const verdicts = new Map<string, JudgeVerdict>();
+        const byId = new Map(cases.map((c) => [c.id, c]));
+        await pool(
+          runs.filter((r) => !r.misses.length),
+          o.concurrency ?? 4,
+          async (r: AidenReplay) => {
+            const c = byId.get(r.id);
+            if (c?.reference.kind !== "aiden") return;
+            const work = [`Task: ${c.task.title}\n${c.task.body}`, ...c.task.comments.map((l) => `${l.label}: ${l.text}`), ...c.inputs.map((n) => `${n.kind === "owner" ? c.ownerName : "Request"}: ${n.text ?? ""}`)].join("\n\n");
+            const now = outcomeText(r.final, [...r.writes.map((w) => `${w.connection}.${w.tool}`), ...r.delegated.map((k) => `delegated to ${k}`)]);
+            const today = outcomeText(c.reference.final, [...c.reference.actions, ...c.reference.delegated.map((k) => `delegated to ${k}`)]);
+            verdicts.set(r.id, await judge(m1, r.id, work, today, now, c.reference.nextOwnerComment));
+          },
+        );
+        const coverage = { ...coverageOf(runs), open_window: 0 };
+        return { ...base, coverage, cost: costOf(runs), score: scoreAiden({ cases, runs, verdicts, coverage: coverage.rate, days }) };
+      } finally {
+        m1.close();
+        m2.close();
+      }
+    }),
+  );
+}
+
+if (import.meta.main) {
+  const { values } = parseArgs({
+    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" } },
+  });
+  const workload = values.workload;
+  if (workload !== "intake" && workload !== "aiden") throw new Error("--workload intake|aiden");
+  if (!values.from || !values.to) throw new Error("--from YYYY-MM-DD --to YYYY-MM-DD");
+  const key = evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]);
+  const reports = await runEval({
+    workload,
+    from: values.from,
+    to: values.to,
+    ...(values.model ? { models: values.model.split(",") } : {}),
+    ...(values.limit ? { limit: Number(values.limit) } : {}),
+    ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}),
+    adminUrl: process.env["DATABASE_URL"] ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres",
+    key,
+    cacheDir: join(STORE_DIR, "eval-cache"),
+  });
+  for (const r of reports) {
+    if (!textFree(r)) throw new Error("the report carries text: refusing to print it");
+    const out = join(STORE_DIR, "reports", `${new Date().toISOString().slice(0, 10)}-${r.workload}-${r.model.replace(/[^a-z0-9.-]/gi, "_")}.json`);
+    mkdirSync(dirname(out), { recursive: true });
+    writeFileSync(out, `${JSON.stringify(r, null, 2)}\n`, { mode: 0o600 });
+    console.log(JSON.stringify(r));
+  }
+}

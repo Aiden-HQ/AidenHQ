@@ -87,7 +87,7 @@ export default {
       name: "tests-through-entries",
       severity: "error",
       comment: "A test imports a module only through its entry (core/src/<mod>/index.ts): test the behaviour the entry exposes. [R:code.tests-through-entries]",
-      from: { path: "^core/test/" },
+      from: { path: "^core/(test|evals)/" },
       to: { path: "^core/src/", pathNot: entry },
     },
     {

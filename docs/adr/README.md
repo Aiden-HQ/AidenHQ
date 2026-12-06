@@ -24,3 +24,4 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0015](0015-model-providers-and-context.md) Model providers behind one interface, and a context persisted per work item
 - [0016](0016-agent-loop.md) One owned loop for agents and owner chat
 - [0017](0017-sources-runner.md) One kernel-owned source runner, one transaction per page
+- [0020](0020-workload-models.md) Models per workload are chosen by evals on recorded tasks
