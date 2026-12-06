@@ -63,8 +63,9 @@ async function needs(tx: Tx, ws: WorkspaceId, user: UserId, now: Date): Promise<
 async function waiting(tx: Tx, ws: WorkspaceId, user: UserId, now: Date): Promise<Home["waiting"]> {
   const { rows } = await tx.query(
     `select t.id, t.number, t.title, t.created_at, t.updated_at, count(*) over () as total from core.tasks t
-     where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and 'waiting-on' = any(t.labels) and t.merged_into is null order by t.updated_at asc limit ${PER_CARD}`,
-    [ws, user],
+     where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and 'waiting-on' = any(t.labels) and t.merged_into is null and ${awake("'task:' || t.id")}
+     order by t.updated_at asc limit ${PER_CARD}`,
+    [ws, user, now],
   );
   const list: Waiting[] = [];
   let total = 0;

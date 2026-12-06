@@ -68,7 +68,7 @@ export function settingsRoutes(d: BoardDeps): Route[] {
                 rev: r.rev,
                 overridden: r.overridden,
                 ...(decl ? { decl: SettingDeclWire.parse(decl) } : {}),
-                active: decl ? whenActive(decl, (k) => values.get(k)) : true,
+                active: decl ? whenActive(decl, (k) => values.get(`setting:${k}`)) : true,
                 ...(decl?.apply === "host" && hostOf(hostState.get(r.key)) ? { host: hostOf(hostState.get(r.key)) } : {}),
               });
             }),
