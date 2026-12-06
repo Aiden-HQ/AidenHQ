@@ -88,17 +88,6 @@ export function effectful(tool: string, args: unknown): boolean {
 /** One action as the judge reads it: the tool and its arguments, capped. */
 export const action = (tool: string, args: unknown) => `${tool} ${(typeof args === "string" ? args : JSON.stringify(args ?? {})).slice(0, 300)}`;
 
-/** JSON with object keys sorted, so two calls with the same arguments match whatever their key order. */
-export function canonicalJSON(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(canonicalJSON).join(",")}]`;
-  if (v && typeof v === "object") {
-    const entries = Object.entries(v).filter(([, x]) => x !== undefined);
-    entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return `{${entries.map(([k, x]) => `${JSON.stringify(k)}:${canonicalJSON(x)}`).join(",")}}`;
-  }
-  return JSON.stringify(v ?? null);
-}
-
 /** Whether a tape is fully served in the new core: every call is mapped. Lists what is not, by legacy tool. */
 export function coverage(tape: readonly { tool: string; args: unknown }[]): { complete: boolean; unmapped: string[] } {
   const unmapped = tape.flatMap((c) => {

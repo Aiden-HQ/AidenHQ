@@ -97,8 +97,8 @@ async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingS
   // run parked on a reply, decision, delivery or timer is sleeping and holds none, as a waiting job held none before.
   // Every spawn transition holds the event head (above), so this count and the spawn it allows are serialised.
   const cap = await w.tx.query(
-    `select (select count(*) from core.pending p join absurd.t_runs r on r.task_id::text = p.live_run
-             where p.workspace_id = $1 and p.agent_id = $2 and p.task_id <> $3 and r.state in ('pending', 'running'))
+    `select (select count(*) from core.pending p join core.engine_runs r on r.run = p.live_run
+             where p.workspace_id = $1 and p.agent_id = $2 and p.task_id <> $3 and r.holds_slot)
             >= (select max_parallel from core.agents where workspace_id = $1 and id = $2) as at_cap`,
     [w.ws, agent, task],
   );
