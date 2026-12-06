@@ -82,6 +82,25 @@ it("walks the account, the authenticator and the model key, with one primary but
   expect(landed).toBe("/#/");
 });
 
+it("offers the setup key when the code cannot be scanned: shown on request, with a copy button", async () => {
+  server();
+  const copied: string[] = [];
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => void copied.push(t) } });
+  await mount();
+  await type("Email", "me@example.com");
+  await type("Your name", "Me");
+  await type("Password", "correct horse battery");
+  await submit();
+  expect(el.textContent).not.toContain("JBSW");
+  const show = [...el.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Can't scan"))!;
+  await act(async () => show.click());
+  expect([...el.querySelectorAll("code span")].map((s) => s.textContent)).toEqual(["JBSW", "Y3DP", "EHPK", "3PXP"]);
+  await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Copy setup key")!.click());
+  expect(copied).toEqual(["JBSWY3DPEHPK3PXP"]);
+  expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Copied")).toBe(true);
+  expect(el.querySelectorAll(".btn.primary")).toHaveLength(1);
+});
+
 it("shows a bound email fixed, and resumes at the authenticator after a reload (asking for the password again)", async () => {
   server({ state: { status: 200, body: { step: "totp", email: "me@example.com" } } });
   await mount();

@@ -16,6 +16,33 @@ async function post(path: string, body: unknown): Promise<Answer> {
 }
 const why = (a: Answer) => (a.status === 410 ? "This setup link was already used or has expired. Ask for a new one." : typeof a.body.why === "string" ? a.body.why : "Something went wrong. Try again.");
 
+// The secret in the otpauth URI, as a person types it: groups of four.
+const setupKey = (uri: string) => (new URL(uri).searchParams.get("secret") ?? "").replace(/(.{4})/g, "$1 ").trim();
+
+/** "Can't scan?": someone setting up on their phone cannot scan their own screen, so the key is one tap away, with a copy button. */
+function SetupKey({ uri }: { uri: string }) {
+  const [shown, setShown] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const key = setupKey(uri);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(key.replaceAll(" ", ""));
+      setCopied(true);
+    } catch {
+      // ignore: no clipboard here; the key is on screen to select by hand
+      setShown(true);
+    }
+  };
+  return shown ? (
+    <div className="firstrun-key">
+      <code aria-label="Setup key">{key.split(" ").map((g, i) => <span key={`${i}-${g}`}>{g}</span>)}</code>
+      <Button size="sm" onClick={() => void copy()}>{copied ? "Copied" : "Copy setup key"}</Button>
+    </div>
+  ) : (
+    <Button variant="quiet" size="sm" onClick={() => setShown(true)}>Can't scan? Show the setup key</Button>
+  );
+}
+
 function Qr({ uri }: { uri: string }) {
   const q = qrcode(0, "M");
   q.addData(uri);
@@ -128,6 +155,7 @@ export function FirstRun({ token }: { token: string }) {
             <>
               <p className="muted">Scan this with an authenticator app (1Password, Google Authenticator, Authy), then enter the 6 digits it shows.</p>
               <Qr uri={uri} />
+              <SetupKey uri={uri} />
               <Field label="6-digit code">{(id) => <Input id={id} inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" required value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />}</Field>
             </>
           )}
