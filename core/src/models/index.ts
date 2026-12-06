@@ -22,7 +22,7 @@ export { createOpenRouter, IGNORED_UPSTREAMS, OPENROUTER_PICKS } from "./provide
 export { createChatGPT } from "./providers/chatgpt.ts";
 export { createClaude, CLAUDE_PICKS, startClaudeBox } from "./providers/claude.ts";
 export { MAX_OUTPUT, MIN_OUTPUT } from "./prices.ts";
-export { AgentModels, ModelError, ModelErrorKind, ROLES } from "./types.ts";
+export { AgentModels, ModelError, ModelErrorKind, ROLES, Turn } from "./types.ts";
 export type {
   CatalogModel,
   Classified,
@@ -37,7 +37,6 @@ export type {
   SaveSecretPort,
   SecretPort,
   ToolSchema,
-  Turn,
   TurnRequest,
 } from "./types.ts";
 
@@ -66,6 +65,12 @@ export type Models = {
   refresh(): Promise<void>;
   close(): void;
 };
+
+/** The model step's `call` for one request; `release` is the try's `releaseUnstarted`, bound by the caller. */
+export function modelCall(models: Models, r: TurnRequest, o: { release(): Promise<void>; onText?: (d: string) => void }) {
+  return (signal: AbortSignal, effectKey: string, generation: (id: string) => Promise<void>) =>
+    models.turn(r, { signal, effectKey, stamp: generation, release: o.release, ...(o.onText ? { onText: o.onText } : {}) });
+}
 
 type ModelsOptions = {
   providers: Provider[];

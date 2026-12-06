@@ -25,11 +25,16 @@ export type TurnRequest = {
   maxOutput: number;
 };
 
-export type Call = { id: string; name: string; arguments: string };
-export type Turn =
-  | { kind: "calls"; text: string; calls: Call[]; output: Item[] }
-  | { kind: "final"; text: string; output: Item[] }
-  | { kind: "incomplete"; reason: string; text: string; output: Item[] };
+const ItemSchema = z.record(z.string(), z.unknown());
+const CallSchema = z.object({ id: z.string(), name: z.string(), arguments: z.string() });
+export type Call = z.infer<typeof CallSchema>;
+/** A model turn as stored and replayed by the model step. */
+export const Turn = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("calls"), text: z.string(), calls: z.array(CallSchema), output: z.array(ItemSchema) }),
+  z.object({ kind: z.literal("final"), text: z.string(), output: z.array(ItemSchema) }),
+  z.object({ kind: z.literal("incomplete"), reason: z.string(), text: z.string(), output: z.array(ItemSchema) }),
+]);
+export type Turn = z.infer<typeof Turn>;
 
 export type Tokens = { input: number; cached: number; output: number };
 export type Receipt = { generationId?: string; costUsd?: number; model: string; tokens: Tokens };
