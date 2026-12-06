@@ -175,19 +175,24 @@ test("a payload altered after intent is never sent", async () => {
 
 test("upstream drift disables the tool visibly", async () => {
   const { w, v, agent } = await setup();
-  v.state.tools = v.state.tools.map((t) => (t.name === "send_message" ? { ...t, inputSchema: obj({ chat: str, text: str }) } : t));
+  // The signed field renamed, and a read tool's read-only hint withdrawn.
+  v.state.tools = v.state.tools.map((t) => (t.name === "send_message" ? { ...t, inputSchema: obj({ chat: str, text: str }) } : t.name === "search" ? { name: t.name, inputSchema: t.inputSchema } : t));
   await w.host.refresh();
-  expect(await w.q("select 1 from core.tools where workspace_id = $1 and tool = 'send_message'", [w.ws])).toEqual([]);
+  const held = await w.q("select tool, drift from core.tools where workspace_id = $1 and connection = 'exmail' and drift is not null order by tool", [w.ws]);
+  expect(held.map((r) => r.tool)).toEqual(["search", "send_message"]);
+  // The loop offers only tools with no drift; the connection keeps its sign-in state and names the problem.
+  const offered = await w.q("select t.tool from core.grants g join core.tools t using (workspace_id, connection, tool) where g.agent_id = $1 and t.connection = 'exmail' and t.drift is null", [agent]);
+  expect(offered.map((r) => r.tool)).not.toContain("send_message");
   const [conn] = await w.q("select status, problem from core.connections where name = 'exmail'");
-  expect(conn).toMatchObject({ status: "problem", problem: expect.stringContaining("send_message signs message") });
+  expect(conn).toMatchObject({ status: "connected", problem: expect.stringContaining("send_message signs message") });
   const { result } = await call(w, agent, { connection: "exmail", tool: "send_message", args: { chat: "c1", message: "hi" } });
-  expect(result).toMatchObject({ kind: "refused" });
+  expect(result).toMatchObject({ kind: "refused", code: "tool_refuses", why: expect.stringContaining("send_message signs message") });
   expect(v.calls).toEqual([]);
-  // A restart applies the stored list before any vendor answers; the vendor restoring the field brings the tool back.
+  // The vendor restoring them brings the tools back.
   v.state.tools = structuredClone(TOOLS);
   await w.host.refresh();
   expect(await w.q("select status, problem from core.connections where name = 'exmail'")).toEqual([{ status: "connected", problem: null }]);
-  expect((await w.q("select description from core.tools where workspace_id = $1 and tool = 'send_message'", [w.ws]))[0]?.description).toBe("Send a message to a chat.");
+  expect((await w.q("select description, drift from core.tools where workspace_id = $1 and tool = 'send_message'", [w.ws]))[0]).toEqual({ description: "Send a message to a chat.", drift: null });
 }, 30_000);
 
 test("refresh failure before send fails cleanly; lost answer is unknown", async () => {

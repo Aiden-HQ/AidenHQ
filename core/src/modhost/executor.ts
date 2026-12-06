@@ -6,7 +6,7 @@ import type { Store } from "../store/index.ts";
 import { canonical, type Executor } from "../writes/index.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
-import { mcpText } from "./tools.ts";
+import { capped, mcpText } from "./tools.ts";
 import type { Workers } from "./workers.ts";
 
 // The one signed write executor: [R:core.one-executor].
@@ -25,10 +25,9 @@ type Deps = {
 
 const Row = z.object({
   id: z.string(),
-  attempt_id: z.string().nullable(),
-  task_id: z.string().nullable(),
-  agent_id: z.string().nullable(),
   origin: z.object({ kind: z.string() }).loose().nullable(),
+  // The attempt that claimed the send (the intent's own, a successor's, or a self-task's), and its standing.
+  claimant: z.object({ agent: z.string(), task: z.string(), attempt: z.string(), fence: z.number(), authority: Authority }).nullable(),
   connection: z.string(),
   tool: z.string(),
   account: z.string().nullable(),
@@ -38,23 +37,29 @@ const Row = z.object({
   effect_key: z.string(),
   authority: Authority,
   signed: z.object({ field: z.string(), signature: z.string() }).nullable(),
+  offered: z.boolean(),
+  drift: z.string().nullable(),
   signs: z.string().nullable(),
-  fence: z.number().nullable(),
 });
 type Row = z.infer<typeof Row>;
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const failed = (error: string): Outcome => ({ outcome: "failed", error });
+const ToolAnswer = z.object({ content: z.array(z.unknown()) }).loose();
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // The checks every transport runs before sending: the row hashes to its digest, and a signing tool's field ends with
 // the signature recorded at intent (an owner's own action carries the owner's words, unsigned).
+// A tool taken out of the catalog since (drift, a module change) is not sent.
 function unsound(r: Row): string | undefined {
+  if (!r.offered) return `${r.connection}.${r.tool} is no longer offered`;
+  if (r.drift) return r.drift;
   const digest = sha256(canonical({ connection: r.connection, tool: r.tool, account: r.account ?? undefined, args: r.args, rendered: r.rendered ?? undefined }));
   if (digest !== r.digest) return "the stored request no longer matches what was authorized";
-  if (r.signs === null || r.origin?.kind === "owner") return undefined;
-  const text = isMap(r.args) ? r.args[r.signs] : undefined;
-  if (!r.signed || r.signed.field !== r.signs || typeof text !== "string" || !endsSigned(r.signed.signature, text)) return `${r.signs} does not end with the signature it was signed with`;
+  const field = r.origin?.kind === "owner" ? null : (r.signs ?? r.signed?.field ?? null);
+  if (field === null) return undefined;
+  const text = isMap(r.args) ? r.args[field] : undefined;
+  if (!r.signed || r.signed.field !== field || typeof text !== "string" || !endsSigned(r.signed.signature, text)) return `${field} does not end with the signature it was signed with`;
   return undefined;
 }
 
@@ -67,6 +72,7 @@ const noEffect = (c: Connection, o: { status?: number; error?: string }) =>
 function classifyMcp(c: Connection, r: McpOutcome): Outcome {
   switch (r.kind) {
     case "ok": {
+      if (!ToolAnswer.safeParse(r.result).success) return { outcome: "unknown", why: "the vendor's answer is not a tool result" };
       if (!isMap(r.result) || r.result.isError !== true) return { outcome: "delivered", result: r.result };
       const text = mcpText(r.result);
       return noEffect(c, { error: text }) ? failed(text) : { outcome: "unknown", why: `the vendor reported an error after receiving the write: ${text.slice(0, 500)}` };
@@ -76,7 +82,9 @@ function classifyMcp(c: Connection, r: McpOutcome): Outcome {
     case "http":
       return r.status === 401 || r.status === 403 || noEffect(c, { status: r.status, error: r.body }) ? failed(`the vendor refused the write: ${r.status}`) : { outcome: "unknown", why: `the vendor answered ${r.status}` };
     case "too_big":
-      return { outcome: "delivered", result: `the vendor answered ${r.bytes} bytes; the write ran` };
+      return { outcome: "unknown", why: `the vendor's answer ran past ${r.bytes} bytes before it could be read` };
+    case "session_ended":
+      return failed("the vendor had ended the session and read nothing of the write: send it again");
     case "not_sent":
       return failed(r.why);
     case "lost":
@@ -97,11 +105,12 @@ export function createExecutor(d: Deps): Executor {
 
   const load = async (id: string): Promise<Row | undefined> => {
     const { rows } = await d.store.pool.query(
-      `select w.id, w.attempt_id, w.task_id, w.agent_id, w.origin, w.connection, w.tool, w.account, w.args, w.rendered, w.digest, w.effect_key, w.authority, w.signed,
-              t.signs, a.fence
+      `select w.id, w.origin, w.connection, w.tool, w.account, w.args, w.rendered, w.digest, w.effect_key, w.authority, w.signed,
+              t.tool is not null as offered, t.drift, t.signs,
+              case when a.id is null then null else json_build_object('agent', a.agent_id, 'task', a.task_id, 'attempt', a.id, 'fence', a.fence, 'authority', a.authority) end as claimant
        from core.writes w
        left join core.tools t on t.workspace_id = w.workspace_id and t.connection = w.connection and t.tool = w.tool
-       left join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
+       left join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.claimed_by
        where w.workspace_id = $1 and w.id = $2`,
       [d.ws, id],
     );
@@ -117,28 +126,24 @@ export function createExecutor(d: Deps): Executor {
   // in one statement, so a restart proves it ran; a receipt already there is the result, and the tool never runs twice.
   async function worker(r: Row, m: LoadedModule): Promise<Outcome> {
     const done = await receipt(r.effect_key);
-    if (done) return { outcome: "delivered", result: done.result };
-    const ref: AttemptRef | undefined =
-      r.attempt_id && r.task_id && r.agent_id && r.fence !== null
-        ? { ws: d.ws, agent: AgentId.parse(r.agent_id), task: TaskId.parse(r.task_id), attempt: AttemptId.parse(r.attempt_id), fence: r.fence, authority: r.authority }
-        : undefined;
+    if (done) return { outcome: "delivered", result: capped(done.result, r) };
+    const c = r.claimant;
+    const ref: AttemptRef | undefined = c ? { ws: d.ws, agent: AgentId.parse(c.agent), task: TaskId.parse(c.task), attempt: AttemptId.parse(c.attempt), fence: c.fence, authority: c.authority } : undefined;
     const out = await d.workers.invoke(m.name, `tool:${r.connection}.${r.tool}`, r.args, d.timeoutOf(r.connection), {
       ...(ref ? { ref } : {}),
       bound: { connection: r.connection, account: r.account ?? "default" },
       execute: { effectKey: r.effect_key },
     });
     if (!("ok" in out)) {
-      // Refused before it ran, or the tool threw (a write tool that throws changes nothing); a call cut off mid-way may
-      // have acted.
-      if (out.error === "timeout" || out.error === "worker_restarted" || out.error === "cancelled") return { outcome: "unknown", why: out.why };
-      return failed(out.why);
+      // Refused before its handler started; anything after that (a throw, a timeout, a restart) may have acted.
+      return out.error === "refused" || out.error === "no_handler" ? failed(out.why) : { outcome: "unknown", why: out.why };
     }
     const { rows } = await d.store.pool.query(
       `insert into core.module_receipts (workspace_id, effect_key, result) values ($1, $2, $3)
        on conflict (workspace_id, effect_key) do update set effect_key = excluded.effect_key returning result`,
       [d.ws, r.effect_key, JSON.stringify(out.value ?? null)],
     );
-    return { outcome: "delivered", result: rows[0]?.result ?? null };
+    return { outcome: "delivered", result: capped(rows[0]?.result ?? null, r) };
   }
 
   return {
@@ -153,7 +158,10 @@ export function createExecutor(d: Deps): Executor {
       const call = { writeId: w.writeId, connection: r.connection, tool: r.tool, ...(r.account ? { account: r.account } : {}), args: r.args, ...(r.rendered !== null ? { rendered: r.rendered } : {}), effectKey: r.effect_key };
       switch (o.c.transport.kind) {
         case "mcp":
-          return classifyMcp(o.c, await d.mcp.request(r.connection, r.account ?? "default", "tools/call", { name: r.tool, arguments: r.args }, { write: true }));
+        {
+          const out = classifyMcp(o.c, await d.mcp.request(r.connection, r.account ?? "default", "tools/call", { name: r.tool, arguments: r.args }, { write: true }));
+          return out.outcome === "delivered" ? { outcome: "delivered", result: capped(out.result, r) } : out;
+        }
         case "worker":
           return worker(r, o.m);
         case "adapter":
@@ -167,6 +175,8 @@ export function createExecutor(d: Deps): Executor {
       }
     },
     async status(w) {
+      // Another workspace's write is not this executor's to prove.
+      if (w.ws !== d.ws) return "unknown";
       const o = owner(w.connection);
       if (o?.c.transport.kind === "worker") return (await receipt(w.effectKey)) ? "delivered" : "unknown";
       if (o?.c.transport.kind === "adapter" && d.adapter?.status) return d.adapter.status(w);

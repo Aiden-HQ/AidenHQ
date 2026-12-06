@@ -36,10 +36,11 @@ with no attempt). Phase 3a fills them from the module host.
   result of a tool whose `core.tools.fenced` is set, which the loader fills from `returns`.
 - **Catalog and drift.** `tools/list` (MCP) and `hook:tools` (code connections) fill `core.tools.description` and the
   normalised `input_schema` at start and every 10 minutes; MCP lists are kept in `core.connections.tools_seen`. A vendor
-  tool that is gone, no longer takes its signed field as text, or is tagged read while upstream says it writes is
-  removed from `core.tools`, so the loop never offers it and `authorize` refuses it, and the connection's problem names
-  it with the fix. At start the stored list is applied before any vendor answers, so a known drift holds across a
-  restart.
+  tool that is gone, no longer takes its signed field as text, or no longer says it only reads while tagged read gets
+  `core.tools.drift`: the loop never offers it, `authorize` and the executor refuse it, and the connection's problem
+  names it with the fix, beside its sign-in state (`problem` no longer implies `status = 'problem'`). The row, its
+  grants and its `needs_owner` stay, so a clean list brings the tool back as it was, and a reload keeps the drift.
+  Only a complete list counts: a vendor that can't be listed whole changes nothing.
 
 ## Consequences
 

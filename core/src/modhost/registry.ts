@@ -248,9 +248,9 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule): Promise<{ ok
   });
 }
 
-/** One declared tool's row: its access, signing, review, send declaration and whether its results are fenced. The
- *  description and input schema are the catalog's (tools.ts), from the vendor's or the worker's own list. */
-export async function upsertTool(tx: Tx, ws: WorkspaceId, connection: string, c: Connection, t: ReturnType<typeof toolsOf>[number]) {
+// One declared tool's row: its access, signing, review, send declaration and whether its results are fenced. The
+// description, input schema and drift are the catalog's (tools.ts), which a reload leaves as they are.
+async function upsertTool(tx: Tx, ws: WorkspaceId, connection: string, c: Connection, t: ReturnType<typeof toolsOf>[number]) {
   // A `${settings.x}` review resolves through live settings (phase 5); until then it is the strictest, never weaker.
   const review = t.review === "none" ? "none" : t.review === "ai" ? "ai" : "owner";
   await tx.query(

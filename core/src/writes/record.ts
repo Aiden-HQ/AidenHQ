@@ -304,7 +304,7 @@ export function createWrites(d: WriteDeps) {
     const ownClaim = claimant !== null && w.claimed_by === claimant;
     if (w.state === "sending" && !ownClaim && Date.now() - w.updated_at.getTime() < ABANDONED_MS) return refuse("in_flight", "this write is being sent right now");
     if (w.state === "sending") {
-      const status = d.executor.status ? await d.executor.status({ connection: w.connection, effectKey: w.effect_key }) : "unknown";
+      const status = d.executor.status ? await d.executor.status({ ws, connection: w.connection, effectKey: w.effect_key }) : "unknown";
       return store.tx(async (tx) => {
         await move(tx, ws, w, { kind: "lost", status }, actor);
         return result(await loadWrite(tx, ws, id));
@@ -771,7 +771,7 @@ export function createWrites(d: WriteDeps) {
       const ws = WorkspaceId.parse(r.workspace_id);
       try {
         const w = await store.tx((tx) => loadWrite(tx, ws, z.string().parse(r.id)));
-        const status = d.executor.status ? await d.executor.status({ connection: w.connection, effectKey: w.effect_key }) : "unknown";
+        const status = d.executor.status ? await d.executor.status({ ws, connection: w.connection, effectKey: w.effect_key }) : "unknown";
         await store.tx((tx) => move(tx, ws, w, { kind: "lost", status }, { kind: "system" }));
       } catch (err) {
         // One vendor's failed status lookup never holds up the other writes; the next pass retries this one.

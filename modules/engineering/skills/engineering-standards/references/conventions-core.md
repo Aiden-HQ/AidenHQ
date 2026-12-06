@@ -80,8 +80,8 @@ cite them) for any change under `core/`.
   Enforced by: `core/test/flows/executor.test.ts`, `core/test/restart/hung-worker.test.ts`.
 - **[R:core.sends-declared]** Every write and destructive tool declares exactly one send: `signs` (the field the kernel
   signs), `none` or `refuse`, each with its reason. A vendor tool whose signed field, existence or read hint changes
-  upstream is taken out of `core.tools` (neither offered nor authorized) with the connection's problem naming it, and
-  is never called unsigned. Enforced by: `core/sdk/test/manifest.test.ts`, `core/test/flows/executor.test.ts`.
+  upstream is held off (`core.tools.drift`: never offered, refused by `authorize`) with the connection's problem naming
+  it, and is never called unsigned. Enforced by: `core/sdk/test/manifest.test.ts`, `core/test/flows/executor.test.ts`.
 - **[R:core.zdr-one-builder]** One provider-neutral builder, `models` `buildRequest`, makes every model request body,
   for every caller; a provider's `send` only finishes that body for its vendor. The OpenRouter provider is the only place
   an OpenRouter body is finished, and it always sets `provider: { zdr: true, ignore: IGNORED_UPSTREAMS }`. Enforced by:

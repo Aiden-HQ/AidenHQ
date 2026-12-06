@@ -12,12 +12,15 @@ export type McpOutcome =
   | { kind: "rpc_error"; code: number; message: string }
   | { kind: "http"; status: number; body: string }
   | { kind: "too_big"; bytes: number }
+  // The server no longer knows the session (404 on its id) and read nothing: a write is not sent again on a new one.
+  | { kind: "session_ended" }
   | { kind: "not_sent"; why: string }
   | { kind: "lost"; why: string };
 type McpTarget = { url: string; headers: Record<string, string>; credential: boolean; timeoutMs: number };
 export type Mcp = {
   // `write`: a lost request is never sent again; a read is retried once on a new session.
-  request(connection: string, account: string, method: string, params: unknown, o: { write: boolean }): Promise<McpOutcome>;
+  // `timeoutMs` and `signal` bound the whole request (a caller's own deadline); the connection's timeout otherwise.
+  request(connection: string, account: string, method: string, params: unknown, o: { write: boolean; timeoutMs?: number; signal?: AbortSignal }): Promise<McpOutcome>;
   // Drops every session, so the next request starts a new one.
   reset(): void;
 };
@@ -32,7 +35,7 @@ const Rpc = z.union([
 const Initialized = z.object({ protocolVersion: z.string() });
 
 type Session = { id?: string; version: string };
-type Posted = { kind: "answer"; status: number; headers: Record<string, string>; rpc?: z.infer<typeof Rpc>; body: string } | Exclude<McpOutcome, { kind: "ok" | "rpc_error" | "http" }>;
+type Posted = { kind: "answer"; status: number; headers: Record<string, string>; rpc?: z.infer<typeof Rpc>; body: string } | Exclude<McpOutcome, { kind: "ok" | "rpc_error" | "http" | "session_ended" }>;
 
 // The JSON-RPC answer to `id` in a response body: plain JSON, or the first matching message of an SSE stream.
 function answerIn(body: string, contentType: string, id: number): z.infer<typeof Rpc> | undefined {
@@ -65,7 +68,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
   let next = 1;
 
   // One POST. The answer is read as it streams, and the request ends once the message answering it arrives.
-  async function post(t: McpTarget, auth: Record<string, string>, s: Session | undefined, msg: { method: string; params?: unknown; id?: number }): Promise<Posted> {
+  async function post(t: McpTarget, auth: Record<string, string>, s: Session | undefined, msg: { method: string; params?: unknown; id?: number }, outer?: AbortSignal): Promise<Posted> {
     const headers: Record<string, string> = {
       ...t.headers,
       ...auth,
@@ -81,6 +84,8 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
     let text = "";
     let rpc: z.infer<typeof Rpc> | undefined;
     const ctrl = new AbortController();
+    if (outer?.aborted) return { kind: "not_sent", why: "the call ended" };
+    outer?.addEventListener("abort", () => ctrl.abort(), { once: true });
     let over = false;
     try {
       await d.net.request(new URL(t.url), {
@@ -97,7 +102,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
           if (text.length > MAX_REPLY) {
             over = true;
             ctrl.abort();
-          } else if (msg.id !== undefined && (got["content-type"] ?? "").includes("text/event-stream") && text.includes("\n\n")) {
+          } else if (msg.id !== undefined && (got["content-type"] ?? "").includes("text/event-stream") && /\r?\n\r?\n/.test(text)) {
             rpc = answerIn(text, "text/event-stream", msg.id);
             if (rpc) ctrl.abort();
           }
@@ -130,11 +135,17 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
 
   return {
     async request(connection, account, method, params, o) {
-      const t = d.target(connection);
-      if (!t) return { kind: "not_sent", why: `${connection} is not an MCP connection of a loaded module` };
+      const target = d.target(connection);
+      if (!target) return { kind: "not_sent", why: `${connection} is not an MCP connection of a loaded module` };
+      const t = { ...target, timeoutMs: Math.max(1, o.timeoutMs ?? target.timeoutMs) };
       let auth: Record<string, string> = {};
       if (t.credential) {
-        const h = await d.credentials.headers({ connection, account });
+        // A credential goes only over https (tests' net policy may allow plain http).
+        if (new URL(t.url).protocol !== "https:" && !d.net.allowHttp) return { kind: "not_sent", why: `${connection}'s server is not https, so its credential is not sent` };
+        const h = await d.credentials.headers({ connection, account }).catch((err: unknown) => {
+          console.error(`modhost: the credential of ${connection} could not be had`, err);
+          return undefined;
+        });
         if (!h) return { kind: "not_sent", why: `${connection} has no credential for account ${account}: connect it in Settings → Connections` };
         auth = h;
       }
@@ -152,21 +163,22 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
           return { why: err instanceof Error ? err.message : String(err) };
         }
       };
-      const once = async (): Promise<Posted> => {
+      const once = async (): Promise<Posted | { kind: "session_ended" }> => {
         const s = await session();
         if ("why" in s) return { kind: "not_sent", why: s.why };
-        const r = await post(t, auth, s, { id: next++, method, params });
+        const r = await post(t, auth, s, { id: next++, method, params }, o.signal);
         // A dead session, or a request that may have died with one, starts a new session next time.
-        if ((r.kind === "answer" && r.status === 404 && s.id) || r.kind === "lost") sessions.delete(key);
-        return r;
+        const ended = r.kind === "answer" && r.status === 404 && s.id !== undefined;
+        if (ended || r.kind === "lost") sessions.delete(key);
+        return ended ? { kind: "session_ended" } : r;
       };
       let r = await once();
-      // 404 on a session id is the server saying it no longer knows the session and processed nothing; a lost read
-      // is safe to ask again. A lost write is never sent again: it may already have acted.
-      if ((r.kind === "answer" && r.status === 404) || (r.kind === "lost" && !o.write)) r = await once();
+      // A read is asked again once on a new session. A write never is: it may already have acted.
+      if (!o.write && (r.kind === "session_ended" || r.kind === "lost")) r = await once();
       if (r.kind !== "answer") return r;
+      // An HTTP rejection carries its status whatever JSON-RPC error rides with it.
+      if (r.status < 200 || r.status > 299) return { kind: "http", status: r.status, body: (r.rpc && "error" in r.rpc ? r.rpc.error.message : r.body).slice(0, 2000) };
       if (r.rpc && "error" in r.rpc) return { kind: "rpc_error", code: r.rpc.error.code, message: r.rpc.error.message };
-      if (r.status < 200 || r.status > 299) return { kind: "http", status: r.status, body: r.body.slice(0, 2000) };
       if (!r.rpc) return { kind: "lost", why: "the server answered without a reply to the request" };
       return { kind: "ok", result: r.rpc.result };
     },
