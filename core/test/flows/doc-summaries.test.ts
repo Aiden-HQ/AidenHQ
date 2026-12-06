@@ -25,10 +25,11 @@ test("a saved summary is read back, and a newer revision replaces it", async () 
   const doc = { file_id: "1AbCdEfGhIjKlMnOp", account: "work", title: "Q3 plan", mime: "application/vnd.google-apps.document" };
   expect(await call("doc_summary_save", { ...doc, revision: "2026-12-01T10:00:00Z", summary: "A plan for Q3." })).toMatchObject({ kind: "ok" });
   expect(await call("doc_summary_save", { ...doc, revision: "2026-12-02T10:00:00Z", summary: "A revised plan for Q3." })).toMatchObject({ kind: "ok" });
-  const read = await call("doc_summaries", { file_ids: [doc.file_id] });
-  expect(read).toMatchObject({ kind: "ok" });
-  expect(JSON.stringify(read)).toContain("A revised plan for Q3.");
+  // An older revision finishing last never replaces the newer summary.
+  expect(await call("doc_summary_save", { ...doc, revision: "2026-12-01T12:00:00Z", summary: "A stale plan." })).toMatchObject({ kind: "ok" });
+  expect(JSON.stringify(await call("doc_summaries", {}))).toContain("A revised plan for Q3.");
+  expect(JSON.stringify(await call("doc_summaries", { file_ids: [doc.file_id] }))).toContain("2026-12-02T10:00:00Z");
   expect(await h.db.owner.pool.query('select revision, summary from "mod_google".summaries')).toMatchObject({ rows: [{ revision: "2026-12-02T10:00:00Z", summary: "A revised plan for Q3." }] });
   // A summary of something that is not a Doc or a deck is refused.
-  expect(await call("doc_summary_save", { ...doc, mime: "application/pdf", revision: "r", summary: "x" })).toMatchObject({ kind: "refused" });
+  expect(await call("doc_summary_save", { ...doc, mime: "application/pdf", revision: "2026-12-03T10:00:00Z", summary: "x" })).toMatchObject({ kind: "refused" });
 }, 60_000);
