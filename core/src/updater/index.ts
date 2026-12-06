@@ -7,3 +7,5 @@ export { Busy, STATE_DIR, fileStore, nodeFs, withLock, type Alert, type Fs, type
 export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, renderCompose, type Exposure } from "./compose.ts";
 export { dockerHost, exec, type DockerHostOpts, type Exec, type Result } from "./host.ts";
 export { RUNSC_ARGS, mergeDaemon } from "./daemon.ts";
+export { applyExposure, chooseDefault, exposureStore, publicIPv4Problem, renderCaddy, renderCloudflared, signinHost, switchExposure, type ExposureOps, type HostFacts, type Switch } from "./exposure.ts";
+export { hostProbe, verifyRoute, type Probe, type Reply, type RouteResult } from "./route.ts";

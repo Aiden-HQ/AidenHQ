@@ -1,0 +1,131 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { applyExposure, chooseDefault, exposureStore, Paths, publicIPv4Problem, renderCaddy, renderCloudflared, switchExposure, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+
+const modes: Record<string, Exposure> = {
+  local: { mode: "local", lan: false },
+  public: { mode: "public", ip: "203.0.113.7" },
+  tailscale: { mode: "tailscale", name: "host.tailnet.ts.net", ip: "100.64.0.7" },
+  cloudflare: { mode: "cloudflare", domain: "example.test" },
+};
+const sites = (text: string) => [...text.matchAll(/^((?:https?:\/\/)[^\s{]+) \{/gm)].map((m) => m[1]);
+
+test("every mode forwards every site to the one kernel listener, and keeps the two loopback sites", () => {
+  for (const [name, e] of Object.entries(modes)) {
+    const text = renderCaddy(e);
+    expect([name, text.startsWith("# written by aidenhq-updater; edits are replaced\n")]).toEqual([name, true]);
+    expect(sites(text)).toEqual(expect.arrayContaining(["http://:3121", "http://:3130"]));
+    expect(text.match(/reverse_proxy /g)?.length).toBe(1);
+    expect(text).toContain("reverse_proxy kernel:3000");
+    // The Host header is never rewritten, so the kernel dispatches the board, the sign-in names and the apps by it.
+    expect(text).not.toMatch(/header_up Host|\bhost_header\b/i);
+  }
+});
+
+test("local has no public listener and cloudflare opens no inbound port", () => {
+  expect(sites(renderCaddy(modes.local!))).toEqual(["http://:3121", "http://:3130"]);
+  expect(renderCaddy(modes.local!)).toContain("auto_https off");
+  const cf = renderCaddy(modes.cloudflare!);
+  expect(sites(cf).filter((s) => s?.startsWith("https://"))).toEqual([]);
+  expect(cf).toContain("http://:8080");
+});
+
+test("public serves the IP, the sign-in name and the app doors, certificates by TLS-ALPN only", () => {
+  const text = renderCaddy(modes.public!);
+  expect(sites(text)).toEqual(expect.arrayContaining(["https://203.0.113.7", "https://0-signin.203-0-113-7.sslip.io", "https://*.203-0-113-7.sslip.io"]));
+  expect(text).toContain("profile shortlived");
+  expect(text).toContain("default_sni 203.0.113.7");
+  // No listener on 80: every ACME issuer disables the HTTP challenge.
+  expect(text.match(/disable_http_challenge/g)?.length).toBe(3);
+  expect(text).toContain("ask http://kernel:3000/.aidenhq/door-ask");
+});
+
+test("tailscale serves the tailnet name", () => {
+  expect(sites(renderCaddy(modes.tailscale!))).toEqual(["http://:3121", "http://:3130", "https://host.tailnet.ts.net"]);
+});
+
+test("a value that is not an address or a name never reaches a config file", () => {
+  for (const e of [{ mode: "public", ip: "10.0.0.5" }, { mode: "public", ip: "1.2.3.4\n}" }, { mode: "tailscale", name: "x y", ip: "100.64.0.1" }, { mode: "cloudflare", domain: "a.test {" }] as Exposure[]) {
+    expect(() => renderCaddy(e)).toThrow();
+  }
+  expect(publicIPv4Problem("100.64.1.1")).toContain("carrier-grade");
+  expect(publicIPv4Problem("192.168.1.9")).toContain("private");
+  expect(publicIPv4Problem("8.8.8.8")).toBeNull();
+});
+
+test("cloudflared sends every public name to Caddy", () => {
+  const text = renderCloudflared("example.test", "123e4567-e89b-12d3-a456-426614174000");
+  for (const n of ["board", "signin", "apps", "door"]) expect(text).toContain(`hostname: ${n}.example.test`);
+  expect(text).toContain('hostname: "*.example.test"');
+  expect(text.trimEnd().endsWith("service: http_status:404")).toBe(true);
+  expect(() => renderCloudflared("example.test", "not-an-id")).toThrow();
+});
+
+test("chooseDefault picks tailscale on a tailnet, else public with a public IPv4, else local", () => {
+  const tailnet = { name: "h.ts.net", ip: "100.64.0.1" };
+  expect(chooseDefault({ tailnet, publicIPv4: "8.8.8.8" })).toBe("tailscale");
+  expect(chooseDefault({ tailnet: null, publicIPv4: "8.8.8.8" })).toBe("public");
+  expect(chooseDefault({ tailnet: null, publicIPv4: "192.168.1.5" })).toBe("local");
+  expect(chooseDefault({ tailnet: null, publicIPv4: null })).toBe("local");
+});
+
+function world(o: { ufw?: string; failUp?: (e: Exposure) => boolean; vault?: Record<string, string> } = {}) {
+  const opt = mkdtempSync(join(tmpdir(), "ahq-exp-"));
+  const calls: string[] = [];
+  let current: Exposure = modes.local!;
+  const run: Exec = async (argv) => {
+    calls.push(argv.join(" "));
+    if (argv[0] === "ufw") return { code: 0, out: o.ufw ?? "Status: inactive", err: "" };
+    if (argv.includes("up") && o.failUp?.(current)) return { code: 1, out: "", err: "port is already allocated" };
+    return { code: 0, out: "", err: "" };
+  };
+  const ops: ExposureOps = { paths: { ...Paths, opt }, run, compose: ["docker", "compose"], rerender: async (e) => void ((current = e), calls.push(`rerender ${e.mode}`)), vault: (n) => o.vault?.[n] };
+  return { opt, calls, ops };
+}
+
+test("applying public writes the Caddyfile, opens 443 in an active ufw, rerenders and recreates Caddy", async () => {
+  const w = world({ ufw: "Status: active\n443/tcp ALLOW Anywhere" });
+  await applyExposure(w.ops, modes.public!);
+  expect(readFileSync(join(w.opt, "Caddyfile"), "utf8")).toContain("https://203.0.113.7");
+  expect(w.calls).toEqual(["ufw status", "ufw allow 443/tcp", "rerender public", "docker compose up -d --force-recreate --remove-orphans caddy"]);
+  const idle = world();
+  await applyExposure(idle.ops, modes.public!);
+  expect(idle.calls).not.toContain("ufw allow 443/tcp");
+});
+
+test("applying cloudflare reads the credentials from the vault by name and starts cloudflared", async () => {
+  const missing = world();
+  await expect(applyExposure(missing.ops, modes.cloudflare!)).rejects.toThrow("cloudflared_credentials.json");
+  const w = world({ vault: { "cloudflared_credentials.json": JSON.stringify({ TunnelID: "123e4567-e89b-12d3-a456-426614174000", TunnelSecret: "s" }) } });
+  await applyExposure(w.ops, modes.cloudflare!);
+  expect(readFileSync(join(w.opt, "cloudflared", "config.yml"), "utf8")).toContain("tunnel: 123e4567-e89b-12d3-a456-426614174000");
+  expect(existsSync(join(w.opt, "cloudflared", "credentials.json"))).toBe(true);
+  expect(w.calls.at(-1)).toContain("caddy cloudflared");
+});
+
+test("a failed switch puts the previous mode back, verifies it, and stores nothing new", async () => {
+  const w = world();
+  const store = exposureStore(mkdtempSync(join(tmpdir(), "ahq-exp-state-")));
+  expect(store.read()).toEqual({ mode: "local", lan: false });
+  const verified: string[] = [];
+  const verify = async (e: Exposure) => (verified.push(e.mode), e.mode === "public" ? { ok: false as const, hop: "public: no certificate for 203.0.113.7 after 180 s (is 443 blocked upstream?)" } : { ok: true as const, url: "http://localhost:3121", notes: [] });
+  const r = await switchExposure(w.ops, verify, store, modes.local!, modes.public!);
+  expect(r).toEqual({ ok: false, hop: "public: no certificate for 203.0.113.7 after 180 s (is 443 blocked upstream?)", restored: true });
+  expect(verified).toEqual(["public", "local"]);
+  expect(readFileSync(join(w.opt, "Caddyfile"), "utf8")).toBe(renderCaddy(modes.local!));
+  expect(store.read()).toEqual({ mode: "local", lan: false });
+  const good = await switchExposure(w.ops, verify, store, modes.local!, modes.tailscale!);
+  expect(good.ok).toBe(true);
+  expect(store.read()).toEqual(modes.tailscale!);
+});
+
+test("a switch whose apply throws also restores, and says when the old mode would not come back", async () => {
+  const w = world({ failUp: () => true });
+  const store = exposureStore(mkdtempSync(join(tmpdir(), "ahq-exp-state-")));
+  const r = await switchExposure(w.ops, async () => ({ ok: true, url: "x", notes: [] }), store, modes.local!, modes.public!);
+  expect(r.ok).toBe(false);
+  expect(!r.ok && r.hop).toContain("putting local back failed too");
+  expect(!r.ok && r.restored).toBe(false);
+});

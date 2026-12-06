@@ -395,6 +395,8 @@ export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session
     if (!b.success || !b.data.account) return json(refuse("bad_request", "disconnect takes { account }"), 400);
     return answer(await s.disconnect(c, b.data.account));
   }));
+  // The callback paths the enabled modules declare, for the updater's route check (it asks over loopback; no id or secret is listed).
+  http.route("GET", "/v1/signin/routes", async () => json({ callbacks: s.callbackPaths() }));
   // Plain text, never HTML: nothing the vendor sent is rendered as markup.
   for (const path of s.callbackPaths()) {
     http.route("GET", path, async (req) => {

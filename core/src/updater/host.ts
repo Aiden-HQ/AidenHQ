@@ -63,7 +63,7 @@ function fsyncPath(path: string) {
   }
 }
 /** Temp file, fsync, rename, fsync of the directory: a reader sees the old file or the new one, never half. */
-function writeWhole(path: string, text: string, mode = 0o644) {
+export function writeWhole(path: string, text: string, mode = 0o644) {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.tmp`;
   const fd = openSync(tmp, "w", mode);

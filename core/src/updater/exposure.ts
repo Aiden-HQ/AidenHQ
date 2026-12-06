@@ -1,0 +1,276 @@
+// Exposure (plan p7 Task 4): how the install is reached, the Caddy config for each mode, and applying a change. Every host change
+// goes through the updater: the kernel only asks for a mode through the socket's `config` verb. The modes here are `local`,
+// `public`, `tailscale` and `cloudflare` (`gateway` runs on the hosted platform, which has no updater); the tailnet is optional,
+// and no mode depends on a hosted service.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import { Paths, type Exposure } from "./compose.ts";
+import { writeWhole, type Exec } from "./host.ts";
+
+export type { Exposure } from "./compose.ts";
+
+const dashes = (ip: string) => ip.replaceAll(".", "-");
+/** The name a vendor that refuses an IP as its redirect host returns to: `0-signin.<ip-dashes>.sslip.io`. */
+export const signinHost = (ip: string) => `0-signin.${dashes(ip)}.sslip.io`;
+const KERNEL = "kernel:3000";
+const CLOUDFLARE_PORT = 8080;
+
+const IPV4 = /^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/;
+const HOST = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
+const bad = (what: string, v: string) => new Error(`${what} ${JSON.stringify(v)} is not valid`);
+
+/** The reason an address is not a public unicast IPv4 (private, carrier-grade NAT, loopback, multicast), or null. */
+export function publicIPv4Problem(ip: string): string | null {
+  if (!IPV4.test(ip) || ip.split(".").some((o) => Number(o) > 255)) return `${ip} is not an IPv4 address`;
+  const [a = 0, b = 0] = ip.split(".").map(Number);
+  if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return `${ip} is a private address: the host is behind NAT`;
+  if (a === 100 && b >= 64 && b <= 127) return `${ip} is a carrier-grade NAT address`;
+  if (a === 127 || a === 0 || (a === 169 && b === 254) || a >= 224) return `${ip} is not a public unicast address`;
+  return null;
+}
+
+// Nothing a name or an address carries reaches a config file unchecked.
+function checked(e: Exposure): Exposure {
+  if (e.mode === "public") {
+    const p = publicIPv4Problem(e.ip);
+    if (p) throw new Error(p);
+  }
+  if (e.mode === "tailscale") {
+    if (!HOST.test(e.name)) throw bad("tailnet name", e.name);
+    if (!IPV4.test(e.ip)) throw bad("tailnet address", e.ip);
+  }
+  if (e.mode === "cloudflare" && !HOST.test(e.domain)) throw bad("domain", e.domain);
+  return e;
+}
+
+const GLOBAL = `{
+	admin off
+	persist_config off
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 60s
+			idle 2m
+		}
+		max_header_size 64KB
+	}
+}
+# What reaches the kernel carries no forwarding claim of its own: Caddy names the scheme once.
+(strip) {
+	header_up -Forwarded
+	header_up -X-Real-IP
+	header_up -X-Forwarded-Port
+	header_up -X-Forwarded-Server
+	header_up -X-Forwarded-Prefix
+	header_up -Tailscale-User-Login
+	header_up -Tailscale-User-Name
+	header_up -Tailscale-User-Profile-Pic
+}
+(upstream) {
+	reverse_proxy ${KERNEL} {
+		import strip
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+(response) {
+	header {
+		Strict-Transport-Security "max-age=86400"
+		X-Content-Type-Options nosniff
+		-Server
+		-Via
+	}
+	header >Referrer-Policy no-referrer
+}
+`;
+
+// The loopback sites every mode keeps: 3121 is the board and the sign-in callbacks, 3130 the apps (the kernel tells them apart by Host).
+const LOOPBACK = `http://:3121 {
+	import upstream
+}
+http://:3130 {
+	import upstream
+}
+`;
+
+const HEAD = "# written by aidenhq-updater; edits are replaced\n";
+const off = (global: string) => global.replace("auto_https disable_redirects", "auto_https off");
+
+/** The Caddyfile for one mode. Every site forwards to the one kernel listener with the Host header kept. */
+export function renderCaddy(e: Exposure): string {
+  checked(e);
+  switch (e.mode) {
+    case "local":
+      return `${HEAD}${off(GLOBAL)}${LOOPBACK}`;
+    case "public": {
+      const tls = `	tls {
+		issuer acme {
+			profile shortlived
+			disable_http_challenge
+		}
+	}
+`;
+      const global = GLOBAL.replace("	servers {", `	default_sni ${e.ip}\n	on_demand_tls {\n		ask http://${KERNEL}/.aidenhq/door-ask\n	}\n	servers {`);
+      // An app's door is one label under the sslip name; its certificate is ordered at the first handshake, only if the kernel says an app lives there.
+      return `${HEAD}${global}${LOOPBACK}https://${e.ip} {
+${tls}	import upstream
+	import response
+}
+https://${signinHost(e.ip)} {
+${tls}	import upstream
+	import response
+	header Cache-Control no-store
+}
+https://*.${dashes(e.ip)}.sslip.io {
+	tls {
+		on_demand
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	import upstream
+	import response
+}
+`;
+    }
+    case "tailscale":
+      // Caddy takes a `*.ts.net` certificate from the mounted tailscaled socket by itself.
+      return `${HEAD}${GLOBAL}${LOOPBACK}https://${e.name} {
+	import upstream
+	import response
+}
+`;
+    case "cloudflare":
+      // The tunnel reaches Caddy over the compose network: no inbound port, and the Host the visitor used is what the kernel sees.
+      return `${HEAD}${off(GLOBAL)}${LOOPBACK}http://:${CLOUDFLARE_PORT} {
+	import upstream
+	import response
+}
+`;
+  }
+}
+
+/** cloudflared's config for a domain: every public name goes to Caddy. The tunnel id comes from the credentials the owner linked. */
+export function renderCloudflared(domain: string, tunnelId: string): string {
+  if (!HOST.test(domain)) throw bad("domain", domain);
+  if (!/^[0-9a-f-]{36}$/.test(tunnelId)) throw bad("tunnel id", tunnelId);
+  const rule = (hostname: string) => `  - hostname: ${hostname}\n    service: http://caddy:${CLOUDFLARE_PORT}\n`;
+  return [
+    `tunnel: ${tunnelId}`,
+    "credentials-file: /etc/cloudflared/credentials.json",
+    "ingress:",
+    ...["board", "signin", "apps", "door"].map((n) => rule(`${n}.${domain}`).trimEnd()),
+    rule(`"*.${domain}"`).trimEnd(),
+    "  - service: http_status:404",
+    "",
+  ].join("\n");
+}
+
+export type HostFacts = { tailnet: { name: string; ip: string } | null; publicIPv4: string | null };
+/** tailscale on a tailnet, else public with a public IPv4, else local. */
+export function chooseDefault(f: HostFacts): Exposure["mode"] {
+  if (f.tailnet) return "tailscale";
+  if (f.publicIPv4 && publicIPv4Problem(f.publicIPv4) === null) return "public";
+  return "local";
+}
+
+const Stored = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("local"), lan: z.boolean() }),
+  z.object({ mode: z.literal("public"), ip: z.string() }),
+  z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string() }),
+  z.object({ mode: z.literal("cloudflare"), domain: z.string() }),
+]);
+
+/** The exposure the install runs, in `<updater dir>/exposure.json`; absent is local. */
+export function exposureStore(dir: string) {
+  const file = join(dir, "exposure.json");
+  return {
+    read(): Exposure {
+      let text: string;
+      try {
+        text = readFileSync(file, "utf8");
+      } catch (e) {
+        if (e instanceof Error && "code" in e && e.code === "ENOENT") return { mode: "local", lan: false };
+        throw e;
+      }
+      return checked(Stored.parse(JSON.parse(text)));
+    },
+    write(e: Exposure) {
+      writeWhole(file, `${JSON.stringify(checked(e), null, 2)}\n`, 0o600);
+    },
+  };
+}
+
+/** What applying an exposure touches. `rerender` writes the compose file for the running release and the new ports. */
+export type ExposureOps = {
+  paths?: Paths;
+  run: Exec;
+  compose: string[];
+  rerender(e: Exposure): Promise<void>;
+  /** A vault secret by name (the cloudflared credentials). */
+  vault(name: string): string | undefined;
+};
+
+/** The Caddy config, cloudflared's, the firewall's 443 and the containers for `e`. Throws on the first failure. */
+export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void> {
+  checked(e);
+  const paths = ops.paths ?? Paths;
+  const ok = async (argv: string[], what: string) => {
+    const r = await ops.run(argv);
+    if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
+    return r;
+  };
+  writeWhole(join(paths.opt, "Caddyfile"), renderCaddy(e));
+  if (e.mode === "cloudflare") {
+    const creds = ops.vault("cloudflared_credentials.json");
+    if (!creds) throw new Error("cloudflare: the vault has no cloudflared_credentials.json (link the tunnel first)");
+    const id = z.object({ TunnelID: z.string() }).safeParse(JSON.parse(creds));
+    if (!id.success) throw new Error("cloudflare: cloudflared_credentials.json carries no TunnelID");
+    writeWhole(join(paths.opt, "cloudflared", "credentials.json"), creds, 0o644);
+    writeWhole(join(paths.opt, "cloudflared", "config.yml"), renderCloudflared(e.domain, id.data.TunnelID));
+  }
+  // 443 only where something listens on it from outside; an inactive ufw needs nothing.
+  if (e.mode === "public") {
+    const ufw = await ops.run(["ufw", "status"]);
+    if (ufw.code === 0 && /^Status: active/m.test(ufw.out)) await ok(["ufw", "allow", "443/tcp"], "allowing 443 in ufw");
+  }
+  await ops.rerender(e);
+  // Caddy reads its file once (admin is off): recreating it is the reload.
+  await ok([...ops.compose, "up", "-d", "--force-recreate", "--remove-orphans", "caddy", ...(e.mode === "cloudflare" ? ["cloudflared"] : [])], "starting Caddy");
+}
+
+export type Switch = { ok: true; url: string; notes: string[] } | { ok: false; hop: string; restored: boolean };
+
+/** Applies `next` and verifies its route. A failure puts `previous` back and verifies that too (the caller alerts with the hop);
+ * the stored exposure is `next` only after its route verified. */
+export async function switchExposure(
+  ops: ExposureOps,
+  verify: (e: Exposure) => Promise<{ ok: true; url: string; notes: string[] } | { ok: false; hop: string }>,
+  store: ReturnType<typeof exposureStore>,
+  previous: Exposure,
+  next: Exposure,
+): Promise<Switch> {
+  let hop: string;
+  try {
+    await applyExposure(ops, next);
+    const r = await verify(next);
+    if (r.ok) {
+      store.write(next);
+      return r;
+    }
+    hop = r.hop;
+  } catch (e) {
+    hop = e instanceof Error ? e.message : String(e);
+  }
+  let restored = false;
+  try {
+    await applyExposure(ops, previous);
+    restored = (await verify(previous)).ok;
+  } catch (e) {
+    // The previous mode would not come back either: the caller's alert says so and the installer rerun repairs access.
+    hop = `${hop}; putting ${previous.mode} back failed too (${e instanceof Error ? e.message : String(e)})`;
+  }
+  return { ok: false, hop, restored };
+}

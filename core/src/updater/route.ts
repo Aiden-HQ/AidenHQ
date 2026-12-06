@@ -1,0 +1,163 @@
+// Route verification (plan p7 Task 4): no URL is printed that was not verified on its real route. Probes run from the host over the real
+// route, and every failure names the hop that failed. The only external dependency is the route itself: no hosted check.
+import type { Exposure } from "./compose.ts";
+import { signinHost } from "./exposure.ts";
+
+export type Reply = { status: number; body: string } | { error: string };
+/** What the checks read from the machine; tests fake it, `hostProbe` is the real one. */
+export type Probe = {
+  /** One GET with full TLS verification and no redirect following. */
+  get(url: string): Promise<Reply>;
+  /** The listening TCP sockets (`ss -ltn`): local address and port. */
+  listeners(): Promise<{ addr: string; port: number }[]>;
+  /** The tailnet name and address of this host, or null when it is not on one. */
+  tailnet(): Promise<{ name: string; ip: string } | null>;
+  /** Every callback path the enabled modules' sign-ins declare (`GET /v1/signin/routes`). */
+  callbacks(): Promise<string[]>;
+  /** Whether ufw is active, and whether it allows 443. */
+  ufw(): Promise<{ active: boolean; allows443: boolean }>;
+  /** This host's LAN address (for the LAN-published 3121). */
+  lan(): Promise<string | null>;
+  sleep(ms: number): Promise<void>;
+  now(): number;
+};
+
+export type RouteResult = { ok: true; url: string; notes: string[] } | { ok: false; hop: string };
+const MARK = "aidenhq-ready";
+const WAIT_MS = 180_000;
+const POLL_MS = 5_000;
+
+const answered = (r: Reply): r is { status: number; body: string } => "status" in r;
+const ready = (r: Reply) => answered(r) && r.status >= 200 && r.status < 300 && r.body.includes(MARK);
+
+// A callback with no state must answer 400 ("missing state"): a 401 means it wants a session, a 404 that nothing serves it.
+async function callbackHop(probe: Probe, origin: string): Promise<string | null> {
+  for (const path of await probe.callbacks()) {
+    const r = await probe.get(`${origin}${path}?probe=1`);
+    if (!answered(r)) return `sign-in callback ${origin}${path} did not answer (${r.error})`;
+    if (r.status === 401) return `sign-in callback ${origin} requires a session`;
+    if (r.status === 404) return `sign-in callback ${origin}${path} is not served`;
+    if (r.status !== 400) return `sign-in callback ${origin}${path} answered ${r.status}, expected 400`;
+  }
+  return null;
+}
+
+// Polls until /ready answers (a new certificate takes a while) or the wait ends; the last reply says why.
+async function waitReady(probe: Probe, url: string, ms: number): Promise<Reply> {
+  const end = probe.now() + ms;
+  for (;;) {
+    const r = await probe.get(url);
+    if (ready(r) || probe.now() >= end) return r;
+    await probe.sleep(POLL_MS);
+  }
+}
+
+/** Verifies one mode's real route; the URL it returns is the one safe to print. */
+export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: number } = {}): Promise<RouteResult> {
+  const wait = o.waitMs ?? WAIT_MS;
+  const fail = (hop: string): RouteResult => ({ ok: false, hop });
+  switch (e.mode) {
+    case "local": {
+      const open = await probe.listeners();
+      const lan = e.lan ? await probe.lan() : null;
+      for (const port of [3121, 3130]) {
+        const on = open.filter((l) => l.port === port).map((l) => l.addr);
+        // The LAN variant publishes 3121 on every interface; everything else stays on loopback.
+        const wide = on.filter((a) => a !== "127.0.0.1");
+        if (on.length === 0) return fail(`local: nothing listens on ${port}`);
+        if (wide.length && !(port === 3121 && e.lan)) return fail(`local: ${port} is bound to ${wide[0]}, expected 127.0.0.1`);
+        if (port === 3121 && e.lan && lan && !on.some((a) => a === lan || a === "0.0.0.0" || a === "*" || a === "[::]")) return fail(`local: 3121 is not reachable on the LAN address ${lan}`);
+      }
+      if (!ready(await probe.get("http://127.0.0.1:3121/ready"))) return fail("local: the board did not answer on 127.0.0.1:3121");
+      const cb = await callbackHop(probe, "http://localhost:3121");
+      if (cb) return fail(cb);
+      return { ok: true, url: "http://localhost:3121", notes: e.lan ? ["sign-ins on this address finish by paste-back"] : [] };
+    }
+    case "public": {
+      const ufw = await probe.ufw();
+      if (ufw.active && !ufw.allows443) return fail("public: ufw is active and does not allow 443");
+      const r = await waitReady(probe, `https://${e.ip}/ready`, wait);
+      if (!ready(r)) return fail(answered(r) ? `public: ${e.ip}:443 answered ${r.status}` : /certificate|TLS|SSL|verify/i.test(r.error) ? `public: no certificate for ${e.ip} after ${Math.round(wait / 1000)} s (is 443 blocked upstream?)` : `public: ${e.ip}:443 not reachable from this host`);
+      const cb = await callbackHop(probe, `https://${signinHost(e.ip)}`);
+      if (cb) return fail(cb);
+      return { ok: true, url: `https://${e.ip}`, notes: [] };
+    }
+    case "tailscale": {
+      const t = await probe.tailnet();
+      if (!t || t.name !== e.name) return fail("tailscale: this host is not on a tailnet");
+      const r = await waitReady(probe, `https://${e.name}/ready`, wait);
+      if (!ready(r)) return fail(`tailscale: ${e.name} did not answer`);
+      const cb = await callbackHop(probe, `https://${e.name}`);
+      if (cb) return fail(cb);
+      return { ok: true, url: `https://${e.name}`, notes: [] };
+    }
+    case "cloudflare": {
+      const board = `https://board.${e.domain}`;
+      const r = await waitReady(probe, `${board}/ready`, wait);
+      if (!ready(r)) return fail(answered(r) && (r.status === 530 || /1033|tunnel/i.test(r.body)) ? "cloudflare: tunnel not connected" : `cloudflare: board.${e.domain} did not answer`);
+      const cb = await callbackHop(probe, `https://signin.${e.domain}`);
+      if (cb) return fail(cb);
+      return { ok: true, url: board, notes: [] };
+    }
+  }
+}
+
+const ZERO = { active: false, allows443: false };
+
+/** The real probe: `fetch` for the GETs, and `ss`, `tailscale`, `ufw` and `ip` for the host's own facts. */
+export function hostProbe(run: (argv: string[]) => Promise<{ code: number; out: string }>): Probe {
+  return {
+    async get(url) {
+      try {
+        const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
+        return { status: res.status, body: await res.text() };
+      } catch (e) {
+        return { error: e instanceof Error ? e.message : String(e) };
+      }
+    },
+    async listeners() {
+      const r = await run(["ss", "-ltnH"]);
+      return r.out.split("\n").flatMap((line) => {
+        const local = line.trim().split(/\s+/)[3] ?? "";
+        const at = local.lastIndexOf(":");
+        const port = Number(local.slice(at + 1));
+        return at > 0 && Number.isInteger(port) ? [{ addr: local.slice(0, at), port }] : [];
+      });
+    },
+    async tailnet() {
+      const r = await run(["tailscale", "status", "--json"]);
+      if (r.code !== 0) return null;
+      try {
+        const self: unknown = JSON.parse(r.out).Self;
+        const dns = typeof self === "object" && self !== null && "DNSName" in self ? String(self.DNSName).replace(/\.$/, "") : "";
+        const ips = typeof self === "object" && self !== null && "TailscaleIPs" in self && Array.isArray(self.TailscaleIPs) ? self.TailscaleIPs.map(String) : [];
+        const ip = ips.find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a));
+        return dns && ip ? { name: dns, ip } : null;
+      } catch {
+        return null;
+      }
+    },
+    async callbacks() {
+      const r = await this.get("http://127.0.0.1:3121/v1/signin/routes");
+      if (!answered(r) || r.status !== 200) throw new Error("the kernel did not list its sign-in callbacks");
+      const paths: unknown = JSON.parse(r.body).callbacks;
+      return Array.isArray(paths) ? paths.filter((p): p is string => typeof p === "string" && /^\/[a-z0-9_-]+(\/[a-z0-9_-]+)*$/.test(p)) : [];
+    },
+    async ufw() {
+      const r = await run(["ufw", "status"]);
+      if (r.code !== 0 || !/^Status: active/m.test(r.out)) return ZERO;
+      return { active: true, allows443: /^443(\/tcp)?\s+ALLOW/m.test(r.out) };
+    },
+    async lan() {
+      const r = await run(["ip", "-4", "-j", "route", "get", "1.1.1.1"]);
+      try {
+        const src: unknown = JSON.parse(r.out)[0]?.prefsrc;
+        return typeof src === "string" ? src : null;
+      } catch {
+        return null;
+      }
+    },
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    now: () => Date.now(),
+  };
+}

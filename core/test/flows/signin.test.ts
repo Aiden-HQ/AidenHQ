@@ -226,6 +226,15 @@ test("account routing never crosses accounts", async () => {
   expect((await s.w.host.credentials.get("sgn-dyn", "b"))?.value).toBe(b?.value);
 });
 
+test("the callback paths are listed for the updater's route check, and a callback with no state answers 400", async () => {
+  const s = await setup();
+  const r = await fetch(`${s.http.url}/v1/signin/routes`);
+  expect(r.status).toBe(200);
+  const { callbacks } = (await r.json()) as { callbacks: string[] };
+  expect(callbacks).toContain("/callback");
+  for (const path of callbacks) expect((await fetch(`${s.http.url}${path}?probe=1`)).status).toBe(400);
+});
+
 test("callback state is single use", async () => {
   const s = await setup();
   const { back } = await s.authorize("sgn-dyn");
