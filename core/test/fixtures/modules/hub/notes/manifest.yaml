@@ -1,0 +1,16 @@
+protocol: 2
+name: notes
+title: Notes
+description: A local module with its own table and write tool, shared and installed elsewhere.
+migrations: true
+worker: { entry: src/main.ts }
+connections:
+  notes:
+    transport: { kind: worker }
+    tools: { read: [notes_list], write: [notes_add] }
+    sends: { notes_add: { none: "adds a note to the module's own table" } }
+agents:
+  note-keeper:
+    name: Note keeper
+    connections:
+      notes: write

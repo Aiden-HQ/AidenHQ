@@ -82,6 +82,23 @@ function argsError(schema: unknown, args: unknown): string | undefined {
   return r.success ? undefined : r.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ");
 }
 
+// The schema of a signed field's path (`body.value`: the `value` property of `body`'s object schema), following a local
+// `$ref` on the way. A path through an `anyOf` reads as drift, which holds the tool off visibly.
+function schemaAt(schema: unknown, field: string): unknown {
+  const deref = (s: unknown): unknown => {
+    if (!isMap(s) || typeof s.$ref !== "string" || !s.$ref.startsWith("#/")) return s;
+    let at: unknown = schema;
+    for (const seg of s.$ref.slice(2).split("/")) at = isMap(at) ? at[seg.replace(/~1/g, "/").replace(/~0/g, "~")] : undefined;
+    return at;
+  };
+  let at = schema;
+  for (const key of field.split(".")) {
+    const obj = deref(at);
+    at = isMap(obj) && isMap(obj.properties) ? obj.properties[key] : undefined;
+  }
+  return at;
+}
+
 // Whether a schema takes text: `type: string` (alone or in a list), a string branch of `anyOf`/`oneOf`, or a local
 // `$ref` to one.
 function takesText(field: unknown, root: unknown, depth = 0): boolean {
@@ -108,8 +125,7 @@ function drift(c: Connection, t: { tool: string; access: string; signs: string |
   const sticky = t.access === "read" && c.read_hint === "trust" && (before?.annotations?.readOnlyHint === true || Boolean(held?.includes(READS)));
   if (!up) return sticky ? `tool ${t.tool} is gone upstream, and must say again that it ${READS}` : `tool ${t.tool} is gone upstream`;
   if (t.signs) {
-    const props = isMap(up.inputSchema) && isMap(up.inputSchema.properties) ? up.inputSchema.properties : {};
-    if (!takesText(props[t.signs], up.inputSchema)) return `tool ${t.tool} signs ${t.signs}, which upstream no longer takes as text`;
+    if (!takesText(schemaAt(up.inputSchema, t.signs), up.inputSchema)) return `tool ${t.tool} signs ${t.signs}, which upstream no longer takes as text`;
   }
   if (t.access === "read" && c.read_hint === "trust") {
     const hint = up.annotations?.readOnlyHint;
