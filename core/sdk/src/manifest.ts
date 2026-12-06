@@ -82,7 +82,9 @@ const Transport = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("worker") }),
 ]);
 
-const Pointer = z.strictObject({ arg: text, at: text });
+// `route`: the pointer holds only on requests on this `METHOD /path` pattern (a plan that also posts other requests, such as
+// GitHub's issue then its project board); a given argument must reach at least one such request.
+const Pointer = z.strictObject({ arg: text, at: text, route: Regex.optional() });
 // `recipient` lists several pointers for a message with To, Cc and Bcc; `raw` names the JSON body field that carries a
 // `mime` message as base64url; `related` is a multipart/related upload ({ metadata, media } as base64); a `fixed` key
 // `?name` pins a query parameter.

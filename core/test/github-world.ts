@@ -1,0 +1,68 @@
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { netPolicy } from "../src/modhost/index.ts";
+import type { ToolResult } from "../src/writes/index.ts";
+import { fakeHttp } from "./fakes/http-vendor.ts";
+import { hostWorld } from "./modhost-world.ts";
+import { until } from "./until.ts";
+
+// The real github module (core/modules/github) with GitHub's REST and GraphQL API pointed at one fake vendor: a copy of
+// the module whose manifest names the fake as its base, GraphQL host and log host, and whose entry builds the module with
+// the fake's address. The module's own code runs unchanged.
+
+const GITHUB = new URL("../modules/github/", import.meta.url).pathname;
+export const CONN = "github";
+
+export async function githubWorld() {
+  const vendor = await fakeHttp();
+  const host = `127.0.0.1:${vendor.port}`;
+  const root = mkdtempSync(join(tmpdir(), "ahq-github-"));
+  const dir = join(root, "github");
+  cpSync(GITHUB, dir, { recursive: true });
+  const manifest = readFileSync(join(dir, "manifest.yaml"), "utf8")
+    .replace("base: https://api.github.com", `base: "${vendor.url}"`)
+    .replace(/entry: src\/main\.ts/, "entry: src/test-main.ts")
+    .replace("host: api.github.com", `host: "${host}"`)
+    .replace(/\nhttp:\n {2}hosts:\n(?: {4}- .+\n)+/, `\nhttp:\n  hosts:\n    - "${host}"\n`);
+  writeFileSync(join(dir, "manifest.yaml"), manifest);
+  writeFileSync(join(dir, "src", "test-main.ts"), `import { github } from "./main.ts";\nexport default github({ rest: ${JSON.stringify(vendor.url)} });\n`);
+  const h = await hostWorld({
+    dirs: { official: root },
+    livenessMs: 10_000,
+    // The AI reviewer approves every destructive write here: what reaches GitHub is under test, not the review.
+    review: async () => ({ decision: "approve", reason: "test" }),
+    net: netPolicy({ allow: [host], allowHttp: true }),
+    credentials: { [`${CONN}/default`]: { authorization: "Bearer token-gh" } },
+  });
+  await h.host.credentials.put(CONN, "default", { access_token: "token-gh" });
+  await h.host.refresh();
+  const loaded = await h.q("select state, why from core.modules where name = 'github'");
+  if (loaded[0]?.state !== "loaded") throw new Error(`github did not load: ${String(loaded[0]?.why)}`);
+  const agent = await h.agent("assistant");
+  await h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select workspace_id, $2, connection, tool from core.tools where workspace_id = $1 and connection = $3", [h.ws, agent, CONN]);
+  const call = async (tool: string, args: unknown): Promise<ToolResult> => {
+    let result: ToolResult | undefined;
+    h.bodies.set(agent, async (a) => ((result = await a.tool(tool, { connection: CONN, tool, args })), {}));
+    await h.task(agent);
+    return until(`${tool} to answer`, async () => result, 20_000);
+  };
+  const setting = async (key: string, value: unknown) => {
+    const subject = { kind: "setting" as const, key };
+    const rev = (await h.core.settings.read(h.ws, [subject]))[0]?.rev ?? 0;
+    const r = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject, value, base: rev }], "board");
+    if ("kind" in r && r.kind === "refused") throw new Error(`setting ${key}: ${JSON.stringify(r)}`);
+  };
+  return {
+    h,
+    vendor,
+    agent,
+    call,
+    setting,
+    async close() {
+      await h.close();
+      await vendor.close();
+    },
+  };
+}
+export type GithubWorld = Awaited<ReturnType<typeof githubWorld>>;

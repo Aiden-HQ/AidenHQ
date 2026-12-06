@@ -1,0 +1,194 @@
+import { createHash } from "node:crypto";
+import { z, type HostApi } from "@aidenhq/core-sdk";
+import { NAME, Refused, request, type GitHub } from "./client.ts";
+import { ownerTerms, scrubProblems, scrubText } from "./scrub.ts";
+import { read, write, type Read, type Write } from "./tool.ts";
+
+// The product-bug pipeline, ported from the legacy projects.ts: a report goes only to the owner's product repo (the
+// github_product_repo setting), deduped by its fingerprint, with owner data refused before anything is sent. Who may file
+// is the tool's grant.
+
+const FINGERPRINT = z.string().regex(/^product-bug:[a-z0-9][a-z0-9-]{2,79}$/).describe("product-bug:<slug>: the component and the symptom, a few lowercase words");
+const COMMENTS_ON = z
+  .string()
+  .regex(/^(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#\d+$/)
+  .describe("post this report as a comment on an existing issue instead of deduping or opening one: #600 for an issue on the product repo, or owner/name#600 naming the product repo. The issue must be open on the product repo; its fingerprint is recorded in the comment so a later report with it dedupes here");
+const EVIDENCE = z
+  .object({
+    module: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).describe("the module the defect is in (kernel for the kernel)"),
+    version: z.string().regex(/^(?:[0-9a-f]{7,40}|v?\d+(?:\.\d+){1,3})$/).describe("the product sha (instance.yaml product:) or release it was seen at"),
+    reproduction: z.string().min(1).max(4000).describe("numbered steps, expected and actual"),
+    log: z.string().min(1).max(8000).describe("the failing check, error text or log lines, trimmed to what matters"),
+  })
+  .strict();
+const REPORT = { fingerprint: FINGERPRINT, title: z.string().min(1).max(256), body: z.string().min(1).max(20_000), comments_on: COMMENTS_ON.optional(), evidence: EVIDENCE };
+type Report = { fingerprint: string; title: string; body: string; comments_on?: string | undefined; evidence: z.infer<typeof EVIDENCE> };
+
+const Value = <S extends z.ZodType>(v: S) => z.object({ value: v.optional().catch(undefined) }).optional().catch(undefined);
+const Settings = z.object({ github_product_repo: Value(z.string()), github_owner_terms: Value(z.array(z.string())), owner_name: Value(z.string()), owner_email: Value(z.string()) });
+
+/** The product repo (owner/repo, when set and well formed) and the owner's terms the public-text scrub refuses, from the
+ *  module's settings and the owner's core settings. */
+async function settingsOf(ctx: HostApi): Promise<{ repo?: [string, string]; terms: string[] }> {
+  const got = Settings.parse(await ctx.host("settings.read", { keys: ["github_product_repo", "github_owner_terms", "owner_name", "owner_email"] }));
+  const configured = got.github_product_repo?.value?.trim() ?? "";
+  const m = configured.match(new RegExp(`^(${NAME})/(${NAME})$`));
+  const own = [got.owner_name?.value, got.owner_email?.value].filter((t): t is string => Boolean(t));
+  const repo: [string, string] | undefined = m ? [m[1] ?? "", m[2] ?? ""] : undefined;
+  return { ...(repo ? { repo } : {}), terms: ownerTerms([...(got.github_owner_terms?.value ?? []), ...own], configured) };
+}
+
+async function product(ctx: HostApi): Promise<{ repo: [string, string]; terms: string[] }> {
+  const s = await settingsOf(ctx);
+  if (!s.repo) throw new Refused("no product repo is set (the GitHub module's github_product_repo setting): nothing is filed");
+  return { repo: s.repo, terms: s.terms };
+}
+
+function reportBody(a: Report): string {
+  const e = a.evidence;
+  const fence = "`".repeat(Math.max(3, ...[...e.log.matchAll(/`+/g)].map((x) => x[0].length + 1)));
+  return `${a.body}\n\n**Module:** ${e.module}@${e.version}\n\n**Reproduction**\n\n${e.reproduction}\n\n**Evidence**\n\n${fence}text\n${e.log}\n${fence}`;
+}
+
+// The kernel's signature closes the text (its link names AidenHQ); the legacy footer did the same.
+const SIGNATURE = /\n\n[^\n]*\(https:\/\/aidenhq\.ai\)[^\n]*\s*$/;
+
+/** Whether text carries this fingerprint as the tool's own marker: its last line before the signature (or its last line,
+ *  as the legacy service wrote it) is exactly the fingerprint or `Fingerprint: <fingerprint>`. A prose mention or a quoted
+ *  log line elsewhere never claims it, and `product-bug:a` never matches `product-bug:a-b`. */
+export function carriesFingerprint(text: unknown, fingerprint: string): boolean {
+  const lastOf = (t: string) => (t.trim().split("\n").at(-1) ?? "").trim();
+  const full = String(text ?? "");
+  return [lastOf(full), lastOf(full.replace(SIGNATURE, ""))].some((l) => l === fingerprint || l === `Fingerprint: ${fingerprint}`);
+}
+
+type Hit = { number: number; html_url: string; state: string; state_reason?: string | null; body?: string | null };
+
+/** Issues whose body or comments carry the fingerprint (GitHub search is fuzzy: each hit is verified). */
+async function byFingerprint(gh: GitHub, owner: string, repo: string, fingerprint: string): Promise<Hit[]> {
+  const r = await gh.get<{ items?: Hit[] }>("/search/issues", { q: `repo:${owner}/${repo} is:issue in:body,comments "${fingerprint}"`, per_page: 20 });
+  const out: Hit[] = [];
+  for (const i of r.items ?? []) {
+    if (carriesFingerprint(i.body, fingerprint)) {
+      out.push(i);
+      continue;
+    }
+    // Every page of its comments; past the cap with no match the scan stopped short, so it fails rather than open a duplicate.
+    let found = false;
+    let complete = false;
+    for (let page = 1; page <= 20 && !found; page++) {
+      const comments = await gh.get<{ body?: string | null }[]>(`/repos/${owner}/${repo}/issues/${i.number}/comments`, { per_page: 100, page });
+      found = comments.some((x) => carriesFingerprint(x.body, fingerprint));
+      if (comments.length < 100) {
+        complete = true;
+        break;
+      }
+    }
+    if (!found && !complete) throw new Error(`#${i.number}: more than 2000 comments to check; cannot tell whether it carries ${fingerprint}`);
+    if (found) out.push(i);
+  }
+  return out;
+}
+
+function commentsOnTarget(owner: string, repo: string, raw: string): number {
+  const m = raw.trim().match(/^(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)$/);
+  if (!m) throw new Refused("comments_on is #<number> or <owner>/<repo>#<number>");
+  if (m[1] && m[1].toLowerCase() !== `${owner}/${repo}`.toLowerCase()) throw new Refused(`comments_on names ${m[1]}, not the product repo ${owner}/${repo}: a report is filed only there`);
+  return Number(m[2]);
+}
+
+/** Opaque, stable ids for the instance and agent: hashes of the workspace and agent ids (random uuids), never the ids. */
+const originOf = (ctx: HostApi) => {
+  const id = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 12);
+  const r = ctx.call.ref;
+  return r ? `instance=${id(`aidenhq-instance:${r.ws}`)} agent=${id(`aidenhq-agent:${r.ws}:${r.agent}`)}` : "instance=unknown agent=unknown";
+};
+
+const MAX_LINK = 7000;
+const TRIM_NOTE = "\n\n[trimmed to fit a link]";
+
+function issueLink(repo: string, a: Report, terms: string[]): { url: string; trimmed: boolean } {
+  if (a.comments_on) throw new Refused("comments_on needs GitHub connected: a prefilled link can only open a new issue, never comment on an existing one; with GitHub connected, github_product_issue files it there");
+  const title = scrubText(a.title, terms);
+  const full = scrubText(`${reportBody(a)}\n\nFingerprint: ${a.fingerprint}`, terms);
+  const hits = scrubProblems(`${title}\n${full}`, terms);
+  if (hits.length) throw new Refused(`owner data can't go into a public issue; redact these and try again: ${hits.join("; ")}`);
+  const link = (body: string) => `https://github.com/${repo}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+  if (link(full).length <= MAX_LINK) return { url: link(full), trimmed: false };
+  const cut = (n: number) => full.slice(0, n).replace(/[\ud800-\udbff]$/, "") + TRIM_NOTE;
+  let lo = 0;
+  for (let hi = full.length; lo < hi; ) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (link(cut(mid)).length <= MAX_LINK) lo = mid;
+    else hi = mid - 1;
+  }
+  return { url: link(cut(lo)), trimmed: true };
+}
+
+// The plan reads the report as composed before signing (body, evidence, origin, fingerprint): longer than the agent's body.
+const COMPOSED = z.object({ ...REPORT, body: z.string().min(1).max(60_000) });
+
+export const productWrites: Record<string, Write> = {
+  github_product_issue: write(
+    "Report a product bug on the product repo (the github_product_repo setting), signed by you. Deduped by `fingerprint`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment; only a new fingerprint opens an issue with `title` (no label: the Maintainer triages it like any issue). `comments_on` (`#600`, or `owner/name#600` naming the product repo) targets an existing open issue: the report is posted there whatever its fingerprint, and the fingerprint recorded so a later report with it dedupes to the same issue; a closed, missing or other-repo target is refused. The report is `body` plus `evidence` (module, product version, reproduction, log lines), then opaque instance and agent ids and the fingerprint. Public to the product repo's readers and can't be edited or deleted from here, so owner data (names, emails, hosts, IPs, account and chat ids, uuids, credentials) is refused before anything is sent: redact and file again.",
+    COMPOSED,
+    async (a, { gh, ctx }) => {
+      const [owner, name] = (await product(ctx)).repo;
+      if (a.comments_on !== undefined) {
+        const number = commentsOnTarget(owner, name, a.comments_on);
+        const t = await gh.get<{ state?: string; pull_request?: unknown }>(`/repos/${owner}/${name}/issues/${number}`);
+        if (t.pull_request) throw new Refused(`comments_on #${number} is a pull request, not an issue`);
+        if (t.state !== "open") throw new Refused(`comments_on #${number} is ${t.state ?? "not open"}: a report goes to an open issue`);
+        return { requests: [request("POST", `/repos/${owner}/${name}/issues/${number}/comments`, { body: a.body })] };
+      }
+      const all = await byFingerprint(gh, owner, name, a.fingerprint);
+      const hit = all.find((i) => i.state === "open") ?? [...all].sort((x, y) => y.number - x.number)[0];
+      return { requests: [hit ? request("POST", `/repos/${owner}/${name}/issues/${hit.number}/comments`, { body: a.body }) : request("POST", `/repos/${owner}/${name}/issues`, { title: a.title, body: a.body })] };
+    },
+    // The text the reviewer approves and the kernel signs is the whole report as it will be posted, scrubbed whole.
+    async (a, { ctx }) => {
+      const { repo, terms } = await product(ctx);
+      const body = `${reportBody(a)}\n\nOrigin: ${originOf(ctx)}\n\n${a.fingerprint}`;
+      const hits = scrubProblems([a.fingerprint, a.title, body].join("\n"), terms);
+      if (hits.length) throw new Refused(`owner data can't go into a public issue; redact these and file again: ${hits.join("; ")}`);
+      if (a.comments_on !== undefined) commentsOnTarget(repo[0], repo[1], a.comments_on);
+      return { ...a, body };
+    },
+  ),
+};
+
+export const productReads: Record<string, Read> = {
+  github_issue_link: read(
+    "For an install where GitHub isn't connected (nothing can be filed): a report of a product bug as a one-click \"new issue\" link on the product repo (the github_product_repo setting), title and body prefilled, for the owner to open and submit. Takes what github_product_issue takes, except `comments_on`. Owner data is rewritten out of it here, and a body too long for a link is cut with a note. Nothing is filed: the issue exists only once the owner submits it, so send them the `url` and don't call it filed.",
+    z.object(REPORT),
+    async (a, { ctx }) => {
+      const { repo, terms } = await product(ctx);
+      return issueLink(repo.join("/"), a, terms);
+    },
+  ),
+  github_product_issue_status: read(
+    "The product repo's (the github_product_repo setting) issues carrying each `product-bug:<slug>` fingerprint: number, url, state, state_reason, and for a closed one `fixed_in`, the commit that closed it. Issue text is not returned.",
+    z.object({ fingerprints: z.array(FINGERPRINT).min(1).max(20) }),
+    async (a, { gh, ctx }) => {
+      const [owner, name] = (await product(ctx)).repo;
+      const out = [];
+      for (const fingerprint of a.fingerprints) {
+        for (const i of await byFingerprint(gh, owner, name, fingerprint)) {
+          let fixed_in: string | undefined;
+          if (i.state === "closed") {
+            const ev = await gh.get<{ event: string; commit_id?: string | null }[]>(`/repos/${owner}/${name}/issues/${i.number}/events`, { per_page: 100 });
+            fixed_in = ev.filter((e) => e.event === "closed").at(-1)?.commit_id ?? undefined;
+          }
+          out.push({ fingerprint, number: i.number, url: i.html_url, state: i.state, state_reason: i.state_reason ?? null, ...(fixed_in ? { fixed_in } : {}) });
+        }
+      }
+      return { issues: out };
+    },
+  ),
+};
+
+/** The owner's terms and product repo for the comment scrub (github_issue_comment on the product repo, github_pr_thread_reply). */
+export async function publicTerms(ctx: HostApi): Promise<{ repo?: string; terms: string[] }> {
+  const s = await settingsOf(ctx);
+  return { ...(s.repo ? { repo: s.repo.join("/").toLowerCase() } : {}), terms: s.terms };
+}

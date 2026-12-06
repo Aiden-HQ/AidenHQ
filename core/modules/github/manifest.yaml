@@ -9,6 +9,17 @@ replaces:
   - runner
 requires:
   - board
+worker:
+  entry: src/main.ts
+# A job log's pre-signed download (fetched with no credential), and GitHub's GraphQL reads as the module's own documents.
+http:
+  hosts:
+    - "*.actions.githubusercontent.com"
+    - "*.blob.core.windows.net"
+  read_posts:
+    - host: api.github.com
+      path: /graphql
+      graphql: [project_read, project_meta, issue_closer, review_threads]
 connections:
   github:
     transport:
@@ -81,26 +92,99 @@ connections:
     sends:
       github_issue_comment:
         signs: body
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/issues/\d+/comments
+          content: { arg: body, at: /body }
+          only: { body: [body] }
       github_issue_create:
         signs: body
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/issues
+            - POST /graphql
+          content: { arg: body, at: /body, route: "POST /repos/[^/]+/[^/]+/issues" }
+          only: { body: [title, body, labels, query, variables] }
+          allowed:
+            /query: ["mutation\\(\\$project: ID!, \\$content: ID!\\) \\{ addProjectV2ItemById\\(input: \\{ projectId: \\$project, contentId: \\$content \\}\\) \\{ item \\{ id \\} \\} \\}", "mutation\\(\\$project: ID!, \\$item: ID!, \\$field: ID!, \\$option: String!\\) \\{ updateProjectV2ItemFieldValue\\(input: \\{ projectId: \\$project, itemId: \\$item, fieldId: \\$field, value: \\{ singleSelectOptionId: \\$option \\} \\}\\) \\{ projectV2Item \\{ id \\} \\} \\}"]
       github_issue_update:
-        none: edits an issue's title, body or fields, where its history shows the change; it is not a message to a person
+        signs: body
+        verify:
+          format: json
+          routes:
+            - PATCH /repos/[^/]+/[^/]+/issues/\d+
+            - POST /repos/[^/]+/[^/]+/issues/\d+/labels
+            - DELETE /repos/[^/]+/[^/]+/issues/\d+/labels/[^/]+
+            - (POST|DELETE) /repos/[^/]+/[^/]+/issues/\d+/assignees
+          content: { arg: body, at: /body, route: "PATCH /repos/[^/]+/[^/]+/issues/\\d+" }
+          only: { body: [body, state, state_reason, labels, assignees] }
+          allowed:
+            /state: [open, closed]
+            /state_reason: [completed, not_planned]
       github_pr_review:
         signs: body
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/pulls/\d+/reviews
+          content: { arg: body, at: /body }
+          member:
+            - { arg: commit_id, at: /commit_id }
+          only: { body: [event, commit_id, body, comments] }
+          fixed:
+            /event: COMMENT
       github_pr_thread_reply:
         signs: body
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/pulls/\d+/comments/\d+/replies
+          content: { arg: body, at: /body }
+          only: { body: [body] }
       github_pr_thread_resolve:
         none: marks a review thread resolved; it carries no text
+        verify:
+          format: json
+          routes:
+            - POST /graphql
+          only: { body: [query, variables] }
+          fixed:
+            /query: "mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }"
       github_rerun_failed:
         none: re-runs a failed CI job; it carries no text
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/actions/runs/\d+/rerun-failed-jobs
       github_product_issue:
         signs: body
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/issues
+            - POST /repos/[^/]+/[^/]+/issues/\d+/comments
+          content: { arg: body, at: /body }
+          only: { body: [title, body] }
       github_issue_label:
         none: changes an issue's labels; it carries no text
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/issues/\d+/labels
       github_issue_state:
         none: closes or reopens an issue; its comment, when it has one, goes through github_issue_comment
+        verify:
+          format: json
+          routes:
+            - PATCH /repos/[^/]+/[^/]+/issues/\d+
       github_release_graduate:
         none: promotes a stalled pre-release to a full release; it carries no message text
+        verify:
+          format: json
+          routes:
+            - PATCH /repos/[^/]+/[^/]+/releases/\d+
   github_official:
     transport:
       kind: mcp
@@ -140,6 +224,19 @@ connections:
       write: []
       destructive: []
 settings:
+  # Where github_product_issue files the fleet's product bugs (owner/repo); unset, nothing is filed.
+  github_product_repo:
+    title: Product repo for bug reports
+    pattern: ^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$
+    writers:
+      - owner
+  # Words that name the owner (hosts, org and account names) the public-text scrub refuses, beside owner_name and owner_email.
+  github_owner_terms:
+    title: Words that identify you in public GitHub text
+    type: array
+    default: []
+    writers:
+      - owner
   github_oauth_client_id:
     title: OAuth App client ID
     default: Ov23liJ0rnoi7nCmm4FZ
