@@ -54,7 +54,8 @@ async function handleAuth(req: IncomingMessage, res: ServerResponse, path: strin
     // ignore: a failed live check leaves the stored state, which status still reports
     await auth.check?.().catch(() => undefined);
     const s = auth.status();
-    return json(res, 200, { configured: true, ...s, ...(s.state === "missing" && !clientId() ? { detail: NO_CLIENT } : {}) });
+    // `client_id`: the board keeps the redirect a client last landed with per client, so a replaced Entra app starts from the https callback.
+    return json(res, 200, { configured: true, ...s, ...(clientId() ? { client_id: clientId() } : {}), ...(s.state === "missing" && !clientId() ? { detail: NO_CLIENT } : {}) });
   }
   if (path === "/auth/check" && req.method === "GET") return json(res, 200, await check());
   try {
