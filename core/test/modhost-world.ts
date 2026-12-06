@@ -4,6 +4,8 @@ import { join } from "node:path";
 import type { ModuleDirs, ModuleHost, NetPolicy, Sandbox, Seed, SettingsView } from "../src/modhost/index.ts";
 import { fileVault } from "../src/modhost/index.ts";
 import type { Executor, ReviewHook } from "../src/writes/index.ts";
+import { loadConfig } from "../src/config/index.ts";
+import { startCore } from "../src/runtime/index.ts";
 import { world, type WorldOpts } from "./fixture.ts";
 
 export const fixtures = new URL("./fixtures/modules/", import.meta.url).pathname;
@@ -40,7 +42,7 @@ export async function hostWorld(
       dirs: { official: join(fixtures, "official"), ...o.dirs },
       runDir,
       vault: v.vault,
-      livenessMs: o.livenessMs ?? 1_000,
+      livenessMs: o.livenessMs ?? 30_000,
       ...(o.sandbox ? { sandbox: o.sandbox } : {}),
       ...(o.net ? { net: o.net } : {}),
       ...(o.seed ? { seed: o.seed } : {}),
@@ -53,7 +55,14 @@ export async function hostWorld(
   });
   const host: ModuleHost | undefined = w.core.modules;
   if (!host) throw new Error("the module host did not start");
-  return { ...w, host, vault: v, runDir };
+  // A second core on the same database and module dirs: what a restart loads. The caller closes it.
+  const restart = () =>
+    startCore(loadConfig({ DATABASE_URL: w.db.url }), {
+      body: async () => ({}),
+      secret: () => "test-secret-0123456789-0123456789-0123456789",
+      modules: { dirs: { official: join(fixtures, "official"), ...o.dirs }, runDir: mkdtempSync(join(tmpdir(), "ahq-run-")), vault: v.vault, livenessMs: o.livenessMs ?? 1_000, credentials: { headers: async () => undefined }, ws: w.ws },
+    });
+  return { ...w, host, vault: v, runDir, restart };
 }
 export type HostWorld = Awaited<ReturnType<typeof hostWorld>>;
 
