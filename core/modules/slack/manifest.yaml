@@ -165,15 +165,15 @@ connections:
         none: notices to the owner's own command channel
     channel:
       send: send_notice
-# The owner's `/aiden` command and button presses, and the kernel's outcome of each press's reply (src/owner.ts). The
-# Slack source logs `slack.command` and `slack.action` on the attesting `slack` connection.
+# The owner's button presses and the kernel's outcome of each press's reply (src/owner.ts). The Slack source logs
+# `slack.action` on the attesting `slack` connection.
 worker: { entry: src/worker.ts }
 migrations: true
 subscribes:
   slack:
     handler: owner_input
-    filter: { kind: [slack.command, slack.action, reply.outcome] }
-# A press's and a command's own response_url: the pressed message's edit and the command's reply.
+    filter: { kind: [slack.action, reply.outcome] }
+# A press's own response_url: the edit of the pressed message.
 http:
   hosts: [hooks.slack.com]
 settings:

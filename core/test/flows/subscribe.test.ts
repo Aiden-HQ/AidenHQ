@@ -442,6 +442,35 @@ test("a reply speaks only for an attested owner's event and only to the wait it 
     expect(outcomes[1]?.body.why).toContain("no longer waits on o:reply:old");
   }));
 
+test("an unbound reply never answers a pending question, and its receipt reaches only its own module", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("asker");
+    const task = await s.w.task(agent, { title: "asks the owner" });
+    await s.w.settled(task);
+    await s.w.q("update core.tasks set status = 'waiting_owner', waiting_on = $2 where id = $1", [task, JSON.stringify({ kind: "reply", run: "r-ask", wait: "o:reply:q", requester: { kind: "owner" } })]);
+    // Another module reading everything the watcher module emits.
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "notes", filter: { connection: "watcher", resource: "*" } }]));
+    const otherSub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'other'"))[0]?.id);
+    const sub = await s.sub();
+    // The watcher module also reads its own emitted events.
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }, { handler: "receipts", filter: { connection: "watcher", resource: "*" } }]));
+    const receiptsSub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'watcher' and handler = 'receipts'"))[0]?.id);
+    const seen: Record<string, string[]> = { notes: [], on_chat: [], receipts: [] };
+    s.ref.handle = async (events, handler) => {
+      seen[handler ?? ""]?.push(...events.map((e) => e.kind));
+      return handler === "on_chat" ? events.filter((e) => e.kind === "message").map((e) => ({ kind: "reply", position: e.position, task, body: "yes" })) : [];
+    };
+    await s.post({ id: "u1", text: "now", owner: true });
+    await drained(s, sub);
+    await drained(s, otherSub);
+    await drained(s, receiptsSub);
+    expect(await s.w.q("select 1 from core.comments where task_id = $1 and kind = 'comment'", [task])).toEqual([]);
+    expect((await s.w.q("select body from events.log where kind = 'reply.outcome'"))[0]?.body).toMatchObject({ outcome: "refused", why: expect.stringContaining("does not name") });
+    expect(seen.on_chat).toEqual(["message"]);
+    expect(seen.receipts).toEqual(["reply.outcome"]);
+    expect(seen.notes).toEqual([]);
+  }));
+
 test("module code reads a source only as its owner or through a designated read grant; emitted events by producer", () =>
   run(async (s) => {
     await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "chat", filter: { connection: CONN, resource: "*" } }, { handler: "notes", filter: { connection: "watcher", resource: "*", kind: ["note.made"] } }]));
