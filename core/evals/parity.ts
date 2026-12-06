@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
@@ -42,17 +43,31 @@ type RunWorkload = (workload: Workload, files: Files, window: Window) => Promise
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
-/** Reads the manifest and checks every file against its sha256: the first changed or missing file throws, naming it. */
-export function verifyManifest(manifestPath: string, store: string): { manifest: Manifest; manifestSha: string; files: Files } {
+class FixtureError extends Error {}
+
+/**
+ * Reads the manifest and checks every file against its sha256: the first changed or missing file throws a FixtureError naming it.
+ * The verified bytes are written to a private snapshot, so the workloads replay exactly what was hashed even if a file is replaced later.
+ */
+function verifyManifest(manifestPath: string, store: string): { manifest: Manifest; manifestSha: string; files: Files; dir: string } {
   const raw = readFileSync(manifestPath);
   const manifest = Manifest.parse(JSON.parse(raw.toString("utf8")));
-  const files = manifest.days.map((d) => ({ day: d.day, path: isAbsolute(d.file) ? d.file : join(store, d.file) }));
-  manifest.days.forEach((d, i) => {
-    const path = files[i]?.path ?? "";
-    if (!existsSync(path)) throw new Error(`fixture missing: ${d.file}`);
-    if (sha256(readFileSync(path)) !== d.sha256) throw new Error(`fixture changed: ${d.file} does not match its sha256`);
-  });
-  return { manifest, manifestSha: sha256(raw), files };
+  const dir = mkdtempSync(join(tmpdir(), "parity-fixtures-"));
+  try {
+    const files = manifest.days.map((d) => {
+      const path = isAbsolute(d.file) ? d.file : join(store, d.file);
+      if (!existsSync(path)) throw new FixtureError(`fixture missing: ${d.file}`);
+      const bytes = readFileSync(path);
+      if (sha256(bytes) !== d.sha256) throw new FixtureError(`fixture changed: ${d.file} does not match its sha256`);
+      const copy = join(dir, `${d.day}.ndjson.gz`);
+      writeFileSync(copy, bytes, { mode: 0o600 });
+      return { day: d.day, path: copy };
+    });
+    return { manifest, manifestSha: sha256(raw), files, dir };
+  } catch (e) {
+    rmSync(dir, { recursive: true, force: true });
+    throw e;
+  }
 }
 
 function resultOf(r: Report): WorkloadResult {
@@ -70,7 +85,15 @@ function resultOf(r: Report): WorkloadResult {
 }
 
 export async function parity(o: { manifest: string; release: string; store?: string; from?: string; to?: string; run: RunWorkload }): Promise<ParityReport> {
-  const { manifest, manifestSha, files } = verifyManifest(o.manifest, o.store ?? STORE_DIR);
+  const { manifest, manifestSha, files, dir } = verifyManifest(o.manifest, o.store ?? STORE_DIR);
+  try {
+    return await report(o, manifest, manifestSha, files);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function report(o: { release: string; from?: string; to?: string; run: RunWorkload }, manifest: Manifest, manifestSha: string, files: Files): Promise<ParityReport> {
   // Tapes exist from `first_tape_day`; earlier days only seed the open tasks the window starts from.
   const window = { from: o.from ?? manifest.first_tape_day, to: o.to ?? manifest.days.map((d) => d.day).reduce((a, b) => (a > b ? a : b)) };
   const workloads: Record<string, WorkloadResult> = {};
@@ -83,9 +106,9 @@ export async function parity(o: { manifest: string; release: string; store?: str
       const report = await o.run(w.eval, files, window);
       workloads[w.name] = report ? resultOf(report) : { verdict: "error", why: "the eval returned no report" };
     } catch (e) {
-      // A run that cannot finish is a result too (too few recorded days, no eval key), never an exit code. The report names a fixed
-      // code; the cause goes to stderr only, because an error can quote the input it choked on.
-      console.error(`${w.name}: ${e instanceof Error ? e.message : String(e)}`);
+      // A run that cannot finish is a result too (too few recorded days, no eval key), never an exit code. Only the error's class is
+      // logged: a provider's message can quote the recorded task it choked on.
+      console.error(`${w.name}: ${e instanceof Error ? e.name : "error"}`);
       workloads[w.name] = { verdict: "error", why: "the eval did not finish, see the run's stderr" };
     }
   }
@@ -97,28 +120,38 @@ export async function parity(o: { manifest: string; release: string; store?: str
 if (import.meta.main) {
   const { values } = parseArgs({ options: { manifest: { type: "string" }, release: { type: "string" }, out: { type: "string" }, store: { type: "string" }, from: { type: "string" }, to: { type: "string" }, concurrency: { type: "string" } } });
   if (!values.manifest || !values.release) throw new Error("--manifest <path> --release <sha>");
-  const store = values.store ?? STORE_DIR;
+  // Read inside the first workload run, after the fixtures are verified: a changed file stops everything first, and a key problem
+  // is reported per workload like any other run that cannot finish. The key reader's own message names only a file, so it is shown.
+  let key: string | undefined;
+  const runWith = (workload: Workload, files: Files, window: Window) => {
+    if (!key) {
+      try {
+        key = evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]);
+      } catch (e) {
+        console.error(e instanceof Error ? e.message : e);
+        throw new Error("no eval key", { cause: e });
+      }
+    }
+    return runEval({ workload, ...window, files, adminUrl: ADMIN_URL, key, cacheDir: join(STORE_DIR, "eval-cache"), ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}) });
+  };
   try {
-    verifyManifest(values.manifest, store);
+    const out = await parity({
+      manifest: values.manifest,
+      release: values.release,
+      ...(values.store ? { store: values.store } : {}),
+      ...(values.from ? { from: values.from } : {}),
+      ...(values.to ? { to: values.to } : {}),
+      run: async (workload, files, window) => (await runWith(workload, files, window))[0],
+    });
+    const json = `${JSON.stringify(out, null, 2)}\n`;
+    if (values.out) {
+      mkdirSync(dirname(values.out), { recursive: true });
+      writeFileSync(values.out, json, { mode: 0o600 });
+    }
+    console.log(json);
   } catch (e) {
-    console.error(e instanceof Error ? e.message : e);
+    if (!(e instanceof FixtureError)) throw e;
+    console.error(e.message);
     process.exit(1);
   }
-  const report = await parity({
-    manifest: values.manifest,
-    release: values.release,
-    store,
-    ...(values.from ? { from: values.from } : {}),
-    ...(values.to ? { to: values.to } : {}),
-    // The key is read inside the workload run, after the fixtures are verified: a changed file stops everything first, and a key
-    // problem is reported per workload like any other run that cannot finish.
-    run: async (workload, files, window) =>
-      (await runEval({ workload, ...window, files, adminUrl: ADMIN_URL, key: evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]), cacheDir: join(STORE_DIR, "eval-cache"), ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}) }))[0],
-  });
-  const json = `${JSON.stringify(report, null, 2)}\n`;
-  if (values.out) {
-    mkdirSync(dirname(values.out), { recursive: true });
-    writeFileSync(values.out, json, { mode: 0o600 });
-  }
-  console.log(json);
 }
