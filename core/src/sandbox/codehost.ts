@@ -14,7 +14,10 @@ export type CodeHost = {
   // The numbers of the open pull requests whose head is this branch of the repo (none for org `local`).
   openPulls(repo: string, branch: string): Promise<number[]>;
 };
-// `workflows`: a push that changes `.github/workflows/` (GitHub refuses it with contents alone); `pulls`: reading PRs.
+// The one way a caller asks for a credential: an access kind, mapped here to the installation token's `permissions` (the
+// local arm needs none). A new caller (the GitHub module's issue, PR and actions writes) adds its kind to this map; there
+// is no second token path. `workflows`: a push that changes `.github/workflows/` (GitHub refuses it with contents alone);
+// `pulls`: reading PRs.
 export type Access = "read" | "write" | "workflows" | "pulls";
 const PERMISSIONS: Record<Access, Record<string, string>> = {
   read: { contents: "read" },

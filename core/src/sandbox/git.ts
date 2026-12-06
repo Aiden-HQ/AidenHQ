@@ -267,8 +267,10 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       serial(repo, async () => {
         if (!SHA.test(sha) || (expected !== null && !SHA.test(expected))) return { rejected: "not a commit" };
         if (Date.now() > notAfter) return { rejected: "waited too long to start" };
-        const stop = gate ? await gate() : undefined;
+        // A gate that fails or answers late sends nothing: git starts only within the window.
+        const stop = gate ? await gate().catch((e: unknown) => `the last check before sending failed, so nothing was pushed: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`) : undefined;
         if (stop) return { refused: stop };
+        if (Date.now() > notAfter) return { rejected: "waited too long to start" };
         const ref = `refs/heads/${branch}`;
         const r = await git(repo, ["push", "--porcelain", `--force-with-lease=${ref}:${expected ?? ""}`, "--", codeHost.remote(repo), `${sha}:${ref}`], token);
         const said = (r.out.toString("utf8") + r.err).replaceAll(token || "\u0000", "***");
