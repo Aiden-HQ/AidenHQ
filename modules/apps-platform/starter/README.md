@@ -31,7 +31,7 @@ bun run catalog   # the starter's dev-only component catalog (catalog.html): eve
 
 | Path | What |
 |---|---|
-| `server.mjs` | Serves `dist/`, `/api/health` (`{ok: true, checks: []}`) and the example API (`/api/items`), with the CSP and the identity check (`aidenhq-identity.mjs`, copied unchanged: `req.user` is the signed-in person or agent). Replace `ITEMS` with the app's store. |
+| `server.mjs` | Serves `dist/`, `/api/health` (`{ok: true, checks}`: `http-5xx` and `unhandled-errors` over a rolling 15 minutes, always HTTP 200, plus any data checks you add) and the example API (`/api/items`), with the CSP and the identity check (`aidenhq-identity.mjs`, copied unchanged: `req.user` is the signed-in person or agent). Replace `ITEMS` with the app's store. |
 | `feature-map.json` | The app's pages and a few stateful URLs, each with what should be visible there, so a UI review sees the filtered view, the open detail sheet and the deep link, not just `/`. See "The feature map" below. |
 | `src/App.tsx` | The example's shell (`TopBarShell`) and routes (`ROUTES`, picked by `useLocation().path`; each one is also in `server.mjs` `PAGES`, so a reload answers 200). Pick the shell that fits the app's navigation: `TopBarShell` (variants `plain`, `brand`), `SidebarShell` (`sidebar`, `floating`, `inset`), `BareShell` (`full`, `centered`), or your own. |
 | `src/pages/projects.tsx` | The example page (list, filters, summary, paged table, detail sheet, every state). Copy its patterns, not its data. |
