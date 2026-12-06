@@ -1,7 +1,6 @@
 // `bun run dev:board [--state fresh|empty|full] [--slow <ms>]`: the Board web on fixtures, for working on the UI.
-// Until the kernel's Board API lands (phase 5 PR 2) the API is web/dev/mock-api.ts, a neutral fixture server; the kernel
-// replaces it in the PR that ports the frame onto the contract. Starts the mock on :3120 and Vite on :5173 (the printed URL),
-// and stops both on exit.
+// The API is web/dev/mock-api.ts, a neutral fixture server, so the UI runs without a kernel. Starts the mock on :3120 and
+// Vite on :5173 (the printed URL), and stops both on exit.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -28,7 +27,7 @@ children.push(mock, vite);
 for (const c of children) c.on("exit", (code) => { stop(); process.exit(code ?? 1); });
 
 // The mock keeps its state in memory: a query on /__mock sets it (see the header of web/dev/mock-api.ts).
-const query = [state === "fresh" ? "welcome=1" : state === "empty" ? "empty=1" : "", slow ? `slow=${slow}` : ""].filter(Boolean).join("&");
+const query = [state === "fresh" ? "welcome=1&gs=fresh" : state === "empty" ? "empty=1" : "", slow ? `slow=${slow}` : ""].filter(Boolean).join("&");
 for (let i = 0; i < 50; i++) {
   try { if ((await fetch(`http://127.0.0.1:3120/__mock?${query}`)).ok) break; } catch { /* the mock is still starting */ }
   await new Promise((r) => setTimeout(r, 200));

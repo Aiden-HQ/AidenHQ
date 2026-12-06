@@ -1123,7 +1123,7 @@ createServer((req, res) => {
     return req.on("close", () => clearInterval(t));
   }
   if (url.pathname === "/api/pages/code-review/frame") {
-    return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": FRAME_CSP }).end(exampleView());
+    return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": FRAME_CSP }).end(readFileSync(new URL("./fixtures/code-review-page.html", import.meta.url), "utf8").replace("/*kit:css*/", () => kitFile("page-kit.css")).replace("/*kit:js*/", () => kitFile("page-kit.js")));
   }
   const design = /^\/api\/__mock\/design\/(overview|cards)\.svg$/.exec(url.pathname);
   if (design) return res.writeHead(200, { "content-type": "image/svg+xml" }).end(designSvg(design[1] as "overview" | "cards"));

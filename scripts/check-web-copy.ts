@@ -2,7 +2,8 @@
 // core/web/index.html whose bytes differ from the base's services/board/web (or that has no counterpart there) must be listed
 // in core/web/PORTED.txt, one path per line relative to core/web, and nothing else may be. The repo is squash-only, so this
 // compares trees, not commits. Later PRs port more files and update the manifest; the last one deletes both.
-// Base: AIDENHQ_BASE, else the CI pull request's first parent, else the merge-base with origin/main. A push to main has no base.
+// Base: AIDENHQ_BASE, else the CI pull request's first parent, else the merge-base with origin/main. A push to main or a merge
+// train has no base here (like scripts/lint/new-code-bans.ts): its pull requests were judged.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
@@ -28,10 +29,12 @@ const inScope = (rel: string) => rel === "index.html" || rel.startsWith("src/") 
 // The generated type and value snapshots (src/legacy, src/shared) have no counterpart by design: they are the port's own files.
 const own = (rel: string) => rel.startsWith("src/legacy/") || rel.startsWith("src/shared/");
 
+const relOf = (paths: string[], prefix: string) => paths.map((p) => p.slice(prefix.length)).filter((rel) => inScope(rel) && !own(rel));
+// The union of both trees, so a deleted copied file is caught like an edited or added one.
+const rels = new Set([...relOf(listed("HEAD", "core/web"), "core/web/"), ...relOf(listed(base, "services/board/web"), "services/board/web/")]);
 const differing: string[] = [];
-for (const path of listed("HEAD", "core/web")) {
-  const rel = path.slice("core/web/".length);
-  if (!inScope(rel) || own(rel)) continue;
+for (const rel of rels) {
+  const path = `core/web/${rel}`;
   const theirs = blob(base, `services/board/web/${rel}`);
   const mine = blob("HEAD", path);
   if (!theirs || !mine || !theirs.equals(mine)) differing.push(rel);
