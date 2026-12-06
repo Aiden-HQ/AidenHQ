@@ -1,0 +1,38 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { z } from "zod";
+import { AgentId, AttemptId, TaskId, WorkspaceId } from "../kinds/index.ts";
+import type { Tx } from "../store/index.ts";
+
+const PREFIX = "ahqa_";
+const Row = z.object({ workspace: WorkspaceId, agent: AgentId, task: TaskId, attempt: AttemptId });
+export type AgentTokenClaims = z.infer<typeof Row>;
+
+// Stateless: the token names (attempt, fence) and lives only while that attempt row is running at that fence.
+export function agentTokens(key: string) {
+  if (key.length < 32) throw new Error("agent_token_key must be at least 32 characters");
+  const sign = (body: string) => createHmac("sha256", key).update(body).digest("base64url");
+  return {
+    mint(attempt: AttemptId, fence: number): string {
+      const body = Buffer.from(`${attempt}.${fence}`).toString("base64url");
+      return `${PREFIX}${body}.${sign(body)}`;
+    },
+    async verify(tx: Tx, token: string): Promise<AgentTokenClaims | undefined> {
+      if (!token.startsWith(PREFIX)) return undefined;
+      const [body, mac, extra] = token.slice(PREFIX.length).split(".");
+      if (!body || !mac || extra !== undefined) return undefined;
+      // Compare the encoded text, so a non-canonical encoding of the right bytes is refused too.
+      const want = Buffer.from(sign(body));
+      const got = Buffer.from(mac);
+      if (got.length !== want.length || !timingSafeEqual(got, want)) return undefined;
+      const claim = Buffer.from(body, "base64url").toString("utf8");
+      const dot = claim.lastIndexOf(".");
+      const fence = Number(claim.slice(dot + 1));
+      if (dot <= 0 || !Number.isInteger(fence)) return undefined;
+      const { rows } = await tx.query(
+        "select workspace_id as workspace, agent_id as agent, task_id as task, id as attempt from core.attempts where id = $1 and state = 'running' and fence = $2",
+        [claim.slice(0, dot), fence],
+      );
+      return rows[0] === undefined ? undefined : Row.parse(rows[0]);
+    },
+  };
+}
