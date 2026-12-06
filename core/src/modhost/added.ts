@@ -221,6 +221,8 @@ export function addedConnections(d: Deps): Added {
         if (saved === undefined) return refuse("changed_since", `${name} changed since it was read: reload it and save again`);
         // A different way in leaves nothing of the old one behind.
         const moved = before !== undefined && JSON.stringify({ k: before.kind, u: before.url, a: before.auth }) !== JSON.stringify({ k: def.kind, u: def.url, a: def.auth });
+        // The client values as they were, put back if the module is refused.
+        const kept = [clientId(name), clientSecret(name)].map((x) => ({ x, v: d.vault.get(vaultSecret(x)) }));
         if (def.auth.mode === "oauth" && def.auth.client) {
           if (secrets.clientId) d.vault.put(vaultSecret(clientId(name)), secrets.clientId);
           if (secrets.clientSecret) d.vault.put(vaultSecret(clientSecret(name)), secrets.clientSecret);
@@ -232,7 +234,10 @@ export function addedConnections(d: Deps): Added {
             if (before) await tx.query("update core.added_connections set def = $3, revision = $4 where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(stripRow(before)), before.revision]);
             else await tx.query("delete from core.added_connections where workspace_id = $1 and name = $2", [d.ws, name]);
           });
-          if (!before) for (const x of [clientId(name), clientSecret(name)]) d.vault.remove(vaultSecret(x));
+          for (const { x, v } of kept) {
+            if (v === undefined) d.vault.remove(vaultSecret(x));
+            else d.vault.put(vaultSecret(x), v);
+          }
           return pub;
         }
         // Moved to another address or sign-in (and only once that is served): nothing of the old way in stays, and it

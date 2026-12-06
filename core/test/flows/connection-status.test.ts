@@ -52,6 +52,7 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
   const w = await world();
   const status: StatusPort = connectionStatusPort(w.core.store);
   const saved: { module: string; secret: string; value: string }[] = [];
+  const shared: { set: { module: string; secret: string; value: string }[]; unset: { module: string; secret: string }[] }[] = [];
   const signin = fakeSignin();
   const names = new Set(decls.map((d) => d.module).concat("models"));
   await w.db.owner.tx(async (tx) => {
@@ -69,7 +70,9 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
       { id: "chatgpt", label: "ChatGPT", terms: "Runs under your own plan's terms." },
       { id: "claude", label: "Claude", terms: "Runs under your own plan's terms." },
     ],
-    secrets: { save: async (_ws, module, secret, value) => (value === "refused" ? { kind: "refused", code: "invalid", why: `${secret} is not a client id` } : (saved.push({ module, secret, value }), { ok: true })) },
+    secrets: { save: async (_ws, module, secret, value) => (value === "refused" ? { kind: "refused", code: "invalid", why: `${secret} is not a client id` } : (saved.push({ module, secret, value }), { ok: true })),
+      share: async (_ws, set, unset) => (set.some((c) => c.value === "refused") ? { kind: "refused", code: "invalid", why: "jira_client_id is not a client id" } : (shared.push({ set, unset }), { ok: true })),
+    },
     setup: { flows: (_ws, module) => (module === "glean" ? [{ id: "app", label: "App", steps: [{ id: "id", kind: "paste", secret: "client_id" }] }] : undefined), run: async () => ({ ok: true, value: { done: true } }) },
     ...(o.provider ? { provider: o.provider(w) } : {}),
   });
@@ -87,7 +90,7 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
   }
   const report = (name: string, s: Parameters<typeof reportStatus>[3]) => w.core.store.tx((tx) => reportStatus(tx, w.ws, name, s));
   stop.push(() => w.close());
-  return { w, routes, find, call, report, saved, signin, status };
+  return { w, routes, find, call, report, saved, shared, signin, status };
 }
 // 3a's sign-in, faked: it records each call and answers as a redirect sign-in would.
 function fakeSignin() {
@@ -183,20 +186,20 @@ test("choosing an organisation writes its apps' client values, records the choic
   expect((await listed_(c)).organisation).toEqual({ chosen: null, suggested: "acme" });
 
   const choose = (id: string | null) => c.call("POST", "/api/connections/organisation", { input: { id } });
-  // A value the writer refuses leaves the choice as it was.
+  // A value the writer refuses writes nothing (the share is all or nothing) and leaves the choice as it was.
   const broken = await choose("broken");
-  expect(broken.body).toMatchObject({ ok: false, results: [{ module: "glean", ok: true }, { module: "jira", ok: false, why: "jira_client_id is not a client id" }] });
+  expect(broken.body).toMatchObject({ code: "invalid", why: "jira_client_id is not a client id" });
+  expect(c.shared).toEqual([]);
   expect((await listed_(c)).organisation.chosen).toBeNull();
-  c.saved.length = 0;
 
   expect((await choose("acme")).body).toEqual({ ok: true, results: [{ module: "glean", secret: "glean_client_id", ok: true }, { module: "jira", secret: "jira_client_id", ok: true }] });
-  expect(c.saved).toEqual([{ module: "glean", secret: "glean_client_id", value: "acme-glean-public-id" }, { module: "jira", secret: "jira_client_id", value: "acme-jira-public-id" }]);
+  expect(c.shared).toEqual([{ set: [{ module: "glean", secret: "glean_client_id", value: "acme-glean-public-id" }, { module: "jira", secret: "jira_client_id", value: "acme-jira-public-id" }], unset: [] }]);
   expect((await listed_(c)).organisation.chosen).toBe("acme");
 
-  // Back to your own apps: the organisation's values are cleared, so sign-in uses what you paste.
-  c.saved.length = 0;
+  // Back to your own apps: the organisation's values give way to the owner's own.
+  c.shared.length = 0;
   expect((await choose(null)).body).toMatchObject({ ok: true });
-  expect(c.saved).toEqual([{ module: "glean", secret: "glean_client_id", value: "" }, { module: "jira", secret: "jira_client_id", value: "" }]);
+  expect(c.shared).toEqual([{ set: [], unset: [{ module: "glean", secret: "glean_client_id" }, { module: "jira", secret: "jira_client_id" }] }]);
   expect((await listed_(c)).organisation.chosen).toBeNull();
   expect((await choose("nobody")).body).toMatchObject({ code: "not_found" });
   expect((await c.call("POST", "/api/connections/organisation", { input: { id: "acme" }, user: null })).status).toBe(403);

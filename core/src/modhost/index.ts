@@ -111,6 +111,9 @@ export type ModuleHost = {
   // Writes one of a loaded module's pasteable secrets (`pasteableSecrets`); an empty value clears it. A secret a
   // connection signs with (its header key or path token) goes to the credential store, bound to that connection.
   saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | Refusal>;
+  // An organisation's shared values over the owner's own, all or nothing: `set` keeps the owner's value aside the first
+  // time; `unset` puts it back (one the owner pasted since stays). A failed write restores everything it touched.
+  shareSecrets(set: { module: string; secret: string; value: string }[], unset: { module: string; secret: string }[]): Promise<{ ok: true } | Refusal>;
   // The runtime's review hook, with each destructive tool's declared `review` applied first.
   review(inner: ReviewHook): ReviewHook;
   registerHostFn(name: string, args: z.ZodType, run: (call: LiveCall, args: unknown) => Promise<unknown>, declared: HostFn["declared"]): void;
@@ -489,6 +492,25 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     probe: (connection, tool, args) => toolHost.readFor(undefined, { connection, tool, args }),
   });
 
+  // A pasteable secret's one writer; a connection signing with it holds it as its credential too.
+  const writeSecret = async (module: string, name: string, value: string): Promise<{ ok: true }> => {
+    const m = registry.modules.get(module);
+    const signs = Object.entries(m?.manifest.connections ?? {}).filter(([, c]) => {
+      const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+      return typeof auth === "object" && (("path_token" in auth && auth.path_token === name) || ("header" in auth && auth.secret === name));
+    });
+    // Read only by the kernel (a sign-in client, a host-bound header the worker's calls carry); never returned.
+    if (value) o.vault.put(`secrets/${module}/${name}`, value);
+    else o.vault.remove(`secrets/${module}/${name}`);
+    // A connection signing with it holds it as its credential too, so it reads connected (or, cleared, signed out).
+    for (const [connection] of signs) {
+      if (value) await creds.put(connection, "default", { access_token: value });
+      else for (const a of await creds.accounts(connection)) await creds.remove(connection, a.account);
+    }
+    return { ok: true };
+  };
+  const asideOf = (module: string, name: string) => `secrets-aside/${module}/${name}`;
+
   return {
     registry,
     loaded: () => [...registry.modules.keys()].sort(),
@@ -510,19 +532,36 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     async saveSecret(module, name, value) {
       const m = registry.modules.get(module);
       if (!m || !pasteableSecrets(m).includes(name)) return { kind: "refused", code: "not_found", why: `${module} declares no secret ${name}` };
-      const signs = Object.entries(m.manifest.connections ?? {}).filter(([, c]) => {
-        const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-        return typeof auth === "object" && (("path_token" in auth && auth.path_token === name) || ("header" in auth && auth.secret === name));
-      });
-      // Read only by the kernel (a sign-in client, a host-bound header the worker's calls carry); never returned.
-      if (value) o.vault.put(`secrets/${module}/${name}`, value);
-      else o.vault.remove(`secrets/${module}/${name}`);
-      // A connection signing with it holds it as its credential too, so it reads connected (or, cleared, signed out).
-      for (const [connection] of signs) {
-        if (value) await creds.put(connection, "default", { access_token: value });
-        else for (const a of await creds.accounts(connection)) await creds.remove(connection, a.account);
+      // The owner's own value now: an organisation's later return to own apps keeps it.
+      o.vault.remove(asideOf(module, name));
+      return writeSecret(module, name, value);
+    },
+    async shareSecrets(set, unset) {
+      for (const c of [...set, ...unset]) {
+        const m = registry.modules.get(c.module);
+        if (!m || !pasteableSecrets(m).includes(c.secret)) return { kind: "refused", code: "not_found", why: `${c.module} declares no secret ${c.secret}` };
       }
-      return { ok: true };
+      const touched = [...set, ...unset].map((c) => ({ ...c, value: o.vault.get(`secrets/${c.module}/${c.secret}`), aside: o.vault.get(asideOf(c.module, c.secret)) }));
+      try {
+        for (const c of set) {
+          if (o.vault.get(asideOf(c.module, c.secret)) === undefined) o.vault.put(asideOf(c.module, c.secret), JSON.stringify({ v: o.vault.get(`secrets/${c.module}/${c.secret}`) ?? null }));
+          await writeSecret(c.module, c.secret, c.value);
+        }
+        for (const c of unset) {
+          const aside = o.vault.get(asideOf(c.module, c.secret));
+          if (aside === undefined) continue;
+          await writeSecret(c.module, c.secret, z.object({ v: z.string().nullable() }).parse(JSON.parse(aside)).v ?? "");
+          o.vault.remove(asideOf(c.module, c.secret));
+        }
+        return { ok: true };
+      } catch (e) {
+        for (const t of touched.reverse()) {
+          await writeSecret(t.module, t.secret, t.value ?? "");
+          if (t.aside === undefined) o.vault.remove(asideOf(t.module, t.secret));
+          else o.vault.put(asideOf(t.module, t.secret), t.aside);
+        }
+        return { kind: "refused", code: "refused", why: `the organisation's values could not be saved: ${e instanceof Error ? e.message : String(e)}` };
+      }
     },
     review: (inner) => async (r) => {
       // This host's workspace only; a write it can't find there goes to the owner, the strictest rule.

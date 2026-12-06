@@ -48,7 +48,11 @@ export type SetupPort = {
 };
 /** A module's declared secret, written through 3a's credential store; a stored value is never read back. */
 /** An empty `value` clears the secret. */
-export type SecretSavePort = { save(ws: WorkspaceId, module: string, secret: string, value: string): Promise<{ ok: true } | Refusal> };
+export type SecretSavePort = {
+  save(ws: WorkspaceId, module: string, secret: string, value: string): Promise<{ ok: true } | Refusal>;
+  /** An organisation's shared values over the owner's own, all or nothing; `unset` brings the owner's own back. */
+  share(ws: WorkspaceId, set: { module: string; secret: string; value: string }[], unset: { module: string; secret: string }[]): Promise<{ ok: true } | Refusal>;
+};
 export type ProviderSignin = {
   connect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<z.infer<typeof ConnectStarted> | Refusal>;
   /** Where the sign-in stands: a ChatGPT device login is polled once; Claude's pasted `code` finishes its login; otherwise the saved login is checked. */
@@ -447,10 +451,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  // Choosing an organisation makes its shared apps the sign-in clients: the previous organisation's client values it
-  // doesn't replace are cleared, then its own are written through the module-secret writer, and the choice is recorded
-  // once every write landed. `null` clears the chosen organisation's values, so the owner's own apps (pasted on a setup
-  // page) are what sign-in uses. Only the catalogue's values reach the vault, never anything from the request but the id.
+  // Choosing an organisation makes its shared apps the sign-in clients, written all or nothing over the owner's own
+  // values (kept aside), and the previous organisation's values it doesn't replace give way to the owner's own again;
+  // the choice is recorded once the write landed. `null` returns to the owner's own apps. Only the catalogue's values
+  // reach the vault, never anything from the request but the id.
   const organisation = route({
     method: "POST",
     path: "/api/connections/organisation",
@@ -466,26 +470,16 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const [cur] = await d.settings.read(ctx.ws, [ORGANISATION]);
       const prev = orgs.find((o) => o.id === cur?.value && o.id !== id);
       const replaced = (c: Organisation["clients"][number]) => (org?.clients ?? []).some((n) => n.module === c.module && n.secret === c.secret);
-      // The new values first; the previous organisation's are cleared only once every new one landed.
-      const clears = (prev?.clients ?? []).filter((c) => !replaced(c)).map((c) => ({ ...c, value: "" }));
-      if ((clears.length || org?.clients.length) && !d.secrets) return notWired("secret storage");
-      const results: { module: string; secret: string; ok: boolean; why?: string }[] = [];
-      const write = async (cs: { module: string; secret: string; value: string }[]) => {
-        for (const c of cs) {
-          // An empty value clears the secret.
-          const r = d.secrets ? await d.secrets.save(ctx.ws, c.module, c.secret, c.value) : notWired("secret storage");
-          results.push({ module: c.module, secret: c.secret, ok: !("kind" in r), ...("kind" in r ? { why: r.why } : {}) });
-        }
-      };
-      await write(org?.clients ?? []);
-      if (results.every((r) => r.ok)) await write(clears);
-      const ok = results.every((r) => r.ok);
-      // A partly written organisation is not the one in use.
-      if (ok) {
-        const saved = await d.settings.ownerSave(ctx.ws, ctx.user, [{ subject: ORGANISATION, value: id ?? "", base: cur?.rev ?? 0 }], "board");
-        if ("kind" in saved) return saved;
+      const set = org?.clients ?? [];
+      const unset = (prev?.clients ?? []).filter((c) => !replaced(c)).map((c) => ({ module: c.module, secret: c.secret }));
+      if (set.length || unset.length) {
+        if (!d.secrets) return notWired("secret storage");
+        const r = await d.secrets.share(ctx.ws, set, unset);
+        if ("kind" in r) return r;
       }
-      return { ok, results };
+      const saved = await d.settings.ownerSave(ctx.ws, ctx.user, [{ subject: ORGANISATION, value: id ?? "", base: cur?.rev ?? 0 }], "board");
+      if ("kind" in saved) return saved;
+      return { ok: true, results: set.map((c) => ({ module: c.module, secret: c.secret, ok: true })) };
     },
   });
 

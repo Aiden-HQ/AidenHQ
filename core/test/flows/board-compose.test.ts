@@ -175,5 +175,20 @@ setup_flows:
   // A secret the module doesn't declare is never written.
   expect((await post("/api/secrets", { module: "kit", secret: "other_secret", value: "x" })).status).toBe(404);
   expect(h.vault.vault.get("secrets/kit/other_secret")).toBeUndefined();
+
+  // An organisation's shared value goes over the owner's own and gives it back; a refused share writes nothing.
+  const own = () => h.vault.vault.get("secrets/kit/kit_client_id");
+  expect(await h.host.shareSecrets([{ module: "kit", secret: "kit_client_id", value: "org-a" }, { module: "kit", secret: "undeclared", value: "x" }], [])).toMatchObject({ code: "not_found" });
+  expect(own()).toBe("client-pasted-NEVER-RETURNED");
+  expect(await h.host.shareSecrets([{ module: "kit", secret: "kit_client_id", value: "org-a" }], [])).toEqual({ ok: true });
+  expect(own()).toBe("org-a");
+  expect(await h.host.shareSecrets([{ module: "kit", secret: "kit_client_id", value: "org-b" }], [])).toEqual({ ok: true });
+  expect(await h.host.shareSecrets([], [{ module: "kit", secret: "kit_client_id" }])).toEqual({ ok: true });
+  expect(own()).toBe("client-pasted-NEVER-RETURNED");
+  // A value the owner pastes while an organisation is chosen is theirs, and stays on the way back.
+  await h.host.shareSecrets([{ module: "kit", secret: "kit_client_id", value: "org-a" }], []);
+  expect((await post("/api/secrets", { module: "kit", secret: "kit_client_id", value: "mine-later" })).status).toBe(200);
+  await h.host.shareSecrets([], [{ module: "kit", secret: "kit_client_id" }]);
+  expect(own()).toBe("mine-later");
 }, 60_000);
 
