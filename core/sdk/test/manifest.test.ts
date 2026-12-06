@@ -23,6 +23,14 @@ const errorsOf = (raw: unknown, tier: Tier = "official") => {
 };
 
 describe("manifest", () => {
+  test("a sign-in's callback stays out of the kernel's own route namespaces", () => {
+    const signin = (over: Record<string, unknown>) => base({ signins: [{ id: "demo", label: "Demo", connection: "demo", route: {}, missing: "x", stopped: "y", ...over }] });
+    expect(errorsOf(signin({ callback_path: "/callback" }))).toEqual([]);
+    expect(errorsOf(signin({}))).toEqual([]);
+    for (const callback_path of ["/auth/oidc/callback", "/api/session", "/c/demo/auth/start", "/oauth2/token", "/mcp"]) expect(errorsOf(signin({ callback_path })).length).toBeGreaterThan(0);
+    expect(errorsOf(signin({ id: "api" })).length).toBeGreaterThan(0);
+  });
+
   test("a no-effect rejection names a status or an error, with the vendor's doc", () => {
     expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ status: [400], error: "^chat not found", doc: "https://vendor.test/errors" }] }) } }))).toEqual([]);
     expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ doc: "https://vendor.test/errors" }] }) } })).join()).toContain("give a status list, an error pattern or both");

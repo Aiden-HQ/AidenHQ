@@ -1,13 +1,35 @@
-import { betterAuth } from "better-auth";
+import { cimd } from "@better-auth/cimd";
+import { fetchClientMetadataResource } from "@better-auth/cimd/node";
+import { oauthProvider } from "@better-auth/oauth-provider";
+import { betterAuth, type BetterAuthOptions } from "better-auth";
+import { createAuthEndpoint } from "better-auth/api";
+import { setSessionCookie } from "better-auth/cookies";
 import { twoFactor } from "better-auth/plugins";
 import type pg from "pg";
+import { z } from "zod";
+
+// The session of an owner the OIDC provider vouched for: Better Auth makes and signs the cookie; server-only, no HTTP path.
+const oidcSession = () => ({
+  id: "aidenhq-oidc-session",
+  endpoints: {
+    oidcSession: createAuthEndpoint.serverOnly({ method: "POST", body: z.object({ user: z.uuid() }) }, async (ctx) => {
+      const user = await ctx.context.internalAdapter.findUserById(ctx.body.user);
+      if (!user) return ctx.json({ ok: false });
+      const session = await ctx.context.internalAdapter.createSession(user.id);
+      await setSessionCookie(ctx, { session, user });
+      return ctx.json({ ok: true });
+    }),
+  },
+});
 
 // Tables are placed by schema-qualified model names (ADR 0011); the DDL is checked in, never generated at runtime.
-export function makeAuth(pool: pg.Pool, secret: string) {
-  return betterAuth({
+// Cookies are never `__Secure-` prefixed here: the HTTP layer adds `Secure` per request, so plain-http local exposure works.
+function options(pool: pg.Pool, secret: string) {
+  return {
     database: pool,
     secret,
     logger: { level: "error" },
+    telemetry: { enabled: false },
     emailAndPassword: { enabled: true, disableSignUp: true, autoSignIn: false },
     session: { modelName: "auth.session", expiresIn: 30 * 86_400, updateAge: 86_400 },
     account: { modelName: "auth.account" },
@@ -20,18 +42,64 @@ export function makeAuth(pool: pg.Pool, secret: string) {
         role: { type: "string", input: false, required: true },
       },
     },
-    advanced: { database: { generateId: "uuid" } },
+    advanced: { database: { generateId: "uuid" }, useSecureCookies: false, defaultCookieAttributes: { sameSite: "strict", httpOnly: true, path: "/" } },
+  } satisfies BetterAuthOptions;
+}
+
+const twoFactorPlugin = () =>
+  twoFactor({
+    issuer: "AidenHQ",
+    twoFactorTable: "auth.two_factor",
+    schema: { user: { fields: { twoFactorEnabled: "two_factor_enabled" } } },
+  });
+
+export function makeAuth(pool: pg.Pool, secret: string) {
+  return betterAuth({ ...options(pool, secret), plugins: [twoFactorPlugin(), oidcSession()] });
+}
+
+const OAUTH_SCHEMA = {
+  oauthClient: { modelName: "auth.oauth_client" },
+  oauthResource: { modelName: "auth.oauth_resource" },
+  oauthClientResource: { modelName: "auth.oauth_client_resource" },
+  oauthRefreshToken: { modelName: "auth.oauth_refresh_token" },
+  oauthAccessToken: { modelName: "auth.oauth_access_token" },
+  oauthConsent: { modelName: "auth.oauth_consent" },
+  oauthClientAssertion: { modelName: "auth.oauth_client_assertion" },
+};
+
+// The owner MCP's authorization server, rooted at the board's own origin so its issuer and metadata are that origin's.
+// Opaque tokens bound to the one resource `<origin>/mcp` (an hour; refresh 30 days, rotated on use); clients by
+// metadata document (CIMD) or open registration.
+export function makeOauth(pool: pg.Pool, secret: string, origin: string) {
+  return betterAuth({
+    ...options(pool, secret),
+    baseURL: origin,
+    basePath: "/",
     plugins: [
-      twoFactor({
-        issuer: "AidenHQ",
-        twoFactorTable: "auth.two_factor",
-        schema: { user: { fields: { twoFactorEnabled: "two_factor_enabled" } } },
+      twoFactorPlugin(),
+      oauthProvider({
+        loginPage: "/#/sign-in",
+        consentPage: "/#/consent",
+        disableJwtPlugin: true,
+        scopes: ["offline_access"],
+        grantTypes: ["authorization_code", "refresh_token"],
+        accessTokenExpiresIn: 3600,
+        refreshTokenExpiresIn: 30 * 86_400,
+        resources: [`${origin}/mcp`],
+        resourceSeedMode: "overwrite",
+        clientRegistrationDefaultResources: [`${origin}/mcp`],
+        allowDynamicClientRegistration: true,
+        allowUnauthenticatedClientRegistration: true,
+        clientRegistrationDefaultApplicationType: "infer",
+        schema: OAUTH_SCHEMA,
       }),
+      cimd({ fetchClientMetadataResource }),
     ],
   });
 }
 
 export type Auth = ReturnType<typeof makeAuth>;
+export type Oauth = ReturnType<typeof makeOauth>;
 
 // The `name=value` pairs a response set, as a request's Cookie header.
 export const cookiesOf = (h: Headers): string =>
