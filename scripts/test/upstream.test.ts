@@ -202,4 +202,16 @@ test("Notion and Linear compile to connector-served connections at fixed address
     assert.deepEqual([signin.connection, signin.redirect, signin.callback], [name, "register", `/${name}/callback`]);
     assert.equal(r.jobcaps[`${name}-read`].connection, name);
   }
+  // Their writer services read through the connection's own tools with the module's token, write the warehouse and post the owner's news;
+  // Intake reads it as it reads every source (a read-only grant to a named tool of each), with Linear's assignment rule.
+  for (const [name, svc, schema] of [["notion", "notion-sync", "notion"], ["linear", "linear-sync", "linear"]] as const) {
+    const m = r.kernelModules.modules[name];
+    assert.deepEqual([m.roles, m.token], [["kernel.events"], `${name}_token`]);
+    assert.ok(Array.isArray(m.tools[name]) && m.tools[name].length > 0);
+    const env = r.compose.services[svc].environment;
+    assert.equal(env.MODULE_TOKEN_FILE, `/run/secrets/${name}_token`);
+    assert.equal(env.WAREHOUSE_PASSWORD_FILE, `/run/secrets/warehouse_src_${schema}_password`);
+  }
+  assert.ok(["notion", "linear"].every((c) => r.kernelModules.modules.intake.subscribes["*"].connections.includes(c)));
+  assert.ok(r.points.intake.rules.some((x: { module: string; action: string }) => x.module === "linear" && x.action === "route:owner"));
 });

@@ -9,9 +9,9 @@ import { createMcp, pageHtml, serveMcp } from "@aidenhq/sdk/module-mcp";
 import { drain } from "./effects.ts";
 import { createJudgment } from "./judgment.ts";
 import { corrections, proposeLearned, ruleExecutor } from "./learn.ts";
-import { due, init } from "./day0.ts";
+import { due, init, seenConnections } from "./day0.ts";
 import { createReader } from "./reader.ts";
-import { BUILTIN, objectOf, type Ctx, type Ev } from "./rules.ts";
+import { BUILTIN, markerFamilies, objectOf, type Ctx, type Ev } from "./rules.ts";
 import { openStore, type Match } from "./store.ts";
 import { intakeTools } from "./tools.ts";
 
@@ -79,9 +79,9 @@ async function judgeReader(): Promise<{ after?: number; paused?: boolean }> {
   return { after: r?.after, paused: r?.paused };
 }
 
-/** Open tasks the agent filed before (today's markers: gmail:, slack:, telegram:, whatsapp:) become the conversations' open tasks, read at every start, so a later message is noted on them and a removed label closes them. */
+/** Open tasks the agent filed before (each source's marker prefix: gmail:, slack:, telegram:, whatsapp:, and any other connection's name) become the conversations' open tasks, read at every start, so a later message is noted on them and a removed label closes them. */
 async function rebuildMarkers() {
-  for (const family of ["gmail:", "slack:", "telegram:", "whatsapp:"]) {
+  for (const family of markerFamilies(seenConnections(store))) {
     const { tasks } = (await kernel.call("GET", `/v1/tasks?source=${encodeURIComponent(family)}`)) as { tasks: { id: string; source: string }[] };
     store.tx(() => {
       for (const t of tasks) {

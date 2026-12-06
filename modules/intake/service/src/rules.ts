@@ -32,6 +32,8 @@ const SOURCES: Record<string, { prefix: string; type: string; channels: boolean 
   whatsapp_account: { prefix: "whatsapp", type: "WhatsApp", channels: true },
 };
 const sourceOf = (connection: string) => SOURCES[connection] ?? { prefix: connection, type: connection, channels: true };
+/** The task-marker prefixes of every source Intake reads: the declared ones above and each other connection it has seen (a source with no entry marks its tasks with its connection name). */
+export const markerFamilies = (seen: string[]) => [...new Set([...Object.values(SOURCES).map((x) => x.prefix), ...seen.map((c) => sourceOf(c).prefix)])].map((p) => `${p}:`);
 const LABEL = "aiden";
 const lastPart = (id: string) => id.slice(id.lastIndexOf(":") + 1);
 /** A marker as modtasks accepts it (^[\w.:/@#-]{1,200}$). */

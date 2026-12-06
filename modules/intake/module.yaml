@@ -48,6 +48,9 @@ agents:
       slack_live?: [ slack_owner ]
       telegram_account?: read
       whatsapp_account?: read
+      # Notion comments that mention the owner or sit in their discussions, and Linear issues assigned to them and comments on theirs: read-only, named (a holder of these tools reads those events).
+      notion?: [ notion-get-comments, notion-fetch ]
+      linear?: [ get_issue, list_comments ]
       # gmail_label: clears `Aiden` from a thread whose task is closed; the owner's own labels only, checked in code.
       google_workspace: [ gmail_search, gmail_read_thread, gmail_label ]
       intake: [ intake_items, intake_rules, intake_decide, intake_day0 ]
