@@ -36,7 +36,10 @@ export type AfterSetupPort = { runAfterSetup(tx: Tx, ws: WorkspaceId, by: Actor)
 /** The module host's loaded modules (the same `registry` as the Library's port): teammates, routines' modules and READMEs. */
 export type RegistryPort = { registry(ws: WorkspaceId): Registry | undefined };
 
-export type BoardPorts = { today?: TodayPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort };
+/** The models' catalog (`Models.catalog`): the active provider's models with their prices, `cold` until loaded. */
+export type ModelsPort = { catalog(): { provider: string; models: { id: string; in: number; cachedIn: number; out: number; output: number }[] } | "cold" };
+
+export type BoardPorts = { today?: TodayPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort; models?: ModelsPort };
 
 /** What `boardRoutes` binds: the store, the settings and write record from `startCore`, the work deps (engine, clock) and the ports. */
 export type BoardDeps = { store: Store; settings: Settings; writes: Writes; work: WorkDeps; ports?: BoardPorts };

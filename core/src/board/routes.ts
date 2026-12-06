@@ -4,9 +4,9 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, close, comment, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, snooze, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, skipStep, snooze, stop, stopRun, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Board, ChatMessage, HomeSeen, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  Agents, AgentPage as AgentPageOut, Board, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
   AgentMemory, AgentStop, AgentStopped, ModuleContents, Scorecard, Teammates, TeammateStarted,
 } from "./contract.ts";
@@ -17,7 +17,7 @@ import { Day, identifier, Num } from "./reads/common.ts";
 import { costLedger } from "./reads/ledger.ts";
 import { decisionRows, explain } from "./reads/decisions.ts";
 import { flow } from "./reads/flow.ts";
-import { homeRead } from "./reads/home.ts";
+import { homeRead, needs } from "./reads/home.ts";
 import { boardRead, issueRead, type BoardIn } from "./reads/tasks.ts";
 import { trace } from "./reads/trace.ts";
 import { search, searchTasks } from "./search.ts";
@@ -262,6 +262,34 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     }),
     route({
       method: "POST",
+      path: "/api/tasks/:id/stop",
+      auth: "session",
+      input: NoInput,
+      output: Stopped,
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          const stopped = await stop(w(tx, ctx.ws), t.id, o.by);
+          return typeof stopped === "boolean" ? { stopped } : stopped;
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/not-right",
+      auth: "session",
+      input: NotRight,
+      output: Posted,
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          const id = await correct(w(tx, ctx.ws), t.id, { text: ctx.input.text, user: o.user, ...(ctx.input.reply ? { reply: ctx.input.reply } : {}) });
+          return typeof id === "string" ? { task: t.id, comment: id } : id;
+        }),
+    }),
+    route({
+      method: "POST",
       path: "/api/tasks/:id/attachments",
       auth: "session",
       input: TaskAttach,
@@ -447,7 +475,10 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           const chat = TaskId.safeParse(rows[0].chat_task);
           if (!chat.success) return refuse("no_chat", "this teammate has no chat yet");
           const t = await taskIn(tx, ctx.ws, chat.data);
-          return t ? { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by }) } : notFound("chat");
+          if (!t) return notFound("chat");
+          // A resent send claims the same key, so it returns the message it already posted.
+          const key = ctx.input.request ? `chat:${t.id}:${ctx.input.request}` : undefined;
+          return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by, ...(key ? { effect: { key, item: key } } : {}) }) };
         }),
     }),
     // The agent page's Memory block: what the agent's memory holds, read-only (its memory tools change it).
@@ -573,6 +604,15 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       },
     }),
     route({
+      method: "GET",
+      path: "/api/home/needs",
+      auth: "session",
+      input: NeedsPage,
+      output: Needs,
+      // Home shows the newest ten; "View all" pages through the rest.
+      handle: (ctx) => reading(ctx, (tx, i) => needs(tx, ctx.ws, i.user, i.now, { offset: ctx.input.offset, limit: ctx.input.limit })),
+    }),
+    route({
       method: "POST",
       path: "/api/home/snooze",
       auth: "session",
@@ -608,6 +648,14 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         }),
     }),
     route({
+      method: "POST",
+      path: "/api/get-started/skip",
+      auth: "session",
+      input: GetStartedSkip,
+      output: Ok,
+      handle: (ctx) => asOwner(ctx, (tx, o) => skipStep(w(tx, ctx.ws), o.user, ctx.input.step, ctx.input.skipped)),
+    }),
+    route({
       method: "GET",
       path: "/api/search",
       auth: "session",
@@ -619,6 +667,19 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const p = ports?.search;
         const { q, limit } = ctx.input;
         return p ? searchTasks(store, p, ctx.ws, q, { limit, requestId: randomUUID() }) : store.tx((tx) => search(tx, ctx.ws, q, { limit, vector: null, model: "" }));
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/models",
+      auth: "session",
+      input: NoInput,
+      output: ModelCatalog,
+      handle: async (ctx) => {
+        if (!ctx.user) return noOwner;
+        const c = ports?.models?.catalog();
+        if (!c) return refuse("not_wired", "the model catalog is not available in this build");
+        return c === "cold" ? refuse("not_ready", "the model list isn't loaded yet; try again in a moment") : c;
       },
     }),
     route({
