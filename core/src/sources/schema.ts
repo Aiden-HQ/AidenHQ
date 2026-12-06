@@ -18,7 +18,8 @@ const STORED: Record<string, string> = {
   "text[]": "text[]", "integer[]": "integer[]",
 };
 const VOCABULARY = new Set<string>(COLUMN_TYPES);
-const RESERVED_TABLES = new Set<string>(HOST_TABLES);
+// `scope` stays reserved: an upgraded schema may still hold the legacy cursor table of that name.
+const RESERVED_TABLES = new Set<string>([...HOST_TABLES, "scope"]);
 const RESERVED_COLUMNS = new Set<string>(HOST_COLUMNS);
 
 export const schemaOf = (source: string) => `src_${source}`;
@@ -32,7 +33,7 @@ export function validateDecl(raw: unknown): ParsedSourceDecl {
   const names = new Set<string>();
   for (const t of d.tables) {
     const where = `source ${d.name} table ${t.name}`;
-    if (RESERVED_TABLES.has(t.name)) throw new Error(`${where}: the name is the kernel's (${HOST_TABLES.join(", ")})`);
+    if (RESERVED_TABLES.has(t.name)) throw new Error(`${where}: the name is the kernel's (${[...RESERVED_TABLES].join(", ")})`);
     if (names.has(t.name)) throw new Error(`${where}: declared twice`);
     names.add(t.name);
     for (const [col, type] of Object.entries(t.cols)) {
