@@ -4,7 +4,7 @@ import { boardListen } from "../board/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import type { HostPorts } from "../loop/index.ts";
-import type { Actor, AttemptRef, Refusal, WorkspaceId } from "../kinds/index.ts";
+import { refuse, type Actor, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
@@ -34,6 +34,11 @@ type CoreDeps = {
   modules?: ModuleHostOpts;
   // The kernel's HTTP listener (sign-in routes and callbacks); absent, none is started.
   http?: { port: number; hostname?: string };
+  // The reopen gate: a kernel on a release that has not reopened is held, so the claim loop, the scheduler, the subscription
+  // consumer and every ingress door wait for `whenOpen()`. Absent, the core is open from the start.
+  reopen?: { whenOpen(): Promise<void>; isOpen(): boolean };
+  // The migrations directory (default: the package's own); the lifecycle's `migrate` entry may add a test-only one.
+  migrations?: URL;
   // The Board on that same listener (it brings its own listen options, so not beside `http`); absent, no Board runs.
   board?: BoardOpts;
   // Tool ports for a build without the module host; absent, no tools are wired.
@@ -77,7 +82,7 @@ type CoreDeps = {
 
 // One retry path: a transient model failure fails its step and the engine retries it, backing off 1 s, 2 s, 4 s, 8 s.
 const ATTEMPT_RETRY = { attempts: 5, baseSeconds: 1 };
-const migrations = new URL("../../migrations/", import.meta.url);
+const packagedMigrations = new URL("../../migrations/", import.meta.url);
 const DAY = 86_400;
 const SOURCES_RECONCILE_MS = 3_600_000;
 const loadedModules: SourceNeeds = {
@@ -101,10 +106,10 @@ export type Billing = {
 export async function startCore(
   cfg: Config,
   deps: CoreDeps,
-): Promise<{ store: Store; identity: Identity; engine: Engine; writes: Writes; billing: Billing; settings: Settings; view: SettingsView; modules?: ModuleHost; http?: Http; sources?: SourcesApi; subscriptions: SubscriptionsApi; pass(): Promise<void>; close(): Promise<void> }> {
+): Promise<{ store: Store; identity: Identity; engine: Engine; writes: Writes; billing: Billing; settings: Settings; view: SettingsView; modules?: ModuleHost; http?: Http; sources?: SourcesApi; subscriptions: SubscriptionsApi; pass(): Promise<void>; pause(): void; close(): Promise<void> }> {
   const owner = openStore(cfg, { role: "owner" });
   try {
-    await migrate(owner, migrations);
+    await migrate(owner, deps.migrations ?? packagedMigrations);
   } finally {
     await owner.close();
   }
@@ -185,6 +190,7 @@ export async function startCore(
   const summonCheck: SourceCalls["summonCheck"] = runSources ? (...a) => runSources.calls.summonCheck(...a) : async () => {
     throw new Error("no source runs in this build");
   };
+  const opened = deps.reopen ? deps.reopen.whenOpen() : Promise.resolve();
   const started = await startEngine(
     store,
     (engine) => {
@@ -224,7 +230,7 @@ export async function startCore(
       sourcesDeps = s;
       return { attempt, summon, source: sourceHandler(s) };
     },
-    { leaseSeconds: deps.leaseSeconds ?? 120, retry: deps.retry ?? ATTEMPT_RETRY },
+    { leaseSeconds: deps.leaseSeconds ?? 120, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
   );
   if (!writes) throw new Error("runtime: the engine started without building its handlers");
   const work: WorkDeps = { ...base, engine: started.engine };
@@ -232,28 +238,35 @@ export async function startCore(
   const sd = sourcesDeps;
   let lastSourcesReconcile = 0;
   let sourcesReconciling: Promise<void> | undefined;
-  const scheduler = startScheduler(store, work, {
-    reconcile: async () => {
-      await reconcileSpend(store, deps.trueUp);
-      await w.reconcileSends();
-      // Vendor listings run on their own, so a slow vendor never holds up spend and send recovery.
-      if (sd && !sourcesReconciling && Date.now() - lastSourcesReconcile >= SOURCES_RECONCILE_MS) {
-        lastSourcesReconcile = Date.now();
-        sourcesReconciling = reconcileAll(sd)
-          .catch((err: unknown) => console.error("sources: reconcile failed", err))
-          .finally(() => {
-            sourcesReconciling = undefined;
-          });
-      }
-    },
-    ...(sd ? { due: () => dueSources(sd), retain: () => sourcesRetention(sd) } : {}),
-  });
   if (host) await syncSubscribers(store, host.registry.ws, host);
   const router = startRouter({ ...work, store, summonOf, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE) });
-  const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()] }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) } });
-  const hostApply = startHostApply(store, ports, deps.updater, { now: base.now });
+  const startWriters = () => {
+    const scheduler = startScheduler(store, work, {
+      reconcile: async () => {
+        await reconcileSpend(store, deps.trueUp);
+        await w.reconcileSends();
+        // Vendor listings run on their own, so a slow vendor never holds up spend and send recovery.
+        if (sd && !sourcesReconciling && Date.now() - lastSourcesReconcile >= SOURCES_RECONCILE_MS) {
+          lastSourcesReconcile = Date.now();
+          sourcesReconciling = reconcileAll(sd)
+            .catch((err: unknown) => console.error("sources: reconcile failed", err))
+            .finally(() => {
+              sourcesReconciling = undefined;
+            });
+        }
+      },
+      ...(sd ? { due: () => dueSources(sd), retain: () => sourcesRetention(sd) } : {}),
+    });
+    const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()] }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) } });
+    return { scheduler, consumer, hostApply: startHostApply(store, ports, deps.updater, { now: base.now }) };
+  };
+  // Held: no scheduler pass, no reconcile (it settles sends) and no subscription position moves until the reopen row exists.
+  let writers: ReturnType<typeof startWriters> | undefined;
+  let closing = false;
+  if (deps.reopen) void opened.then(() => void (!closing && (writers = startWriters())), (err: unknown) => console.error("runtime: waiting for the reopen failed", err));
+  else writers = startWriters();
   const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
-  const http = listen ? startHttp(listen) : undefined;
+  const http = listen ? startHttp({ ...listen, ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}) }) : undefined;
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session });
   const reader = runSources && schemaDeps ? sourceReader(schemaDeps) : undefined;
   const listeners = sd ? startListeners(sd) : undefined;
@@ -274,21 +287,27 @@ export async function startCore(
     ...(sd && listeners ? { sources: sourcesApi(sd, listeners) } : {}),
     ...(http ? { http } : {}),
     subscriptions: {
-      // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run).
-      replay: (ws, sub, position, by) => consumer.replay(ws, sub, position, by),
+      // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run). Held until the
+      // reopen row exists, so nothing is delivered while the kernel is gated.
+      replay: (ws, sub, position, by) => (writers ? writers.consumer.replay(ws, sub, position, by) : Promise.resolve(refuse("held", "the kernel is held until it reopens"))),
     },
     async pass() {
-      await consumer.pass();
-      await scheduler.pass();
+      await writers?.consumer.pass();
+      await writers?.scheduler.pass();
+    },
+    // No more claims (a drain); `close` still waits for what is running.
+    pause() {
+      started.pause();
     },
     async close() {
+      closing = true;
       await http?.stop();
       await listeners?.stop();
       await board?.close();
-      await hostApply.close();
+      await writers?.hostApply.close();
       await view.close();
-      await consumer.close();
-      await scheduler.close();
+      await writers?.consumer.close();
+      await writers?.scheduler.close();
       await sourcesReconciling;
       await started.close();
       await host?.stop();
