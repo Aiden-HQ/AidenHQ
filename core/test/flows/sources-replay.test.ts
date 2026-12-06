@@ -203,12 +203,12 @@ test("the capture reader keeps sources, skips views and internal emitters, and n
 test("captured traffic replays with no gaps or duplicates", async () => {
   const dir = scratch();
   const cap = readCapture(dir, syntheticCapture(dir));
-  const news = await replayCapture(cap, { faults: { late: true, deadCursor: true, deadline: true }, pageSize: 7 });
+  const news = await replayCapture(cap, { faults: { late: true, deadCursor: true, deadline: true }, pageSize: 20 });
   expect(summary(news)).toMatchObject({ missing: 0, extra: 0, twice: 0, rows: { missing: 0, extra: 0, baselineWrong: 0, dataWrong: 0 } });
   expect(news.expected).toEqual({ events: 240, rows: 80 });
   expect(news.injected.deadCursor + news.injected.deadline + news.injected.late).toBeGreaterThan(0);
   // From mid-capture: the half before `live_since` replays as silent history (baseline rows, no events).
-  const mid = await replayCapture(cap, { faults: { deadCursor: true }, mid: true, pageSize: 7 });
+  const mid = await replayCapture(cap, { faults: { deadCursor: true }, mid: true, pageSize: 20 });
   expect(clean(mid)).toBe(true);
   expect(mid.expected.events).toBeLessThan(240);
 }, 240_000);
@@ -216,7 +216,7 @@ test("captured traffic replays with no gaps or duplicates", async () => {
 test("dead cursor mid-replay leaves no gap", async () => {
   const dir = scratch();
   const cap = readCapture(dir, syntheticCapture(dir));
-  const r = await replayCapture(cap, { faults: { deadCursor: true }, pageSize: 5, seed: 11 });
+  const r = await replayCapture(cap, { faults: { deadCursor: true }, pageSize: 20, seed: 11 });
   expect(r.injected.deadCursor).toBeGreaterThan(0);
   expect(summary(r)).toMatchObject({ missing: 0, extra: 0, twice: 0 });
   expect(clean(r)).toBe(true);

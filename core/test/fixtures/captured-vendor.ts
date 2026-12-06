@@ -286,11 +286,20 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
 
     // Passes run until nothing more lands: each round moves the clock past the next pass (and a short backoff) and waits
     // for every pass it made due. A round is short, so a pass's 10-minute budget is not spent by the clock jumping.
-    const landed = async () => Number((await w.q(`select (select count(*) from events.log) + (select count(*) from src_${ROWS}.row) as n`))[0]?.n);
-    const settle = async () => {
+    // The oracle's sets: every captured event at or after its scope's `live_since` exactly once, nothing else; every row
+    // once, baseline exactly when it is older than `live_since`, with the captured data.
+    const want = new Set(cap.events.filter((e) => e.at >= cutoffOf(sourceName(e.connection))).map((e) => e.key));
+    const rowsWant = new Map(cap.rows.map((r) => [r.key, r]));
+    const heldWant = [...held].reduce((n, [name, list]) => n + (name === ROWS ? list.length : list.filter((i) => i.at >= cutoffOf(name)).length), 0);
+
+    // Passes run until everything wanted has landed (or, on a failing replay, nothing more lands for a while): each round
+    // moves the clock past the next pass and any short backoff, and waits for every pass it made due. A round is short,
+    // so a pass's 10-minute budget is not spent by the clock jumping.
+    const landed = async () => Number((await w.q(`select (select count(*) from events.log where source = any($1)) + (select count(*) from src_${ROWS}.row) as n`, [connections]))[0]?.n);
+    const settle = async (target: number) => {
       let quiet = 0;
       let seen = -1;
-      while (quiet < 12) {
+      while (quiet < 6) {
         w.clock.offsetMs += 2 * MIN_MS;
         const at = new Date(Date.now() + w.clock.offsetMs);
         await until(
@@ -299,22 +308,20 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
           600_000,
         );
         const n = await landed();
+        if (n >= target) return;
         quiet = n === seen ? quiet + 1 : 0;
         seen = n;
       }
     };
-    await settle();
+    const target = want.size + rowsWant.size;
+    await settle(target - heldWant);
     for (const [name, list] of held) add(feed(name), list);
-    await settle();
+    await settle(target);
 
-    // The oracle: every captured event at or after `live_since` exactly once, nothing else; every row once, baseline
-    // exactly when it is older than `live_since`, with the captured data.
-    const want = new Set(cap.events.filter((e) => e.at >= cutoffOf(sourceName(e.connection))).map((e) => e.key));
     const got = new Map<string, number>();
     for (const r of await w.q("select source, body->>'id' as id, count(*) as n from events.log where source = any($1) group by 1, 2", [connections])) got.set(`${String(r.source)}:${String(r.id)}`, Number(r.n));
     const rowsGot = new Map<string, { baseline: boolean; data: unknown }>();
     for (const r of await w.q(`select key, baseline, data from src_${ROWS}.row`)) rowsGot.set(String(r.key), { baseline: r.baseline === true, data: r.data });
-    const rowsWant = new Map(cap.rows.map((r) => [r.key, r]));
     const scopes = (await w.q("select s.source, s.state, s.last_error, coalesce(array_agg(d.outcome || ': ' || d.why) filter (where d.outcome is not null), '{}') as d from core.source_scopes s left join core.dispositions d on d.subject = s.source || '/' || s.account || '/' || s.scope group by 1, 2, 3 order by 1")).map((r) => ({
       source: String(r.source),
       state: String(r.state),
