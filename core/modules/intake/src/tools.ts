@@ -42,36 +42,38 @@ async function answeredAfter(q: Query, c: string, self: Ev): Promise<string | un
   return later.length ? new Date(Math.max(...later)).toISOString() : undefined;
 }
 
+// Held by another run: claimed by it within the last 30 minutes.
+const HELD = "claim is not null and claim <> $2 and claim_at >= now() - interval '30 minutes'";
+
 async function items(a: Record<string, unknown>, ctx: HostApi) {
-  const q = ctx.db.query;
   const after = typeof a.after === "string" && /^\d+$/.test(a.after) ? a.after : "0";
-  // The items this run may act on: unclaimed, its own, or held by a run that went quiet; claimed for it as they are read.
+  // The items this run may act on: unclaimed, its own, or held by a run that went quiet. Only the items it returns are
+  // claimed for it, in the same transaction that picks them, so two runs never read the same one.
   const claim = ctx.call.ref?.attempt ?? "owner";
-  const { rows } = await q(
-    `with picked as (
-       select id from items where state = 'queued' and seq > $1 and (claim is null or claim = $2 or claim_at < now() - interval '30 minutes')
-       order by seq limit 100 for update skip locked)
-     update items i set claim = $2, claim_at = now() from picked where i.id = picked.id
-     returning i.id, i.seq, i.conv, i.ev, i.hint, (select m.task from markers m where m.conv = i.conv and m.open) as task`,
-    [after, claim],
-  );
-  rows.sort((x, y) => Number(x.seq) - Number(y.seq));
-  const out: Row[] = [];
-  let chars = 0;
-  let next: string | undefined;
-  for (const r of rows) {
-    const ev = asEv(r.ev);
-    if (!ev) continue;
-    const answered_at = await answeredAfter(q, String(r.conv), ev);
-    const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(r.hint ? { code_decided: r.hint } : {}), ...(answered_at ? { answered: true, answered_at } : {}), ...(r.task ? { open_task: String(r.task) } : {}) };
-    const n = JSON.stringify(item).length;
-    if (out.length && (chars + n > PAGE_CHARS || out.length >= BATCH_ITEMS)) break;
-    out.push(item);
-    chars += n;
-    next = String(r.seq);
-  }
-  const more = rows.length > out.length;
-  return { items: out, ...(more && next ? { next } : {}), done: !more };
+  return ctx.db.tx(async ({ query: q }) => {
+    const { rows } = await q(
+      `select i.id, i.seq, i.conv, i.ev, i.hint, (select m.task from markers m where m.conv = i.conv and m.open) as task from items i
+       where i.state = 'queued' and i.seq > $1 and not (${HELD}) order by i.seq limit 100 for update of i skip locked`,
+      [after, claim],
+    );
+    const out: Row[] = [];
+    let chars = 0;
+    let next: string | undefined;
+    for (const r of rows) {
+      const ev = asEv(r.ev);
+      if (!ev) continue;
+      const answered_at = await answeredAfter(q, String(r.conv), ev);
+      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(r.hint ? { code_decided: r.hint } : {}), ...(answered_at ? { answered: true, answered_at } : {}), ...(r.task ? { open_task: String(r.task) } : {}) };
+      const n = JSON.stringify(item).length;
+      if (out.length && (chars + n > PAGE_CHARS || out.length >= BATCH_ITEMS)) break;
+      out.push(item);
+      chars += n;
+      next = String(r.seq);
+    }
+    await q("update items set claim = $2, claim_at = now() where id = any($1)", [out.map((i) => i.item), claim]);
+    const more = rows.length > out.length;
+    return { items: out, ...(more && next ? { next } : {}), done: !more };
+  });
 }
 
 type Decision = { item: string; outcome: Outcome; agent?: string; task?: string };
@@ -122,13 +124,14 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
     const keys: string[] = [];
     const now = Date.now();
     for (const d of ds) {
-      const row = (await q("select conv, ev, state from items where id = $1 for update", [d.item])).rows[0];
+      const row = (await q(`select conv, ev, state, (${HELD}) as held from items where id = $1 for update`, [d.item, ctx.call.ref?.attempt ?? "owner"])).rows[0];
       const ev = row ? asEv(row.ev) : undefined;
       if (!row || !ev) {
         out.unknown.push(d.item);
         continue;
       }
-      if (row.state !== "queued") {
+      // Decided already, or now another run's (this run went quiet and lost it): this run's outcome changes nothing.
+      if (row.state !== "queued" || row.held === true) {
         out.already.push(d.item);
         continue;
       }

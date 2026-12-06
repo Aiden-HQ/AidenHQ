@@ -116,6 +116,7 @@ test("two runs never read the same item: each claims what it reads", async () =>
   const a = run("run-a");
   expect((await tool(h, "intake_items", {}, a)).ok).toMatchObject({ items: [expect.objectContaining({ item: "slack:c1" })] });
   expect((await tool(h, "intake_items", {}, run("run-b"))).ok).toMatchObject({ items: [], done: true });
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:c1", outcome: "nothing" }] }, run("run-b"))).ok).toMatchObject({ decided: 0, already: ["slack:c1"] });
   expect((await tool(h, "intake_items", {}, a)).ok).toMatchObject({ items: [expect.objectContaining({ item: "slack:c1" })] });
 }, 60_000);
 
