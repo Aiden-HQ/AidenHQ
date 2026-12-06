@@ -137,7 +137,7 @@ function classifyMcp(c: Connection, r: McpOutcome): Outcome {
 // connection's token goes (`/bot<token>/sendMessage`): the executor fills it at send time, so it is stored nowhere.
 const MAX_HTTP_REPLY = 8 * 1024 * 1024;
 const PLAN_MS = 10 * 60_000;
-const TOKEN_SLOT = "%3Ctoken%3E";
+export const TOKEN_SLOT = "%3Ctoken%3E";
 const REF = /^(\d+)#(\/.*)?$/;
 const PushRow = z.object({ endpoint: z.string(), p256dh: z.string(), auth: z.string() });
 const Vapid = z.object({ subject: z.string().min(1), publicKey: z.string().min(1), privateKey: z.string().min(1) });

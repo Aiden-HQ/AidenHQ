@@ -289,7 +289,7 @@ export async function startCore(
   else writers = startWriters();
   const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
   const http = listen ? startHttp({ ...listen, ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}) }) : undefined;
-  if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session });
+  if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session, pairing: host.pairing });
   if (http && host) {
     const ws = host.registry.ws;
     mountAppCalls(http, {
