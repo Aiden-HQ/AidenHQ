@@ -89,7 +89,7 @@ const Verify = z.strictObject({
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   // The pins hold only on requests whose body value at `at` is one of `in`.
   fixed_when: z.strictObject({ at: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }).optional(),
-});
+}).refine((v) => v.allowed === undefined || ["json", "form", "related"].includes(v.format), { message: "allowed checks body fields: it applies to json, form and related requests", path: ["allowed"] });
 
 // Exactly one of signs, none, refuse; a flat object keeps the error path on the tool.
 const Send = z
