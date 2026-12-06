@@ -24,6 +24,10 @@ function load(dir: string, tier: "official" | "local", problems: string[]): Load
       for (const e of parsed.errors) problems.push(`${name}: ${e}`);
       continue;
     }
+    if (parsed.manifest.name !== name) {
+      problems.push(`${name}: its manifest names module ${parsed.manifest.name}: the folder and the name must match`);
+      continue;
+    }
     out.push({ name, dir: join(dir, name), manifest: parsed.manifest });
   }
   return out;

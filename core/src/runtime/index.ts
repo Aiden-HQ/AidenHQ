@@ -200,11 +200,17 @@ export async function startCore(
   const w = writes;
   const sd = sourcesDeps;
   let lastSourcesReconcile = 0;
+  let lastAppsReconcile = Date.now();
   let sourcesReconciling: Promise<void> | undefined;
   const scheduler = startScheduler(store, work, {
     reconcile: async () => {
       await reconcileSpend(store, deps.trueUp);
       await w.reconcileSends();
+      // A module the owner switched off loses its apps' source grants within the hour (its app calls stop at once).
+      if (host && Date.now() - lastAppsReconcile >= SOURCES_RECONCILE_MS) {
+        lastAppsReconcile = Date.now();
+        await host.apps.reconcile().catch((err: unknown) => console.error("apps: reconcile failed", err));
+      }
       // Vendor listings run on their own, so a slow vendor never holds up spend and send recovery.
       if (sd && !sourcesReconciling && Date.now() - lastSourcesReconcile >= SOURCES_RECONCILE_MS) {
         lastSourcesReconcile = Date.now();
@@ -232,6 +238,10 @@ export async function startCore(
         const { rows } = await store.pool.query("select access from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, connection, tool]);
         const a = rows[0]?.access;
         return a === "read" || a === "write" || a === "destructive" ? a : undefined;
+      },
+      open: (connection, tool) => {
+        const list = host.registry.ownerOf(connection)?.manifest.connections?.[connection]?.tools.app;
+        return list === undefined || list.includes(tool);
       },
       read: (by, call) => host.readAs(by, call, "external"),
       write: (call) => w.moduleWrite(ws, call),

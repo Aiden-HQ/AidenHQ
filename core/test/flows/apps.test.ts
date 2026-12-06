@@ -131,6 +131,16 @@ test("a disabled app's credential and a dropped tool are refused at once", async
   await a.republish("apptwo", (apps) => apps.map((x) => (x.name === "alpha" ? { ...x, calls: { notes: ["notes_list"] } } : x)));
   expect((await a.call("alpha", "notes_add", { text: "x" }, "d1", alpha)).error?.message).toContain("does not declare notes.notes_add");
   expect((await a.call("alpha", "notes_list", {}, undefined, alpha)).result).toEqual(["first note"]);
+  // The owner switching the declaring module off stops its apps' calls at once.
+  await a.db.owner.pool.query("update core.modules set enabled = false where workspace_id = $1 and name = 'apptwo'", [a.ws]);
+  expect((await a.call("alpha", "notes_list", {}, undefined, alpha)).status).toBe(401);
+  await a.db.owner.pool.query("update core.modules set enabled = true where workspace_id = $1 and name = 'apptwo'", [a.ws]);
+  // A tool the connection does not open to apps is refused, even when declared and granted.
+  const kit = a.host.registry.modules.get("appkit");
+  const notes = kit?.manifest.connections?.notes;
+  if (!kit || !notes) throw new Error("appkit did not load");
+  expect(await a.host.publish({ ...kit, manifest: { ...kit.manifest, connections: { notes: { ...notes, tools: { ...notes.tools, app: ["notes_add"] } } } } })).toEqual({ ok: true });
+  expect((await a.call("alpha", "notes_list", {}, undefined, alpha)).error?.message).toContain("does not let apps call notes_list");
   await a.republish("apptwo", (apps) => apps.filter((x) => x.name !== "alpha"));
   expect((await a.call("alpha", "notes_list", {}, undefined, alpha)).status).toBe(401);
   expect(await a.q("select enabled from core.apps where workspace_id = $1 and name = 'alpha'", [a.ws])).toEqual([{ enabled: false }]);
@@ -155,6 +165,11 @@ test("an app reads only the sources it declares, and only while it declares them
     await a.republish("apptwo", (apps) => apps.map((x) => (x.name === "beta" ? { ...x, sources: [] } : x)));
     await expect(pool.query("select count(*) from src_test.messages")).rejects.toThrow(/permission denied/);
     expect(await a.tx(async (w) => appSources(w.tx, a.ws))).toEqual([]);
+    // Granted again, then the app drops its database altogether: the login keeps no read.
+    await a.republish("apptwo", (apps) => apps.map((x) => (x.name === "beta" ? { ...x, sources: ["test"] } : x)));
+    expect((await pool.query("select count(*)::int as n from src_test.messages")).rows).toEqual([{ n: 0 }]);
+    await a.republish("apptwo", (apps) => apps.map((x) => (x.name === "beta" ? { name: x.name, description: x.description, owner: x.owner } : x)));
+    await expect(pool.query("select count(*) from src_test.messages")).rejects.toThrow(/permission denied/);
   } finally {
     await pool.end();
   }
@@ -180,7 +195,10 @@ test("the apps schema refuses what a manifest may not declare", () => {
   const app = { name: "dash", description: "A dashboard.", owner: "bot" };
   expect(errors([app])).toEqual([]);
   expect(errors([{ ...app, isolation: "trusted", caps: ["NET_ADMIN"] }])).toEqual([]);
-  expect(errors([{ ...app, isolation: "trusted" }], "third-party")).toEqual(["apps.dash.isolation is not open to third-party modules: their code runs in the sandboxed tier, so remove it"]);
+  expect(errors([{ ...app, isolation: "trusted" }], "third-party")).toEqual([
+    "apps.dash.isolation is not open to third-party modules: their code runs in the sandboxed tier, so remove it",
+    "apps.dash.owner: a third-party app's owner is one of its own module's agents, and bot is not: declare it under agents",
+  ]);
   expect(errors([{ ...app, sources: ["github"] }])).toEqual(["apps.0.sources: sources are read through the app's own database login: set database: warehouse"]);
   expect(errors([app, app])).toEqual(["apps: apps declares dash twice"]);
   expect(errors([{ ...app, api: { callers: ["bot"], paths: ["/api"] } }])).toEqual(["apps.0.api: api needs health.url: its origin is where agents' calls go"]);

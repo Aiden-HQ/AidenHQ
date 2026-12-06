@@ -528,6 +528,8 @@ function tierErrors(m: Manifest, tier: Tier): string[] {
   if (tier === "third-party") {
     for (const a of m.apps ?? []) {
       for (const k of ["caps", "isolation"] as const) if (a[k] !== undefined) errors.push(`apps.${a.name}.${k} is not open to third-party modules: their code runs in the sandboxed tier, so remove it`);
+      // An app acts as its owner: a third-party app may act only as its own module's agent, never borrow another's grants.
+      if (!m.agents || !Object.hasOwn(m.agents, a.owner)) errors.push(`apps.${a.name}.owner: a third-party app's owner is one of its own module's agents, and ${a.owner} is not: declare it under agents`);
     }
     for (const [c, def] of Object.entries(m.connections ?? {})) {
       if (def.transport.kind === "adapter") errors.push(`connections.${c}.transport.kind: adapter is not open to third-party modules: use an mcp, http or worker transport`);

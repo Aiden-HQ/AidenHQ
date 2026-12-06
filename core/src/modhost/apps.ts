@@ -58,7 +58,7 @@ export async function retractApps(tx: Tx, ws: WorkspaceId, module: string, keep:
 /** The sources enabled apps declare: required ingest, the same as a feature's `requiredBy`. */
 export async function appSources(tx: Tx, ws: WorkspaceId): Promise<string[]> {
   const { rows } = await tx.query(
-    `select distinct s from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded',
+    `select distinct s from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled,
        jsonb_array_elements_text(coalesce(a.decl->'sources', '[]')) s where a.workspace_id = $1 and a.enabled`,
     [ws],
   );
@@ -146,10 +146,11 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
      * any other. Run after a publish (an app's sources changed) and after the sources' schemas apply (their views changed).
      */
     async reconcile(): Promise<void> {
-      const loaded = new Set((await o.store.pool.query("select name from core.modules where workspace_id = $1 and state = 'loaded'", [o.ws])).rows.map((r) => String(r.name)));
+      const loaded = new Set((await o.store.pool.query("select name from core.modules where workspace_id = $1 and state = 'loaded' and enabled", [o.ws])).rows.map((r) => String(r.name)));
       const admin = o.admin();
       try {
-        for (const a of await rows("and decl->>'database' = 'warehouse'", [])) {
+        // Every app that ever had a login: one whose app dropped `database` or `sources` loses its grants too.
+        for (const a of await rows("", [])) {
           const role = await loginOf(a.name);
           const exists = await admin.pool.query("select 1 from pg_roles where rolname = $1", [role]);
           if (!exists.rowCount) continue;
@@ -170,9 +171,9 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
       const { rows: found } = await q.query(
         `select a.name, a.module, a.owner, a.decl, g.module as owner_module from core.app_tokens t
            join core.apps a on a.workspace_id = t.workspace_id and a.name = t.app and a.enabled
-           join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded'
+           join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
            left join core.agents g on g.workspace_id = a.workspace_id and g.key = a.owner
-         where t.workspace_id = $1 and t.hash = $2 for share of t`,
+         where t.workspace_id = $1 and t.hash = $2 for share of t, a`,
         [o.ws, hash],
       );
       const r = found[0];
@@ -191,6 +192,8 @@ export type AppCalls = {
   store: Store;
   // The tool's access, or undefined when no loaded module serves it.
   access(connection: string, tool: string): Promise<"read" | "write" | "destructive" | undefined>;
+  // Whether the connection lets apps call the tool: its `tools.app` list when it declares one, else every tool.
+  open(connection: string, tool: string): boolean;
   // A read as the owner agent (its grants), outside any attempt.
   read(by: { module: string; agent: string }, call: ToolCall): Promise<ToolResult>;
   // The core's module write (`writes.moduleWrite`), as the owner agent with `external` authority.
@@ -232,6 +235,7 @@ export function mountAppCalls(http: Http, d: AppCalls): void {
       const now = await d.apps.caller(tx, token);
       if (!now || now.app !== who.app || now.owner !== who.owner) return refuse("app_revoked", "this app's credential is revoked or the app changed");
       if (!(now.calls[connection] ?? []).includes(p.name)) return refuse("not_declared", `app ${who.app} does not declare ${connection}.${p.name} under calls`);
+      if (!d.open(connection, p.name)) return refuse("not_open", `connection ${connection} does not let apps call ${p.name} (its tools.app)`);
       return undefined;
     };
     const gone = await live();
@@ -247,9 +251,15 @@ export function mountAppCalls(http: Http, d: AppCalls): void {
     } else {
       const request = p._meta?.idempotency_key;
       if (!request) return rpcError(id, "a write carries _meta.idempotency_key: the app's own id for this request", {}, -32602);
-      out = await d.write({ ...call, ...by, authority: "external", key: request, app: { name: who.app, live } });
+      let raced: unknown;
+      out = await d.write({ ...call, ...by, authority: "external", key: request, app: { name: who.app, live } }).catch((err: unknown): ToolResult => {
+        raced = err;
+        return { kind: "refused", code: "in_flight", why: "this request is being sent by another call right now: read its record" };
+      });
       const rec = await d.store.pool.query("select id from core.writes where workspace_id = $1 and effect_key = $2", [d.ws, d.effectKey(who.app, request)]);
       if (rec.rows[0]) headers["x-aidenhq-record"] = String(rec.rows[0].id);
+      // Only a lost claim race is answered this way; anything else is the kernel's own failure.
+      else if (raced) throw raced;
     }
     switch (out.kind) {
       case "ok":
@@ -261,7 +271,8 @@ export function mountAppCalls(http: Http, d: AppCalls): void {
       case "refused":
         return rpcError(id, `${out.code}: ${out.why}`, headers);
     }
-  });
+    // A tool may run up to its connection's timeout: the answer must still reach the app.
+  }, { maxBody: 1024 * 1024, stream: true });
   http.route("GET", "/apps/v1/records/:id", async (req, params) => {
     const who = await d.apps.caller(undefined, bearer(req));
     if (!who) return unauthorized();
