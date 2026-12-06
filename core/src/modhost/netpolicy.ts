@@ -1,0 +1,109 @@
+import { lookup as dnsLookup, type LookupAddress } from "node:dns";
+import http from "node:http";
+import https from "node:https";
+import { BlockList, isIP } from "node:net";
+import { networkInterfaces } from "node:os";
+
+// Ported from services/remote-mcp/src/policy.ts. Module HTTP may reach the wider world, never this host, private or
+// link-local networks or metadata addresses. The check runs on the resolved address as the socket opens, so a second
+// DNS answer can't slip past it.
+export type NetPolicy = {
+  // Plain http and any port for credentials: a test's fake vendor only.
+  allowHttp: boolean;
+  resolve(host: string, port: number): Promise<LookupAddress[]>;
+  // A pinned request: the same check is the socket's lookup.
+  // `timeoutMs` bounds the whole exchange, not just a quiet socket; `signal` ends it early. With `onData` the body
+  // streams to it (an SSE stream) instead of being collected, and `onResponse` hears the status first.
+  request(url: URL, o: { method: string; headers: Record<string, string>; body?: Buffer; timeoutMs: number; maxBytes: number; onData?(chunk: string): void; onResponse?(status: number): void; signal?: AbortSignal }): Promise<{ status: number; headers: Record<string, string>; body: Buffer }>;
+};
+
+// The address a socket would really reach: an IPv4-mapped IPv6 address (in any spelling) checks as its IPv4 address.
+function canonical(ip: string): { address: string; family: "ipv4" | "ipv6" } | undefined {
+  const v = isIP(ip);
+  if (v === 4) return { address: ip, family: "ipv4" };
+  if (v !== 6) return undefined;
+  const norm = new URL(`http://[${ip}]/`).hostname.slice(1, -1);
+  const m = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(norm);
+  if (m) {
+    const n = (parseInt(m[1] ?? "0", 16) << 16) | parseInt(m[2] ?? "0", 16);
+    return { address: [24, 16, 8, 0].map((s) => (n >>> s) & 255).join("."), family: "ipv4" };
+  }
+  return { address: norm, family: "ipv6" };
+}
+
+// `allow` holds exact `address:port` pairs (a test's fake vendor on loopback); nothing else is exempt. `lookup` replaces
+// DNS (a test's names).
+export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<LookupAddress[]>; allowHttp?: boolean } = {}): NetPolicy {
+  const base = new BlockList();
+  for (const [net, prefix] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16], ["224.0.0.0", 4], ["240.0.0.0", 4]] as const) base.addSubnet(net, prefix, "ipv4");
+  for (const [net, prefix] of [["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8]] as const) base.addSubnet(net, prefix, "ipv6");
+  for (const list of Object.values(networkInterfaces())) {
+    for (const i of list ?? []) {
+      const prefix = Number(i.cidr?.split("/")[1]);
+      if (i.cidr && prefix > 0) base.addSubnet(i.address, prefix, i.family === "IPv4" ? "ipv4" : "ipv6");
+    }
+  }
+  const allow = new Set(o.allow ?? []);
+  const blocked = (ip: string, port: number) => {
+    const a = canonical(ip);
+    if (!a) return true;
+    if (allow.has(`${a.address}:${port}`)) return false;
+    return base.check(a.address, a.family);
+  };
+  async function resolve(host: string, port: number): Promise<LookupAddress[]> {
+    const name = host.replace(/^\[|\]$/g, "");
+    const addrs = o.lookup ? await o.lookup(name) : await new Promise<LookupAddress[]>((res, rej) => dnsLookup(name, { all: true }, (err, a) => (err ? rej(err) : res(a))));
+    if (!addrs.length || addrs.some((a) => blocked(a.address, port))) throw new Error(`refused ${host}: it is a private, local or metadata address`);
+    return addrs;
+  }
+  return {
+    allowHttp: o.allowHttp ?? false,
+    resolve,
+    request(url, r) {
+      const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
+      const lib = url.protocol === "https:" ? https : http;
+      // An address literal never goes through `lookup`, so it is checked here.
+      const literal = url.hostname.replace(/^\[|\]$/g, "");
+      if (isIP(literal) && blocked(literal, port)) return Promise.reject(new Error(`refused ${literal}: it is a private, local or metadata address`));
+      return new Promise((done, fail) => {
+        const req = lib.request(
+          url,
+          {
+            method: r.method,
+            headers: r.headers,
+            lookup: (host: string, opts: { all?: boolean | undefined }, cb: (err: Error | null, address: string | LookupAddress[], family?: number) => void) =>
+              resolve(host, port).then(
+                (a) => (opts.all ? cb(null, a) : cb(null, a[0]?.address ?? "", a[0]?.family)),
+                (err: unknown) => cb(err instanceof Error ? err : new Error(String(err)), ""),
+              ),
+          },
+          (res) => {
+            const parts: Buffer[] = [];
+            let size = 0;
+            r.onResponse?.(res.statusCode ?? 0);
+            res.on("data", (c: Buffer) => {
+              if (r.onData) return r.onData(c.toString("utf8"));
+              size += c.length;
+              if (size > r.maxBytes) {
+                req.destroy(new Error(`the response is over ${r.maxBytes} bytes`));
+                return;
+              }
+              parts.push(c);
+            });
+            res.on("end", () => {
+              const headers: Record<string, string> = {};
+              for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) headers[k] = Array.isArray(v) ? v.join(", ") : v;
+              done({ status: res.statusCode ?? 0, headers, body: Buffer.concat(parts) });
+            });
+            res.on("error", fail);
+          },
+        );
+        r.signal?.addEventListener("abort", () => req.destroy(new Error("the call ended")));
+        const timer = setTimeout(() => req.destroy(new Error("the request ran past the call's deadline")), r.timeoutMs);
+        req.on("close", () => clearTimeout(timer));
+        req.on("error", fail);
+        req.end(r.body);
+      });
+    },
+  };
+}

@@ -1,0 +1,324 @@
+import { createHmac, createSign, randomUUID } from "node:crypto";
+import type pg from "pg";
+import { z } from "zod";
+import { append } from "../events/index.ts";
+import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
+import type { Store } from "../store/index.ts";
+import type { ModDb, Vault } from "./moddb.ts";
+import type { NetPolicy } from "./netpolicy.ts";
+import type { LoadedModule, Registry } from "./registry.ts";
+import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
+
+// The kernel's side of a connection credential (Task 6 binds the store): the headers to send for one account.
+export type Credentials = { headers(c: { connection: string; account: string }): Promise<Record<string, string> | undefined> };
+type HostDeps = {
+  store: Store;
+  ws: WorkspaceId;
+  registry: Registry;
+  db: ModDb;
+  vault: Vault;
+  net: NetPolicy;
+  credentials: Credentials;
+  // Appends the owner notice as the attempt and delivers it (Task 11 binds delivery).
+  notify(ref: AttemptRef, n: { text: string; urgency: "low" | "normal" | "high"; module: string }): Promise<void>;
+  // A tool call module code makes, already checked against the module's `calls`.
+  callTool(call: LiveCall, c: { connection: string; tool: string; args: unknown }): Promise<unknown>;
+};
+
+// A response body fits one protocol frame with room for JSON escaping.
+const MAX_BODY = 6 * 1024 * 1024;
+// Headers a credentialed read may carry: content negotiation, caching and API versions, never routing or method
+// overrides a vendor might act on.
+const READ_HEADERS = new Set(["accept", "accept-language", "content-type", "user-agent", "if-none-match", "if-modified-since", "range"]);
+const MAX_EVENT = 1024 * 1024;
+const STREAM_MS = 24 * 3_600_000;
+const readHeader = (h: string) => READ_HEADERS.has(h.toLowerCase()) || /^[a-z0-9-]*-version$/i.test(h);
+const FORBIDDEN_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "host", "content-length", "transfer-encoding", "connection"]);
+const refuse = (why: string): never => {
+  throw new HostRefused(why);
+};
+const remaining = (c: LiveCall) => Math.max(1, c.deadline - Date.now());
+
+// `*.example.com` covers exactly one more label; a port, when written, must match too.
+export function hostMatches(pattern: string, host: string, port: string): boolean {
+  const [p, pPort] = pattern.toLowerCase().split(":");
+  if (pPort !== undefined && pPort !== port) return false;
+  const h = host.toLowerCase();
+  if (!p) return false;
+  if (p.startsWith("*.")) {
+    const rest = p.slice(1);
+    return h.endsWith(rest) && !h.slice(0, -rest.length).includes(".") && h.length > rest.length;
+  }
+  return p === h;
+}
+
+type Conn = NonNullable<LoadedModule["manifest"]["connections"]>[string];
+// The hosts a connection's credential may go to: its transport's own host and the hosts it declares.
+function connectionHosts(c: Conn): string[] {
+  const own = c.transport.kind === "mcp" ? [new URL(c.transport.url).host] : c.transport.kind === "http" ? [new URL(c.transport.base).host] : [];
+  return [...own, ...(c.hosts ?? [])];
+}
+
+const Fetch = z.strictObject({
+  url: z.string(),
+  method: z.string().regex(/^[A-Z]+$/).optional(),
+  headers: z.record(z.string(), z.string()).optional(),
+  body: z.string().optional(),
+  body_base64: z.string().optional(),
+  credential: z.literal(true).optional(),
+  secret: z.string().optional(),
+  graphql: z.object({ document: z.string(), variables: z.record(z.string(), z.unknown()).optional() }).optional(),
+});
+type FetchArgs = z.infer<typeof Fetch>;
+
+// Builds the request a module asked for, with the injection the live invoke allows and nothing more. Credentials come
+// only from the kernel's record of the call (its bound connection and account), never from the worker's arguments;
+// a request carrying one may read (GET, HEAD, a declared read POST or a named query), never write.
+async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ url: URL; method: string; headers: Record<string, string>; body?: Buffer }> {
+  const m = call.module.manifest;
+  let url: URL;
+  try {
+    url = new URL(a.url);
+  } catch {
+    return refuse("the url is not valid");
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") refuse("only http and https are reachable");
+  if (url.username || url.password) refuse("credentials in the url are not allowed");
+  const host = url.hostname;
+  const port = url.port;
+  const at = (hosts: string[]) => hosts.some((p) => hostMatches(p, host, port));
+  // A credential goes only over https to the default port or one the host entry names (tests may allow plain http).
+  const secureAt = (hosts: string[]) => {
+    if (d.net.allowHttp) return at(hosts);
+    if (url.protocol !== "https:") return false;
+    return hosts.some((p) => hostMatches(p, host, port) && (port === "" || p.includes(":")));
+  };
+  if (a.credential && a.secret) refuse("a request carries a connection credential or a secret, not both");
+  for (const k of Object.keys(a.headers ?? {})) if (FORBIDDEN_HEADERS.has(k.toLowerCase())) refuse(`header ${k} is the kernel's to set`);
+  const headers: Record<string, string> = { ...a.headers };
+  const method = a.graphql ? "POST" : (a.method ?? "GET");
+  let injected = false;
+  if (a.credential) {
+    if (!call.bound) refuse("this call is bound to no connection, so it carries no credential");
+    const bound = call.bound ?? refuse("unreachable");
+    const conn = m.connections?.[bound.connection] ?? refuse(`connection ${bound.connection} is not this module's`);
+    if (!secureAt(connectionHosts(conn))) refuse(`${url.origin} is not an https origin of connection ${bound.connection}`);
+    const creds = (await d.credentials.headers(bound)) ?? refuse(`connection ${bound.connection} has no credential for account ${bound.account}: connect it`);
+    for (const k of Object.keys(creds)) if (Object.keys(headers).some((h) => h.toLowerCase() === k.toLowerCase())) refuse(`header ${k} is the kernel's to set`);
+    Object.assign(headers, creds);
+    injected = true;
+  } else if (a.secret) {
+    const name = a.secret.replace(/^secret:/, "");
+    const decl = (m.secrets && Object.hasOwn(m.secrets, name) ? m.secrets[name] : undefined) ?? refuse(`secret ${name} is not declared by this module`);
+    if (!secureAt(decl.hosts)) refuse(`secret ${name} goes only to its declared hosts, over https`);
+    const value = d.vault.get(`secrets/${call.module.name}/${name}`) ?? refuse(`secret ${name} is not set`);
+    if (Object.keys(headers).some((h) => h.toLowerCase() === decl.header.toLowerCase())) refuse(`header ${decl.header} is the kernel's to set`);
+    headers[decl.header] = `${decl.prefix ?? ""}${value}`;
+    injected = true;
+  } else {
+    const bound = call.bound ? m.connections?.[call.bound.connection] : undefined;
+    if (!at([...(m.http?.hosts ?? []), ...(bound ? connectionHosts(bound) : [])])) refuse(`${host} is not a declared host of module ${call.module.name}`);
+  }
+  if (injected) for (const k of Object.keys(a.headers ?? {})) if (!readHeader(k)) refuse(`header ${k} may not ride on a credentialed request`);
+  const post = (m.http?.read_posts ?? []).find((p) => hostMatches(p.host, host, port) && p.path === url.pathname);
+  if (a.graphql) {
+    const doc = post?.graphql?.includes(a.graphql.document) ? call.module.graphql.get(a.graphql.document) : undefined;
+    if (!doc) refuse(`graphql document ${a.graphql.document} is not declared for ${host}${url.pathname}`);
+    if (a.body !== undefined || a.body_base64 !== undefined) refuse("a graphql request's body is built by the kernel");
+    return { url, method, headers: { ...headers, "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ query: doc, variables: a.graphql.variables ?? {} })) };
+  }
+  if (injected && method !== "GET" && method !== "HEAD") {
+    // A declared graphql endpoint takes only named documents; any other declared read POST takes its body.
+    if (method !== "POST" || !post || post.graphql) refuse(`${method} ${url.pathname} with a credential is a write: plan it, so the kernel sends it`);
+    // A third-party module's own word that a POST only reads isn't enough to send it with a credential.
+    if (call.module.tier === "third-party") refuse(`a third-party module's credentialed POST is planned, so the kernel sends it`);
+  }
+  const body = a.body_base64 !== undefined ? Buffer.from(a.body_base64, "base64") : a.body !== undefined ? Buffer.from(a.body) : undefined;
+  return { url, method, headers, ...(body ? { body } : {}) };
+}
+
+export function hostFns(d: HostDeps): Map<string, HostFn> {
+  const txs = new Map<string, { call: LiveCall; client: pg.PoolClient }>();
+  const streams = new Map<LiveCall, { close(): void }>();
+  const fns = new Map<string, HostFn>();
+  const add = <S extends z.ZodType>(name: string, args: S, declared: (m: LoadedModule) => boolean, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) =>
+    fns.set(name, { args, declared, run: (call, a) => run(call, args.parse(a)) });
+  const hasDb = (m: LoadedModule) => m.manifest.migrations === true;
+  const hasHttp = (m: LoadedModule) => Boolean(m.manifest.http) || Object.values(m.manifest.connections ?? {}).some((c) => c.transport.kind !== "worker");
+
+  add("db.query", z.strictObject({ sql: z.string().min(1), params: z.array(z.unknown()).default([]), tx: z.string().optional() }), hasDb, async (call, a) => {
+    const t = a.tx ? txs.get(a.tx) : undefined;
+    if (a.tx && t?.call !== call) refuse("no open transaction with that id on this call");
+    return d.db.query(call.module.name, a.sql, a.params, call.deadline, { ...(t ? { tx: t.client } : {}), alive: () => !call.ended && Date.now() < call.deadline });
+  });
+  add("db.tx", z.strictObject({ op: z.enum(["begin", "commit", "rollback"]), tx: z.string().optional() }), hasDb, async (call, a) => {
+    if (a.op === "begin") {
+      const client = await d.db.begin(call.module.name, call.deadline);
+      // The call may have ended while the client was being found: then nothing would ever roll it back.
+      if (call.ended) {
+        await client.query("rollback").catch(() => undefined);
+        client.release();
+        return refuse("the call ended");
+      }
+      const id = randomUUID();
+      txs.set(id, { call, client });
+      // A transaction the module leaves open rolls back when its call ends.
+      call.cleanup.push(() => {
+        if (!txs.delete(id)) return;
+        void client.query("rollback").catch(() => undefined).finally(() => client.release());
+      });
+      return id;
+    }
+    const t = a.tx ? txs.get(a.tx) : undefined;
+    if (!t || t.call !== call || !a.tx) return refuse("no open transaction with that id on this call");
+    txs.delete(a.tx);
+    try {
+      await t.client.query(a.op);
+    } finally {
+      t.client.release();
+    }
+    return null;
+  });
+
+  add(
+    "events.append",
+    z.strictObject({ kind: z.string().min(1), sourceId: z.string().min(1).max(512), body: z.unknown(), externalId: z.string().max(512).optional(), attestedOwner: z.boolean().optional(), connection: z.string().optional() }),
+    (m) => (m.manifest.events?.kinds.length ?? 0) > 0,
+    async (call, a) => {
+      if (!call.bound) refuse("events come only from a call bound to one of the module's connections");
+      const bound = call.bound ?? refuse("unreachable");
+      if (a.connection !== undefined && a.connection !== bound.connection) refuse("an event names only the call's bound connection");
+      if (!call.module.manifest.events?.kinds.includes(a.kind)) refuse(`event kind ${a.kind} is not declared by module ${call.module.name}`);
+      const attestedOwner = a.attestedOwner === true && d.registry.attests(bound.connection);
+      const r = await d.store.tx((tx) =>
+        append(tx, d.ws, { source: call.module.name, sourceId: a.sourceId, kind: a.kind, actor: { kind: "connector", connection: bound.connection, externalId: a.externalId ?? "", attestedOwner }, body: a.body }),
+      );
+      return "position" in r ? { position: r.position.toString() } : r;
+    },
+  );
+
+  // A request lives no longer than its call: it never starts once the call ended (preparing it may have awaited a
+  // credential), it aborts when the call ends, and its hook comes off the call when it settles.
+  const ending = (call: LiveCall) => {
+    if (call.ended || Date.now() >= call.deadline) return refuse("the call ended");
+    const ctrl = new AbortController();
+    const hook = () => ctrl.abort();
+    call.cleanup.push(hook);
+    const done = () => {
+      const i = call.cleanup.indexOf(hook);
+      if (i >= 0) call.cleanup.splice(i, 1);
+    };
+    return { ctrl, done };
+  };
+
+  add("http.fetch", Fetch, hasHttp, async (call, a) => {
+    const r = await prepared(d, call, a);
+    const e = ending(call);
+    try {
+      const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: MAX_BODY, signal: e.ctrl.signal });
+      return { status: res.status, headers: res.headers, body: res.body.toString("utf8") };
+    } finally {
+      e.done();
+    }
+  });
+
+  // A long-lived SSE GET held by the kernel under the same host, network and credential rules. It opens only once the
+  // vendor answered 2xx; its events go back on the call that opened it, which must be renewable; when the stream ends,
+  // a `{ closed }` frame says why and the call may open another.
+  add("stream.open", Fetch.extend({ kind: z.enum(["sse", "websocket"]) }), hasHttp, async (call, a) => {
+    if (!call.renewable) refuse("only a renewable call may open a stream");
+    if (streams.has(call)) refuse("this call already holds a stream");
+    if (a.kind === "websocket") refuse("websocket streams land with their first port (phase 4's Socket Mode source)");
+    const { kind: _kind, ...req } = a;
+    // The slot is taken before anything is awaited, so a second open on this call is refused, never doubled.
+    const slot: { close(): void } = { close: () => undefined };
+    streams.set(call, slot);
+    let r: Awaited<ReturnType<typeof prepared>>;
+    let e: ReturnType<typeof ending>;
+    try {
+      r = await prepared(d, call, { ...req, method: "GET" });
+      e = ending(call);
+    } catch (err) {
+      streams.delete(call);
+      throw err;
+    }
+    const ctrl = e.ctrl;
+    slot.close = () => ctrl.abort();
+    const release = () => {
+      if (streams.get(call) === slot) streams.delete(call);
+      e.done();
+    };
+    let buf = "";
+    let cr = false;
+    const sse = (chunk: string) => {
+      if (call.ended) return;
+      // A CR at a chunk's end may be half of a CRLF: it waits for the next chunk before it counts as a line end.
+      let text = (cr ? "\r" : "") + chunk;
+      cr = text.endsWith("\r");
+      if (cr) text = text.slice(0, -1);
+      buf = buf + text.replace(/\r\n?/g, "\n");
+      if (buf.length > MAX_EVENT) {
+        ctrl.abort();
+        return;
+      }
+      let i = buf.indexOf("\n\n");
+      while (i >= 0) {
+        const data = buf.slice(0, i).split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).replace(/^ /, "")).join("\n");
+        buf = buf.slice(i + 2);
+        if (data) call.data(data);
+        i = buf.indexOf("\n\n");
+      }
+    };
+    const status = await new Promise<number>((resolve, reject) => {
+      d.net
+        .request(r.url, { method: "GET", headers: { ...r.headers, accept: "text/event-stream" }, timeoutMs: STREAM_MS, maxBytes: MAX_BODY, onResponse: resolve, onData: sse, signal: ctrl.signal })
+        .then(
+          () => {
+            release();
+            if (!call.ended) call.data({ closed: "the stream ended" });
+          },
+          (err: unknown) => {
+            release();
+            if (!call.ended) call.data({ closed: err instanceof Error ? err.message : String(err) });
+            reject(err instanceof Error ? err : new Error(String(err)));
+          },
+        );
+    });
+    if (status < 200 || status > 299) {
+      ctrl.abort();
+      return refuse(`the stream answered ${status}`);
+    }
+    return null;
+  });
+  add("stream.send", z.strictObject({ frame: z.unknown() }), hasHttp, async (call) => {
+    if (!streams.has(call)) refuse("this call holds no stream");
+    return refuse("an SSE stream takes no frames back");
+  });
+
+  add("secret.header", z.strictObject({ name: z.string() }), (m) => Boolean(m.manifest.secrets), async (call, a) => {
+    if (!call.module.manifest.secrets || !Object.hasOwn(call.module.manifest.secrets, a.name)) refuse(`secret ${a.name} is not declared by this module`);
+    return { handle: `secret:${a.name}` };
+  });
+  add("secret.sign", z.strictObject({ name: z.string(), alg: z.enum(["hs256", "es256"]), payload: z.string() }), (m) => Boolean(m.manifest.secrets), async (call, a) => {
+    if (!call.module.manifest.secrets || !Object.hasOwn(call.module.manifest.secrets, a.name)) refuse(`secret ${a.name} is not declared by this module`);
+    const key = d.vault.get(`secrets/${call.module.name}/${a.name}`) ?? refuse(`secret ${a.name} is not set`);
+    if (a.alg === "hs256") return createHmac("sha256", key).update(a.payload).digest("hex");
+    const b64 = (s: string) => Buffer.from(s).toString("base64url");
+    const input = `${b64(JSON.stringify({ alg: "ES256", typ: "JWT" }))}.${b64(a.payload)}`;
+    return `${input}.${createSign("SHA256").update(input).sign({ key, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+  });
+
+  add("notify", z.strictObject({ text: z.string().min(1).max(4000), urgency: z.enum(["low", "normal", "high"]).default("normal") }), () => true, async (call, a) => {
+    if (!call.ref) refuse("notify runs only as an attempt: this call carries none");
+    await d.notify(call.ref ?? refuse("unreachable"), { text: a.text, urgency: a.urgency, module: call.module.name });
+    return null;
+  });
+
+  add("tools.call", z.strictObject({ connection: z.string(), tool: z.string(), args: z.unknown() }), (m) => Boolean(m.manifest.calls), async (call, a) => {
+    if (call.preReview) refuse("a hook that runs before review may not call tools");
+    const listed = call.module.manifest.calls && Object.hasOwn(call.module.manifest.calls, a.connection) && a.connection !== "as" ? call.module.manifest.calls[a.connection] : undefined;
+    if (!Array.isArray(listed) || !listed.includes(a.tool)) refuse(`${a.connection} ${a.tool} is not in module ${call.module.name}'s calls`);
+    return d.callTool(call, a);
+  });
+  return fns;
+}

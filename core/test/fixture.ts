@@ -5,9 +5,10 @@ import { startCore } from "../src/runtime/index.ts";
 import type { Tx } from "../src/store/index.ts";
 import type { AttemptRef } from "../src/kinds/index.ts";
 import type { Limits } from "../src/policy/index.ts";
+import type { ModuleHostOpts } from "../src/modhost/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolPorts } from "../src/writes/index.ts";
 import { createAgent, createTask, type AttemptBody, type W } from "../src/work/index.ts";
-import { withDb } from "./harness.ts";
+import { dropModuleRoles, withDb } from "./harness.ts";
 import { until } from "./until.ts";
 
 export const owner = (user: UserId): Actor => ({ kind: "user", user });
@@ -25,6 +26,7 @@ type WorldOpts = {
   limits?: Limits;
   gate?: SendGate;
   failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>;
+  modules?: Omit<ModuleHostOpts, "ws">;
 };
 export async function world(o: WorldOpts = {}) {
   const db = await withDb();
@@ -56,6 +58,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.review ? { review: o.review } : {}),
     ...(o.tools ? { tools: o.tools } : {}),
     ...(o.systemTools ? { systemTools: o.systemTools } : {}),
+    ...(o.modules ? { modules: { ...o.modules, ws } } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
     core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(Date.now() + clock.offsetMs), attests: o.attests ?? ((c) => c === "attesting") }));
@@ -88,6 +91,7 @@ export async function world(o: WorldOpts = {}) {
     async close() {
       await core.close();
       await db.drop();
+      await dropModuleRoles(db.url);
     },
   };
 }

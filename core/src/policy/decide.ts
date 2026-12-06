@@ -56,9 +56,10 @@ export const lowest = (as: Authority[]): Authority => (as.every((a) => a === "ow
 
 
 export type Access = "read" | "write" | "destructive";
+// `attempt` and `task` are absent only for a module's own call made outside any attempt (its `calls.as` agent).
 export type PolicyInput = {
-  attempt: { state: string; fence: number; storedFence: number };
-  task: { status: string; assignee: AgentId | null };
+  attempt?: { state: string; fence: number; storedFence: number };
+  task?: { status: string; assignee: AgentId | null };
   agent: AgentId;
   enabled: boolean;
   granted: boolean;
@@ -72,12 +73,13 @@ export type Verdict =
 
 // One check before every tool call, in a fixed order: authority to act at all, then the grant, then owner authority, then spend.
 export function check(c: PolicyInput): Verdict {
-  if (c.attempt.state !== "running" || c.attempt.fence !== c.attempt.storedFence) {
+  if (c.attempt && (c.attempt.state !== "running" || c.attempt.fence !== c.attempt.storedFence)) {
     return { kind: "refused", code: "stale_authority", why: "this attempt was superseded or has ended" };
   }
-  if (c.task.assignee !== c.agent || c.task.status === "done" || c.task.status === "cancelled" || !c.enabled) {
+  if (c.task && (c.task.assignee !== c.agent || c.task.status === "done" || c.task.status === "cancelled")) {
     return { kind: "refused", code: "stale_authority", why: "the task is no longer this agent's open work" };
   }
+  if (!c.enabled) return { kind: "refused", code: "stale_authority", why: "the agent is disabled" };
   if (!c.granted) return { kind: "refused", code: "not_granted", why: "this agent has no grant for the tool" };
   if (c.tool.needsOwner && c.authority !== "owner") {
     return { kind: "refused", code: "needs_owner_authority", why: "only the owner's own request can use this tool" };

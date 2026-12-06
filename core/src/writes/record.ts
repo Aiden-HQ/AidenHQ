@@ -22,6 +22,8 @@ export type WriteDeps = {
   // Kernel-composed receipts that may be written with no attempt (a tool on any connection when `connection` is absent).
   systemTools?: readonly { connection?: string; tool: string }[];
   authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string }): Promise<Authorized | Refused>;
+  // A module's own call outside an attempt, as its `calls.as` agent (E8).
+  authorizeAgent?(tx: Tx, ws: WorkspaceId, agentKey: string, call: { connection: string; tool: string }, authority: Authority): Promise<Authorized | Refused>;
   signature: string;
   // Seconds.
   decisionExpiry: number;
@@ -60,7 +62,7 @@ const WriteRow = z.object({
   outcome: z.unknown(),
   updated_at: z.date(),
   wait_task: TaskId.nullable(),
-  rules: z.object({ access: z.string(), review: z.string(), signs: z.string().nullable() }).nullable(),
+  rules: z.object({ access: z.string(), review: z.string(), rule: z.string(), signs: z.string().nullable() }).nullable(),
 });
 type WriteRow = z.infer<typeof WriteRow>;
 const DecisionRow = z.object({
@@ -85,18 +87,22 @@ const Held = z.union([z.object({ stale: z.literal(true) }), z.object({ settled: 
 const Resumable = z.discriminatedUnion("kind", [
   Refused,
   z.object({ kind: z.literal("done"), result: z.unknown() }),
-  z.object({ kind: z.literal("go"), access: z.string(), review: z.string(), signs: z.string().nullable() }),
+  z.object({ kind: z.literal("go"), access: z.string(), review: z.string(), rule: z.string(), signs: z.string().nullable() }),
 ]);
 type Request = { kind: "request"; call: ToolCall; account: string | undefined; args: unknown; rendered: unknown; digest: string };
 // The rules a write was recorded under; the claim refuses if the tool's rules changed since.
-type Rules = { access: string; review: string; signs: string | null };
-const sameRules = (a: Rules, b: Rules) => a.access === b.access && a.review === b.review && a.signs === b.signs;
+type Rules = { access: string; review: string; rule: string; signs: string | null };
+const sameRules = (a: Rules, b: Rules) => a.access === b.access && a.review === b.review && a.rule === b.rule && a.signs === b.signs;
 const changed = (): Refusal => refuse("policy_changed", "the tool's access, review or signing rule changed since this write was recorded");
 type First = { kind: "read"; result: ToolResult } | ({ kind: "write"; id: WriteId; review: "none" | "destructive" } & Rules) | Refusal;
 type Gate = { kind: "go" } | { kind: "decision"; id: string } | Refusal;
 // Who a write's intent belongs to: an attempt (its row's attempt, task and agent), an allow-listed system receipt, or
 // an action the owner started from their own session.
-type Owner = { kind: "attempt"; ref: AttemptRef; authority: Authority } | { kind: "system"; run: string } | { kind: "owner"; user: UserId };
+type Owner =
+  | { kind: "attempt"; ref: AttemptRef; authority: Authority }
+  | { kind: "system"; run: string }
+  | { kind: "owner"; user: UserId }
+  | { kind: "module"; module: string; agent: string; authority: Authority };
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const event = (tx: Tx, ws: WorkspaceId, kind: string, id: string, actor: Actor, task: TaskId | null, body: unknown = {}) =>
@@ -178,6 +184,8 @@ function actorOf(o: Owner): Actor {
       return { kind: "system" };
     case "owner":
       return { kind: "user", user: o.user };
+    case "module":
+      return { kind: "system" };
     default: {
       const never: never = o;
       return never;
@@ -191,8 +199,8 @@ export function createWrites(d: WriteDeps) {
 
   // prepare, then sign, then render, outside any transaction (the ports may call the module host); the digest covers the
   // logical args and the exact request, so the reviewer and a decision see what the vendor will get.
-  async function request(ref: AttemptRef | undefined, call: ToolCall, signs: string | null, signer: string): Promise<Request | Refusal> {
-    const prepared = await ports.prepare(ref, call);
+  async function request(ws: WorkspaceId, ref: AttemptRef | undefined, call: ToolCall, signs: string | null, signer: string): Promise<Request | Refusal> {
+    const prepared = await ports.prepare(ref, { ...call, ws });
     if ("kind" in prepared) return prepared;
     const s = signed(prepared.args, signs, d.signature, signer);
     if (s.kind === "refused") return s;
@@ -224,8 +232,8 @@ export function createWrites(d: WriteDeps) {
         r.rendered === undefined ? null : JSON.stringify(r.rendered),
         r.digest,
         key,
-        owner.kind === "attempt" ? owner.authority : owner.kind === "owner" ? "owner" : "external",
-        rules ? JSON.stringify({ access: rules.access, review: rules.review, signs: rules.signs }) : null,
+        owner.kind === "attempt" || owner.kind === "module" ? owner.authority : owner.kind === "owner" ? "owner" : "external",
+        rules ? JSON.stringify({ access: rules.access, review: rules.review, rule: rules.rule, signs: rules.signs }) : null,
       ],
     );
     if (ins.rows[0]) {
@@ -316,7 +324,7 @@ export function createWrites(d: WriteDeps) {
           const after = await store.tx(async (tx) => (await lockTask(tx, ref.ws, ref.task), d.authorize(tx, ref, call)));
           return after.kind === "refused" ? after : { kind: "read", result };
         }
-        const r = await request(ref, call, v.signs, a.agentName);
+        const r = await request(ref.ws, ref, call, v.signs, a.agentName);
         if (r.kind === "refused") return r;
         // The ports ran outside any transaction, so the intent is recorded only under the same authority and rules.
         const rec = await store.tx(async (tx) => {
@@ -326,7 +334,7 @@ export function createWrites(d: WriteDeps) {
           if (!sameRules(now, v)) return changed();
           return record(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, v);
         });
-        return rec.kind === "write" ? { ...rec, review: v.review, access: v.access, signs: v.signs } : rec;
+        return rec.kind === "write" ? { ...rec, review: v.review, rule: v.rule, access: v.access, signs: v.signs } : rec;
       });
 
     // A destructive write is reviewed once; an escalation opens a decision the run then waits on until its deadline.
@@ -578,11 +586,12 @@ export function createWrites(d: WriteDeps) {
       const refused = await check(tx);
       if (refused) return refused;
       const tool = await tx.query("select signs from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, call.connection, call.tool]);
-      // A system receipt is signed as the product; an owner's own action carries the owner's words unsigned.
-      return { kind: "signs" as const, field: owner.kind === "system" ? z.string().nullable().parse(tool.rows[0]?.signs ?? null) : null };
+      // A system receipt is signed as the product and a module's call as the module; an owner's own action carries the
+      // owner's words unsigned.
+      return { kind: "signs" as const, field: owner.kind === "owner" ? null : z.string().nullable().parse(tool.rows[0]?.signs ?? null) };
     });
     if (signs.kind === "refused") return signs;
-    const r = await request(undefined, call, signs.field, SYSTEM_SIGNER);
+    const r = await request(ws, undefined, call, signs.field, owner.kind === "module" ? owner.module : SYSTEM_SIGNER);
     if (r.kind === "refused") return r;
     // The owner check runs again where the intent is recorded, so a session revoked meanwhile records nothing.
     const rec = await store.tx(async (tx) => (await check(tx)) ?? record(tx, ws, owner, key, r));
@@ -607,6 +616,24 @@ export function createWrites(d: WriteDeps) {
     return unattended(ws, { kind: "owner", user: w.user }, sha256(`owner:${w.user}:${w.key}`), call, async (tx) =>
       (await ownerOf(tx, ws, { user: w.user })) ? undefined : refuse("not_owner", "only the owner's own session starts this action"),
     );
+  }
+
+  // A module's own write outside an attempt (E8: a subscriber's returned call effect), as its `calls.as` agent through
+  // the same grant check, record, effect key and executor. Nothing here can wait on a review or a decision, so a
+  // destructive tool is refused: an agent's attempt makes it.
+  async function moduleWrite(ws: WorkspaceId, w: ToolCall & { module: string; agent: string; authority: Authority; key: string }): Promise<ToolResult> {
+    const call = { connection: w.connection, tool: w.tool, args: w.args };
+    const authorizeAgent = d.authorizeAgent;
+    if (!authorizeAgent) return refuse("not_wired", "module calls are not wired in this build");
+    const owner = { kind: "module" as const, module: w.module, agent: w.agent, authority: w.authority };
+    const check = async (tx: Tx): Promise<Refusal | undefined> => {
+      const v = await authorizeAgent(tx, ws, w.agent, call, w.authority);
+      if (v.kind === "refused") return v;
+      if (v.access === "read") return refuse("not_a_write", `${w.connection} ${w.tool} is a read`);
+      if (v.access === "destructive") return refuse("needs_review", `${w.connection} ${w.tool} is destructive: an agent's attempt makes it, where it is reviewed`);
+      return undefined;
+    };
+    return unattended(ws, owner, sha256(`module:${w.module}:${w.key}`), call, check);
   }
 
   const lockDecisionTask = async (tx: Tx, ws: WorkspaceId, id: string): Promise<boolean> => {
@@ -740,6 +767,6 @@ export function createWrites(d: WriteDeps) {
     }
   }
 
-  return { toolStep, systemWrite, ownerWrite, decide, resolveUnknown, reconcileSends, detachDelivery };
+  return { toolStep, systemWrite, ownerWrite, moduleWrite, decide, resolveUnknown, reconcileSends, detachDelivery };
 }
 export type Writes = ReturnType<typeof createWrites>;

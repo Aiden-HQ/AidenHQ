@@ -56,6 +56,13 @@ export default {
       to: { path: "^core/src/(?!proc/)" },
     },
     {
+      name: "writes-without-modhost",
+      severity: "error",
+      comment: "core/src/writes reaches the module host only through the ToolPorts and Executor the runtime injects: take the port as a dependency instead. [R:code.module-entries]",
+      from: { path: "^core/src/writes/" },
+      to: { path: "^core/src/modhost/" },
+    },
+    {
       name: "no-circular",
       severity: "error",
       comment: "Break the cycle: move the shared part into a third module both import, or pass it in as a parameter. [R:code.module-entries]",
