@@ -66,17 +66,54 @@ test("Update now on a release the host's check already prepared files it at once
 
 test("a filing that failed on the way (the control plane restarting) is tried again within seconds, without telling the owner", async () => {
   const w = world();
-  const lines = [], filed = [];
-  const u = kernelSide(w, { lines, filed, now: DAY, failFile: 1 });
+  const lines = [], filed = [], closed = [];
+  const u = kernelSide(w, { lines, filed, closed, now: DAY, failFile: 1 });
   await u.tick();
   await check({ ...w.d, now: () => DAY }, { release: "2026.11.3", by: "graduate" });
   await u.poll();
+  assert.deepEqual(closed, [], "a transient failure leaves the task open");
   await u.poll();
   assert.equal(filed.length, 0, "not again before its wait");
   u.wait(5_000);
   await u.poll();
   assert.equal(filed.length, 1);
   assert.equal(lines.filter((l) => /couldn't be filed/.test(l.text)).length, 0);
+});
+
+test("a verification that answered 503 leaves the update task open, and the retry's apply lands on that same task", async () => {
+  const w = world();
+  const filed = [], closed = [];
+  const u = kernelSide(w, { filed, closed, now: DAY, failFile: 1, failStatus: 503 });
+  await u.tick();
+  await check({ ...w.d, now: () => DAY }, { release: "2026.11.3", by: "graduate" });
+  await u.poll();
+  assert.deepEqual(closed, [], "a retryable verify failure never cancels the task");
+  u.wait(5_000);
+  await u.poll();
+  assert.equal(filed.length, 1);
+  const task = u.attempts[0];
+  assert.deepEqual(u.attempts, [task, task], "the retry files against the same task");
+  // The apply record runs on a task that is still open: its end settles that task, not a closed one.
+  w.records[filed[0].record] = { state: "done" };
+  await u.poll();
+  assert.deepEqual(closed.map((c) => [c.task, c.status]), [[task, "done"]]);
+});
+
+test("a refusal (422) still cancels the update task with the Not filed body, and the updater stops filing it", async () => {
+  const w = world();
+  const lines = [], filed = [], closed = [];
+  const u = kernelSide(w, { lines, filed, closed, now: DAY, failFile: 1, failStatus: 422 });
+  await u.tick();
+  await check({ ...w.d, now: () => DAY }, { release: "2026.11.3", by: "graduate" });
+  await u.poll();
+  const task = u.attempts[0];
+  assert.deepEqual(closed, [{ task, body: "Not filed: fetch failed", status: "cancelled" }]);
+  u.wait(5_000);
+  await u.poll();
+  assert.deepEqual(u.attempts, [task], "a refusal is not tried again");
+  assert.equal(filed.length, 0);
+  assert.deepEqual(readState(w.d.dir).failed, ["2026.11.3"]);
+  assert.equal(lines.filter((l) => /couldn't be filed/.test(l.text)).length, 1);
 });
 
 test("a graduation candidate whose land lost to another change on main is prepared again and filed, never dropped", async () => {
