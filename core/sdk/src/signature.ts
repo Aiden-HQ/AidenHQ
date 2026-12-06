@@ -18,3 +18,21 @@ export function endsSigned(signature: string, text: string): boolean {
   const before = t.slice(0, t.length - signature.length);
   return (!before || before.endsWith("\n\n")) && !/^\s*>/.test(lastLine(t)) && !openQuote(before);
 }
+
+// A tool's signed field is a top-level argument or a dotted path into one (Confluence's `body.value`).
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The value at the signed field's path, or undefined when the path is not there. */
+export function fieldAt(args: unknown, field: string): unknown {
+  let at: unknown = args;
+  for (const key of field.split(".")) at = isMap(at) ? Object.getOwnPropertyDescriptor(at, key)?.value : undefined;
+  return at;
+}
+
+/** A copy of `args` with the signed field's path set to `value`; every object on the path is copied, nothing else is. */
+export function withField(args: Record<string, unknown>, field: string, value: string): Record<string, unknown> {
+  const [key = "", ...rest] = field.split(".");
+  if (!rest.length) return { ...args, [key]: value };
+  const inner = Object.getOwnPropertyDescriptor(args, key)?.value;
+  return { ...args, [key]: withField(isMap(inner) ? inner : {}, rest.join("."), value) };
+}

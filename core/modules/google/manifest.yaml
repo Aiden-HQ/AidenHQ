@@ -5,7 +5,29 @@ title: Google Workspace
 description: Gmail, Calendar, Drive, Docs, Sheets and Slides. Agents read them, draft and send mail, change your calendar and edit documents as you; each change is reviewed first, except labels and read marks.
 requires:
   - board
+worker:
+  entry: src/main.ts
+# Its own schema holds the Docs and Slides summaries (migrations/, read through the `summaries` view).
+migrations: true
+http:
+  hosts:
+    - www.googleapis.com
+  read_posts:
+    - host: www.googleapis.com
+      path: /calendar/v3/freeBusy
 connections:
+  # The Docs and Slides summaries the doc-summaries recipe writes, in the module's own schema.
+  google_docs:
+    transport:
+      kind: worker
+    tools:
+      read:
+        - doc_summaries
+      write:
+        - doc_summary_save
+    sends:
+      doc_summary_save:
+        none: a summary kept in the module's own storage; it reaches no one
   google_workspace:
     transport:
       kind: http
@@ -77,6 +99,16 @@ connections:
         - sheets_write
         - slides_write
         - sheets_share
+      sweep:
+        - gmail_search
+        - gmail_read_thread
+        - calendar_find_occurrence
+        - drive_list_recent_files
+        - drive_list_meeting_documents
+        - drive_search_files
+        - drive_read_file
+        - docs_read
+        - sheets_read
       review:
         gmail_send: ${settings.google_send_needs_owner}
         gmail_label: none
@@ -84,44 +116,234 @@ connections:
     sends:
       calendar_create_event:
         signs: description
+        verify:
+          routes:
+          - "POST /calendar/v3/calendars/primary/events"
+          format: json
+          content:
+            arg: description
+            at: /description
       calendar_update_event:
         signs: description
+        verify:
+          routes:
+          - "PATCH /calendar/v3/calendars/primary/events/[^/]+"
+          format: json
+          content:
+            arg: description
+            at: /description
       calendar_delete_event:
         none: cancelling sends Google's standard notice, which carries no text of the agent's
+        verify:
+          routes:
+          - "DELETE /calendar/v3/calendars/primary/events/[^/]+"
+          format: json
       calendar_respond:
         none: accepting or declining an invite carries no message text
+        verify:
+          routes:
+          - "PATCH /calendar/v3/calendars/primary/events/[^/]+"
+          format: json
+          only:
+            body:
+              - attendees
+              - attendeesOmitted
+            query: []
+          member:
+            - arg: response
+              at: /attendees/0/responseStatus
+          allowed:
+            /attendees/1: []
+          fixed:
+            /attendeesOmitted: true
       gmail_draft:
         none: a draft stays in the owner's own Drafts until the owner sends it; it reaches no one
+        verify:
+          routes:
+          - "POST /gmail/v1/users/me/drafts"
+          format: mime
+          raw: /message/raw
+          content:
+            arg: body
+            at: text
+          recipient:
+            - arg: to
+              at: To
+            - arg: cc
+              at: Cc
+            - arg: bcc
+              at: Bcc
       gmail_send:
         signs: body
+        verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/send"
+          format: mime
+          raw: /raw
+          recipient:
+            - arg: to
+              at: To
+            - arg: cc
+              at: Cc
+            - arg: bcc
+              at: Bcc
+          content:
+            arg: body
+            at: text
       gmail_label:
         none: changes labels or folders only; it sends no message
+        verify:
+          routes:
+          - "POST /gmail/v1/users/me/threads/[^/]+/modify"
+          format: json
+          allowed:
+            /addLabelIds:
+              - Label_[A-Za-z0-9_]+
+            /removeLabelIds:
+              - Label_[A-Za-z0-9_]+
       gmail_mark_read:
         none: changes labels or folders only; it sends no message
+        verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/batchModify"
+          format: json
+          recipient:
+            arg: message_ids
+            at: /ids
+          allowed:
+            /addLabelIds:
+              - UNREAD
+            /removeLabelIds:
+              - UNREAD
       gmail_archive:
         none: changes labels or folders only; it sends no message
+        verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/batchModify"
+          format: json
+          recipient:
+            arg: message_ids
+            at: /ids
+          allowed:
+            /addLabelIds: []
+            /removeLabelIds:
+              - INBOX
       gmail_restore_to_inbox:
         none: changes labels or folders only; it sends no message
+        verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/batchModify"
+          format: json
+          recipient:
+            arg: message_ids
+            at: /ids
+          allowed:
+            /addLabelIds:
+              - INBOX
+            /removeLabelIds: []
       gmail_trash:
         none: changes labels or folders only; it sends no message
+        verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/batchModify"
+          - route: "POST /gmail/v1/users/me/messages/batchDelete"
+            when:
+              arg: mode
+              in:
+                - permanent
+          format: json
+          recipient:
+            arg: message_ids
+            at: /ids
+          allowed:
+            /addLabelIds:
+              - TRASH
+            /removeLabelIds:
+              - INBOX
       gmail_untrash:
         none: changes labels or folders only; it sends no message
+        verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/batchModify"
+          format: json
+          recipient:
+            arg: message_ids
+            at: /ids
+          allowed:
+            /addLabelIds:
+              - INBOX
+            /removeLabelIds:
+              - TRASH
       docs_write:
         none: edits the owner's own document or file; it sends no message to a person
+        verify:
+          routes:
+          - "POST /v1/documents"
+          - "POST /v1/documents/[^/]+:batchUpdate"
+          format: json
       drive_create_file:
         none: edits the owner's own document or file; it sends no message to a person
+        verify:
+          routes:
+          - "POST /upload/drive/v3/files"
+          format: related
+          content:
+            arg: content
+            at: /media
       sheets_write:
         none: edits the owner's own document or file; it sends no message to a person
+        verify:
+          routes:
+          - "POST /v4/spreadsheets"
+          - "PUT /v4/spreadsheets/[^/]+/values/[^/]+"
+          - "POST /v4/spreadsheets/[^/]+/values/[^/]+:append"
+          format: json
       slides_write:
         none: edits the owner's own document or file; it sends no message to a person
+        verify:
+          routes:
+          - "POST /v1/presentations"
+          - "POST /v1/presentations/[^/]+:batchUpdate"
+          format: json
       sheets_share:
         none: grants access; no message field, and the share never mails the person
         verify:
+          routes:
+          - "POST /drive/v3/files/[^/]+/permissions"
+          - "DELETE /drive/v3/files/[^/]+/permissions/[^/]+"
           format: json
+          only:
+            body:
+              - role
+              - type
+              - emailAddress
+              - domain
+          member:
+            - arg: role
+              at: /role
+            - arg: type
+              at: /type
+            - arg: emails
+              at: /emailAddress
+            - arg: domain
+              at: /domain
           fixed:
-            /sendNotificationEmail: false
+            "?sendNotificationEmail": "false"
+          fixed_when:
+            at: /type
+            in:
+              - user
+              - group
     attests: true
     accounts: many
+    no_effect:
+      - status:
+          - 412
+        doc: https://developers.google.com/workspace/calendar/api/guides/version-resources
+      - status:
+          - 409
+        error: The requested identifier already exists
+        doc: https://developers.google.com/workspace/calendar/api/v3/reference/events/insert
     hosts:
       - gmail.googleapis.com
       - docs.googleapis.com

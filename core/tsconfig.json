@@ -24,7 +24,10 @@
     "sdk/src",
     "sdk/test",
     "scripts",
-    "evals"
+    "evals",
+    "modules/*/src",
+    "modules/*/test",
+    "modules/*/recipe"
   ],
   "exclude": [
     "test/fixtures/modules/broken"

@@ -81,8 +81,10 @@ cite them) for any change under `core/`.
   and arguments' digest, unexpired, and for a signed tool the agent signature its signed field must close with. Every
   write handler goes through the SDK's `adapterGuard`, which claims the effect key in the adapter's own ledger before
   the vendor call, so a replay, a duplicate or a restart never calls the vendor twice and a send cut off mid-call stays
-  `unknown`. Adapters hold only the public key and their own session; every call carries the adapter's own bearer.
-  Enforced by: `core/test/restart/signed-send.test.ts`.
+  `unknown`. A write approved for one account is refused once the adapter is signed in as another (`SendAuth.account`), and an
+  adapter that sends as the owner's own account paces its actions (`sendPacer`: 30 an hour, one per chat per 10 s). Adapters hold
+  only the public key and their own session; every call carries the adapter's own bearer.
+  Enforced by: `core/test/restart/signed-send.test.ts`, and each adapter's `test/signed.test.ts` (over its real server).
 - **[R:core.one-executor]** Every vendor write, whatever its origin, is sent by the module host's one executor. It
   re-reads the write row, recomputes its digest, checks a signing tool's field against the signature recorded at
   intent (`core.writes.signed`), then sends exactly the stored request with the row's own connection and account. Once a
@@ -122,8 +124,9 @@ cite them) for any change under `core/`.
   tool turn, the history holds the model's own output items, then one `function_call_output` per `call_id`, in the same
   order. Three malformed turns in a row fail the attempt, and the receipt still settles. Enforced by:
   `core/test/flows/loop.test.ts`.
-- **[R:core.no-chat-suspension]** A chat task never waits on a timer, a decision or a delivery. Reminders and checks
-  are self-tasks with `due`, and destructive tools are not offered there. Each send detaches an unknown delivery, or an
+- **[R:core.no-chat-suspension]** A chat task never waits on a timer, a decision or a delivery. A reminder is a timed
+  wake (`core.wakes`) that runs the agent again on its task, and one set in the chat follows the chat across a rollover;
+  checks are self-tasks with `due`, and destructive tools are not offered there. Each send detaches an unknown delivery, or an
   escalated one, to a self-task. The chat waits only on the owner's own reply to `ask` and on a plan-limit pause.
   Enforced by: `core/test/flows/chat.test.ts`.
 - **[R:core.evals-on-recorded-tasks]** A change to a prompt file, a model pick or the loop's render cites an eval
@@ -140,8 +143,15 @@ cite them) for any change under `core/`.
   taken before any history page is read. Enforced by: `core/test/flows/sources-commit.test.ts`,
   `core/test/flows/sources-pass.test.ts`.
 - **[R:core.one-live-consumer]** Each source account has one live consumer, owned by its module, and nothing reads it
-  while its `source_accounts.live` flag is false; reconcile never writes that flag. Enforced by:
-  `core/test/flows/sources-pass.test.ts`.
+  while its `source_accounts.live` flag is false; reconcile never writes that flag. A pushed envelope is acknowledged
+  only after its page commits. Enforced by: `core/test/flows/sources-pass.test.ts`, `core/test/flows/sources-push.test.ts`.
+- **[R:core.routed-before-delivered]** Subscribers read only up to the router's position: no router row means nothing is
+  delivered. Owner fields (`from_owner`, `to_agent`, `entry`) count only from a connection that attests, and readers never
+  see them otherwise; a summoned conversation's lines reach its task, never triage, until a host-marked release hands
+  them back once. A source's events reach module code only through the module that owns the connection or its `calls.as`
+  agent's designated read grant. A module subscriber's effects act with the authority of the logged event they name,
+  never their own; a `reply` speaks as the owner only for an attested owner's event. Enforced by:
+  `core/test/flows/sources-route.test.ts`, `core/test/flows/subscribe.test.ts`.
 - **[R:core.settings-revisions]** A setting, agent field, grant, schedule or module switch changes only through
   `settings` (`save`, `undo`, the owner's save, a module writer tool's `settings.save`, and the `core.change_settings`,
   `core.change_authority` and `core.record_decision` tools for agents). Every save locks each subject's counter in sorted
@@ -152,9 +162,10 @@ cite them) for any change under `core/`.
   transaction, never the in-memory view. Enforced by: `core/test/flows/settings-revisions.test.ts`,
   `core/test/flows/settings-authority.test.ts`, `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`.
 - **[R:core.sandbox-one-record]** A sandbox's state lives only in `core.sandboxes`. The launcher keeps none: container
-  names and labels (sandbox id and generation) are its only memory, and its run folders hold runner output only. After
-  any restart a sandbox is found by its id, never by a remembered process. Enforced by: `core/test/flows/sandbox-decide.test.ts`,
-  `.dependency-cruiser.mjs` (`launcher-standalone`, `sandbox-launcher-protocol-only`).
+  names and labels (sandbox id and generation) are its only memory, and its run folders hold runner output and an app's
+  secrets only. After any restart a sandbox is found by its id, never by a remembered process. The committed row is the
+  launch intent: only the reconciler starts, stops and removes boxes. Enforced by: `core/test/flows/sandbox-decide.test.ts`,
+  `core/test/sandbox/code-session.test.ts`, `.dependency-cruiser.mjs` (`launcher-standalone`, `sandbox-launcher-protocol-only`).
 - **[R:core.box-token]** A box's one credential is its sandbox token, bound to its sandbox id and generation and
   verified against the `core.sandboxes` row on every call: valid only while the row is at that generation and launching
   or running, and, for a session, while its work item is live. It never names an attempt, so it survives lease
@@ -162,7 +173,11 @@ cite them) for any change under `core/`.
   by: `core/test/flows/identity.test.ts`, `core/test/flows/sandbox-gateway.test.ts`.
 - **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own
   `.aidenhq/computer.yaml`, read at launch from the default-branch head; the core assumes no repo, toolchain or host.
-  Enforced by: `core/test/flows/sandbox-decide.test.ts`.
+  Enforced by: `core/test/flows/sandbox-decide.test.ts`, `core/test/sandbox/code-session.test.ts`.
 - **[R:core.evidence-bound]** A coding session is `done` only when every check its repo declares ran at the final head
   on a clean tree and passed; missing evidence never passes, and the caller cannot narrow the declared set. Enforced by:
   `core/test/flows/sandbox-decide.test.ts`.
+- **[R:core.connection-status]** A connection's status lives in one row of `core.connections`, written only by
+  `reportStatus` (which appends `connection.status`), and "what to do" is derived once by the pure `connectionView`. Every
+  surface (Connections, the banner, Get started, the owner MCP) reads that row. Enforced by:
+  `core/test/flows/connection-status.test.ts`.

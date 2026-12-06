@@ -1,10 +1,12 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ModuleDirs, ModuleHost, NetPolicy, Sandbox, Seed, SettingsView } from "../src/modhost/index.ts";
+import type { MarketplaceHeads, ModuleDirs, ModuleHost, NetPolicy, RepoTrees, Sandbox, Seed, SettingsView } from "../src/modhost/index.ts";
 import { fileVault } from "../src/modhost/index.ts";
 import type { Executor, ReviewHook } from "../src/writes/index.ts";
-import { world } from "./fixture.ts";
+import { loadConfig } from "../src/config/index.ts";
+import { startCore } from "../src/runtime/index.ts";
+import { world, type WorldOpts } from "./fixture.ts";
 
 export const fixtures = new URL("./fixtures/modules/", import.meta.url).pathname;
 export const linux = process.platform === "linux";
@@ -25,21 +27,24 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean } = {},
+  o: { restart?: WorldOpts["restart"]; dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; probeKey?: string; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; sources?: WorldOpts["sources"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
   const w = await world({
+    ...(o.restart ? { restart: o.restart } : {}),
     ...(o.attempts ? { attempts: o.attempts } : {}),
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
     ...(o.http ? { http: { port: 0 } } : {}),
+    ...(o.probeKey ? { probeKey: o.probeKey } : {}),
     ...(o.withBoard ? { board: { listen: { port: 0 } } } : {}),
+    ...(o.sources ? { sources: o.sources } : {}),
     modules: {
       dirs: { official: join(fixtures, "official"), ...o.dirs },
       runDir,
       vault: v.vault,
-      livenessMs: o.livenessMs ?? 1_000,
+      livenessMs: o.livenessMs ?? 30_000,
       ...(o.sandbox ? { sandbox: o.sandbox } : {}),
       ...(o.net ? { net: o.net } : {}),
       ...(o.seed ? { seed: o.seed } : {}),
@@ -47,12 +52,21 @@ export async function hostWorld(
       ...(o.board ? { board: o.board } : {}),
       ...(o.serviceUrl ? { serviceUrl: o.serviceUrl } : {}),
       ...(o.settings ? { settings: o.settings } : {}),
+      ...(o.repos ? { repos: o.repos } : {}),
+      ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}),
       credentials: { headers: async (c) => o.credentials?.[`${c.connection}/${c.account}`] },
     },
   });
   const host: ModuleHost | undefined = w.core.modules;
   if (!host) throw new Error("the module host did not start");
-  return { ...w, host, vault: v, runDir };
+  // A second core on the same database and module dirs: what a restart loads. The caller closes it.
+  const restart = () =>
+    startCore(loadConfig({ DATABASE_URL: w.db.url }), {
+      body: async () => ({}),
+      secret: () => "test-secret-0123456789-0123456789-0123456789",
+      modules: { dirs: { official: join(fixtures, "official"), ...o.dirs }, runDir: mkdtempSync(join(tmpdir(), "ahq-run-")), vault: v.vault, livenessMs: o.livenessMs ?? 1_000, credentials: { headers: async () => undefined }, ws: w.ws },
+    });
+  return { ...w, host, vault: v, runDir, restart };
 }
 export type HostWorld = Awaited<ReturnType<typeof hostWorld>>;
 

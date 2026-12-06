@@ -3,5 +3,8 @@
 export { drain, DRAIN_MS } from "./drain.ts";
 export { migrationsDir, runKernel, runMigrate } from "./kernel.ts";
 export { createLifecycle, mountLifecycle, packagedSchema, probeReady, recordOpen, type Lifecycle } from "./open.ts";
-export { reviewUpdate, type OwnerNotice, type UpdateReviewer, type UpdateTarget } from "./review.ts";
+export { reviewUpdate, type OwnerNotice, type Refusals, type UpdateReviewer, type UpdateTarget } from "./review.ts";
+export { createUpdateLoop, socketCall, startUpdateLoop, UpdaterStatus, updaterClient, type FullClient, type UpdateLoopDeps } from "./updater-client.ts";
+export { createUpdateReviewer, githubDiff, type UpdateReviewerDeps } from "./update-reviewer.ts";
+export { ownerNotice, socketClient, startUpdates, updateRefusals, UPDATER_SOCKET } from "./updates.ts";
 export { runReset, runSetupLink } from "./links.ts";

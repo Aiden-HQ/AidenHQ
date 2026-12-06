@@ -48,6 +48,12 @@ const heldOf = (s: string) => `case when ${s}.status <> 'reserved' then ${s}.cos
   else greatest(0, ${s}.reserved_usd - coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c
     where c.workspace_id = ${s}.workspace_id and c.parent_id = ${s}.id), 0)) end`;
 const HELD = heldOf("s");
+// The rows the day and month limits sum: this core's spend plus what the legacy install had spent (E8-4). A task's own
+// imported rows are already inside its day's total, so only the whole-life task cap reads them.
+const SUMMED = `(select s.at, ${HELD} as held from core.spend s
+  union all select i.day::timestamptz, i.usd from core.spend_imported i where i.task_id is null) s`;
+/** Whether a spend row (alias `s`) is a sandbox's envelope: a reservation for its harness calls, never a call itself. */
+export const isEnvelope = (s: string) => `(${s}.parent_id is null and ${s}.component is not distinct from 'sandbox' and ${s}.effect_key not like '%:call')`;
 
 // The day and month windows follow the owner's zone for the rest of the transaction; they are cut from each row's `at`,
 // so a timezone change re-buckets past spend instead of leaving it in its old day.
@@ -59,8 +65,8 @@ async function inZone(tx: Tx, l: Limits): Promise<void> {
 export async function spent(tx: Tx, _ws: WorkspaceId, l: Limits): Promise<PolicyInput["spend"]> {
   await inZone(tx, l);
   const { rows } = await tx.query(
-    `select coalesce(sum(${HELD}) filter (where at::date = current_date), 0) as day, coalesce(sum(${HELD}), 0) as month
-     from core.spend s where s.at >= date_trunc('month', now())`,
+    `select coalesce(sum(s.held) filter (where s.at::date = current_date), 0) as day, coalesce(sum(s.held), 0) as month
+     from ${SUMMED} where s.at >= date_trunc('month', now())`,
   );
   const s = Sums.parse(rows[0]);
   return { spentDay: s.day, spentMonth: s.month, limitDay: l.dayUsd, limitMonth: l.monthUsd };
@@ -73,9 +79,9 @@ async function fitsInstall(tx: Tx, usd: number, l: Limits): Promise<boolean> {
   await tx.query(SPEND_LOCK);
   await inZone(tx, l);
   const { rows } = await tx.query(
-    `select coalesce(sum(${HELD}) filter (where at::date = current_date), 0) + $1::numeric <= $2::numeric
-        and coalesce(sum(${HELD}), 0) + $1::numeric <= $3::numeric as fits
-     from core.spend s where s.at >= date_trunc('month', now())`,
+    `select coalesce(sum(s.held) filter (where s.at::date = current_date), 0) + $1::numeric <= $2::numeric
+        and coalesce(sum(s.held), 0) + $1::numeric <= $3::numeric as fits
+     from ${SUMMED} where s.at >= date_trunc('month', now())`,
     [usd, l.dayUsd, l.monthUsd],
   );
   return rows[0]?.fits === true;
@@ -125,8 +131,11 @@ async function taskOver(tx: Tx, ws: WorkspaceId, task: string, usd: number, limi
        -- What retention pruned counts for a whole-life cap; a standing task's window is newer than any of it.
        select case when $3::timestamptz is null then usd else 0 end as usd from core.task_spend_pruned where workspace_id = $1 and task_id = $2
      )
-     select (live.usd + coalesce(pruned.usd, 0))::float8 as spent, live.usd + coalesce(pruned.usd, 0) + $4::numeric <= $5::numeric as fits
-     from live left join pruned on true`,
+     , imported as (
+       select case when $3::timestamptz is null then coalesce(sum(usd), 0) else 0 end as usd from core.spend_imported where workspace_id = $1 and task_id = $2
+     )
+     select (live.usd + coalesce(pruned.usd, 0) + imported.usd)::float8 as spent, live.usd + coalesce(pruned.usd, 0) + imported.usd + $4::numeric <= $5::numeric as fits
+     from live left join pruned on true cross join imported`,
     [ws, task, since ?? null, usd, cap],
   );
   if (rows[0]?.fits === true) return undefined;
@@ -240,7 +249,7 @@ export async function settleKeyed(tx: Tx, ws: WorkspaceId, key: string, r: Recei
 export async function reconcileSpend(store: Store, trueUp?: TrueUp): Promise<void> {
   const { rows } = await store.tx((tx) =>
     tx.query(
-      `select s.workspace_id, s.id, s.reserved_usd, s.generation_id, (s.parent_id is null and s.component = 'sandbox' and s.effect_key not like '%:call') as envelope from core.spend s
+      `select s.workspace_id, s.id, s.reserved_usd, s.generation_id, ${isEnvelope("s")} as envelope from core.spend s
        left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
        where s.status = 'reserved'
          and ((s.attempt_id is not null and a.state is distinct from 'running') or (s.attempt_id is null and s.at < now() - interval '${KEYED_ABANDONED}'))
@@ -285,8 +294,8 @@ class OverLimit extends Error {
 async function fitsNow(tx: Tx, limits: Limits): Promise<boolean> {
   await inZone(tx, limits);
   const { rows } = await tx.query(
-    `select coalesce(sum(${HELD}) filter (where s.at::date = current_date), 0) <= $1::numeric and coalesce(sum(${HELD}), 0) <= $2::numeric as fits
-     from core.spend s where s.at >= date_trunc('month', now())`,
+    `select coalesce(sum(s.held) filter (where s.at::date = current_date), 0) <= $1::numeric and coalesce(sum(s.held), 0) <= $2::numeric as fits
+     from ${SUMMED} where s.at >= date_trunc('month', now())`,
     [limits.dayUsd, limits.monthUsd],
   );
   return rows[0]?.fits === true;
@@ -319,11 +328,13 @@ export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string
 
 // A harness call's reservation under its envelope. Past the envelope it raises the envelope by at least a step. The
 // day, month and task limits are checked on the ledger the charge leaves, under the one spend lock.
-export async function chargeChild(store: Store, env: SpendRef, estimateUsd: number, model: string, limits: Limits): Promise<{ id: string } | Refusal> {
+// `limits` may be read under the spend lock (a cap lowered while the call waited for the lock holds).
+export async function chargeChild(store: Store, env: SpendRef, estimateUsd: number, model: string, limitsOf: Limits | LimitsOf): Promise<{ id: string } | Refusal> {
   if (!Number.isFinite(estimateUsd) || estimateUsd < 0) throw new Error(`a model call's estimate must be a cost in dollars, got ${estimateUsd}`);
   try {
     return await store.tx(async (tx) => {
       await tx.query(SPEND_LOCK);
+      const limits = typeof limitsOf === "function" ? await limitsOf(tx, env.ws) : limitsOf;
       const { rows } = await tx.query(
         `select e.attempt_id, e.effect_key, e.step, e.status, e.reserved_usd, a.task_id,
                 coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c where c.workspace_id = e.workspace_id and c.parent_id = e.id), 0) as used
@@ -397,12 +408,20 @@ export async function settleChild(store: Store, c: SpendRef, r: { costUsd?: numb
 // charge either lands before the scan or finds the envelope closed.
 export async function closeEnvelope(tx: Tx, env: SpendRef, o: { trueUp?: TrueUp } = {}): Promise<void> {
   await tx.query("select 1 from core.spend where workspace_id = $1 and id = $2 for update", [env.ws, env.id]);
+  await interruptChildren(tx, env, o);
+  await tx.query("update core.spend set status = 'settled', cost_usd = 0 where workspace_id = $1 and id = $2 and parent_id is null and status = 'reserved'", [env.ws, env.id]);
+}
+
+// An envelope's open children settle as interrupted (trued up by their generation) or estimated; `before`: only those
+// reserved before then (a kernel that started since cannot be streaming them), and the envelope stays open.
+export async function interruptChildren(tx: Tx, env: SpendRef, o: { trueUp?: TrueUp; before?: Date } = {}): Promise<void> {
   const { rows } = await tx.query(
-    "select workspace_id, id, reserved_usd, generation_id from core.spend where workspace_id = $1 and parent_id = $2 and status = 'reserved' for update",
-    [env.ws, env.id],
+    "select workspace_id, id, reserved_usd, generation_id from core.spend where workspace_id = $1 and parent_id = $2 and status = 'reserved' and ($3::timestamptz is null or at < $3) for update",
+    [env.ws, env.id, o.before ?? null],
   );
   for (const r of rows.map((x) => Reserved.parse(x))) {
-    const cost = r.generation_id && o.trueUp ? await o.trueUp(r.generation_id) : undefined;
+    // A lookup that fails settles at the estimate, as one that returns no cost does.
+    const cost = r.generation_id && o.trueUp ? await o.trueUp(r.generation_id).catch(() => undefined) : undefined;
     await tx.query("update core.spend set status = $3, cost_usd = $4 where workspace_id = $1 and id = $2 and status = 'reserved'", [
       r.workspace_id,
       r.id,
@@ -410,5 +429,4 @@ export async function closeEnvelope(tx: Tx, env: SpendRef, o: { trueUp?: TrueUp 
       cost ?? r.reserved_usd,
     ]);
   }
-  await tx.query("update core.spend set status = 'settled', cost_usd = 0 where workspace_id = $1 and id = $2 and parent_id is null and status = 'reserved'", [env.ws, env.id]);
 }

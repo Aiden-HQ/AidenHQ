@@ -6,6 +6,7 @@ import { append } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
+import { fieldAt, withField } from "@aidenhq/core-sdk";
 import { writeStep, type WriteEvent, type WriteState } from "./decide.ts";
 import { agentSignature, signText, SYSTEM_SIGNER } from "./signature.ts";
 import { defaultPorts, type Executor, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
@@ -112,9 +113,11 @@ type Owner =
   | { kind: "attempt"; ref: AttemptRef; authority: Authority }
   | { kind: "system"; run: string }
   | { kind: "owner"; user: UserId }
-  | { kind: "module"; module: string; agent: string; authority: Authority };
+  | { kind: "module"; module: string; agent: string; authority: Authority; app?: string };
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+/** An app write's effect key: one per app and request id, whoever owns the app now, so a retry never sends twice. */
+export const appEffectKey = (app: string, request: string) => sha256(`app:${app}:${request}`);
 const event = (tx: Tx, ws: WorkspaceId, kind: string, id: string, actor: Actor, task: TaskId | null, body: unknown = {}) =>
   append(tx, ws, { source: "core", sourceId: `${kind}:${id}`, kind, actor, ...(task ? { taskId: task } : {}), body });
 
@@ -181,9 +184,11 @@ const recordOf = (w: WriteRow): WriteRecord => ({
 function signed(args: unknown, field: string | null, template: string, agent: string): { kind: "signed"; args: unknown; signed: Signed | null } | Refusal {
   if (!field) return { kind: "signed", args, signed: null };
   if (args === null || typeof args !== "object" || Array.isArray(args)) return refuse("bad_args", `the tool signs ${field}: pass an object`);
-  const text: unknown = Object.getOwnPropertyDescriptor(args, field)?.value;
+  // A write that leaves the signed field out sends nothing in it, so there is nothing to sign; one that sets it signs it.
+  if (fieldAt(args, field) === undefined) return { kind: "signed", args, signed: null };
+  const text = fieldAt(args, field);
   if (typeof text !== "string" || !text.trim()) return refuse("bad_args", `${field} is empty: write the message`);
-  return { kind: "signed", args: { ...args, [field]: signText(template, agent, text) }, signed: { field, signature: agentSignature(template, agent) } };
+  return { kind: "signed", args: withField({ ...args }, field, signText(template, agent, text)), signed: { field, signature: agentSignature(template, agent) } };
 }
 
 function actorOf(o: Owner): Actor {
@@ -622,7 +627,7 @@ export function createWrites(d: WriteDeps) {
       return { kind: "signs" as const, field: owner.kind === "owner" ? null : z.string().nullable().parse(tool.rows[0]?.signs ?? null) };
     });
     if (signs.kind === "refused") return signs;
-    const r = await request(ws, undefined, call, signs.field, owner.kind === "module" ? owner.module : SYSTEM_SIGNER);
+    const r = await request(ws, undefined, call, signs.field, owner.kind === "module" ? (owner.app ?? owner.module) : SYSTEM_SIGNER);
     if (r.kind === "refused") return r;
     // The owner check runs again where the intent is recorded, so a session revoked meanwhile records nothing.
     const rec = await store.tx(async (tx) => (await check(tx)) ?? record(tx, ws, owner, key, r));
@@ -651,22 +656,27 @@ export function createWrites(d: WriteDeps) {
 
   // A module's own write outside an attempt (E8: a subscriber's returned call effect), as its `calls.as` agent through
   // the same grant check, record, effect key and executor. Nothing here can wait on a review or a decision, so a
-  // destructive tool is refused: an agent's attempt makes it.
-  async function moduleWrite(ws: WorkspaceId, w: ToolCall & { module: string; agent: string; authority: Authority; key: string }): Promise<ToolResult> {
+  // destructive tool is refused (an agent's attempt makes it) unless its declared review is none and the autonomy lets
+  // the reviewer decide: that reviewer approves it unread, so the write goes as a reversible one would.
+  // `app`: an app's call (the apps platform's caller route), as the app's owner agent, signed and recorded as the app and
+  // keyed by the app's own request id; `live` re-reads the app's entry wherever the grant is checked.
+  async function moduleWrite(ws: WorkspaceId, w: ToolCall & { module: string; agent: string; authority: Authority; key: string; app?: { name: string; live(tx: Tx): Promise<Refusal | undefined> } }): Promise<ToolResult> {
     const call = { connection: w.connection, tool: w.tool, args: w.args };
     const authorizeAgent = d.authorizeAgent;
     if (!authorizeAgent) return refuse("not_wired", "module calls are not wired in this build");
-    const owner = { kind: "module" as const, module: w.module, agent: w.agent, authority: w.authority };
+    const owner = { kind: "module" as const, module: w.module, agent: w.agent, authority: w.authority, ...(w.app ? { app: w.app.name } : {}) };
     const check = async (tx: Tx): Promise<Refusal | undefined> => {
+      const gone = await w.app?.live(tx);
+      if (gone) return gone;
       const v = await authorizeAgent(tx, ws, { module: w.module, agent: w.agent }, call, w.authority);
       if (v.kind === "refused") return v;
       if (v.access === "read") return refuse("not_a_write", `${w.connection} ${w.tool} is a read`);
-      if (v.access === "destructive") return refuse("needs_review", `${w.connection} ${w.tool} is destructive: an agent's attempt makes it, where it is reviewed`);
-      // No owner can be asked here: while the install's autonomy holds reversible writes, a module's own write waits for an agent's attempt.
-      if (d.route && (await d.route(tx, ws, "write")) !== "run") return refuse("autonomy_holds", `the install's autonomy holds ${w.connection} ${w.tool} for the owner: an agent's attempt makes it`);
+      if (v.access === "destructive" && v.rule !== "none") return refuse("needs_review", `${w.connection} ${w.tool} is destructive: an agent's attempt makes it, where it is reviewed`);
+      // No owner can be asked here: while the install's autonomy holds the write for the owner, a module's own write waits for an agent's attempt.
+      if (d.route && (await d.route(tx, ws, v.access)) === "review_then_owner") return refuse("autonomy_holds", `the install's autonomy holds ${w.connection} ${w.tool} for the owner: an agent's attempt makes it`);
       return undefined;
     };
-    return unattended(ws, owner, sha256(`module:${w.module}:${w.key}`), call, check);
+    return unattended(ws, owner, w.app ? appEffectKey(w.app.name, w.key) : sha256(`module:${w.module}:${w.key}`), call, check);
   }
 
   const lockDecisionTask = async (tx: Tx, ws: WorkspaceId, id: string): Promise<boolean> => {
@@ -711,7 +721,7 @@ export function createWrites(d: WriteDeps) {
     tx: Tx,
     ws: WorkspaceId,
     id: string,
-    b: { digest: string; decision: "approve" | "reject"; by: Decider; via: "board" | "telegram" | "device"; reason?: string },
+    b: { digest: string; decision: "approve" | "reject"; by: Decider; via: "board" | "mcp" | "telegram" | "device"; reason?: string },
   ): Promise<{ id: string; state: "approved" | "rejected" } | Refusal> {
     const user = await ownerOf(tx, ws, b.by);
     if (!user) return refuse("not_owner", "only the owner or the owner's paired device decides");

@@ -36,6 +36,8 @@ connections:
   sgn-glean: ${mcp("{ oauth: { register: dynamic, scopes: { always: [read] } } }")}
   sgn-google: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id, secret_secret: google_secret }, scopes: { always: [read] } } }")}
   sgn-device: ${mcp("{ oauth: { register: preregistered, device: true, client: { id_secret: device_id }, scopes: { always: [read] } } }")}
+  sgn-public: ${mcp("{ oauth: { register: preregistered, device: true, client: { id: \"${settings.public_client}\" }, scopes: { always: [read] } } }")}
+  sgn-borrow: ${mcp("{ credential: sgn-public }")}
   sgn-dialect: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id }, scope_separator: \",\", token_in: authed_user, authorize_params: { access_type: offline, state: forged }, scopes: { always: [read, more], optional: { write: [post] } } } }")}
 signins:
   - { id: sgn-dialect, label: Dialect, connection: sgn-dialect, route: {}, missing: not connected, stopped: stopped }
@@ -43,17 +45,23 @@ signins:
   - { id: glean, label: Glean, connection: sgn-glean, route: {}, callback_path: /callback, missing: not connected, stopped: stopped }
   - { id: google, label: Google, connection: sgn-google, route: { named_host: true }, missing: not connected, stopped: stopped }
   - { id: sgn-device, label: Device, connection: sgn-device, route: {}, missing: not connected, stopped: stopped }
+  - { id: sgn-public, label: Public, connection: sgn-public, route: {}, missing: not connected, stopped: stopped }
+settings:
+  public_client: { title: Public client, default: public-client }
 `,
   );
   return root;
 }
 
-async function setup(o: { expiresIn?: number; openid?: boolean; nested?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean } = {}) {
+const PROBE = "probe-key-0123456789-0123456789-0123456789";
+
+async function setup(o: { probeKey?: string; expiresIn?: number; openid?: boolean; nested?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean } = {}) {
   vendor = oauthServer(o);
   const v = vendor;
   h = await hostWorld({
     dirs: { official: signinModule(v.base) },
     http: true,
+    ...(o.probeKey ? { probeKey: o.probeKey } : {}),
     net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true, lookup: async () => [{ address: "127.0.0.1", family: 4 }] }),
   });
   const w = h;
@@ -226,6 +234,23 @@ test("account routing never crosses accounts", async () => {
   expect((await s.w.host.credentials.get("sgn-dyn", "b"))?.value).toBe(b?.value);
 });
 
+test("the callback paths are listed for the updater alone, by its probe key, and a callback with no state answers 400", async () => {
+  const s = await setup({ probeKey: PROBE });
+  const ask = (headers: Record<string, string> = {}) => fetch(`${s.http.url}/v1/signin/routes`, { headers });
+  const r = await ask({ "x-aidenhq-probe": PROBE });
+  expect(r.status).toBe(200);
+  const { callbacks } = (await r.json()) as { callbacks: string[] };
+  expect(callbacks).toContain("/callback");
+  for (const path of callbacks) expect((await fetch(`${s.http.url}${path}?probe=1`)).status).toBe(400);
+  // Nobody else learns which sign-ins this install has: no key, a wrong key, or a loopback Host with no key.
+  for (const headers of [{}, { "x-aidenhq-probe": "x".repeat(PROBE.length) }, { "x-aidenhq-probe": "short" }, { host: "localhost:3121" }]) expect((await ask(headers)).status).toBe(404);
+});
+
+test("without a probe key the inventory route answers nothing", async () => {
+  const s = await setup();
+  expect((await fetch(`${s.http.url}/v1/signin/routes`, { headers: { "x-aidenhq-probe": PROBE } })).status).toBe(404);
+});
+
 test("callback state is single use", async () => {
   const s = await setup();
   const { back } = await s.authorize("sgn-dyn");
@@ -266,6 +291,25 @@ test("a device sign-in connects without a redirect", async () => {
   s.v.approve(r.device.code);
   await until("the device sign-in lands", async () => (await s.status("sgn-device"))?.status === "connected");
   expect((await s.w.host.credentials.get("sgn-device"))?.kind).toBe("bearer");
+});
+
+test("a shipped public client signs in by device, and a sibling connection sends that one token", async () => {
+  const s = await setup();
+  expect((await (await s.post("/c/sgn-borrow/auth/start", {})).json()) as unknown).toMatchObject({ code: "no_signin" });
+  const r: unknown = await (await s.post("/c/sgn-public/auth/start", {})).json();
+  if (typeof r !== "object" || r === null || !("device" in r) || typeof r.device !== "object" || r.device === null || !("code" in r.device) || typeof r.device.code !== "string") throw new Error(`no device code: ${JSON.stringify(r)}`);
+  // The id comes from the module's setting (its declared default here), with nothing pasted.
+  expect(s.v.stats.deviceClients).toEqual(["public-client"]);
+  s.v.approve(r.device.code);
+  await until("the device sign-in lands", async () => (await s.status("sgn-public"))?.status === "connected");
+  expect(await s.status("sgn-borrow")).toEqual({ status: "connected", problem: null });
+  const own = await s.w.host.credentials.get("sgn-public");
+  expect((await s.w.host.credentials.get("sgn-borrow"))?.value).toBe(own?.value);
+  expect(await s.w.host.credentials.headers({ connection: "sgn-borrow", account: "default" })).toEqual({ authorization: `Bearer ${own?.value}` });
+  // Signing out of the lender signs the borrower out with it.
+  expect(await (await s.post("/c/sgn-public/auth/disconnect", { account: "default" })).json()).toEqual({ ok: true });
+  expect(await s.status("sgn-borrow")).toEqual({ status: "needs_connect", problem: null });
+  expect(await s.w.host.credentials.get("sgn-borrow")).toBeUndefined();
 });
 
 test("a device endpoint found only in OpenID metadata, past a catch-all page, signs in", async () => {
