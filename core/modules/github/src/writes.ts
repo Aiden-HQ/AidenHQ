@@ -194,7 +194,7 @@ export const writes: Record<string, Write> = {
     },
   ),
   github_pr_review: write(
-    "Post a comment review on a pull request, signed by you, optionally with line comments (`comments`, on lines the pull request changes). Never an approval or a change request: your review must never count as a person's. The review is pinned to the head commit it was read at (`commit_id`, filled by code): a push meanwhile makes GitHub refuse it rather than review unseen commits.",
+    "Post a comment review on a pull request, signed by you, optionally with line comments (`comments`, on lines the pull request changes). Never an approval or a change request: your review must never count as a person's. The review is pinned to the commit you reviewed (`commit_id`; refused when the pull request has already moved on, else the current head): a push after that leaves the review on that commit, where GitHub shows its line comments as outdated.",
     z.object({
       ...ref,
       event: z.enum(["comment"]),
