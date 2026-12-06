@@ -1,7 +1,7 @@
 // The `intake` connection's tools: the agent's reads and outcomes, day 0 and learned rules, and the owner's own two from
 // Intake's page (intake_rule_add, intake_rule_undo), which no agent is granted and which refuse a call from an attempt.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { conv, fromOwner, keysOf, matchOf, messageAt, objectOf, settle, type Ev } from "./rules.ts";
+import { conv, fromOwner, isPin, keysOf, matchOf, messageAt, objectOf, settle, type Ev } from "./rules.ts";
 import { asEv, base, refuser, storedRules, type Row } from "./store.ts";
 import { contextFor, settleItem } from "./subscriber.ts";
 
@@ -140,7 +140,9 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       const kept: Outcome = stale ? "nothing" : d.outcome;
       const outcome = kept === "agent" && d.agent ? `agent:${d.agent}` : kept;
       await q("update items set state = 'decided', outcome = $2 where id = $1", [d.item, outcome]);
-      for (const k of keysOf(ev, c)) {
+      // A pin names the owner who reacted: it teaches no rule and no sender key.
+      const senderKeys = isPin(ev) ? [] : keysOf(ev, c);
+      for (const k of senderKeys) {
         await q("insert into decisions (item, key, outcome) values ($1, $2, $3) on conflict do nothing", [d.item, k.key, outcome]);
         keys.push(k.key);
       }
@@ -148,7 +150,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       if (stale && d.task && !(await q("select 1 from markers where task = $1", [d.task])).rowCount) out.close.push(d.task);
       // A task handed to a teammate is theirs: its conversation is not noted on.
       if (!stale && d.task && kept !== "agent") {
-        const k = keysOf(ev, c)[0];
+        const k = senderKeys[0];
         const hint = (await q("select hint from items where id = $1", [d.item])).rows[0]?.hint;
         const convs = isMap(hint) && Array.isArray(hint.convs) ? hint.convs.map(String) : [cv];
         for (const one of convs) {
@@ -160,7 +162,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
                author = case when markers.task = excluded.task then coalesce(markers.author, excluded.author) else excluded.author end,
                name = case when markers.task = excluded.task then coalesce(markers.name, excluded.name) else excluded.name end,
                at = case when markers.task = excluded.task then markers.at else now() end`,
-            [one, d.task, k?.key ?? null, ev.author ?? null, ev.connection === "google_workspace" ? ev.resource : null, k?.name ?? null],
+            [one, d.task, k?.key ?? null, isPin(ev) ? null : (ev.author ?? null), ev.connection === "google_workspace" ? ev.resource : null, k?.name ?? null],
           );
         }
       }

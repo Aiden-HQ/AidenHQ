@@ -44,4 +44,4 @@ One sentence.
 
 ## Done
 
-Each run is done when every item its skill covers is decided (a task created or updated, a task marked answered, or nothing), and you have closed your run task with `task_close` with the skill's one-line count summary — unless this run's task is one you filed for the owner (your description format below, with your `source:` marker): then post that line as the `task_comment` (and, when the task is assigned to you, `ask` them to close it), and they close it.
+Each run is done when every item its skill covers is decided (a task created or updated, a task marked answered, or nothing), and your reply is the skill's one-line count summary (Intake's standing task stays open; a routine's own task you close with `task_close`) — unless this run's task is one you filed for the owner (your description format below, with your `source:` marker): then post that line as the `task_comment` (and, when the task is assigned to you, `ask` them to close it), and they close it.

@@ -88,8 +88,12 @@ const sourceOf = (ctx: Pick<Ctx, "sources">, connection: string) => {
   return s ? { prefix: s.prefix, type: s.label, channels: s.channels !== false } : { prefix: connection, type: connection, channels: true };
 };
 
-/** The Slack message a reaction is on: its id is `<channel>:<ts>:<kind>:<at>`. */
-const reactedTs = (ev: Ev) => ev.id.split(":")[1] ?? "";
+/** The Slack message a reaction is on: its id is `<resource>:<ts>:<kind>:<at>`, where an extra workspace's resource is `<team>:<channel>`. */
+const reactedTs = (ev: Ev) => (ev.id.startsWith(`${ev.resource}:`) ? ev.id.slice(ev.resource.length + 1) : ev.id).split(":")[0] ?? "";
+/** The thread marker of the message a Slack reaction is on. */
+export const pinnedThread = (ev: Ev) => safe(`slack:${ev.resource}:${reactedTs(ev)}`);
+/** A reaction names the owner who reacted, not the message's sender: it teaches nothing about anyone. */
+export const isPin = (ev: Ev) => ev.kind.startsWith("reaction_");
 
 /**
  * The conversation an item belongs to, as task markers name it: `gmail:<thread>`, `slack:<channel>:<thread or ts>`,
@@ -189,7 +193,7 @@ function decide(ev: Ev, ctx: Ctx): Settled {
     return { action: "drop", why: "a label change" };
   }
   if (ev.connection === "slack" && ev.kind === "reaction_added") {
-    const thread = ctx.marker(safe(`slack:${ev.resource}:${reactedTs(ev)}`));
+    const thread = ctx.marker(pinnedThread(ev));
     if (thread?.open) return { action: "leave", why: "Pinned in Slack; its task is already open." };
     return { action: "route", target: "owner", why: "Reacted with your task emoji in Slack.", source: c, labels: ["todo"] };
   }

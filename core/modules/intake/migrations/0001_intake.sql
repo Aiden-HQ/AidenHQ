@@ -73,6 +73,9 @@ create table proposals (key text primary key, state text not null check (state i
 -- Each delivered event's effects, written with its rows: a re-run of a batch returns them again, never new ones.
 create table deliveries (handler text not null, position text not null, effects jsonb not null, at timestamptz not null default now(), primary key (handler, position));
 
+-- A conversation a rule already filed for a teammate: one filing per conversation.
+create table routed (marker text primary key, agent text not null, at timestamptz not null default now());
+
 -- A rule Intake would not accept, with why (a teammate that can't take the sender's items): shown on Intake's page.
 create table rejections (source text primary key, key text not null, target text not null, reason text not null, at timestamptz not null default now());
 

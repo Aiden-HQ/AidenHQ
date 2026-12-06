@@ -7,7 +7,7 @@
 // The rows and the effects of one event are recorded together under its position, so a re-run of a batch (a crash
 // before the checkpoint) returns exactly the effects it returned before, which the kernel keys by position and order.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { conv, fromOwner, lowValue, matchOf, objectOf, safe, settle, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
+import { conv, fromOwner, lowValue, matchOf, objectOf, pinnedThread, settle, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
 import { asEv, base, markers, type Base } from "./store.ts";
 
 type Query = HostApi["db"]["query"];
@@ -47,7 +47,7 @@ export function itemOf(e: Delivered): Ev | undefined {
 /** The rule context for one item: the markers of its conversation (and, for a pin, of the pinned message's thread). */
 export async function contextFor(q: Query, b: Base, ev: Ev): Promise<Ctx> {
   const own = conv(ev, b);
-  const known = await markers(q, ev.connection === "slack" && ev.kind.startsWith("reaction_") ? [own, safe(`slack:${ev.resource}:${ev.id.split(":")[1] ?? ""}`)] : [own]);
+  const known = await markers(q, ev.connection === "slack" && ev.kind.startsWith("reaction_") ? [own, pinnedThread(ev)] : [own]);
   return { ...b, marker: (c) => known.get(c) };
 }
 
@@ -80,12 +80,19 @@ export async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; eff
   let judge = s.action === "judge" || s.judge === true;
   if (s.action === "route" && s.target && s.target !== "owner" && it.effects) {
     // A rule routes it to a teammate: filed at once through the kernel's keyed task writer, saying which rule routed it.
-    // A teammate's task is theirs: Intake keeps no marker on it, so a follow-up is judged.
-    out.push({ kind: "create_task", agent: s.target, ...taskText(ev, s, c), markers: [`source:${s.source ?? cv}`] });
+    // A teammate's task is theirs: Intake keeps no marker on it, so a follow-up is judged. One filing per conversation:
+    // a later message in it is judged rather than filed again.
+    const marker = `source:${s.source ?? cv}`;
+    const first = await q("insert into routed (marker, agent) values ($1, $2) on conflict do nothing returning marker", [marker, s.target]);
+    if (first.rowCount) out.push({ kind: "create_task", agent: s.target, ...taskText(ev, s, c), markers: [marker] });
+    else {
+      judge = true;
+      await q("update processed set action = 'judge' where object = $1", [objectOf(ev)]);
+    }
   } else if (s.action === "route") {
     // Code decided the owner takes it: the agent files the task as given and records it with intake_decide.
     const pin = ev.kind.startsWith("reaction_");
-    const convs = ev.connection === "slack" && ev.kind === "reaction_added" ? [cv, safe(`slack:${ev.resource}:${ev.id.split(":")[1] ?? ""}`)] : [cv];
+    const convs = ev.connection === "slack" && ev.kind === "reaction_added" ? [cv, pinnedThread(ev)] : [cv];
     await queueItem(q, { id: `route:${s.source ?? cv}`, ev, c, hint: { action: "route", target: s.target ?? "owner", marker: `source:${s.source ?? cv}`, convs, ...(s.labels ? { labels: s.labels } : {}), ...taskText(ev, s, c), author: pin ? null : (ev.author ?? null) } });
     queued = true;
   }

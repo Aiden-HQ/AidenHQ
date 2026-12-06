@@ -140,6 +140,10 @@ test("a sender rule routes to a teammate through the keyed task writer; a target
     { object: "slack:C6:1765000000.000100", action: "judge", missed: { target: "ghost", reason: "it is not on the team" } },
     { object: "slack:C7:1765000000.000100", action: "judge", missed: { target: "retired-bot", reason: "it is disabled" } },
   ]);
+  // A second message in the same conversation is judged, not filed for the teammate again.
+  const again = await batch(h, [logged("slack", "message", { resource: "C5", id: "C5:1765000001.000100", thread: "1765000000.000100", author: "U3", text: "still broken" })]);
+  expect(again.some((e) => e.kind === "create_task")).toBe(false);
+  expect(await sql(h, "select action from intake.processed where object = 'slack:C5:1765000001.000100'")).toEqual([{ action: "judge" }]);
   const [missedItem] = await sql(h, "select hint from intake.items where id = 'slack:C6:1765000000.000100'");
   expect(missedItem?.hint).toEqual({ action: "judge", rule: "page:slack|resource|C6", missed: { target: "ghost", reason: "it is not on the team" } });
 }, 60_000);

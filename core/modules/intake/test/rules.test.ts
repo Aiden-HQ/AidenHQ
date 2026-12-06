@@ -58,6 +58,9 @@ test("signals: a removed label closes, the task emoji pins, a held item is left 
   expect(conv(pin, { sources: SOURCES })).toBe("slack:pin:C2:1700000000.000100");
   expect(settle(pin, ctx())).toMatchObject({ action: "route", target: "owner", labels: ["todo"] });
   expect(settle(pin, ctx({ markers: [{ conv: "slack:C2:1700000000.000100", task: "4", key: null, author: null, open: true }] })).action).toBe("leave");
+  // An extra workspace's resource is <team>:<channel>: the pinned message's ts follows it.
+  const team: Ev = { connection: "slack", resource: "T2:C2", id: "T2:C2:1700000000.000200:reaction_added:1", kind: "reaction_added", author: "U_OWNER" };
+  expect(conv(team, { sources: SOURCES })).toBe("slack:pin:T2:C2:1700000000.000200");
   const held: Ev = { connection: "slack", resource: "C1", id: "C1:2.2", kind: "message", author: "U1", held: true };
   expect(settle(held, ctx({ rules: [owner("slack|author|U1", "route:owner")] })).action).toBe("leave");
 });
