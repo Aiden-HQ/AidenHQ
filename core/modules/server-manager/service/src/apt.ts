@@ -128,18 +128,29 @@ export function parseAptConfig(text: string): Map<string, string> {
 
 type UnattendedUpgrades = "on" | "off" | "unknown";
 
+export type TimerState = "runs" | "stopped" | "unknown";
+
+/** Whether the periodic job (`apt-daily-upgrade.timer`) can run: enabled or active. Disabled, masked or missing and not active is stopped; any other answer is unknown, never a silent skip. */
+export function timerState(enabled: { code: number; stdout: string; stderr?: string }, active: { code: number; stdout: string; stderr?: string }): TimerState {
+  const e = enabled.stdout.trim().toLowerCase(), a = active.stdout.trim().toLowerCase();
+  if ((enabled.code === 0 && e !== "") || a === "active") return "runs";
+  if (/^(disabled|masked|not-found)/.test(e) || /not[- ]?found|no such file|does not exist|could not be found/i.test(enabled.stderr ?? "") || /^(inactive|failed)/.test(a)) return "stopped";
+  return "unknown";
+}
+
 /**
  * Whether unattended upgrades are on. The effective APT setting decides (`APT::Periodic::Unattended-Upgrade "0"` is off even with the unit enabled); the unit's state is the fallback when `apt-config dump` lacks the key.
  * `systemctl is-enabled` exits 0 for an installed unit and non-zero for disabled/masked and for a missing one (empty stdout, "could not be found"/"No such file" on stderr). A missing unit is off;
  * any other non-zero is `unknown`, never `on`: a failed probe must not become a silent skip.
  */
-export function unattendedUpgrades(config: Map<string, string>, unit: { code: number; stdout: string; stderr?: string }): UnattendedUpgrades {
+export function unattendedUpgrades(config: Map<string, string>, unit: { code: number; stdout: string; stderr?: string }, timer: TimerState = "runs"): UnattendedUpgrades {
   if (config.get("APT::Periodic::Enable") === "0") return "off"; // apt's master switch: its periodic runner does nothing
   const v = config.get("APT::Periodic::Unattended-Upgrade");
-  if (v !== undefined) return Number(v) > 0 ? "on" : "off";
+  // The setting alone does nothing: the periodic job (`apt-daily-upgrade.timer`) has to be able to run it.
+  if (v !== undefined) return Number(v) > 0 ? (timer === "runs" ? "on" : timer === "stopped" ? "off" : "unknown") : "off";
   const state = unit.stdout.trim().toLowerCase();
   if (/^(disabled|masked|not-found)/.test(state)) return "off";
-  if (unit.code === 0) return state ? "on" : "unknown";
+  if (unit.code === 0) return state ? (timer === "runs" ? "on" : timer === "stopped" ? "off" : "unknown") : "unknown";
   // A missing unit is a host where this module does the patching. Only a diagnostic naming the unit as missing counts: `Failed to get unit file state ...: Access denied` is a probe that couldn't answer and stays unknown.
   if (/not[- ]?found|no such file|does not exist|could not be found/i.test(`${state} ${unit.stderr ?? ""}`)) return "off";
   return "unknown";
@@ -260,8 +271,8 @@ export const installCommand = (list: string[], simulate = false) => ["sudo", "-n
  */
 export const estimateCommand = (list: string[]) => ["sudo", "-n", "env", "LC_ALL=C", "LANG=C", "LANGUAGE=C", "DEBIAN_FRONTEND=noninteractive", ...estimateArgv(list)];
 
-/** `apt-get update`, the same two lock guards as the install so a concurrent unattended-upgrades run is waited out. */
-export const UPDATE_ARGV = ["sudo", "-n", ...LOCKED, "apt-get", "update", "-o", "DPkg::Lock::Timeout=600"];
+/** `apt-get update`, the same two lock guards as the install so a concurrent unattended-upgrades run is waited out. `Error-Mode=any`: one source that fails to refresh fails the whole refresh, so a stale index is never read as current. */
+export const UPDATE_ARGV = ["sudo", "-n", ...LOCKED, "apt-get", "update", "-o", "DPkg::Lock::Timeout=600", "-o", "APT::Update::Error-Mode=any"];
 
 interface SimLine {
   action: "install" | "upgrade" | "downgrade" | "remove";

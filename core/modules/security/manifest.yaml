@@ -133,6 +133,8 @@ agents:
         - security_audit_started
       app_auditor:
         - start_vibe_audit
+        - get_job_status
+        - get_findings
       maintainer?:
         - maintainer_config
     teammate:

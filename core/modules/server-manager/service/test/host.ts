@@ -47,6 +47,8 @@ export function fakeHost(i: { simulate?: string; estimate?: string; audit?: stri
     "cat /var/run/reboot-required.pkgs": { out: i.rebootPkgs ?? "libc6\n" },
     "dpkg-query -W": { out: i.installed ?? "libc6\t2.39-0ubuntu8.5\nopenssl\t3.0.13-0ubuntu3.4\nlinux-image-6.8.0-49-generic\t6.8.0-49.50\n" },
     "apt-config dump": { out: i.ua === "enabled" ? g("apt-config dump") : "" },
+    "systemctl is-enabled apt-daily-upgrade.timer": { out: "enabled" },
+    "systemctl is-active apt-daily-upgrade.timer": { out: "active" },
     "systemctl is-enabled unattended-upgrades": { out: i.ua ?? "disabled", code: i.uaCode, err: i.uaErr },
     "dpkg --audit": { out: i.audit ?? "", code: i.auditCode, err: i.auditErr },
     // apt's own fcntl lock, which flock cannot see: only lslocks shows it.

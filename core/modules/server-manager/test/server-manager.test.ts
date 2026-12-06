@@ -49,7 +49,7 @@ const writesOf = (w: HostWorld, task: TaskId) => w.q("select * from core.writes 
 const installs = (s: ServersWorld) => s.host.read().filter((c) => /apt-get install /.test(c.cmd));
 const FIXED = [
   /^true$/, /^cat \/etc\/os-release$/, /^apt-get -s upgrade$/, /^apt-cache policy /, /^apt-mark showhold$/, /^df -Pk \/(boot)?$/, /^cat \/proc\/sys\/kernel\/random\/boot_id$/, /^test -f \/var\/run\/reboot-required$/,
-  /^cat \/var\/run\/reboot-required\.pkgs$/, /^ubuntu-security-status /, /^systemctl (list-units|is-enabled|show) /, /^apt-config dump$/, /^uname -r$/, /^dpkg-query -W$/, /^dpkg --audit$/,
+  /^cat \/var\/run\/reboot-required\.pkgs$/, /^ubuntu-security-status /, /^systemctl (list-units|is-enabled|is-active|show) /, /^apt-config dump$/, /^uname -r$/, /^dpkg-query -W$/, /^dpkg --audit$/,
   /^sudo -n (flock -w 600 -x \/var\/lib\/dpkg\/lock-frontend )?(env (LC_ALL=C LANG=C LANGUAGE=C )?DEBIAN_FRONTEND=noninteractive apt-get|apt-get update)/, /^sudo -n lslocks /,
 ];
 
@@ -81,7 +81,7 @@ test("a maintenance run asks once and runs only fixed steps", async () => {
   // The service saw only fixed fields, and the run is on record with its outcome.
   const sent = x.seen.filter((s) => s.method === "POST" && s.path === "/runs");
   expect(sent).toHaveLength(1);
-  expect(sent[0]?.fields.sort()).toEqual(["action", "fingerprint", "hash", "id", "machine", "mode"]);
+  expect(sent[0]?.fields.sort()).toEqual(["action", "fingerprint", "hash", "id", "machine", "mode", "windowed"]);
   expect(await rows(w, "select action, mode, state, outcome->>'ok' as ok from sm.runs order by started_at")).toEqual([{ action: "patch", mode: "security", state: "done", ok: "true" }]);
   expect(await rows(w, "select pending is not null as pending from sm.reboots")).toEqual([{ pending: true }]);
 
@@ -139,6 +139,30 @@ test("the schedule offers a due slot once, never the same slot twice, and a stal
   expect(await owned()).toMatchObject({ why: expect.stringContaining("still used by vm-one") });
   const status = await call(w, agent, "server_manager_status", {});
   expect(status.result).toMatchObject({ kind: "ok", result: { servers: [{ name: "vm-one", state: "ok", pending: 3 }] } });
+});
+
+test("a security slot checked while the window is shut waits, is not checked again, and stays due", async () => {
+  const at = (plus: number) => { const t = new Date(Date.now() + plus * 60_000); return `${String(t.getUTCHours()).padStart(2, "0")}:${String(t.getUTCMinutes()).padStart(2, "0")}`; };
+  const { w, agent, x } = await setup({ machines: [{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: at(120), quiet_end: at(180), security_minutes: 15, ...ahead() }] });
+  await rows(w, "insert into sm.seen (machine, at) values ('vm-one', now() - interval '3 hours')");
+  const checks = () => x.seen.filter((s) => s.path === "/check").length;
+  expect(((await call(w, agent, "server_manager_due", {})).result as { result: Due["result"] }).result.due).toEqual([]);
+  expect(checks()).toBe(1);
+  expect(await rows(w, "select waiting, done_at from sm.slots")).toEqual([{ waiting: true, done_at: null }]);
+  // The inventory ran once; the same slot is still due but is not checked again while the window stays shut.
+  expect(((await call(w, agent, "server_manager_due", {})).result as { result: Due["result"] }).result.due).toEqual([]);
+  // Every slot is checked exactly once (a call that crossed into the next 15 minutes meets a new slot, which is its own).
+  expect(checks()).toBe((await rows(w, "select count(*)::int as n from sm.slots where waiting"))[0]?.n);
+});
+
+test("a run still being submitted is never read as cut off; a submitted run the service does not know is", async () => {
+  const { w, agent } = await setup();
+  await rows(w, "insert into sm.runs (id, machine, action, mode, state) values ('abcdef0123456789abcdef0123456789', 'vm-one', 'patch', 'security', 'running')");
+  await call(w, agent, "server_manager_status", {});
+  expect(await rows(w, "select state from sm.runs")).toEqual([{ state: "running" }]);
+  await rows(w, "update sm.runs set submitted = true");
+  await call(w, agent, "server_manager_status", {});
+  expect(await rows(w, "select state from sm.runs")).toEqual([{ state: "interrupted" }]);
 });
 
 test("a reboot deferred by a closed window keeps its pending id and host key and is offered again when a window opens", async () => {

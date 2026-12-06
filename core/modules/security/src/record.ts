@@ -15,7 +15,9 @@ async function knownRows(q: Query): Promise<Known[]> {
   return rows.map((r) => ({ target: String(r.target), package: String(r.package), version: String(r.version), vuln_id: String(r.vuln_id), present: r.present === true, outOfScope: r.out_of_scope === true }));
 }
 
-const same = (a: unknown, b: unknown): boolean => JSON.stringify(a instanceof Date ? a.toISOString().slice(0, 10) : a) === JSON.stringify(b);
+// A date column reaches the worker as an ISO timestamp, and a Date object in tests: both compare as the calendar day.
+const norm = (v: unknown): unknown => (v instanceof Date ? v.toISOString().slice(0, 10) : typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v) ? v.slice(0, 10) : v);
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(norm(a)) === JSON.stringify(norm(b));
 
 const INSERT = `insert into findings (target, package, version, vuln_id, tool, finding_id, target_kind, pkg_type, purl, locations, severity, cvss, fixed_version, fix_state, aliases, title, description, url, kev, kev_added, epss, epss_percentile, last_seen, first_seen_at)
   values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$23)`;
@@ -33,14 +35,20 @@ export async function upsertFinding(q: Query, f: Finding, o: { tool: string; cur
   if (cur.present !== true || before.some((v, i) => !same(v, material[i]))) {
     await q(
       `update findings set target_kind=$5, pkg_type=$6, purl=$7, locations=$8, severity=$9, cvss=$10, fixed_version=$11, fix_state=$12, aliases=$13, title=$14, description=$15, url=$16, kev=$17, kev_added=$18,
-         present=true, resolved_at=null, resolved_reason=null, out_of_scope_reason=null, seq=nextval('seq')
+         present=true, resolved_at=null, resolved_reason=null, out_of_scope_reason=null, seq=nextval('seq'), changed_at=now()
        where target=$1 and package=$2 and version=$3 and vuln_id=$4`,
       [f.target, f.package, f.version, f.vuln_id, f.target_kind, f.pkg_type, f.purl, f.locations, f.severity, f.cvss, f.fixed_version, f.fix_state, f.aliases, f.title, f.description, f.url, f.kev, f.kev_added],
     );
     wrote = 1;
   }
-  // EPSS moves daily: written outside the change check, like last_seen.
-  await q("update findings set epss=$5, epss_percentile=$6, last_seen=$7 where target=$1 and package=$2 and version=$3 and vuln_id=$4 and (epss is distinct from $5 or epss_percentile is distinct from $6 or last_seen is distinct from $7)", [f.target, f.package, f.version, f.vuln_id, f.epss, f.epss_percentile, now]);
+  // EPSS moves daily: written outside the change check, like last_seen, so a drift is no news. Crossing 0.1 (the handbook's "high") is: it moves the row's place in the mirror, with no announcement of its own.
+  await q(
+    `update findings set epss=$5, epss_percentile=$6, last_seen=$7,
+       seq = case when (coalesce(epss, 0) >= 0.1) <> (coalesce($5::real, 0) >= 0.1) then nextval('seq') else seq end,
+       changed_at = case when (coalesce(epss, 0) >= 0.1) <> (coalesce($5::real, 0) >= 0.1) then now() else changed_at end
+     where target=$1 and package=$2 and version=$3 and vuln_id=$4 and (epss is distinct from $5 or epss_percentile is distinct from $6 or last_seen is distinct from $7)`,
+    [f.target, f.package, f.version, f.vuln_id, f.epss, f.epss_percentile, now],
+  );
   return wrote;
 }
 
@@ -55,7 +63,7 @@ async function syncTarget(q: Query, t: { target: string; findings: Finding[]; fr
   for (const [k, r] of existing) {
     // A stale inventory settles only present rows: a row settled out of scope is revived only by a fresh clean scan.
     if (seen.has(k) || (r.present !== true && (!t.fresh || r.out_of_scope_reason === null))) continue;
-    await q("update findings set present=false, resolved_at=$5, resolved_reason=null, out_of_scope_reason=null, seq=nextval('seq') where target=$1 and package=$2 and version=$3 and vuln_id=$4", [r.target, r.package, r.version, r.vuln_id, now]);
+    await q("update findings set present=false, resolved_at=$5, resolved_reason=null, out_of_scope_reason=null, seq=nextval('seq'), changed_at=now() where target=$1 and package=$2 and version=$3 and vuln_id=$4", [r.target, r.package, r.version, r.vuln_id, now]);
     written++;
   }
   return written;
@@ -67,7 +75,7 @@ async function retire(q: Query, r: { target: string; replacement: string | null;
   for (const f of rows) {
     const key = keyOf({ package: String(f.package), version: String(f.version), vuln_id: String(f.vuln_id) });
     const reason = r.replacement === null ? r.reason : carried.has(key) ? `covered by replacement ${r.replacement}: it was scanned in this pass and reports the same package, version and vulnerability` : `gone: replacement ${r.replacement} was scanned in this pass and does not report it`;
-    await q("update findings set present=false, resolved_at=$5, resolved_reason=$6, out_of_scope_reason=$6, seq=nextval('seq') where target=$1 and package=$2 and version=$3 and vuln_id=$4", [r.target, f.package, f.version, f.vuln_id, now, reason]);
+    await q("update findings set present=false, resolved_at=$5, resolved_reason=$6, out_of_scope_reason=$6, seq=nextval('seq'), changed_at=now() where target=$1 and package=$2 and version=$3 and vuln_id=$4", [r.target, f.package, f.version, f.vuln_id, now, reason]);
   }
   return rows.length;
 }
@@ -75,7 +83,7 @@ async function retire(q: Query, r: { target: string; replacement: string | null;
 /** A verdict holds only while the finding it judged is unchanged, and a not-affected one for 30 days. */
 async function expireVerdicts(q: Query, now: Date): Promise<void> {
   await q(
-    `update findings set verdict=null, verdict_reason=null, verdict_by=null, verdict_at=null, at_severity=null, at_fixed_version=null, at_fix_state=null, at_present=null, seq=nextval('seq')
+    `update findings set verdict=null, verdict_reason=null, verdict_by=null, verdict_at=null, at_severity=null, at_fixed_version=null, at_fix_state=null, at_present=null, seq=nextval('seq'), changed_at=now()
      where verdict is not null and (severity is distinct from at_severity or fixed_version is distinct from at_fixed_version or fix_state is distinct from at_fix_state or present is distinct from at_present
        or (verdict = 'not-affected' and verdict_at < $1::timestamptz - make_interval(days => ${VERDICT_DAYS})))`,
     [now],

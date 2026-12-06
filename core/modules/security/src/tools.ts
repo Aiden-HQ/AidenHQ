@@ -43,7 +43,7 @@ export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ fi
   const reason = need(a, "reason", 2000);
   const by = ctx.call.ref?.agent ?? "unknown";
   const r = await ctx.db.query(
-    `with l as (select pg_advisory_xact_lock(hashtext('security.seq'))) update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq') from l where finding_id=$1`,
+    `with l as (select pg_advisory_xact_lock(hashtext('security.seq'))) update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq'), changed_at=now() from l where finding_id=$1`,
     [id, verdict, reason, String(by)],
   );
   if (!r.rowCount) throw new Error(`no finding ${id}`);

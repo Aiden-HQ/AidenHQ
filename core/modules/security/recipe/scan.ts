@@ -12,8 +12,10 @@ import { fetchFeed, parseFeed, type Briefing } from "./zerowire.ts";
 
 const run = promisify(execFile);
 const GRYPE_MS = 45 * 60_000;
-// The check's own deadline is 180 minutes: stop starting targets after 150, and name the rest so they stay unverified.
+// The check's own deadline is 180 minutes, counted from the process start (the database update and the feed count too): stop
+// starting targets after 150, and name the rest so they stay unverified. The last 10 minutes are for writing the result.
 const CUTOFF_MS = 150 * 60_000;
+const DEADLINE_MS = 170 * 60_000;
 
 type TargetResult = { target: string; error?: string; outOfScope?: string; commit?: string; findings?: Finding[] };
 export type Result = { finishedAt: string | null; imagesComplete: boolean; targets: TargetResult[]; zerowire: Briefing[] };
@@ -47,8 +49,9 @@ async function scanTarget(members: Batch["targets"], d: Deps, left: () => number
   return { ...base, findings: [...byKey.values()] };
 }
 
-export async function scanBatch(batch: Batch, d: Deps, briefings: Briefing[] = []): Promise<Result> {
-  const start = d.now();
+export async function scanBatch(batch: Batch, d: Deps, o: { briefings?: Briefing[]; startedAt?: number } = {}): Promise<Result> {
+  const briefings = o.briefings ?? [];
+  const start = o.startedAt ?? d.now();
   const groups = new Map<string, Batch["targets"]>();
   for (const t of batch.targets) groups.set(t.target, [...(groups.get(t.target) ?? []), t]);
   const targets: TargetResult[] = [];
@@ -57,12 +60,13 @@ export async function scanBatch(batch: Batch, d: Deps, briefings: Briefing[] = [
       targets.push({ target, error: `host could not inventory ${target}: not reached before the pass's deadline` });
       continue;
     }
-    targets.push(await scanTarget(members, d, () => 180 * 60_000 - (d.now() - start)));
+    targets.push(await scanTarget(members, d, () => DEADLINE_MS - (d.now() - start)));
   }
   return { finishedAt: batch.finishedAt ? batch.finishedAt.toISOString() : null, imagesComplete: batch.imagesComplete, targets, zerowire: briefings };
 }
 
 async function main(): Promise<void> {
+  const startedAt = Date.now();
   const env = { ...process.env, GRYPE_DB_AUTO_UPDATE: "false", GRYPE_CHECK_FOR_APP_UPDATE: "false" };
   await run("grype", ["db", "update"], { env, timeout: 20 * 60_000, maxBuffer: 16 * 1024 * 1024 });
   const batch = readSbomBatch(process.env.SBOM_DIR ?? "/sbom/current");
@@ -76,7 +80,7 @@ async function main(): Promise<void> {
       const { stdout } = await run("grype", [`sbom:${file}`, "-o", "json", "-q"], { env, timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024 });
       return JSON.parse(stdout);
     };
-    writeFileSync(process.env.OUT_FILE ?? "/aidenhq-out/result.json", JSON.stringify(await scanBatch(batch, { grype, now: Date.now }, briefings)));
+    writeFileSync(process.env.OUT_FILE ?? "/aidenhq-out/result.json", JSON.stringify(await scanBatch(batch, { grype, now: Date.now }, { briefings, startedAt })));
   } finally {
     batch.close?.();
   }

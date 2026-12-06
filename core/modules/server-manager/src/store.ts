@@ -55,7 +55,8 @@ export async function markSeen(q: Query, machine: string): Promise<void> {
 /** The records the schedule reads for one machine, as plain lookups. */
 export async function slotsOf(q: Query, machine: string): Promise<Slots> {
   const seen = (await q("select at from seen where machine = $1", [machine])).rows[0];
-  const started = (await q("select kind, slot from slots where machine = $1", [machine])).rows;
+  // A waiting slot has had its inventory check but no offer: it is still due.
+  const started = (await q("select kind, slot from slots where machine = $1 and not waiting", [machine])).rows;
   const keys = new Set(started.map((r) => `${String(r.kind)}\n${String(r.slot)}`));
   const at = seen ? asDate(seen.at) : undefined;
   return { seenAt: () => at, has: (_m, kind, slot) => keys.has(`${kind}\n${slot}`) };
@@ -64,6 +65,20 @@ export async function slotsOf(q: Query, machine: string): Promise<Slots> {
 export async function startSlot(q: Query, s: { machine: string; kind: string; slot: string }): Promise<boolean> {
   const r = await q("insert into slots (machine, kind, slot) values ($1, $2, $3) on conflict do nothing", [s.machine, s.kind, s.slot]);
   return r.rowCount === 1;
+}
+
+export async function slotWaiting(q: Query, s: { machine: string; kind: string; slot: string }): Promise<boolean> {
+  return (await q("select 1 from slots where machine = $1 and kind = $2 and slot = $3 and waiting", [s.machine, s.kind, s.slot])).rowCount === 1;
+}
+
+/** The slot's inventory check ran and its patch waits for the quiet window. */
+export async function waitSlot(q: Query, s: { machine: string; kind: string; slot: string }): Promise<void> {
+  await q("update slots set waiting = true, detail = 'checked: a security update waits for the quiet window' where machine = $1 and kind = $2 and slot = $3 and done_at is null", [s.machine, s.kind, s.slot]);
+}
+
+/** Takes a waiting slot back into play once its window is open; false when something else did. */
+export async function resumeSlot(q: Query, s: { machine: string; kind: string; slot: string }): Promise<boolean> {
+  return (await q("update slots set waiting = false, started_at = now() where machine = $1 and kind = $2 and slot = $3 and waiting", [s.machine, s.kind, s.slot])).rowCount === 1;
 }
 
 export async function finishSlot(q: Query, s: { machine: string; kind: string; slot: string }, ok: boolean, detail: string): Promise<void> {
@@ -114,19 +129,26 @@ export interface RunRow {
   slot: string | null;
   state: string;
   outcome: Row | null;
+  submitted: boolean;
+  /** Seconds since the run was recorded. */
+  age_s: number;
 }
 
 const asRun = (r: Row): RunRow => ({
   id: String(r.id), machine: String(r.machine), action: r.action === "reboot" ? "reboot" : "patch", mode: typeof r.mode === "string" ? r.mode : null,
-  slot: typeof r.slot === "string" ? r.slot : null, state: String(r.state), outcome: asRow(r.outcome),
+  slot: typeof r.slot === "string" ? r.slot : null, state: String(r.state), outcome: asRow(r.outcome), submitted: r.submitted === true, age_s: Number(r.age_s ?? 0),
 });
 
 export async function putRun(q: Query, r: { id: string; machine: string; action: string; mode: string | null; slot: string | null }): Promise<void> {
   await q("insert into runs (id, machine, action, mode, slot, state) values ($1, $2, $3, $4, $5, 'running') on conflict do nothing", [r.id, r.machine, r.action, r.mode, r.slot]);
 }
 
+export async function markSubmitted(q: Query, id: string): Promise<void> {
+  await q("update runs set submitted = true where id = $1", [id]);
+}
+
 export async function getRun(q: Query, id: string): Promise<RunRow | undefined> {
-  const r = (await q("select id, machine, action, mode, slot, state, outcome from runs where id = $1", [id])).rows[0];
+  const r = (await q("select id, machine, action, mode, slot, state, outcome, submitted, extract(epoch from now() - started_at) as age_s from runs where id = $1", [id])).rows[0];
   return r ? asRun(r) : undefined;
 }
 
@@ -137,11 +159,11 @@ export async function finishRun(q: Query, id: string, state: "done" | "interrupt
 }
 
 export async function runningRuns(q: Query): Promise<RunRow[]> {
-  return (await q("select id, machine, action, mode, slot, state, outcome from runs where state = 'running' order by started_at")).rows.map(asRun);
+  return (await q("select id, machine, action, mode, slot, state, outcome, submitted, extract(epoch from now() - started_at) as age_s from runs where state = 'running' order by started_at")).rows.map(asRun);
 }
 
 /** The latest run per machine, for the status answer. */
 export async function lastRuns(q: Query): Promise<(RunRow & { finished_at: Date | null })[]> {
-  const { rows } = await q("select distinct on (machine) id, machine, action, mode, slot, state, outcome, finished_at from runs order by machine, started_at desc");
+  const { rows } = await q("select distinct on (machine) id, machine, action, mode, slot, state, outcome, submitted, extract(epoch from now() - started_at) as age_s, finished_at from runs order by machine, started_at desc");
   return rows.map((r) => ({ ...asRun(r), finished_at: r.finished_at === null ? null : asDate(r.finished_at) }));
 }

@@ -28,6 +28,8 @@ create table slots (
   done_at timestamptz,
   ok boolean,
   detail text,
+  -- A security slot whose inventory check ran while the quiet window was shut: still due, and not checked again until the window opens.
+  waiting boolean not null default false,
   primary key (machine, kind, slot)
 );
 
@@ -47,6 +49,8 @@ create table runs (
   action text not null check (action in ('patch', 'reboot')),
   mode text,
   slot text,
+  -- Set once the service accepted the run: a run not yet submitted is never read as cut off.
+  submitted boolean not null default false,
   state text not null check (state in ('running', 'done', 'interrupted')),
   started_at timestamptz not null default now(),
   finished_at timestamptz,

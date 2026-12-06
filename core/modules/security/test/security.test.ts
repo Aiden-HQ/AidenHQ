@@ -63,7 +63,7 @@ test("a scan files one fix task per new finding", async () => {
 
 test("security replay twice changes nothing", async () => {
   h = await securityWorld();
-  const scan = result([finding(), finding({ package: "zlib", vuln_id: "CVE-2026-0002", finding_id: "f2" })]);
+  const scan = result([finding({ kev: true, kev_added: "2026-11-02" }), finding({ package: "zlib", vuln_id: "CVE-2026-0002", finding_id: "f2" })]);
   await tool(h, "security_record_scan", { result: scan });
   const before = await rows(h, "select finding_id, seq from mod_security.findings order by finding_id");
   expect(await tool(h, "security_record_scan", { result: scan })).toEqual({ ok: { written: 0, failure: null, notes: 0 } });
@@ -71,8 +71,12 @@ test("security replay twice changes nothing", async () => {
   // Nothing was written, so nothing wakes Security Watch a second time.
   expect(await events(h)).toBe(1);
   // A new EPSS score and a later sighting move no row's place in the feed.
-  await tool(h, "security_record_scan", { result: result([finding({ epss: 0.5, epss_percentile: 0.9 }), finding({ package: "zlib", vuln_id: "CVE-2026-0002", finding_id: "f2" })]) });
-  expect(await rows(h, "select finding_id, seq, epss from mod_security.findings order by finding_id")).toEqual([{ finding_id: "f1", seq: before[0]?.seq, epss: 0.5 }, { finding_id: "f2", seq: before[1]?.seq, epss: null }]);
+  await tool(h, "security_record_scan", { result: result([finding({ kev: true, kev_added: "2026-11-02", epss: 0.05, epss_percentile: 0.5 }), finding({ package: "zlib", vuln_id: "CVE-2026-0002", finding_id: "f2" })]) });
+  expect(await rows(h, "select finding_id, seq, epss from mod_security.findings order by finding_id")).toEqual([{ finding_id: "f1", seq: before[0]?.seq, epss: 0.05 }, { finding_id: "f2", seq: before[1]?.seq, epss: null }]);
+  // Crossing 0.1 is news for the mirror (the handbook's "high"): the row moves, with nothing else changed.
+  await tool(h, "security_record_scan", { result: result([finding({ kev: true, kev_added: "2026-11-02", epss: 0.2, epss_percentile: 0.9 }), finding({ package: "zlib", vuln_id: "CVE-2026-0002", finding_id: "f2" })]) });
+  const [after] = await rows(h, "select seq > $$" + String(before[0]?.seq) + "$$::bigint as moved from mod_security.findings where finding_id = 'f1'");
+  expect(after).toEqual({ moved: true });
 });
 
 test("a finding that clears is resolved, one that comes back is present again, and a verdict lapses when the finding changes", async () => {
@@ -175,16 +179,18 @@ test("the App Auditor step collects finished audits, names one repo to start, an
   h = await securityWorld();
   const pool = h.db.owner.pool;
   await pool.query("set search_path to mod_security");
-  const q = (sql: string, params: unknown[] = []) => pool.query(sql, params).then((r) => ({ rows: r.rows, rowCount: r.rowCount ?? 0 }));
+  // Rows cross the worker RPC as JSON: a timestamp is an ISO string there.
+  const q = (sql: string, params: unknown[] = []) => pool.query(sql, params).then((r) => ({ rows: r.rows.map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]))), rowCount: r.rowCount ?? 0 }));
   const { auditStep, auditorRows } = await import("../src/auditor.ts");
   const calls: string[] = [];
   let status = "running";
   let readable = true;
   const call = async (tool: string, args: Record<string, unknown>): Promise<unknown> => {
     calls.push(`${tool}:${String(args.job_id)}`);
-    if (tool === "get_job_status") return { content: [{ type: "text", text: JSON.stringify({ status }) }] };
-    if (!readable) return { isError: true, content: [{ type: "text", text: "try later" }] };
-    return { structuredContent: { result: { findings: [{ id: "A1", severity: "P1", title: "Open redirect", component: "login", description: "d", impact: "i", remediation: "r", location: "src/login.ts:4" }, { severity: "P0" }] } } };
+    // The host answers { kind: "ok", result }, with the vendor's payload as structured content or JSON text.
+    if (tool === "get_job_status") return { kind: "ok", result: JSON.stringify({ status }) };
+    if (!readable) return { kind: "ok", result: "try later" };
+    return { kind: "ok", result: { findings: [{ id: "A1", severity: "P1", title: "Open redirect", component: "login", description: "d", impact: "i", remediation: "r", location: "src/login.ts:4" }, { severity: "P0" }] } };
   };
   const apps = [{ name: "notes", repo: "fleet/notes" }, { name: "notes-copy", repo: "fleet/notes" }, { name: "crm", repo: "fleet/crm" }, { name: "theirs", repo: "other/app" }];
   const t0 = new Date("2026-12-06T10:00:00Z");

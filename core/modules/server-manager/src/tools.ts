@@ -31,6 +31,19 @@ function ownerOnly(ctx: HostApi): void {
   if (ctx.call.ref) throw new Error("this action is the owner's: it is taken from the Servers page, and no agent may take it");
 }
 
+/** Bounds one slow step: a check that outlasts its share of the call's budget fails on its own, so one server never holds the rest of the fleet. */
+async function bounded<T>(ms: number, what: string, fn: () => Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([fn(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} took longer than ${Math.round(ms / 1000)} s`)), ms); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** One machine's share of what is left of the call's budget, never more than two minutes and never less than ten seconds. */
+const shareOf = (ctx: HostApi, machinesLeft: number): number => Math.max(10_000, Math.min(120_000, (ctx.call.deadline() - Date.now() - 10_000) / Math.max(1, machinesLeft)));
+
 /** One machine's live check, recorded as its status row. Failure is a result, never a throw. */
 async function checkOne(ctx: HostApi, m: Machine, refresh: boolean): Promise<Row> {
   const r = ok(await svc(ctx, "POST", "/check", { name: m.name, refresh }), `checking ${m.name}`);
@@ -71,6 +84,8 @@ async function settle(ctx: HostApi, run: db.RunRow, outcome: Row): Promise<void>
 /** Asks the service about every run still marked running and records the ones that finished. */
 async function syncRuns(ctx: HostApi): Promise<void> {
   for (const run of await db.runningRuns(ctx.db.query)) {
+    // A run still being submitted is the service's to answer after the POST returns: only a submitted run it does not know was cut off, and one never submitted is given ten minutes.
+    if (!run.submitted && run.age_s < 600) continue;
     const r = await svc(ctx, "GET", `/runs/${run.id}`);
     if (r.body.state === "done" && isMap(r.body.outcome)) await settle(ctx, run, r.body.outcome);
     else if (r.body.state === "interrupted" || r.status === 404) await db.finishRun(ctx.db.query, run.id, "interrupted", null);
@@ -122,7 +137,13 @@ const check = async (input: unknown, ctx: HostApi): Promise<Row> => {
   const list = f.machines.filter((m) => m.enabled && (!name || m.name === name));
   if (name && !list.length) return { problem: `no enabled machine called ${name}` };
   const checked: Row[] = [];
-  for (const m of list) checked.push(shown(m, await checkOne(ctx, m, false)));
+  for (const [i, m] of list.entries()) {
+    try {
+      checked.push(shown(m, await bounded(shareOf(ctx, list.length - i), `checking ${m.name}`, () => checkOne(ctx, m, false))));
+    } catch (e) {
+      checked.push({ name: m.name, state: "failed", detail: e instanceof Error ? e.message.slice(0, 300) : "the check failed" });
+    }
+  }
   return { checked };
 };
 
@@ -135,13 +156,25 @@ const due = async (_input: unknown, ctx: HostApi): Promise<Row> => {
   const now = new Date();
   const items: Row[] = [];
   const notes: string[] = [];
-  for (const m of f.machines) {
-    if (!m.enabled) continue;
+  const listed = f.machines.filter((m) => m.enabled);
+  for (const [i, m] of listed.entries()) {
     await db.markSeen(q, m.name);
     const slot = dueFor(m, now, f.timeZone, await db.slotsOf(q, m.name));
-    if (slot && (await db.startSlot(q, slot))) {
+    const inWin = inWindow(m.quiet_start, m.quiet_end, now, f.timeZone);
+    // A security slot already checked while the window was shut stays due, and is not checked again until the window opens.
+    const waiting = slot ? await db.slotWaiting(q, slot) : false;
+    const claimed = slot && !(waiting && !inWin) ? await (waiting ? db.resumeSlot(q, slot) : db.startSlot(q, slot)) : false;
+    if (slot && claimed) {
       const prior = (await db.allStatus(q)).find((e) => e.machine === m.name)?.row.state;
-      const r = await checkOne(ctx, m, true);
+      let r: Row;
+      try {
+        r = await bounded(shareOf(ctx, listed.length - i), `the scheduled check of ${m.name}`, () => checkOne(ctx, m, true));
+      } catch (e) {
+        // One server's slow or failing refresh does not stop the fleet or strand its slot: the slot is released and tried again next tick.
+        await db.releaseSlot(q, slot);
+        notes.push(`${m.name}: the scheduled check did not finish: ${e instanceof Error ? e.message.slice(0, 200) : "it failed"}.`);
+        continue;
+      }
       const row = isMap(r.row) ? r.row : {};
       if (r.ok !== true) {
         // A weekly pass is tried again next tick; an hourly slot just waits for the next. A new failure is told once.
@@ -153,12 +186,9 @@ const due = async (_input: unknown, ctx: HostApi): Promise<Row> => {
         const planned = isMap(r.plan) ? r.plan[slot.kind] : undefined;
         const plan: Row = isMap(planned) ? planned : {};
         const count = typeof plan.count === "number" ? plan.count : 0;
-        const inWin = inWindow(m.quiet_start, m.quiet_end, now, f.timeZone);
-        const why = !count ? "nothing to install"
-          : readout.unattended_upgrades === true ? "unattended-upgrades patches this host"
-          : slot.kind === "security" && !inWin ? `${count} security update(s) wait for the quiet window`
-          : "";
+        const why = !count ? "nothing to install" : readout.unattended_upgrades === true ? "unattended-upgrades patches this host" : "";
         if (why) await db.finishSlot(q, slot, true, `checked: ${why}`);
+        else if (slot.kind === "security" && !inWin) await db.waitSlot(q, slot);
         else if (typeof r.fingerprint !== "string") await db.finishSlot(q, slot, false, "checked: the host presented no key to bind a run to");
         else items.push({ action: "maintenance_run", machine: m.name, run: { machine: m.name, action: "patch", mode: slot.kind, hash: plan.hash, fingerprint: r.fingerprint, slot: `${slot.kind}|${slot.slot}` }, count });
       }
@@ -202,11 +232,12 @@ const maintenanceRun = async (input: unknown, ctx: HostApi): Promise<Row> => {
     ...(str(arg(input, "hash")) ? { hash: str(arg(input, "hash")) } : {}),
     ...(str(arg(input, "fingerprint")) ? { fingerprint: str(arg(input, "fingerprint")) } : {}),
     ...(str(arg(input, "pending_id")) ? { pending_id: str(arg(input, "pending_id")) } : {}),
-    // A slot the schedule offered for a security patch installs only inside the quiet window.
-    ...(slot?.startsWith("security|") ? { windowed: true } : {}),
+    // An agent's security patch installs only inside the quiet window, whatever slot it names; the owner's own action (no attempt) is not held to it.
+    ...(ctx.call.ref && action === "patch" && mode === "security" ? { windowed: true } : {}),
   };
   await db.putRun(q, { id, machine, action, mode: action === "patch" ? (mode ?? null) : null, slot });
   let r = ok(await svc(ctx, "POST", "/runs", body), `starting the ${action} on ${machine}`);
+  await db.markSubmitted(q, id);
   const pollBound = Math.min(ctx.call.deadline() - WAIT_MARGIN_MS, Date.now() + WAIT_MAX_MS);
   while (r.state === "running" && Date.now() + POLL_MS < pollBound) {
     await new Promise((done) => setTimeout(done, POLL_MS));

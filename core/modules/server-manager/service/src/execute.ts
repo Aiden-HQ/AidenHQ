@@ -13,6 +13,8 @@ interface PatchRequest {
   mode: "security" | "full";
   fingerprint: string;
   hash?: string;
+  /** Asked once more just before the install starts, after the refresh and any lock wait: false defers the run, so a window that closed meanwhile is never installed into. */
+  windowOpen?: () => boolean;
 }
 
 /** The record one run is judged against: the set this run derived from the host, checked again by the simulation. */
@@ -155,6 +157,7 @@ export async function runPatch(c: Connection, machine: Machine, req: PatchReques
     if (!verdict.ok) return { ...base, detail: verdict.reason, refused: verdict.code };
     // When unattended-upgrades patches this host, the module stays out of its way: refreshing and reading is harmless but installing would race it. A clean outcome, not a failure: waking the agent hourly to say the host looks after itself would be noise.
     if (readout.unattended_upgrades) return { ...base, ok: true, unattended_upgrades: true, held: readout.holds, detail: `unattended-upgrades is on for this host, and it was left to do the work: this run installed nothing, so the two never race. Turn it off on the host if this module should patch it instead.` };
+    if (req.windowOpen && !req.windowOpen()) return { ...base, detail: "the quiet window closed while the refresh and the simulation ran: the install is deferred, and nothing was installed", refused: "deferred" };
     // Units are read with start times *before* the install, so a maintainer script's restart shows as a moved start; reading both sides afterwards would report no change.
     const beforeUnits = readout.services;
     const beforeStarts = await startTimes(c, beforeUnits);

@@ -34,24 +34,22 @@ test("runner registers for a listed repo and is removed when unlisted", async ()
   const first = await sync(h, delivered);
   // The same delivery again (a crash before the checkpoint) returns the same requests.
   expect(await sync(h, delivered)).toEqual(first);
-  expect(first.map((e) => e.args)).toEqual([
-    { org: "aidenhq-alpha", runner_group: "aidenhq" },
-    { org: "Aiden-HQ", runner_group: "aidenhq" },
-    { org: "other-org", runner_group: "aidenhq" },
-  ]);
+  // The fleet org joins its Default group; another org's runners register only into the restricted group.
+  expect(first.map((e) => e.args)).toEqual([{ org: "aidenhq-alpha" }, { org: "Aiden-HQ", runner_group: "aidenhq" }, { org: "other-org", runner_group: "aidenhq" }]);
   expect(first.every((e) => e.kind === "call" && e.connection === "github" && e.tool === "runner_registration_token")).toBe(true);
   expect(await runners(h)).toEqual([
     { org: "Aiden-HQ", state: "requested" },
     { org: "aidenhq-alpha", state: "requested" },
     { org: "other-org", state: "requested" },
   ]);
-  // Asked once per org: a second settings change with the same list asks for nothing.
-  expect(await sync(h)).toEqual([]);
-  expect(await plan(h)).toMatchObject({ slots: 2, group: "aidenhq" });
+  // A token lasts an hour: the next CI setting change asks for fresh ones, while a change to another module's setting asks for nothing.
+  expect((await sync(h)).length).toBe(3);
+  expect(await sync(h, { ...changed(), body: { subjects: ["timezone"] } })).toEqual([]);
+  expect(await plan(h)).toMatchObject({ slots: 2, group: "aidenhq", waiting: [] });
 
-  // Unlisting a repo's org removes its registration and asks for nothing.
+  // Unlisting a repo's org removes its registration and asks for nothing new for it.
   h.settings.ci_runner_repos = "Aiden-HQ/AidenHQ";
-  expect(await sync(h)).toEqual([]);
+  expect((await sync(h)).map((e) => e.args.org)).toEqual(["aidenhq-alpha", "Aiden-HQ"]);
   expect(await runners(h)).toEqual([
     { org: "Aiden-HQ", state: "requested" },
     { org: "aidenhq-alpha", state: "requested" },
@@ -67,6 +65,15 @@ test("runner registers for a listed repo and is removed when unlisted", async ()
   expect((await sync(h)).map((e) => e.args.org)).toEqual(["aidenhq-alpha", "other-org"]);
   // No row holds a token, only the org and the state.
   expect(Object.keys((await runners(h))[0] ?? {})).toEqual(["org", "state"]);
+});
+
+test("another org's runners wait for their restricted group and are never registered into a Default group", async () => {
+  h = await ciWorld({ ci_runners: 1, ci_runner_repos: "other-org/app", ci_org_runner_group: "", github_fleet_org: "aidenhq-alpha" });
+  expect((await sync(h)).map((e) => e.args)).toEqual([{ org: "aidenhq-alpha" }]);
+  expect(await plan(h)).toMatchObject({ waiting: ["other-org"] });
+  h.settings.ci_org_runner_group = "restricted";
+  expect((await sync(h)).map((e) => e.args)).toEqual([{ org: "aidenhq-alpha" }, { org: "other-org", runner_group: "restricted" }]);
+  expect(await plan(h)).toMatchObject({ waiting: [] });
 });
 
 test("the ci module is official, off the default bundle, and its manifest has no unfinished port step", () => {

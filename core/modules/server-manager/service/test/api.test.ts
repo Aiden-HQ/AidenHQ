@@ -12,6 +12,9 @@ import { KeyFiles } from "../src/keys.ts";
 import { fakeHost, KEY, PIN, REBOOT_STATE } from "./host.ts";
 import { pendingId } from "../src/reboot.ts";
 import { listHash } from "../src/apt.ts";
+import { readMachines } from "../src/config.ts";
+import { runPatch } from "../src/execute.ts";
+import { withConnection } from "../src/ssh.ts";
 
 type Host = ReturnType<typeof fakeHost>;
 const ONE = { name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key" };
@@ -187,6 +190,19 @@ test("a scheduled security patch rechecks the quiet window when it runs, and is 
   assert.equal(realInstalls(h).length, 0);
   // The owner's own patch (not windowed) is not held to the window.
   assert.equal((await s.run({ action: "patch", mode: "security" })).outcome.ok, true);
+});
+
+test("a window that closes after the refresh and before the install defers the install", async () => {
+  const h = fakeHost();
+  const keys = new KeyFiles(join(h.root, "data"));
+  keys.set("vm-one-key", KEY);
+  const m = readMachines(JSON.stringify([ONE])).machines[0]!;
+  const target = { name: m.name, address: m.address, port: m.port, user: m.user, key: m.key, expected_fingerprint: "" };
+  const out = await withConnection(h.transport, target, keys.keysFor(m.key), (c, pin) => runPatch(c, m, { mode: "security", fingerprint: pin.fingerprint, windowOpen: () => false }));
+  assert.equal(out.refused, "deferred");
+  assert.equal(out.ok, false);
+  assert.equal(realInstalls(h).length, 0);
+  assert.ok(h.read().some((c) => /apt-get update/.test(c.cmd)), "the refresh did run first");
 });
 
 test("a patch that names another host key refuses before anything is installed", async () => {

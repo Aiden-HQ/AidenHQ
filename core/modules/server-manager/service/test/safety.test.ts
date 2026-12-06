@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   classify, diskVerdict, downloadEstimate, estimateArgv, estimateCommand, exactList, installArgv, installCommand, listHash, LOCKED, neededGb, parseAptConfig, parseHolds,
-  parseOsRelease, parsePolicy, parseSimulatedUpgrade, parseSimulation, releaseJumps, simulationProblems, unattendedUpgrades, word, UPDATE_ARGV,
+  parseOsRelease, parsePolicy, parseSimulatedUpgrade, parseSimulation, releaseJumps, simulationProblems, timerState, unattendedUpgrades, word, UPDATE_ARGV,
 } from "../src/apt.ts";
 import { hashOf, serviceChange, startSeconds, verifyPatch, installedFrom, DPKG_AUDIT } from "../src/execute.ts";
 import { inWindow } from "../src/clock.ts";
@@ -96,7 +96,7 @@ test("the exact argv: install --only-upgrade -y name=version…, never upgrade o
   assert.ok(!estHost.includes("flock"), "the estimate takes no lock: planning must not wait out a running patch");
   for (const word of ["LC_ALL=C", "LANG=C", "LANGUAGE=C", "DEBIAN_FRONTEND=noninteractive"]) assert.ok(estHost.includes(word), `the estimate pins ${word}`);
   assert.deepEqual(estHost.slice(estHost.indexOf("apt-get")), estimateArgv(["libc6=2.39-0ubuntu8.5"]), "the estimate's core words are the install's, with --print-uris");
-  assert.deepEqual(UPDATE_ARGV, ["sudo", "-n", "flock", "-w", "600", "-x", "/var/lib/dpkg/lock-frontend", "apt-get", "update", "-o", "DPkg::Lock::Timeout=600"], "the refresh waits out the lock too ()");
+  assert.deepEqual(UPDATE_ARGV, ["sudo", "-n", "flock", "-w", "600", "-x", "/var/lib/dpkg/lock-frontend", "apt-get", "update", "-o", "DPkg::Lock::Timeout=600", "-o", "APT::Update::Error-Mode=any"], "the refresh waits out the lock too, and one failing source fails the whole refresh");
 });
 
 test("the -s simulation is parsed for anything outside the list: an add, a remove, a downgrade and a stray upgrade all refuse", () => {
@@ -328,4 +328,16 @@ test("the quiet window is read on the owner's wall clock, and a window that wrap
   assert.equal(inWindow("23:00", "01:00", at("2026-11-28T01:00:00Z"), "UTC"), false);
   // The same instant in another zone: 03:30 UTC is 08:30 in Dubai, outside a 03:00–05:00 window.
   assert.equal(inWindow("03:00", "05:00", at("2026-11-27T03:30:00Z"), "Asia/Dubai"), false);
+});
+
+test("the periodic setting counts only while its timer can run: a stopped timer is off, an unanswered probe unknown", () => {
+  const on = new Map([["APT::Periodic::Unattended-Upgrade", "1"]]);
+  const ok = { code: 0, stdout: "enabled" };
+  assert.equal(unattendedUpgrades(on, ok, timerState(ok, { code: 0, stdout: "active" })), "on");
+  assert.equal(timerState({ code: 1, stdout: "disabled" }, { code: 0, stdout: "active" }), "runs", "a timer that is active runs even if not enabled");
+  assert.equal(unattendedUpgrades(on, ok, timerState({ code: 1, stdout: "disabled" }, { code: 3, stdout: "inactive" })), "off", "the setting is 1 but nothing runs it");
+  assert.equal(unattendedUpgrades(on, ok, timerState({ code: 1, stdout: "masked" }, { code: 3, stdout: "inactive" })), "off");
+  assert.equal(timerState({ code: 1, stdout: "", stderr: "Failed to get unit file state for apt-daily-upgrade.timer: No such file or directory" }, { code: 4, stdout: "inactive" }), "stopped");
+  assert.equal(unattendedUpgrades(on, ok, timerState({ code: 1, stdout: "", stderr: "Failed to connect to bus" }, { code: 1, stdout: "" })), "unknown");
+  assert.equal(unattendedUpgrades(new Map(), ok, "stopped"), "off", "the unit fallback needs the timer too");
 });

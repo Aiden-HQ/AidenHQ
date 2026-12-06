@@ -20,7 +20,17 @@ const text = (v: unknown): string => (typeof v === "string" ? v : "");
 const clip = (s: string, n: number): string | null => (s ? s.slice(0, n) : null);
 
 /** A tool answer's body: structured content, JSON text, or the value itself. */
-export function bodyOf(v: unknown): Record<string, unknown> {
+export function bodyOf(raw: unknown): Record<string, unknown> {
+  // The host answers a tool call as { kind: "ok", result }; the vendor payload is the result, structured or as JSON text.
+  const v = isMap(raw) && raw.kind === "ok" && "result" in raw ? raw.result : raw;
+  if (typeof v === "string") {
+    try {
+      const parsed: unknown = JSON.parse(v);
+      return isMap(parsed) ? parsed : { text: v };
+    } catch {
+      return { text: v };
+    }
+  }
   if (!isMap(v)) return {};
   if (isMap(v.structuredContent)) return isMap(v.structuredContent.result) ? v.structuredContent.result : v.structuredContent;
   const first = Array.isArray(v.content) ? v.content[0] : undefined;
@@ -86,7 +96,9 @@ export async function auditStep(q: Query, call: Call, o: { apps: App[]; org: str
       }
       continue;
     }
-    const last = Math.max(st?.done_at instanceof Date ? st.done_at.getTime() : 0, st?.failed_at instanceof Date ? st.failed_at.getTime() : 0);
+    // A timestamp arrives over the worker RPC as an ISO string.
+    const ms = (v: unknown): number => (typeof v === "string" || v instanceof Date ? (Number.isFinite(new Date(v).getTime()) ? new Date(v).getTime() : 0) : 0);
+    const last = Math.max(ms(st?.done_at), ms(st?.failed_at));
     if (out.due.length || now.getTime() - last < WEEK) continue;
     out.due.push(app.repo);
   }

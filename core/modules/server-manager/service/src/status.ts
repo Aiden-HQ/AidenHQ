@@ -1,5 +1,5 @@
 // One sanitized status row per server. The row carries no key, address, user name or package list. The read half lives here too: the fixed argument lists run on a host to answer the status questions, and the pure function turning one read pass into a row; nothing a caller sends becomes argv.
-import { detect, parseAptConfig, parseOsRelease, parseSimulatedUpgrade, readoutFrom, unattendedUpgrades, type OsRelease, type Readout } from "./apt.ts";
+import { detect, parseAptConfig, timerState, parseOsRelease, parseSimulatedUpgrade, readoutFrom, unattendedUpgrades, type OsRelease, type Readout } from "./apt.ts";
 import type { Machine } from "./config.ts";
 import type { Connection, ExecResult } from "./ssh.ts";
 
@@ -30,6 +30,8 @@ export const READ = {
   rebootFlag: ["test", "-f", "/var/run/reboot-required"],
   rebootPkgs: ["cat", "/var/run/reboot-required.pkgs"],
   unattendedUnit: ["systemctl", "is-enabled", "unattended-upgrades"],
+  timerEnabled: ["systemctl", "is-enabled", "apt-daily-upgrade.timer"],
+  timerActive: ["systemctl", "is-active", "apt-daily-upgrade.timer"],
   aptConfig: ["apt-config", "dump"],
   // The ESM-apps packages the suite test cannot see; not on every host, so a missing tool is simply no answer.
   securityStatus: ["ubuntu-security-status", "--format", "json"],
@@ -111,7 +113,8 @@ export async function readFacts(c: Connection, o: { state: boolean }): Promise<F
   // The effective setting decides: `apt-config dump` shows what APT will do after every drop-in. `systemctl is-enabled` is only the fallback and its exit status is read with its words: enabled is 0, disabled/masked/not-found are non-zero, an absent unit (empty stdout, "not found") is off; any other failure stays unknown, never a false "on".
   const aptConfig = await c.exec([...READ.aptConfig]);
   const unattendedProbe = await c.probe([...READ.unattendedUnit]);
-  return { ...facts, state: { units: units.stdout, rebootPkgs: rebootPkgs.code === 0 ? rebootPkgs.stdout : "", unattended: unattendedUpgrades(parseAptConfig(aptConfig.stdout), unattendedProbe), unattendedProbe } };
+  const timer = timerState(await c.probe([...READ.timerEnabled]), await c.probe([...READ.timerActive]));
+  return { ...facts, state: { units: units.stdout, rebootPkgs: rebootPkgs.code === 0 ? rebootPkgs.stdout : "", unattended: unattendedUpgrades(parseAptConfig(aptConfig.stdout), unattendedProbe, timer), unattendedProbe } };
 }
 
 /** The one reading of a pass: what is upgradable (and which of it is security), the services, disk, boot ID and the reboot and unattended-upgrades answers. A pass without `state` reports unattended-upgrades off. */

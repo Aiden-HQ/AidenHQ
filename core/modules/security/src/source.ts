@@ -105,7 +105,7 @@ export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Prom
     const after = Number(repair ? (typeof repair.page === "string" ? repair.page : "0") : token);
     if (!Number.isFinite(after) || !Number.isFinite(Number(token)) || Number(token) > (await latest(ctx.db.query))) return { cursorInvalid: true };
     const { all, more } = await since(ctx.db.query, after);
-    const items = all.map((r) => (r._t === "zerowire" ? { at: iso(r.published ?? new Date()), table: "zerowire_entry", row: zerowireRow(r) } : { at: iso(r.last_seen), table: "finding", row: findingRow(r) }));
+    const items = all.map((r) => (r._t === "zerowire" ? { at: iso(r.published ?? new Date()), table: "zerowire_entry", row: zerowireRow(r) } : { at: iso(r.changed_at), table: "finding", row: findingRow(r) }));
     const lastSeq = all.length ? String(Number(all[all.length - 1]?.seq)) : String(after);
     if (repair) {
       const since = typeof repair.since === "string" ? repair.since : "";
