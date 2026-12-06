@@ -129,6 +129,33 @@ jobs:
             ~/go/pkg/mod
           key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod') }}
 
+  # core's flow tests on real Postgres 18 (core/compose.dev.yaml, the one image pin), only when the plan selected the `core`
+  # suite. Runs PR code with no token or secret, like `suites`.
+  core-pg:
+    needs: checks
+    if: contains(needs.checks.outputs.suites, '"name":"core"')
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: bun
+        uses: ./.github/actions/bun
+        with:
+          cache: core-pg
+      - run: docker compose -f core/compose.dev.yaml up -d --wait
+      - run: cd core && bun install --frozen-lockfile --ignore-scripts && bun run test
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ steps.bun.outputs.key }}
+
   # The plan the jobs below wait for, kept to fast steps (~10-15 s): the suites to test, the images to scan and where the
   # heavy jobs run. Which images this change could alter: each Dockerfile it changes, or whose directory gets a changed
   # dependency manifest or lockfile. Every one is listed, whatever its FROM: a FROM that can't be resolved fails the
@@ -496,7 +523,7 @@ jobs:
     # No check from a run that judged nothing: a cancelled run's jobs are `cancelled`, not failed, and its aggregate would turn
     # that into a red check on the head. A run with a failed job is not cancelled and still posts `failure`.
     if: ${{ !cancelled() }}
-    needs: [checks, policy, promtool, suites, reviewer-eval, image-scan]
+    needs: [checks, policy, promtool, suites, core-pg, reviewer-eval, image-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -525,7 +552,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.promtool, .suites, .["reviewer-eval"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
+          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.promtool, .suites, .["core-pg"], .["reviewer-eval"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
       # A fork's PR gets no eval key, so its reviewer-eval is skipped: one that changes the reviewer's code fails here until
       # the maintainer pushes its branch to this repo, where the eval runs.
       - if: needs.checks.outputs.eval == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
