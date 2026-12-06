@@ -5,7 +5,7 @@ import type { Tx } from "../store/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
 import type { ModuleFacts } from "./catalog.ts";
 import { classifySave, shapeProblem, subjectKey, type ClassifyInput, type Rating, type Subject } from "./decide.ts";
-import type { KindCtx, SettingsPorts } from "./kinds.ts";
+import { rowTier, type KindCtx, type SettingsPorts } from "./kinds.ts";
 import { current, effectiveAfter, lockSubjects, parseChanges, save, type Change, type Saved, type SaveRefusal, type Via } from "./revisions.ts";
 
 type Effective = { key: string; before: unknown; after: unknown };
@@ -52,9 +52,10 @@ async function effectiveChange(tx: Tx, ws: WorkspaceId, changes: Change[], ctx: 
     const after = effectiveAfter(c.subject, c.value, locked, ctx.catalog);
     const s = c.subject;
     const decl = s.kind === "setting" ? ctx.catalog.decl(s.key)?.decl : undefined;
-    const facts = s.kind === "module" ? modules.find((m) => m.name === s.module) : undefined;
+    // A module installed but not yet loaded is rated by its row's tier: third-party code is never rated as official.
+    const tier = s.kind === "module" ? (modules.find((m) => m.name === s.module)?.tier ?? (await rowTier(tx, ws, s.module))) : undefined;
     const dropsSafeguard = s.kind === "module" && closureOf(s.module, modules, enabled).some((m) => m.safeguard);
-    inputs.push({ subject: s, before: before.value, after, dropsSafeguard, ...(decl ? { decl } : {}), ...(facts ? { tier: facts.tier } : {}), ...(selfAgent ? { selfAgent } : {}) });
+    inputs.push({ subject: s, before: before.value, after, dropsSafeguard, ...(decl ? { decl } : {}), ...(tier ? { tier } : {}), ...(selfAgent ? { selfAgent } : {}) });
     effective.push({ key, before: before.value, after });
   }
   return { inputs, effective };
