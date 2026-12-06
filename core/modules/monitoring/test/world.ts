@@ -3,7 +3,6 @@
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { z } from "zod";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -38,7 +37,5 @@ export async function monitoringWorld(): Promise<MonitoringWorld> {
     server.stop(true);
     throw new Error(`monitoring did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   }
-  h.host.registerOpNamespace("subscriber", z.string().min(1));
-  h.host.registerOpNamespace("source", z.string().min(1));
   return Object.assign(h, { fakes, stop: () => void server.stop(true) });
 }

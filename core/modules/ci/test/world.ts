@@ -42,7 +42,6 @@ export async function ciWorld(settings: Record<string, unknown>): Promise<CiWorl
   const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000 });
   const refused = h.host.registry.refused.get("ci");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("ci")) throw new Error(`ci did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
-  h.host.registerOpNamespace("subscriber", z.string().min(1));
   h.host.registerHostFn("settings.get", z.strictObject({ key: z.string() }), async (_call, a) => settings[z.strictObject({ key: z.string() }).parse(a).key] ?? null, () => true);
   return Object.assign(h, { settings });
 }

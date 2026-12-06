@@ -2,7 +2,6 @@
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { z } from "zod";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -44,7 +43,5 @@ export async function securityWorld(): Promise<HostWorld> {
   const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000 });
   const refused = h.host.registry.refused.get("security");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("security")) throw new Error(`security did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
-  h.host.registerOpNamespace("subscriber", z.string().min(1));
-  h.host.registerOpNamespace("source", z.string().min(1));
   return h;
 }
