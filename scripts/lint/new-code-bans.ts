@@ -85,7 +85,9 @@ check("new code adds no any, unmarked as, ts directive or lint suppression", () 
   if (!sources.length) return;
   const tmp = staged ? mkdtempSync(join(tmpdir(), "bans-")) : "";
   try {
-    const content = (f: string) => (staged ? git("show", `:${f}`) : readFileSync(join(cwd, f), "utf8"));
+    const texts = new Map<string, string>();
+    const content = (f: string) => { if (!texts.has(f)) texts.set(f, staged ? git("show", `:${f}`) : readFileSync(join(cwd, f), "utf8")); return texts.get(f)!; };
+    const bytes = new Map<string, Buffer>();
     const copies = new Map<string, string>();
     for (const f of files) {
       if (!staged) { copies.set(join(cwd, f), f); continue; }
@@ -102,7 +104,7 @@ check("new code adds no any, unmarked as, ts directive or lint suppression", () 
         const f = copies.get(d.filename.startsWith("/") ? d.filename : join(cwd, d.filename));
         if (!f) continue;
         const { line, offset, length } = d.labels[0].span;
-        const last = line + Buffer.from(content(f)).subarray(offset, offset + length).toString().split("\n").length - 1;
+        const last = line + (bytes.get(f) ?? bytes.set(f, Buffer.from(content(f))).get(f)!).subarray(offset, offset + length).toString().split("\n").length - 1;
         let hit = false;
         for (let n = line; n <= last; n++) hit ||= isAdded(added, f, n);
         if (hit) found.push(`${f}:${line}: ${d.message}${RULE_OF[d.code] ? ` [R:${RULE_OF[d.code]}]` : ""}`);
