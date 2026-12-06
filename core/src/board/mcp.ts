@@ -2,12 +2,13 @@
 // over the Board's own routes, run in process with `via: "mcp"` and the bearer's user, so a tool does what the Board's tap
 // does. Every string a tool returns is fenced as data unless its key proves it the kernel's own.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { AgentState, Bucket, DecisionState, Lane, Priority, SettingsSave, WriteState } from "./contract.ts";
 import { refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { FENCE_CLOSE, FENCE_OPEN } from "../loop/index.ts";
-import { scheduleProblem } from "../settings/index.ts";
+import { scheduleProblem, Subject, type Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import { isRaw, isRefusal, refusalBody, type AnyRoute, type Method, type RawRoute, type Route } from "./route.ts";
 
@@ -56,12 +57,14 @@ export type OwnerMcpDeps = {
   routes: AnyRoute[];
   // The board's public origin, for the links a result carries.
   origin(): string;
+  // The declared setting keys, so a setting's key comes back bare for change_settings to take.
+  settings: Pick<Settings, "catalog">;
   ports?: McpPorts;
 };
 
 // --- Fencing: default deny. A string stays bare only when its key's check proves it the kernel's own. ---
 
-type Known = { keys: ReadonlySet<string>; origin: string };
+type Known = { keys: ReadonlySet<string>; settings: ReadonlySet<string>; origin: string };
 type Valid = (s: string, k: Known) => boolean;
 const oneOf = (...list: readonly string[]): Valid => {
   const set = new Set(list);
@@ -74,19 +77,22 @@ const IDENT = /^T-\d{1,12}$/;
 const uuid = re(UUID);
 const time = re(/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/);
 const agentKey: Valid = (s, k) => s === "me" || k.keys.has(s);
+const settingKey: Valid = (s, k) => k.settings.has(s.startsWith("setting:") ? s.slice(8) : s);
+const ZONES: ReadonlySet<string> = new Set([...Intl.supportedValuesOf("timeZone"), "UTC"]);
+const FIELDS = Subject.options.flatMap((o) => ("field" in o.shape ? o.shape.field.options : []));
 const link: Valid = (s, k) => s.startsWith(`${k.origin}/`) && /^https?:\/\/[A-Za-z0-9_.:/@+#?&=%~-]{1,300}$/.test(s);
 const STATES = [...DecisionState.options, ...WriteState.options, ...AgentState.options, "todo", "done", "ready", "quota", "auth", "pending", "running", "succeeded", "failed", "connected", "needs_connect", "problem", "disabled", "loaded", "refused", "off"];
 const VALID = new Map<string, Valid>([
   ...["id", "task", "comment", "schedule", "agentId", "projectId", "parent", "write", "revision", "chatTask", "current", "attempt"].map((k): [string, Valid] => [k, any(uuid, re(IDENT))]),
   ...["identifier", "chat"].map((k): [string, Valid] => [k, re(IDENT)]),
   ...["asOf", "createdAt", "activityAt", "since", "at", "startedAt", "endedAt", "nextRunAt", "lastRunAt", "closedAt", "expiresAt", "updatedAt", "workingSince", "from", "to", "t", "lastUsed", "date", "planOn"].map((k): [string, Valid] => [k, time]),
-  ...["key", "agent", "assignee", "filedBy", "first"].map((k): [string, Valid] => [k, any(agentKey, uuid)]),
+  ...["agent", "assignee", "filedBy"].map((k): [string, Valid] => [k, any(agentKey, uuid)]),
+  ["key", any(agentKey, uuid, settingKey)],
+  ["field", oneOf(...FIELDS)],
   ...["link", "connect_link", "add_connection"].map((k): [string, Valid] => [k, link]),
   ["position", re(/^\d{1,18}$/)],
   ["next_cursor", re(/^\d{1,9}$/)],
   ["digest", re(/^[0-9a-f]{16,128}$/)],
-  ["code", re(/^[a-z_]{1,40}$/)],
-  ["subject", re(/^[a-z_]{1,20}:[A-Za-z0-9_.:@-]{1,200}$/)],
   ["status", oneOf("open", "waiting_owner", "done", "cancelled", "connected", "needs_connect", "problem", "disabled")],
   ["state", oneOf(...STATES)],
   ["kind", oneOf("answer", "approval", "open", "failed", "delivery", "done", "closed", "fyi", "me", "user", "agent", "connector", "schedule", "system", "comment", "notice", "reply", "decision", "code", "reviewer", "owner", "pending-owner", "none", "setting", "module", "grant", "tool")],
@@ -98,16 +104,26 @@ const VALID = new Map<string, Valid>([
   ["class", oneOf("read", "write", "destructive")],
   ["tier", oneOf("official", "local", "third_party")],
   ["via", oneOf("board", "mcp", "page", "import", "telegram", "device", "agent", "undo")],
-  ["timezone", re(/^[A-Za-z]+(?:\/[A-Za-z0-9_+-]+){0,2}$/)],
+  ["timezone", (s) => ZONES.has(s)],
 ]);
 
 // One line of data; the server's instructions say once what the marker means. A closing marker inside the text is neutralised.
 const fenceText = (text: string, source: string) => `${FENCE_OPEN} source="${source.replace(/[^\w.:/-]/g, "_").slice(0, 60)}">${text.replace(/<\/?untrusted-data/gi, (m) => m.replace("<", "&lt;"))}${FENCE_CLOSE}`;
 
+// Shapes someone else chose (a setting's value, a module's declaration): their own key names prove nothing.
+const OPAQUE = new Set(["value", "default", "before", "after", "decl"]);
+
 function fenceAll(v: unknown, k: Known, key = ""): unknown {
   if (typeof v === "string") return !v || VALID.get(key)?.(v, k) ? v : fenceText(v, key || "text");
   if (Array.isArray(v)) return v.map((x) => fenceAll(x, k, key));
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([x, y]) => [x, fenceAll(y, k, x)]));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([x, y]) => [x, OPAQUE.has(x) ? fenceOpaque(y, x) : fenceAll(y, k, x)]));
+  return v;
+}
+// Every string fenced, whatever its key.
+function fenceOpaque(v: unknown, source: string): unknown {
+  if (typeof v === "string") return v ? fenceText(v, source) : v;
+  if (Array.isArray(v)) return v.map((x) => fenceOpaque(x, source));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([x, y]) => [x, fenceOpaque(y, x)]));
   return v;
 }
 const Obj = z.record(z.string(), z.unknown());
@@ -136,7 +152,16 @@ export type OwnerTool = {
 
 /** One typed tool: its handler sees the parsed input. */
 export function ownerTool<S extends z.ZodObject>(d: { name: OwnerToolName; description: string; input: S; access: OwnerTool["access"]; run(c: ToolCtx, a: z.infer<S>): Promise<ToolOut | Refusal> }): OwnerTool {
-  return { name: d.name, description: d.description, input: d.input, access: d.access, run: (c, a) => d.run(c, d.input.parse(a)) };
+  return {
+    name: d.name,
+    description: d.description,
+    input: d.input,
+    access: d.access,
+    run(c, a) {
+      const parsed = d.input.safeParse(a);
+      return parsed.success ? d.run(c, parsed.data) : Promise.resolve(refuse("invalid_input", parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")));
+    },
+  };
 }
 
 const unwired = (what: string) => refuse("not_wired", `${what} is not available in this build`);
@@ -237,7 +262,8 @@ function boardTools(): OwnerTool[] {
           const r = await c.call("GET", "/api/tasks/:id", { params: { id: task } });
           if (fail(r)) return r;
           const t = Issue.parse(r);
-          const after = t.comments.slice(t.comments.findIndex((m) => m.id === comment) + 1).filter((m) => m.author.kind === "agent");
+          const mine = t.comments.findIndex((m) => m.id === comment);
+          const after = mine < 0 ? [] : t.comments.slice(mine + 1).filter((m) => m.author.kind === "agent");
           if (after.length) return { text: `Reply in ${t.identifier}.`, data: { chat: t.identifier, replied: true, reply: after.map((m) => m.body).join("\n\n") } };
           if (Date.now() >= deadline) return { text: `${t.identifier}: still working. Read the reply later with get_task.`, data: { chat: t.identifier, replied: false, reply: null } };
           await sleep(Math.min(500, Math.max(0, deadline - Date.now())));
@@ -536,6 +562,8 @@ function boardTools(): OwnerTool[] {
 }
 
 const isRoute = (r: AnyRoute): r is Route => !isRaw(r);
+const SLUG = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+const issues = (err: z.ZodError) => err.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ");
 // Every Board route a tool calls: a missing one fails at start, not on the owner's first call.
 const NEEDS = [
   "GET /api/home", "GET /api/board", "GET /api/search", "GET /api/tasks/:id", "POST /api/tasks", "POST /api/tasks/:id/comments", "POST /api/tasks/:id/close",
@@ -566,11 +594,13 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
       out = await r.handle({ ws, user, via: "mcp", input: c.input ?? {}, params: c.params ?? {}, req: new Request(`${origin}${path}`) });
     } catch (err) {
       if (!(err instanceof z.ZodError)) throw err;
-      return refuse("invalid_input", err.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; "));
+      return refuse("invalid_input", issues(err));
     }
     if (isRefusal(out)) return out;
-    // What the web would receive: wire JSON, parsed by the route's own contract.
-    return r.output.parse(JSON.parse(JSON.stringify(out)));
+    // What the web would receive: wire JSON, parsed by the route's own contract. A mismatch is the kernel's fault.
+    const parsed = r.output.safeParse(JSON.parse(JSON.stringify(out)));
+    if (!parsed.success) throw new Error(`owner MCP: ${method} ${path} answered outside its contract: ${parsed.error.message}`);
+    return parsed.data;
   };
 
   function server(ws: WorkspaceId, user: UserId): McpServer {
@@ -578,56 +608,74 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
     const c: ToolCtx = { ws, user, origin, by: { kind: "user", user }, call: caller(ws, user, origin), store: d.store, ports };
     const known = async (): Promise<Known> => {
       const { rows } = await d.store.pool.query("select key from core.agents where workspace_id = $1", [ws]);
-      return { keys: new Set(rows.map((r) => z.string().parse(r.key))), origin };
+      return { keys: new Set(rows.map((r) => z.string().parse(r.key))), settings: new Set(d.settings.catalog(ws).all().map(([k]) => k)), origin };
     };
+    // The kernel's own code stays bare; its words and every value are fenced.
     const refusal = async (r: Refusal & Record<string, unknown>) => {
-      const k = await known();
-      return { isError: true, content: [{ type: "text" as const, text: `Refused (${r.code}): ${fenceText(r.why, "why")}` }], structuredContent: Obj.parse(fenceAll(refusalBody(r), k)) };
+      const { code, ...rest } = refusalBody(r);
+      return { isError: true, content: [{ type: "text" as const, text: `Refused (${code}): ${fenceText(r.why, "why")}` }], structuredContent: { code, ...Obj.parse(fenceAll(rest, await known())) } };
+    };
+    // Anything a tool throws is answered as the kernel's fault, its message fenced: the SDK would hand it back bare.
+    const guarded = async (name: string, run: () => Promise<CallToolResult>): Promise<CallToolResult> => {
+      try {
+        return await run();
+      } catch (err) {
+        console.error("owner MCP: a tool failed", name, err);
+        return refusal(refuse("internal", err instanceof Error ? err.message : String(err)));
+      }
     };
     const s = new McpServer({ name: "aidenhq", version: "1.0.0" }, { instructions: INSTRUCTIONS });
     for (const t of tools.values()) {
       s.registerTool(
         t.name,
         { description: t.description, inputSchema: t.input, annotations: { readOnlyHint: t.access === "read", destructiveHint: t.access === "destructive", openWorldHint: false }, _meta: { ui: { visibility: ["model"] } } },
-        async (args: unknown) => {
-          let out: ToolOut | Refusal;
-          try {
-            out = await t.run(c, args);
-          } catch (err) {
-            if (!(err instanceof z.ZodError)) throw err;
-            out = refuse("invalid_input", err.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; "));
-          }
-          if (fail(out)) return refusal(out);
-          const data = Obj.parse(fenceAll(out.data, await known()));
-          return { content: [{ type: "text" as const, text: `${out.text}\n${JSON.stringify(data)}` }], structuredContent: data };
-        },
+        async (args: unknown) =>
+          guarded(t.name, async () => {
+            const out = await t.run(c, args);
+            if (fail(out)) return refusal(out);
+            const data = Obj.parse(fenceAll(out.data, await known()));
+            return { content: [{ type: "text" as const, text: `${out.text}\n${JSON.stringify(data)}` }], structuredContent: data };
+          }),
       );
     }
     // Module pages as MCP Apps: an opener the model calls, the view it shows and the page's tools, visible to the view only.
     const pages = ports.pages;
+    const taken = new Set<string>(tools.keys());
     for (const p of pages?.pages(ws) ?? []) {
       if (!pages) break;
       const opener = `${p.id.replace(/-/g, "_")}_page`;
       const names = [opener, ...p.tools];
-      // The manifest load refuses these; a page that slips through is left out, never shadowing a board tool.
-      if (names.some((n) => RESERVED.has(n) || tools.has(n))) {
-        console.error("owner MCP: a module page takes a reserved tool name; left out", p.id);
+      // The manifest load refuses these; a page that slips through is left out whole, never shadowing a tool or another page,
+      // and only checked names (never a page's own words) reach the tool list.
+      const clash = names.some((n) => RESERVED.has(n) || taken.has(n)) || taken.has(`page:${p.id}`) || taken.has(`view:${p.view}`) || new Set(names).size !== names.length;
+      if (clash || ![p.id, p.module, ...p.tools].every((n) => SLUG.test(n)) || !/^ui:\/\/[\w./-]{1,200}$/.test(p.view)) {
+        console.error("owner MCP: a module page's names are taken or malformed; left out", p.id);
         continue;
       }
-      s.registerResource(p.id, p.view, { title: p.title, mimeType: VIEW_MIME }, async () => ({ contents: [{ uri: p.view, mimeType: VIEW_MIME, text: await pages.html(ws, p.id) }] }));
+      for (const n of [...names, `page:${p.id}`, `view:${p.view}`]) taken.add(n);
+      s.registerResource(p.id, p.view, { mimeType: VIEW_MIME }, async () => {
+        try {
+          return { contents: [{ uri: p.view, mimeType: VIEW_MIME, text: await pages.html(ws, p.id) }] };
+        } catch (err) {
+          console.error("owner MCP: a page view failed", p.id, err);
+          throw new Error("the module page's view could not be read");
+        }
+      });
       s.registerTool(
         opener,
-        { description: `Show the owner the ${p.title} page of the ${p.module} module, where its features are configured.`, inputSchema: z.object({}), annotations: { readOnlyHint: true, openWorldHint: false }, _meta: { ui: { resourceUri: p.view, visibility: ["model"] } } },
-        async () => ({ content: [{ type: "text" as const, text: `The ${p.title} page is open.` }] }),
+        { description: `Show the owner the module page ${p.id} (module ${p.module}), where its features are configured.`, inputSchema: z.object({}), annotations: { readOnlyHint: true, openWorldHint: false }, _meta: { ui: { resourceUri: p.view, visibility: ["model"] } } },
+        async () => ({ content: [{ type: "text" as const, text: `The ${p.id} page is open.` }] }),
       );
       for (const tool of p.tools) {
-        s.registerTool(tool, { description: `${p.title} page: ${tool}`, inputSchema: z.looseObject({}), _meta: { ui: { visibility: ["app"] } } }, async (args: Record<string, unknown>) => {
-          const r = await pages.call(ws, user, p.id, tool, args);
-          if (fail(r)) return refusal(r);
-          // A module's answer is its words: text fenced, images as they are.
-          const content = r.content.map((x): PageContent => (x.type === "text" ? { type: "text", text: fenceText(x.text, tool) } : x));
-          return { content, ...(r.structuredContent ? { structuredContent: Obj.parse(fenceAll(r.structuredContent, await known())) } : {}), ...(r.isError ? { isError: true } : {}) };
-        });
+        s.registerTool(tool, { description: `Module page ${p.id}: ${tool}`, inputSchema: z.looseObject({}), _meta: { ui: { visibility: ["app"] } } }, async (args: Record<string, unknown>) =>
+          guarded(tool, async () => {
+            const r = await pages.call(ws, user, p.id, tool, args);
+            if (fail(r)) return refusal(r);
+            // A module's answer is its words, whatever its keys: text fenced, images as they are.
+            const content = r.content.map((x): PageContent => (x.type === "text" ? { type: "text", text: fenceText(x.text, tool) } : x));
+            return { content, ...(r.structuredContent ? { structuredContent: Obj.parse(fenceOpaque(r.structuredContent, tool)) } : {}), ...(r.isError ? { isError: true } : {}) };
+          }),
+        );
       }
     }
     return s;
