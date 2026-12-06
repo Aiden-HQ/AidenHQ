@@ -25,6 +25,7 @@ export { ceilingOf, seedGrants, WEB_SEARCH, writeHome, type DeclOpts, type Seed,
 export { publishModule, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
+export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
 export { mountSignin, type Signin } from "./signin.ts";
 export { HostRefused, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
 

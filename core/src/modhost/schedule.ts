@@ -13,7 +13,7 @@ export const DEFAULT_TIME = 7 * 60;
 
 export type Parsed = { crons: string[]; words: string; minGapMinutes: number };
 export type Refusal = { error: string; examples: [string, string] };
-export type ClockFormat = "12h" | "24h";
+type ClockFormat = "12h" | "24h";
 
 const EXAMPLES: [string, string] = ["every weekday at 8am", "every 30 minutes on weekdays between 9:00 and 17:00"];
 const refuse = (error: string, examples: [string, string] = EXAMPLES): Refusal => ({ error, examples });
@@ -127,19 +127,32 @@ const validCron = (cron: string) => {
 };
 
 // Gaps are read in UTC from a fixed leap-year start, so they don't depend on today, over each line's next runs: thousands
-// reach month ends and midnights, where an irregular pattern bunches up.
+// reach month ends and midnights, where an irregular pattern bunches up. Between two lines, the rarer one's runs (its
+// sample reaches further) are each checked against the other's nearest runs, so a frequent line meets a yearly one.
 const SCAN_FROM = new Date("2028-01-01T00:00:00Z");
 const SCAN_RUNS = 3000;
-const runsOf = (cron: string) => new Cron(cron, { timezone: "UTC", domAndDow: true, paused: true }).nextRuns(SCAN_RUNS, SCAN_FROM).map((d) => d.getTime());
+const DAY_MS = 86_400_000;
+const cronOf = (cron: string) => new Cron(cron, { timezone: "UTC", domAndDow: true, paused: true });
 
 /** The smallest gap, in minutes, between upcoming runs of a set of cron lines: 0 when two lines fire at the same moment (null when one isn't a valid cron line or none ever fires). */
 export function minGapOf(crons: string[]): number | null {
   if (!crons.length || !crons.every(validCron)) return null;
-  const runs = crons.flatMap(runsOf).sort((a, b) => a - b);
-  if (!runs.length) return null;
-  let gap = Infinity;
-  for (let i = 1; i < runs.length; i++) gap = Math.min(gap, runs[i]! - runs[i - 1]!);
-  return gap === Infinity ? Infinity : gap / 60_000;
+  const lines = crons.map(cronOf);
+  const runs = lines.map((l) => l.nextRuns(SCAN_RUNS, SCAN_FROM).map((d) => d.getTime()));
+  if (runs.every((r) => !r.length)) return null;
+  let gap = DAY_MS;
+  for (const r of runs) for (let i = 1; i < r.length; i++) gap = Math.min(gap, r[i]! - r[i - 1]!);
+  for (let i = 0; i < lines.length; i++)
+    for (let k = i + 1; k < lines.length; k++) {
+      const [rare, often] = (runs[i]!.at(-1) ?? Infinity) >= (runs[k]!.at(-1) ?? Infinity) ? [i, k] : [k, i];
+      for (const t of runs[rare]!) {
+        // The other line's first run after (t - gap) is within the gap of t when the two come closer than any pair so far.
+        for (let n = lines[often]!.nextRun(new Date(t - gap)); n && Math.abs(n.getTime() - t) < gap; n = lines[often]!.nextRun(new Date(t - gap)))
+          gap = Math.abs(n.getTime() - t);
+        if (gap === 0) return 0;
+      }
+    }
+  return gap / 60_000;
 }
 
 function measured(crons: string[], words: string): Parsed | Refusal {
@@ -234,7 +247,7 @@ export function parseSchedule(text: string, fmt: ClockFormat = "12h", opts: { de
   if (fields.length === 5 && /^[\d*,/-]+$/.test(fields[0]!) && /^[\d*,/-]+$/.test(fields[1]!) && fields.every((f) => /^[\w*,/-]+$/.test(f))) {
     const cron = fields.join(" ");
     if (!validCron(cron)) return refuse(`"${raw}" isn't a valid cron line (minute hour day month weekday)`);
-    if (!new Cron(cron, { timezone: "UTC", domAndDow: true, paused: true }).nextRun(SCAN_FROM)) return refuse(`"${raw}" never fires: that month has no such day`);
+    if (!cronOf(cron).nextRun(SCAN_FROM)) return refuse(`"${raw}" never fires: that month has no such day`);
     return measured([cron], describeCron(cron, fmt));
   }
 

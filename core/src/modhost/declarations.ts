@@ -129,7 +129,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   const labels = man.labels ?? [];
   const takenLabels = await tx.query("select name, module from core.module_labels where workspace_id = $1 and name = any($2) and module <> $3", [ws, labels.map((l) => l.name), m.name]);
   if (takenLabels.rows[0]) refuse(`label ${String(takenLabels.rows[0].name)} belongs to module ${String(takenLabels.rows[0].module)}`);
-  const contributions = contributionsOf(m, all);
+  const contributions = contributionsOf(m, admitted);
   for (const c of contributions) {
     const taken = await tx.query("select contributor from core.module_contributions where workspace_id = $1 and point = $2 and id = $3 and contributor <> $4", [ws, c.point, c.id, m.name]);
     if (taken.rows[0]) refuse(`contribution ${c.id} to ${c.point} is already module ${String(taken.rows[0].contributor)}'s: give it another id`);
@@ -196,11 +196,12 @@ const nextSlot = (cron: string | null, tz: string | null, after: Date): Date =>
 
 // A recipe's `needs` name connections or the modules that declare them (`name?` drops while absent): the connections a
 // slot waits on.
-async function recipeNeeds({ tx, ws, admitted }: Load, man: Manifest): Promise<string[]> {
+async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]> {
   const out: string[] = [];
   for (const raw of man.needs ?? []) {
     const n = bare(raw);
-    if ((await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2", [ws, n])).rowCount) out.push(n);
+    // A connection counts only while an admitted module declares it: a removed or refused one's row stays behind.
+    if ([...admitted.values()].some((a) => a.manifest.connections?.[n] !== undefined)) out.push(n);
     else if (admitted.get(n)?.manifest.connections) out.push(...Object.keys(admitted.get(n)?.manifest.connections ?? {}));
     else if (!optional(raw)) refuse(`needs ${n}, which is no loaded connection or connection module (write ${n}? when optional)`);
   }
@@ -273,15 +274,20 @@ export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
       const template = Template.parse(row.task_template);
       const routine = r.manifest.routines?.[String(row.key).replace(/^[^.]+\./, "").replace(/#\d+$/, "")];
       await c.tx.query("update core.schedules set task_template = $3, needs = $4 where workspace_id = $1 and id = $2", [c.ws, row.id, JSON.stringify({ ...template, tools }), [...new Set([...(routine?.needs ?? []), ...needs])].sort()]);
-      // Its open tasks already filed keep only what still resolves, once admission has settled (mid-boot a provider not
-      // yet loaded would narrow them for good).
-      if (c.settled) await c.tx.query(
-        `update core.tasks set tools = array(select t from unnest(tools) t where t = any($3)) where workspace_id = $1 and status in ('open', 'waiting_owner')
-           and created_by->>'kind' = 'schedule' and created_by->>'schedule' = $2 and tools is not null`,
-        [c.ws, String(row.id), tools],
-      );
+      await narrowOpen(c, String(row.id), tools);
     }
   }
+}
+
+// A recipe schedule's open tasks already filed keep only what its tools still resolve to, once admission has settled
+// (mid-boot a provider not yet loaded would narrow them for good).
+async function narrowOpen(c: Load, schedule: string, tools: string[]) {
+  if (!c.settled) return;
+  await c.tx.query(
+    `update core.tasks set tools = array(select t from unnest(tools) t where t = any($3)) where workspace_id = $1 and status in ('open', 'waiting_owner')
+       and created_by->>'kind' = 'schedule' and created_by->>'schedule' = $2 and tools is not null`,
+    [c.ws, schedule, tools],
+  );
 }
 
 async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
@@ -342,6 +348,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
       const row = z.object({ id: z.string(), created: z.boolean(), cron: z.string().nullable(), tz: z.string().nullable() }).parse(up.rows[0] ?? refuse(`schedule ${key} belongs to another module`));
       const moved = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "cron" }, line.cron)) === "written" && row.cron !== line.cron;
       const rezoned = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "tz" }, line.tz)) === "written" && row.tz !== line.tz;
+      if (tools) await narrowOpen(c, row.id, tools);
       await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "paused" }, paused);
       // A changed cron or zone runs from now, from the pair stored after both seeds (an owner's saved one kept): missed
       // slots under the old one are not owed.
@@ -384,12 +391,12 @@ const entryProblem = (schema: z.ZodType, entry: unknown): string | undefined => 
 
 // This module's contributions, each checked against its point's schema; one to a point of a module that is off is
 // dropped when written `<module>.<point>?`.
-function contributionsOf(m: LoadedModule, all: ReadonlyMap<string, LoadedModule>): Contribution[] {
+function contributionsOf(m: LoadedModule, admitted: ReadonlyMap<string, LoadedModule>): Contribution[] {
   const out: Contribution[] = [];
   const seen = new Set<string>();
   for (const [raw, entries] of Object.entries(m.manifest.contributes ?? {})) {
     const [ownerName = "", point = ""] = bare(raw).split(".");
-    const owner = all.get(ownerName);
+    const owner = admitted.get(ownerName);
     if (!owner) {
       if (optional(raw)) continue;
       refuse(`contributes to ${bare(raw)}, but module ${ownerName} is not loaded (write ${bare(raw)}? to contribute only while it is on)`);

@@ -205,6 +205,12 @@ test("a recipe run is held to its uses on every route", async () => {
   expect(await h.host.publish({ ...recipe, manifest: { ...recipe.manifest, uses: { kit: "write" } } })).toEqual({ ok: true });
   const [w] = await h.q("select task_template from core.schedules where key = 'kit-recipe.kit-digest'");
   expect(w?.task_template.tools).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points", "web.search"]);
+  // A revision that narrows its uses narrows the recipe's open runs too.
+  await h.q("update core.tasks set status = 'open' where workspace_id = $1 and created_by->>'kind' = 'schedule'", [h.ws]);
+  const { web_search: _web, ...plain } = recipe.manifest;
+  expect(await h.host.publish({ ...recipe, manifest: { ...plain, uses: { kit: ["kit_list"] } } })).toEqual({ ok: true });
+  const open = await h.q("select tools from core.tasks where workspace_id = $1 and created_by->>'kind' = 'schedule'", [h.ws]);
+  expect(open.map((t) => t.tools)).toEqual([["kit.kit_list"]]);
 }, 60_000);
 
 test("a paused or unconnected routine files nothing", async () => {

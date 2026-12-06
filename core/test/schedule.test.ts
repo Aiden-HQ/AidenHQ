@@ -2,7 +2,7 @@
 // found inside a chat message.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MIN_GAP_MINUTES, describeCron, isRefusal, minGapOf, parseSchedule } from "../src/modhost/schedule.ts";
+import { MIN_GAP_MINUTES, describeCron, isScheduleRefusal as isRefusal, minGapOf, parseSchedule } from "../src/modhost/index.ts";
 
 const okParse = (text: string, fmt: "12h" | "24h" = "12h") => {
   const p = parseSchedule(text, fmt);
@@ -111,9 +111,11 @@ test("'8am or 9am' is ambiguous and refused; a weekday list with a repeat is not
 
 test("the smallest gap between upcoming runs, across midnight and between lines (croner, a day of the month and a weekday both match)", () => {
   assert.equal(minGapOf(["0 9 * * *"]), 1440);
+  assert.equal(minGapOf(["0 9 * * 1"]), 1440, "a gap is read up to a day: the floor is minutes");
   assert.equal(minGapOf(["*/20 9-10 * * *"]), 20);
   assert.equal(minGapOf(["50 23 * * *", "0 0 * * *"]), 10, "past midnight");
   assert.equal(minGapOf(["0 9 1 * *", "0 9 * * 1"]), 0, "a 1st that falls on a Monday fires both lines at once");
+  assert.equal(minGapOf(["*/15 * * * *", "1 0 1 7 *"]), 1, "a frequent line meets a yearly one on July 1");
   assert.equal(minGapOf(["0 9 * *"]), null, "an invalid line is null");
   assert.ok(isRefusal(parseSchedule("0 9 31 2 *")), "a date no month has never fires");
 });
