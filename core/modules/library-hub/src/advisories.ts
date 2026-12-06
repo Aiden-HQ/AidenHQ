@@ -101,12 +101,19 @@ export async function check(ctx: HostApi): Promise<{ open: string[]; unread: str
     // A marketplace no longer saved leaves no advisory behind.
     await q.query("delete from advisories where not (marketplace = any($1))", [reads.map((r) => r.marketplace)]);
   });
-  // Keyed by the advisory: the kernel records and delivers each one once, whichever check sends it; one that can't be
-  // sent holds up no other and is tried again next check.
+  // Told once per advisory, for good: the library's own record says who was told, kept past the event log's retention.
+  // Each advisory is told and recorded in its own turn on that record, so two checks never both tell and a timeout keeps
+  // what was already sent; one that can't be sent is left unrecorded and sent next check. A check that stops after a send
+  // and before its commit tells that one again.
   for (const o of [...fresh.values()].flat()) {
     const text = `Advisory ${o.id} (${o.severity}) affects the installed ${o.module}: ${o.summary}${o.url ? ` ${o.url}` : ""}. The fix is an ordinary update to a newer pin; nothing changed on its own.`;
-    await ctx
-      .notify(text.slice(0, 4000), { urgency: o.severity === "high" || o.severity === "critical" ? "high" : "normal", key: `advisory:${o.id}` })
+    await ctx.db
+      .tx(async (q) => {
+        await q.query("lock table advisory_notices in share row exclusive mode");
+        if ((await q.query("select 1 from advisory_notices where id = $1", [o.id])).rowCount) return;
+        await ctx.notify(text.slice(0, 4000), { urgency: o.severity === "high" || o.severity === "critical" ? "high" : "normal" });
+        await q.query("insert into advisory_notices (id) values ($1)", [o.id]);
+      })
       .catch((err: unknown) => unread.push(`${o.id}: the owner could not be told (${err instanceof Error ? err.message : String(err)}); the next check tries again`));
   }
   return { open: (await open(ctx)).map((o) => o.id), unread };

@@ -14,8 +14,7 @@ export type HostApi = {
   http: { fetch(req: HttpRequest): Promise<HttpResponse> };
   stream: { open(req: HttpRequest & { kind: "sse" | "websocket" }, onFrame: (frame: unknown) => void): Promise<void>; send(frame: unknown): Promise<void> };
   secret: { header(name: string): Promise<{ handle: string }>; sign(name: string, alg: "hs256" | "es256", payload: string): Promise<string> };
-  // `key`: the notice's identity within the module; the same key again is recorded and delivered once.
-  notify(text: string, o?: { urgency?: "low" | "normal" | "high"; key?: string }): Promise<void>;
+  notify(text: string, o?: { urgency?: "low" | "normal" | "high" }): Promise<void>;
   tools: { call(connection: string, tool: string, args: unknown): Promise<unknown> };
   // One of the module's own declared services (its `services:`), by name; only its own module reaches it.
   services: { call(service: string, req: ServiceRequest): Promise<HttpResponse> };

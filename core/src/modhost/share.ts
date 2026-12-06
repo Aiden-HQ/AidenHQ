@@ -51,9 +51,11 @@ const PORTABLE = /^(?!.*(^|\/)\.{1,2}(\/|$))[\w.-]+(\/[\w.-]+)*$/;
 // A value as it may be written down: plain, base64, URL-encoded and form-encoded.
 // A value as it may be written down: plain, base64, URL-encoded, form-encoded and inside a JSON string.
 const forms = (v: string) => [...new Set([v, Buffer.from(v).toString("base64").replace(/=+$/, ""), encodeURIComponent(v), encodeURIComponent(v).replace(/%20/g, "+"), new URLSearchParams({ v }).toString().slice(2), JSON.stringify(v).slice(1, -1)])];
-// Every key and leaf of a setting's value, as text.
+// Every leaf of a setting's value, as text, and every key inside it (a map keyed by addresses holds values in its keys).
 const scalars = (v: unknown): string[] =>
-  v === null || v === undefined ? [] : Array.isArray(v) ? v.flatMap(scalars) : typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => [k, ...scalars(x)]) : [String(v)];
+  v === null || v === undefined ? [] : Array.isArray(v) ? v.flatMap(scalars) : typeof v === "object" ? Object.values(v).flatMap(scalars) : [String(v)];
+const keysOf = (v: unknown): string[] =>
+  v === null || typeof v !== "object" ? [] : Array.isArray(v) ? v.flatMap(keysOf) : Object.entries(v).flatMap(([k, x]) => [k, ...keysOf(x)]);
 // A line as prose holds it: trimmed, without list or quote marks.
 const bare = (l: string) => l.replace(/^\s*(?:[-*>#]+\s*)+/, "").trim();
 const escape = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -100,7 +102,10 @@ export function exportTree(module: string, entries: TreeEntry[], s: Sensitive): 
     ...needles([...s.secrets, ...within.filter(([k]) => SECRET_NAME.test(k)).map(([, v]) => v)], 6, "token"),
     ...needles(within.filter(([k]) => !SECRET_NAME.test(k)).map(([, v]) => v), 12, "token").filter((n) => !n.short),
   ]);
-  const settings = s.settings.flatMap(({ key, value }) => withForms(needles(scalars(value), 6, "token", 4)).map((n) => [key, n] as const));
+  // A key counts like a value unless it is shaped like a field name (lowercase words and underscores).
+  const settings = s.settings.flatMap(({ key, value }) =>
+    withForms(needles([...scalars(value), ...keysOf(value).filter((k) => !/^[a-z][a-z_]*$/.test(k))], 6, "token", 4)).map((n) => [key, n] as const),
+  );
   const facts = needles(s.facts.map(bare), 20, "line");
   const profile = needles(s.profile.split("\n").map(bare), 20, "line");
   const otherPaths = s.others.map((o) => `modules/${o.name}/`);
