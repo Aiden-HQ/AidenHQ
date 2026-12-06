@@ -54,9 +54,12 @@ test("prune never lowers the head", async () => {
   const { db, ws } = await setup();
   try {
     for (const id of ["a", "b"]) await db.store.tx((tx) => append(tx, ws, ev(id)));
+    // Only a contiguous prefix goes: an old row above a kept one stays, so pruned_through never skips a kept event.
+    await db.owner.tx((tx) => tx.query("update events.log set at = at - interval '1 day' where position = 2"));
+    expect(await prune(db.store, ws, new Date(Date.now() - 3_600_000))).toBe(0);
     expect(await prune(db.store, ws, new Date(Date.now() + 60_000))).toBe(2);
     const after = await db.store.tx((tx) => read(tx, ws, 0n, { limit: 10 }));
-    expect(after).toEqual({ rows: [], gap: true });
+    expect(after).toEqual({ rows: [], gap: true, prunedThrough: 2n });
     expect(await db.store.tx((tx) => append(tx, ws, ev("c")))).toEqual({ position: 3n });
     expect((await db.store.tx((tx) => read(tx, ws, 2n, { limit: 10 }))).gap).toBe(false);
   } finally {

@@ -18,7 +18,7 @@ export function openStore(cfg: Config, o: { role: "app" | "owner" } = { role: "a
   const conn = connection(cfg, o.role);
   const pool = new pg.Pool(conn);
   pool.on("error", (err) => console.error("store: idle connection failed", err.message));
-  const listeners = new Set<{ close(): Promise<void> }>();
+  const listeners = new Set<Promise<{ close(): Promise<void> }>>();
   return {
     pool,
     async tx(fn) {
@@ -36,12 +36,16 @@ export function openStore(cfg: Config, o: { role: "app" | "owner" } = { role: "a
       }
     },
     async listen(channel, h) {
-      const l = await listenOn(conn, channel, h, () => listeners.delete(l));
-      listeners.add(l);
-      return l;
+      const opened = listenOn(conn, channel, h, () => listeners.delete(opened));
+      listeners.add(opened);
+      return opened.catch((err: unknown) => {
+        listeners.delete(opened);
+        throw err;
+      });
     },
+    // A listener still connecting is awaited and closed too, so none outlives the store.
     async close() {
-      await Promise.all([...listeners].map((l) => l.close()));
+      await Promise.all([...listeners].map((l) => l.then((x) => x.close(), () => undefined)));
       await pool.end();
     },
   };

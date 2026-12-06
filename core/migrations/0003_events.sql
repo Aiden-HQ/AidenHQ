@@ -16,12 +16,13 @@ create table events.log (
   body jsonb not null,
   at timestamptz not null default now(),
   primary key (workspace_id, position),
-  unique (workspace_id, source, source_id)
+  unique (workspace_id, source, source_id),
+  foreign key (workspace_id, task_id) references core.tasks (workspace_id, id)
 );
 create index log_at on events.log (workspace_id, at);
 
 create view core.owner_disruptions as
-  select workspace_id, date_trunc('week', at) as week, kind, task_id
+  select workspace_id, date_trunc('week', at, 'UTC') as week, kind, task_id
   from events.log
   where kind in ('task.waiting_owner', 'decision.opened', 'notice.owner');
 
