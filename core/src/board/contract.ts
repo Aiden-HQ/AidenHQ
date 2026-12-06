@@ -262,6 +262,7 @@ const SubjectWire = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("grant"), agent: z.string(), connection: z.string() }),
   z.object({ kind: z.literal("schedule"), schedule: z.string(), field: z.string() }),
   z.object({ kind: z.literal("module"), module: z.string() }),
+  z.object({ kind: z.literal("marketplace"), name: z.string() }),
 ]);
 const Scalar = z.union([z.string(), z.number(), z.boolean()]);
 export const SettingDeclWire = z.object({

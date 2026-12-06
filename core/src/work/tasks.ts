@@ -263,8 +263,8 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
 const isWaitName = (w: string): w is `${string}:${string}` => w.includes(":");
 
 // A7: whether or not the run has started, it is cancelled with its open decisions and parked writes.
-async function supersede(w: W, run: string) {
-  await w.tx.query("update core.attempts set state = 'superseded', waiting = null, ended_at = $3, why = 'reassigned or closed' where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, run, w.now()]);
+async function supersede(w: W, run: string, why = "reassigned or closed") {
+  await w.tx.query("update core.attempts set state = 'superseded', waiting = null, ended_at = $3, why = $4 where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, run, w.now(), why]);
   await w.engine.cancel(w.tx, run);
   await w.tx.query(
     "update core.decisions d set state = 'cancelled' from core.writes x where d.workspace_id = $1 and x.workspace_id = $1 and x.id = d.write_id and x.attempt_id = $2 and d.state = 'pending' and x.wait_task is null",
@@ -272,6 +272,38 @@ async function supersede(w: W, run: string) {
   );
   // A decision a self-task holds outlives the run that made the write: the owner still decides it there.
   await w.tx.query("update core.writes set state = 'cancelled', updated_at = now() where workspace_id = $1 and attempt_id = $2 and state = 'awaiting_decision' and wait_task is null", [w.ws, run]);
+}
+
+/**
+ * The owner stops the task's live run: it ends as superseded (A7, with its open decisions and parked writes), its wait on
+ * the owner goes with it, and its owed input is acked, so nothing runs again until new input (the owner's next word).
+ * Its in-flight spend settles the way every superseded run's does. False when nothing was running.
+ */
+export async function stop(w: W, task: TaskId, by: Actor): Promise<boolean> {
+  const t = await loadTask(w, task);
+  const agent = agentOf(t.assignee);
+  if (!agent || !t.run) return false;
+  await supersede(w, t.run, "stopped by the owner");
+  await w.tx.query(
+    "update core.tasks set waiting_on = null, status = case when status = 'waiting_owner' then 'open' else status end, updated_at = now() where workspace_id = $1 and id = $2 and waiting_on->>'run' = $3",
+    [w.ws, task, t.run],
+  );
+  await applyPending(w, { agent, task }, { kind: "retire" });
+  await emit(w, "attempt.stopped", { actor: by, task, body: { agent }, sourceId: `attempt.stopped:${t.run}` });
+  return true;
+}
+const agentOf = (a: Assignee): AgentId | undefined => ("agent" in a ? a.agent : undefined);
+
+/** "Not right": the owner's word on the task (which wakes its agent, or reopens it) and a correction the evals read, tied to the reply it corrects. */
+export async function correct(w: W, task: TaskId, b: { text: string; reply?: string; user: UserId }): Promise<string | Refusal> {
+  if (b.reply) {
+    const r = await w.tx.query("select 1 from core.comments where workspace_id = $1 and id = $2 and task_id = $3 and author->>'kind' = 'agent'", [w.ws, b.reply, task]);
+    if (!r.rowCount) return refuse("not_found", "no such agent reply on this task");
+  }
+  const by: Actor = { kind: "user", user: b.user };
+  const id = await comment(w, task, { body: `Not right: ${b.text}`, by });
+  await w.tx.query("insert into core.corrections (workspace_id, task_id, reply_id, comment_id, body, by_user) values ($1, $2, $3, $4, $5, $6)", [w.ws, task, b.reply ?? null, id, b.text, b.user]);
+  return id;
 }
 
 // `due` delays the assignee's first input (a reminder); `markers` let a source conversation find the task later; `tools`

@@ -171,6 +171,11 @@ describe("manifest", () => {
     expect(errorsOf(base({ agents: { agent: { name: "Agent" } }, routines: { daily: { title: "Daily", agent: "agent", description: "x", concurrency: 3 } } })).join("\n")).toContain("routines.daily.concurrency");
   });
 
+  test("an agent key can't be one of the board's page names", () => {
+    for (const key of ["all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]) expect(errorsOf(base({ agents: { [key]: { name: "Agent" } } })).join("\n")).toContain("page names");
+    expect(errorsOf(base({ agents: { "mailer": { name: "Agent" } } }))).toEqual([]);
+  });
+
   test("an agent's models are the per-provider picks, not a legacy allow-list", () => {
     const picks = base({ agents: { agent: { name: "Agent", models: { openrouter: { model: "openrouter/qwen/qwen3", effort: "high" } } } } });
     expect(errorsOf(picks)).toEqual([]);
