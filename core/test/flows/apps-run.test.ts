@@ -16,7 +16,7 @@ const RUN = join(fixtures, "apps-run");
 const digest = (n: number) => `example.test/dash@sha256:${String(n).repeat(64).slice(0, 64)}`;
 
 // The deploy port: records each start; an image in `bad` never answers healthy, one in `refused` is refused at start
-// (the running generation stays).
+// (the running generation stays, its container restarted at a new address).
 function fakePort() {
   const starts: { name: string; gen: number; spec: AppSpec }[] = [];
   const stops: [string, number][] = [];
@@ -27,7 +27,10 @@ function fakePort() {
     async start(name, gen, spec) {
       const cur = now.get(name);
       if (cur && cur.gen > gen) throw new Error(`app ${name} is at generation ${cur.gen}`);
-      if (refused.has(spec.image)) throw new Error(`docker refused ${spec.image}`);
+      if (refused.has(spec.image)) {
+        if (cur) now.set(name, { ...cur, address: `10.232.0.9:${spec.port}` });
+        throw new Error(`docker refused ${spec.image}`);
+      }
       starts.push({ name, gen, spec });
       const s: AppStatus = { gen, state: "running", healthy: !bad.has(spec.image), restarts: 0, exitCode: null, oom: false, address: `10.232.0.2:${spec.port}`, startedAt: new Date().toISOString() };
       now.set(name, s);
@@ -162,7 +165,7 @@ test("a failed generation keeps the serving credential and route, and a second o
   expect(await a.host.apps.caller(undefined, a.vault.vault.get(appTokenSecret("dash")) ?? "")).toBeUndefined();
   expect(a.fake.stops).toEqual([["dash", 2]]);
   expect(await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: null }]);
-  // A replacement and its rollback both refused at start leave the serving generation running and routed.
+  // A replacement and its rollback both refused at start leave the serving generation running, routed at its new address.
   a.fake.refused.clear();
   a.fake.bad.clear();
   await a.write("app_deploy", { name: "dash", image: digest(1) });
@@ -171,7 +174,7 @@ test("a failed generation keeps the serving credential and route, and a second o
   a.fake.refused.add(digest(1));
   a.fake.refused.add(digest(5));
   expect(await a.write("app_deploy", { name: "dash", image: digest(5) })).toMatchObject({ ok: false, rolled_back: { healthy: false } });
-  expect(await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual(routed);
+  expect(await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: "10.232.0.9:8080", gen: 4 }]);
   expect(a.fake.stops).toEqual([["dash", 2]]);
   // An operation already running on the app (its claim is fresh) turns the next one away before anything starts.
   await a.db.owner.pool.query("insert into \"mod_apps-platform\".ops (app) values ('dash')");
