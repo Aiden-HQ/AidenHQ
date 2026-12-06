@@ -761,7 +761,7 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
               throw fail(out.statusCode ?? 502, "no-repo", said.slice(0, 300) || `the code host answered ${out.statusCode}`);
             }
             // Code from outside the repository (a fork PR's head no branch holds): the box holds it now, so the task's jobs get
-            // no GitHub token (jobtools.ts gitToken `untrust`, docs/conventions-design.md credential scoping).
+            // no GitHub token (jobtools.ts gitToken `untrust`, [R:design.judgment-gates]).
             if (String(out.headers?.["x-aidenhq-outside"] ?? "") === "1") {
               try { jobTools.untrust(bearer(req)); } catch (e) {
                 const j = e as { name?: string; status?: number; code?: string; message: string };

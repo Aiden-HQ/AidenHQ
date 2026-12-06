@@ -51,7 +51,7 @@ export function scope(files: Changed[], ignore: unknown[] = [], prChanged = new 
 
 
 const GUIDES = ["REVIEW.md", "AGENTS.md", "CLAUDE.md"];
-const ROOT_RULES = ["docs/conventions-design.md", "docs/conventions-safety-delivery.md"];
+const ROOT_RULES = ["docs/conventions-code.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"];
 /** Rule files a folder's AGENTS.md links to, loaded with its guides; the tier rules' list too, so a change to one stays sensitive. */
 const LINKED_RULES = new Map([["modules", FOLDER_RULES]]);
 /** The guidance files applying to `paths`: REVIEW.md, AGENTS.md, CLAUDE.md at the root and in each folder above them, then the root's linked conventions; a folder's linked rules follow its guides. Root rules and conventions come first because both loaders keep only the first ~80k characters (a PR touching many agent folders would otherwise spend it on scoped handbooks). */

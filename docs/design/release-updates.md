@@ -43,7 +43,7 @@ is `kernel/src/updates.ts`.
   than the checkpoint; the planner's preflight sees the same, and the installer's pin move refuses first, so no path starts
   code on data it no longer reads. A hosted kernel image has no git history, so compile can't answer there: the hosted
   platform rolls releases out in order. The rule for moving the checkpoint
-  is in `docs/conventions-safety-delivery.md`.
+  is `[R:delivery.checkpoints]`.
 - **Release names** are the cut date, `2026.11.18`; a second cut that day is `2026.11.18.1`. The bridge keeps its plain name: it
   is the first graduated release whose kernel reads both formats, and only once it is GitHub's latest does the distro name
   releases with a `v` (`v2026.12.20`), a tag no updater before the bridge lists. Those installs stop at the newest plain

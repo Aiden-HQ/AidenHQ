@@ -9,9 +9,9 @@ import { createMcp, pageHtml, serveMcp } from "@aidenhq/sdk/module-mcp";
 import { drain } from "./effects.ts";
 import { createJudgment } from "./judgment.ts";
 import { corrections, proposeLearned, ruleExecutor } from "./learn.ts";
-import { due, init } from "./day0.ts";
+import { due, init, seenConnections } from "./day0.ts";
 import { createReader } from "./reader.ts";
-import { BUILTIN, objectOf, type Ctx, type Ev } from "./rules.ts";
+import { BUILTIN, markerFamilies, objectOf, setSources, sourceLabels, type Ctx, type Ev } from "./rules.ts";
 import { openStore, type Match } from "./store.ts";
 import { intakeTools } from "./tools.ts";
 
@@ -36,7 +36,9 @@ store.tx(() => {
   for (const b of BUILTIN) store.putRule({ origin: "builtin", ...b }, now());
   store.keepRules("builtin", BUILTIN.map((b) => b.source));
   const points = env.INTAKE_POINTS_FILE ?? "/points.json";
-  const contributed = (existsSync(points) ? JSON.parse(readFileSync(points, "utf8")).rules ?? [] : []) as { module: string; match: Match; action: string }[];
+  const declared = existsSync(points) ? JSON.parse(readFileSync(points, "utf8")) : {};
+  setSources(declared.sources ?? []);
+  const contributed = (declared.rules ?? []) as { module: string; match: Match; action: string }[];
   const sources = contributed.map((r, i) => { const source = `module:${r.module}:${i}`; store.putRule({ origin: "module", match: r.match, action: r.action, source }, now()); return source; });
   store.keepRules("module", sources);
   // One release: history a look-back or a source backfill queued before the log carried only news leaves the queue, an offered
@@ -79,9 +81,9 @@ async function judgeReader(): Promise<{ after?: number; paused?: boolean }> {
   return { after: r?.after, paused: r?.paused };
 }
 
-/** Open tasks the agent filed before (today's markers: gmail:, outlook:, slack:, telegram:, whatsapp:) become the conversations' open tasks, read at every start, so a later message is noted on them and a removed label closes them. */
+/** Open tasks the agent filed before (each source's marker prefix: gmail:, slack:, telegram:, whatsapp:, and any other connection's name) become the conversations' open tasks, read at every start, so a later message is noted on them and a removed label closes them. */
 async function rebuildMarkers() {
-  for (const family of ["gmail:", "outlook:", "slack:", "telegram:", "whatsapp:"]) {
+  for (const family of markerFamilies(seenConnections(store))) {
     const { tasks } = (await kernel.call("GET", `/v1/tasks?source=${encodeURIComponent(family)}`)) as { tasks: { id: string; source: string }[] };
     store.tx(() => {
       for (const t of tasks) {
@@ -92,7 +94,7 @@ async function rebuildMarkers() {
   }
 }
 
-const status = () => ({ ...judgment.status(now()), rules: store.rules().length, today: store.counts(new Date().toISOString().slice(0, 10)) });
+const status = () => ({ ...judgment.status(now()), sources: sourceLabels(), rules: store.rules().length, today: store.counts(new Date().toISOString().slice(0, 10)) });
 const reader = createReader({ kernel, store, ctx, now, log });
 const kick = async () => { await drain(kernel, store, { now, log, logged: judgment.logged, agentId: (key) => team.ids[key], tool }); };
 

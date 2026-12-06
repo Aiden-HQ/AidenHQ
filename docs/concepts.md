@@ -1,6 +1,6 @@
 # Concepts
 
-A one-page map of the words used everywhere else. [architecture.md](architecture.md) shows how the parts connect;
+A one-page map of the words used everywhere else (the short definitions agents share are in [GLOSSARY.md](../GLOSSARY.md)). [architecture.md](architecture.md) shows how the parts connect;
 [configuration.md](configuration.md) shows how to set them.
 
 **Aiden (chief of staff).** The one agent the owner talks to, on Telegram, Slack or the board's chat, and the reason most people
@@ -49,11 +49,9 @@ before it happens. Engineer coding jobs run in agent computers. See [design/conv
 
 **Approvals and tiers.** Every write that matters (push, PR, merge, fleet change, app deploy) is an *approval record*
 (a kernel record, `kernel/src/records.ts`; the board only reads and shows it): the exact request, decided once, outcome on the card. Code assigns the tier from verified state, never
-from text an agent wrote ([`kernel/src/tier.ts`](../kernel/src/tier.ts)):
-- **Tier 0** runs at once (for example a green merge in the agents org on a branch the code host pushed).
-- **Tier 1** is decided by an AI reviewer model with a written policy.
-- **Tier 2** is the owner's tap on the board or the owner channel, or an exact typed reply such as `apply WOR-184`, after the
-  AI reviewer has read it (its verdict is on the card).
+from text an agent wrote ([`kernel/src/tier.ts`](../kernel/src/tier.ts)). Card and Tier are defined in
+[GLOSSARY.md](../GLOSSARY.md); a green merge in the agents org on a branch the code host pushed is Tier 0, and a Tier 2 card is
+also decided by an exact typed reply such as `apply WOR-184`, after the AI reviewer has read it (its verdict is on the card).
 
 **Autonomy.** The `autonomy` setting chooses how much of that runs without the owner: `off` (every write is the
 owner's card, after the AI review of Tier 1, whose reject is final; also the pause switch), `tier0` (Tier 0 runs, the reviewer only comments), `full` (the reviewer decides

@@ -1093,7 +1093,7 @@ setupInputs() {
   local code
   code="$(node scripts/imports.ts scripts/paperclip-setup.ts)" || { echo "unlisted $(date +%s%N)"; code=""; }
   # shellcheck disable=SC2086 # repo paths, one word each
-  git ls-tree HEAD -- $code scripts/prompts scripts/bun.lock kernel/bun.lock kernel/settings.json kernel/defaults.json kernel/schemas services/paperclip-events
+  git ls-tree HEAD -- $code scripts/prompts GLOSSARY.md scripts/bun.lock kernel/bun.lock kernel/settings.json kernel/defaults.json kernel/schemas services/paperclip-events
   git ls-tree -r HEAD -- modules | grep -E $'\tmodules/[^/]+/(module\\.yaml$|(agents|prompts|skills)/)' || true
   git -C "$inst" ls-tree HEAD -- agents
   git -C "$inst" ls-tree -r HEAD -- modules

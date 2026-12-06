@@ -476,7 +476,7 @@ const modules = () => [
   moduleRow("slack", "Agents read Slack as you (search, read, drafts, reviewed sends) in every workspace you connect.", "on", { connections: ["slack"], setup: "slack" }),
   moduleRow("glean", "Lets your agents search your organisation's Glean: documents, people and meetings. Changes are reviewed first.", "on", { connections: ["glean"] }),
   // Hiring's modules (below): off until a module change for them goes live; a third-party listing is a browse row.
-  ...HIRE.filter((h) => h.module !== "core").map((h) => ({ ...moduleRow(h.module, h.description, hired(h) ? "on" : "off", { agents: [h.key], requires: h.requires }), id: h.id, marketplace: h.marketplace, tier: h.browse ? "unlisted" : "official", browse: h.browse && !hired(h) })),
+  ...HIRE.filter((h) => h.module !== "core" && h.module !== "apps-platform").map((h) => ({ ...moduleRow(h.module, h.description, hired(h) ? "on" : "off", { agents: [h.key], requires: h.requires }), id: h.id, marketplace: h.marketplace, tier: h.browse ? "unlisted" : "official", browse: h.browse && !hired(h) })),
 ];
 
 // Settings the owner saved from a Settings page: filed, applying, then live (the new value shows from the next read).
