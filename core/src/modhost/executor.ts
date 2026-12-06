@@ -2,7 +2,7 @@ import { endsSigned, fieldAt, writeDigest, type Connection } from "@aidenhq/core
 import { z } from "zod";
 import { AgentId, AttemptId, Authority, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { writeDigest, type Executor } from "../writes/index.ts";
+import type { Executor } from "../writes/index.ts";
 import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
