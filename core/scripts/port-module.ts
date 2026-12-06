@@ -101,7 +101,7 @@ function validate(manifestText: string): Finding[] {
     raw = Bun.YAML.parse(manifestText);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return [{ level: "invalid", path: "manifest", line: doc.errors[0]?.linePos?.[0].line, message: `manifest.yaml is not valid YAML (${message})`, fix: "fix the YAML syntax at that line, or rerun with --force to regenerate it from module.yaml" }];
+    return [{ level: "invalid", path: "manifest", line: doc.errors[0]?.linePos?.[0].line, message: `manifest.yaml is not valid YAML (${message})`, fix: "fix the YAML syntax at that line (--force would regenerate the file and discard your edits)" }];
   }
   const find = (e: string, level: Finding["level"], fix: (rest: string[]) => string, message: (rest: string[]) => string): Finding => {
     const [path = "", ...rest] = e.split(": ");
