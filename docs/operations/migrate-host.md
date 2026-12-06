@@ -96,7 +96,7 @@ Not moved:
     elif docker run --rm --entrypoint sh -u 0 -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
         -v app-warehouse_backups:/v:ro -v "$archive":/a \
         postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f \
-        -c 'chmod 0700 /a && cp -a /v/. /a/ && chown -R "$HOST_UID:$HOST_GID" /a' && \
+        -c 'chmod 0700 /a && cp -a /v/. /a/ && chown -R "$HOST_UID:$HOST_GID" /a && chmod 0700 /a' && \
         [ -z "$(find "$archive" -type f ! -readable -print -quit)" ] && \
         ops/warehouse-dump.sh take "$part" && [ -s "$part" ] && mv -- "$part" "$dump"; then
       docker rm -f app-warehouse-backup-1
