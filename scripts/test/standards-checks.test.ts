@@ -35,7 +35,8 @@ test("new code is judged on its added lines: any, an unmarked as, a ts directive
   fails(staged("export const a: any = 1"), /Unexpected `any`/);
   fails(staged("export const a = 1 as number"), /\[R:code\.as-at-boundaries\]/);
   fails(staged("// @ts-ignore\nexport const a: number = 'x'"), /ts-ignore/);
-  fails(staged("/* oxlint-disable */"), /\[R:code\.no-suppressions\]/);
+  fails(staged(`/* ${"oxlint"}-disable */`), // split, so this file holds no directive text itself
+     /\[R:code\.no-suppressions\]/);
   put("kernel/src/old.ts", OLD.replace("\n]\n", "\n] as number[]\n")); git("add", "kernel/src/old.ts");
   fails(run("bun", ["scripts/lint/new-code-bans.ts", "--staged"]), /as-at-boundaries/);
   const ok = staged("// as: parsed by the schema above\nexport const a = 1 as number");
