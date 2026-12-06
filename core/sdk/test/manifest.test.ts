@@ -23,6 +23,13 @@ const errorsOf = (raw: unknown, tier: Tier = "official") => {
 };
 
 describe("manifest", () => {
+  test("allowed body values apply to body formats, and a sweep is a read on a many-account connection", () => {
+    const withVerify = (verify: Record<string, unknown>) => base({ connections: { demo: conn({ sends: { post: { signs: "text", verify } } }) } });
+    expect(errorsOf(withVerify({ format: "json", content: { arg: "text", at: "/text" }, allowed: { "/labels": ["UNREAD"] } }))).toEqual([]);
+    for (const format of ["mime", "webpush"]) expect(errorsOf(withVerify({ format, content: { arg: "text", at: "text" }, allowed: { "/labels": ["UNREAD"] } })).join()).toContain("allowed");
+    expect(errorsOf(base({ connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [], sweep: ["post"] } }) } })).join()).toContain("sweep tool post must be a read tool");
+    expect(errorsOf(base({ connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [], sweep: ["list"] } }) } })).join()).toContain("accounts: many");
+  });
   test("a sign-in's callback stays out of the kernel's own route namespaces", () => {
     const signin = (over: Record<string, unknown>) => base({ signins: [{ id: "demo", label: "Demo", connection: "demo", route: {}, missing: "x", stopped: "y", ...over }] });
     expect(errorsOf(signin({ callback_path: "/callback" }))).toEqual([]);
