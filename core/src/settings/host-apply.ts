@@ -52,15 +52,17 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   async function body(tx: Tx, r: Pending): Promise<HostConfig> {
     const ws = r.workspace_id;
     const ctx = ctxOf(ws, ports, now());
-    const out: Record<string, unknown> = {};
-    for (const key of HOST_KEYS) {
+    // A setting as of r: its latest change at or before r, leaving out failed and superseded ones, else the default.
+    const asOf = async (key: string) => {
       const { rows } = await tx.query(
         `select c.after from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
          where c.workspace_id = $1 and c.subject_key = $2 and v.seq <= $3 and coalesce(v.host_state, '') not in ('failed', 'superseded') order by v.seq desc limit 1`,
         [ws, `setting:${key}`, r.seq],
       );
-      out[key] = rows[0]?.after ?? ctx.catalog.decl(key)?.decl.default ?? null;
-    }
+      return rows[0]?.after ?? ctx.catalog.decl(key)?.decl.default ?? null;
+    };
+    const out: Record<string, unknown> = {};
+    for (const key of HOST_KEYS) out[key] = await asOf(key);
     // Each foreign-runtime module as of r too: its latest change at or before r, else the value before its first later
     // change, else its row now.
     const foreign: string[] = [];
@@ -84,9 +86,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       if (on) (m.tier === "official" ? foreign : own).push(m.name);
     }
     foreign.sort();
-    // A module's own service reads its settings as they are now (a stored value, else the declaration's default).
-    const values = new Map((await tx.query("select key, value from core.settings where workspace_id = $1", [ws])).rows.map((x) => [String(x.key), x.value]));
-    const services = await moduleServices(tx, ws, own, (key) => (values.has(key) ? values.get(key) : ctx.catalog.decl(key)?.decl.default));
+    // A module's own service reads only settings the catalog gives that module, as of r.
+    const services = await moduleServices(tx, ws, own, async (module, key) => (ctx.catalog.decl(key)?.module === module ? asOf(key) : undefined));
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
     return { revision: r.id, auto_update: out.auto_update, timezone: out.timezone, exposure: out.exposure, ...opt("domain"), ...opt("board_hostname"), ...opt("deadman_url"), foreign_enabled: foreign, module_services: services };
   }

@@ -42,4 +42,4 @@ routines:
 
       Message shape: the headline first in **bold** ("Week in review: 14 tasks done"), then Wins, Open loops, Next week. At most 5 lines on a phone, tasks by identifier.
       Send every week. A failed read is named in one line.
-      Finish with one `notify` call (kind `report`, no `task`, `actions`: ["Change Weekly review time", "Pause Weekly review"]), then `task_finish` with a one-line summary.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then end your run with a one-line summary, which closes this task.

@@ -49,4 +49,4 @@ routines:
       Message shape: the headline first in **bold** ("3 pull requests need you"), then one line per group (Review requested, Yours and failing, Stale), each pull request as `repo#number` with its age or the failing check name. At most 5 lines on a phone, the oldest or most blocked first; "+N more" beyond that.
 
       When the digest is empty, send nothing. A failed read is named in a one-line message so a gap is never read as all clear.
-      Finish with one `notify` call (kind `report`, no `task`, `actions`: ["Change PR digest time", "Pause PR digest"]) carrying the message, then `task_finish` with a one-line summary.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page) carrying the message, then end your run with a one-line summary, which closes this task.

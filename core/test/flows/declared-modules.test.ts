@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DESTRUCTIVE_NAME } from "@aidenhq/core-sdk";
+import { installCoreTools } from "../../src/settings/index.ts";
 import { runAfterSetup } from "../../src/work/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 
@@ -127,6 +128,13 @@ test("aiden and the researcher load with handbook, skills, prompts and grants", 
   expect(aidenGrants).toContain("google_workspace.calendar_list_events");
   expect(aidenGrants.some((t) => /^(paperclip_tasks|owner_channel|fleet_steward)\./.test(t))).toBe(false);
   expect(await grantsOf("assistant")).toContain("google_workspace.gmail_send");
+  // Aiden's settings change is a grant on the core's own tools, held once they are installed.
+  await h.tx((w) => installCoreTools(w.tx, h.ws));
+  const cos = h.host.registry.modules.get("chief-of-staff");
+  if (!cos) throw new Error("chief-of-staff did not load");
+  expect(await h.host.publish(cos)).toEqual({ ok: true });
+  expect(await grantsOf("chief-of-staff")).toContain("core.change_settings");
+  expect(await grantsOf("assistant")).not.toContain("core.change_settings");
   // Prompts: the `order: first` ones are marked first, and Aiden's settling prompt reaches only Aiden.
   const prompts = await h.q("select id, first, applies from core.module_prompts where module = 'chief-of-staff' order by id");
   expect(prompts.filter((p) => p.first).map((p) => p.id)).toEqual(["asking", "how-we-work", "progress", "replying"]);
@@ -204,10 +212,11 @@ test("board points accept their contributors", async () => {
   expect(rows).toEqual(Object.entries(contributes).sort(([a], [b]) => a.localeCompare(b)).map(([point, list]) => ({ point, n: list.length })));
 }, 60_000);
 
-test("platform's contract recipe loads and its fork switch-back runs as the Engineer", async () => {
+test("platform's contract recipe loads and its fork switch-back is the Engineer's", async () => {
   const platform = h.host.registry.modules.get("platform");
   expect(platform?.later.checks).toMatchObject({ contract: { recipe: "checks", argv: ["bash", "/aidenhq-out/recipe/contract.sh"], timeout_min: 15 } });
   expect(existsSync(join(MODULES, "platform/checks/contract.sh"))).toBe(true);
-  const [s] = await h.q("select a.key as agent, s.cron from core.schedules s join core.agents a on a.id = s.agent_id where s.key = 'platform.fork-switchback'");
-  expect(s).toEqual({ agent: "engineer", cron: "30 6 * * *" });
+  const [s] = await h.q("select a.key as agent, s.cron, s.paused from core.schedules s join core.agents a on a.id = s.agent_id where s.key = 'platform.fork-switchback'");
+  // Paused until the loader evaluates its `when: { forks: true }`: an install with no forks files nothing.
+  expect(s).toEqual({ agent: "engineer", cron: "30 6 * * *", paused: true });
 });

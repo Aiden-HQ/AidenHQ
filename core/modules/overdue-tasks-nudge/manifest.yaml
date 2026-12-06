@@ -35,4 +35,4 @@ routines:
 
       Message shape: the headline first in **bold** ("2 of your tasks are past their date"), then one line each (at most 4), the most overdue first: identifier, short title, the date and how late. At most 5 lines on a phone. The last line says replying on a task moves, snoozes or closes it.
       When nothing is overdue, send nothing. A failed read is named in one line.
-      Finish with one `notify` call (kind `report`, no `task`, `actions`: ["Change Overdue tasks nudge time", "Pause Overdue tasks nudge"]), then `task_finish` with a one-line summary.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then end your run with a one-line summary, which closes this task.

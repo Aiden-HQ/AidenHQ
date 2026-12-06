@@ -45,4 +45,4 @@ routines:
 
       Message shape: the headline first in **bold** ("6 done, 2 slipped"), then Done (the three most notable), Slipped (identifiers), Tomorrow's top 3 (a meeting counts with its time, a task by identifier), then promises made. At most 5 lines on a phone.
       Send every day. A failed read is named in one line.
-      Finish with one `notify` call (kind `report`, no `task`, `actions`: ["Change End-of-day wrap time", "Pause End-of-day wrap"]), then `task_finish` with a one-line summary.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then end your run with a one-line summary, which closes this task.

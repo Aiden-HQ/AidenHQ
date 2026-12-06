@@ -5,6 +5,8 @@ description: "Talk to Aiden on Telegram: your voice notes are turned into text o
 connections:
   voice:
     transport: { kind: worker }
+    # A cold model load plus a long note can take minutes, as the legacy client allowed.
+    timeout_s: 180
     tools: { read: [transcribe] }
 # Whisper (whisper-asr-webservice on faster-whisper), built from modules/voice/whisper on patched bases and published by
 # the release. Reached only by this module's worker; the model downloads once into its volume.

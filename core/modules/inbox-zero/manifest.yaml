@@ -46,4 +46,4 @@ routines:
 
       Message shape: the headline first in **bold** ("4 emails need a reply, 11 can be archived"), then one line per bucket: Reply (sender and the ask, most urgent first, at most 3), Delegate (what, to whom), Archive (a count). At most 5 lines on a phone. Nothing from a thread's text beyond a few words.
       When the inbox has nothing new, send nothing (you still `ack` what you read). Name a failed read in a one-line message and `ack` only through the last page you triaged whole: a page a read failed on is left unacknowledged, so the next run sees it again.
-      Finish with one `notify` call (kind `report`, no `task`, `actions`: ["Change Inbox zero time", "Pause Inbox zero"]), then `task_finish` with a one-line summary.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then end your run with a one-line summary, which closes this task.

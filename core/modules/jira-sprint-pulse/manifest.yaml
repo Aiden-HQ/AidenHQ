@@ -41,4 +41,4 @@ routines:
 
       Message shape: the headline first in **bold** ("2 issues are blocked, 3 are slipping"), then Blocked (key, who it waits on, days) and Slipping (keys, the reason in a few words). At most 5 lines on a phone, the owner's own issues first.
       When nothing is blocked or slipping, send nothing. A failed read is named in one line.
-      Finish with one `notify` call (kind `report`, no `task`, `actions`: ["Change Jira sprint pulse time", "Pause Jira sprint pulse"]), then `task_finish` with a one-line summary.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then end your run with a one-line summary, which closes this task.

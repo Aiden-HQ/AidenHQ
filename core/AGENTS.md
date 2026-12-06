@@ -19,3 +19,6 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   retired key with the file, line and fix. `bun run test:modules` runs it and the completeness gate
   (`test/gate/modules-complete.test.ts`: every legacy module has a row, ported, owned or retired; `core/modules/defaults.json`
   is the default bundle).
+- A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` and
+  local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by
+  `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`.

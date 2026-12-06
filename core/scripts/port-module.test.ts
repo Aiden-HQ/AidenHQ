@@ -277,7 +277,7 @@ agents:
   helper:
     name: Helper
     connections:
-      paperclip_tasks: [ task_create, task_update ]
+      paperclip_tasks: [ task_create, task_update, change_settings ]
       owner_channel: [ notify ]
       fleet_steward?: [ fleet_status ]
       glean?: read
@@ -301,7 +301,7 @@ routines:
     const helper = portModule({ root, module: "helper" });
     const m = manifestOf(root, "helper");
     expect(get(m, "requires")).toEqual(["other"]);
-    expect(get(m, "agents", "helper", "connections")).toEqual({ "glean?": "read" });
+    expect(get(m, "agents", "helper", "connections")).toEqual({ "core?": ["change_settings"], "glean?": "read" });
     expect(get(m, "prompts", 0, "when", "tools")).toEqual(["core.task_create", "core.notify", "glean.search"]);
     // A built-in tool with no core counterpart is left for a person.
     expect(String(get(m, "prompts", 1, "when", "tools", 0))).toStartWith(PORT_TODO);
@@ -309,7 +309,7 @@ routines:
       expect.arrayContaining([expect.stringContaining("owner-channel is dropped"), expect.stringContaining("paperclip_tasks is the core tools now"), expect.stringContaining("fleet_steward is dropped")]),
     );
     const digest = portModule({ root, module: "digest" });
-    expect(get(manifestOf(root, "digest"), "uses")).toEqual({ glean: ["search"], core: ["notify", "task_close", "task_list"] });
+    expect(get(manifestOf(root, "digest"), "uses")).toEqual({ glean: ["search"], core: ["notify", "task_list"] });
     expect(digest.findings.map((f) => f.message)).toContainEqual(expect.stringContaining("paperclip_tasks.task_files has no core tool"));
   });
 

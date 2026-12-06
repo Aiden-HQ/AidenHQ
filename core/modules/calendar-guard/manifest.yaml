@@ -49,4 +49,4 @@ routines:
 
       Message shape: the headline first in **bold** (the most serious problem, with day and time), then one line per further problem, double bookings first. At most 5 lines on a phone.
       When the calendar is clean, send nothing. A failed read is named in one line.
-      Finish with one `notify` call (kind `report`, no `task`, `actions`: ["Change Calendar guard time", "Pause Calendar guard"]), then `task_finish` with a one-line summary.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then end your run with a one-line summary, which closes this task.

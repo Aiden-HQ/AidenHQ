@@ -359,10 +359,14 @@ function mapRoles(L: Obj, f: Findings): Set<string> {
 // dropped, a recipe's `uses` on one becomes `uses.core`, and a selector naming one names the core tool.
 const CORE_CONNECTIONS = new Set(["paperclip_tasks", "owner_channel"]);
 const CORE_TOOL: Record<string, string> = {
-  task_create: "task_create", task_comment: "task_comment", task_finish: "task_close", task_cancel: "task_close",
+  task_create: "task_create", task_comment: "task_comment",
   task_get: "task_get", task_current: "task_get", task_list: "task_list", task_search: "task_search", task_team: "team",
   fanout_map: "fanout_map", advisor_ask: "advisor_ask", memory_note: "memory_note", memory_forget: "memory_forget", notify: "notify",
 };
+// Legacy built-in tools that are grant-checked core tools now (connection `core`, installed by settings): kept as grants.
+const CORE_GRANTED: Record<string, string> = { change_settings: "change_settings" };
+// Legacy tools a run needs no tool for now: the run's own task closes when the run ends.
+const CORE_IMPLIED = new Set(["task_finish"]);
 // Connections of retired modules (the roadmap's phase 9 list): nothing serves them on the new core.
 const RETIRED_CONNECTIONS: Record<string, string> = { fleet_steward: "the Fleet Steward is retired (roadmap)", chat_lane: "the chat lane is retired (phase 2)" };
 
@@ -402,7 +406,12 @@ function coreGrants(grants: Obj, at: (string | number)[], f: Findings): Obj {
   const out: Obj = {};
   for (const [raw, g] of Object.entries(grants)) {
     const c = optional(raw);
-    if (CORE_CONNECTIONS.has(c)) f.note([...at, raw], `${c} is the core tools now: every run has them`, "nothing to grant");
+    if (CORE_CONNECTIONS.has(c)) {
+      const granted = strs(g).map((t) => CORE_GRANTED[t]).filter((t): t is string => t !== undefined);
+      // `core?`: held while the settings' core tools are installed.
+      if (granted.length) out["core?"] = [...new Set([...strs(out["core?"]), ...granted])].sort();
+      f.note([...at, raw], `${c} is the core tools now: every run has them${granted.length ? ` (${granted.join(", ")} stays a grant on core)` : ""}`, "nothing to grant");
+    }
     else if (RETIRED_CONNECTIONS[c]) f.note([...at, raw], `${c} is dropped: ${RETIRED_CONNECTIONS[c]}`, "nothing to grant");
     else out[raw] = g;
   }
@@ -418,6 +427,7 @@ function coreUses(uses: Obj, f: Findings): Obj {
     for (const t of strs(g)) {
       const mapped = CORE_TOOL[t];
       if (mapped) core.add(mapped);
+      else if (CORE_IMPLIED.has(t)) continue;
       else f.note(["uses", raw], `${optional(raw)}.${t} has no core tool and is dropped from the run's scope`, "nothing to do, or name a core tool in uses.core");
     }
   }

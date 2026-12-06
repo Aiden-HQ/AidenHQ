@@ -322,7 +322,7 @@ const Service = z.strictObject({
   volume: z.boolean().optional(),
   limits: z.strictObject(
     {
-      memory: z.string().regex(/^[1-9][0-9]*[mg]$/, "memory is a whole number of megabytes or gigabytes, like 512m or 2g"),
+      memory: z.string().regex(/^[1-9][0-9]{0,5}[mg]$/, "memory is a whole number of megabytes or gigabytes (at most 6 digits), like 512m or 2g"),
       cpus: z.number().positive().max(64),
       pids: z.number().int().min(16).max(32768).optional(),
     },

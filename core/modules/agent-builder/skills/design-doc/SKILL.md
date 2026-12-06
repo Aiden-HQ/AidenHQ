@@ -1,11 +1,11 @@
 ---
 name: design-doc
-description: "Provides the layout of a new agent's design doc on Primer as a filled example to copy (template.md). Use when writing an agent design for the owner's review on Primer."
+description: "Provides the layout of a new agent's design doc on Primer as a filled example to copy (its reference `template`). Use when writing an agent design for the owner's review on Primer."
 ---
 
 # An agent's design doc
 
-Copy `template.md` here (a complete doc for an example agent, Review Chaser), keep its headings, tables and layout, and
+Copy the reference `template` (`skill_read` with ref `template`) (a complete doc for an example agent, Review Chaser), keep its headings, tables and layout, and
 replace every example value with your agent:
 
 1. Three header lines, with the agent's name.

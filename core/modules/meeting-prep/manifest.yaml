@@ -43,4 +43,4 @@ routines:
 
       Message shape: one block per meeting, at most 2 lines each: the time, title and the attendees by first name; then what changed since last time, what the owner owes or is owed, and the one thing to decide, with the prep document's name. At most 5 lines on a phone, the soonest first, the headline in **bold**.
       When no meeting starts in the window, send nothing. A failed read is named in one line.
-      Finish with one `notify` call (kind `report`, no `task`, `actions`: ["Change Meeting prep time", "Pause Meeting prep"]), then `task_finish` with a one-line summary.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then end your run with a one-line summary, which closes this task.

@@ -50,4 +50,4 @@ routines:
 
       Message shape: the headline first in **bold** ("2 people owe you an answer"), then one line per person (at most 3): name, what, task identifier, days waiting, and the draft in quotes. The last line is "Nothing was sent." At most 5 lines on a phone; "+N more" folds into the headline.
       When no item is overdue, send nothing. A failed read is named in a one-line message.
-      Finish with one `notify` call (kind `report`, no `task`, `actions`: ["Change Follow-up chaser time", "Pause Follow-up chaser"]), then `task_finish` with a one-line summary.
+      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then end your run with a one-line summary, which closes this task.
