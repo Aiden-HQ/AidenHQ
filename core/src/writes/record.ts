@@ -1,3 +1,4 @@
+import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey, type Engine, type StepCtx } from "../engine/index.ts";
@@ -5,7 +6,7 @@ import { append } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { canonical, writeStep, type WriteEvent, type WriteState } from "./decide.ts";
+import { writeStep, type WriteEvent, type WriteState } from "./decide.ts";
 import { agentSignature, signText, SYSTEM_SIGNER } from "./signature.ts";
 import { defaultPorts, type Executor, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
 
@@ -219,7 +220,7 @@ export function createWrites(d: WriteDeps) {
     // Hashed in the form it is stored and sent, so the digest names exactly the request that executes.
     const args: unknown = JSON.parse(JSON.stringify(s.args));
     const sent: unknown = rendered === undefined || rendered.rendered === undefined ? undefined : JSON.parse(JSON.stringify(rendered.rendered));
-    const digest = sha256(canonical({ connection: call.connection, tool: call.tool, account, args, rendered: sent }));
+    const digest = sha256(canonicalJson({ connection: call.connection, tool: call.tool, account, args, rendered: sent }));
     return { kind: "request", call, account, args, rendered: sent, digest, signed: s.signed };
   }
 

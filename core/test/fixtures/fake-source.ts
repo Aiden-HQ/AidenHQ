@@ -32,6 +32,9 @@ export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pag
     return { got, done: off + got.length >= list.length, nextPage: String(off + got.length) };
   };
   const calls: SourceCalls = {
+    async summonCheck() {
+      return "ok";
+    },
     async scopes() {
       v.log.push("scopes");
       return v.scopes;
@@ -74,6 +77,12 @@ export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pag
       const top = Math.max(high, o.now().getTime(), ...list.map((i) => i.at));
       const next: Cursor = p.done ? { kind: "time", high: iso(top) } : { kind: "time", high: iso(high), page: p.nextPage };
       return { page: { items: p.got.map(item), done: p.done, next } };
+    },
+    async webhook() {
+      throw new Error("this vendor pushes nothing");
+    },
+    async listen() {
+      throw new Error("this vendor holds no connection");
     },
   };
   return Object.assign(v, { calls });

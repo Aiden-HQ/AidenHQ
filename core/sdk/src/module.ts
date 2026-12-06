@@ -16,6 +16,8 @@ export type HostApi = {
   secret: { header(name: string): Promise<{ handle: string }>; sign(name: string, alg: "hs256" | "es256", payload: string): Promise<string> };
   notify(text: string, o?: { urgency?: "low" | "normal" | "high" }): Promise<void>;
   tools: { call(connection: string, tool: string, args: unknown): Promise<unknown> };
+  // One of the module's own declared services (its `services:`), by name; only its own module reaches it.
+  services: { call(service: string, req: ServiceRequest): Promise<HttpResponse> };
   // A host function a later phase registered (and the module declared).
   host(fn: string, args: unknown): Promise<unknown>;
 };
@@ -33,6 +35,8 @@ export type HttpRequest = {
   graphql?: { document: string; variables?: Record<string, unknown> };
 };
 export type HttpResponse = { status: number; headers: Record<string, string>; body: string };
+// A request to a module's own service: a path on it (never a URL), with no credential of any kind.
+export type ServiceRequest = { method?: string; path: string; headers?: Record<string, string>; body?: string; body_base64?: string };
 
 // A write expressed as requests the kernel executes with the invoke's bound connection and account.
 export type PlanRequest = { method: string; path: string | (string | { $ref: string })[]; query?: Record<string, string>; headers?: Record<string, string>; body?: unknown; body_base64?: string };

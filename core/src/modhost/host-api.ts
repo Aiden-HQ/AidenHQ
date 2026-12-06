@@ -1,4 +1,5 @@
 import { createHmac, createSign, randomUUID } from "node:crypto";
+import { createParser } from "eventsource-parser";
 import type pg from "pg";
 import { opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
@@ -266,26 +267,21 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       if (streams.get(call) === slot) streams.delete(call);
       e.done();
     };
-    let buf = "";
-    let cr = false;
+    // The cap is on one event: the parser counts what it holds since the last blank line, so keepalives never add up.
+    const parser = createParser({
+      maxBufferSize: MAX_EVENT,
+      // The parser checks its buffer after each chunk, so an event finished in the chunk that overflowed is checked here.
+      onEvent: (m) => {
+        if (ctrl.signal.aborted) return;
+        if (m.data.length > MAX_EVENT) ctrl.abort();
+        else if (m.data) call.data(m.data);
+      },
+      onError: (e) => {
+        if (e.type === "max-buffer-size-exceeded") ctrl.abort();
+      },
+    });
     const sse = (chunk: string) => {
-      if (call.ended) return;
-      // A CR at a chunk's end may be half of a CRLF: it waits for the next chunk before it counts as a line end.
-      let text = (cr ? "\r" : "") + chunk;
-      cr = text.endsWith("\r");
-      if (cr) text = text.slice(0, -1);
-      buf = buf + text.replace(/\r\n?/g, "\n");
-      if (buf.length > MAX_EVENT) {
-        ctrl.abort();
-        return;
-      }
-      let i = buf.indexOf("\n\n");
-      while (i >= 0) {
-        const data = buf.slice(0, i).split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).replace(/^ /, "")).join("\n");
-        buf = buf.slice(i + 2);
-        if (data) call.data(data);
-        i = buf.indexOf("\n\n");
-      }
+      if (!call.ended && !ctrl.signal.aborted) parser.feed(chunk);
     };
     const status = await new Promise<number>((resolve, reject) => {
       d.net
