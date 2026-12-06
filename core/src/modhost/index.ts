@@ -16,7 +16,7 @@ import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
 import { loadModules, publishModule, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
-import { pinnedRoots, type FetchOpts, type Instance } from "./fetch.ts";
+import { marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
 import { signins, type Signin } from "./signin.ts";
@@ -36,7 +36,7 @@ export { ceilingOf, seedGrants, WEB_SEARCH, writeHome, type DeclOpts, type Seed,
 export { publishModule, treeDigest, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { KERNEL_DIGEST, loadModules, seedKernelModule, type PinnedDir } from "./registry.ts";
-export { browse, fetchListed, fetchLocal, fetchThirdParty, listedAt, marketplacesOf, pinnedRoots, SHA, sourceOf, THIRD_PARTY_HOSTS, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
+export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, marketplacesOf, pinnedRoots, savedMarketplaces, SHA, sourceOf, THIRD_PARTY_HOSTS, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
 export { moduleServices } from "./services.ts";
@@ -206,9 +206,17 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   };
   let modules: Map<string, LoadedModule> | undefined;
   // A saved pin decides its module: it loads from its pinned source or is refused, ahead of any folder of the same name.
-  // No marketplace list is wired yet: a third-party pin loads from its extracted folder, or is refused until it can be fetched.
+  // A third-party pin whose folder is gone is fetched again through its saved marketplace.
+  const marketplaces = async (): Promise<Marketplace[]> => {
+    try {
+      return marketplacesOf(await savedMarketplaces(store, o.ws));
+    } catch (e) {
+      console.error("modhost: the saved marketplaces can't be read", e);
+      return [];
+    }
+  };
   const pinned: PinnedDir[] = o.pins
-    ? await pinnedRoots(store, o.ws, { ...o.pins, marketplaces: [] })
+    ? await pinnedRoots(store, o.ws, { ...o.pins, marketplaces: await marketplaces() })
     : (await store.pool.query("select name, tier from core.modules where workspace_id = $1 and enabled and source is not null order by name", [o.ws])).rows.map((r) => ({
         name: String(r.name),
         tier: r.tier === "local" ? ("local" as const) : ("third-party" as const),

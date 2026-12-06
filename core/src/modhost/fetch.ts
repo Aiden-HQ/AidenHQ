@@ -20,6 +20,8 @@ type Refused = { refused: string };
 
 export const SHA = /^[0-9a-f]{40}$/;
 const NAME = /^[a-z][a-z0-9-]{0,62}$/;
+// A marketplace's name as `core.marketplaces` allows it.
+const MARKET = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** Hosts a marketplace may point a module at: https only, never a local path, never the host's credentials. */
 export const THIRD_PARTY_HOSTS: readonly string[] = ["github.com"];
@@ -103,13 +105,31 @@ export function marketplacesOf(list: unknown): Marketplace[] {
   return list.map((m, i) => {
     const where = `marketplaces[${i}]`;
     const name = isMap(m) && typeof m.name === "string" ? m.name : "";
-    if (!NAME.test(name)) throw new Error(`${where}: name must be kebab-case`);
+    if (!MARKET.test(name)) throw new Error(`${where}: name must be lowercase letters, digits, - or _`);
     // `local` names the instance's own modules.
     if (name === "local") throw new Error(`${where}: local is the instance's own modules; give the marketplace another name`);
     if (seen.has(name)) throw new Error(`${where}: ${name} is listed twice`);
     seen.add(name);
     return { name, at: sourceOf(isMap(m) ? m.source : undefined, where, undefined, isMap(m) ? m.sha : undefined, true) };
   });
+}
+
+/** The owner's saved marketplaces (`core.marketplaces`, the settings `marketplace` subject) as `marketplacesOf` reads them. */
+export async function savedMarketplaces(store: Store, ws: WorkspaceId): Promise<{ name: string; source: { source: "url"; url: string }; sha: string }[]> {
+  const { rows } = await store.pool.query("select name, url, sha from core.marketplaces where workspace_id = $1 order by name", [ws]);
+  return rows.map((r) => ({ name: String(r.name), source: { source: "url" as const, url: String(r.url) }, sha: String(r.sha) }));
+}
+
+/** The Library: what every saved marketplace lists at its pin and isn't installed, each manifest read and nothing run (the owner MCP's `modules browse` too). */
+export async function libraryListings(store: Store, ws: WorkspaceId, f: FetchOpts): Promise<{ listings: Listing[]; problems: string[] }> {
+  let mkts: Marketplace[];
+  try {
+    mkts = marketplacesOf(await savedMarketplaces(store, ws));
+  } catch (e) {
+    return { listings: [], problems: [`marketplaces: ${message(e)}`] };
+  }
+  const { rows } = await store.pool.query("select name from core.modules where workspace_id = $1", [ws]);
+  return browse(f, mkts, new Set(rows.map((r) => String(r.name))));
 }
 
 /** A marketplace.json's named entries; other fields are ignored. An entry without a kebab-case name is left out, and its source is checked (`sourceOf`) only where it is used, so one bad entry never hides the others. */

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isRefusal, moduleRoutes, refusalBody, statusOf, type LibraryPort, type Route } from "../../src/board/index.ts";
-import { fetchLocal, fetchThirdParty, loadModules, marketplacesOf, pinnedRoots, writeHome, type FetchOpts, type ModuleDirs, type Registry, type Run } from "../../src/modhost/index.ts";
+import { fetchLocal, fetchThirdParty, libraryListings, loadModules, marketplacesOf, pinnedRoots, writeHome, type FetchOpts, type ModuleDirs, type Registry, type Run } from "../../src/modhost/index.ts";
 import { installCoreTools, type ModuleFacts, type SettingsPorts } from "../../src/settings/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
@@ -307,6 +307,22 @@ test("a pinned module installs from its sha", async () => {
   w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: "main" }]);
   expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { library: [], problems: [expect.stringContaining("40-character sha")] } });
   expect(await w.call("POST", "/api/library/install", { marketplace: "acme", name: "gadget" })).toMatchObject({ status: 422, body: { why: expect.stringContaining("40-character sha") } });
+}, 30_000);
+
+test("a saved marketplace at its sha lists its modules", async () => {
+  const w = await modulesWorld();
+  const mkt = fakeMarketplace();
+  const url = "https://github.com/acme/market";
+  await w.q("insert into core.marketplaces (workspace_id, name, url, sha) values ($1, 'acme', $2, $3)", [w.ws, url, mkt.sha]);
+  // The saved https address is served from the local repository: nothing leaves the machine.
+  const local: Run = async (argv, o) => {
+    const p = Bun.spawnSync(argv.map((a) => (a === url ? mkt.url : a)), { env: o.env, stdin: "ignore" });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    return Buffer.from(p.stdout);
+  };
+  const got = await libraryListings(w.core.store, w.ws, { ...w.fetch, run: local });
+  expect(got.listings).toEqual([{ name: "gadget", marketplace: "acme", title: "gadget", description: "A test module.", sha: mkt.sha }]);
+  expect(got.problems.length).toBeGreaterThan(0);
 }, 30_000);
 
 test("the credential helper and local paths reach only a repository the owner named", async () => {

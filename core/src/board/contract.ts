@@ -480,7 +480,7 @@ export const ModulesList = z.object({ modules: z.array(ModuleRow), library: z.ar
 export type ModulesList = z.infer<typeof ModulesList>;
 /** `base`: the `module` setting's revision the web showed; absent, the current one. */
 export const ModuleToggle = z.object({ on: z.boolean(), base: z.number().int().min(0).optional() });
-export const LibraryInstall = z.object({ marketplace: ModuleName, name: ModuleName });
+export const LibraryInstall = z.object({ marketplace: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/), name: ModuleName });
 
 // --- Connections (Task 9) ---
 
