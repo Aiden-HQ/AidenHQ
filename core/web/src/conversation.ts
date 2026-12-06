@@ -48,13 +48,16 @@ export const addDelta = (s: Stream, e: { attempt: string; delta: string }): Stre
 /** How many agent replies a thread holds: the journaled reply is the final rendering once this grows past what a stream started at. */
 export const agentReplies = (t: Pick<Thread, "comments">) => t.comments.filter((c) => c.author.kind === "agent" && c.kind === "comment").length;
 
-/** Where the agent is in this chat, in a word. A failure is the newest attempt ending in `failed` with none running. */
+/**
+ * Where the agent is in this chat, in a word. The task's lane can't tell: it says queued for any open task without a run,
+ * idle and failed ones too. Queued is real queued work (`working.queued`); a failure is the newest attempt ending in `failed`
+ * with nothing running or queued.
+ */
 export type Live = "working" | "queued" | "failed" | "asking" | "idle";
-export function liveOf(t: Pick<Thread, "lane" | "attempts" | "waiting">): Live {
+export function liveOf(t: Pick<Thread, "working" | "attempts" | "waiting">): Live {
   const latest = t.attempts[0];
-  if (latest && !latest.endedAt) return "working";
-  if (t.lane === "working") return "working";
-  if (t.lane === "queued") return "queued";
+  if ((latest && !latest.endedAt) || (t.working && !t.working.queued)) return "working";
+  if (t.working?.queued) return "queued";
   if (t.waiting?.kind === "reply" && t.waiting.toOwner) return "asking";
   if (latest?.state === "failed") return "failed";
   return "idle";
