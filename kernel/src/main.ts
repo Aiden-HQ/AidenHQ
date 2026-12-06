@@ -477,7 +477,7 @@ const selfHosted = !hostedRuntime(env);
 if (selfHosted) every(() => void advisories.tick(), 10 * 60_000);
 // The event log's sweep once the previous kernel has exited (and the log is on): at once and every minute.
 afterPrevious(() => {
-  const sweep = () => void events.sweep().catch((e) => log("events sweep failed", { err: errText(e) }));
+  const sweep = freeze.gate(() => void events.sweep().catch((e) => log("events sweep failed", { err: errText(e) })));
   void eventsOn.then((on) => { if (on) { sweep(); every(sweep, SWEEP_MS); } });
 });
 // The instance's products map (instance.yaml `projects:`): a repo moved into a product moves its project, at start and after an apply.
