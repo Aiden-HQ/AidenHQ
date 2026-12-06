@@ -35,7 +35,7 @@ import { ReconnectBanner } from "./ReconnectBanner";
 import { CrewPicker, Drawer } from "./Drawer";
 import { SetupFlow } from "./SetupFlow";
 import { Markdown, setSlackTeams } from "./markdown";
-import { BUCKETS, BUCKET_NAMES, type Board, type Bucket, type Card, type NeedRow } from "./types";
+import { BUCKETS, BUCKET_NAMES, type Board, type Bucket, type Card } from "./types";
 import { ago, dayDate, setTimeFormat, keepsSecureCookies, parkBucket, todayIn, clockOpts, useMedia } from "./util";
 import { panelsOf } from "./sidebar";
 import { BottomBar, Palette, SubNav, TopNav, hrefOf, type NavView } from "./Shell";
@@ -45,7 +45,7 @@ import { AssignPicker } from "./AssignPicker";
 import { assignable } from "./AssignTrigger";
 import { LayoutSwitch, useLayoutMode } from "./DelegatedBoard";
 import { TaskFilters, TaskKeys, TasksList } from "./Tasks";
-import { cardsOf, delegatedCount, delegatedOf, hintOf, mineCount, mineOf, type Buckets } from "./own-tasks";
+import { cardsOf, chipOf, delegatedCount, delegatedOf, hintOf, mineCount, mineOf, type Buckets } from "./own-tasks";
 import { applyFilters, cardMatches, isEmpty } from "./filters";
 import { Banner } from "./ui";
 import { Icon } from "./ui/icons";
@@ -333,12 +333,12 @@ export function App({ updateIn }: { updateIn?: string | null }) {
   const [error, setError] = useState("");
   const [route, setRoute] = useState<Route>(parseRoute);
   // Home's badge and notifications: what needs the owner (Home's needs rows), from the one Home entry Home itself reads.
-  const [needs, setNeeds] = useState<NeedRow[]>([]);
+  const [needs, setNeeds] = useState<{ id: string }[]>([]);
   const needsCount = needs.length;
   const signInNeeded = useCallback(() => setNeedsSignIn(true), []);
   // The tab's Needs-you count: Home's needs, read again when cards, chats, tasks or Home change (the same cache entry Home reads).
   useEffect(() => {
-    const tick = () => void load(QUERIES.home.key, QUERIES.home.fetch, false, true).then((h) => setNeeds(h.needs), () => {});
+    const tick = () => void load(QUERIES.home.key, QUERIES.home.fetch, false, true).then((h) => setNeeds(h.needs.rows), () => {});
     tick();
     const t = setInterval(tick, 30_000);
     let soon: ReturnType<typeof setTimeout> | undefined;
@@ -1063,7 +1063,7 @@ export function App({ updateIn }: { updateIn?: string | null }) {
       )}
 
       <ErrorBoundary resetKey={`${view}:${JSON.stringify(route)}`}>
-      {view === "home" && <HomeView card={page.kind === "home" ? page.card : undefined} session={session} go={go} onSignIn={signInNeeded} toast={toast} mobile={mobile} timezone={board.timezone} front={route.kind === "home"} day={{ today: mine!.today, triage: mine!.triage.length, week: cardsOf(mine!, "upcoming").length, projects: board.projects, open: () => (tb.setTab("mine"), tb.setFilters({})) }} onDone={markDone} />}
+      {view === "home" && <HomeView card={page.kind === "home" ? page.card : undefined} name={session?.account?.name} onSignIn={signInNeeded} toast={toast} mobile={mobile} timezone={board.timezone} front={route.kind === "home"} day={{ today: mine!.today.map((c) => ({ id: c.id, identifier: c.identifier, title: c.title, carried: c.carried, chip: chipOf(c, board.projects) })), triage: mine!.triage.length, week: cardsOf(mine!, "upcoming").length, open: () => (tb.setTab("mine"), tb.setFilters({})) }} onDone={(id) => { const c = mine!.today.find((x) => x.id === id); if (c) void markDone(c); }} />}
       {view === "team" && page.kind === "teammate" && <Suspense fallback={<PageLoading />}><TeammateView key={page.key} agentKey={page.key} chat={page.chat} text={page.text} crew={mates} faces={board.assignees} prefix={board.prefix} go={go} onSignIn={signInNeeded} toast={toast} mobile={mobile} /></Suspense>}
       {view === "team" && page.kind === "hire" && <Suspense fallback={<PageLoading />}><HireView key={page.setup ?? page.install ?? ""} setup={page.setup} install={page.install} owner={session?.account?.owner === true} onSignIn={signInNeeded} /></Suspense>}
       {view === "team" && page.kind === "hireBuild" && <Suspense fallback={<PageLoading />}><HireStudio key={page.name} name={page.name} onSignIn={signInNeeded} mobile={mobile} crew={mates} faces={board.assignees} prefix={board.prefix} go={go} toast={toast} /></Suspense>}

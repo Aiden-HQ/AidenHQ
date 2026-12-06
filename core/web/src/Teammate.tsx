@@ -46,7 +46,7 @@ function Mate({ a, roster, chat, text, crew, faces, prefix, go, onSignIn, toast,
   const key = a.key!;
   const t = a.teammate!;
   const home = useQuery(QUERIES.home, onSignIn).data;
-  const needs = home?.needs.filter((n) => n.teammate.key === key).length ?? 0;
+  const needs = home?.needs.rows.filter((n) => n.agent?.key === key).length ?? 0;
   const pages = useQuery(QUERIES.pages, onSignIn).data?.pages ?? [];
   const modules = useQuery(QUERIES.modules, onSignIn).data?.modules ?? [];
   const [note, setNote] = useState("");

@@ -2,13 +2,14 @@
 // back, and "@Max …" starts a chat the server routes (no agent field).
 import { afterEach, describe, expect, it } from "bun:test";
 import { act } from "react";
-import { key, mountApp, settle, unmountApp } from "./app-fixture";
+import { answer, home, key, mountApp, settle, unmountApp } from "./app-fixture";
 
 afterEach(unmountApp);
 
 describe("Ask Aiden", () => {
   it("opens on ⌘J with focus in its composer, leaves the page usable, and closes on Escape", async () => {
-    const { el, sent } = await mountApp("#/");
+    const open = { kind: "open", id: "t1", since: "2026-11-26T07:00:00Z", task: { id: "t1", identifier: "WOR-815", title: "Reply to Sam" }, agent: null };
+    const { el, sent } = await mountApp("#/", (path, method) => (path === "/api/home" && method === "GET" ? answer({ ...home, needs: { total: 1, rows: [open] } }) : undefined));
     await key("j", { metaKey: true });
     await settle();
     const panel = el.querySelector("#ask-aiden")!;
@@ -16,10 +17,10 @@ describe("Ask Aiden", () => {
     expect(panel.contains(document.activeElement)).toBe(true);
     expect(document.activeElement?.tagName).toBe("TEXTAREA");
     // No backdrop: a Home button still works.
-    const send = [...el.querySelectorAll<HTMLButtonElement>("#need-id-815 button")].find((b) => b.textContent === "Last week")!;
+    const send = [...el.querySelectorAll<HTMLButtonElement>("#need-open-t1 button")].find((b) => b.textContent === "Done")!;
     await act(async () => send.click());
     await settle();
-    expect(sent.some((s) => s.path === "/api/issues/WOR-815/answer")).toBe(true);
+    expect(sent.some((s) => s.path === "/api/tasks/t1/close")).toBe(true);
     (panel.querySelector("textarea") as HTMLTextAreaElement).focus();
     await key("Escape");
     await settle();

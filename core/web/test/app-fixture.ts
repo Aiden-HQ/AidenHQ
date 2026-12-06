@@ -22,15 +22,8 @@ export const card = {
   outcome: null, outcomeText: null, wait: null, createdAt: "2026-11-26T05:00:00Z", replaced: false,
 };
 export const home = {
-  as_of: "2026-11-26T08:00:00.000Z", since_from: "2026-11-25T20:00:00.000Z", since_complete: true, greeting: { needs: 3 },
-  needs: [
-    { id: "id-841", kind: "answer", teammate: face("open-loops", "Tess", "Follow-up chaser"), since: "2026-11-21T08:00:00Z", task: { identifier: "WOR-841", title: "Chase Jonas" }, question: "Send the chaser?", detail: "Hi Jonas", options: ["Send", "Not now"], questions: [{ question: "Send the chaser?", options: ["Send", "Not now"] }], waitSince: "2026-11-21T08:00:00Z" },
-    { id: "id-815", kind: "answer", teammate: face("researcher", "Rhea", "Researcher"), since: "2026-11-26T07:00:00Z", task: { identifier: "WOR-815", title: "Digest" }, question: "Which week?", options: ["Last week", "Same week last month"], questions: [{ question: "Which week?", options: ["Last week", "Same week last month"] }], waitSince: "2026-11-26T07:00:00Z" },
-    { id: card.id, kind: "approval", teammate: face("app-maintainer", "Iris", "App builder"), since: "2026-11-26T06:00:00Z", task: { identifier: "WOR-818", title: "Invoices" }, question: "Deploy the invoices app?", card },
-  ],
-  since: null,
-  world: { waiting_on: null, today: null },
-  team: [],
+  asOf: "2026-11-26T08:00:00.000Z", greeting: { needs: 0 }, needs: { total: 0, rows: [] }, waiting: { total: 0, rows: [] },
+  since: { position: "0", from: "0", clamped: false, total: 0, items: [] }, team: [],
 };
 const roster = [
   { id: "a1", key: "chief-of-staff", name: "Aiden", title: "Chief of staff", system: false, department: { id: "ops", name: "Ops", order: 0 }, teammate: { job: "Chief of staff", sample: "Ask me", staff: [], controls: [], face: null }, model: null, reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, schedules: [], lastRunAt: null, lastRunStatus: null },
