@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { UserId } from "../kinds/index.ts";
+import { UserId, type WorkspaceId } from "../kinds/index.ts";
+import type { Store } from "../store/index.ts";
 import { pickOwner, type LegacyAccount } from "./decide.ts";
 import { KIND, listed, upsertMapped } from "./idmap.ts";
-import type { ImportStep, StepCtx } from "./index.ts";
-import { legacyTime, withSqlite } from "./legacy.ts";
+import { legacyTime, withSqlite, type LegacySources } from "./legacy.ts";
 
 // Board auth (plan "Legacy store mapping"): only the owner is imported, with the password hash and TOTP rows copied as
 // they are. The TOTP secret and backup codes stay ciphertext under legacy `auth.secret`, which the cutover verb copies
@@ -50,7 +50,10 @@ const read = (root: string): Promise<Rows> =>
     };
   });
 
-async function run(ctx: StepCtx) {
+// The part of the import step's context this step reads (index.ts's StepCtx fits it).
+type IdentityCtx = { owner: Store; ws: WorkspaceId; src: LegacySources; stage: "pre" | "final" | "tail"; now(): Date; ownerEmail?: string };
+
+export async function importIdentity(ctx: IdentityCtx): Promise<{ legacy: number; imported: number; dropped: Record<string, number> }> {
   const { users, credentials, others, twoFactors } = await read(ctx.src.root);
   const now = ctx.now().getTime();
   const one = <T extends { userId: string }>(rows: T[], user: string): T | undefined => {
@@ -102,5 +105,3 @@ async function run(ctx: StepCtx) {
   });
   return { legacy: users.length, imported: 1, dropped: users.length > 1 ? { "not carried": users.length - 1 } : {} };
 }
-
-export const identityStep: ImportStep = { name: "identity", stage: "final", run };

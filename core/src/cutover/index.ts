@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { identityStep } from "./identity.ts";
+import { importIdentity } from "./identity.ts";
 import type { LegacySources } from "./legacy.ts";
 
 export { census, type Census, type Owed, type Unclassified } from "./census.ts";
-export { checkRelease, taskStatus } from "./decide.ts";
+export { checkRelease, pickOwner, taskStatus, type LegacyAccount } from "./decide.ts";
 export { LEGACY_RELEASE, STORES, TOOL_RENAMES, type Fate } from "./map.ts";
 export type { LegacySources } from "./legacy.ts";
 
@@ -20,6 +20,7 @@ export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promis
 
 // The import steps, in order within each stage: identity and agents before the tasks that name them, history before
 // the obligations that act on it.
+export const identityStep: ImportStep = { name: "identity", stage: "final", run: importIdentity };
 const STEPS: ImportStep[] = [identityStep];
 
 const Workspace = z.object({ id: WorkspaceId });

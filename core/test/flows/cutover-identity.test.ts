@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createOTP } from "@better-auth/utils/otp";
 import { makeSignature, symmetricEncrypt } from "better-auth/crypto";
-import { pickOwner, type LegacyAccount } from "../../src/cutover/decide.ts";
-import { identityStep } from "../../src/cutover/identity.ts";
-import type { StepCtx } from "../../src/cutover/index.ts";
+import { identityStep, pickOwner, type LegacyAccount, type StepCtx } from "../../src/cutover/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
@@ -107,6 +105,8 @@ describe("cutover identity", () => {
     expect(await makeSignature(token, LEGACY_SECRET)).toBe(sig);
     const cookieFor = async (t: string) => `${name}=${encodeURIComponent(`${t}.${await makeSignature(t, LEGACY_SECRET)}`)}`;
 
+    // Control: the same signer on the real token gives a session, so the refusals below are the missing rows.
+    expect(await id.session(await cookieFor(token))).toBeDefined();
     for (const legacy of ["owner-session-token", "owner-handoff-token", "test-user-session-token", "disabled-session-token"])
       expect(await id.session(await cookieFor(legacy))).toBeUndefined();
   });
