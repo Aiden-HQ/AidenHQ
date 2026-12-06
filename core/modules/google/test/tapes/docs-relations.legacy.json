@@ -1,0 +1,97 @@
+{
+ "change": {
+  "columns": {
+   "entity": "text",
+   "entity_id": "text",
+   "field": "text",
+   "new_value": "text",
+   "observed_at": "timestamp with time zone",
+   "old_value": "text",
+   "scope": "text",
+   "seq": "bigint",
+   "url": "text"
+  },
+  "type": "BASE TABLE"
+ },
+ "changes": {
+  "columns": {
+   "baseline": "boolean",
+   "entity": "text",
+   "entity_id": "text",
+   "field": "text",
+   "new_value": "text",
+   "observed_at": "timestamp with time zone",
+   "old_value": "text",
+   "scope": "text",
+   "seq": "bigint",
+   "url": "text"
+  },
+  "type": "VIEW"
+ },
+ "doc": {
+  "columns": {
+   "baseline": "boolean",
+   "container": "text",
+   "created_at_src": "timestamp with time zone",
+   "doc_id": "text",
+   "first_seen_at": "timestamp with time zone",
+   "ingested_at": "timestamp with time zone",
+   "last_modified_by": "text",
+   "mime_type": "text",
+   "owner_email": "text",
+   "owner_name": "text",
+   "revision": "text",
+   "seq": "bigint",
+   "source": "text",
+   "source_updated_at": "timestamp with time zone",
+   "summarized_at": "timestamp with time zone",
+   "summary": "text",
+   "summary_error": "text",
+   "summary_model": "text",
+   "summary_prompt": "text",
+   "summary_rev": "text",
+   "title": "text",
+   "trashed": "boolean",
+   "tsv": "tsvector",
+   "url": "text"
+  },
+  "type": "BASE TABLE"
+ },
+ "docs": {
+  "columns": {
+   "baseline": "boolean",
+   "container": "text",
+   "created_at_src": "timestamp with time zone",
+   "doc_id": "text",
+   "first_seen_at": "timestamp with time zone",
+   "ingested_at": "timestamp with time zone",
+   "last_modified_by": "text",
+   "mime_type": "text",
+   "owner_email": "text",
+   "owner_name": "text",
+   "revision": "text",
+   "seq": "bigint",
+   "source": "text",
+   "source_updated_at": "timestamp with time zone",
+   "summarized_at": "timestamp with time zone",
+   "summary": "text",
+   "summary_model": "text",
+   "summary_prompt": "text",
+   "summary_rev": "text",
+   "title": "text",
+   "trashed": "boolean",
+   "tsv": "tsvector",
+   "url": "text"
+  },
+  "type": "VIEW"
+ },
+ "scope": {
+  "columns": {
+   "baselined_at": "timestamp with time zone",
+   "cursor": "text",
+   "scope": "text",
+   "updated_at": "timestamp with time zone"
+  },
+  "type": "BASE TABLE"
+ }
+}

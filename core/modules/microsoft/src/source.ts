@@ -1,0 +1,214 @@
+import type { FetchFrom, FetchResult, HttpRequest, HttpResponse, Item, Json, ScopeDecl, SourceDecl, SourceEvent, SourceImpl, StartResult } from "@aidenhq/core-sdk";
+import { createHash } from "node:crypto";
+
+// Microsoft 365 as a source (phase 4, ported from the legacy feed): Outlook mail (Inbox and Sent Items) and OneDrive
+// as event-only streams on Graph's delta queries. The cursor is Graph's own: a delta link, or while a read is running
+// the link it is on. The module reads through the invoke's host `http.fetch` with the connection's credential and
+// issues only GETs; the kernel owns cursors, repair and the one transaction.
+
+export type Http = (req: HttpRequest) => Promise<HttpResponse>;
+export type Deps = { http: Http; now: () => Date };
+
+const GRAPH = "https://graph.microsoft.com/v1.0";
+const SELECT = "id,receivedDateTime,sentDateTime,conversationId,subject,from,toRecipients,ccRecipients,isDraft,inferenceClassification,internetMessageHeaders,uniqueBody,webLink";
+// Immutable ids keep a message's id when a rule or the owner moves it, which the event ids depend on; text bodies.
+const PREFER = 'IdType="ImmutableId", outlook.body-content-type="text", outlook.timezone="UTC", odata.maxpagesize=200';
+const SEND_HEADER = "X-AidenHQ-Token";
+const TEXT_MAX = 2000;
+const FOLDERS = ["inbox", "sentitems"] as const;
+type Folder = (typeof FOLDERS)[number];
+
+export const microsoftDecl: SourceDecl = { name: "microsoft", tables: [], cursor: "token", overlapMs: 10 * 60_000, historyDays: 0, everyMs: 20_000 };
+
+// Mail is read every 20 s and needed by Intake; OneDrive every minute and only by what an app or the bulk setting asks for.
+const scopes: ScopeDecl[] = [
+  ...FOLDERS.map((f): ScopeDecl => ({ scope: `mail:${f}`, retire: "keep", everyMs: 20_000, requiredBy: ["intake"] })),
+  { scope: "drive", retire: "keep", everyMs: 60_000 },
+];
+
+class GraphError extends Error {
+  readonly status: number;
+  readonly code: string | undefined;
+  readonly retryAfterMs: number | undefined;
+  constructor(status: number, message: string, code?: string, retryAfterMs?: number) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+// Graph refused a saved delta link: the folder (or drive) must be read again from a known point.
+const lostDelta = (e: unknown) => e instanceof GraphError && (e.status === 410 || /syncStateNotFound|resyncRequired|syncStateInvalid/i.test(e.code ?? ""));
+
+type DriveItem = {
+  id: string; name?: string; webUrl?: string; cTag?: string; eTag?: string; lastModifiedDateTime?: string; deleted?: unknown; folder?: unknown;
+  file?: { mimeType?: string }; lastModifiedBy?: { user?: { email?: string; displayName?: string } };
+};
+type Address = { emailAddress?: { address?: string; name?: string } };
+type Message = {
+  id: string; receivedDateTime?: string; sentDateTime?: string; conversationId?: string; subject?: string; from?: Address; toRecipients?: Address[]; ccRecipients?: Address[];
+  isDraft?: boolean; inferenceClassification?: string; internetMessageHeaders?: { name?: string; value?: string }[]; uniqueBody?: { content?: string }; webLink?: string;
+};
+type Delta<T> = { value?: T[]; "@odata.nextLink"?: string; "@odata.deltaLink"?: string };
+
+const hash = (...parts: string[]) => createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 40);
+const short = (s: string | undefined, max: number) => (s && s.length <= max ? s : undefined);
+const addresses = (list: Address[] | undefined) => (list ?? []).map((r) => String(r.emailAddress?.address ?? "").toLowerCase()).filter(Boolean);
+
+const NO_REPLY = /^(?:.*[-_.+])?(?:no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounces?|notifications?|notify|alerts?)(?:[-_.+].*)?$/i;
+// Automated mail, from its headers and sender (the same classes Gmail's source uses); undefined for a person's mail.
+function automated(h: (name: string) => string | undefined, from: string): "list" | "bulk" | "auto" | "no-reply" | undefined {
+  if (h("List-Unsubscribe") || h("List-Id")) return "list";
+  if (/^\s*(bulk|list|junk)\b/i.test(h("Precedence") ?? "")) return "bulk";
+  const auto = h("Auto-Submitted");
+  if (auto && !/^\s*no\b/i.test(auto)) return "auto";
+  if (NO_REPLY.test(from.split("@")[0] ?? "")) return "no-reply";
+  return undefined;
+}
+
+// Mail received from `iso` on: a delta read of the folder, ids only (each message is then read whole).
+const mailSince = (folder: Folder, iso: string) => `/me/mailFolders/${folder}/messages/delta?$select=id&$filter=${encodeURIComponent(`receivedDateTime ge ${iso}`)}`;
+const folderOf = (scope: string): Folder => {
+  const f = FOLDERS.find((x) => scope === `mail:${x}`);
+  if (!f) throw new Error(`no mail scope ${scope}`);
+  return f;
+};
+
+export function microsoftSource({ http, now }: Deps): SourceImpl {
+  async function get<T>(path: string): Promise<T> {
+    const url = path.startsWith("https://") ? path : `${GRAPH}${path}`;
+    const res = await http({ url, headers: { accept: "application/json", prefer: PREFER }, credential: true });
+    if (res.status >= 200 && res.status < 300) return JSON.parse(res.body) as T;
+    let body: { error?: { message?: string; code?: string } } = {};
+    try {
+      body = JSON.parse(res.body);
+    } catch {
+      // A body that is not JSON is reported as text below.
+    }
+    const retry = Number(res.headers["retry-after"]);
+    throw new GraphError(res.status, `Microsoft Graph ${res.status}: ${String(body.error?.message ?? res.body).slice(0, 300)}`, body.error?.code, Number.isFinite(retry) ? retry * 1000 : undefined);
+  }
+
+  // The mailbox's address names every event, as legacy did.
+  async function accountOf(state: Record<string, Json>) {
+    if (typeof state.email === "string") return { email: state.email, learned: false };
+    const me = await get<{ mail?: string; userPrincipalName?: string }>("/me?$select=mail,userPrincipalName");
+    const email = String(me.mail || me.userPrincipalName || "").toLowerCase();
+    if (!email) throw new Error("Microsoft Graph answered no address for the signed-in account");
+    return { email, learned: true };
+  }
+
+  // One message as its event; undefined for a draft, a message gone meanwhile, or an agent's own send.
+  async function message(email: string, id: string, folder: Folder): Promise<Item | undefined> {
+    let m: Message;
+    try {
+      m = await get<Message>(`/me/messages/${encodeURIComponent(id)}?$select=${SELECT}`);
+    } catch (err) {
+      // Gone meanwhile, or refused for good: skipped, so one message never blocks the folder. Anything else is retried.
+      if (err instanceof GraphError && [400, 403, 404, 410].includes(err.status)) return undefined;
+      throw err;
+    }
+    if (m.isDraft) return undefined;
+    // The folder's own time decides news: arrival in the folder (sent time for Sent Items).
+    const arrived = String((folder === "sentitems" ? m.sentDateTime : m.receivedDateTime) ?? "");
+    const sentAt = String(m.sentDateTime ?? arrived);
+    const headers = m.internetMessageHeaders ?? [];
+    const h = (name: string) => headers.find((x) => x.name?.toLowerCase() === name.toLowerCase())?.value;
+    const owner = folder === "sentitems";
+    if (owner && h(SEND_HEADER)) return undefined;
+    const from = String(m.from?.emailAddress?.address ?? "").toLowerCase();
+    const to = addresses(m.toRecipients);
+    const cc = addresses(m.ccRecipients);
+    const auto = owner ? undefined : automated(h, from);
+    const text = String(m.uniqueBody?.content ?? "").trim();
+    const thread = short(m.conversationId, 200) ?? `conv:${hash(String(m.conversationId ?? m.id))}`;
+    const e: SourceEvent = {
+      resource: email, id: `msg:${hash(email, m.id)}`, kind: "message", bot: false,
+      ...(from ? { author: from } : {}),
+      ...(m.from?.emailAddress?.name ? { author_name: String(m.from.emailAddress.name).slice(0, 200) } : {}),
+      // A clipped text says so: the reader opens the whole message with outlook_read_thread.
+      ...(text ? { text: text.slice(0, TEXT_MAX), ...(text.length > TEXT_MAX ? { truncated: true } : {}) } : {}),
+      thread,
+      ...(short(m.webLink, 500) ? { url: m.webLink } : {}),
+      data: {
+        from_owner: owner, sent_at: sentAt, subject: String(m.subject ?? "").slice(0, 200),
+        ...(short(m.id, 200) ? { message_id: m.id } : {}),
+        ...(auto ? { automated: auto } : {}),
+        ...(!owner && cc.includes(email) && !to.includes(email) ? { cc_only: true } : {}),
+        ...(!owner && m.inferenceClassification === "other" ? { category: "other" } : {}),
+      },
+    };
+    return { at: new Date(Date.parse(arrived) || now().getTime()).toISOString(), events: [e] };
+  }
+
+  // The files one delta page lists as events (a file changed twice in a page is listed once: its last listing stands).
+  function files(email: string, items: DriveItem[], since: number): Item[] {
+    const at = now().toISOString();
+    return [...new Map(items.filter((i) => i.id).map((i) => [i.id, i])).values()]
+      .filter((i) => i.file && !i.deleted && !i.folder && (!since || Date.parse(i.lastModifiedDateTime ?? "") >= since))
+      .map((i) => ({
+        at,
+        events: [
+          {
+            resource: email, id: `file:${hash(email, i.id, i.eTag ?? i.cTag ?? i.lastModifiedDateTime ?? "")}`, kind: "drive_file", bot: false,
+            ...(i.name ? { text: i.name.slice(0, 500) } : {}),
+            ...(short(i.webUrl, 500) ? { url: i.webUrl } : {}),
+            ...(i.lastModifiedBy?.user?.email ? { author: i.lastModifiedBy.user.email.toLowerCase() } : {}),
+            ...(i.lastModifiedBy?.user?.displayName ? { author_name: i.lastModifiedBy.user.displayName.slice(0, 200) } : {}),
+            data: { ...(short(i.id, 200) ? { file_id: i.id } : {}), ...(i.file?.mimeType ? { mime_type: i.file.mimeType.slice(0, 200) } : {}), ...(i.lastModifiedDateTime ? { modified_time: i.lastModifiedDateTime } : {}) },
+          },
+        ],
+      }));
+  }
+
+  return {
+    decl: microsoftDecl,
+    async scopes() {
+      return scopes;
+    },
+    async start(_account, scope, since): Promise<StartResult> {
+      if (scope === "drive") {
+        // `latest` is the feed's position now: a first connect posts no history. A repair lists the whole drive and keeps
+        // what changed since; the delta link it ends on is the new position.
+        if (since === "now") {
+          const r = await get<{ "@odata.deltaLink"?: string }>("/me/drive/root/delta?token=latest");
+          return { kind: "token", token: String(r["@odata.deltaLink"] ?? "") };
+        }
+        return { kind: "token", token: "/me/drive/root/delta", repair: { since: since.toISOString() } };
+      }
+      // Mail asks for messages received from `since` on (now, on a first connect): reading that link ends on a delta link.
+      return { kind: "token", token: mailSince(folderOf(scope), (since === "now" ? now() : since).toISOString()) };
+    },
+    async fetch(_account, scope, from: FetchFrom, _mode, state): Promise<FetchResult> {
+      if (!("token" in from)) throw new Error("the Microsoft source reads token cursors only");
+      try {
+        const { email, learned } = await accountOf(state);
+        const patch = learned ? { state: { set: { email } } } : {};
+        const repair = "repair" in from ? from.repair : undefined;
+        const r = await get<Delta<Message & DriveItem>>(repair?.page ?? ("page" in from ? from.page : undefined) ?? from.token);
+        const items: Item[] = [];
+        if (scope === "drive") items.push(...files(email, r.value ?? [], repair ? Date.parse(repair.since) : 0));
+        else {
+          const folder = folderOf(scope);
+          const ids = [...new Set((r.value ?? []).filter((m) => !("@removed" in m) && m.id).map((m) => m.id))];
+          for (const id of ids) {
+            const it = await message(email, id, folder);
+            if (it) items.push(it);
+          }
+        }
+        const nextLink = r["@odata.nextLink"];
+        if (nextLink) {
+          const next = repair ? { kind: "token" as const, token: from.token, repair: { since: repair.since, page: nextLink } } : { kind: "token" as const, token: from.token, page: nextLink };
+          return { page: { items, next, done: false, ...patch } };
+        }
+        const link = r["@odata.deltaLink"];
+        if (!link) throw new Error("Graph's delta answer had neither a next nor a delta link");
+        return { page: { items, next: { kind: "token", token: link }, done: true, ...patch } };
+      } catch (err) {
+        if (err instanceof GraphError && (err.status === 429 || err.status === 503)) return { rateLimited: err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs } };
+        if (lostDelta(err)) return { cursorInvalid: true };
+        throw err;
+      }
+    },
+  };
+}

@@ -1,13 +1,18 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { withTape } from "../../../src/sources/tape.ts";
 import { sourceWorld } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
-import { docsSource, gmailSource } from "../src/source.ts";
+import { sourcesDb } from "../../../test/sources-fixture.ts";
+import { docsDecl, docsSource, gmailSource } from "../src/source.ts";
 
 // The connect time of every synthetic tape: its mail is dated from here, and its recorded requests carry times from here.
 const EPOCH = Date.parse("2030-06-01T00:00:00Z");
 const MAIL = "owner@example.com";
+// What the legacy feed produced on the same tape (run once from the legacy code; CI never needs it): event source keys and rows.
+const legacy = (name: string): { events: string[]; rows?: Record<string, string[][]> } => JSON.parse(readFileSync(join(import.meta.dir, "tapes", `${name}.legacy.json`), "utf8"));
+const keys = async (s: { events(c: string): Promise<{ body: unknown }[]> }) => (await s.events("google_workspace")).map((e) => `google_workspace:${(e.body as { id: string }).id}`).sort();
 const tape = (name: string) =>
   withTape(
     async () => {
@@ -64,6 +69,13 @@ test("gmail: a dead history id lists mail since the last poll, then adopts the n
     expect(scope.repaired_from).toBeNull();
   }), 30_000);
 
+test("gmail: same input, same events as legacy", () =>
+  gmail("gmail-live", async (s) => {
+    await s.connect("gmail", "default");
+    await s.idle("gmail", "mail");
+    expect(await keys(s)).toEqual(legacy("gmail-live").events);
+  }), 30_000);
+
 test("gmail: a repair listing cut short exposes only the unread range", () =>
   gmail(
     "gmail-cut",
@@ -114,6 +126,20 @@ test("drive: changes become one event per file edit and rows, and history stays 
     { bulk: true },
   ), 30_000);
 
+test("drive: same input, same events and rows as legacy", () =>
+  drive(
+    "drive-live",
+    async (s) => {
+      await s.connect("docs", "default");
+      await s.idle("docs", "drive");
+      await until("history ends", async () => (await s.scope("docs", "drive")).state === "live" && (await s.scope("docs", "drive")).live_run === null);
+      const golden = legacy("drive-live");
+      expect(await keys(s)).toEqual(golden.events);
+      expect((await s.w.q("select source, doc_id from src_docs.doc order by doc_id")).map((r) => [r.source, r.doc_id])).toEqual(golden.rows?.doc);
+    },
+    { bulk: true },
+  ), 30_000);
+
 test("drive: with bulk ingest off the events flow and the warehouse copy is not written", () =>
   drive("drive-live", async (s) => {
     await s.connect("docs", "default");
@@ -137,3 +163,21 @@ test("drive: a refused changes token re-lists the files as rows, with no events,
     },
     { bulk: true },
   ), 30_000);
+
+test("docs: the relations match legacy, plus workspace_id on the tables", async () => {
+  const s = await sourcesDb();
+  try {
+    await s.apply(docsDecl, "google");
+    const got = await s.db.owner.pool.query(
+      `select c.table_name, c.column_name, c.data_type, t.table_type from information_schema.columns c join information_schema.tables t using (table_schema, table_name) where c.table_schema = 'src_docs'`,
+    );
+    const mine: Record<string, { type: string; columns: Record<string, string> }> = {};
+    for (const r of got.rows) (mine[r.table_name] ??= { type: r.table_type, columns: {} }).columns[r.column_name] = r.data_type;
+    const golden: Record<string, { type: string; columns: Record<string, string> }> = JSON.parse(readFileSync(join(import.meta.dir, "tapes", "docs-relations.legacy.json"), "utf8"));
+    // Legacy's DDL run in a scratch schema is the golden; the only addition is the leading tenant column on tables.
+    for (const [name, rel] of Object.entries(golden)) if (rel.type === "BASE TABLE") rel.columns.workspace_id = "uuid";
+    expect(mine).toEqual(golden);
+  } finally {
+    await s.close();
+  }
+}, 30_000);

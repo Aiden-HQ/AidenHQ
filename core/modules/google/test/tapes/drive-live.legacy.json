@@ -1,0 +1,30 @@
+{
+  "events": [
+    "google_workspace:drive:owner@example.com:f1:1906506000",
+    "google_workspace:drive:owner@example.com:late:1577836800"
+  ],
+  "rows": {
+    "doc": [
+      [
+        "drive",
+        "f1"
+      ],
+      [
+        "drive",
+        "f3"
+      ],
+      [
+        "drive",
+        "h1"
+      ],
+      [
+        "drive",
+        "h2"
+      ],
+      [
+        "drive",
+        "late"
+      ]
+    ]
+  }
+}
