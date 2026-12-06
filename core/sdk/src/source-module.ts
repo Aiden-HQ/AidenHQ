@@ -99,6 +99,12 @@ function parseJson(text: string): unknown {
   }
 }
 
+// One of the module's own settings as the install holds it now (`settings.read`): its typed value, undefined while it has none.
+export async function readSetting(ctx: HostApi, key: string): Promise<unknown> {
+  const got = z.record(z.string(), z.object({ value: z.unknown() })).parse(await ctx.host("settings.read", { keys: [key] }));
+  return got[key]?.value;
+}
+
 // The rows of one of the source's own declared reads (`Source.reads`).
 export async function readOwn(ctx: HostApi, name: string, params: unknown[] = []): Promise<Record<string, unknown>[]> {
   return z.object({ rows: z.array(z.record(z.string(), z.unknown())) }).parse(await ctx.host("sources.read", { name, params })).rows;

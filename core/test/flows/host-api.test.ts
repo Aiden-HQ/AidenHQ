@@ -243,13 +243,6 @@ test("a source reads its own connection's read tools as the module, nothing else
   for (const i of [2, 3, 4, 5]) expect(r[i]).toEqual({ error: expect.stringContaining("a source reads only the connection its invocation is bound to, and only its read tools") });
 }, 30_000);
 
-test("a module reads only its own declared settings", async () => {
-  h = await hostWorld({ net: net() });
-  const r = await results(probe(h, [{ fn: "settings.get", args: { key: "note" } }, { fn: "settings.get", args: { key: "agent_signature" } }]));
-  expect(r[0]).toEqual({ ok: "hello" });
-  expect(r[1]).toEqual({ error: "setting agent_signature is not declared by module probe" });
-}, 30_000);
-
 test("a connection's grants never pass to its next owner", async () => {
   h = await hostWorld({ net: net() });
   const bot = await h.agent("probe-bot");
@@ -262,7 +255,7 @@ test("a connection's grants never pass to its next owner", async () => {
   expect(await h.host.publish({ ...m, manifest: { ...m.manifest, connections: {} } })).toEqual({ ok: true });
   expect(await grants()).toEqual([{ tool: "peek" }]);
   // Another module publishing the name starts ungranted.
-  expect(await h.host.publish({ ...m, name: "usurper", manifest: { ...m.manifest, name: "usurper", settings: {} } })).toEqual({ ok: true });
+  expect(await h.host.publish({ ...m, name: "usurper", manifest: { ...m.manifest, name: "usurper" } })).toEqual({ ok: true });
   expect(await grants()).toEqual([]);
 }, 30_000);
 

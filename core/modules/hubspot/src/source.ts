@@ -2,7 +2,7 @@
 // connection's own read tools (the module's own connection), never HubSpot's API. One scope per object type (activities: per type), plus `reference`
 // (owners, pipelines and stages) and `owner_emails`. Records modified since the cursor are upserted by HubSpot id, a search page a fetch. HubSpot sends
 // no delete signal and returns no associations. No LLM: ingest is code.
-import { readOwn, readTool, USERS, type FetchFrom, type HostApi, type Item, type Json, type Page, type ScopeDecl, type SourceDecl, type SourceImpl, type Table, z } from "@aidenhq/core-sdk";
+import { readOwn, readSetting, readTool, USERS, type FetchFrom, type HostApi, type Item, type Json, type Page, type ScopeDecl, type SourceDecl, type SourceImpl, type Table, z } from "@aidenhq/core-sdk";
 import { ACTIVITY_TYPES, activityRow, companyRow, contactRow, dealRow, isoOf, OBJECTS, ownersArgs, parseOwners, parsePipelines, parseSearch, SEARCH_LIMIT, searchArgs, SETTING_OBJECTS, tieArgs, toolJson, type CrmRecord, type Search } from "./map.ts";
 
 const CONNECTION = "hubspot";
@@ -109,9 +109,8 @@ export const decl: SourceDecl = {
 };
 
 // The objects to ingest: the `hubspot_objects` setting, a list as JSON or comma-separated; default all. `activities` is the five activity types.
-function kindsOf(raw: string): string[] {
-  const t = raw.trim();
-  const list = t.startsWith("[") ? z.array(z.string()).parse(JSON.parse(t)) : t.split(",");
+function kindsOf(raw: unknown): string[] {
+  const list = Array.isArray(raw) ? z.array(z.string()).parse(raw) : typeof raw === "string" ? raw.split(",") : [];
   const want = new Set(list.map((s) => s.trim()).filter(Boolean));
   if (!want.size) return [...SETTING_OBJECTS.filter((o) => o !== "activities"), ...ACTIVITY_TYPES];
   const unknown = [...want].filter((s) => !SETTING_OBJECTS.some((o) => o === s));
@@ -177,8 +176,7 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
   return {
     decl,
     async scopes(_account, ctx) {
-      const setting = z.string().nullable().parse(await ctx.host("settings.get", { key: "hubspot_objects" })) ?? "";
-      const kinds = kindsOf(setting);
+      const kinds = kindsOf(await readSetting(ctx, "hubspot_objects"));
       const base: ScopeDecl[] = [
         // The owners are the people records point at; the pipelines and stages beside them are the bulk toggle's tables.
         { scope: "reference", retire: "keep", historyDays: 0, everyMs: EVERY_MS, requiredBy: FEATURES },

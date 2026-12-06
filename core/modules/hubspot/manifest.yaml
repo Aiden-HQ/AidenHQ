@@ -101,9 +101,9 @@ settings:
   # `activities` is emails, calls, meetings, notes and tasks. Agents' live reads cover everything; this only decides what lands in the warehouse.
   hubspot_objects:
     title: HubSpot objects to ingest
-    type: string
-    default: contacts,companies,deals,activities
-    doc: contacts, companies, deals and activities, comma-separated.
+    type: array
+    default: [contacts, companies, deals, activities]
+    values: [contacts, companies, deals, activities]
 # The warehouse source: its code reads the connection's own read tools.
 worker: { entry: src/worker.ts }
 sources:

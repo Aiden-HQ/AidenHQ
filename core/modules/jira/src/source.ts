@@ -4,7 +4,7 @@
 // (the queue of issues whose changelog was not read at their current `updated`), `user_emails`, `reconcile` (weekly: issues Jira no longer
 // returns), `confluence`, and one-time `history:<project>` walks. No LLM: ingest is code. Confluence page summaries are not ingest; their
 // columns are declared and left to the summaries routine.
-import { capText, readOwn, readTool, USERS, type FetchFrom, type HostApi, type Item, type Json, type Page, type Row, type ScopeDecl, type SourceDecl, type SourceImpl, type Table, z } from "@aidenhq/core-sdk";
+import { capText, readOwn, readSetting, readTool, USERS, type FetchFrom, type HostApi, type Item, type Json, type Page, type Row, type ScopeDecl, type SourceDecl, type SourceImpl, type Table, z } from "@aidenhq/core-sdk";
 import { ChangelogPage, changeRows, confluencePage, DAY, fieldsFor, iso, siteCloudId, fieldsKey, issueRow, learnFields, listOf, MINUTE, pageRow, peopleOf, searchKeys, searchPage, toolData, type FieldIds, type Issue } from "./map.ts";
 
 const CONNECTION = "jira";
@@ -124,11 +124,12 @@ export const decl: SourceDecl = {
 type Obj = Record<string, unknown>;
 const call = (ctx: HostApi, tool: string, args: Obj) => readTool(ctx, CONNECTION, tool, args);
 // The site and the listed history projects are the module's settings (strings; projects comma-separated).
-async function setting(ctx: HostApi, key: string): Promise<string> {
-  return z.string().nullable().parse(await ctx.host("settings.get", { key })) ?? "";
-}
+const textSetting = async (ctx: HostApi, key: string): Promise<string> => {
+  const v = await readSetting(ctx, key);
+  return Array.isArray(v) ? v.join(",") : typeof v === "string" ? v : "";
+};
 async function siteOf(ctx: HostApi): Promise<string> {
-  const site = (await setting(ctx, "jira_url")).trim();
+  const site = (await textSetting(ctx, "jira_url")).trim();
   if (!site) throw new Error("Jira has no site yet: the jira_url setting is empty");
   return site;
 }
@@ -144,7 +145,7 @@ async function onSite(ctx: HostApi, state: Record<string, Json>): Promise<{ ctx:
   const cloudId = id;
   return { ctx: { ...ctx, tools: { call: (connection, tool, args) => ctx.tools.call(connection, tool, { ...(typeof args === "object" && args !== null ? args : {}), cloudId }) } }, ...(kept.success && kept.data.id === id ? {} : { set: { cloud: { site, id } } }) };
 }
-const projectsOf = async (ctx: HostApi) => (await setting(ctx, "history_projects")).split(",").map((p) => p.trim()).filter((p) => /^[A-Za-z][A-Za-z0-9_]*$/.test(p));
+const projectsOf = async (ctx: HostApi) => (await textSetting(ctx, "history_projects")).split(",").map((p) => p.trim()).filter((p) => /^[A-Za-z][A-Za-z0-9_]*$/.test(p));
 
 const Sample = z.object({ at: z.number(), sprint: z.string().optional(), points: z.array(z.string()) });
 // The ids of this site's sprint and story-point custom fields, found from a sample of recent sprint issues read with every field (Jira's field list is not

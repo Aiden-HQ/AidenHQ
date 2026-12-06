@@ -57,7 +57,7 @@ export async function sourceWorld(o: {
       },
     },
     async host(fn, args) {
-      if (fn === "settings.get") return o.settings?.[z.object({ key: z.string() }).parse(args).key] ?? null;
+      if (fn === "settings.read") return Object.fromEntries(z.object({ keys: z.array(z.string()) }).parse(args).keys.flatMap((k) => (o.settings && k in o.settings ? [[k, { value: o.settings[k], rev: 0 }]] : [])));
       if (fn !== "sources.read" || !ref.read || !ref.ws) throw new Error(`host function ${fn} is not available in a test`);
       const a = typeof args === "object" && args !== null ? Object.fromEntries(Object.entries(args)) : {};
       const r = await ref.read.read(ref.ws, { module: o.module }, validateDecl(impl.decl), String(a.name), Array.isArray(a.params) ? a.params : [], 30_000);

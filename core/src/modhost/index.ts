@@ -294,7 +294,6 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     credentials,
     notify,
     callTool,
-    setting: (module, key) => (o.settings ?? declared).get(module, key),
   })) fns.set(k, f);
   for (const [k, f] of shareFns({ store, ws: o.ws, vault: o.vault, ...(o.repos ? { repos: o.repos } : {}), ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}) })) fns.set(k, f);
   for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl })) fns.set(k, f);

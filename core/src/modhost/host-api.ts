@@ -25,8 +25,6 @@ type HostDeps = {
   notify(ref: AttemptRef, n: { text: string; urgency: "low" | "normal" | "high"; module: string }): Promise<void>;
   // A tool call module code makes, already checked against the module's `calls`.
   callTool(call: LiveCall, c: { connection: string; tool: string; args: unknown }): Promise<unknown>;
-  // A module's own setting as the install holds it now (a string), or undefined while it has no value.
-  setting(module: string, key: string): string | undefined;
 };
 
 // A response body fits one protocol frame with room for JSON escaping.
@@ -320,11 +318,6 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     const b64 = (s: string) => Buffer.from(s).toString("base64url");
     const input = `${b64(JSON.stringify({ alg: "ES256", typ: "JWT" }))}.${b64(a.payload)}`;
     return `${input}.${createSign("SHA256").update(input).sign({ key, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
-  });
-
-  add("settings.get", z.strictObject({ key: z.string() }), (m) => Object.keys(m.manifest.settings ?? {}).length > 0, async (call, a) => {
-    if (!Object.hasOwn(call.module.manifest.settings ?? {}, a.key)) refuse(`setting ${a.key} is not declared by module ${call.module.name}`);
-    return d.setting(call.module.name, a.key) ?? null;
   });
 
   add("notify", z.strictObject({ text: z.string().min(1).max(4000), urgency: z.enum(["low", "normal", "high"]).default("normal") }), () => true, async (call, a) => {
