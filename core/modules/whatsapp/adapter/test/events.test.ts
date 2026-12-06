@@ -59,6 +59,14 @@ test("an edit changes the text once, a stale edit nothing; a revoke leaves a tom
   expect(stored(s.store, chat)).toBe(1);
 });
 
+test("a revoke that arrives before its message leaves a tombstone, so the message never shows when history lands", () => {
+  const s = setup();
+  const chat = "5551@s.whatsapp.net";
+  s.handle({ event: "message", data: { chat, id: "R1", sender: chat, from_me: false, ts: NOW_S - 10, is_revoke: true, revoke_target: "LATE" } });
+  s.handle({ event: "history", data: { messages: [message(chat, { id: "LATE", ts: NOW_S - 86_400 }).data] } });
+  expect(s.store.db.prepare(`SELECT deleted FROM message WHERE id = 'LATE'`).get()).toEqual({ deleted: 1 });
+});
+
 test("mute, archive, names and a group's size are kept for the tools", () => {
   const s = setup();
   const group = "120363-1@g.us";

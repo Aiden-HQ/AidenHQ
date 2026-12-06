@@ -74,7 +74,7 @@ const http = createServer(async (req, res) => {
   if (req.url === "/healthz") return void res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}'); // liveness only: link state is behind the bearer (whatsapp_owner)
   if (!bearerOk(req.headers.authorization, bearer)) return void res.writeHead(401).end();
   if (req.url !== "/mcp") return void res.writeHead(404).end();
-  const server = buildServer({ auth, guard, send, store, aliases: names });
+  const server = buildServer({ auth, guard, send, store, aliases: names, excluded });
   const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
   res.on("close", () => {
     void transport.close();

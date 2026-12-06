@@ -59,6 +59,16 @@ test("edit and delete act only on the owner's own stored messages", async () => 
   expect(w.wa.calls.filter((c) => c.call === "edit" || c.call === "revoke")).toMatchObject([{ call: "edit", args: { chat: CHAT, target: "MINE", text: "*new*" } }, { call: "revoke", args: { chat: CHAT, target: "MINE" } }]);
 });
 
+test("a confirmed send is stored at once, so it can be read, edited and deleted; an edit and a delete update the copy", async () => {
+  const w = world();
+  await w.send.dispatch("send", { chat_id: CHAT, text: "first" });
+  expect(w.store.db.prepare(`SELECT text, from_me, sender FROM message WHERE id = 'ID1'`).get()).toEqual({ text: "first", from_me: 1, sender: ME.jid });
+  expect((await w.send.dispatch("edit", { chat_id: CHAT, message_id: "ID1", text: "second" })).outcome).toBe("delivered");
+  expect(w.store.db.prepare(`SELECT text FROM message WHERE id = 'ID1'`).get()).toEqual({ text: "second" });
+  expect((await w.send.dispatch("delete", { chat_id: CHAT, message_id: "ID1" })).outcome).toBe("delivered");
+  expect(w.store.db.prepare(`SELECT text, deleted FROM message WHERE id = 'ID1'`).get()).toEqual({ text: null, deleted: 1 });
+});
+
 test("a reaction in a group names the target's author", async () => {
   const w = world();
   w.handle(message(GROUP, { id: "T1", sender: "777@s.whatsapp.net" }));

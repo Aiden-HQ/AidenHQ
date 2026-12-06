@@ -5,7 +5,7 @@
 import { randomBytes } from "node:crypto";
 import type { Outcome } from "@aidenhq/core-sdk/adapter";
 import type { Aliases, Excluded, Me } from "./filter.js";
-import { memberIds, stripDevice } from "./filter.js";
+import { kindOf, memberIds, stripDevice } from "./filter.js";
 import { renderWhatsapp } from "./format.js";
 import type { Store } from "./store.js";
 import { WaError, type WaClient } from "./wa.js";
@@ -31,10 +31,18 @@ const outcomeOf = (e: unknown, what: string): Outcome =>
 
 type Stored = { sender: string | null; from_me: number; deleted: number };
 
+const now = () => Math.floor(Date.now() / 1000);
+
 export function sender(d: { wa: () => WaClient | undefined; store: Store; aliases: Aliases; excluded: Excluded; me: () => Me | undefined; id?: () => string }) {
   const { canon } = d.aliases;
   const id = d.id ?? newId;
   const msg = d.store.db.prepare(`SELECT sender, from_me, deleted FROM message WHERE chat = ? AND id = ?`);
+  const q = {
+    own: d.store.db.prepare(`INSERT OR IGNORE INTO message (chat, id, sender, from_me, ts, text, quoted_id) VALUES (?, ?, ?, 1, ?, ?, ?)`),
+    chat: d.store.db.prepare(`INSERT OR IGNORE INTO chat (jid, kind) VALUES (?, ?)`),
+    edit: d.store.db.prepare(`UPDATE message SET text = ?, edited_at = ? WHERE chat = ? AND id = ? AND deleted = 0`),
+    revoke: d.store.db.prepare(`UPDATE message SET text = NULL, deleted = 1 WHERE chat = ? AND id = ?`),
+  };
   const stored = (chat: string, mid: string) => msg.get(chat, mid) as Stored | undefined; // as: the columns selected
   let lock: Promise<unknown> = Promise.resolve();
   const exclusive = <T,>(fn: () => Promise<T>): Promise<T> => {
@@ -100,15 +108,20 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
             return { outcome: "delivered", result: { message_id: a.message_id } };
           case "edit":
             await wa.call("edit", { chat, target: a.message_id, text: rendered });
+            q.edit.run(rendered ?? null, now(), chat, a.message_id ?? "");
             return { outcome: "delivered", result: { message_id: a.message_id } };
           case "delete":
             await wa.call("revoke", { chat, target: a.message_id }); // our own message: wa's default sender
+            q.revoke.run(chat, a.message_id ?? "");
             return { outcome: "delivered", result: { message_id: a.message_id } };
           case "send":
           case "reply": {
             const quoted = action === "reply" ? a.reply_to_message_id : undefined;
             const quotedSender = quoted ? stored(chat, quoted)?.sender : undefined;
             await wa.call("send", { chat, id: mid, text: rendered, ...(quoted ? { quoted, ...(quotedSender ? { quoted_sender: quotedSender } : {}) } : {}) });
+            // Kept now, so the message can be read, edited or deleted at once; wa's own echo of it changes nothing (insert or ignore).
+            q.chat.run(chat, kindOf(chat));
+            q.own.run(chat, mid, d.me()?.jid ? canon(d.me()!.jid) : null, now(), rendered ?? null, quoted ?? null);
             return { outcome: "delivered", result: { message_id: mid } };
           }
         }

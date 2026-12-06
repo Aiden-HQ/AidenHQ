@@ -22,7 +22,7 @@ function world() {
   const sign = (tool: string, args: unknown, o: Partial<SendAuth> = {}) =>
     signSendAuth(keys.privateKey, { workspace: WS, writeId: "w1", effectKey: "k1", connection: "whatsapp_account", tool, digest: argsDigest(args), exp: Date.now() + 60_000, signature: SIG, ...o });
   const sent = () => s.wa.calls.filter((c) => ["send", "react", "edit", "revoke", "forward"].includes(c.call)).length;
-  return { sign, sent, wa: s.wa, client: () => connect(buildServer({ auth, guard, send, store: s.store, aliases: s.names })) };
+  return { sign, sent, wa: s.wa, client: () => connect(buildServer({ auth, guard, send, store: s.store, aliases: s.names, excluded: s.excluded })) };
 }
 const call = async (client: Awaited<ReturnType<ReturnType<typeof world>["client"]>>, name: string, args: Record<string, unknown>, token?: string) => {
   const r = (await client.callTool({ name, arguments: args, ...(token ? { _meta: { "aidenhq/auth": token } } : {}) })) as { content: { text: string }[] };
@@ -154,7 +154,7 @@ test("whatsapp_owner, the connection's health read, fails while the account is n
   const guard = adapterGuard({ workspace: WS, connection: "whatsapp_account", publicKey: keys.publicKey, ledger: effectLedger(tmp("e.sqlite")) });
   const owner = async (state: string) => {
     const auth = { wa: () => undefined, me: () => ME, status: () => ({ state, configured: true, since: "" }) } as unknown as Auth;
-    const c = await connect(buildServer({ auth, guard, send: sender({ wa: () => undefined, store: s.store, aliases: s.names, excluded: s.excluded, me: () => ME }), store: s.store, aliases: s.names }));
+    const c = await connect(buildServer({ auth, guard, send: sender({ wa: () => undefined, store: s.store, aliases: s.names, excluded: s.excluded, me: () => ME }), store: s.store, aliases: s.names, excluded: s.excluded }));
     return (await c.callTool({ name: "whatsapp_owner", arguments: {} })) as { isError?: boolean };
   };
   expect((await owner("ok")).isError).toBeFalsy();

@@ -18,6 +18,7 @@ export function createEvents(o: { store: Store; aliases: Aliases; excluded: Excl
     stored: db.prepare(`SELECT 1 FROM message WHERE chat = ? AND id = ?`),
     msg: db.prepare(`INSERT OR IGNORE INTO message (chat, id, sender, from_me, ts, text, quoted_id, media_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
     edit: db.prepare(`UPDATE message SET text = ?, edited_at = ? WHERE chat = ? AND id = ? AND deleted = 0 AND (edited_at IS NULL OR edited_at < ?)`),
+    tombstone: db.prepare(`INSERT OR IGNORE INTO message (chat, id, ts, deleted) VALUES (?, ?, ?, 1)`),
     revoke: db.prepare(`UPDATE message SET text = NULL, deleted = 1 WHERE chat = ? AND id = ?`),
     hasName: db.prepare(`SELECT name FROM chat WHERE jid = ?`),
     upChat: db.prepare(`INSERT INTO chat (jid, name, kind) VALUES (?, ?, ?) ON CONFLICT (jid) DO UPDATE SET name = COALESCE(excluded.name, chat.name)`),
@@ -65,7 +66,8 @@ export function createEvents(o: { store: Store; aliases: Aliases; excluded: Excl
     const chat = canon(d.chat);
     if (!storesChat(chat, excluded, canon)) return false;
     if (d.reaction) return false; // reactions are not read here
-    if (d.is_revoke && d.revoke_target) return store.tx(() => q.stored.get(chat, d.revoke_target!) !== undefined && Number(q.revoke.run(chat, d.revoke_target!).changes) > 0);
+    // A revoke that arrives before its message (history is still coming) leaves a tombstone, so the message never shows once it lands.
+    if (d.is_revoke && d.revoke_target) return store.tx(() => (q.tombstone.run(chat, d.revoke_target!, secs(d.ts)), Number(q.revoke.run(chat, d.revoke_target!).changes) > 0));
     if (d.is_edit && d.edit_target) return store.tx(() => Number(q.edit.run(d.text ?? null, d.ts, chat, d.edit_target!, d.ts).changes) > 0);
     const text = typeof d.text === "string" && d.text !== "" ? d.text : null;
     const sender = d.from_me && o.me()?.jid ? canon(o.me()!.jid) : canon(d.sender);
