@@ -91,6 +91,9 @@ test("a minted code pairs the private chat that sends it, once", async () => {
   expect(await owner(x)).toEqual([{ identity: String(OWNER_CHAT) }]);
   await message(x, { text: `/start ${newer}`, chat: 780 });
   expect(await owner(x)).toEqual([{ identity: "780" }]);
+  // Two overlapping mints both answer, and one live code is left.
+  await Promise.all([pair(x), pair(x)]);
+  expect(await x.db.owner.pool.query("select count(*)::int as n from core.pairing_codes where connection = 'telegram_bot' and used_at is null").then((r) => r.rows)).toEqual([{ n: 1 }]);
   // A connection that does not attest its sender has no owner to pair.
   expect(await x.host.pairing.mint("nope")).toMatchObject({ code: "unknown_connection" });
 }, 60_000);
