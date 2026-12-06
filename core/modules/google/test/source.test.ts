@@ -5,6 +5,7 @@ import { compareMappers, isEmpty, portedEvents, readGolden, tableRows, type Outp
 import { sourceWorld, tapedHttp } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
 import { sourcesDb } from "../../../test/sources-fixture.ts";
+import { parseAddresses } from "../src/mail.ts";
 import { docsDecl, docsSource, gmailSource } from "../src/source.ts";
 
 // The connect time of every synthetic tape: its mail is dated from here, and its recorded requests carry times from here.
@@ -16,7 +17,7 @@ const golden = (name: string) => readGolden(join(import.meta.dir, "tapes", `${na
 const ported = async (s: World, tables: { name: string; key: string[] }[] = []): Promise<Output> => ({ tables: await tableRows(s.w.core.store.pool, "src_docs", tables, s.w.ws), events: await portedEvents(s.w.core.store.pool, s.w.ws, "google_workspace") });
 const tape = (name: string) => tapedHttp(join(import.meta.dir, "tapes", `${name}.ndjson`));
 
-async function gmail(name: string, fn: (s: World) => Promise<void>, o: { listPages?: number } = {}) {
+async function gmail(name: string, fn: (s: World) => Promise<void>, o: { listPages?: number; addresses?: () => Promise<{ agent: string; address: string }[]> } = {}) {
   const http = tape(name);
   const s = await sourceWorld({ module: "google", connection: "google_workspace", epoch: EPOCH, make: (now) => [gmailSource({ http, now, ...o })] });
   try {
@@ -189,3 +190,26 @@ test("gmail and drive: a second replay of the same tape maps to the same pages",
   const driveRun = () => page(() => docsSource({ http: tape("drive-live"), now }), "drive", { token: "10" });
   expect(await driveRun()).toBe(await driveRun());
 });
+
+test("gmail: mail to an agent's own address is that agent's event, and the owner's own mail is both", () =>
+  gmail(
+    "gmail-reach",
+    async (s) => {
+      await s.connect("gmail", "default");
+      await s.idle("gmail", "mail");
+      const ev = await s.events("google_workspace");
+      const A = "aria@example.com";
+      // x1: only the agent's event. x2: the owner's own mail is the agent's event and the mailbox's message, naming the agent.
+      // x3 names no agent. x4 names an address the owner cannot send as, so it is ordinary mail. x5 is automated mail to the agent: the address is its one consumer, so it is no event at all.
+      expect((await s.w.q("select body->>'id' as id from events.log where source = 'google_workspace' order by 1")).map((r) => r.id)).toEqual([`${MAIL}:x1:${A}`, `${MAIL}:x2`, `${MAIL}:x2:${A}`, `${MAIL}:x3`, `${MAIL}:x4`]);
+      const by = (id: string) => ev.find((e) => (e.body as { id: string }).id === id)?.body;
+      expect(by(`${MAIL}:x1:${A}`)).toMatchObject({ kind: "message", resource: `${MAIL}:${A}`, to_agent: "aria", entry: `gmail:${MAIL}:${A}`, from_owner: false, text: "Subject: Subject x1\n\nAria, please help" });
+      expect(by(`${MAIL}:x2:${A}`)).toMatchObject({ to_agent: "aria", from_owner: true, text: "looping Aria in" });
+      expect(by(`${MAIL}:x2`)).toMatchObject({ from_owner: true, data: { agent_address: ["aria"] } });
+      expect(by(`${MAIL}:x4`)).not.toHaveProperty("to_agent");
+      // The module's own fields are honoured only because google_workspace attests: the connector actor carries the owner's attestation.
+      const actor = await s.w.q("select actor from events.log where source_id like $1", [`%x2:${A}`]);
+      expect(actor[0]?.actor.attestedOwner).toBe(true);
+    },
+    { addresses: async () => parseAddresses([{ agent: "aria", address: "Aria@Example.com" }, { agent: "pending", address: "pending@example.com" }, { agent: "bad", address: "not an address" }]) },
+  ), 30_000);

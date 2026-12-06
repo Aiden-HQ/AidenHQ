@@ -1,7 +1,7 @@
 import type { FetchFrom, FetchResult, HttpRequest, HttpResponse, Item, Json, Row, ScopeDecl, SourceDecl, SourceEvent, SourceImpl, StartResult } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { parseItip } from "./itip.ts";
-import { agentSend, automated, b64url, calendarPart, category, ccOnly, fromOwner, header, ownWords, personOf, type GmailMessage, type GmailRef } from "./mail.ts";
+import { addressedTo, agentSend, automated, b64url, calendarPart, category, ccOnly, fromOwner, header, mayUse, ownWords, personOf, reachEvent, type Address, type GmailMessage, type GmailRef } from "./mail.ts";
 
 // Google's two sources (phase 4, ported from the legacy mail and Drive feeds): Gmail, an event-only stream on the
 // History API, and Drive, the Changes feed written to `src_docs`. Both read through the invoke's host `http.fetch` with
@@ -9,7 +9,10 @@ import { agentSend, automated, b64url, calendarPart, category, ccOnly, fromOwner
 // and the one transaction; this file only maps vendor pages.
 
 export type Http = (req: HttpRequest) => Promise<HttpResponse>;
-export type Deps = { http: Http; now: () => Date; listPages?: number };
+// `addresses`: the agent email addresses (the setting `google_agent_addresses`, read by the caller with `settings.read`).
+export type Deps = { http: Http; now: () => Date; listPages?: number; addresses?: () => Promise<Address[]> };
+// The agent addresses this mailbox may send as, and when each was first covered (mail from before is never handed to its agent).
+type Reach = { mine: Address[]; starts: Record<string, number> };
 
 const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
 const DRIVE = "https://www.googleapis.com/drive/v3";
@@ -80,7 +83,7 @@ type Label = { name: string; user: boolean };
 const emailOf = async (get: ReturnType<typeof getter>, state: Record<string, Json>) =>
   typeof state.email === "string" ? { email: state.email, learned: false } : { email: (await get<{ emailAddress: string }>(`${GMAIL}/profile`)).emailAddress.toLowerCase(), learned: true };
 
-export function gmailSource({ http, now, listPages = LIST_PAGES }: Deps): SourceImpl {
+export function gmailSource({ http, now, listPages = LIST_PAGES, addresses }: Deps): SourceImpl {
   const get = getter(http);
 
   async function labelsOf(): Promise<Map<string, Label>> {
@@ -91,6 +94,21 @@ export function gmailSource({ http, now, listPages = LIST_PAGES }: Deps): Source
     const all = ids.map((id) => known.get(id) ?? { name: id, user: false });
     return [...all.filter((l) => l.user), ...all.filter((l) => !l.user)].map((l) => l.name.slice(0, 100)).slice(0, LABELS_MAX);
   };
+
+  // The agent addresses the mailbox may send as (a lookup that fails fails the page, so mail to an address is never skipped
+  // for an owner nobody could tell), each with the time it was first covered.
+  async function reachOf(state: Record<string, Json>): Promise<{ reach: Reach | undefined; patch: Record<string, Json> }> {
+    const list = addresses ? await addresses() : [];
+    if (!list.length) return { reach: undefined, patch: {} };
+    const r = await get<{ sendAs?: { sendAsEmail: string; isPrimary?: boolean; verificationStatus?: string }[] }>(`${GMAIL}/settings/sendAs`);
+    const senders = (r.sendAs ?? []).map((a) => ({ email: a.sendAsEmail.toLowerCase(), primary: a.isPrimary === true, verified: a.isPrimary === true || a.verificationStatus === undefined || a.verificationStatus === "accepted" }));
+    const mine = list.filter((a) => mayUse(senders, a.address));
+    const saved = typeof state.starts === "object" && state.starts !== null && !Array.isArray(state.starts) ? state.starts : {};
+    const starts: Record<string, number> = Object.fromEntries(Object.entries(saved).filter((e): e is [string, number] => typeof e[1] === "number"));
+    const fresh = mine.filter((a) => starts[a.address] === undefined);
+    for (const a of fresh) starts[a.address] = now().getTime();
+    return { reach: { mine, starts }, patch: fresh.length ? { starts } : {} };
+  }
 
   async function messages(ids: string[]): Promise<Map<string, GmailMessage>> {
     const out = new Map<string, GmailMessage>();
@@ -130,11 +148,20 @@ export function gmailSource({ http, now, listPages = LIST_PAGES }: Deps): Source
   }
 
   // What one message becomes: a calendar reply or a message; nothing for a draft, spam, trash or an agent's own send.
-  async function eventsFor(email: string, m: GmailMessage, known: Map<string, Label>): Promise<Item[]> {
+  async function eventsFor(email: string, m: GmailMessage, known: Map<string, Label>, reach: Reach | undefined): Promise<Item[]> {
     const labels = m.labelIds ?? [];
     if (labels.some((l) => HIDDEN.has(l)) || agentSend(m)) return [];
-    const at = iso(Number(m.internalDate ?? now().getTime()));
+    const ms = Number(m.internalDate ?? now().getTime());
+    const at = iso(ms);
     const owner = fromOwner(m);
+    // Mail to or cc an agent's address is that agent's event. Anyone else's mail to it is that event only; the owner's own sent
+    // mail is also the mailbox's message (so `cc <teammate>` in it still summons), naming the agents the address already gave it to.
+    const claimed = (reach?.mine ?? []).filter((a) => addressedTo(m, a.address) && ms >= (reach?.starts[a.address] ?? Number.POSITIVE_INFINITY));
+    const toAgent: Item[] = claimed.flatMap((a) => {
+      const e = reachEvent(m, email, a, gmailLink);
+      return e ? [{ at, events: [e] }] : [];
+    });
+    if (claimed.length && !owner) return toAgent;
     const who = personOf(header(m, "From"));
     const subject = (header(m, "Subject") ?? "(no subject)").replace(/\s+/g, " ").slice(0, 190);
     const base = { resource: email, id: `${email}:${m.id}`, author: who.address.slice(0, 200), ...(who.name ? { author_name: who.name.slice(0, 200) } : {}), bot: false, url: gmailLink(m.threadId, email), thread: m.threadId };
@@ -149,9 +176,9 @@ export function gmailSource({ http, now, listPages = LIST_PAGES }: Deps): Source
     const text = owner ? words : `Subject: ${subject}\n\n${words}`;
     const e: SourceEvent = {
       ...base, kind: "message", text: text.slice(0, TEXT_MAX), ...(text.length > TEXT_MAX ? { truncated: true } : {}), labels: namesOf(known, labels), from_owner: owner,
-      data: { cc_only: ccOnly(email, header(m, "To"), header(m, "Cc")), ...(why ? { automated: why } : {}), ...(cat ? { category: cat } : {}), ...(owner ? { from_owner: true, subject } : {}) },
+      data: { cc_only: ccOnly(email, header(m, "To"), header(m, "Cc")), ...(toAgent.length ? { agent_address: claimed.map((a) => a.agent).slice(0, 20) } : {}), ...(why ? { automated: why } : {}), ...(cat ? { category: cat } : {}), ...(owner ? { from_owner: true, subject } : {}) },
     };
-    return [{ at, events: [e] }];
+    return [...toAgent, { at, events: [e] }];
   }
 
   // One change to a mailbox's own labels, or nothing when it touched only Gmail's.
@@ -164,7 +191,7 @@ export function gmailSource({ http, now, listPages = LIST_PAGES }: Deps): Source
     return { at: iso(now().getTime()), events: [{ resource: email, id: `${email}:${ref.id}:label:${record}`, object: `${email}:${ref.threadId}`, kind: "label_change", labels: namesOf(known, ref.labelIds), bot: false, url: gmailLink(ref.threadId, email), thread: ref.threadId, data: { added: a, removed: r } }] };
   }
 
-  async function history(email: string, token: string, page: string | undefined, known: () => Promise<Map<string, Label>>): Promise<{ items: Item[]; next?: string; historyId?: string }> {
+  async function history(email: string, token: string, page: string | undefined, known: () => Promise<Map<string, Label>>, reach: Reach | undefined): Promise<{ items: Item[]; next?: string; historyId?: string }> {
     const r = await get<GmailHistory>(`${GMAIL}/history`, { startHistoryId: token, maxResults: 500, pageToken: page });
     type Pending = { kind: "message"; ref: GmailRef } | { kind: "labels"; record: string; ref: GmailRef; added: Set<string>; removed: Set<string> };
     const pending: Pending[] = [];
@@ -192,7 +219,7 @@ export function gmailSource({ http, now, listPages = LIST_PAGES }: Deps): Source
       const m = got.get(p.ref.id);
       if (!m) continue;
       const labels = await known();
-      items.push(...(await eventsFor(email, m, labels)));
+      items.push(...(await eventsFor(email, m, labels, reach)));
       // Delivered already labelled `Aiden` (a Gmail filter): the label is a change too, as one added later is.
       const aiden = new Set((m.labelIds ?? []).filter((l) => labels.get(l)?.user && labels.get(l)!.name.toLowerCase() === "aiden"));
       if (aiden.size) {
@@ -219,7 +246,7 @@ export function gmailSource({ http, now, listPages = LIST_PAGES }: Deps): Source
   }
 
   // One page of the mail since `since` (a repair listing), newest first; page = "<n>|<Gmail page token>".
-  async function listing(email: string, since: string, page: string | undefined, known: Map<string, Label>, until?: string): Promise<{ items: Item[]; next?: string; lost?: { from: string; to: string } }> {
+  async function listing(email: string, since: string, page: string | undefined, known: Map<string, Label>, reach: Reach | undefined, until?: string): Promise<{ items: Item[]; next?: string; lost?: { from: string; to: string } }> {
     const [n, token] = page === undefined ? [0, undefined] : [Number(page.split("|")[0]), page.split("|")[1] || undefined];
     const q = `after:${Math.max(0, Math.floor(Date.parse(since) / 1000))}${until === undefined ? "" : ` before:${Math.ceil(Date.parse(until) / 1000)}`} -in:drafts`;
     const r = await get<{ messages?: { id: string }[]; nextPageToken?: string }>(`${GMAIL}/messages`, { q, maxResults: LIST_PAGE, pageToken: token });
@@ -228,7 +255,7 @@ export function gmailSource({ http, now, listPages = LIST_PAGES }: Deps): Source
     const items: Item[] = [];
     for (const id of ids) {
       const m = got.get(id);
-      if (m) items.push(...(await eventsFor(email, m, known)));
+      if (m) items.push(...(await eventsFor(email, m, known, reach)));
     }
     const cut = r.nextPageToken !== undefined && n + 1 >= listPages;
     if (r.nextPageToken === undefined || cut) {
@@ -254,7 +281,7 @@ export function gmailSource({ http, now, listPages = LIST_PAGES }: Deps): Source
         if (mode === "history") {
           // The owner's resync of an uncovered range: the mail in it, listed; the kernel writes it silently.
           if (!("until" in from)) throw new Error("a history read names a window");
-          const r = await listing(email, from.since, from.page, await labelsOf(), from.until);
+          const r = await listing(email, from.since, from.page, await labelsOf(), undefined, from.until);
           return { page: { items: r.items, done: r.next === undefined, ...(r.next ? { next: { kind: "token", token: "history", page: r.next } } : {}), ...(learned ? { state: { set: { email } } } : {}) } };
         }
         if (!("token" in from)) throw new Error("the mail source reads token cursors in a live walk");
@@ -262,14 +289,18 @@ export function gmailSource({ http, now, listPages = LIST_PAGES }: Deps): Source
         let labels: Map<string, Label> | undefined;
         const known = async () => (labels ??= await labelsOf());
         if ("repair" in from) {
-          const r = await listing(email, from.repair.since, from.repair.page, await known());
+          const { reach, patch: reachPatch } = await reachOf(state);
+          Object.assign(patch, reachPatch);
+          const r = await listing(email, from.repair.since, from.repair.page, await known(), reach);
           const next = r.next === undefined ? { kind: "token" as const, token: from.token } : { kind: "token" as const, token: from.token, repair: { since: from.repair.since, page: r.next } };
-          return { page: { items: r.items, next, done: r.next === undefined, ...(r.lost ? { lost: r.lost } : {}), ...(learned ? { state: { set: patch } } : {}) } };
+          return { page: { items: r.items, next, done: r.next === undefined, ...(r.lost ? { lost: r.lost } : {}), ...(Object.keys(patch).length ? { state: { set: patch } } : {}) } };
         }
         const first = state.seeded !== true;
         const items: Item[] = first ? await seed(email, await known()) : [];
         if (first) patch.seeded = true;
-        const r = await history(email, from.token, from.page, known);
+        const { reach, patch: reachPatch } = await reachOf(state);
+        Object.assign(patch, reachPatch);
+        const r = await history(email, from.token, from.page, known, reach);
         items.push(...r.items);
         const next = r.next === undefined ? { kind: "token" as const, token: r.historyId ?? from.token } : { kind: "token" as const, token: from.token, page: r.next };
         return { page: { items, next, done: r.next === undefined, ...(Object.keys(patch).length ? { state: { set: patch } } : {}) } };

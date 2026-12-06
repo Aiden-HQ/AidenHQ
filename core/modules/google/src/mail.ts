@@ -150,3 +150,53 @@ export function calendarPart(p: GmailPart | undefined): GmailPart | undefined {
   return undefined;
 }
 
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Agent addresses (agent-reach): an address that lands in the owner's Gmail, that the owner can send as, is an agent's own.
+
+export type Address = { agent: string; address: string };
+
+/** The setting `google_agent_addresses` (a list of `{ agent, address }`): anything malformed is skipped. */
+export function parseAddresses(raw: unknown): Address[] {
+  const out: Address[] = [];
+  for (const e of Array.isArray(raw) ? raw : []) {
+    const agent = typeof e?.agent === "string" ? e.agent.trim() : "";
+    const address = typeof e?.address === "string" ? e.address.trim().toLowerCase() : "";
+    if (agent && isEmail(address) && !out.some((o) => o.address === address)) out.push({ agent, address });
+  }
+  return out;
+}
+
+/** Whether an address header names `address` (To, Cc or Delivered-To: a group or alias delivery). */
+export const addressedTo = (m: GmailMessage, address: string) => ["To", "Cc", "Delivered-To"].some((h) => mailboxesIn(header(m, h)).includes(address));
+
+type Sender = { email: string; primary: boolean; verified: boolean };
+/** Whether the mailbox may send as `address`: a verified send-as entry, or a plus-address of its own primary. */
+export function mayUse(list: Sender[], address: string): boolean {
+  const hit = list.find((s) => s.email === address);
+  if (hit) return hit.verified;
+  const base = list.find((s) => s.primary);
+  const m = /^([^+@]+)\+[^@]+@(.+)$/.exec(address);
+  return Boolean(base && m && `${m[1]}@${m[2]}` === base.email);
+}
+
+/** The event id of a message as seen through one address, so two agents cc'd on one mail are two events. */
+export const reachId = (account: string, message: string, address: string) => `${account}:${message}:${address}`;
+const EVENT_TEXT = 2000;
+
+/** The event for mail to or cc an agent's address (`to_agent`, `entry`); nothing for a draft, an echo or automated mail. */
+export function reachEvent(m: GmailMessage, account: string, a: Address, link: (thread: string, account: string) => string) {
+  const labels = m.labelIds ?? [];
+  if (labels.includes("DRAFT") || agentSend(m)) return undefined;
+  if (category(labels) || automated((n) => header(m, n), true)) return undefined;
+  const who = personOf(header(m, "From"));
+  const subject = (header(m, "Subject") ?? "(no subject)").replace(/\s+/g, " ").slice(0, 190);
+  const words = ownWords(m.payload);
+  const mine = fromOwner(m);
+  const text = mine ? words : `Subject: ${subject}\n\n${words}`;
+  return {
+    resource: `${account}:${a.address}`, id: reachId(account, m.id, a.address), kind: "message", author: who.address, ...(who.name ? { author_name: who.name } : {}),
+    text: text.slice(0, EVENT_TEXT), ...(text.length > EVENT_TEXT ? { truncated: true } : {}), bot: false, url: link(m.threadId, account), thread: m.threadId,
+    from_owner: mine, data: { subject }, to_agent: a.agent, entry: `gmail:${account}:${a.address}`,
+  };
+}
