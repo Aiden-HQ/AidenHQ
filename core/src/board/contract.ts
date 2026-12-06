@@ -503,7 +503,8 @@ export const ConnectionTile = z.object({
   accounts: z.array(ConnAccount).nullable(),
   connectedAt: z.string().nullable(),
   lastOkAt: z.string().nullable(),
-  signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean() }).nullable(),
+  /** `groups`: optional scope groups Connect may ask for; `many`: Connect may name another account to add. */
+  signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean(), groups: z.array(z.string()), many: z.boolean() }).nullable(),
   setup: z.object({ flow: z.string(), done: z.boolean() }).nullable(),
   /** The "Ingest everything" toggle (phase 4 reads it). */
   bulkIngest: z.boolean(),
@@ -520,14 +521,18 @@ export const Connections = z.object({
   organisations: z.array(z.object({ id: z.string(), name: z.string() })),
   model: z.object({ active: z.string(), providers: z.array(ProviderTile) }),
 });
-export const ConnectInput = z.object({ account: z.string().max(200).optional(), returnTo: z.string().max(500).default("/") });
+/** `groups`: the optional scope groups to ask for; `paste`: the owner will paste the address the sign-in ends on. */
+export const ConnectInput = z.object({ account: z.string().max(200).optional(), groups: z.array(z.string().max(80)).max(20).optional(), paste: z.boolean().optional(), returnTo: z.string().max(500).default("/") });
+/** `paste`: what the owner pastes back into Test, `code` (Claude's code) or `url` (the address a loopback sign-in ended on). */
 export const ConnectStarted = z.union([
-  z.object({ url: z.string(), paste: z.literal("code").optional() }),
+  z.object({ url: z.string(), paste: z.enum(["code", "url"]).optional() }),
   z.object({ device: z.object({ code: z.string(), verifyUrl: z.string(), expiresAt: z.number().optional() }) }),
   z.object({ qr: z.string() }),
 ]);
-/** `code`: what the vendor showed after sign-in (Claude's paste-back). */
-export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional() });
+/** `code`: what the vendor showed after sign-in (Claude's paste-back); `url`: the address a loopback sign-in ended on. */
+export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional(), url: z.string().max(8192).optional() });
+/** `account`: which account of a connection holding several; absent, the default one. */
+export const DisconnectInput = z.object({ account: z.string().max(200).optional() });
 export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
 export const ConnectionSetupFlows = z.object({
   module: z.string(),

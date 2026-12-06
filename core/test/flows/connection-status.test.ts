@@ -88,10 +88,15 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
 // 3a's sign-in, faked: it records each call and answers as a redirect sign-in would.
 function fakeSignin() {
   const calls: string[] = [];
-  const port: Pick<Signin, "start" | "check" | "disconnect"> = {
+  const port: Pick<Signin, "start" | "callback" | "check" | "disconnect"> = {
     async start(connection, o) {
-      calls.push(`start:${connection}:${o.host}:${o.returnTo ?? ""}`);
+      calls.push(`start:${connection}:${o.host}:${o.returnTo ?? ""}${o.account ? `:account=${o.account}` : ""}${o.groups ? `:groups=${o.groups.join(",")}` : ""}${o.paste ? ":paste" : ""}`);
+      if (o.paste) return { url: `https://vendor.test/authorize?c=${connection}`, route: { via: "loopback", origin: "http://127.0.0.1:1455", why: "pasted back" } };
       return { url: `https://vendor.test/authorize?c=${connection}`, route: { via: "callback", origin: "https://board.test", why: "the board's own address" } };
+    },
+    async callback(path, query, connection) {
+      calls.push(`callback:${path}:${query.get("state") ?? ""}:${connection ?? ""}`);
+      return query.get("state") === "good" ? { ok: true, connection: connection ?? "", account: "work" } : { kind: "refused", code: "expired", why: "this sign-in link expired or was already used" };
     },
     async check(connection) {
       calls.push(`check:${connection}`);
@@ -141,6 +146,30 @@ test("a tile names the agents that use it, and whether any of them writes", asyn
     { agent: { key: "researcher", name: "Rhea" }, writes: false },
   ]);
   expect(tiles.find((t) => t.name === "jira")?.usedBy).toEqual([]);
+});
+
+test("Connect passes the chosen scope groups, another account and the paste way; Test finishes a pasted sign-in", async () => {
+  const many: ConnectionDecl = { ...glean, many: true, signin: { ...glean.signin!, groups: ["write", "admin"], offer: true } };
+  const c = await setup([many, jira]);
+  const tile = (await listed_(c)).tiles.find((t) => t.name === "glean");
+  expect(tile?.signin).toEqual({ id: "glean", mode: "redirect", offer: true, groups: ["write", "admin"], many: true });
+  expect((await listed_(c)).tiles.find((t) => t.name === "jira")?.signin).toMatchObject({ groups: [], many: false });
+
+  const started = await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { account: "work", groups: ["write"], returnTo: "/#/connections" } });
+  expect(started.body).toEqual({ url: "https://vendor.test/authorize?c=glean" });
+  const pasted = await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { paste: true } });
+  expect(pasted.body).toEqual({ url: "https://vendor.test/authorize?c=glean", paste: "url" });
+  expect(c.signin.calls).toEqual(["start:glean:board.test:/#/connections:account=work:groups=write", "start:glean:board.test:/:paste"]);
+
+  const test = (url: string) => c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: { url } });
+  expect(await test("http://127.0.0.1:1455/callback?state=good&code=c")).toEqual({ status: 200, body: { state: "connected", account: "work" } });
+  expect(c.signin.calls.at(-1)).toBe("callback:/callback:good:glean");
+  expect((await test("http://127.0.0.1:1455/callback?state=old&code=c")).body).toMatchObject({ code: "expired" });
+  expect((await test("not an address")).body).toMatchObject({ code: "invalid" });
+
+  expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "glean" }, input: { account: "work" } })).body).toEqual({ ok: true });
+  expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "glean" }, input: {} })).body).toEqual({ ok: true });
+  expect(c.signin.calls.slice(-2)).toEqual(["disconnect:glean:work", "disconnect:glean:default"]);
 });
 
 test("status change reaches every surface", async () => {
