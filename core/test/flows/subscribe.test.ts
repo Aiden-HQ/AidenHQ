@@ -430,6 +430,16 @@ test("a reply speaks only for an attested owner's event and only to the wait it 
     const said = await s.w.q("select authority, author from core.comments where task_id = $1", [task]);
     expect(said).toEqual([{ authority: "owner", author: expect.objectContaining({ kind: "connector", attestedOwner: true }) }]);
     expect((await s.w.q("select status, waiting_on from core.tasks where id = $1", [task]))[0]).toEqual({ status: "open", waiting_on: null });
+    // Each reply's outcome comes back as its module's own event, once, naming the event that asked.
+    const outcomes = await s.w.q("select source, actor, body from events.log where kind = 'reply.outcome' order by position");
+    expect(outcomes.map((o) => [o.source, o.body.outcome, o.body.position])).toEqual([
+      ["watcher", "refused", String(await s.position("n1"))],
+      ["watcher", "refused", String(await s.position("s1"))],
+      ["other", "refused", String(await s.position("x1"))],
+      ["watcher", "applied", String(await s.position("o1"))],
+    ]);
+    expect(outcomes.every((o) => o.actor.kind === "system")).toBe(true);
+    expect(outcomes[1]?.body.why).toContain("no longer waits on o:reply:old");
   }));
 
 test("module code reads a source only as its owner or through a designated read grant; emitted events by producer", () =>

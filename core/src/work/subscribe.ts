@@ -40,7 +40,8 @@ export const Effect = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional() }),
   z.strictObject({ kind: z.literal("comment"), position, task: TaskId, body: z.string().min(1).max(100_000) }),
   // The owner's own reply from a source (a Slack tap), authored as the event's attested owner: refused unless that event
-  // carries owner authority. With `wait`, it answers only that wait while the task still waits on it.
+  // carries owner authority. With `wait`, it answers only that wait while the task still waits on it. Its outcome comes
+  // back to the module as its own `reply.outcome` event (`{ position, task, outcome: "applied" | "refused", why? }`).
   z.strictObject({ kind: z.literal("reply"), position, task: TaskId, wait: z.string().min(1).optional(), body: z.string().min(1).max(100_000) }),
   z.strictObject({ kind: z.literal("emit"), position, event: z.string().min(1).max(200), body: z.unknown() }),
   z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown() }),
@@ -591,13 +592,18 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
             : e.wait !== undefined && z.object({ wait: z.string() }).nullable().catch(null).parse(row.rows[0]?.waiting_on)?.wait !== e.wait
               ? `task ${e.task} no longer waits on ${e.wait}`
               : undefined;
+        // The module hears how its reply ended (its own emitted event), so it can show it where the owner answered.
+        const outcome = (o: { outcome: "applied" } | { outcome: "refused"; why: string }) =>
+          append(w.tx, w.ws, { source: s.module, sourceId: `${k}:outcome`, kind: "reply.outcome", actor: { kind: "system" }, body: { position: e.position, task: e.task, ...o } });
         if (why) {
           await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: reply refused: ${why}`, position: BigInt(e.position) });
+          await outcome({ outcome: "refused", why });
           break;
         }
         const assignee = AgentId.nullable().parse(row.rows[0]?.assignee_agent_id ?? null);
         if (assignee) targets.set(`${assignee}:${e.task}`, { agent: assignee, task: e.task });
         await comment(w, e.task, { body: e.body, by: ev.actor, effect: { key: k, item }, hold: true });
+        await outcome({ outcome: "applied" });
         break;
       }
       case "emit":
