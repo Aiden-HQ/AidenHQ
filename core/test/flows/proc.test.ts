@@ -46,6 +46,25 @@ test("grandchildren die with the group", async () => {
   await until("the grandchild to die", async () => !alive(grandchild), 2_000);
 }, 10_000);
 
+test("a killed parent takes its child and grandchild with it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "proc-"));
+  const grandchildFile = join(dir, "grandchild");
+  const parentFile = join(dir, "parent");
+  const parent = Bun.spawn([process.execPath, new URL("../fixtures/proc/parent.ts", import.meta.url).pathname], {
+    env: { PATH: process.env.PATH ?? "", GRANDCHILD_PID_FILE: grandchildFile, PARENT_PID_FILE: parentFile },
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  await until("the grandchild", async () => { try { return Number(readFileSync(grandchildFile, "utf8")) > 0; } catch { return false; } });
+  await until("the parent's pid", async () => { try { return Number(readFileSync(parentFile, "utf8")) > 0; } catch { return false; } });
+  const grandchild = Number(readFileSync(grandchildFile, "utf8"));
+  const parentPid = Number(readFileSync(parentFile, "utf8"));
+  expect(alive(grandchild)).toBe(true);
+  process.kill(parentPid, "SIGTERM");
+  await until("the parent to die", async () => !alive(parentPid), 5_000);
+  await until("the grandchild to die", async () => !alive(grandchild), 2_000);
+  await parent.exited;
+}, 15_000);
+
 test("stop never restarts", async () => {
   let ups = 0;
   sup = start({});

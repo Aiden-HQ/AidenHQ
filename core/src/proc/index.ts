@@ -26,6 +26,35 @@ export const SILENT = "no answer for two liveness intervals";
 // A child that runs at least this long resets the restart backoff.
 const STEADY_MS = 60_000;
 
+// Every live supervised child's process group, killed when this process exits: `detached: true` puts each child in its
+// own group, so the terminal's SIGINT/SIGTERM no longer reaches it and nothing else would stop an orphan.
+const liveGroups = new Set<number>();
+const killLiveGroups = () => {
+  for (const pid of liveGroups) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      // ignore: the group is already gone.
+    }
+  }
+  liveGroups.clear();
+};
+let shutdownHooked = false;
+const hookShutdown = () => {
+  if (shutdownHooked) return;
+  shutdownHooked = true;
+  // No listener on `exit`: only synchronous work runs there, and the groups die with a signal or the process ending.
+  process.on("exit", killLiveGroups);
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => {
+      killLiveGroups();
+      // Re-raise so the signal keeps its default meaning instead of being swallowed by this listener.
+      process.removeAllListeners(signal);
+      process.kill(process.pid, signal);
+    });
+  }
+};
+
 // A synchronously blocked event loop can't report itself, so liveness is judged from outside: silence for two
 // intervals kills the child's whole process group (grandchildren included), and an unexpected exit restarts it.
 export function supervise(spec: SuperviseSpec): Supervised {
@@ -81,6 +110,12 @@ export function supervise(spec: SuperviseSpec): Supervised {
       return;
     }
     child = c;
+    const pid = c.pid;
+    if (pid !== undefined) {
+      liveGroups.add(pid);
+      hookShutdown();
+      c.once("exit", () => liveGroups.delete(pid));
+    }
     c.on("message", () => {
       if (child === c) lastSeen = Date.now();
     });
