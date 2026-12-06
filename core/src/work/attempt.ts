@@ -52,7 +52,7 @@ export type AttemptCtx = {
   close(name: string, task: TaskId, status: "done" | "cancelled"): Promise<void>;
   createTask(name: string, b: Omit<NewTask, "parent">): Promise<TaskId>;
   // A self-task under `on` (default this task), due at `due`, that reports the note there and closes itself.
-  remind(name: string, b: { due: Date; note: string; body?: string; on?: TaskId }): Promise<TaskId>;
+  remind(name: string, b: { due: Date; note: string; body?: string; on?: TaskId; check?: TaskId }): Promise<TaskId>;
   assign(name: string, task: TaskId, to: AgentId): Promise<void>;
   ask(name: string, question: string): Promise<{ reply: string } | "expired">;
   sleepUntil(name: string, at: Date): Promise<void>;
@@ -224,7 +224,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             local(`createTask:${name}`, (w) => createTask(w, { ...b, parent: i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`) })),
           remind: (name, b) =>
             local(`remind:${name}`, (w) =>
-              remind(w, { agent: i.agent, parent: b.on ?? i.task, due: b.due, note: b.note, ...(b.body ? { body: b.body } : {}), by: actor, authority: ref.authority, key: effectKey(i.item, `remind:${name}`), item: i.item }),
+              remind(w, { agent: i.agent, parent: b.on ?? i.task, due: b.due, note: b.note, ...(b.body ? { body: b.body } : {}), ...(b.check ? { check: b.check } : {}), by: actor, authority: ref.authority, key: effectKey(i.item, `remind:${name}`), item: i.item }),
             ),
           assign: async (name, task, to) =>
             void (await local(`assign:${name}`, async (w) => {

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { AgentId, type TaskId } from "../src/kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type SkillIndex, type StreamBus } from "../src/loop/index.ts";
 import { createModels, createOpenRouter, OPENROUTER_PICKS } from "../src/models/index.ts";
-import type { Executor, ReviewHook, ToolPorts, ToolResult } from "../src/writes/index.ts";
+import type { Executor, ReviewHook, SendGate, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "./fake-openrouter.ts";
 import { world, type World } from "./fixture.ts";
 
@@ -26,6 +26,7 @@ export async function loopWorld(
     reads?: (c: { connection: string; tool: string; args: unknown }) => ToolResult;
     executor?: Executor;
     review?: ReviewHook;
+    gate?: SendGate;
     attempts?: number;
     leaseSeconds?: number;
     heartbeatMs?: number;
@@ -67,6 +68,7 @@ export async function loopWorld(
     tools,
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
+    ...(o.gate ? { gate: o.gate } : {}),
     ...(o.attempts ? { attempts: o.attempts } : {}),
     ...(o.leaseSeconds ? { leaseSeconds: o.leaseSeconds } : {}),
   });

@@ -93,6 +93,15 @@ export function createBody(d: BodyDeps): AttemptBody {
         )
       ).rows[0],
     );
+    // A stalled-work check whose task has closed has nothing to say: it ends without a model call.
+    const settled = await store.tx((tx) =>
+      tx.query(
+        `select 1 from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id::text = substr(m.marker, 7)
+         where m.workspace_id = $1 and m.task_id = $2 and m.marker like 'check:%' and t.status in ('done', 'cancelled')`,
+        [a.ws, a.task],
+      ),
+    );
+    if (settled.rowCount) return { close: "done" };
     const chat = row.chat_task === a.task;
     const standing = row.standing === true;
     const scope = await store.tx((tx) => scopeOf(tx, a.ws, a.item));

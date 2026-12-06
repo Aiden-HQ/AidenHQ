@@ -174,7 +174,7 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       e.counters.created++;
       const n = await numberOf(store, ws, id);
       // Work filed from the chat gets a check of its own half an hour later; owner messages never run it early.
-      if (e.chat) await a.remind(`${name}:check`, { due: new Date(e.now().getTime() + CHECK_AFTER_MS), note: `check task #${n}`, body: checkBody(n) });
+      if (e.chat) await a.remind(`${name}:check`, { due: new Date(e.now().getTime() + CHECK_AFTER_MS), note: `check task #${n}`, body: checkBody(n), check: id });
       return ok(`created task #${n}`);
     }
     case "task_comment": {

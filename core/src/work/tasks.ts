@@ -350,13 +350,14 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
 
 /**
  * A reminder self-task: assigned to `agent` under `parent`, due at `due`, with its own pending row so nothing on the
- * parent (owner chat) runs it early. Its run reports the note on the parent and closes itself. Once per `key`.
+ * parent (owner chat) runs it early. Its run reports the note on the parent and closes itself. Once per `key`. With
+ * `check`, it is a stalled-work check on that task (marker `check:<task>`), which closes unrun once the task is closed.
  */
 export const REMIND_BODY =
   "This is a reminder you set for yourself. Post what it says on the task this is part of with core__report, then close this task with core__task_close and end with exactly NO_REPLY.";
 export function remind(
   w: W,
-  o: { agent: AgentId; parent: TaskId; due: Date; note: string; key: string; item?: string; body?: string; by?: Actor; authority?: Authority },
+  o: { agent: AgentId; parent: TaskId; due: Date; note: string; key: string; item?: string; body?: string; check?: TaskId; by?: Actor; authority?: Authority },
 ): Promise<TaskId> {
   return createTask(w, {
     title: o.note.slice(0, 200),
@@ -364,6 +365,7 @@ export function remind(
     assignee: { agent: o.agent },
     parent: o.parent,
     due: o.due,
+    ...(o.check ? { markers: [`check:${o.check}`] } : {}),
     by: o.by ?? { kind: "system" },
     authority: o.authority ?? "owner",
     effect: { key: o.key, item: o.item ?? o.key },
