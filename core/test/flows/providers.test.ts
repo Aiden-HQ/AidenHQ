@@ -1,0 +1,164 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { ModelError, ROLES, createChatGPT, createClaude, createModels, createOpenRouter, type Models, type Provider, type TurnRequest } from "../../src/models/index.ts";
+import { fakeBox, success } from "../fake-claude-box.ts";
+import { fakeServer, listed } from "../fake-openrouter.ts";
+
+const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
+const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+const jwt = (account: string, sub: string, exp: number) => `${b64({ alg: "none" })}.${b64({ sub, exp, "https://api.openai.com/auth": { chatgpt_account_id: account, chatgpt_plan_type: "plus" } })}.sig`;
+const tokens = (o: { account: string; sub: string; expiresAt: number }) =>
+  JSON.stringify({
+    client_id: CLIENT_ID,
+    access_token: jwt(o.account, o.sub, Math.floor(o.expiresAt / 1000)),
+    refresh_token: "rt-1",
+    id_token: "",
+    expires_at: o.expiresAt,
+    account_id: o.account,
+    user: o.sub,
+    saved_at: new Date().toISOString(),
+    generation: "g1",
+  });
+
+let stop: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const s of stop) await s();
+  stop = [];
+});
+
+function vault(init: Record<string, string>) {
+  const v = new Map(Object.entries(init));
+  return { secret: (n: string) => v.get(n), saveSecret: (n: string, x: string) => void v.set(n, x), v };
+}
+const ports = () => {
+  const log: string[] = [];
+  return { log, x: { signal: new AbortController().signal, effectKey: "k", stamp: async (g: string) => void log.push(`stamp:${g}`), release: async () => void log.push("release") } };
+};
+const req = (model: string, effort: string, o: Partial<TurnRequest> = {}): TurnRequest => ({
+  model,
+  effort,
+  instructions: "be brief",
+  input: [{ role: "user", content: "hi" }],
+  tools: [],
+  affinity: "a1",
+  maxOutput: 4096,
+  ...o,
+});
+const kindOf = async (m: Models, r: TurnRequest, x: ReturnType<typeof ports>["x"]) => {
+  try {
+    await m.turn(r, x);
+    return "none";
+  } catch (e) {
+    return e instanceof ModelError ? e.kind : `other:${String(e)}`;
+  }
+};
+
+function world(o: { active?: string; token?: () => unknown; expiresAt?: number; box?: ReturnType<typeof fakeBox> } = {}) {
+  const or = fakeServer({ models: { data: [listed("~deepseek/deepseek-flash-latest"), listed("~openai/gpt-luna-latest"), listed("~openai/gpt-sol-latest"), listed("~z-ai/glm-flash-latest")] } });
+  const codex = fakeServer({ prefix: "/backend-api/codex", models: { models: [{ slug: "gpt-6-luna", priority: 1 }, { slug: "gpt-6.2-sol", priority: 2 }] }, ...(o.token ? { token: o.token } : {}) });
+  const store = vault({ chatgpt_tokens: tokens({ account: "acct-1", sub: "user-1", expiresAt: o.expiresAt ?? Date.now() + 3_600_000 }) });
+  let active = o.active;
+  const box = o.box ?? fakeBox([]);
+  const providers: Provider[] = [
+    createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url }),
+    createChatGPT({ store, log: () => undefined, now: Date.now, apiBase: codex.url, issuer: codex.url }),
+    createClaude({ spawn: box.spawn, startBox: async () => undefined, log: () => undefined, now: Date.now }),
+  ];
+  const models = createModels({ providers, active: () => (active ? { provider: active } : undefined), log: () => undefined });
+  stop.push(async () => {
+    models.close();
+    await or.stop();
+    await codex.stop();
+  });
+  return { or, codex, models, box, store, providers, use: (p: string) => void (active = p) };
+}
+
+describe("models: ChatGPT and Claude providers", () => {
+  test("active provider routes every role", async () => {
+    const w = world({ active: "chatgpt" });
+    await w.models.refresh();
+    for (const role of ROLES) {
+      const pick = w.models.resolve(`role:${role}`);
+      const r = await w.models.turn(req(pick.model, role === "advisor" ? "max" : pick.effort), ports().x);
+      expect(r.receipt.generationId).toBeUndefined();
+      // Billed to the plan: priced at the provider's estimate for what it used.
+      expect(r.receipt.costUsd).toBeGreaterThan(0);
+    }
+    expect(w.or.requests).toHaveLength(0);
+    const sent = w.codex.requests.filter((r) => r.path === "/responses");
+    expect(sent).toHaveLength(ROLES.length);
+    for (const r of sent) {
+      expect(r.body["provider"]).toBeUndefined();
+      expect(r.body["max_output_tokens"]).toBeUndefined();
+      expect(r.body["cache_control"]).toBeUndefined();
+      expect(r.body["store"]).toBe(false);
+      expect(r.headers.get("chatgpt-account-id")).toBe("acct-1");
+    }
+    expect(sent[2]?.body["reasoning"]).toEqual({ effort: "xhigh" });
+  });
+
+  test("ChatGPT refresh never crosses accounts", async () => {
+    const w = world({
+      active: "chatgpt",
+      expiresAt: Date.now() - 1000,
+      token: () => ({ access_token: jwt("acct-OTHER", "user-9", Math.floor(Date.now() / 1000) + 3600), refresh_token: "rt-2" }),
+    });
+    const p = ports();
+    expect(await kindOf(w.models, req("gpt-6-luna", ""), p.x)).toBe("transient");
+    expect(w.codex.requests.some((r) => r.path === "/oauth/token")).toBe(true);
+    expect(w.codex.requests.filter((r) => r.path === "/responses")).toHaveLength(0);
+    expect(p.log).toEqual(["release"]);
+  });
+
+  test("Claude provider maps the box stream", async () => {
+    const box = fakeBox([
+      { lines: success({ result: "the answer" }) },
+      { lines: success({ structured: { tool_calls: [{ name: "task_list", arguments: { open: true } }] } }) },
+      { lines: [{ type: "result", subtype: "error", is_error: true, result: "You've hit your session limit · resets 5pm" }] },
+    ]);
+    const w = world({ active: "claude", box });
+    const final = await w.models.turn(req("sonnet", "medium"), ports().x);
+    expect(final.value).toMatchObject({ kind: "final", text: "the answer" });
+    expect(final.receipt.costUsd).toBe(0.01);
+    const tools = [{ name: "task_list", description: "list tasks", parameters: { type: "object" } }];
+    const calls = await w.models.turn(req("sonnet", "medium", { tools }), ports().x);
+    expect(calls.value.kind).toBe("calls");
+    if (calls.value.kind === "calls") {
+      expect(calls.value.calls[0]?.name).toBe("task_list");
+      expect(calls.value.calls[0]?.id).toMatch(/^call_/);
+      expect(JSON.parse(calls.value.calls[0]?.arguments ?? "")).toEqual({ open: true });
+    }
+    const p = ports();
+    expect(await kindOf(w.models, req("sonnet", "medium"), p.x)).toBe("quota");
+    expect(p.log).toEqual(["release"]);
+  });
+
+  test("unset provider is OpenRouter", async () => {
+    const w = world();
+    await w.models.turn(req("~deepseek/deepseek-flash-latest", "high"), ports().x);
+    expect(w.or.requests[0]?.body["provider"]).toEqual({ zdr: true, ignore: ["sail-research"] });
+    expect(w.codex.requests).toHaveLength(0);
+  });
+
+  test("agent picks follow the active provider", async () => {
+    const w = world();
+    await w.models.refresh();
+    const agent = { openrouter: { model: "~deepseek/deepseek-flash-latest", effort: "high" } };
+    expect(w.models.resolveAgent(agent, "default").model).toBe("~deepseek/deepseek-flash-latest");
+    w.use("chatgpt");
+    await w.models.refresh();
+    const pick = w.models.resolveAgent(agent, "default");
+    expect(pick.model).toBe("gpt-6-luna");
+    await w.models.turn(req(pick.model, pick.effort), ports().x);
+    expect(w.codex.requests.filter((r) => r.path === "/responses").map((r) => r.body["model"])).toEqual(["gpt-6-luna"]);
+    expect(() => w.models.resolveAgent({ chatgpt: { model: "gpt-nope", effort: "" } }, "default")).toThrow(ModelError);
+    expect(() => w.models.resolve("~deepseek/deepseek-flash-latest")).toThrow(ModelError);
+  });
+
+  test("each provider declares its data terms", () => {
+    const w = world();
+    const terms = Object.fromEntries(w.providers.map((p) => [p.id, p.terms]));
+    expect(terms["openrouter"]).toMatch(/zero data retention on every call/i);
+    for (const id of ["chatgpt", "claude"]) expect(terms[id]).toMatch(/own plan/i);
+  });
+});
+

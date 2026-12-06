@@ -1,0 +1,108 @@
+// A scripted Responses server on an ephemeral port: OpenRouter, and (with `prefix`) the Codex backend. Every request body is recorded.
+
+export type Reply = {
+  status?: number;
+  headers?: Record<string, string>;
+  /** A plain body (an error answer); otherwise `events` are streamed as SSE. */
+  body?: string;
+  events?: Record<string, unknown>[];
+  /** Waits before the response headers. */
+  headersMs?: number;
+  /** Waits before the first event. */
+  firstEventMs?: number;
+  /** Sends this many events, then stays open and silent. */
+  hangAfter?: number;
+};
+export type Recorded = { path: string; body: Record<string, unknown>; headers: Headers };
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const frame = (e: Record<string, unknown>) => `event: ${String(e["type"])}\ndata: ${JSON.stringify(e)}\n\n`;
+
+export function usage(o: { input?: number; cached?: number; output?: number; cost?: number } = {}) {
+  return {
+    input_tokens: (o.input ?? 100) + (o.cached ?? 0),
+    input_tokens_details: { cached_tokens: o.cached ?? 0 },
+    output_tokens: o.output ?? 10,
+    ...(o.cost === undefined ? {} : { cost: o.cost }),
+  };
+}
+export const message = (text: string) => ({ type: "message", role: "assistant", content: [{ type: "output_text", text }] });
+export const fnCall = (callId: string, name: string, args: string) => ({ type: "function_call", call_id: callId, name, arguments: args });
+
+/** A finished answer: one delta per text, each output item done, then `response.completed` with usage. */
+export function answer(text: string, o: { items?: Record<string, unknown>[]; cost?: number; model?: string } = {}): Record<string, unknown>[] {
+  const items = o.items ?? [message(text)];
+  return [
+    { type: "response.created", response: { status: "in_progress" } },
+    ...(text ? [{ type: "response.output_text.delta", delta: text }] : []),
+    ...items.map((item) => ({ type: "response.output_item.done", item })),
+    { type: "response.completed", response: { model: o.model ?? "served-model", status: "completed", usage: usage(o.cost === undefined ? {} : { cost: o.cost }) } },
+  ];
+}
+
+export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: number; token?: () => unknown } = {}) {
+  const prefix = o.prefix ?? "/api/v1";
+  const requests: Recorded[] = [];
+  const script: Reply[] = [];
+  const open: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const enc = new TextEncoder();
+  const server = Bun.serve({
+    port: 0,
+    idleTimeout: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      const path = url.pathname.slice(prefix.length);
+      if (req.method === "GET" && path === "/models") {
+        if (o.modelsMs) await sleep(o.modelsMs);
+        return Response.json(o.models ?? { data: [] });
+      }
+      if (path === "/oauth/token") {
+        requests.push({ path, body: {}, headers: req.headers });
+        return Response.json(o.token?.() ?? {}, { status: o.token ? 200 : 400 });
+      }
+      if (req.method === "GET" && path === "/generation") return Response.json({ data: { total_cost: 0.5 } });
+      const raw: unknown = await req.json();
+      const body = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? Object.fromEntries(Object.entries(raw)) : {};
+      requests.push({ path, body, headers: req.headers });
+      const r = script.shift() ?? { events: answer("ok") };
+      if (r.headersMs) await sleep(r.headersMs);
+      if (r.body !== undefined || !r.events) return new Response(r.body ?? "", { status: r.status ?? 500, ...(r.headers ? { headers: r.headers } : {}) });
+      const events = r.events;
+      const stream = new ReadableStream<Uint8Array>({
+        async start(c) {
+          open.push(c);
+          if (r.firstEventMs) await sleep(r.firstEventMs);
+          for (const [i, e] of events.entries()) {
+            if (r.hangAfter !== undefined && i >= r.hangAfter) return;
+            c.enqueue(enc.encode(frame(e)));
+          }
+          c.close();
+        },
+      });
+      return new Response(stream, { status: r.status ?? 200, headers: { "content-type": "text/event-stream", ...r.headers } });
+    },
+  });
+  return {
+    url: `http://127.0.0.1:${server.port}${prefix}`,
+    requests,
+    reply: (...r: Reply[]) => void script.push(...r),
+    stop: async () => {
+      for (const c of open) {
+        try {
+          c.close();
+        } catch {
+          // Already closed.
+        }
+      }
+      await server.stop(true);
+    },
+  };
+}
+
+/** An OpenRouter models list entry priced per token, as OpenRouter lists it. */
+export const listed = (id: string, o: { prompt?: number; completion?: number; ceiling?: number } = {}) => ({
+  id,
+  pricing: { prompt: String(o.prompt ?? 1e-6), completion: String(o.completion ?? 2e-6) },
+  context_length: 200_000,
+  top_provider: { max_completion_tokens: o.ceiling ?? 64_000 },
+});
