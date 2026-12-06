@@ -35,6 +35,7 @@ const PER_SIDE = 50;
 const BATCH = 500;
 const EMBED_BATCH = 20;
 const REFUSED_COOLDOWN_MS = 60_000;
+const QUERY_EMBED_MS = 2_500;
 
 const head = (s: string, n: number) => (s.length <= n ? s : [...s].slice(0, n).join(""));
 const tail = (s: string, n: number) => (s.length <= n ? s : [...s].slice(-n).join(""));
@@ -157,6 +158,8 @@ export async function indexTask(tx: Tx, ws: WorkspaceId, task: TaskId, model: st
      values ($1, $2, $3, setweight(to_tsvector('simple', $4), 'A') || to_tsvector('simple', $5) || to_tsvector('simple', $6), $7)
      on conflict (workspace_id, task_id) do update set
        doc = excluded.doc, tsv = excluded.tsv, content_hash = excluded.content_hash, updated_at = now(),
+       embed_tries = case when core.task_search.content_hash = excluded.content_hash then core.task_search.embed_tries else 0 end,
+       embed_after = case when core.task_search.content_hash = excluded.content_hash then core.task_search.embed_after end,
        embedding = case when core.task_search.embed_hash = excluded.content_hash then core.task_search.embedding end,
        model = case when core.task_search.embed_hash = excluded.content_hash then core.task_search.model end,
        embed_hash = case when core.task_search.embed_hash = excluded.content_hash then core.task_search.embed_hash end`,
@@ -168,7 +171,7 @@ export type Embedded = { vectors: number[][]; receipt: Receipt };
 export type SearchPorts = {
   model: string;
   /** Absent: no provider serves embeddings, so every row stays keyword-only. */
-  embed?: (texts: string[], x: { effectKey: string }) => Promise<Embedded>;
+  embed?: (texts: string[], x: { effectKey: string; signal?: AbortSignal }) => Promise<Embedded>;
   billing: {
     reserveKeyed(tx: Tx, ws: WorkspaceId, o: { key: string; component: string; estimateUsd: number }): Promise<{ id: string; fresh: boolean; status: KeyedStatus } | Refusal>;
     settleKeyed(tx: Tx, ws: WorkspaceId, key: string, receipt: Receipt): Promise<void>;
@@ -180,12 +183,14 @@ const estimateUsd = (text: string) => (Math.ceil(text.length / 3) * 0.13 * 2) / 
 const refused = (r: unknown): r is Refusal => typeof r === "object" && r !== null && "kind" in r && r.kind === "refused";
 const zero = (model: string): Receipt => ({ model, tokens: { input: 0, cached: 0, output: 0 }, costUsd: 0 });
 
-const Stale = z.object({ task_id: TaskId, content_hash: z.string(), doc: z.string() });
+const Stale = z.object({ task_id: TaskId, content_hash: z.string(), doc: z.string(), embed_tries: z.number() });
+const BACKOFF_MS = 60_000;
+const BACKOFF_CAP_MS = 3_600_000;
 
 type Tried = { out: Embedded | undefined; unsent: boolean };
-async function embedOnce(embed: NonNullable<SearchPorts["embed"]>, text: string, key: string): Promise<Tried> {
+async function embedOnce(embed: NonNullable<SearchPorts["embed"]>, text: string, key: string, signal?: AbortSignal): Promise<Tried> {
   try {
-    return { out: await embed([text], { effectKey: key }), unsent: false };
+    return { out: await embed([text], { effectKey: key, ...(signal ? { signal } : {}) }), unsent: false };
   } catch (e) {
     console.error("search: embedding failed", String(e instanceof Error ? e.message : e).slice(0, 200));
     return { out: undefined, unsent: e instanceof ModelError && e.unsent };
@@ -198,37 +203,45 @@ async function settle(tx: Tx, p: SearchPorts, at: { ws: WorkspaceId; key: string
 }
 
 // Embeds rows whose text changed. The reservation commits before the provider is called and the vector lands with the
-// settlement. A key already spent (a retry) or a failed call leaves the row keyword-only until its text changes; a spend
-// refusal leaves it stale, and the pass tries again after a cooldown.
+// settlement. A failed call leaves the row keyword-only and retries after a backoff (a minute, doubling, to an hour), each
+// retry under its own spend key; a spend refusal leaves it stale, and the pass tries again after a cooldown.
 async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId): Promise<"refused" | undefined> {
   const embed = p.embed;
   if (!embed) return;
   const { rows } = await store.pool.query(
-    "select task_id, content_hash, doc from core.task_search where workspace_id = $1 and embed_hash is distinct from content_hash order by updated_at limit $2",
+    "select task_id, content_hash, doc, embed_tries from core.task_search where workspace_id = $1 and embed_hash is distinct from content_hash and (embed_after is null or embed_after <= now()) order by updated_at limit $2",
     [ws, EMBED_BATCH],
   );
   for (const row of rows.map((r) => Stale.parse(r))) {
-    const key = `embed:${row.task_id}:${row.content_hash}`;
+    const key = `embed:${row.task_id}:${row.content_hash}${row.embed_tries ? `:${row.embed_tries}` : ""}`;
     const text = embedText(row.doc);
     const held = await store.tx((tx) => p.billing.reserveKeyed(tx, ws, { key, component: "search", estimateUsd: estimateUsd(text) }));
     if (refused(held)) return "refused";
     // Never over a row another pass already embedded for this text.
-    const mark = (tx: Tx, v: number[] | null) =>
+    const mark = (tx: Tx, v: number[]) =>
       tx.query(
-        `update core.task_search set embedding = $4::vector, embed_hash = content_hash, model = case when $4::vector is null then model else $5 end
+        `update core.task_search set embedding = $4::vector, embed_hash = content_hash, model = $5
          where workspace_id = $1 and task_id = $2 and content_hash = $3 and embed_hash is distinct from content_hash`,
         [ws, row.task_id, row.content_hash, vec(v), p.model],
       );
+    // No vector: the row stays keyword-only and the next attempt waits out a backoff, under a new key.
+    const fail = (tx: Tx) =>
+      tx.query(
+        `update core.task_search set embed_tries = embed_tries + 1, embed_after = now() + least($4::float8 * power(2, embed_tries), $5::float8) * interval '1 millisecond'
+         where workspace_id = $1 and task_id = $2 and content_hash = $3 and embed_hash is distinct from content_hash`,
+        [ws, row.task_id, row.content_hash, BACKOFF_MS, BACKOFF_CAP_MS],
+      );
     if (!held.fresh) {
-      // A key still reserved is another pass's call, which stores its own vector.
-      if (held.status !== "reserved") await store.tx((tx) => mark(tx, null));
+      // A key still reserved is another pass's call, which stores its own vector; one already spent is a lost attempt.
+      if (held.status !== "reserved") await store.tx(fail);
       continue;
     }
     const r = await embedOnce(embed, text, key);
     const v = r.out?.vectors[0];
     await store.tx(async (tx) => {
       await settle(tx, p, { ws, key }, r);
-      await mark(tx, v?.length === DIMENSIONS ? v : null);
+      if (v?.length === DIMENSIONS) await mark(tx, v);
+      else await fail(tx);
     });
   }
 }
@@ -334,7 +347,7 @@ export async function queryVector(store: Store, p: SearchPorts, ws: WorkspaceId,
   const key = `embed:q:${requestId}`;
   const held = await store.tx((tx) => p.billing.reserveKeyed(tx, ws, { key, component: "search", estimateUsd: estimateUsd(text) }));
   if (refused(held) || !held.fresh) return null;
-  const r = await embedOnce(p.embed, text, key);
+  const r = await embedOnce(p.embed, text, key, AbortSignal.timeout(QUERY_EMBED_MS));
   await store.tx((tx) => settle(tx, p, { ws, key }, r));
   const v = r.out?.vectors[0];
   return v?.length === DIMENSIONS ? v : null;

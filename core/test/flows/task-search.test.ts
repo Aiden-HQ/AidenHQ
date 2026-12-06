@@ -117,7 +117,15 @@ test("a not-yet-embedded task is found by keyword, marked keyword-only", async (
   const r = await s.find("ledger");
   expect(r.rows.map((x) => x.id)).toEqual([t]);
   expect(r.semantic).toBe(false);
-  expect((await w.q("select embedding is null as none, embed_hash = content_hash as settled from core.task_search"))[0]).toEqual({ none: true, settled: true });
+  expect((await w.q("select embedding is null as none, embed_hash is distinct from content_hash as pending, embed_tries as tries from core.task_search"))[0]).toEqual({ none: true, pending: true, tries: 1 });
+  // Inside the backoff nothing is tried; after it, with the model back, the row gets its vector under a new spend key.
+  s.fake.state.fail = false;
+  await s.indexer.pass();
+  expect((await w.q("select embedding is null as none from core.task_search"))[0]).toEqual({ none: true });
+  await w.q("update core.task_search set embed_after = now() - interval '1 second'");
+  await s.indexer.pass();
+  expect((await w.q("select embedding is not null as has, embed_hash = content_hash as settled from core.task_search"))[0]).toEqual({ has: true, settled: true });
+  expect((await w.q("select effect_key from core.spend where effect_key like '%:1'")).length).toBe(1);
 });
 
 test("the embedder bills the ledger", async () => {

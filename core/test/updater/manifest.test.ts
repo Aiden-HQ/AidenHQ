@@ -90,7 +90,7 @@ describe("verifyManifest", () => {
       return world({ file, asset: { ...file, tested: RUN_URL } });
     };
     expect(await refusal(withImages({ ...manifest().images, postgres: `docker.io/someone/postgres@sha256:${h("b")}` }))).toMatch(/images\.postgres is outside/);
-    expect(await refusal(withImages({ ...manifest().images, caddy: `docker.io/library/postgres@sha256:${h("c")}` }))).toMatch(/images\.caddy is outside/);
+    expect(await refusal(withImages({ ...manifest().images, caddy: `docker.io/pgvector/pgvector@sha256:${h("c")}` }))).toMatch(/images\.caddy is outside/);
     const fine = withImages({ ...manifest().images, "voice-whisper": `ghcr.io/aiden-hq/voice-whisper@sha256:${h("7")}` });
     expect(await verifyManifest(fine.asset, ctx(fine))).toMatchObject({ release: "core-2026.12.20" });
   });

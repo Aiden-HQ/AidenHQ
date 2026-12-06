@@ -13,7 +13,7 @@ alter table core.tasks
   add column merged_into uuid,
   add column stale_at timestamptz,
   add constraint tasks_bucket_owner check (bucket is null or assignee_user_id is not null),
-  add constraint tasks_schedule_fk foreign key (workspace_id, schedule_id) references core.schedules (workspace_id, id),
+  add constraint tasks_schedule_fk foreign key (workspace_id, schedule_id) references core.schedules (workspace_id, id) on delete set null (schedule_id),
   add constraint tasks_merged_fk foreign key (workspace_id, merged_into) references core.tasks (workspace_id, id),
   add constraint tasks_merged_self check (merged_into is null or merged_into <> id);
 create index tasks_bucket on core.tasks (workspace_id, assignee_user_id, bucket) where bucket is not null;
@@ -66,6 +66,9 @@ create table core.task_search (
   tags text[],
   content_hash text not null,
   embed_hash text,
+  -- A failed embedding backs off: `embed_tries` failures so far (each retry is its own spend key), none before `embed_after`.
+  embed_tries int not null default 0,
+  embed_after timestamptz,
   model text,
   embedding vector(3072),
   updated_at timestamptz not null default now(),

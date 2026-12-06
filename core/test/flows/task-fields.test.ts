@@ -72,6 +72,8 @@ test("a refused plan leaves nothing behind, and handing a task to an agent clear
   expect(await w.tx((x) => plan(x, t, { planOn: "tomorrow" }, w.owner))).toMatchObject({ code: "bad_day" });
   // A date that isn't on the calendar is refused like any other bad day, not left to the database.
   expect(await w.tx((x) => plan(x, t, { planOn: "2026-02-30" }, w.owner))).toMatchObject({ code: "bad_day" });
+  expect(await w.tx((x) => plan(x, t, { planOn: "" }, w.owner))).toMatchObject({ code: "bad_day" });
+  expect(await w.tx((x) => plan(x, t, { bucket: "today", since: "" }, w.owner))).toMatchObject({ code: "bad_day" });
   expect(await w.tx((x) => plan(x, t, { bucket: "today", since: "2026-04-31" }, w.owner))).toMatchObject({ code: "bad_day" });
   expect((await row(t)).bucket).toBe("later");
   expect((await w.q("select count(*)::int as n from core.labels"))[0].n).toBe(0);
@@ -174,4 +176,13 @@ test("activity after the mention drops it", async () => {
   } finally {
     await s.close();
   }
+});
+
+test("removing a routine leaves its tasks, unlinked", async () => {
+  w = await world();
+  const t = await mine("from a routine");
+  const sched = (await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, '{\"title\":\"y\"}', '0 0 * * *', 'UTC', now()) returning id", [w.ws, await w.agent("s2")]))[0].id;
+  await w.q("update core.tasks set schedule_id = $2 where id = $1", [t, sched]);
+  await w.q("delete from core.schedules where id = $1", [sched]);
+  expect((await w.q("select schedule_id from core.tasks where id = $1", [t]))[0].schedule_id).toBeNull();
 });

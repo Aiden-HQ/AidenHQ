@@ -54,8 +54,8 @@ export async function plan(w: W, task: TaskId, b: Plan, by: Actor): Promise<{ un
   const [t] = await lockTasks(w, [task]);
   if (!t) return refuse("not_found", "no such task");
   if (b.bucket && t.assignee_user_id === null) return refuse("owner_task_only", "only a task assigned to a person has a planning bucket");
-  if (b.planOn && !isDay(b.planOn)) return refuse("bad_day", "the planned day is a date, YYYY-MM-DD");
-  if (b.since && !isDay(b.since)) return refuse("bad_day", "the bucket's start is a date, YYYY-MM-DD");
+  if (b.planOn !== undefined && b.planOn !== null && !isDay(b.planOn)) return refuse("bad_day", "the planned day is a date, YYYY-MM-DD");
+  if (b.since !== undefined && b.since !== null && !isDay(b.since)) return refuse("bad_day", "the bucket's start is a date, YYYY-MM-DD");
   if (b.rank !== undefined && b.rank !== null && !Number.isFinite(b.rank)) return refuse("bad_rank", "the rank is a finite number");
   const labels = b.labels ? [...new Set(b.labels.map((l) => l.trim()))] : undefined;
   if (labels?.some((l) => l.length < 1 || l.length > 60)) return refuse("bad_label", "a label is 1 to 60 characters");
@@ -66,7 +66,7 @@ export async function plan(w: W, task: TaskId, b: Plan, by: Actor): Promise<{ un
   const planOn = b.planOn === undefined ? t.plan_on : b.planOn;
   const before: Planned = { bucket: t.bucket, planOn: t.plan_on, rank: t.bucket_rank, labels: t.labels, priority: t.priority, since: t.bucket_since };
   const since = moved && bucket !== null ? (b.since ?? (await ownerToday(w))) : null;
-  if (labels) for (const name of labels) await w.tx.query("insert into core.labels (workspace_id, name) values ($1, $2) on conflict do nothing", [w.ws, name]);
+  if (labels) for (const name of [...labels].sort()) await w.tx.query("insert into core.labels (workspace_id, name) values ($1, $2) on conflict do nothing", [w.ws, name]);
   await w.tx.query(
     `update core.tasks set bucket = $3, bucket_rank = $4, plan_on = $5, labels = $6, priority = $7, updated_at = now(),
        bucket_since = case when $8 then $9::date else bucket_since end

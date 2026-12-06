@@ -11,7 +11,7 @@ const IMAGE_REPO = "ghcr.io/aiden-hq/aidenhq";
 const OFFICIAL_IMAGES = "ghcr.io/aiden-hq/";
 /** Upstream images a release pins by digest, each bound to its one repository; every other image must come from the official
  * registry namespace. */
-const UPSTREAM: Record<string, string> = { postgres: "docker.io/library/postgres@", caddy: "docker.io/library/caddy@", cloudflared: "docker.io/cloudflare/cloudflared@" };
+const UPSTREAM: Record<string, string> = { postgres: "docker.io/pgvector/pgvector@", caddy: "docker.io/library/caddy@", cloudflared: "docker.io/cloudflare/cloudflared@" };
 const UPSTREAM_PINS = Object.keys(UPSTREAM);
 /** The manifest format this updater reads. A higher one is read by a newer updater: self-update first. */
 export const FORMAT = 1;
