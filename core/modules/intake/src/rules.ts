@@ -29,7 +29,7 @@ export type Ev = {
   from_owner?: boolean;
   held?: true;
 };
-export type SelectorValue = string | number | boolean | null;
+type SelectorValue = string | number | boolean | null;
 export type Match = {
   connection?: string;
   resource?: string[] | "*";

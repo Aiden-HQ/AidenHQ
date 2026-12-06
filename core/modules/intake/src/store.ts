@@ -10,7 +10,7 @@ const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object
 const s = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const strs = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : undefined);
 
-export function asMatch(v: unknown): Match {
+function asMatch(v: unknown): Match {
   if (!isMap(v)) return {};
   const m: Match = {};
   const conn = s(v.connection);
