@@ -486,11 +486,13 @@ test("task mutations: create, comment, close, reopen, attach, retry, chat; only 
   await until("failed work", async () => (await x.pending(broken, failed))?.failed_rev !== null && (await x.pending(broken, failed))?.live_run === null);
   expect((await x.call("POST", "/api/tasks/:id/retry", { params: { id: failed } })).status).toBe(200);
 
-  // Chat: the owner's comment on the agent's chat task; none yet means a clear refusal.
-  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } })).body).toMatchObject({ code: "no_chat" });
-  await x.q("update core.agents set chat_task = $2 where id = $1", [agent, id.id]);
-  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } })).status).toBe(200);
-  expect((await x.call("GET", "/api/agents/:key/chats", { params: { key: "helper" } })).body).toMatchObject({ current: id.id, earlier: [] });
+  // Chat: the owner's comment on the agent's chat task; the first message makes the chat, the next reuse it.
+  const opened = await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } });
+  expect(opened.status).toBe(200);
+  const chatTask = (await x.q("select chat_task from core.agents where id = $1", [agent]))[0]?.chat_task;
+  expect(opened.body).toMatchObject({ task: chatTask });
+  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "again" } })).body).toMatchObject({ task: chatTask });
+  expect((await x.call("GET", "/api/agents/:key/chats", { params: { key: "helper" } })).body).toMatchObject({ current: chatTask, earlier: [] });
 
   // Every mutation is the owner's.
   const member = (await x.q("insert into core.users (workspace_id, email, name, role) values ($1, 'm@x.test', 'M', 'member') returning id", [x.ws]))[0].id;
