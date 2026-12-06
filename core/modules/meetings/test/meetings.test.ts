@@ -272,8 +272,10 @@ test("a running notes document keeping last week's title never overwrites last w
   const lastWeek = { ...EVENT, id: "evt-w1", start: "2026-11-30T06:00:00Z", end: "2026-11-30T06:45:00Z" };
   const [w] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-weekly" } }]);
   const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(w?.source_id), calendar_status: "ok", events: [lastWeek, EVENT] } }]);
-  expect(m?.event_id).not.toBe("evt-w1");
-  expect(((m?.candidates ?? []) as Dict[]).map((c) => c.event_id)).not.toContain("evt-w1");
+  // Scored by its edit time alone, this week's occurrence is the one candidate (the owner confirms it: an edit time is weaker
+  // evidence than a title's start).
+  expect(m?.status).toBe("needs_review");
+  expect(((m?.candidates ?? []) as Dict[]).map((c) => c.event_id)).toEqual(["evt-1"]);
 
   const [t, e] = await run(h, [
     { tool: "source_register_drive_document", args: { file_id: "doc-1" } },

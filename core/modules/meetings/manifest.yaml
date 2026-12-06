@@ -57,7 +57,8 @@ routines:
     concurrency: coalesce_if_active
     description: |
       A Google Meet transcript or Gemini notes document was created or changed in a connected Drive. Follow your meeting-notes skill:
-      register each document your events name, match and publish, then close this task with a short count summary.
+      register each document your events name, match and publish, then end your turn with a short count summary (this task stays open
+      for the next documents).
     event: { connection: google_workspace, resource: "*", kind: drive_file, contains: [Transcript, "Notes by Gemini"], data: { mime_type: application/vnd.google-apps.document } }
     needs: [google_workspace]
   # Backstop for a missed event, a calendar that was unavailable and the owner's review answers.
@@ -79,7 +80,7 @@ routines:
     concurrency: skip_if_active
     description: |
       Today is {{date}}. Meetings were published. Follow your meeting-actions skill: file the owner's own action items from them, then
-      close this task with a count summary.
+      end your turn with a count summary (this task stays open for the next meetings).
     event: { connection: meetings, resource: "*", kind: [meeting_published] }
 labels:
   - { name: meeting-action, color: "#2563eb" }

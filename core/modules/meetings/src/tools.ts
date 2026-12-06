@@ -345,7 +345,11 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   const keep = (c: ScoredCandidate) => edited.has(c.event_id) || attached.has(c.event_id);
   if (ev.dateHint !== undefined && ev.dateHint !== localParts(editMs, cfg.timezone).date) {
     const byEdit = candidates.filter(keep);
-    if (byEdit.length) return byEdit;
+    // Scored again by the edit time alone: the stale title's date and start would hold this week's occurrence to zero.
+    if (byEdit.length) {
+      const { startMs: _title, dateHint: _date, ...byEditTime } = ev;
+      return scoreCandidates(byEditTime, byEdit.flatMap((c) => events.get(c.event_id) ?? []), cfg);
+    }
     const everMatched = Boolean((await q("select 1 from sources o join decisions d on d.source_id = o.id where o.file_id = $1 and o.id <> $2 and d.status = 'matched' limit 1", [s.file_id, s.id])).rowCount);
     if (everMatched) return [];
     const out: ScoredCandidate[] = [];
@@ -408,8 +412,9 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
     // A newer revision of the same file wins, whichever run gets here first.
     const newer = await q("select 1 from sources where file_id = $1 and seq > $2 and status not in ('superseded', 'ignored') limit 1", [s.file_id, s.seq]);
     if (newer.rowCount) {
+      // Answered, not thrown, so the status commits and no scan lists this revision again.
       await setStatus(q, s.id, "superseded", "a newer revision of the document exists");
-      refuse("a newer revision of this document exists: publish that one");
+      return { refused: "a newer revision of this document exists: publish that one" };
     }
     let x: Extraction;
     if (a.extraction) x = a.extraction;
@@ -513,7 +518,7 @@ async function noteRead(input: unknown, ctx: HostApi): Promise<Dict> {
 
 /** One published meeting's actions, each with its key and whether it was already filed as a task. */
 async function actions(input: unknown, ctx: HostApi): Promise<Dict> {
-  const a = checked<{ meeting_id: string; offset?: number }>(input);
+  const a = checked<{ meeting_id: string; offset?: number; rev?: number }>(input);
   const q = ctx.db.query;
   const m = await meeting(q, a.meeting_id);
   if (!m?.published_at) refuse(`meeting ${a.meeting_id} is not published`);
@@ -521,9 +526,12 @@ async function actions(input: unknown, ctx: HostApi): Promise<Dict> {
   const filed = new Map(rows.map((r) => [String(r.key), String(r.task)]));
   const { name } = await owner(ctx);
   const all = (m.extraction?.actions ?? []).map((x: Action) => ({ key: x.key, marker: `meeting:${m.id}:${x.key ?? ""}`, owner: x.owner, action: fence(x.action, "action"), deadline: x.deadline, ...(x.source_quote ? { source_quote: fence(x.source_quote, "quote") } : {}), ...(x.key && filed.has(x.key) ? { filed: filed.get(x.key) } : {}) }));
-  const head = { meeting_id: m.id, title: m.title, start_at: m.start_at, deleted: m.deleted, ...(name ? { owner_name: name } : {}), notice: UNTRUSTED };
+  // `rev` binds the pages to one revision of the meeting: republished in between, reading starts again from the first page
+  // (the filed markers keep that from filing anything twice).
+  const restarted = a.rev !== undefined && a.rev !== m.rev;
+  const head = { meeting_id: m.id, rev: m.rev, title: m.title, start_at: m.start_at, deleted: m.deleted, ...(name ? { owner_name: name } : {}), ...(restarted ? { restarted: true } : {}), notice: UNTRUSTED };
   // Paged to the reply budget, so no action falls past what the model is shown.
-  const start = a.offset ?? 0;
+  const start = restarted ? 0 : (a.offset ?? 0);
   const page: typeof all = [];
   for (const x of all.slice(start)) {
     if (page.length && JSON.stringify({ ...head, actions: [...page, x] }).length > PAGE_BUDGET) break;
