@@ -453,7 +453,6 @@ export const RevisionsQuery = z.object({ subject: z.string().optional(), limit: 
 export const Revisions = z.object({ revisions: z.array(RevisionRow) });
 
 // --- Modules and the Library (Task 7) ---
-const ModuleName = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
 const ModuleSource = z.union([
   z.object({ marketplace: z.string(), sha: z.string() }),
   z.object({ repo: z.string(), path: z.string(), sha: z.string(), digest: z.string() }),
@@ -475,9 +474,6 @@ export type ModuleRow = z.infer<typeof ModuleRow>;
 const LibraryListing = z.object({ name: z.string(), marketplace: z.string(), title: z.string(), description: z.string(), sha: z.string() });
 export const ModulesList = z.object({ modules: z.array(ModuleRow), library: z.array(LibraryListing), problems: z.array(z.string()) });
 export type ModulesList = z.infer<typeof ModulesList>;
-/** `base`: the `module` setting's revision the web showed; absent, the current one. */
-export const ModuleToggle = z.object({ on: z.boolean(), base: z.number().int().min(0).optional() });
-export const LibraryInstall = z.object({ marketplace: ModuleName, name: ModuleName });
 /** A module page in the Agents sidebar: enabled modules only. */
 export const PageRow = z.object({ id: z.string(), title: z.string(), icon: z.string(), order: z.number(), module: z.string() });
 export type PageRow = z.infer<typeof PageRow>;
@@ -488,8 +484,8 @@ export const PagesList = z.object({ pages: z.array(PageRow) });
 const ConnState = z.enum(["connected", "not_connected", "needs_reconnect", "problem", "needs_setup", "disabled"]);
 const ConnectionAction = z.object({ kind: z.enum(["connect", "reconnect", "setup", "link"]), label: z.string(), href: z.string().optional() });
 /** What a connection means for the owner, derived once on the server (`connectionView`). */
-export const ConnectionStateView = z.object({ state: ConnState, label: z.string(), why: z.string().optional(), action: ConnectionAction.optional(), since: z.string().optional() });
-export type ConnectionStateView = z.infer<typeof ConnectionStateView>;
+const ConnectionStateView = z.object({ state: ConnState, label: z.string(), why: z.string().optional(), action: ConnectionAction.optional(), since: z.string().optional() });
+type ConnectionStateView = z.infer<typeof ConnectionStateView>;
 const ConnLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional() });
 const ConnAccount = z.object({ id: z.string(), label: z.string(), detail: z.string().optional(), state: z.enum(["ok", "expired", "unknown"]), primary: z.boolean().optional() });
 export const ConnectionTile = z.object({
@@ -517,43 +513,13 @@ export const Connections = z.object({
   organisations: z.array(z.object({ id: z.string(), name: z.string() })),
   model: z.object({ active: z.string(), providers: z.array(ProviderTile) }),
 });
-export const ConnectInput = z.object({ account: z.string().max(200).optional(), returnTo: z.string().max(500).default("/") });
-export const ConnectStarted = z.union([
-  z.object({ url: z.string(), paste: z.literal("code").optional() }),
-  z.object({ device: z.object({ code: z.string(), verifyUrl: z.string(), expiresAt: z.number().optional() }) }),
-  z.object({ qr: z.string() }),
-]);
-/** `code`: what the vendor showed after sign-in (Claude's paste-back). */
-export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional() });
-export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
-export const ConnectionSetupFlows = z.object({
-  module: z.string(),
-  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), secret: z.string().optional(), values: z.array(z.string()).optional() })) })),
-});
-export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}) });
-export const ConnectionSetupDone = z.object({ result: z.unknown() });
-export const SecretSave = z.object({ module: z.string().max(80), secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/), value: z.string().min(1).max(65536) });
 export const ReconnectBanner = z.object({ rows: z.array(z.object({ connection: z.string(), name: z.string() })) });
-export const IngestInput = z.object({ on: z.boolean() });
-export const SigninRoutes = z.object({
-  routes: z.array(z.object({ id: z.string(), connection: z.string(), label: z.string(), callback_path: z.string(), route: z.object({ via: z.enum(["callback", "loopback", "none"]), origin: z.string().optional(), why: z.string() }) })),
-});
 
 // --- Module pages (Task 10) ---
 
-// `request`: the client's id for one press, so a retried write applies once.
-export const PageToolInput = z.object({ arguments: z.record(z.string(), z.unknown()).default({}), request: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional() });
-// `proposal`: the tool's settings change, shown on the bar outside the frame and saved only by the owner's click.
-export const PageToolAnswer = z.object({ result: z.unknown(), proposal: z.array(z.unknown()).optional() });
 const SecretField = z.object({ name: z.string(), label: z.string(), kind: z.enum(["text", "password", "key", "totp"]), maxLength: z.number().int().positive().optional() });
 export const SecretMaps = z.object({
   maps: z.array(z.object({ secret: z.string(), fields: z.array(SecretField), keys: z.array(z.object({ key: z.string(), set: z.boolean(), listed: z.boolean() })) })),
-});
-// `values` null clears the key; otherwise it is the whole entry (Set and Replace are the same write).
-export const SecretMapInput = z.object({
-  secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/),
-  key: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
-  values: z.record(z.string().max(64), z.string().max(65536)).nullable(),
 });
 
 export const Ok = z.object({ ok: z.literal(true) });

@@ -18,7 +18,7 @@ export function keyOf(key: string): { action: TaskAction } | { column: number } 
 /** Another layer over the list (a dialog, a menu, the palette, the assign picker, the task page) takes the keys. */
 const LAYERS = "dialog[open], .palette-backdrop, .popover, .ap-scrim, .tp-page, .drawer-backdrop:not(:has(.tasks-drawer))";
 
-export interface TaskKeysView {
+interface TaskKeysView {
   /** Every row on screen, in order: what J and K walk. */
   rows: string[];
   /** The row the keys are on. */
@@ -36,7 +36,7 @@ export interface TaskKeysView {
 /** A row's own open control (a list row's title button, a card's title): what focus follows. */
 const OPEN = ".ui-digest-open, [data-open]";
 
-export const rowEl = (id: string) => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`);
+const rowEl = (id: string) => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`);
 
 /** Binds the key map on `window` while `on`. The view is read fresh on every press. */
 export function useTaskKeys(view: TaskKeysView, on = true) {

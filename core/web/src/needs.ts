@@ -19,7 +19,7 @@ export function doneAction(row: NeedRow): Action | null {
   return row.kind === "approval" ? (row.decision.decision?.state === "pending" ? "approve" : null) : row.kind === "open" ? "done" : row.kind === "failed" ? "retry" : null;
 }
 /** X closes an open task as cancelled. */
-export const dismissable = (row: NeedRow) => row.kind === "open";
+const dismissable = (row: NeedRow) => row.kind === "open";
 
 const typing = (el: Element | null) => !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el as HTMLElement).isContentEditable);
 // A menu portaled to the page (a row's Later) is its own layer: its keys belong to it, never to Home's rows. It is tested by

@@ -48,9 +48,6 @@ export const tasksApi = {
   search: (q: string, limit = 30) => kernel.get<SearchResult>("/api/search", { q, limit }),
 };
 
-/** The `Planned.undo` a plan answered, as a plan to send back. */
-export const undoOf = (p: Planned): TaskPlan => p.undo;
-
 /** The task prefix the identifiers carry (WOR in WOR-12), for linking task references in text. */
 export const prefixOf = (b: Pick<Board, "buckets" | "work" | "done"> | null | undefined): string => {
   const any = b ? [...BUCKETS.flatMap((k) => b.buckets[k]), ...b.work, ...b.done][0] : undefined;

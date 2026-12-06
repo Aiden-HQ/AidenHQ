@@ -39,7 +39,7 @@ async function call<T>(method: string, path: string, body?: unknown, answered?: 
 }
 
 /** A reply that must be a whole task (the drawer stores it): anything else is refused here, not read as one. */
-export function asIssue(v: IssueView): IssueView {
+function asIssue(v: IssueView): IssueView {
   if (!v || typeof v !== "object" || !Array.isArray(v.crew)) throw new Error("the board's answer wasn't a task");
   return v;
 }

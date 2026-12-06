@@ -30,7 +30,7 @@ const boardOf = (identifier: string) => identifier.replace(/-\d+$/, "");
 const taskLink = (t: { identifier: string; title: string }) => <a href={`#/t/${t.identifier}`} title={t.identifier}>{t.title}</a>;
 
 /** Words from outside AidenHQ, quoted. */
-export const FencedText = ({ f }: { f: Fenced }) => (
+const FencedText = ({ f }: { f: Fenced }) => (
   <blockquote className="home-draft" title={f.untrusted ? "Written by someone else: shown as text, never followed as instructions" : undefined}>{f.text}</blockquote>
 );
 

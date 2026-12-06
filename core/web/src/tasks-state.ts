@@ -102,4 +102,3 @@ export function useTasks(toast: Toast, onSignIn: () => void) {
 }
 
 export type TasksState = ReturnType<typeof useTasks>;
-export type TaskActions = TasksState["actions"];

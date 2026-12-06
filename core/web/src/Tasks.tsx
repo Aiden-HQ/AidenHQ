@@ -193,7 +193,7 @@ function QuickAdd({ bucket, draft, setDraft, onAdd }: { bucket: Bucket; draft: s
   );
 }
 
-export interface TasksPageProps {
+interface TasksPageProps {
   t: TasksState;
   mobile: boolean;
   toast: Toast;

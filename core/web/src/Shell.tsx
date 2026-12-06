@@ -63,7 +63,7 @@ const sectionOf = (view: string) => SECTIONS.find((s) => viewsOf(s).includes(vie
 const iconOf = (p: PageRow): IconName => (isIcon(p.icon) ? p.icon : "modules");
 const byOrder = (pages: PageRow[]) => [...pages].sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
 
-export type SideLink = { key: string; name: string; href: string; icon: IconName; on: boolean; view?: NavView };
+type SideLink = { key: string; name: string; href: string; icon: IconName; on: boolean; view?: NavView };
 /**
  * The door's sidebar for `view`: its own pages in their groups, then (Agents only) the enabled modules' pages under
  * "Features". Null when the door has one page, or for Settings (its own category nav).
