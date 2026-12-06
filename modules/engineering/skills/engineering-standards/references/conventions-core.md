@@ -12,3 +12,7 @@ cite them) for any change under `core/`.
 - **[R:core.state-in-sql]** Stored invariants are SQL constraints (checks, unique and partial unique indexes, foreign
   keys), not code checks before a write. A transition is one conditional `UPDATE` whose `WHERE` is its guard; zero rows
   means it lost and returns a `Refusal`.
+- **[R:core.event-positions]** An event's position comes from its workspace's `events.heads` row, locked in the append
+  transaction, never from a sequence: positions follow commit order, a duplicate `(source, source_id)` takes none, and
+  pruning raises `pruned_through` but never lowers the head. Readers checkpoint a position and treat `gap` as missed
+  events. Enforced by: `core/test/flows/events.test.ts`.

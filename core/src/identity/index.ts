@@ -8,7 +8,6 @@ import { agentTokens, type AgentTokenClaims } from "./tokens.ts";
 
 export type Session = { user: UserId; workspace: WorkspaceId; role: "owner" | "member" };
 export type Identity = ReturnType<typeof createIdentity>;
-export type { AgentTokenClaims };
 
 const PAIR_MS = 10 * 60_000;
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");

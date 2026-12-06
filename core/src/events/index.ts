@@ -1,0 +1,65 @@
+import { z } from "zod";
+import { Actor, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+
+export { Actor };
+type NewEvent = { source: string; sourceId: string; kind: string; actor: Actor; taskId?: TaskId; body: unknown };
+
+const LoggedRow = z.object({
+  position: z.coerce.bigint(),
+  source: z.string(),
+  sourceId: z.string(),
+  kind: z.string(),
+  actor: Actor,
+  taskId: TaskId.nullable(),
+  body: z.unknown(),
+  at: z.date(),
+});
+export type Logged = z.infer<typeof LoggedRow>;
+const Head = z.object({ position: z.coerce.bigint(), pruned_through: z.coerce.bigint() });
+
+// Locking the head serialises appends per workspace, so positions follow commit order with no gaps a reader could skip.
+async function lockHead(tx: Tx, ws: WorkspaceId) {
+  await tx.query("insert into events.heads (workspace_id) values ($1) on conflict do nothing", [ws]);
+  const { rows } = await tx.query("select position, pruned_through from events.heads where workspace_id = $1 for update", [ws]);
+  return Head.parse(rows[0]);
+}
+
+export async function append(tx: Tx, ws: WorkspaceId, e: NewEvent): Promise<{ position: bigint } | { duplicate: true }> {
+  const head = await lockHead(tx, ws);
+  const dup = await tx.query("select 1 from events.log where workspace_id = $1 and source = $2 and source_id = $3", [ws, e.source, e.sourceId]);
+  if (dup.rowCount) return { duplicate: true };
+  const position = head.position + 1n;
+  await tx.query(
+    "insert into events.log (workspace_id, position, source, source_id, kind, actor, task_id, body) values ($1, $2, $3, $4, $5, $6, $7, $8)",
+    [ws, position.toString(), e.source, e.sourceId, e.kind, JSON.stringify(e.actor), e.taskId ?? null, JSON.stringify(e.body ?? null)],
+  );
+  await tx.query("update events.heads set position = $2 where workspace_id = $1", [ws, position.toString()]);
+  await tx.query("select pg_notify('events', $1)", [ws]);
+  return { position };
+}
+
+export async function read(tx: Tx, ws: WorkspaceId, after: bigint, o: { kinds?: string[]; sources?: string[]; limit: number }): Promise<{ rows: Logged[]; gap: boolean }> {
+  const head = await tx.query("select pruned_through from events.heads where workspace_id = $1", [ws]);
+  const prunedThrough = head.rows[0] === undefined ? 0n : Head.shape.pruned_through.parse(head.rows[0].pruned_through);
+  const { rows } = await tx.query(
+    `select position, source, source_id as "sourceId", kind, actor, task_id as "taskId", body, at from events.log
+     where workspace_id = $1 and position > $2 and ($3::text[] is null or kind = any($3)) and ($4::text[] is null or source = any($4))
+     order by position limit $5`,
+    [ws, after.toString(), o.kinds ?? null, o.sources ?? null, o.limit],
+  );
+  return { rows: rows.map((r) => LoggedRow.parse(r)), gap: after < prunedThrough };
+}
+
+export async function prune(store: Store, ws: WorkspaceId, before: Date): Promise<number> {
+  return store.tx(async (tx) => {
+    await lockHead(tx, ws);
+    const { rows } = await tx.query(
+      `with gone as (delete from events.log where workspace_id = $1 and at < $2 returning position)
+       update events.heads set pruned_through = greatest(pruned_through, coalesce((select max(position) from gone), 0))
+       where workspace_id = $1 returning (select count(*) from gone)::int as n`,
+      [ws, before],
+    );
+    return z.number().parse(rows[0]?.n);
+  });
+}
