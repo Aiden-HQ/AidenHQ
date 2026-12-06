@@ -20,5 +20,7 @@ export {
   type Synthesized,
 } from "./decide.ts";
 
+export { verifySandboxToken, type SandboxCaller } from "./token.ts";
+
 // Stable across retries, contract successors and every restart: it comes from the work item and the step, never the run.
 export const sandboxIdOf = (workItem: string, step: string): SandboxId => SandboxId.parse(`sbx_${effectKey(workItem, step).slice(0, 24)}`);

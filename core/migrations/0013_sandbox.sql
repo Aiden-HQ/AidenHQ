@@ -31,8 +31,7 @@ create table core.sandboxes (
   check ((kind = 'session') = (work_item is not null)),
   foreign key (workspace_id, work_item) references core.work_items (workspace_id, id),
   foreign key (workspace_id, agent_id) references core.agents (workspace_id, id),
-  foreign key (workspace_id, task_id) references core.tasks (workspace_id, id),
-  foreign key (workspace_id, envelope) references core.spend (workspace_id, id)
+  foreign key (workspace_id, task_id) references core.tasks (workspace_id, id)
 );
 create index sandboxes_live on core.sandboxes (state) where state in ('launching', 'running', 'stopping', 'exited');
 
@@ -72,8 +71,17 @@ create table core.repo_images (
   check ((state = 'ready') = (image is not null and built_at is not null))
 );
 
--- Spend envelopes: a harness call is a child row of its session's envelope, so the two never double-count.
+-- Spend envelopes: a harness call is a child row of its session's envelope. A reserved envelope holds only what its
+-- children have not used, so the two never double-count. Retention may prune an envelope before its last child.
 alter table core.spend
   add column parent_id uuid,
-  add constraint spend_parent foreign key (workspace_id, parent_id) references core.spend (workspace_id, id);
+  add constraint spend_parent foreign key (workspace_id, parent_id) references core.spend (workspace_id, id) on delete set null (parent_id);
 create index spend_children on core.spend (workspace_id, parent_id) where parent_id is not null;
+
+create or replace view core.ledger as
+  select s.workspace_id, s.id, s.attempt_id, s.step, s.try, s.status, s.day, s.model, s.generation_id, s.at,
+         case when s.status <> 'reserved' then s.cost_usd
+              when s.parent_id is not null then s.reserved_usd
+              else greatest(0, s.reserved_usd - coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c
+                                                         where c.workspace_id = s.workspace_id and c.parent_id = s.id), 0)) end as usd
+  from core.spend s;

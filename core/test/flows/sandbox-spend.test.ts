@@ -1,0 +1,138 @@
+import { afterEach, expect, test } from "bun:test";
+import { AgentId, AttemptId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
+import {
+  chargeChild,
+  closeEnvelope,
+  reconcileSpend,
+  releaseChild,
+  reserveEnvelope,
+  settleChild,
+  stampChild,
+  type EnvelopeOwner,
+  type Limits,
+} from "../../src/policy/index.ts";
+import { withDb } from "../harness.ts";
+
+type Db = Awaited<ReturnType<typeof withDb>>;
+const dbs: Db[] = [];
+afterEach(async () => {
+  for (const d of dbs.splice(0)) await d.drop();
+});
+
+async function setup() {
+  const db = await withDb();
+  dbs.push(db);
+  const ws = WorkspaceId.parse(crypto.randomUUID());
+  const ids = await db.owner.tx(async (tx) => {
+    await tx.query("insert into core.workspaces (id) values ($1)", [ws]);
+    const agent = AgentId.parse((await tx.query("insert into core.agents (workspace_id, key, name, model) values ($1, 'a', 'A', 'm') returning id", [ws])).rows[0].id);
+    const task = TaskId.parse(
+      (await tx.query(`insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, 1, 't', $2, '{"kind":"system"}', 'owner') returning id`, [ws, agent])).rows[0].id,
+    );
+    await tx.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, 'w1', $2, $3, 0, 1, 'o')", [ws, agent, task]);
+    await tx.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, 'run-1', $2, $3, 's', 'w1', 'owner', 1)", [ws, agent, task]);
+    return { agent, task };
+  });
+  const attempt: AttemptRef = { ws, agent: ids.agent, task: ids.task, attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" };
+  const owner: EnvelopeOwner = { workItem: "w1", task: ids.task, attempt };
+  const q = async (sql: string, params: unknown[] = []) => (await db.store.pool.query(sql, params)).rows;
+  const held = async () => Number((await q("select coalesce(sum(usd), 0)::float8 as usd from core.ledger"))[0].usd);
+  const envelope = async (usd: number, limits: Limits) => {
+    const r = await db.store.tx((tx) => reserveEnvelope(tx, owner, "code:a", usd, limits));
+    if (!("id" in r)) throw new Error(r.why);
+    return r.id;
+  };
+  const child = async (env: string, usd: number, limits: Limits) => {
+    const r = await chargeChild(db.store, env, usd, "m", limits);
+    if (!("id" in r)) throw new Error(r.code);
+    return r.id;
+  };
+  return { db, ws, q, held, owner, envelope, child, ...ids };
+}
+
+test("envelope children never double-count", async () => {
+  const x = await setup();
+  const limits = { dayUsd: 10, monthUsd: 1000, taskUsd: 100 };
+  const env = await x.envelope(5, limits);
+  await settleChild(x.db.store, await x.child(env, 3, limits), { costUsd: 3, tokens: {} });
+  await x.child(env, 1, limits);
+  // $3 settled, $1 reserved child, $1 of the envelope unused.
+  expect(await x.held()).toBe(5);
+  const other = (usd: number) => x.db.store.tx((tx) => reserveEnvelope(tx, { ws: x.ws, check: "chk-1" }, "check", usd, limits));
+  expect(await other(5.01)).toMatchObject({ kind: "refused", code: "spend_limit" });
+  expect(await other(5)).toMatchObject({ id: expect.any(String) });
+  // Idempotent per owner and step: a retry of the same item finds the same envelope.
+  expect(await x.envelope(5, limits)).toBe(env);
+});
+
+test("a refused launch holds nothing", async () => {
+  const x = await setup();
+  const limits = { dayUsd: 10, monthUsd: 1000 };
+  await expect(
+    x.db.store.tx(async (tx) => {
+      const r = await reserveEnvelope(tx, x.owner, "code:a", 5, limits);
+      expect(r).toMatchObject({ id: expect.any(String) });
+      throw new Error("a later check in the launch transaction refused");
+    }),
+  ).rejects.toThrow("refused");
+  expect(await x.q("select * from core.spend")).toEqual([]);
+  expect(await x.held()).toBe(0);
+});
+
+test("envelope extends until a limit refuses", async () => {
+  const x = await setup();
+  const task = { dayUsd: 100, monthUsd: 1000, taskUsd: 12 };
+  const env = await x.envelope(5, task);
+  await settleChild(x.db.store, await x.child(env, 4, task), { costUsd: 4, tokens: {} });
+  // Past the envelope: raised by a step, still inside the task's $12.
+  await x.child(env, 3, task);
+  expect(Number((await x.q("select reserved_usd from core.spend where id = $1", [env]))[0].reserved_usd)).toBe(10);
+  expect(await chargeChild(x.db.store, env, 4, "m", task)).toMatchObject({ kind: "refused", code: "task_limit" });
+
+  const y = await setup();
+  const day = { dayUsd: 12, monthUsd: 1000, taskUsd: 100 };
+  const env2 = await y.envelope(5, day);
+  await settleChild(y.db.store, await y.child(env2, 4, day), { costUsd: 4, tokens: {} });
+  await y.child(env2, 3, day);
+  expect(await chargeChild(y.db.store, env2, 4, "m", day)).toMatchObject({ kind: "refused", code: "spend_limit" });
+});
+
+test("closing an envelope settles open children", async () => {
+  const x = await setup();
+  const limits = { dayUsd: 100, monthUsd: 1000 };
+  const env = await x.envelope(5, limits);
+  const stamped = await x.child(env, 1, limits);
+  await stampChild(x.db.store, stamped, "gen-fake-1");
+  const unstamped = await x.child(env, 1, limits);
+  const released = await x.child(env, 1, limits);
+  await releaseChild(x.db.store, released);
+  await x.db.store.tx((tx) => closeEnvelope(tx, env, { trueUp: async (g) => (g === "gen-fake-1" ? 0.7 : undefined) }));
+  const rows = new Map((await x.q("select id::text, status, cost_usd::float8 as cost from core.spend")).map((r) => [r.id, r]));
+  expect(rows.get(stamped)).toMatchObject({ status: "interrupted", cost: 0.7 });
+  expect(rows.get(unstamped)).toMatchObject({ status: "estimated", cost: 1 });
+  expect(rows.get(released)).toMatchObject({ status: "settled", cost: 0 });
+  expect(rows.get(env)).toMatchObject({ status: "settled", cost: 0 });
+  expect([...rows.values()].some((r) => r.status === "reserved")).toBe(false);
+});
+
+test("only the sandbox reconciler settles a live box's spend", async () => {
+  const x = await setup();
+  const limits = { dayUsd: 100, monthUsd: 1000 };
+  const env = await x.envelope(5, limits);
+  const call = await x.child(env, 1, limits);
+  await x.db.owner.tx(async (tx) => {
+    await tx.query("update core.attempts set state = 'superseded'");
+    await tx.query(
+      "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, envelope) values ($1, 'sbx_a', 'session', 'w1', $2, $3, 'running', '{}', $4)",
+      [x.ws, x.agent, x.task, env],
+    );
+  });
+  // The launching attempt is retired, but the box still bills: the sweep leaves its envelope and calls alone.
+  await reconcileSpend(x.db.store);
+  expect((await x.q("select status from core.spend where id in ($1, $2)", [env, call])).map((r) => r.status)).toEqual(["reserved", "reserved"]);
+  await x.db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'exited'"));
+  await reconcileSpend(x.db.store);
+  expect((await x.q("select status from core.spend where status = 'reserved'")).length).toBe(0);
+  // The envelope settles at nothing: only its call was spent.
+  expect(await x.held()).toBe(1);
+});
