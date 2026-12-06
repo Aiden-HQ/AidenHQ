@@ -1,6 +1,13 @@
-export { CHAT_HISTORY, contextStep, ensureContext, loadContext, readContext, THREAD_MAX, toolView, type ContextDeps } from "./context.ts";
+export { CHAT_HISTORY, OUTCOME_TOOLS, contextStep, ensureContext, loadContext, readContext, THREAD_MAX, toolView, type ContextDeps } from "./context.ts";
 export { cap, fence, FENCE_CLOSE, FENCE_OPEN, stripHidden } from "./fence.ts";
 export { loadPrompts, PROMPT_IDS, PROMPTS_DIR } from "./prompts.ts";
 export type { PromptId, Prompts } from "./prompts.ts";
 export { applies, PromptApplies, render, TASK_MAX, TOOL_NAME, ToolView, type AgentView, type Context, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
 export { loadSkills, type Skill, type SkillIndex, type SkillRoot } from "./skills.ts";
+export { createLoop, type LoopDeps } from "./loop.ts";
+export { createBody, PAUSE_MS, resultText, startOfDay, TOOL_RESULT_MAX } from "./body.ts";
+export { ACK, ACK_AFTER_MS, CONTINUE_TRIES, FAILED_REPLY, failedReply, PROMISE } from "./chat.ts";
+export { MALFORMED_MAX, MAX_MODEL_CALLS, next, type LoopState } from "./decide.ts";
+export { leaksMarkup, NO_REPLY, parse, type Parsed, type ParseTurn, type Planned } from "./parse.ts";
+export { createStream, type StreamBus, type StreamEvent } from "./stream.ts";
+export { ADVICE_MAX, CHECK_AFTER_MS, coreTools, FANOUT_AT_ONCE, FANOUT_ITEMS, runCore, type BilledCall } from "./tools.ts";

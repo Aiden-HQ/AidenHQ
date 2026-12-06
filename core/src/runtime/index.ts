@@ -7,8 +7,12 @@ import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type WorkDeps } from "../work/index.ts";
 
+// The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
+type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
 type CoreDeps = {
-  body: AttemptBody;
+  // A scripted body (tests), or `loop`, which builds the body and its siblings once the store exists.
+  body?: AttemptBody;
+  loop?(x: { store: Store; billing: Billing }): LoopParts;
   secret(name: string): string;
   now?(): Date;
   attests?(connection: string): boolean;
@@ -63,8 +67,19 @@ export async function startCore(
   }
   const store = openStore(cfg);
   const identity = createIdentity(store, deps.secret);
-  const base = { now: deps.now ?? (() => new Date()), attests: deps.attests ?? (() => false), ...(deps.failedReply ? { failedReply: deps.failedReply } : {}) };
   const { limits } = deps;
+  const billingDeps = { store, limits, effectKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) };
+  const billing: Billing = {
+    billedCall: (ref, step, o) => billedCall(ref, step, o, billingDeps),
+    reserveKeyed: (tx, ws, o) => reserveKeyed(tx, ws, o, limits()),
+    settleKeyed,
+  };
+  const loop = deps.loop?.({ store, billing });
+  const body = loop?.body ?? deps.body;
+  if (!body) throw new Error("runtime: startCore needs a body or a loop");
+  const review = loop?.review ?? deps.review;
+  const failedReply = loop?.failedReply ?? deps.failedReply;
+  const base = { now: deps.now ?? (() => new Date()), attests: deps.attests ?? (() => false), ...(failedReply ? { failedReply } : {}) };
   let writes: Writes | undefined;
   const started = await startEngine(
     store,
@@ -75,7 +90,7 @@ export async function startCore(
         engine,
         taskWaits: taskWaits(work),
         executor: deps.executor ?? unwired,
-        review: deps.review ?? escalate,
+        review: review ?? escalate,
         ...(deps.gate ? { gate: deps.gate } : {}),
         ...(deps.tools ? { ports: deps.tools } : {}),
         ...(deps.systemTools ? { systemTools: deps.systemTools } : {}),
@@ -95,7 +110,7 @@ export async function startCore(
           model: (a) => modelStep(store, a, { limits, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }),
           tool: (a) => w.toolStep(a),
         },
-        deps.body,
+        body,
       );
       return { attempt };
     },
@@ -111,12 +126,6 @@ export async function startCore(
     },
   });
   const consumer = startConsumer(store, work);
-  const billingDeps = { store, limits, effectKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) };
-  const billing: Billing = {
-    billedCall: (ref, step, o) => billedCall(ref, step, o, billingDeps),
-    reserveKeyed: (tx, ws, o) => reserveKeyed(tx, ws, o, limits()),
-    settleKeyed,
-  };
   return {
     store,
     engine: started.engine,

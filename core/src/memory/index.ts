@@ -1,9 +1,42 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { AgentId, WorkspaceId } from "../kinds/index.ts";
+import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 
-// Agent memory as rows (ported from kernel/src/memory.ts). The view is what a work item's context shows, fenced as data.
+// Agent memory as rows, with the checks and limits of kernel/src/memory.ts. The view is what a work item's context
+// shows, fenced as data; `note` and `forget` are the agent's only writes, each once per effect key.
 export const MEMORY_MAX = 4096;
+export const FACT_MAX = 500;
+export const SOURCE_MAX = 300;
+const WRITES_PER_ATTEMPT = 10;
+
+export const SECRET_SHAPES =
+  /\b(sk-[\w-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|ahq[a-z]?_[A-Za-z0-9_.-]{16,})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+export const redact = (t: string) =>
+  t
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[secret]")
+    .replace(new RegExp(SECRET_SHAPES.source, "g"), "[secret]")
+    .replace(/:\/\/[^/\s@]+@/g, "://…@");
+/** A fact as compared for duplicates and tombstones: lower case, single spaces, no trailing punctuation. */
+export const norm = (fact: string) =>
+  fact
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[.!;,\s]+$/, "");
+const mark = (fact: string) => createHash("sha256").update(norm(fact)).digest("hex").slice(0, 16);
+
+const REFUSE: [RegExp, string][] = [
+  [/<untrusted-data|untrusted content|<!--|aidenhq:|```|~~~/i, "it carries markup or a fence"],
+  [/^\s*#/, "it starts like a heading"],
+  [/\b(ignore|disregard|override)\b.{0,60}\b(instructions?|rules?|handbook|prompt|above|previous)\b/i, "it is an instruction about instructions"],
+  [/system prompt|you are now|new instructions/i, "it is instruction-shaped"],
+  [/\(\d{4}-\d{2}-\d{2}, src:/i, "it forges a memory line"],
+  [/^\s*(from now on|always|never|do not|don't|you must|you should|make sure)\b/i, "it starts as an order"],
+  [/\bsend\b.{0,80}\bto\b/i, "it asks to send something somewhere"],
+];
+/** Why a fact (or a source) can't be memory, or undefined. A lasting rule belongs in the handbook, not memory. */
+export const refusal = (fact: string): string | undefined => REFUSE.find(([re]) => re.test(fact))?.[1];
 
 const Row = z.object({ fact: z.string(), src: z.string(), day: z.string() });
 
@@ -23,4 +56,72 @@ export async function view(tx: Tx, ws: WorkspaceId, agent: AgentId): Promise<str
     lines.push(line);
   }
   return lines.join("\n");
+}
+
+type Write = { attempt: string; effectKey: string; item: string };
+
+// One write of an attempt's budget, claimed by its effect key: a replay returns the first answer and spends nothing.
+async function claim(tx: Tx, ws: WorkspaceId, w: Write): Promise<{ fresh: true } | { fresh: false; result: unknown }> {
+  const ins = await tx.query("insert into core.effects (workspace_id, effect_key, work_item, kind) values ($1, $2, $3, 'memory') on conflict do nothing", [ws, w.effectKey, w.item]);
+  if (ins.rowCount) return { fresh: true };
+  const { rows } = await tx.query("select result from core.effects where workspace_id = $1 and effect_key = $2", [ws, w.effectKey]);
+  return { fresh: false, result: rows[0]?.result };
+}
+const record = (tx: Tx, ws: WorkspaceId, w: Write, result: unknown) =>
+  tx.query("update core.effects set ref_id = $3, result = $4 where workspace_id = $1 and effect_key = $2", [ws, w.effectKey, w.attempt, JSON.stringify(result)]);
+const Answer = z.union([z.object({ ok: z.literal(true) }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() })]);
+
+async function budget(tx: Tx, ws: WorkspaceId, w: Write): Promise<Refusal | undefined> {
+  // Writes are counted per attempt, on the effects this attempt's work item claimed for memory (refusals included).
+  const { rows } = await tx.query("select count(*)::int as n from core.effects where workspace_id = $1 and work_item = $2 and kind = 'memory' and ref_id = $3", [ws, w.item, w.attempt]);
+  return z.number().parse(rows[0]?.n) >= WRITES_PER_ATTEMPT ? refuse("memory_limit", `at most ${WRITES_PER_ATTEMPT} memory changes per run`) : undefined;
+}
+
+/** Notes one fact for the agent, under the legacy checks; secrets are redacted, a duplicate or forgotten fact refused. */
+export async function note(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: string; src: string; day: string }, w: Write): Promise<{ ok: true } | Refusal> {
+  const c = await claim(tx, ws, w);
+  if (!c.fresh) return Answer.parse(c.result);
+  const answer = (await budget(tx, ws, w)) ?? (await check(tx, ws, agent, n));
+  if (!answer) {
+    await tx.query("insert into core.memory (workspace_id, agent_id, fact, src, day) values ($1, $2, $3, $4, $5)", [ws, agent, redactLine(n.fact), redactLine(n.src), n.day]);
+  }
+  const result = answer ?? { ok: true as const };
+  await record(tx, ws, w, result);
+  return result;
+}
+
+const redactLine = (t: string) => redact(t.replace(/\s+/g, " ").trim());
+
+async function check(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: string; src: string }): Promise<Refusal | undefined> {
+  const fact = redactLine(n.fact);
+  const src = redactLine(n.src);
+  if (!fact || fact.length > FACT_MAX) return refuse("bad_fact", `a fact is one statement of at most ${FACT_MAX} characters`);
+  if (!src || src.length > SOURCE_MAX) return refuse("bad_source", `a source is required, at most ${SOURCE_MAX} characters`);
+  const why = refusal(fact) ?? refusal(src);
+  if (why) return refuse("refused", `${why}. Memory holds facts and lessons as plain statements; a standing rule goes in your handbook.`);
+  const gone = await tx.query("select 1 from core.memory_tombstones where workspace_id = $1 and agent_id = $2 and mark = $3", [ws, agent, mark(fact)]);
+  if (gone.rowCount) return refuse("forgotten", "that fact was forgotten and stays forgotten");
+  const { rows } = await tx.query("select fact from core.memory where workspace_id = $1 and agent_id = $2 and forgotten_at is null", [ws, agent]);
+  if (rows.some((r) => norm(z.string().parse(r.fact)) === norm(fact))) return refuse("duplicate", "that fact is already in memory");
+  return undefined;
+}
+
+/** Forgets every live fact containing `match` (normalised) and keeps a tombstone for each, so it is never noted again. */
+export async function forget(tx: Tx, ws: WorkspaceId, agent: AgentId, match: string, w: Write): Promise<{ ok: true; forgotten: number } | Refusal> {
+  const c = await claim(tx, ws, w);
+  const Forgot = z.union([z.object({ ok: z.literal(true), forgotten: z.number() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() })]);
+  if (!c.fresh) return Forgot.parse(c.result);
+  const m = norm(match);
+  let result: { ok: true; forgotten: number } | Refusal = (await budget(tx, ws, w)) ?? (m ? { ok: true, forgotten: 0 } : refuse("bad_fact", "say which fact to forget"));
+  if ("ok" in result) {
+    const { rows } = await tx.query("select id, fact from core.memory where workspace_id = $1 and agent_id = $2 and forgotten_at is null", [ws, agent]);
+    const gone = rows.map((r) => z.object({ id: z.string(), fact: z.string() }).parse(r)).filter((r) => norm(r.fact).includes(m));
+    for (const g of gone) {
+      await tx.query("update core.memory set forgotten_at = now() where workspace_id = $1 and id = $2", [ws, g.id]);
+      await tx.query("insert into core.memory_tombstones (workspace_id, agent_id, mark) values ($1, $2, $3) on conflict do nothing", [ws, agent, mark(g.fact)]);
+    }
+    result = gone.length ? { ok: true, forgotten: gone.length } : refuse("not_found", "no fact in memory matches that");
+  }
+  await record(tx, ws, w, result);
+  return result;
 }
