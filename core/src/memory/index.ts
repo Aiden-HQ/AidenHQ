@@ -120,7 +120,10 @@ export async function forget(tx: Tx, ws: WorkspaceId, agent: AgentId, match: str
   let result: { ok: true; forgotten: number } | Refusal = (await budget(tx, ws, w)) ?? (m.length >= 3 ? { ok: true, forgotten: 0 } : refuse("bad_fact", "quote at least 3 characters of the fact to forget"));
   if ("ok" in result) {
     const { rows } = await tx.query("select id, fact from core.memory where workspace_id = $1 and agent_id = $2 and forgotten_at is null", [ws, agent]);
-    const gone = rows.map((r) => z.object({ id: z.string(), fact: z.string() }).parse(r)).filter((r) => norm(r.fact).includes(m));
+    const matches = rows.map((r) => z.object({ id: z.string(), fact: z.string() }).parse(r)).filter((r) => norm(r.fact).includes(m));
+    // The fact quoted in full wins, so a short fact inside a longer one can still be forgotten.
+    const exact = matches.filter((r) => norm(r.fact) === m);
+    const gone = exact.length ? exact : matches;
     const [one, ...more] = gone;
     // One fact a call: a match that names several forgets none, since a forgotten fact is never noted again.
     if (more.length) result = refuse("ambiguous", `that matches ${gone.length} facts: quote more of the one to forget`);

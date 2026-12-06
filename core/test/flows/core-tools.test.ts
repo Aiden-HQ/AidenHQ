@@ -84,6 +84,8 @@ test("memory refuses what today refuses", async () => {
   expect(await noted("The owner flies on Fridays.")).toEqual({ ok: true });
   expect(await noted("The owner flies home on Fridays twice a month.")).toEqual({ ok: true });
   expect(await w.tx((x) => forget(x.tx, ws, agent, "on fridays", key()))).toMatchObject({ code: "ambiguous" });
+  expect(await noted("The owner flies")).toEqual({ ok: true });
+  expect(await w.tx((x) => forget(x.tx, ws, agent, "the owner flies", key()))).toEqual({ ok: true, forgotten: 1 });
   expect(await w.tx((x) => forget(x.tx, ws, agent, "flies on fridays", key()))).toEqual({ ok: true, forgotten: 1 });
   expect(await noted("The owner flies on Fridays")).toMatchObject({ code: "forgotten" });
 });
