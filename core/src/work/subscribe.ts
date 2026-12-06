@@ -226,6 +226,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (s.held) return void (s.history && s.task_id === null ? undefined : await advance(through));
       const sources = s.sources.length ? [...s.sources, ...s.sources.map((x) => `${RELEASE}${x}`)] : undefined;
       const { rows, gap, prunedThrough } = await read(tx, s.workspace_id, after, { ...(s.kinds.length ? { kinds: s.kinds } : {}), ...(sources ? { sources } : {}), limit: BATCH, through });
+      // A history routine that has not run yet reads whatever is still retained: retention moving past it is no gap.
+      if (gap && s.history && s.task_id === null) return void (await advance(prunedThrough));
       if (gap) return void (await behind(tx, s.workspace_id, s.id, after, prunedThrough));
       const owed = await agentInputs(w, s, rows);
       if (owed.length) {

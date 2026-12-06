@@ -6,6 +6,7 @@ import { whyNot } from "../../src/sources/index.ts";
 import { close, matches, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
+import { until } from "../until.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
 
@@ -455,4 +456,18 @@ test("module code reads a source only as its owner or through a designated read 
     expect(got.chat).toEqual(["message"]);
     // The emitted notes stay with their producer's name; the wildcard reader never saw them.
     expect(got.notes).toEqual(["note.made", "note.made", "note.made"]);
+  }));
+
+test("a history routine that has not run reads what is still retained, past any pruning", () =>
+  run(async (s) => {
+    await s.post({ id: "h0", text: "invoice before the routine" });
+    const r = await routine(s, "keeper", "keeper.history", { paused: true, history: true });
+    await s.post({ id: "h1", text: "invoice soon pruned" });
+    await s.w.core.pass();
+    await prune(s.w.core.store, s.w.ws, new Date(Date.now() + 60_000));
+    await s.post({ id: "h2", text: "invoice kept" });
+    await s.w.q("update core.schedules set paused = false where id = $1", [r.sched]);
+    await until("the retained invoice", async () => (await routineIds(s, await r.task())).length > 0 || (await s.w.core.pass(), false));
+    expect(await routineIds(s, await r.task())).toEqual(["h2"]);
+    expect((await s.w.q("select state from core.subscriptions where routine = 'keeper.history'"))[0]?.state).toBe("active");
   }));
