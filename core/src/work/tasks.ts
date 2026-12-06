@@ -228,9 +228,15 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   await emit(w, "comment.added", { actor: b.by, task, body: { comment: id }, sourceId: `comment:${id}` });
   const role = b.by.kind === "user" ? await userRole(w, b.by.user) : undefined;
   const ownerPrincipal = isOwnerPrincipal(b.by, { userRole: () => role, attests: w.attests });
-  await applyTask(w, task, { kind: "comment", from: b.by, authority: b.authority, ownerPrincipal, body: b.body }, b.by);
+  const fromTask = b.by.kind === "agent" ? await attemptTask(w, b.by.attempt) : undefined;
+  await applyTask(w, task, { kind: "comment", from: b.by, ...(fromTask ? { fromTask } : {}), authority: b.authority, ownerPrincipal, body: b.body }, b.by);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
+}
+
+async function attemptTask(w: W, attempt: string) {
+  const { rows } = await w.tx.query("select task_id from core.attempts where workspace_id = $1 and id = $2", [w.ws, attempt]);
+  return TaskId.optional().parse(rows[0]?.task_id);
 }
 
 async function userRole(w: W, user: UserId) {

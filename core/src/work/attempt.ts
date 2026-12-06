@@ -35,6 +35,8 @@ const Snapshot = z.object({ inputs: z.array(Input), authority: Authority, item: 
 const Reply = z.object({ body: z.string(), authority: Authority });
 const Asked = z.object({ expiresAt: z.string().nullable() });
 const AskRecord = z.object({ requester: z.unknown(), expiresAt: z.string() });
+const SNAPSHOT = `select n.sender, n.authority, n.body, wi.to_rev from core.work_items wi
+  join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev`;
 const notWired = (what: string) => () => Promise.reject(new Error(`${what} is not wired in this phase`));
 
 // AUTH(run): the attempt still runs at this fence and its agent is still the enabled assignee of an open task.
@@ -87,11 +89,13 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
 
       // A1, outside the journal at every entry: the upsert never revives a terminal row, then admission on fresh state.
       const entry = await tx(async (w) => {
+        // A new row starts at its snapshot's lowest authority; an existing row keeps its own, which only ever goes down.
+        const sent = await w.tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2`, [w.ws, i.item]);
         const up = await w.tx.query(
-          `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $2, $3, $4, $5, $6, 'external', $7)
+          `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $2, $3, $4, $5, $6, $7, $8)
            on conflict (workspace_id, id) do update set fence = greatest(core.attempts.fence, excluded.fence) where core.attempts.state = 'running'
            returning (xmax = 0) as inserted, authority`,
-          [w.ws, ref.attempt, i.agent, i.task, spec.key, i.item, ctx.attempt],
+          [w.ws, ref.attempt, i.agent, i.task, spec.key, i.item, lowest(sent.rows.map((r) => Authority.parse(r.authority))), ctx.attempt],
         );
         if (!up.rowCount) {
           const { rows } = await w.tx.query("select outcome from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt]);
@@ -123,20 +127,14 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         const snap = Snapshot.parse(
           await ctx.step("inputs", () =>
             tx(async (w) => {
-              const { rows } = await w.tx.query(
-                `select n.sender, n.authority, n.body, wi.to_rev from core.work_items wi
-                 join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev
-                 where wi.workspace_id = $1 and wi.id = $2 order by n.revision`,
-                [w.ws, i.item],
-              );
+              const { rows } = await w.tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [w.ws, i.item]);
               const inputs = rows.map((r) => Input.parse(r));
-              const authority = lowest(inputs.map((n) => n.authority));
-              await w.tx.query("update core.attempts set handled = $3, revision = $3, authority = $4 where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, ref.attempt, rows[0]?.to_rev ?? null, authority]);
-              return { inputs, authority, item: i.item };
+              await w.tx.query("update core.attempts set handled = $3, revision = $3 where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, ref.attempt, rows[0]?.to_rev ?? null]);
+              return { inputs, authority: lowest(inputs.map((n) => n.authority)), item: i.item };
             }),
           ),
         );
-        ref.authority = snap.authority;
+        ref.authority = lowest([ref.authority, snap.authority]);
 
         const a: AttemptCtx = {
           ws: i.ws,
@@ -157,6 +155,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           assign: async (name, task, to) =>
             void (await local(`assign:${name}`, async (w) => {
               const k = key(`assign:${name}`);
+              const mine = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and (id = $3 or parent_id = $3)", [w.ws, task, i.task]);
+              if (!mine.rowCount) throw new Error("an attempt reassigns only its own task or a task under it");
               if ((await claimEffect(w, k.key, k.item, "assign")).fresh) {
                 await assign(w, task, { to: { agent: to }, by: actor, authority: ref.authority });
                 await recordEffect(w, k.key, task);
@@ -205,7 +205,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             tx(async (w) => {
               if (got === "expired") await applyTask(w, i.task, { kind: "wait_expired", wait }, actor);
               const authority = got === "expired" ? ref.authority : lowest([ref.authority, got.authority]);
-              await w.tx.query("update core.attempts set waiting = null, authority = $3 where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, ref.attempt, authority]);
+              await w.tx.query("update core.attempts set waiting = null, authority = $4 where workspace_id = $1 and id = $2 and state = 'running' and fence = $3", [w.ws, ref.attempt, ref.fence, authority]);
             }),
           );
           if (got === "expired") return "expired";

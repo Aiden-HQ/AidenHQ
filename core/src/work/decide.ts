@@ -14,7 +14,7 @@ export type Assignee = { agent: AgentId } | { user: UserId };
 export type TaskState = { status: Status; assignee: Assignee; waiting: WaitOn | null; run: string | null };
 
 export type TaskEvent =
-  | { kind: "comment"; from: Actor; authority: Authority; ownerPrincipal: boolean; body: string }
+  | { kind: "comment"; from: Actor; fromTask?: TaskId; authority: Authority; ownerPrincipal: boolean; body: string }
   | { kind: "assign"; to: Assignee; by: Actor; authority: Authority }
   | { kind: "wait"; on: WaitOn }
   | { kind: "decided"; payload: unknown }
@@ -92,11 +92,11 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
   }
 }
 
-// Only the requester's own words resume a reply wait: the owner principal for the owner, the requesting agent itself for
-// a child. Inherited owner authority on an agent's comment never counts.
-function repliesTo(r: Requester, e: { from: Actor; ownerPrincipal: boolean }): boolean {
+// Only the requester's own words resume a reply wait: the owner principal for the owner, the requesting agent's attempt
+// on the requesting task for a child. Inherited owner authority on an agent's comment never counts.
+function repliesTo(r: Requester, e: { from: Actor; fromTask?: TaskId; ownerPrincipal: boolean }): boolean {
   if (r.kind === "owner") return e.ownerPrincipal;
-  return e.from.kind === "agent" && e.from.agent === r.agent;
+  return e.from.kind === "agent" && e.from.agent === r.agent && e.fromTask === r.task;
 }
 
 export type Item = { id: string; fromRev: bigint; toRev: bigint; originKey: string };

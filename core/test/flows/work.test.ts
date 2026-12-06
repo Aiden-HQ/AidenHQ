@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { AgentId, TaskId, UserId, WriteId, type Actor } from "../../src/kinds/index.ts";
+import { AgentId, AttemptId, TaskId, UserId, WriteId, type Actor } from "../../src/kinds/index.ts";
 import { applyPending, assign, comment, pendingStep, taskStep, type PendingState, type TaskState, type WaitOn } from "../../src/work/index.ts";
 import { external, world, type World } from "../fixture.ts";
 
@@ -35,6 +35,15 @@ describe("reducers", () => {
       expect(kinds(r.effects)).toEqual(["enqueue"]);
       expect(r.state.status).toBe("waiting_owner");
     }
+  });
+
+  test("only the requesting attempt's task answers a child's question", () => {
+    const parentTask = TaskId.parse(randomUUID());
+    const waiting: TaskState = { ...open, status: "waiting_owner", waiting: { kind: "reply", run: "r1", wait: "o:reply:q", requester: { kind: "agent", agent: B, task: parentTask } } };
+    const from: Actor = { kind: "agent", agent: B, attempt: AttemptId.parse("other-run") };
+    const other = TaskId.parse(randomUUID());
+    expect(kinds(taskStep(waiting, { ...say(from, false), fromTask: other }).effects)).toEqual(["enqueue"]);
+    expect(kinds(taskStep(waiting, { ...say(from, false), fromTask: parentTask }).effects)).toContain("signal");
   });
 
   test("ordinary owner comment does not resume a decision or delivery wait", () => {

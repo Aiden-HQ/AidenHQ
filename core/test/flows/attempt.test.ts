@@ -336,6 +336,22 @@ test("mid-run input stays owed", async () => {
   expect((await w.pending(a, task)).acked).toBe("2");
 });
 
+test("an attempt reassigns only its own task or a task under it", async () => {
+  w = await world({ attempts: 1 });
+  const a = await w.agent("a");
+  const b = await w.agent("b");
+  const theirs = await w.task(b);
+  await w.settled(theirs);
+  w.bodies.set(a, async (ctx) => {
+    await ctx.assign("grab", theirs, a);
+    return {};
+  });
+  const mine = await w.task(a);
+  await w.settled(mine);
+  expect((await w.attempts(mine))[0]?.state).toBe("failed");
+  expect((await w.q("select assignee_agent_id from core.tasks where id = $1", [theirs]))[0].assignee_agent_id).toBe(b);
+});
+
 test("reassigned before start never runs", async () => {
   w = await world();
   const a = await w.agent("a");
