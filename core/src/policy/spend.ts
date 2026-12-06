@@ -60,7 +60,7 @@ export async function spent(tx: Tx, _ws: WorkspaceId, l: Limits): Promise<Policy
   await inZone(tx, l);
   const { rows } = await tx.query(
     `select coalesce(sum(${HELD}) filter (where at::date = current_date), 0) as day, coalesce(sum(${HELD}), 0) as month
-     from core.spend s where at >= date_trunc('month', now())`,
+     from core.spend s where s.at >= date_trunc('month', now())`,
   );
   const s = Sums.parse(rows[0]);
   return { spentDay: s.day, spentMonth: s.month, limitDay: l.dayUsd, limitMonth: l.monthUsd };
@@ -75,7 +75,7 @@ async function fitsInstall(tx: Tx, usd: number, l: Limits): Promise<boolean> {
   const { rows } = await tx.query(
     `select coalesce(sum(${HELD}) filter (where at::date = current_date), 0) + $1::numeric <= $2::numeric
         and coalesce(sum(${HELD}), 0) + $1::numeric <= $3::numeric as fits
-     from core.spend s where at >= date_trunc('month', now())`,
+     from core.spend s where s.at >= date_trunc('month', now())`,
     [usd, l.dayUsd, l.monthUsd],
   );
   return rows[0]?.fits === true;
@@ -283,9 +283,10 @@ class OverLimit extends Error {
   }
 }
 async function fitsNow(tx: Tx, limits: Limits): Promise<boolean> {
+  await inZone(tx, limits);
   const { rows } = await tx.query(
-    `select coalesce(sum(${HELD}) filter (where day = current_date), 0) <= $1::numeric and coalesce(sum(${HELD}), 0) <= $2::numeric as fits
-     from core.spend s where day >= date_trunc('month', current_date)`,
+    `select coalesce(sum(${HELD}) filter (where s.at::date = current_date), 0) <= $1::numeric and coalesce(sum(${HELD}), 0) <= $2::numeric as fits
+     from core.spend s where s.at >= date_trunc('month', now())`,
     [limits.dayUsd, limits.monthUsd],
   );
   return rows[0]?.fits === true;

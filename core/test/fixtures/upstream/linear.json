@@ -1,0 +1,255 @@
+{
+  "connection": "linear",
+  "unverified": "owner or Polygon IT: a test account",
+  "source": "built from modules/linear/module.yaml tags; replace with a real tools/list capture",
+  "tools": [
+    {
+      "name": "list_issues",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_issue",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_comments",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_projects",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_project",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_teams",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_team",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_users",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_user",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_issue_statuses",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_issue_status",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_issue_labels",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_project_labels",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_cycles",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_milestones",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_milestone",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_documents",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_document",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_status_updates",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_attachment",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "search_documentation",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "extract_images",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_notifications",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "save_issue",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "save_comment",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "body": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "body"
+        ]
+      }
+    },
+    {
+      "name": "save_project",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "save_document",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "save_milestone",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "save_status_update",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "save_initiative",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "save_issue_label",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "create_issue_label",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "create_attachment",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "mark_notification",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "share_issue",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "unshare_issue",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "delete_issue",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "delete_comment",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "delete_attachment",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "delete_status_update",
+      "inputSchema": {
+        "type": "object"
+      }
+    }
+  ]
+}

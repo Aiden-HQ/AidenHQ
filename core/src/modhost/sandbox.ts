@@ -10,7 +10,23 @@ export type Sandbox = {
   // Where a bound path appears to the process: its sandbox path, or the host path where nothing is remapped.
   at(b: { from: string; to: string }): string;
   spawnArgs(r: SandboxRun): { argv: string[]; env: Record<string, string> };
+  // What status shows: the kind and, for bubblewrap, the argv form its probe chose.
+  describe(): string;
 };
+
+// `standard` is bwrap with every namespace unshared (a bare host, or CI with the bwrap AppArmor profile). `gvisor` is for
+// a box under runsc: there bwrap cannot unshare the network or cgroup namespace, so an outer `unshare -Urn` leaves the
+// worker with no network and bwrap unshares the rest.
+type BwrapForm = "standard" | "gvisor";
+const UNSHARE = "/usr/bin/unshare";
+
+// The first form whose probe starts a sandbox (standard first); otherwise both errors.
+function chooseForm(probe: (form: BwrapForm) => string | null): { form: BwrapForm } | { error: string } {
+  const first = probe("standard");
+  if (first === null) return { form: "standard" };
+  const second = probe("gvisor");
+  return second === null ? { form: "gvisor" } : { error: `standard form: ${first}; gVisor form: ${second}` };
+}
 
 const SYSTEM = ["/usr", "/lib", "/lib64", "/bin", "/sbin"];
 const PRLIMIT = "/usr/bin/prlimit";
@@ -19,27 +35,41 @@ export const GIB = 1024 ** 3;
 // The one implementation: bubblewrap with every namespace unshared (no network), a cleared environment, a fresh /tmp
 // and its own /proc, so neither the vault, the kernel's data directory nor the kernel's /proc is in view. The limits
 // are set inside the new user namespace, where the host user's other processes don't count against them.
-export function bwrapSandbox(o: { bwrap?: string } = {}): Sandbox {
+export function bwrapSandbox(o: { bwrap?: string; probe?: (argv: string[]) => string | null } = {}): Sandbox & { choice(): { form: BwrapForm } | { error: string } } {
   const bwrap = o.bwrap ?? "/usr/bin/bwrap";
+  const probe = o.probe ?? ((argv: string[]) => {
+    const r = spawnSync(argv[0] ?? "", argv.slice(1), { env: {}, encoding: "utf8", timeout: 10_000 });
+    return r.status === 0 ? null : (r.stderr || r.error?.message || `exit ${String(r.status)}`).trim();
+  });
   const system = SYSTEM.filter((p) => existsSync(p)).flatMap((p) => {
     const st = lstatSync(p);
     return st.isSymbolicLink() ? ["--symlink", readlinkSync(p), p] : ["--ro-bind", p, p];
   });
+  const argvFor = (form: BwrapForm, r: SandboxRun): string[] => {
+      const binds = [...r.ro.flatMap((b) => ["--ro-bind", b.from, b.to]), ...r.rw.flatMap((b) => ["--bind", b.from, b.to])];
+      const env = Object.entries(r.env).flatMap(([k, v]) => ["--setenv", k, v]);
+      return [
+        ...(form === "gvisor" ? [UNSHARE, "-Urn", bwrap, "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts"] : [bwrap, "--unshare-all"]),
+        "--die-with-parent", "--new-session", "--clearenv", ...env, ...system, ...binds,
+        "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "--chdir", "/tmp",
+        PRLIMIT, "--nproc=64", "--nofile=256", `--as=${r.memoryBytes}`, "--", ...r.argv,
+      ];
+  };
+  // The form is probed once, on the first spawn, and every later spawn uses it.
+  let chosen: ReturnType<typeof chooseForm> | undefined;
+  const choice = () => (chosen ??= chooseForm((form) => probe(argvFor(form, { env: {}, argv: ["/usr/bin/true"], ro: [], rw: [], memoryBytes: GIB }))));
   return {
     kind: "bwrap",
     untrustedOk: true,
     at: (b) => b.to,
+    choice,
+    describe: () => {
+      const c = choice();
+      return "form" in c ? `bwrap (${c.form})` : "bwrap (unavailable)";
+    },
     spawnArgs(r) {
-      const binds = [...r.ro.flatMap((b) => ["--ro-bind", b.from, b.to]), ...r.rw.flatMap((b) => ["--bind", b.from, b.to])];
-      const env = Object.entries(r.env).flatMap(([k, v]) => ["--setenv", k, v]);
-      return {
-        argv: [
-          bwrap, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv", ...env, ...system, ...binds,
-          "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "--chdir", "/tmp",
-          PRLIMIT, "--nproc=64", "--nofile=256", `--as=${r.memoryBytes}`, "--", ...r.argv,
-        ],
-        env: {},
-      };
+      const c = choice();
+      return { argv: argvFor("form" in c ? c.form : "standard", r), env: {} };
     },
   };
 }
@@ -50,6 +80,7 @@ export function devSandbox(): Sandbox {
   return {
     kind: "dev",
     untrustedOk: false,
+    describe: () => "dev (unsandboxed)",
     at: (b) => b.from,
     spawnArgs: (r) => ({ argv: r.argv, env: { ...r.env, PATH: "/usr/bin:/bin" } }),
   };
@@ -61,8 +92,7 @@ export function detectSandbox(platform = process.platform): { sandbox: Sandbox }
   if (platform !== "linux") return { unavailable: `module workers need Linux with bubblewrap (this is ${platform})` };
   if (!existsSync(PRLIMIT)) return { unavailable: `${PRLIMIT} is missing (install util-linux)` };
   const s = bwrapSandbox();
-  const probe = s.spawnArgs({ env: {}, argv: ["/usr/bin/true"], ro: [], rw: [], memoryBytes: GIB });
-  const r = spawnSync(probe.argv[0] ?? "", probe.argv.slice(1), { env: probe.env, encoding: "utf8", timeout: 10_000 });
-  if (r.status !== 0) return { unavailable: `bubblewrap cannot start a sandbox: ${(r.stderr || r.error?.message || `exit ${String(r.status)}`).trim()}` };
+  const c = s.choice();
+  if ("error" in c) return { unavailable: `bubblewrap cannot start a sandbox: ${c.error}` };
   return { sandbox: s };
 }

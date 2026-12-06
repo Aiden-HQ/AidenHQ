@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { numberProblem, SettingDecl } from "@aidenhq/core-sdk";
+import { numberProblem, SettingDecl } from "../../sdk/src/manifest.ts";
 import { AgentId, refuse, type Refusal } from "../kinds/index.ts";
 
 // The pure half of settings: value rules, subjects, the authority table, the autonomy gate and undo planning. Setting

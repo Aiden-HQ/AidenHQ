@@ -173,6 +173,9 @@ export type RunResult = z.infer<typeof RunResult>;
 export const Hint = z.object({ id: RunId, gen: z.number().int().positive(), exitCode: z.number().int().nullable() }).strict();
 export type Hint = z.infer<typeof Hint>;
 
+// The largest request a box may send through the launcher to the kernel (a model call's whole conversation).
+export const BOX_BODY_MAX = 32 * 1024 * 1024;
+
 // Header names on the box route: the launcher's key proves the request came through the launcher.
 export const LAUNCHER_HEADER = "x-aidenhq-launcher";
 // Label names: the launcher's only memory.

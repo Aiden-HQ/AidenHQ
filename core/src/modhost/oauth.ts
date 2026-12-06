@@ -138,7 +138,7 @@ export const pkce = () => {
   return { verifier, state: randomBytes(24).toString("base64url"), challenge: createHash("sha256").update(verifier).digest("base64url") };
 };
 
-export function authorizeUrl(ep: Endpoints, o: { client: string; redirectUri: string; challenge: string; state: string; resource?: string; scopes: string[] }): string {
+export function authorizeUrl(ep: Endpoints, o: { client: string; redirectUri: string; challenge: string; state: string; resource?: string; scopes: string[]; separator?: string; params?: Record<string, string> }): string {
   const url = new URL(ep.authorize);
   const scopes = o.scopes.filter((s) => s !== "offline_access");
   // A declared offline_access is kept; discovery only adds it where the vendor offers it.
@@ -152,34 +152,38 @@ export function authorizeUrl(ep: Endpoints, o: { client: string; redirectUri: st
     code_challenge_method: "S256",
     state: o.state,
     ...(o.resource ? { resource: o.resource } : {}),
-    ...(asked.length ? { scope: asked.join(" ") } : {}),
+    ...(asked.length ? { scope: asked.join(o.separator ?? " ") } : {}),
   };
-  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  // A vendor's extra parameters never replace one the flow itself sets.
+  for (const [k, v] of Object.entries({ ...o.params, ...params })) url.searchParams.set(k, v);
   return url.toString();
 }
 
 // A token answer in the standard shape; a refusal or an answer without a token throws.
-function parsePair(raw: Record<string, unknown>, now = Date.now()): Pair {
+function parsePair(raw: Record<string, unknown>, tokenIn?: "authed_user", now = Date.now()): Pair {
   if (typeof raw.error === "string") throw new SignInError(`the vendor refused: ${String(raw.error_description ?? raw.error).slice(0, 200)}`);
-  const access = str(raw.access_token);
+  // Slack answers a user sign-in with the user's token nested under `authed_user`; the expiry or scope may be on either level.
+  const nested = tokenIn ? raw[tokenIn] : undefined;
+  const from: Record<string, unknown> = tokenIn ? (typeof nested === "object" && nested !== null && !Array.isArray(nested) ? Object.fromEntries(Object.entries(nested)) : {}) : raw;
+  const access = str(from.access_token);
   if (!access) throw new SignInError("the vendor's answer had no access token");
-  const expiresIn = Number(raw.expires_in);
-  const refresh = str(raw.refresh_token);
-  const scope = str(raw.scope);
+  const expiresIn = Number(from.expires_in ?? raw.expires_in);
+  const refresh = str(from.refresh_token);
+  const scope = str(from.scope) ?? str(raw.scope);
   return { access_token: access, ...(refresh ? { refresh_token: refresh } : {}), ...(Number.isFinite(expiresIn) && expiresIn > 0 ? { expires_at: now + expiresIn * 1000 } : {}), ...(scope ? { scope } : {}) };
 }
 
-export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: string; verifier: string; redirectUri: string; client: Client; resource?: string }): Promise<Pair> {
+export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: string; verifier: string; redirectUri: string; client: Client; resource?: string; tokenIn?: "authed_user" }): Promise<Pair> {
   const form = new URLSearchParams({ grant_type: "authorization_code", code: o.code, client_id: o.client.id, code_verifier: o.verifier, redirect_uri: o.redirectUri, ...(o.resource ? { resource: o.resource } : {}) });
   if (o.client.secret) form.set("client_secret", o.client.secret);
   const r = await call(d.net, tokenEndpoint, { form });
   if (!r.ok && typeof r.body.error !== "string") throw new SignInError(`the vendor refused the sign-in (${r.status})`);
-  return parsePair(r.body);
+  return parsePair(r.body, o.tokenIn);
 }
 
 // A refresh: the new pair, `refused` when the vendor said no (the owner must connect again), or a throw for a failure
 // that may pass (a 5xx, a timeout).
-export async function refresh(d: OAuthNet, t: StoredToken): Promise<Pair | { refused: string }> {
+export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_user"): Promise<Pair | { refused: string }> {
   if (!t.refresh_token || !t.token_endpoint || !t.client_id) return { refused: "the sign-in has no refresh token" };
   // A refresh token goes only to an https token endpoint (one saved before this check included).
   if (!secureUrl(d.net, t.token_endpoint)) return { refused: "the saved token endpoint isn't https" };
@@ -191,7 +195,7 @@ export async function refresh(d: OAuthNet, t: StoredToken): Promise<Pair | { ref
   if (r.status >= 500 || r.status === 429) throw new SignInError(`the token endpoint answered ${r.status}`);
   try {
     if (!r.ok && typeof r.body.error !== "string") return { refused: `the token endpoint answered ${r.status}` };
-    const p = parsePair(r.body);
+    const p = parsePair(r.body, tokenIn);
     return { ...p, refresh_token: p.refresh_token ?? t.refresh_token, scope: p.scope ?? t.scope };
   } catch (err) {
     return { refused: err instanceof Error ? err.message : String(err) };
