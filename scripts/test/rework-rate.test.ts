@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { isRepeat, rate, readCommits } from "../rework-rate.ts";
+import { instant, isFix, isRepeat, rate, readCommits } from "../rework-rate.ts";
 
 const c = (subject: string, body = "") => ({ subject, body });
 
@@ -17,11 +17,11 @@ test("classifies fixes, features and repeats", () => {
     c("fix(e): s", "its grant is still required; adds a regression test"), c('Revert "feat(x): y"'), c("feature: not conventional"),
   ]);
   assert.equal(r.commits, 12);
-  assert.equal(r.fixes, 8);
+  assert.equal(r.fixes, 9);
   assert.equal(r.features, 1);
   // repeats: again (subject), again (body), still (subject), regression (subject), the revert; not the body-only still and regression.
-  assert.equal(r.repeat_share, 5 / 8);
-  assert.equal(r.fix_share, 0.6667);
+  assert.equal(r.repeat_share, 0.5556);
+  assert.equal(r.fix_share, 0.75);
 });
 
 test("body-only still and regression are not repeats; a non-fix saying again is not a repeat", () => {
@@ -29,6 +29,17 @@ test("body-only still and regression are not repeats; a non-fix saying again is 
   assert.equal(isRepeat(c("fix(a): s", "adds a regression test")), false);
   assert.equal(isRepeat(c("feat(a): do it again")), false);
   assert.equal(isRepeat(c('Revert "fix(a): s"')), true);
+});
+
+test("a revert is a fix and a repeat, so repeat_share never passes 1", () => {
+  assert.equal(isFix(c('Revert "feat(x): y"')), true);
+  assert.deepEqual(rate([c('Revert "a"'), c('Revert "b"'), c("fix: z")]).repeat_share, 0.6667);
+  assert.equal(rate([c('Revert "a"')]).repeat_share, 1);
+});
+
+test("a bare date is midnight UTC", () => {
+  assert.equal(instant("2026-11-06"), "2026-11-06T00:00:00Z");
+  assert.equal(instant("2026-12-06T07:16:28Z"), "2026-12-06T07:16:28Z");
 });
 
 test("an empty range gives zeros", () => {
