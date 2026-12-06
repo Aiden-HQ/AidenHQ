@@ -16,6 +16,10 @@ alter table core.tasks
   add constraint tasks_schedule_fk foreign key (workspace_id, schedule_id) references core.schedules (workspace_id, id) on delete set null (schedule_id),
   add constraint tasks_merged_fk foreign key (workspace_id, merged_into) references core.tasks (workspace_id, id),
   add constraint tasks_merged_self check (merged_into is null or merged_into <> id);
+-- Tasks a routine already filed point at their schedule (while it still exists).
+update core.tasks t set schedule_id = (t.created_by->>'schedule')::uuid
+  where t.created_by->>'kind' = 'schedule'
+    and exists (select 1 from core.schedules s where s.workspace_id = t.workspace_id and s.id = (t.created_by->>'schedule')::uuid);
 create index tasks_bucket on core.tasks (workspace_id, assignee_user_id, bucket) where bucket is not null;
 
 create table core.labels (

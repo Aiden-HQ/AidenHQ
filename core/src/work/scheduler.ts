@@ -20,8 +20,9 @@ const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: A
 const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template });
 
 // One run of a schedule: a task for its agent, carrying the routine's tools (a recipe's `uses`), so the run is held to them.
-const fileRun = (w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template> }, input: { key: string; body: unknown }, markers?: string[]) =>
-  createTask(w, {
+// A routine's task points at its schedule, so the Board shows it as recurring and the stale pass leaves it alone.
+async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template> }, input: { key: string; body: unknown }, markers?: string[]) {
+  const id = await createTask(w, {
     title: s.task_template.title,
     body: s.task_template.body,
     assignee: { agent: s.agent_id },
@@ -31,6 +32,9 @@ const fileRun = (w: W, s: { id: string; agent_id: AgentId; task_template: z.infe
     input,
     ...(markers ? { markers } : {}),
   });
+  await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2 and schedule_id is null", [w.ws, id, s.id]);
+  return id;
+}
 
 // A routine's one-off runs (after its connection first connects, after Get started, the teammate's trial) are owed on
 // the schedule row (`owed`) when triggered and filed once the routine is eligible, the same as a slot: not paused, its

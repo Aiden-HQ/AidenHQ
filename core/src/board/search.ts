@@ -283,16 +283,28 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
     const wss = (await store.pool.query("select id from core.workspaces")).rows.map((r) => WorkspaceId.parse(r.id));
     for (const ws of wss) {
       await indexWorkspace(ws);
-      if (Date.now() >= coolUntil && (await embedPass(store, p, ws)) === "refused") coolUntil = Date.now() + REFUSED_COOLDOWN_MS;
     }
+    embeds.kick();
   };
-  const loop = serialPass("search", pass, o.backstopMs ?? 5000);
+  // Embedding waits on a vendor, so it runs beside the event reader: a slow provider never holds up keyword indexing.
+  const embed = async () => {
+    const wss = (await store.pool.query("select id from core.workspaces")).rows.map((r) => WorkspaceId.parse(r.id));
+    for (const ws of wss) if (Date.now() >= coolUntil && (await embedPass(store, p, ws)) === "refused") coolUntil = Date.now() + REFUSED_COOLDOWN_MS;
+  };
+  const backstopMs = o.backstopMs ?? 5000;
+  const embeds = serialPass("search-embed", embed, backstopMs);
+  const loop = serialPass("search", pass, backstopMs);
   const listening = store.listen("events", { notify: loop.kick, reconnected: loop.kick });
   return {
-    pass: loop.run,
+    // Index every pending event, then embed what changed.
+    async pass() {
+      await loop.run();
+      await embeds.run();
+    },
     async close() {
       await (await listening).close();
       await loop.close();
+      await embeds.close();
     },
   };
 }
