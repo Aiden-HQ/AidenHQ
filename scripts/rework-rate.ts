@@ -51,7 +51,7 @@ function main(argv: string[]) {
   const from = opt("--from"), to = opt("--to");
   if (!from || !to) { console.error("usage: rework-rate.ts --from <date> --to <date> [--path <pathspec>]... [--repo <dir>] [--ref <rev>]"); process.exit(2); }
   const paths = argv.flatMap((a, i) => (a === "--path" ? [argv[i + 1] ?? ""] : []));
-  if (paths.some((p) => p === "" || p.startsWith("--"))) { console.error("--path needs a git pathspec"); process.exit(2); }
+  if (paths.some((p) => p === "")) { console.error("--path needs a git pathspec"); process.exit(2); }
   const repo = opt("--repo") ?? ".", ref = opt("--ref");
   const sets = paths.length ? paths : [undefined];
   console.log(JSON.stringify(Object.fromEntries(sets.map((path) => [path ?? "(all)", rate(readCommits({ repo, from, to, ref, path }))])), null, 2));
