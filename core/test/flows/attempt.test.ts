@@ -118,6 +118,29 @@ test("an unanswered question expires once, for every replay", async () => {
   expect((await w.pending(a, task)).revision).toBe(String(BigInt(before) + 1n));
 });
 
+test("a retry starts with the authority a reply lowered", async () => {
+  w = await world({ attempts: 1 });
+  const a = await w.agent("a");
+  const seen: string[] = [];
+  let failing = true;
+  w.bodies.set(a, async (ctx) => {
+    seen.push(ctx.authority);
+    await ctx.ask("q", "?");
+    if (failing) throw new Error("boom");
+    return {};
+  });
+  const task = await w.task(a);
+  await waiting(task);
+  await say(task, "answer", w.owner, "external");
+  await w.settled(task);
+  failing = false;
+  await w.tx((x) => retry(x, a, task, w.owner));
+  w.clock.offsetMs += 61_000;
+  await w.core.pass();
+  await w.settled(task, 2);
+  expect([seen[0], seen.at(-1)]).toEqual(["owner", "external"]);
+});
+
 test("input during a suspension stays owed", async () => {
   w = await world();
   const a = await w.agent("a");
