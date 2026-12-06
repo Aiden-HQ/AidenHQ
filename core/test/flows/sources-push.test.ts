@@ -296,13 +296,15 @@ test("a webhook cannot name another account", () =>
 // Two runs on fresh databases: one fed over HTTP, one over a held connection (or replay); rows and events must match.
 async function compare(feed: (s: S, f: ReturnType<typeof slackFixtures>) => Promise<void>) {
   const f = slackFixtures();
-  const out: { rows: unknown[]; events: unknown[] }[] = [];
+  const out: { rows: unknown[]; events: unknown[]; routes: unknown[] }[] = [];
   for (const how of [async (s: S) => {
     for (const b of f.http) expect((await slackPost(s.url, b)).status).toBe(200);
   }, (s: S) => feed(s, f)]) {
     await run(async (s) => {
       await how(s);
-      out.push({ rows: await s.rows(), events: await s.events() });
+      await s.w.core.pass();
+      const routes = await s.w.q("select l.source_id, r.route from core.event_routes r join events.log l on l.workspace_id = r.workspace_id and l.position = r.position order by l.position");
+      out.push({ rows: await s.rows(), events: await s.events(), routes });
     });
   }
   return out;
@@ -315,7 +317,6 @@ test("http and socket envelopes produce identical rows and events", async () => 
   });
   expect(http?.events.length).toBe(4);
   expect(socket).toEqual(http);
-  // event_routes: compared once routing lands.
 }, 30_000);
 
 test("replayed envelopes equal live ones", async () => {
