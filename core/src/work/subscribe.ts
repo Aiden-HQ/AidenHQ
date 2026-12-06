@@ -10,7 +10,8 @@ import { authorityFor, comment, createTask, emit, enqueue, type W, type WorkDeps
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
 // pending event (a summoned conversation's) is flagged for module subscribers, which still see it.
-export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: Actor; body: unknown; route?: "held" | "pending" };
+// A module selector naming connection `core` reads the kernel's own events (`task.done`, `task.cancelled`, …).
+export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: Actor; body: unknown; taskId?: string; route?: "held" | "pending" };
 
 // The ports runtime binds: module subscriber code in workers, a module's own write as its `calls.as` agent, the module's
 // `calls` list, and each source connection's designated read tools (absent: not a source connection).
@@ -31,7 +32,8 @@ export type ConsumerPorts = {
 // whose sender and authority the kernel takes from the log, never from the module.
 const position = z.string().regex(/^\d+$/);
 export const Effect = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("enqueue"), position, agent: z.string().min(1), task: TaskId, body: z.unknown() }),
+  // Without `task`, the agent's standing task (its one event subscription's task).
+  z.strictObject({ kind: z.literal("enqueue"), position, agent: z.string().min(1), task: TaskId.optional(), body: z.unknown() }),
   z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional() }),
   z.strictObject({ kind: z.literal("comment"), position, task: TaskId, body: z.string().min(1).max(100_000) }),
   z.strictObject({ kind: z.literal("emit"), position, event: z.string().min(1).max(200), body: z.unknown() }),
@@ -209,10 +211,19 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     for (const e of rows) {
       // Code readers saw the held original, flagged; its hand-back would be a second copy.
       if (e.source.startsWith(RELEASE)) continue;
-      const connection = connectionOf(e);
+      const connection = connectionOf(e) ?? (e.source === "core" ? "core" : undefined);
       if (connection === undefined || !matches(s.filter, selected(e, connection))) continue;
       const route = routes.get(e.position);
-      events.push({ position: e.position.toString(), source: e.source, connection, kind: e.kind, actor: e.actor, body: strip(e.body, deps.attests(connection)), ...(route === "held" || route === "pending" ? { route } : {}) });
+      events.push({
+        position: e.position.toString(),
+        source: e.source,
+        connection,
+        kind: e.kind,
+        actor: e.actor,
+        body: connection === "core" ? e.body : strip(e.body, deps.attests(connection)),
+        ...(e.taskId ? { taskId: e.taskId } : {}),
+        ...(route === "held" || route === "pending" ? { route } : {}),
+      });
     }
     return events;
   };
@@ -422,12 +433,14 @@ async function applyEffects(w: W, s: { id: string; module: string; handler: stri
     switch (e.kind) {
       case "enqueue": {
         const agent = await agentByKey(w, e.agent);
-        const task = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3", [w.ws, e.task, agent]);
-        if (!agent || !task.rowCount) {
-          await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: no task ${e.task} assigned to ${e.agent}`, position: BigInt(e.position) });
+        const standing = agent && !e.task ? await w.tx.query("select task_id from core.subscriptions where workspace_id = $1 and agent_id = $2 and owner_kind = 'agent' and routine is null and task_id is not null", [w.ws, agent]) : undefined;
+        const target = e.task ?? (standing?.rowCount === 1 ? TaskId.parse(standing.rows[0]?.task_id) : undefined);
+        const task = target ? await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3", [w.ws, target, agent]) : undefined;
+        if (!agent || !target || !task?.rowCount) {
+          await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: no ${e.task ? `task ${e.task}` : "one standing task"} assigned to ${e.agent}`, position: BigInt(e.position) });
           break;
         }
-        await enqueue(w, { agent, task: e.task, key: k, input: { sender: ev.actor, authority: await authorityFor(w, ev.actor), body: { kind: "subscriber", module: s.module, position: e.position, body: e.body } } });
+        await enqueue(w, { agent, task: target, key: k, input: { sender: ev.actor, authority: await authorityFor(w, ev.actor), body: { kind: "subscriber", module: s.module, position: e.position, body: e.body } } });
         break;
       }
       case "create_task": {

@@ -232,9 +232,13 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
     case "retire_pending":
       await applyPending(w, { agent: fx.agent, task }, { kind: "retire" });
       return;
-    case "event":
-      await emit(w, fx.event, { task, ...(actor ? { actor } : {}) });
+    case "event": {
+      // A task's end names its number too, for subscribers that track tasks by the number people see.
+      const end = fx.event === "task.done" || fx.event === "task.cancelled";
+      const number = end ? (await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number : undefined;
+      await emit(w, fx.event, { task, ...(actor ? { actor } : {}), ...(number === undefined ? {} : { body: { number } }) });
       return;
+    }
     default: {
       const never: never = fx;
       return never;

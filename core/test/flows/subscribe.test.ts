@@ -3,7 +3,7 @@ import { z } from "zod";
 import { append, prune } from "../../src/events/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { whyNot } from "../../src/sources/index.ts";
-import { matches, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
+import { close, matches, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
@@ -288,4 +288,24 @@ test("only a designated read tool exposes a connection's events", () =>
     await s.post({ id: "r2" });
     await s.w.core.pass();
     expect((await inputsOf(s, ta)).length).toBe(1);
+  }));
+
+test("a module reads task ends by number and enqueues to an agent's standing task", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("tracker");
+    const standing = await s.w.task(agent, { title: "standing" });
+    await s.w.q("insert into core.subscriptions (workspace_id, agent_id, task_id, sources) values ($1, $2, $3, '{none}')", [s.w.ws, agent, standing]);
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_task", filter: { connection: "core", resource: "*", kind: ["task.done"] } }]));
+    const sub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'watcher'"))[0]?.id);
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "enqueue", position: e.position, agent: "tracker", body: { done: e.body } }));
+    const other = await s.w.agent("doer");
+    const t = await s.w.task(other, { title: "finish me" });
+    await s.w.tx((x) => close(x, t, "done", s.w.owner));
+    await drained(s, sub);
+    const seen = s.handled.flat();
+    expect(seen.map((e) => [e.kind, e.taskId])).toEqual([["task.done", t]]);
+    const number = (await s.w.q("select number from core.tasks where id = $1", [t]))[0].number;
+    expect(seen[0]?.body).toEqual({ number });
+    const inputs = await s.w.q("select body from core.inputs where task_id = $1 and key like 'sub:%'", [standing]);
+    expect(inputs.map((i) => i.body)).toEqual([{ kind: "subscriber", module: "watcher", position: seen[0]?.position, body: { done: { number } } }]);
   }));
