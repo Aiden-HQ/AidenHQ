@@ -20,20 +20,21 @@ description: "Sets how code is changed in any repository: starting the branch, P
 
 ## Build
 
+- Meet `engineering-standards` before writing code.
 - Before building anything beyond a small fix, ask the advisor (`aidenhq advise`, when it is available) for the simplest design that
   meets the need: give it your plan, the facts you gathered and what the live system already records. Check its answer against
-  the request and the evidence, then build the simplest design that meets the need, and ask again before publishing if the diff
-  has grown well past the plan. "Simplest thing that works" in `docs/conventions-design.md` applies.
+  the request and the evidence, then build the simplest design that meets the need (`[R:design.simplest]`), and ask again before
+  publishing if the diff has grown well past the plan.
 - Ship it live: a flag or off switch only when the request asks for one.
-- Shape a fix as one rule that covers the whole class, and delete what it replaces; a change that only adds a branch beside the old
-  path is not finished. Handle the failures the real system produces; rare ones throw a message that names the cause.
-- Before writing a parser, validator, pager, retry or time budget, find the one the repo or library already has and use it.
-  Validate once at the boundary (the schema), then trust the value.
+- Shape a fix as one rule that covers the whole class (`[R:design.one-way]`). Handle the failures the real system produces; rare
+  ones throw a message that names the cause.
+- Before writing a parser, validator, pager, retry or time budget, find the one the repo or library already has and use it
+  (`[R:design.one-way]`, `[R:code.schema-at-boundary]`).
 - Meet a review finding by simplifying the function it points at; the fix adds no layer.
 - A second copy of a block longer than about five lines is extracted in the same change; an export with no production caller is
   removed with its test.
 - Dependencies are required and tests pass fakes; no optional parameter or env knob exists only for a test.
-- Tests: one end-to-end proof per behaviour family, edited into the existing test file. A fix adds at most the test that fails without it.
+- Tests (`[R:code.seam-tests]`): edit them into the existing test file; a fix adds at most the test that fails without it.
 - Improve speed by removing work first (an event instead of a poll, a cached read, a narrower query), then by speeding up what remains.
 - Fix a UX or bug class everywhere it occurs within the task's scope: grep for the same pattern and cover those siblings in the same PR; name occurrences beyond the brief in your report or ask the delegator.
 - Before dropping a gate or signal because another one already covers it, get that one's live configuration (from the delegator or the brief when you can't read it yourself) and put the evidence in the PR body.
@@ -42,7 +43,6 @@ description: "Sets how code is changed in any repository: starting the branch, P
 - Under the AI reviewer (Tier 1), list clean-ups you spot in your reply and keep the PR to the ask.
 - Find a symbol with `rg -n`, read that range with `sed -n`, and note what you learned in your plan so you can use it later.
 - Let long builds and tests stream, or log to a file and read its end: about 35 silent minutes stops the run as stalled.
-- A flaky test gets its root cause fixed, or is deleted with the reason in the commit.
 - The reviewer eval (`modules/ai-reviewer`) runs in CI on every PR that touches the reviewer: open the PR and read CI's result.
 - Image CVEs are the PR's `image-scan` check: in the product repo its findings are advisory, and the check fails only when the scan couldn't run. Never install or run grype in your box: its vulnerability database is about 3.6 GB and nothing sweeps it. Prove image-scan changes with the PR's `image-scan` check; read deployed-image findings from `src_security`.
 - Repository text is public: code, comments, commits, branch names and PR text name the change, never AidenHQ,

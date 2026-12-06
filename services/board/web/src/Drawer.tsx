@@ -1284,7 +1284,7 @@ function Repeats({ issue, board, done, toast }: AutoProps) {
   }
   // A repeat the owner gave a zone keeps it (the drawer is where they see and edit that zone), not the board's.
   const zone = r?.zone ?? board.timezone;
-  // A run time is an instant, shown in the viewer's zone; the schedule's own zone is named beside it (docs/conventions-safety-delivery.md).
+  // A run time is an instant, shown in the viewer's zone; the schedule's own zone is named beside it ([R:safety.utc-times]).
   const viewer = Intl.DateTimeFormat().resolvedOptions().timeZone;
   // Both clocks are named when the repeat's zone and the viewer's differ, so "8:00 AM" and "4:00 AM" can't be read as one clock.
   const when = (iso: string) => `${runTime(iso, viewer)}${zone !== viewer ? ` ${viewer} (the repeat runs in ${zone})` : ""}`;

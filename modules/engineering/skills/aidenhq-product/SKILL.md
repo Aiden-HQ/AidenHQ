@@ -5,11 +5,11 @@ description: "Covers working in the AidenHQ product repository (modules/, servic
 
 # Working in the AidenHQ product repo
 
-Read `docs/conventions-design.md` and `docs/conventions-safety-delivery.md` whole with `cat` (each fits one output). Read `CLAUDE.md` by section
+Read `docs/conventions-code.md`, `docs/conventions-design.md` and `docs/conventions-safety-delivery.md` whole with `cat` (each fits one
+output; the rules are cited by id, `[R:design.one-way]`). Read `CLAUDE.md` by section
 (layout, deploy flow; "Build and test" with `sed -n` on its line range): it is longer than one output shows.
 
-- **One way, generic core, one authority per concern, rules in one place:** `docs/conventions-design.md` is the text; a rule lives
-  there and is linked, never copied into handbooks.
+- **Rules live in the conventions** (`[R:design.rules-once]`): cite an id, never copy the text into a handbook.
 - **Gates in code.** Writes are approval records tiered in the kernel (`kernel/src/tier.ts`). Changes to
   `modules/ai-reviewer` or other `REVIEWER_CODE` paths run CI's reviewer eval: nothing to run by hand.
 - **Neutral examples** in tests and docs (`acme`, `example.com`, documentation IP ranges).

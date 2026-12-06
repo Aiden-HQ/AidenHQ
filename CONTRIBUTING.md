@@ -79,21 +79,20 @@ No live instance and no paid keys are needed. Use Node 24 (the product's runtime
 
 ## What a good change looks like
 
-Read [CLAUDE.md](CLAUDE.md) and the [conventions](docs/conventions-design.md) ([part 2](docs/conventions-safety-delivery.md)) first; they are also the guide coding agents follow. In short:
+Read [CLAUDE.md](CLAUDE.md) and the conventions ([code](docs/conventions-code.md), [design](docs/conventions-design.md), [safety and delivery](docs/conventions-safety-delivery.md)) first; they are also the guide coding agents follow. In short:
 
-- **Generic core.** New behaviour is an agent definition, handbook text or a tool, not a special-case branch.
+- **Generic core** (`[R:design.generic-core]`).
 - **Gates in code.** Writes, approvals and access checks are enforced below the model. Don't move a gate into a
   prompt. Changes to gate files (`kernel/src/tier.ts`, `kernel/`, `modules/apps-platform/gate/`,
   `ops/`, `scripts/paperclip-setup.ts`) get extra review.
-- **Minimal tests.** A few tests that prove the change works end to end. No tests for obvious code.
-- **Simple.** Less code, no speculative options or compatibility shims.
-- **Commits.** One focused change per PR, titled as a Conventional Commit, with a body that says why, not only what.
+- **Minimal tests** (`[R:code.seam-tests]`) and **simple** code (`[R:design.simplest]`, `[R:design.one-way]`).
+- **Commits** (`[R:delivery.commits]`): one focused change per PR, titled as a Conventional Commit.
 
 ## No secrets, no personal data
 
 Never commit secrets, tokens, `.env` files, generated config, or anyone's real data: names, emails, Slack or Telegram
-ids, hostnames, IPs, org names. Those belong in your instance repo or your gitignored `CLAUDE.local.md`. Tests and
-docs use neutral examples (`acme`, `acme-agents`, `alice`, `example.com`, `<tailnet>`, documentation IP ranges).
+ids, hostnames, IPs, org names. Those belong in your instance repo or your gitignored `CLAUDE.local.md`. See `[R:delivery.no-owner-data]` for
+neutral examples.
 
 ## Supply chain
 

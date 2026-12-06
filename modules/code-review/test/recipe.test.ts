@@ -34,11 +34,11 @@ test("guidePaths keeps the root's rules and conventions before the scoped handbo
   // agent folders must not spend that budget on scoped handbooks before the conventions every change is held to.
   const paths = ["modules/a/AGENTS.md", "modules/b/AGENTS.md", "modules/c/probes/deep/AGENTS.md"];
   const got = guidePaths(paths);
-  assert.deepEqual(got.slice(0, 5), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
+  assert.deepEqual(got.slice(0, 6), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-code.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
   // Then the scoped guides, a folder's parents before it, in sorted order, nothing dropped or repeated.
-  assert.deepEqual(got.slice(5), ["modules/REVIEW.md", "modules/AGENTS.md", "modules/CLAUDE.md", "modules/agent-anatomy.md", "modules/teammates.md", "modules/a/REVIEW.md", "modules/a/AGENTS.md", "modules/a/CLAUDE.md", "modules/b/REVIEW.md", "modules/b/AGENTS.md", "modules/b/CLAUDE.md", "modules/c/REVIEW.md", "modules/c/AGENTS.md", "modules/c/CLAUDE.md", "modules/c/probes/REVIEW.md", "modules/c/probes/AGENTS.md", "modules/c/probes/CLAUDE.md", "modules/c/probes/deep/REVIEW.md", "modules/c/probes/deep/AGENTS.md", "modules/c/probes/deep/CLAUDE.md"]);
+  assert.deepEqual(got.slice(6), ["modules/REVIEW.md", "modules/AGENTS.md", "modules/CLAUDE.md", "modules/agent-anatomy.md", "modules/teammates.md", "modules/a/REVIEW.md", "modules/a/AGENTS.md", "modules/a/CLAUDE.md", "modules/b/REVIEW.md", "modules/b/AGENTS.md", "modules/b/CLAUDE.md", "modules/c/REVIEW.md", "modules/c/AGENTS.md", "modules/c/CLAUDE.md", "modules/c/probes/REVIEW.md", "modules/c/probes/AGENTS.md", "modules/c/probes/CLAUDE.md", "modules/c/probes/deep/REVIEW.md", "modules/c/probes/deep/AGENTS.md", "modules/c/probes/deep/CLAUDE.md"]);
   assert.equal(new Set(got).size, got.length);
-  assert.deepEqual(guidePaths(["README.md"]), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
+  assert.deepEqual(guidePaths(["README.md"]), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-code.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
 });
 
 test("a folder's linked rule files are instructions for the tier too: a small edit to one stays sensitive", () => {

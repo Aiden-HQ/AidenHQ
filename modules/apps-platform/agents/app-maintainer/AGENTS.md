@@ -80,8 +80,8 @@ the app's owning agent, not here. You handle every app's access requests (`app_r
   check a merge needs (the code review module reviews the repo: no review job). A `.github/` exactly the template's (byte for byte, nothing added) runs at once (Tier 0); with the
   `Test` step changed, the AI reviewer decides (Tier 1). An app's `REVIEW.md` (its house rules for the code review) is its
   own: a template sync never overwrites or removes it, and with it the copy goes to the AI reviewer (Tier 1).
-- **Every app meets the app standards** in skill `write-code` (`references/apps.md`): the app starter and design system, an
-  `AGENTS.md` map, a replaced pattern deleted in the same change, the shared identity middleware, a self-describing agent
+- **Every app meets the app standards** in skill `write-code` (`references/apps.md`) beside `engineering-standards` (`[R:design.one-way]`: a replaced pattern is deleted in the same change): the app starter and design system, an
+  `AGENTS.md` map, the shared identity middleware, a self-describing agent
   API. The Engineer applies them in each change; an app that falls short gets that change as an Engineer task (with the
   design module on, a UI migration is reviewed by the UI Reviewer, and a new screen or major UI change starts from the UI/UX
   Designer's mockup).
