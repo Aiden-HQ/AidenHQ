@@ -7,11 +7,11 @@ export function fakeIssuer(o: { clientId: string; clientSecret: string }) {
   const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1", alg: "RS256", use: "sig" };
   const codes = new Map<string, { nonce: string; challenge: string; redirect: string }>();
   // Who the next authorize signs in, and what its ID token claims.
-  const next: { sub: string; iss?: string; amr?: string[] } = { sub: "owner-sub" };
+  const next: { sub: string; iss?: string; amr?: string[]; acr?: string | number } = { sub: "owner-sub" };
   const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
   const idToken = (issuer: string, nonce: string) => {
     const now = Math.floor(Date.now() / 1000);
-    const body = `${b64({ alg: "RS256", kid: "k1", typ: "JWT" })}.${b64({ iss: next.iss ?? issuer, sub: next.sub, aud: o.clientId, iat: now, exp: now + 300, nonce, ...(next.amr ? { amr: next.amr } : {}) })}`;
+    const body = `${b64({ alg: "RS256", kid: "k1", typ: "JWT" })}.${b64({ iss: next.iss ?? issuer, sub: next.sub, aud: o.clientId, iat: now, exp: now + 300, nonce, ...(next.amr ? { amr: next.amr } : {}), ...(next.acr !== undefined ? { acr: next.acr } : {}) })}`;
     return `${body}.${sign("sha256", Buffer.from(body), privateKey).toString("base64url")}`;
   };
   const server = Bun.serve({

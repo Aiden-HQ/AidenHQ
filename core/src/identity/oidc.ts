@@ -144,23 +144,18 @@ const PASSWORD_AMR = new Set(["pwd", "password"]);
 // RFC 8176 methods that are a factor independent of a password (possession or inherence). `rba`, `kba`, `pin`, `geo`,
 // `user`, `wia` and `mca` prove no second factor.
 const FACTOR_AMR = new Set(["otp", "totp", "sms", "tel", "hwk", "swk", "sc", "pop", "fpt", "face", "iris", "retina", "vbm"]);
-// Assurance levels that establish MFA: RFC 8176/OIDC, NIST AAL, Okta's LoA. An unknown value is no proof (Okta's
-// `urn:okta:loa:1fa:*` is one factor).
-const MFA_ACR: RegExp[] = [
-  /^urn:okta:loa:(?:2fa|mfa)(?::|$)/i,
-  /^urn:okta:loa:[2-9](?::|$)/i,
-  /^urn:mace:incommon:iap:(?:silver|bronze)$/i,
-  /^urn:oid:2\.16\.840\.1\.113730\.1\.22\.(?:2|3)$/,
-  /^https?:\/\/schemas\.openid\.net\/acr\/mfa$/i,
-  /^aal[23]$/i,
-];
-// Only a positive claim counts: `mfa`, a password plus an independent factor, or a known multi-factor `acr`.
+// `acr` values whose definition requires more than one factor: Okta's 2FA levels, the OpenID PAPE multi-factor policy
+// and the REFEDS MFA profile. Assurance profiles (InCommon Bronze/Silver, NIST levels) and issuer-defined numbers prove no
+// second factor for this login.
+const MFA_ACR: RegExp[] = [/^urn:okta:loa:2fa(?::|$)/i];
+const MFA_ACR_EXACT = new Set(["http://schemas.openid.net/pape/policies/2007/06/multi-factor", "https://refeds.org/profile/mfa"]);
+// Only a positive claim counts: `mfa`, a password plus an independent factor, or a multi-factor `acr`.
 function secondFactor(amr: unknown, acr: unknown): boolean {
   const methods = (Array.isArray(amr) ? amr : typeof amr === "string" ? [amr] : []).filter((m): m is string => typeof m === "string").map((m) => m.toLowerCase());
   if (methods.includes("mfa")) return true;
   if (methods.some((m) => PASSWORD_AMR.has(m)) && methods.some((m) => FACTOR_AMR.has(m))) return true;
   const levels: unknown[] = Array.isArray(acr) ? acr : acr === undefined || acr === null ? [] : [acr];
-  return levels.some((a) => (typeof a === "string" && MFA_ACR.some((re) => re.test(a))) || (typeof a === "number" && a >= 2));
+  return levels.some((a) => typeof a === "string" && (MFA_ACR_EXACT.has(a) || MFA_ACR.some((re) => re.test(a))));
 }
 
 // Basic unless the discovery document names POST and not Basic; an absent list is Basic, every major issuer's default.

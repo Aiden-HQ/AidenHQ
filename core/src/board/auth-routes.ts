@@ -123,7 +123,8 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; late(ws: Workspac
       raw: async (req, { ws }) => {
         const b = await bodyOf(req, SignInInput);
         if (!b) return bad();
-        const r = await d.identity.signIn(b, async () => ((await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined));
+        // An account of another workspace answers like a wrong password: this listener signs in its own workspace only.
+        const r = await d.identity.signIn(b, async (own) => (own !== ws ? refuse("invalid_credentials", "the email, password or code is wrong") : (await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined));
         if ("kind" in r) return answer(r.code === OIDC_ONLY.code ? OIDC_ONLY.status : 401, { code: r.code, why: r.why });
         return answer(200, { ok: true }, setCookies(r.cookie));
       },
