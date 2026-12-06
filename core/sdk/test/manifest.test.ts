@@ -179,7 +179,7 @@ describe("manifest", () => {
   });
 
   test("an agent key can't be one of the board's page names", () => {
-    for (const key of ["all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]) expect(errorsOf(base({ agents: { [key]: { name: "Agent" } } })).join("\n")).toContain("page names");
+    for (const key of ["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]) expect(errorsOf(base({ agents: { [key]: { name: "Agent" } } })).join("\n")).toContain("page names");
     expect(errorsOf(base({ agents: { "mailer": { name: "Agent" } } }))).toEqual([]);
   });
 

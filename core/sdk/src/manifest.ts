@@ -11,7 +11,7 @@ export const DESTRUCTIVE_NAME = /delete|trash|remove|purge/i;
 
 const name = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/, "use lowercase letters, digits, - and _");
 /** The Board's own page names under its agent paths: an agent (teammate) key can't be one. */
-const RESERVED_AGENT_KEYS = new Set(["all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]);
+const RESERVED_AGENT_KEYS = new Set(["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]);
 
 const text = z.string().min(1);
 const reason = z.string().min(10, "give a reason of at least 10 characters");

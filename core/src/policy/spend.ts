@@ -142,8 +142,9 @@ async function taskOver(tx: Tx, ws: WorkspaceId, task: string, usd: number, limi
 }
 
 /**
- * The open tasks that have spent the most toward their cap, counted as `taskOver` counts it: a standing task (an agent's
- * chat, or a task a subscription feeds) from the start of the owner's day at `now`, any other for its whole life.
+ * The open tasks that have spent the most toward their cap, counted as `taskSpent` counts it (a standing task, an agent's
+ * chat or a task a subscription feeds, from the start of the owner's day at `now`; any other for its whole life with its
+ * pruned and imported spend), aggregated over the ledger in one pass before ranking.
  */
 export async function openTaskSpend(tx: Tx, ws: WorkspaceId, o: { now: Date; timezone: string; limit: number }): Promise<{ task: string; spent: number }[]> {
   const { rows } = await tx.query(
@@ -151,9 +152,17 @@ export async function openTaskSpend(tx: Tx, ws: WorkspaceId, o: { now: Date; tim
        select t.id, case when coalesce(g.chat_task = t.id, false) or exists (select 1 from core.subscriptions b where b.workspace_id = t.workspace_id and b.task_id = t.id)
          then date_trunc('day', $3::timestamptz at time zone $4) at time zone $4 end as since
        from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
-       where t.workspace_id = $1 and t.status not in ('done', 'cancelled'))
-     select o.id as task, x.usd::float8 as spent from o cross join lateral (select ${taskSpent("o.id", "o.since")} as usd) x
-     where x.usd > 0 order by x.usd desc, o.id limit $2`,
+       where t.workspace_id = $1 and t.status not in ('done', 'cancelled')),
+     live as (
+       select o.id, coalesce(sum(${HELD}) filter (where o.since is null or s.at >= o.since), 0) as usd
+       from o join core.attempts a on a.workspace_id = $1 and a.task_id = o.id join core.spend s on s.workspace_id = a.workspace_id and s.attempt_id = a.id
+       group by o.id),
+     before as (
+       select o.id, coalesce(max(p.usd), 0) + coalesce((select sum(i.usd) from core.spend_imported i where i.workspace_id = $1 and i.task_id = o.id), 0) as usd
+       from o left join core.task_spend_pruned p on p.workspace_id = $1 and p.task_id = o.id where o.since is null group by o.id)
+     select o.id as task, (coalesce(live.usd, 0) + coalesce(before.usd, 0))::float8 as spent
+     from o left join live on live.id = o.id left join before on before.id = o.id
+     where coalesce(live.usd, 0) + coalesce(before.usd, 0) > 0 order by spent desc, o.id limit $2`,
     [ws, o.limit, o.now, o.timezone],
   );
   return rows.map((r) => z.object({ task: z.string(), spent: z.number() }).parse(r));

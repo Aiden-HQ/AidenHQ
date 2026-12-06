@@ -183,6 +183,8 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       // The board's session is the owner's (the gate admits no other role), so only the owner adds people.
       handle: async ({ ws, user, input }) => {
         if (!user) return refuse("not_owner", "sign in");
+        // A member signs in with a password and an authenticator, which `login: oidc` closes.
+        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const id = await d.identity.signUp(ws, input, "member");
         return typeof id === "string" ? { id } : id;
       },

@@ -283,17 +283,23 @@ async function supersede(w: W, run: string, why = "reassigned or closed") {
 export async function stop(w: W, task: TaskId, by: Actor): Promise<boolean | Refusal> {
   const t = await loadTask(w, task);
   const agent = agentOf(t.assignee);
-  if (!agent || !t.run) return false;
+  if (!agent) return false;
+  // The run is read again under the pending row's lock (after the event head, the usual order): an engine replacement
+  // moves `live_run` under that lock, so the run stopped is the one that owns the row now.
+  await lockHead(w.tx, w.ws);
+  const held = await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 for no key update", [w.ws, agent, task]);
+  const run = z.string().nullable().catch(null).parse(held.rows[0]?.live_run);
+  if (!run) return false;
   // A delivery the run waits on is the owner's to resolve first: stopping would hide a send whose outcome is unknown.
   if (t.waiting?.kind === "delivery") return refuse("delivery_pending", "resolve the delivery this task waits on first");
-  await supersede(w, t.run, "stopped by the owner");
+  await supersede(w, run, "stopped by the owner");
   // Its question to the owner goes with it (a decision's card is cancelled with the run).
   await w.tx.query(
     "update core.tasks set waiting_on = null, status = case when status = 'waiting_owner' then 'open' else status end, updated_at = now() where workspace_id = $1 and id = $2 and waiting_on->>'run' = $3 and waiting_on->>'kind' in ('reply', 'decision')",
-    [w.ws, task, t.run],
+    [w.ws, task, run],
   );
   await applyPending(w, { agent, task }, { kind: "retire" });
-  await emit(w, "attempt.stopped", { actor: by, task, body: { agent }, sourceId: `attempt.stopped:${t.run}` });
+  await emit(w, "attempt.stopped", { actor: by, task, body: { agent }, sourceId: `attempt.stopped:${run}` });
   return true;
 }
 const agentOf = (a: Assignee): AgentId | undefined => ("agent" in a ? a.agent : undefined);

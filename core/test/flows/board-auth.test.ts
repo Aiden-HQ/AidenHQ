@@ -292,6 +292,9 @@ test("a committed switch to OIDC closes backup codes before the view catches up"
   await b.row("login", "oidc");
   const r = await b.post("/api/backup-codes", cookie, { password: owner.password });
   expect([r.status, (await r.json()).code]).toEqual([403, "oidc_only"]);
+  // Nor is a password member added: they could never enrol or sign in.
+  const added = await b.post("/api/people", cookie, { email: "sam@example.com", name: "Sam", password: "another long password" });
+  expect([added.status, (await added.json()).code]).toEqual([403, "oidc_only"]);
 });
 
 test("an existing OIDC owner signs in", async () => {

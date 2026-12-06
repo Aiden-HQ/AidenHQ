@@ -78,6 +78,9 @@ test("since offers reopen on an owner task an agent closed, and Home names today
   // Reopened, it no longer offers it.
   expect((await x.call("POST", "/api/tasks/:id/reopen", { params: { id: auto } })).status).toBe(200);
   expect(Since.parse((await x.call("GET", "/api/home")).body).since.items.find((i) => i.task?.id === auto)?.reopen).toBeUndefined();
+  // Closed again by the owner, the agent's old closure offers nothing.
+  await x.call("POST", "/api/tasks/:id/close", { params: { id: auto }, input: {} });
+  expect(Since.parse((await x.call("GET", "/api/home")).body).since.items.filter((i) => i.task?.id === auto).map((i) => i.reopen)).toEqual([undefined, undefined]);
 
   expect("brief" in z.object({}).loose().parse((await x.call("GET", "/api/home")).body)).toBe(false);
   await x.call("POST", "/api/tasks", { input: { title: "Brief, Monday", assignee: "me", labels: ["daily-brief"] } });

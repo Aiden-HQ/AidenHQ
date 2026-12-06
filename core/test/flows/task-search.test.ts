@@ -273,3 +273,20 @@ test("a change of embedding model re-embeds every row through the same pass", as
   await next.pass();
   expect(s.fake.requests.length).toBe(before + 1);
 });
+
+test("a row still waiting to embed takes the new model's hash before it is billed", async () => {
+  const s = await setup();
+  const t = await s.task("Invoice reconciliation");
+  s.fake.state.fail = true;
+  await s.indexer.pass();
+  await s.indexer.close();
+  s.fake.state.fail = false;
+  const old = (await w.q("select content_hash from core.task_search where task_id = $1", [t]))[0].content_hash;
+  const next = startSearchIndexer(w.core.store, { ...s.ports, model: "next/embedder" }, { backstopMs: 3_600_000 });
+  closers.push(() => next.close());
+  await next.pass();
+  const row = (await w.q("select content_hash, embed_hash, model from core.task_search where task_id = $1", [t]))[0];
+  expect(row.content_hash).not.toBe(old);
+  expect(row).toMatchObject({ embed_hash: row.content_hash, model: "next/embedder" });
+  expect((await w.q("select effect_key from core.spend where status = 'settled' and component = 'search'")).map((r) => r.effect_key)).toEqual([`embed:${t}:${row.content_hash}`]);
+});

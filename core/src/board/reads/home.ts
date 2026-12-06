@@ -121,7 +121,9 @@ async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since
   const from = clamped ? h.pruned_through : after.toString();
   const { rows } = await tx.query(
     `select l.kind, l.at, l.actor, l.body->>'text' as note, t.id, t.number, t.title, g.key, g.name, count(*) over () as total,
-       (l.actor->>'kind' = 'agent' and t.assignee_user_id is not null and t.status in ('done', 'cancelled')) as reopen
+       (l.actor->>'kind' = 'agent' and t.assignee_user_id is not null and t.status in ('done', 'cancelled')
+         and not exists (select 1 from events.log n where n.workspace_id = l.workspace_id and n.task_id = l.task_id and n.position > l.position
+           and n.kind in ('task.done', 'task.cancelled', 'task.reopened'))) as reopen
      from events.log l left join core.tasks t on t.workspace_id = l.workspace_id and t.id = l.task_id
        left join core.agents g on g.workspace_id = l.workspace_id and g.id::text = l.actor->>'agent'
      where l.workspace_id = $1 and l.position > $2 and l.kind = any($3) order by l.position desc limit 30`,
