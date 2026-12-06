@@ -60,6 +60,7 @@ line here. Docs say how the product works now: no history notes; history goes to
   (`guided-setup.md`, `build-in-claude.md`, `connections-simple.md`, `release-updates.md`, `featureful-start.md`,
   `minimal-core-install.md`), connections (`microsoft-365.md`), data (`flow.md`, `flow-insights.md`, `monitoring.md`, `sources.md`, `task-search.md`), UI
   (`board-ui.md`, `agent-work-board.md`, `agent-and-module-pages.md`, `design-system.md`), hosting on Kubernetes (`hosted.md`).
+- Decisions as made: `docs/adr/` (one numbered record each; the live docs above describe how things work now).
 - Designs in flight: `docs/superpowers/specs/`. Once built, the design goes into the live doc above and the spec moves to
   the instance repo's `docs/product-history/superpowers/`.
 - Runtime content (agents read it, tests assert it): handbooks (`modules/*/agents/`), skills, `*/prompts/`, grading
