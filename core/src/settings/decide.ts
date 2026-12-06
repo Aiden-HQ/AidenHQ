@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { numberProblem, SettingDecl } from "../../sdk/src/manifest.ts";
-import { AgentId, refuse, type Refusal } from "../kinds/index.ts";
+import { AgentId, MarketplacePin, refuse, type Refusal } from "../kinds/index.ts";
 
 // The pure half of settings: value rules, subjects, the authority table, the autonomy gate and undo planning. Setting
 // declarations are the SDK's `SettingDecl`, so a third-party manifest validates with no core import.
@@ -202,9 +202,6 @@ export function subjectKey(s: Subject): string {
   }
 }
 
-// A third-party module's pin: the repository and folder its marketplace resolved at install, approved with the sha, so
-// a later fetch never asks the marketplace again.
-export const MarketplacePin = z.strictObject({ marketplace: z.string().min(1).max(200), url: z.string().min(1).max(300), path: z.string().max(300), sha: z.string().regex(/^[0-9a-f]{40}$/) });
 const LocalPin = z.strictObject({
   repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
   path: z.string().regex(/^modules\/[a-z0-9][a-z0-9_-]{0,62}$/),
@@ -212,7 +209,6 @@ const LocalPin = z.strictObject({
   digest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
 });
 /** A marketplace the owner saved: its repository and the commit its listings are read at; null removes it. */
-export type MarketplacePin = z.infer<typeof MarketplacePin>;
 export const MarketplaceValue = z
   .strictObject({
     url: z.string().max(300).regex(/^https:\/\/\S/, "an address starting https://").superRefine((u, c) => {

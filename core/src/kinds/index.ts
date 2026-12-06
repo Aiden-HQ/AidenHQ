@@ -85,3 +85,8 @@ export function placement(spec: Pick<ModuleServiceSpec, "tier">, host: { runsc: 
   if (spec.tier === "third-party") return { disabled: "install gVisor (runsc) to run this module's service; see the install guide" };
   return { runtime: "runc" };
 }
+
+// A third-party module's pin: the repository and folder its marketplace resolved at install, approved with the sha, so
+// a later fetch never asks the marketplace again.
+export const MarketplacePin = z.strictObject({ marketplace: z.string().min(1).max(200), url: z.string().min(1).max(300), path: z.string().max(300), sha: z.string().regex(/^[0-9a-f]{40}$/) });
+export type MarketplacePin = z.infer<typeof MarketplacePin>;

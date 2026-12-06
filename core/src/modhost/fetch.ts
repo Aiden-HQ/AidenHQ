@@ -6,8 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix, relative } from "node:path";
 import { z } from "zod";
-import type { WorkspaceId } from "../kinds/index.ts";
-import { MarketplacePin } from "../settings/decide.ts";
+import { MarketplacePin, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { PinnedDir } from "./registry.ts";
 
