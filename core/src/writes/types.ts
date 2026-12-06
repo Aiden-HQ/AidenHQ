@@ -19,7 +19,8 @@ export type WaitOn = { kind: "decision"; run: string; wait: string; decision: st
 // Implemented by `work`, which owns the task lifecycle; writes moves task waits only through it.
 export type TaskWaits = {
   wait(tx: Tx, ws: WorkspaceId, task: TaskId, on: WaitOn): Promise<void>;
-  resumed(tx: Tx, ws: WorkspaceId, task: TaskId, kind: "decided" | "delivery_resolved", payload: unknown): Promise<void>;
+  // Ends the task's wait only when it is this exact wait, so resolving an older write never releases a newer one.
+  resumed(tx: Tx, ws: WorkspaceId, task: TaskId, wait: string, payload: unknown): Promise<void>;
 };
 export type ReviewHook = (r: { write: WriteRecord; authority: Authority; inputs: Input[] }) => Promise<{ decision: "approve" | "escalate" | "reject"; reason: string }>;
 // `unknown` means the vendor may or may not have acted: it is recorded and never retried.

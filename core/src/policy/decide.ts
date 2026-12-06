@@ -87,6 +87,3 @@ export function check(c: PolicyInput): Verdict {
   }
   return { kind: "allow", review: c.tool.access === "destructive" ? "destructive" : "none" };
 }
-
-// Whether a reservation of `usd` fits under both limits, given what is already settled or held.
-export const fits = (usd: number, s: PolicyInput["spend"]): boolean => s.spentDay + usd <= s.limitDay && s.spentMonth + usd <= s.limitMonth;

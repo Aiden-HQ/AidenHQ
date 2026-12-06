@@ -84,7 +84,13 @@ export async function startCore(cfg: Config, deps: CoreDeps): Promise<{ store: S
   );
   if (!writes) throw new Error("runtime: the engine started without building its handlers");
   const work: WorkDeps = { ...base, engine: started.engine };
-  const scheduler = startScheduler(store, work, { reconcileSpend: () => reconcileSpend(store, deps.trueUp) });
+  const w = writes;
+  const scheduler = startScheduler(store, work, {
+    reconcile: async () => {
+      await reconcileSpend(store, deps.trueUp);
+      await w.reconcileSends();
+    },
+  });
   const consumer = startConsumer(store, work);
   return {
     store,

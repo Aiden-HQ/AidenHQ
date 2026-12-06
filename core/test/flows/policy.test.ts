@@ -186,6 +186,20 @@ test("only an attempt that holds its task may spend", async () => {
   }
 });
 
+test("the limit is exact to the cent, and an invalid output still pays", async () => {
+  const db = await withDb();
+  try {
+    const f = await fixture(db.store);
+    await db.store.tx((tx) => tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 0.1)", [f.ws]));
+    const model = modelStep(db.store, attemptOf(f, journal()), { limits: () => ({ dayUsd: 0.3, monthUsd: 100 }) });
+    const call = async () => ({ value: { wrong: true }, receipt: { model: "m", costUsd: 0.2, tokens: {} } });
+    await expect(model("model#1", { schema: Out, estimateUsd: 0.2, call })).rejects.toThrow();
+    expect((await ledger(db.store, f.ws)).filter((r) => r.status === "settled").map((r) => r.usd)).toEqual([0.1, 0.2]);
+  } finally {
+    await db.drop();
+  }
+});
+
 test("spend limit refuses before the call", async () => {
   const db = await withDb();
   try {

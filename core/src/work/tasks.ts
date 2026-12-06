@@ -299,10 +299,12 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
       await tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2 and state = 'running'", [ws, on.run, JSON.stringify({ kind: on.kind, name: on.wait })]);
       await waitOn(at(tx, ws), task, on);
     },
-    async resumed(tx, ws, task, kind, payload) {
-      const { rows } = await tx.query("select waiting_on->>'run' as run from core.tasks where workspace_id = $1 and id = $2", [ws, task]);
-      if (rows[0]?.run) await tx.query("update core.attempts set waiting = null where workspace_id = $1 and id = $2 and state = 'running'", [ws, rows[0].run]);
-      await applyTask(at(tx, ws), task, { kind, payload });
+    async resumed(tx, ws, task, wait, payload) {
+      const { rows } = await tx.query("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [ws, task]);
+      const on = WaitOnRow.nullable().parse(rows[0]?.waiting_on ?? null);
+      if (!on || on.wait !== wait || on.kind === "reply") return;
+      await tx.query("update core.attempts set waiting = null where workspace_id = $1 and id = $2 and state = 'running'", [ws, on.run]);
+      await applyTask(at(tx, ws), task, { kind: on.kind === "decision" ? "decided" : "delivery_resolved", payload });
     },
   };
 }

@@ -13,8 +13,8 @@ alter table core.writes
   add column account text,
   add column rendered jsonb,
   add column origin jsonb,
-  add constraint writes_origin check (
+  add constraint writes_origin check (coalesce(
     (origin is null and attempt_id is not null and task_id is not null and agent_id is not null)
-    or (origin->>'kind' in ('system', 'owner') and attempt_id is null and task_id is null and agent_id is null));
+    or (origin->>'kind' in ('system', 'owner') and attempt_id is null and task_id is null and agent_id is null), false));
 
 alter table core.spend add constraint spend_amounts check (reserved_usd >= 0 and (cost_usd is null or cost_usd >= 0));
