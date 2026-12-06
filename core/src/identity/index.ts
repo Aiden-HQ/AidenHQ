@@ -3,13 +3,14 @@ import { APIError } from "better-auth/api";
 import { z } from "zod";
 import { refuse, UserId, WorkspaceId, type AttemptId, type Refusal, type SandboxId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { cookiesOf, makeAuth } from "./auth.ts";
+import { cookiesOf, makeAuth, makeOauth, type Oauth } from "./auth.ts";
 import { agentTokens, capTokens, sandboxTokens, type AgentTokenClaims, type CapClaims } from "./tokens.ts";
 
 export { capTokens };
 
 export type Session = { user: UserId; workspace: WorkspaceId; role: "owner" | "member" };
 export type Identity = ReturnType<typeof createIdentity>;
+type SignInBody = { email: string; password: string } & ({ totp: string } | { backupCode: string });
 
 const PAIR_MS = 10 * 60_000;
 // Failed sign-ins and enrolments per email before further tries are refused unchecked, within the window.
@@ -18,6 +19,10 @@ const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const SignIn = z.object({ twoFactorRedirect: z.literal(true).optional(), user: z.object({ id: UserId }).optional() });
 const UserRow = z.object({ user: UserId, workspace: WorkspaceId, role: z.enum(["owner", "member"]), live: z.boolean() });
 const DeviceRow = z.object({ device: z.uuid(), user: UserId, workspace: WorkspaceId });
+const SessionRow = z.object({ id: z.uuid(), created: z.date(), seen: z.date(), expires: z.date(), agent: z.string().nullable() });
+const ClientRow = z.object({ id: z.uuid(), client: z.string(), name: z.string(), last_used: z.date().nullable() });
+const GrantRow = z.object({ user: UserId, workspace: WorkspaceId, client: z.string() });
+const sha256url = (s: string) => createHash("sha256").update(s).digest("base64url");
 // A refused credential is Better Auth's APIError; anything else (the database down) stays an error.
 const refused = (err: unknown): undefined => {
   if (err instanceof APIError) return undefined;
@@ -25,7 +30,7 @@ const refused = (err: unknown): undefined => {
 };
 const bad = (): Refusal => refuse("invalid_credentials", "the email, password or code is wrong");
 
-// Sign-in is password then TOTP; a user without a confirmed authenticator never holds a session.
+// Sign-in is password then TOTP (or a backup code); a user without a confirmed authenticator never holds a session.
 export function createIdentity(store: Store, secret: (name: string) => string) {
   const auth = makeAuth(store.pool, secret("auth_secret"));
   const tokens = agentTokens(secret("agent_token_key"));
@@ -34,7 +39,10 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
 
   const userRow = async (id: UserId) => {
     const { rows } = await store.pool.query(
-      "select id as user, workspace_id as workspace, role, (disabled_at is null and two_factor_enabled) as live from core.users where id = $1",
+      // An owner the OIDC provider vouched for holds the second factor there, so a linked OIDC account counts as enrolled.
+      `select u.id as user, u.workspace_id as workspace, u.role,
+         (u.disabled_at is null and (u.two_factor_enabled or exists (select 1 from auth.account a where a."userId" = u.id and a."providerId" like 'oidc:%'))) as live
+       from core.users u where u.id = $1`,
       [id],
     );
     return rows[0] === undefined ? undefined : UserRow.parse(rows[0]);
@@ -91,6 +99,16 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     return { cookie: cookiesOf(r.headers), enrolled: SignIn.parse(r.response).twoFactorRedirect === true };
   };
 
+  const oauths = new Map<string, Oauth>();
+  // One authorization server per board origin (its issuer and the /mcp resource are that origin's).
+  const oauthFor = (origin: string): Oauth => {
+    const hit = oauths.get(origin);
+    if (hit) return hit;
+    const made = makeOauth(store.pool, secret("auth_secret"), origin);
+    oauths.set(origin, made);
+    return made;
+  };
+
   return {
     async signUpOwner(ws: WorkspaceId, b: { email: string; name: string; password: string }): Promise<UserId | Refusal> {
       const ctx = await auth.$context;
@@ -127,19 +145,37 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       }
     }),
 
-    signIn: (b: { email: string; password: string; totp: string }): Promise<{ cookie: string } | Refusal> => serial(b.email, bad(), async (key) => {
+    // The second step is a TOTP code or one of the owner's single-use backup codes. `admit` runs once the session exists
+    // and before it is handed out, with the account's workspace: a refusal there signs it out (the account is another
+    // workspace's, or the login policy changed since the request was routed).
+    signIn: (b: SignInBody, admit: (ws: WorkspaceId) => Promise<Refusal | undefined> = async () => undefined): Promise<{ cookie: string } | Refusal> => serial(b.email, bad(), async (key) => {
       if (!(await begin(key, b.password))) return bad();
       const p = await password(b.email, b.password);
       if (!p) return bad();
+      // A backup code recovers an enrolled account only; an unenrolled one's cookie is a full session, never kept.
+      if ("backupCode" in b && !p.enrolled) {
+        await signOut(p.cookie);
+        return bad();
+      }
       // Enrolled: the cookie is the two-factor challenge. Not yet: it is a session that exists only to confirm enrolment.
-      const r = await auth.api.verifyTOTP({ body: { code: b.totp }, headers: new Headers({ cookie: p.cookie }), returnHeaders: true }).catch(refused);
+      const headers = new Headers({ cookie: p.cookie });
+      const r = await ("backupCode" in b
+        ? auth.api.verifyBackupCode({ body: { code: b.backupCode }, headers, returnHeaders: true })
+        : auth.api.verifyTOTP({ body: { code: b.totp }, headers, returnHeaders: true })
+      ).catch(refused);
       if (!p.enrolled) await signOut(p.cookie);
       if (!r) return bad();
       const cookie = cookiesOf(r.headers);
       const u = SignIn.parse(r.response).user;
-      if (!u || (await userRow(u.id))?.live !== true || !(await spend(u.id, b.totp))) {
+      const row = u ? await userRow(u.id) : undefined;
+      if (!u || !row?.live || ("totp" in b && !(await spend(u.id, b.totp)))) {
         await signOut(cookie);
         return bad();
+      }
+      const no = await admit(row.workspace);
+      if (no) {
+        await signOut(cookie);
+        return no;
       }
       fails.delete(key);
       return { cookie };
@@ -150,6 +186,92 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       if (!s) return undefined;
       const u = await userRow(UserId.parse(s.user.id));
       return u?.live ? { user: u.user, workspace: u.workspace, role: u.role } : undefined;
+    },
+
+    signOut: async (cookie: string): Promise<void> => {
+      await signOut(cookie);
+    },
+
+    async sessions(user: UserId): Promise<{ id: string; created: string; seen: string; expires: string; agent: string | null }[]> {
+      const { rows } = await store.pool.query(
+          `select id, "createdAt" as created, "updatedAt" as seen, "expiresAt" as expires, "userAgent" as agent from auth.session
+           where "userId" = $1 and "expiresAt" > now() order by "createdAt"`,
+          [user],
+        );
+      return rows.map((r) => SessionRow.parse(r)).map((r) => ({ id: r.id, created: r.created.toISOString(), seen: r.seen.toISOString(), expires: r.expires.toISOString(), agent: r.agent }));
+    },
+
+    // Better Auth keeps no cookie cache here, so a deleted row ends that session on its next request.
+    async revokeSession(user: UserId, id: string): Promise<boolean> {
+      if (!z.uuid().safeParse(id).success) return false;
+      const { rowCount } = await store.pool.query(`delete from auth.session where "userId" = $1 and id = $2`, [user, id]);
+      return rowCount === 1;
+    },
+
+    // New backup codes replace the old ones; the password is asked again, as Better Auth's endpoint requires.
+    async backupCodes(cookie: string, password: string): Promise<{ codes: string[] } | Refusal> {
+      const r = await auth.api.generateBackupCodes({ body: { password }, headers: new Headers({ cookie }) }).catch(refused);
+      if (!r) return refuse("invalid_credentials", "the password is wrong");
+      return { codes: z.object({ backupCodes: z.array(z.string()) }).parse(r).backupCodes };
+    },
+
+    // The owner the OIDC provider vouched for (issuer and subject already matched to the settings): a Better Auth
+    // session for the workspace's one owner, bound to that pair by an account row.
+    // `admit` rechecks the login policy under the owner's lock, before the account row (which makes the owner live) exists.
+    async oidcSession(ws: WorkspaceId, who: { issuer: string; subject: string }, admit: (tx: Tx) => Promise<boolean>): Promise<{ cookie: string } | Refusal> {
+      const user = await store.tx(async (tx) => {
+        const { rows } = await tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null for update", [ws]);
+        if (!rows[0] || !(await admit(tx))) return undefined;
+        const id = UserId.parse(rows[0].id);
+        await tx.query(
+          `insert into auth.account ("accountId", "providerId", "userId", "updatedAt")
+           select $2, $3, $1, now() where not exists (select 1 from auth.account where "userId" = $1 and "providerId" = $3 and "accountId" = $2)`,
+          [id, who.subject, `oidc:${who.issuer}`],
+        );
+        return id;
+      });
+      if (!user) return refuse("forbidden", "this account can't sign in here");
+      const r = await auth.api.oidcSession({ body: { user }, returnHeaders: true });
+      return { cookie: cookiesOf(r.headers) };
+    },
+
+    oauth: (origin: string) => ({ handler: (req: Request): Promise<Response> => oauthFor(origin).handler(req) }),
+
+    // The MCP clients the user allowed: one per consent, with when it last got a token.
+    async mcpClients(user: UserId): Promise<{ id: string; client: string; name: string; lastUsed: string | null }[]> {
+      const { rows } = await store.pool.query(
+        `select g.id, g."clientId" as client, coalesce(c.name, g."clientId") as name,
+           (select max(t."createdAt") from auth.oauth_access_token t where t."userId" = g."userId" and t."clientId" = g."clientId") as last_used
+         from auth.oauth_consent g left join auth.oauth_client c on c."clientId" = g."clientId" where g."userId" = $1 order by g."createdAt"`,
+        [user],
+      );
+      return rows.map((r) => ClientRow.parse(r)).map((r) => ({ id: r.id, client: r.client, name: r.name, lastUsed: r.last_used?.toISOString() ?? null }));
+    },
+
+    // Its tokens end at once and the client must ask again.
+    async revokeMcpClient(user: UserId, id: string): Promise<boolean> {
+      if (!z.uuid().safeParse(id).success) return false;
+      return store.tx(async (tx) => {
+        const { rows } = await tx.query(`delete from auth.oauth_consent where id = $1 and "userId" = $2 returning "clientId"`, [id, user]);
+        if (!rows[0]) return false;
+        await tx.query(`delete from auth.oauth_access_token where "userId" = $1 and "clientId" = $2`, [user, rows[0].clientId]);
+        await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1 and "clientId" = $2`, [user, rows[0].clientId]);
+        return true;
+      });
+    },
+
+    // An opaque access token (stored as Better Auth's sha256 base64url hash) for exactly this resource, unrevoked,
+    // unexpired, whose user is still a live owner. A sender-bound token (DPoP) needs a proof this bearer-only door can't check.
+    async bearer(token: string, resource: string): Promise<{ user: UserId; ws: WorkspaceId; client: string } | undefined> {
+      const { rows } = await store.pool.query(
+        `select t."userId" as user, u.workspace_id as workspace, t."clientId" as client from auth.oauth_access_token t join core.users u on u.id = t."userId"
+         where t.token = $1 and t.revoked is null and t."expiresAt" > now() and t.resources @> jsonb_build_array($2::text) and u.role = 'owner'
+           and (t.confirmation is null or t.confirmation = 'null'::jsonb)`,
+        [sha256url(token), resource],
+      );
+      if (!rows[0]) return undefined;
+      const g = GrantRow.parse(rows[0]);
+      return (await userRow(g.user))?.live ? { user: g.user, ws: g.workspace, client: g.client } : undefined;
     },
 
     async pairCode(s: Session): Promise<string> {
@@ -198,3 +320,4 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     readSandboxToken: (token: string): { id: SandboxId; gen: number } | undefined => boxes.read(token),
   };
 }
+export { cookieValue, createOidc, type Oidc, type OidcRefusal, type OidcSettings } from "./oidc.ts";

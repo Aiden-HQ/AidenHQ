@@ -1,0 +1,40 @@
+import type { Http, HttpOptions } from "../http/index.ts";
+import { authRoutes, type AuthDeps } from "./auth-routes.ts";
+import { SECURITY_HEADERS, serveBoard } from "./http.ts";
+import type { AnyRoute } from "./route.ts";
+
+export type BoardMountDeps = Omit<AuthDeps, "origin"> & {
+  // The board's public origin (the https name, or http://localhost:3121 in local exposure); absent, the listener's own.
+  origin?: string;
+  // Every other task's routes, beside sign-in's.
+  routes?: AnyRoute[];
+};
+
+// A task attachment: 25 MiB decoded, sent base64 inside JSON (4/3 of it, plus the fields).
+const UPLOADS = { path: /^\/api\/tasks\/[^/]+\/attachments$/, maxBytes: 34 * 1024 * 1024 };
+// Above their own deadlines: `ask` waits up to 50 s and a page's tool 60 s (through /mcp or the page route), a search's
+// query embedding 30 s, and the OIDC provider's discovery and code exchange openid-client's 30 s.
+const SLOW = [
+  { path: /^\/mcp$/, seconds: 90 },
+  { path: /^\/api\/pages\//, seconds: 90 },
+  { path: /^\/api\/search$/, seconds: 45 },
+  { path: /^\/(?:api\/sign-in\/oidc|auth\/oidc\/callback)$/, seconds: 45 },
+];
+
+/** The listener options the Board needs: its upload bound, its slow paths and its headers on static files. */
+export function boardListen(o: HttpOptions): HttpOptions {
+  return { ...o, largeBodies: [UPLOADS, ...(o.largeBodies ?? [])], slowPaths: [...SLOW, ...(o.slowPaths ?? [])], headers: { ...SECURITY_HEADERS, ...o.headers } };
+}
+
+/** The Board on the kernel's one listener: the API, the owner MCP's OAuth server and OIDC answer what no route took. */
+export function mountBoard(http: Http, d: BoardMountDeps): void {
+  const origin = d.origin ?? http.url;
+  const auth = authRoutes({ ...d, origin: () => origin });
+  const seen = new Set<string>();
+  for (const r of [...auth.routes, ...(d.routes ?? [])]) {
+    const k = `${r.method} ${r.path}`;
+    if (seen.has(k)) throw new Error(`board: ${k} is served twice`);
+    seen.add(k);
+  }
+  http.catchAll(serveBoard({ identity: d.identity, ws: d.ws, origin: () => origin, closed: auth.closed }, [...auth.routes, ...(d.routes ?? [])]));
+}

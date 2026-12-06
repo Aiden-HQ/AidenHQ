@@ -132,6 +132,14 @@ export function moduleScope(module: string, modules: ModuleFacts[], catalog: Cat
   };
 }
 
+export type LoginPolicy = { oidc: boolean; issuer: string | undefined; ownerSubject: string | undefined; requireMfa: boolean };
+/** The board's sign-in policy from its rows, read in the transaction that issues a session. */
+export async function loginIn(tx: Tx, ws: WorkspaceId, catalog: Catalog): Promise<LoginPolicy> {
+  const str = async (key: string) => z.string().min(1).optional().catch(undefined).parse(await valueIn(tx, ws, key, catalog));
+  const oidc = (await valueIn(tx, ws, "login", catalog)) === "oidc";
+  return { oidc, issuer: await str("oidc_issuer"), ownerSubject: await str("oidc_owner_subject"), requireMfa: (await valueIn(tx, ws, "oidc_require_mfa", catalog)) !== false };
+}
+
 /** The agent signature template, live. */
 export const signatureOf = (view: SettingsView, ws: WorkspaceId, fallback: string): string =>
   z.string().refine((t) => t.trim().length > 0).catch(fallback).parse(view.get(ws, "agent_signature"));
