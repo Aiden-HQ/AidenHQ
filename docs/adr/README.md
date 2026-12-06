@@ -25,3 +25,4 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0016](0016-agent-loop.md) One owned loop for agents and owner chat
 - [0017](0017-sources-runner.md) One kernel-owned source runner, one transaction per page
 - [0018](0018-settings-authority-and-autonomy.md) Settings authority and autonomy ride the write record
+- [0019](0019-signed-write-executor.md) One signed write executor, the kernel's MCP client and the tool catalog

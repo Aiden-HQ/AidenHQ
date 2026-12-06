@@ -4,7 +4,8 @@ export type Json = null | boolean | number | string | Json[] | { [k: string]: Js
 
 // What module code can reach: every function is a host call the kernel checks against the live call it runs under.
 export type HostApi = {
-  call: { id: CallId; ref?: AttemptRef; bound?: Bound; signal: AbortSignal; deadline(): number };
+  // `effectKey`: set when the kernel's executor runs this module's own write tool.
+  call: { id: CallId; ref?: AttemptRef; bound?: Bound; effectKey?: string; signal: AbortSignal; deadline(): number };
   db: {
     query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[]; rowCount: number }>;
     tx<T>(fn: (q: { query: HostApi["db"]["query"] }) => Promise<T>): Promise<T>;

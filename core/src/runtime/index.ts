@@ -29,7 +29,7 @@ type CoreDeps = {
   http?: { port: number; hostname?: string };
   // Tool ports for a build without the module host; absent, no tools are wired.
   tools?: ToolPorts;
-  // The vendor side of every write; absent, a write fails as unwired.
+  // The vendor side of every write; absent, the module host's executor, else a write fails as unwired.
   executor?: Executor;
   // The reviewer of destructive writes; absent, each escalates to the owner.
   review?: ReviewHook;
@@ -124,7 +124,7 @@ export async function startCore(
     read: (ref, c) => (c.connection === CORE_CONNECTION ? settings.tools.read(ref, c) : hostTools ? hostTools.read(ref, c) : Promise.resolve({ kind: "refused", code: "not_wired", why: "no module host serves reads in this build" })),
     ...(hostTools?.render ? { render: (ref, c) => (c.connection === CORE_CONNECTION || !hostTools.render ? Promise.resolve({ rendered: undefined }) : hostTools.render(ref, c)) } : {}),
   };
-  const vendor = deps.executor ?? unwired;
+  const vendor = deps.executor ?? host?.executor ?? unwired;
   const executor: Executor = {
     execute: (w) => (w.connection === CORE_CONNECTION ? settings.executor.execute(w) : vendor.execute(w)),
     status: (w) => (w.connection === CORE_CONNECTION ? (settings.executor.status?.(w) ?? Promise.resolve("unknown")) : (vendor.status?.(w) ?? Promise.resolve("unknown"))),

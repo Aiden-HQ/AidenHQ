@@ -14,7 +14,7 @@ export type NetPolicy = {
   // A pinned request: the same check is the socket's lookup.
   // `timeoutMs` bounds the whole exchange, not just a quiet socket; `signal` ends it early. With `onData` the body
   // streams to it (an SSE stream) instead of being collected, and `onResponse` hears the status first.
-  request(url: URL, o: { method: string; headers: Record<string, string>; body?: Buffer; timeoutMs: number; maxBytes: number; onData?(chunk: string): void; onResponse?(status: number): void; signal?: AbortSignal }): Promise<{ status: number; headers: Record<string, string>; body: Buffer }>;
+  request(url: URL, o: { method: string; headers: Record<string, string>; body?: Buffer; timeoutMs: number; maxBytes: number; onData?(chunk: string): void; onResponse?(status: number, headers: Record<string, string>): void; onConnect?(): void; signal?: AbortSignal }): Promise<{ status: number; headers: Record<string, string>; body: Buffer }>;
 };
 
 // The address a socket would really reach: an IPv4-mapped IPv6 address (in any spelling) checks as its IPv4 address.
@@ -33,6 +33,12 @@ function canonical(ip: string): { address: string; family: "ipv4" | "ipv6" } | u
 
 // `allow` holds exact `address:port` pairs (a test's fake vendor on loopback); nothing else is exempt. `lookup` replaces
 // DNS (a test's names).
+const headersOf = (h: http.IncomingHttpHeaders): Record<string, string> => {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(h)) if (v !== undefined) out[k] = Array.isArray(v) ? v.join(", ") : v;
+  return out;
+};
+
 export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<LookupAddress[]>; allowHttp?: boolean } = {}): NetPolicy {
   const base = new BlockList();
   for (const [net, prefix] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16], ["224.0.0.0", 4], ["240.0.0.0", 4]] as const) base.addSubnet(net, prefix, "ipv4");
@@ -66,6 +72,7 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
       const literal = url.hostname.replace(/^\[|\]$/g, "");
       if (isIP(literal) && blocked(literal, port)) return Promise.reject(new Error(`refused ${literal}: it is a private, local or metadata address`));
       return new Promise((done, fail) => {
+        let response: http.IncomingMessage | undefined;
         const req = lib.request(
           url,
           {
@@ -78,9 +85,10 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
               ),
           },
           (res) => {
+            response = res;
             const parts: Buffer[] = [];
             let size = 0;
-            r.onResponse?.(res.statusCode ?? 0);
+            r.onResponse?.(res.statusCode ?? 0, headersOf(res.headers));
             // Streamed text is decoded across chunks, so a character split between two packets arrives whole.
             const text = new TextDecoder("utf-8");
             res.on("data", (c: Buffer) => {
@@ -95,14 +103,22 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
             res.on("end", () => {
               const rest = r.onData ? text.decode() : "";
               if (rest) r.onData?.(rest);
-              const headers: Record<string, string> = {};
-              for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) headers[k] = Array.isArray(v) ? v.join(", ") : v;
-              done({ status: res.statusCode ?? 0, headers, body: Buffer.concat(parts) });
+              done({ status: res.statusCode ?? 0, headers: headersOf(res.headers), body: Buffer.concat(parts) });
             });
             res.on("error", fail);
           },
         );
-        r.signal?.addEventListener("abort", () => req.destroy(new Error("the call ended")));
+        // Once the socket is connected the request may reach the server: a caller deciding whether a write left needs that.
+        if (r.onConnect) {
+          const connected = r.onConnect;
+          req.on("socket", (sock) => {
+            if (!sock.connecting) connected();
+            else sock.once("connect", connected);
+          });
+        }
+        // Once a response has begun it is the response that ends: Bun reports destroying a request whose response has
+        // already arrived as an unhandled error.
+        r.signal?.addEventListener("abort", () => (response ?? req).destroy(new Error("the call ended")));
         const timer = setTimeout(() => req.destroy(new Error("the request ran past the call's deadline")), r.timeoutMs);
         req.on("close", () => clearTimeout(timer));
         req.on("error", fail);
