@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createIdentity } from "../../src/identity/index.ts";
-import { netPolicy, resolveRoute, SIGNIN_LOOPBACK, type RouteInput } from "../../src/modhost/index.ts";
+import { netPolicy, reportStatus, resolveRoute, SIGNIN_LOOPBACK, type RouteInput } from "../../src/modhost/index.ts";
 import { oauthServer } from "../fakes/oauth-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -290,6 +290,30 @@ test("a shipped public client signs in by device, and a sibling connection sends
   expect(await (await s.post("/c/sgn-public/auth/disconnect", { account: "default" })).json()).toEqual({ ok: true });
   expect(await s.status("sgn-borrow")).toEqual({ status: "needs_connect", problem: null });
   expect(await s.w.host.credentials.get("sgn-borrow")).toBeUndefined();
+});
+
+test("a shared sign-in's status waits for a row another report holds instead of deadlocking on the event head", async () => {
+  const s = await setup();
+  const ws = s.w.ws;
+  let release = () => {};
+  const released = new Promise<void>((r) => (release = r));
+  let locked = () => {};
+  const isLocked = new Promise<void>((r) => (locked = r));
+  // Another report holds the lender's row (after the borrower in name order), then appends its own event.
+  const other = s.w.core.store.tx(async (tx) => {
+    await tx.query("select 1 from core.connections where workspace_id = $1 and name = 'sgn-public' for update", [ws]);
+    locked();
+    await released;
+    await reportStatus(tx, ws, "sgn-public", { status: "problem", problem: "a racing check" });
+  });
+  await isLocked;
+  const shared = s.w.host.credentials.setStatus("sgn-public", "connected");
+  // The shared report is now waiting on the lender's row; it must not hold the event head while it waits.
+  await Bun.sleep(300);
+  release();
+  await Promise.all([other, shared]);
+  expect(await s.status("sgn-borrow")).toEqual({ status: "connected", problem: null });
+  expect(await s.status("sgn-public")).toEqual({ status: "connected", problem: null });
 });
 
 test("a device endpoint found only in OpenID metadata, past a catch-all page, signs in", async () => {

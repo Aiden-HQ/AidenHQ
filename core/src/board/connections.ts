@@ -104,16 +104,20 @@ async function joined(tx: Tx, ws: WorkspaceId, decls: ConnectionDecl[]): Promise
   return rows.map((r) => ({ name: z.string().parse(r.name), row: Row.parse(r), bulk: z.boolean().parse(r.bulk_ingest), decl: decls.find((d) => d.name === r.name) }));
 }
 
+// The provider the `model_provider` setting selects to run the agents.
+const activeProvider = async (settings: Pick<Settings, "read">, ws: WorkspaceId) => z.string().catch("openrouter").parse((await settings.read(ws, [{ kind: "setting", key: "model_provider" }]))[0]?.value);
+
 /**
- * Home's Get started facts read from the connection rows: the model is ready when any model provider is connected, the
- * sources are the connected connections, and reach is the connected ones among `reach` (the owner-channel connections).
+ * Home's Get started facts read from the connection rows: the model is ready when the selected model provider is
+ * connected, the sources are the connected connections, and reach is the connected ones among `reach` (the
+ * owner-channel connections).
  */
-export function connectionStatusPort(store: Store, o: { reach?: (ws: WorkspaceId) => string[] } = {}): StatusPort {
+export function connectionStatusPort(store: Store, settings: Pick<Settings, "read">, o: { reach?: (ws: WorkspaceId) => string[] } = {}): StatusPort {
   return {
     async facts(ws): Promise<StatusFacts> {
       const { rows } = await store.pool.query("select name, status from core.connections where workspace_id = $1", [ws]);
       const on = rows.filter((r) => r.status === "connected").map((r) => z.string().parse(r.name));
-      const model = PROVIDER_CONNECTIONS.some((p) => on.includes(p));
+      const model = on.includes(await activeProvider(settings, ws));
       const transports = (o.reach?.(ws) ?? []).filter((n) => on.includes(n));
       return { model: { ready: model, state: model ? "ready" : "auth" }, reach: { set: transports.length > 0, transports }, connected: on.filter((n) => !isProvider(n)) };
     },
@@ -180,7 +184,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const ds = decls(ctx.ws);
       const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
       const mine = rows.filter((j) => !isProvider(j.name));
-      const active = z.string().catch("openrouter").parse((await d.settings.read(ctx.ws, [{ kind: "setting", key: "model_provider" }]))[0]?.value);
+      const active = await activeProvider(d.settings, ctx.ws);
       return {
         tiles: mine.filter((j) => !j.decl?.added).map(tile),
         added: mine.filter((j) => j.decl?.added).map(tile),

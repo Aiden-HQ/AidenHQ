@@ -81,7 +81,8 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       work: p.work,
       ports: {
         search,
-        status: connectionStatusPort(store),
+        // Reach is set by a connected owner channel: a loaded module's connection that declares `channel`.
+        status: connectionStatusPort(store, settings, { reach: () => (m ? [...m.registry.modules.values()].flatMap((x) => Object.entries(x.manifest.connections ?? {}).flatMap(([n, c]) => (c.channel ? [n] : []))) : []) }),
         afterSetup: {
           async runAfterSetup(tx, ws) {
             await runAfterSetup({ ...p.work, tx, ws });

@@ -1,6 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { world } from "../fixture.ts";
 import { hostWorld } from "../modhost-world.ts";
 
@@ -73,4 +76,47 @@ test("with the module host, 3a's sign-in routes and the Board answer on the same
   const session = await fetch(`${http.url}/api/session`);
   expect(session.status).toBe(401);
   expect(await session.json()).not.toHaveProperty("kind");
+});
+
+test("Get started reads reach from a loaded owner channel and the model step from the selected provider", async () => {
+  // A module whose connection declares `channel`: the owner channel. Needing no sign-in, it loads connected.
+  const root = mkdtempSync(join(tmpdir(), "ahq-reach-"));
+  mkdirSync(join(root, "chan"));
+  writeFileSync(
+    join(root, "chan", "manifest.yaml"),
+    `protocol: 2
+name: chan
+title: Owner channel
+description: Tells the owner things.
+connections:
+  chan_bot:
+    transport: { kind: http, base: "https://chan.example.com", auth: none }
+    tools: { read: [], write: [send_notice] }
+    sends: { send_notice: { none: notices to the owner } }
+    channel: { send: send_notice }
+`,
+  );
+  const h = await hostWorld({ withBoard: true, dirs: { official: root } });
+  cleanups.push(() => h.close());
+  const http = h.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  await h.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [h.ownerId]));
+  if (typeof (await h.core.identity.signUpOwner(h.ws, owner)) !== "string") throw new Error("sign-up failed");
+  const enrolled = await h.core.identity.enrollTotp(owner);
+  if (!("uri" in enrolled)) throw new Error(enrolled.why);
+  const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
+  const signed = await fetch(`${http.url}/api/sign-in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp }) });
+  const cookie = signed.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
+  const started = async () => {
+    const body = (await (await fetch(`${http.url}/api/home`, { headers: { cookie } })).json()) as { getStarted: { steps: { id: string; state: string }[]; reach: unknown } };
+    return { steps: Object.fromEntries(body.getStarted.steps.map((s) => [s.id, s.state])), reach: body.getStarted.reach };
+  };
+  const connect = (name: string) => h.db.owner.tx((tx) => tx.query("update core.connections set status = 'connected' where workspace_id = $1 and name = $2", [h.ws, name]));
+
+  expect(await started()).toMatchObject({ steps: { reach: "done" }, reach: { set: true, transports: ["chan_bot"] } });
+  // Another provider connected is not the one the agents run on (openrouter, the default).
+  await connect("claude");
+  expect((await started()).steps.model).toBe("todo");
+  await connect("openrouter");
+  expect((await started()).steps.model).toBe("done");
 });
