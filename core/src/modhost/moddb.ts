@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
 import type { WorkspaceId } from "../kinds/index.ts";
-import type { Store } from "../store/index.ts";
+import { loginPool as storeLogin, type Store } from "../store/index.ts";
 import type { LoadedModule } from "./registry.ts";
 
 export type Vault = { get(name: string): string | undefined; put(name: string, value: string): void };
@@ -84,25 +84,7 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
     }
     return p;
   };
-  // DATABASE_URL with only the login replaced: its host, TLS and other parameters stay as pg parses them, and a `user`,
-  // `password` or `options` parameter that could override the login is removed.
-  const urlFor = (user: string, pass: string) => {
-    const url = new URL(o.databaseUrl);
-    url.username = user;
-    url.password = pass;
-    for (const k of ["user", "password", "options"]) url.searchParams.delete(k);
-    return url.toString();
-  };
-  const loginPool = async (user: string, pass: string, max: number) => {
-    const pool = new pg.Pool({ connectionString: urlFor(user, pass), max });
-    pool.on("error", (err) => console.error(`modhost: ${user} database connection failed`, err.message));
-    const who = await pool.query("select current_user as u");
-    if (who.rows[0]?.u !== user) {
-      await pool.end();
-      throw new Error(`the module's database login came up as ${String(who.rows[0]?.u)}, not ${user}`);
-    }
-    return pool;
-  };
+  const loginPool = (user: string, pass: string, max: number) => storeLogin(o.databaseUrl, user, pass, max);
   const poolOf = (module: string) => {
     const p = pools.get(module);
     if (!p) throw new Error(`module ${module} has no database`);
