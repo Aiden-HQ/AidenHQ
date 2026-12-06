@@ -11,6 +11,14 @@ ARG PRIMER_SHA
 ADD --keep-git-dir=false https://github.com/maxsam4/primer.git#${PRIMER_SHA} /src
 WORKDIR /src
 RUN corepack enable
+# Force the two vulnerable transitive deps of the @primer/api deploy to their fixed releases. The upstream lockfile is
+# frozen, so the versions are pinned in the workspace before it resolves; minimumReleaseAgeExclude lifts the 14-day gate
+# for these two security fixes (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f, GHSA-hrxw-jjj6-2g2j).
+RUN sed -i \
+      -e "s|^overrides:\$|overrides:\n  cross-spawn: '7.1.1'\n  dompurify: '3.5.0'|" \
+      -e "s|^minimumReleaseAgeExclude: \[\]\$|minimumReleaseAgeExclude:\n  - cross-spawn\n  - dompurify|" \
+      pnpm-workspace.yaml
+RUN pnpm install --lockfile-only --ignore-scripts
 RUN pnpm install --frozen-lockfile --ignore-scripts
 RUN pnpm --filter @polygonlabs/primer-api-types --filter @primer/web --filter @primer/api run build
 RUN pnpm --filter @primer/api deploy --prod --legacy /out/api \
