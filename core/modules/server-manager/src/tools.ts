@@ -1,0 +1,251 @@
+// Server manager's tools. Reads: config, status, check (live, over the service) and due (what the schedule says to run now). One
+// destructive tool, `maintenance_run`, runs a patch or a reboot through the service's fixed steps; the owner's own writes re-pin a host
+// key and set or clear a named private key, which go straight to the service and are never stored here.
+import { createHash, randomUUID } from "node:crypto";
+import type { HostApi } from "@aidenhq/core-sdk";
+import { inWindow } from "../service/src/clock.ts";
+import { DEFAULTS, MACHINE_FIELDS, type Machine } from "../service/src/config.ts";
+import { dueFor } from "./schedule.ts";
+import { expired, rebootDue } from "./reboots.ts";
+import { fleet, ok, svc } from "./service.ts";
+import * as db from "./store.ts";
+import { isMap, type Row } from "./store.ts";
+
+const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+const arg = (input: unknown, k: string): unknown => (isMap(input) ? input[k] : undefined);
+
+/** How long `maintenance_run` waits for the service before it answers "still running": the call's own bound, less a margin. */
+const WAIT_MARGIN_MS = 15_000;
+const POLL_MS = 2_000;
+
+export function summaryOf(m: Machine): string {
+  const every = m.security_minutes >= 60 && m.security_minutes % 60 === 0 ? `${m.security_minutes / 60}h` : `${m.security_minutes}m`;
+  const reboot = m.reboot_policy === "auto" ? "reboots in its quiet window" : "asks before rebooting";
+  const on = m.enabled ? `checks every ${every}` : "is off";
+  return `${on}; weekly pass ${m.weekly_day} ${m.weekly_time}; ${reboot} (${m.quiet_start}–${m.quiet_end}); key "${m.key}".`;
+}
+
+/** The owner's own actions come from the owner's session, never an agent's attempt: a call that carries an attempt is refused, whoever it names. */
+function ownerOnly(ctx: HostApi): void {
+  if (ctx.call.ref) throw new Error("this action is the owner's: it is taken from the Servers page, and no agent may take it");
+}
+
+/** One machine's live check, recorded as its status row. Failure is a result, never a throw. */
+async function checkOne(ctx: HostApi, m: Machine, refresh: boolean): Promise<Row> {
+  const r = ok(await svc(ctx, "POST", "/check", { name: m.name, refresh }), `checking ${m.name}`);
+  const row = isMap(r.row) ? r.row : { name: m.name, state: "failed" };
+  const plan = isMap(r.plan) ? r.plan : null;
+  const reboot = isMap(r.reboot) ? r.reboot : null;
+  await db.putStatus(ctx.db.query, { machine: m.name, row, plan, reboot, fingerprint: str(r.fingerprint) ?? null });
+  return r;
+}
+
+function shown(m: Machine, r: Row): Row {
+  const row = isMap(r.row) ? r.row : {};
+  const base = { name: m.name, state: row.state, distro: row.distro, pending: row.pending, security: row.security, reboot_needed: row.reboot_needed, disk: row.disk, last_check: row.updated_at };
+  if (r.ok !== true) return { ...base, detail: r.detail };
+  const readout = isMap(r.readout) ? r.readout : {};
+  return {
+    ...base, services: readout.services, fingerprint: r.fingerprint ?? null, first_pinned: r.first_pinned === true, security_note: readout.security_note,
+    unattended_upgrades: readout.unattended_upgrades, holds: readout.holds, plan: r.plan, reboot: r.reboot,
+  };
+}
+
+/** Folds the outcome of every run the service has finished into its row, and the pending reboot and slot it concerns. */
+async function settle(ctx: HostApi, run: db.RunRow, outcome: Row): Promise<void> {
+  const q = ctx.db.query;
+  await db.finishRun(q, run.id, "done", outcome);
+  const machine = run.machine;
+  const pending = str(outcome.pending_id);
+  if (run.action === "reboot" && outcome.ok === true) await db.dropPending(q, machine);
+  else if (pending && (outcome.ok === true || outcome.refused === "deferred")) await db.notePending(q, machine, pending, str(outcome.fingerprint) ?? null);
+  if (run.slot) {
+    const [kind, slot] = run.slot.split("|");
+    if (kind && slot) await db.finishSlot(q, { machine, kind, slot }, outcome.ok === true, str(outcome.text)?.split("\n")[0] ?? "run finished");
+  }
+}
+
+/** Asks the service about every run still marked running and records the ones that finished. */
+async function syncRuns(ctx: HostApi): Promise<void> {
+  for (const run of await db.runningRuns(ctx.db.query)) {
+    const r = await svc(ctx, "GET", `/runs/${run.id}`);
+    if (r.body.state === "done" && isMap(r.body.outcome)) await settle(ctx, run, r.body.outcome);
+    else if (r.body.state === "interrupted" || r.status === 404) await db.finishRun(ctx.db.query, run.id, "interrupted", null);
+  }
+}
+
+const config = async (_input: unknown, ctx: HostApi): Promise<Row> => {
+  const f = await fleet(ctx);
+  return {
+    machines: f.machines.map((m) => ({
+      name: m.name,
+      set: Object.fromEntries(Object.entries(m).filter(([k, v]) => k !== "name" && !(k in DEFAULTS && Reflect.get(DEFAULTS, k) === v))),
+      effective: m,
+      summary: summaryOf(m),
+      key_set: f.keys.includes(m.key),
+    })),
+    defaults: DEFAULTS,
+    fields: [...MACHINE_FIELDS],
+    problems: f.problems,
+    keys: f.keys,
+    time_zone: f.timeZone,
+  };
+};
+
+const status = async (_input: unknown, ctx: HostApi): Promise<Row> => {
+  await syncRuns(ctx);
+  const f = await fleet(ctx);
+  await db.retireStatus(ctx.db.query, f.machines.map((m) => m.name));
+  const rows = new Map((await db.allStatus(ctx.db.query)).map((e) => [e.machine, e]));
+  const runs = new Map((await db.lastRuns(ctx.db.query)).map((r) => [r.machine, r]));
+  return {
+    servers: f.machines.map((m) => {
+      const e = rows.get(m.name);
+      const r = e?.row ?? {};
+      const run = runs.get(m.name);
+      return {
+        name: m.name, enabled: m.enabled, distro: r.distro ?? null, state: r.state ?? (m.enabled ? "not checked yet" : "off"), pending: r.pending ?? null, security: r.security ?? null,
+        security_known: r.security_known ?? null, reboot_needed: r.reboot_needed ?? null, disk: r.disk ?? null, last_check: r.updated_at ?? null,
+        ...(r.fingerprint ? { fingerprint: r.fingerprint } : {}),
+        last_run: run ? { action: run.action, mode: run.mode, state: run.state, ok: run.outcome?.ok ?? null, finished_at: run.finished_at, text: str(run.outcome?.text)?.slice(0, 1500) ?? null } : null,
+      };
+    }),
+  };
+};
+
+const check = async (input: unknown, ctx: HostApi): Promise<Row> => {
+  const name = str(arg(input, "name"));
+  const f = await fleet(ctx);
+  const list = f.machines.filter((m) => m.enabled && (!name || m.name === name));
+  if (name && !list.length) return { problem: `no enabled machine called ${name}` };
+  const checked: Row[] = [];
+  for (const m of list) checked.push(shown(m, await checkOne(ctx, m, false)));
+  return { checked };
+};
+
+// What the schedule says to do now, as items the agent acts on. Each due slot is written before it is offered and finished after its run.
+const due = async (_input: unknown, ctx: HostApi): Promise<Row> => {
+  const q = ctx.db.query;
+  await syncRuns(ctx);
+  await db.tidySlots(q);
+  const f = await fleet(ctx);
+  const now = new Date();
+  const items: Row[] = [];
+  const notes: string[] = [];
+  for (const m of f.machines) {
+    if (!m.enabled) continue;
+    await db.markSeen(q, m.name);
+    const slot = dueFor(m, now, f.timeZone, await db.slotsOf(q, m.name));
+    if (slot && (await db.startSlot(q, slot))) {
+      const prior = (await db.allStatus(q)).find((e) => e.machine === m.name)?.row.state;
+      const r = await checkOne(ctx, m, true);
+      const row = isMap(r.row) ? r.row : {};
+      if (r.ok !== true) {
+        // A weekly pass is tried again next tick; an hourly slot just waits for the next. A new failure is told once.
+        if (slot.kind === "full") await db.releaseSlot(q, slot);
+        else await db.finishSlot(q, slot, false, `check failed: ${String(row.state)}`);
+        if (prior !== row.state) notes.push(`${m.name}: the scheduled check failed (${String(row.state)}): ${String(r.detail ?? "").slice(0, 300)}`);
+      } else {
+        const readout = isMap(r.readout) ? r.readout : {};
+        const planned = isMap(r.plan) ? r.plan[slot.kind] : undefined;
+        const plan: Row = isMap(planned) ? planned : {};
+        const count = typeof plan.count === "number" ? plan.count : 0;
+        const inWin = inWindow(m.quiet_start, m.quiet_end, now, f.timeZone);
+        const why = !count ? "nothing to install"
+          : readout.unattended_upgrades === true ? "unattended-upgrades patches this host"
+          : slot.kind === "security" && !inWin ? `${count} security update(s) wait for the quiet window`
+          : "";
+        if (why) await db.finishSlot(q, slot, true, `checked: ${why}`);
+        else items.push({ action: "maintenance_run", machine: m.name, run: { machine: m.name, action: "patch", mode: slot.kind, hash: plan.hash, fingerprint: r.fingerprint ?? undefined, slot: `${slot.kind}|${slot.slot}` }, count });
+      }
+    }
+    const p = await db.pendingReboot(q, m.name);
+    if (!p) continue;
+    if (expired(p, now)) {
+      await db.dropPending(q, m.name);
+      notes.push(`${m.name}: a pending reboot noted ${p.noted_at.toISOString()} is older than 12 hours and was dropped, not held.`);
+    } else if (!p.offered && m.reboot_policy === "ask") {
+      await db.markOffered(q, m.name);
+      notes.push(`${m.name}: a reboot is pending and this machine asks before it reboots: tell the owner, and run it only when he says so.`);
+    } else {
+      const id = rebootDue(m, p, now, f.timeZone);
+      if (id) {
+        await db.markOffered(q, m.name);
+        items.push({ action: "maintenance_run", machine: m.name, run: { machine: m.name, action: "reboot", pending_id: id, ...(p.fingerprint ? { fingerprint: p.fingerprint } : {}) } });
+      }
+    }
+  }
+  return { due: items, notes, time_zone: f.timeZone };
+};
+
+const maintenanceRun = async (input: unknown, ctx: HostApi): Promise<Row> => {
+  const machine = str(arg(input, "machine"));
+  const action = arg(input, "action");
+  const mode = str(arg(input, "mode"));
+  if (!machine) throw new Error("machine names the server");
+  if (action !== "patch" && action !== "reboot") throw new Error("action is patch or reboot");
+  const slot = str(arg(input, "slot")) ?? null;
+  const q = ctx.db.query;
+  // The run's identity is the write's effect key: asked again after a restart it is the same run, never a second one.
+  const id = createHash("sha256").update(ctx.call.effectKey ?? randomUUID()).digest("hex").slice(0, 32);
+  const body = {
+    id, machine, action,
+    ...(action === "patch" ? { mode } : {}),
+    ...(str(arg(input, "hash")) ? { hash: str(arg(input, "hash")) } : {}),
+    ...(str(arg(input, "fingerprint")) ? { fingerprint: str(arg(input, "fingerprint")) } : {}),
+    ...(str(arg(input, "pending_id")) ? { pending_id: str(arg(input, "pending_id")) } : {}),
+  };
+  await db.putRun(q, { id, machine, action, mode: action === "patch" ? (mode ?? null) : null, slot });
+  let r = ok(await svc(ctx, "POST", "/runs", body), `starting the ${action} on ${machine}`);
+  const pollBound = ctx.call.deadline() - WAIT_MARGIN_MS;
+  while (r.state === "running" && Date.now() + POLL_MS < pollBound) {
+    await new Promise((done) => setTimeout(done, POLL_MS));
+    r = ok(await svc(ctx, "GET", `/runs/${id}`), `reading the run on ${machine}`);
+  }
+  const run = await db.getRun(q, id);
+  if (r.state === "done" && isMap(r.outcome) && run) {
+    await settle(ctx, run, r.outcome);
+    return r.outcome;
+  }
+  if (r.state === "interrupted" && run) await db.finishRun(q, id, "interrupted", null);
+  return { ok: false, state: r.state, machine, action, text: r.state === "interrupted" ? `${machine}: the run was cut off before it finished (the service restarted); check the machine before asking again.` : `${machine}: the ${action} is still running; server_manager_status shows its outcome when it finishes.` };
+};
+
+const hostKeyReset = async (input: unknown, ctx: HostApi): Promise<Row> => {
+  ownerOnly(ctx);
+  const machine = str(arg(input, "machine"));
+  const fingerprint = str(arg(input, "fingerprint"));
+  if (!machine || !fingerprint) throw new Error("machine and fingerprint are both needed");
+  const r = ok(await svc(ctx, "POST", "/repin", { machine, fingerprint }), `re-pinning ${machine}`);
+  await db.markPinned(ctx.db.query, machine);
+  return { machine, repinned: r.fingerprint, note: "The next check reads the host over this pin." };
+};
+
+const keySet = async (input: unknown, ctx: HostApi): Promise<Row> => {
+  ownerOnly(ctx);
+  const key = str(arg(input, "key"));
+  const value = str(arg(input, "private_key"));
+  if (!key || !value) throw new Error("key (its name) and private_key are both needed");
+  // The value goes straight to the service's key file: it is not stored, logged or returned here.
+  ok(await svc(ctx, "PUT", `/keys/${encodeURIComponent(key)}`, value), `setting the key ${key}`);
+  return { key, set: true };
+};
+
+const keyClear = async (input: unknown, ctx: HostApi): Promise<Row> => {
+  ownerOnly(ctx);
+  const key = str(arg(input, "key"));
+  if (!key) throw new Error("key names the key to clear");
+  ok(await svc(ctx, "DELETE", `/keys/${encodeURIComponent(key)}`), `clearing the key ${key}`);
+  return { key, set: false };
+};
+
+export const serverManagerTools = {
+  server_manager_config: config,
+  server_manager_status: status,
+  server_manager_check: check,
+  server_manager_due: due,
+  maintenance_run: maintenanceRun,
+  server_manager_host_key_reset: hostKeyReset,
+  server_manager_key_set: keySet,
+  server_manager_key_clear: keyClear,
+};

@@ -109,8 +109,6 @@ export default defineModule({
         if (res.status !== 200) throw new Error(`prometheus answered ${res.status}: ${res.body.slice(0, 300)}`);
         return JSON.parse(res.body);
       },
-      // The owner's approval cards by state (what the board's /internal/metrics served from core.decisions): the kernel answers.
-      metrics: (_input, ctx) => ctx.host("decisions.counts", {}),
     },
   },
   ops: {

@@ -5,6 +5,8 @@ protocol: 2
 name: security
 title: Security
 description: Security Watch scans everything you run for known vulnerabilities and files fix tasks; the Red Teamer attacks your own apps and agents and reports what it finds, but never patches.
+requires:
+  - github
 connections:
   security:
     transport:
@@ -20,6 +22,8 @@ connections:
         # Security Watch's verdict on a finding; the Red Teamer's report of what it broke (a finding and its proof, never a patch).
         - finding_verdict
         - security_report
+        # One App Auditor step over the apps the caller lists (off while app_auditor_url is empty).
+        - security_app_audit
       destructive: []
     sends:
       security_record_scan:
@@ -28,21 +32,56 @@ connections:
         none: records a verdict in Security's own store; nothing leaves the workspace
       security_report:
         none: records a report in Security's own store; nothing leaves the workspace
+      security_app_audit:
+        none: starts or collects an audit of the fleet's own app repos and records its findings; no message leaves the workspace
+  # AppSec's App Auditor through its MCP server behind Cloudflare Access: the address and the service token's client id are
+  # settings, and the client secret is this connection's own credential (nothing in this module's code holds it).
+  app_auditor:
+    transport:
+      kind: mcp
+      url: ${settings.app_auditor_url}
+      headers:
+        cf-access-client-id: ${settings.app_auditor_cf_client_id}
+      auth:
+        header: cf-access-client-secret
+        secret: app_auditor_cf_client_secret
+    tools:
+      read:
+        - get_job_status
+        - get_findings
+      write:
+        - start_vibe_audit
+      destructive: []
+    sends:
+      start_vibe_audit:
+        none: starts an audit of one of the fleet's own repos in AppSec's tool; no message is sent to anyone
 settings:
   app_auditor_url:
     title: App Auditor address
     default: ""
     type: url
+  # The Cloudflare Access service token's client id (an identifier, not the secret): the secret is the app_auditor connection's credential.
+  app_auditor_cf_client_id:
+    title: App Auditor client id
+    default: ""
 events:
   kinds:
     - security.scan_done
 migrations: true
+setup_flows:
+  - id: app-auditor
+    label: App Auditor
+    steps:
+      - id: app_auditor_cf_client_secret
+        kind: paste
+        secret: app_auditor_cf_client_secret
 worker:
   entry: src/worker.ts
 # The scan's result is recorded as Security Watch's granted work (its own tool, listed here and nowhere in an agent's grants).
 calls:
   as: security-watch
   security: [security_record_scan]
+  app_auditor: [get_job_status, get_findings, start_vibe_audit]
 # The mirror of mod_security.findings and zerowire: tables and views are in src/source.ts.
 sources:
   security:
@@ -86,6 +125,7 @@ agents:
       security:
         - scan_status
         - finding_verdict
+        - security_app_audit
       maintainer?:
         - maintainer_config
     teammate:

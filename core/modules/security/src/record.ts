@@ -17,37 +17,40 @@ export async function knownRows(q: Query): Promise<Known[]> {
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a instanceof Date ? a.toISOString().slice(0, 10) : a) === JSON.stringify(b);
 
+const INSERT = `insert into findings (target, package, version, vuln_id, tool, finding_id, target_kind, pkg_type, purl, locations, severity, cvss, fixed_version, fix_state, aliases, title, description, url, kev, kev_added, epss, epss_percentile, last_seen, first_seen_at)
+  values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$23)`;
+
+/** One finding of `tool`: new, changed, or back from resolved moves its `seq`; a daily re-sighting and a moving EPSS score do not. Returns 1 when it wrote news. */
+export async function upsertFinding(q: Query, f: Finding, o: { tool: string; cur: Record<string, unknown> | undefined; now: Date }): Promise<number> {
+  const { tool, cur, now } = o;
+  if (!cur) {
+    await q(INSERT, [f.target, f.package, f.version, f.vuln_id, tool, f.finding_id, f.target_kind, f.pkg_type, f.purl, f.locations, f.severity, f.cvss, f.fixed_version, f.fix_state, f.aliases, f.title, f.description, f.url, f.kev, f.kev_added, f.epss, f.epss_percentile, now]);
+    return 1;
+  }
+  const material = [f.severity, f.cvss, f.fixed_version, f.fix_state, f.title, f.description, f.url, f.kev, f.kev_added, f.purl, f.pkg_type, f.target_kind, f.aliases, f.locations];
+  const before = [...MATERIAL.map((c) => cur[c]), cur.aliases, cur.locations];
+  let wrote = 0;
+  if (cur.present !== true || before.some((v, i) => !same(v, material[i]))) {
+    await q(
+      `update findings set target_kind=$5, pkg_type=$6, purl=$7, locations=$8, severity=$9, cvss=$10, fixed_version=$11, fix_state=$12, aliases=$13, title=$14, description=$15, url=$16, kev=$17, kev_added=$18,
+         present=true, resolved_at=null, resolved_reason=null, out_of_scope_reason=null, seq=nextval('seq')
+       where target=$1 and package=$2 and version=$3 and vuln_id=$4`,
+      [f.target, f.package, f.version, f.vuln_id, f.target_kind, f.pkg_type, f.purl, f.locations, f.severity, f.cvss, f.fixed_version, f.fix_state, f.aliases, f.title, f.description, f.url, f.kev, f.kev_added],
+    );
+    wrote = 1;
+  }
+  // EPSS moves daily: written outside the change check, like last_seen.
+  await q("update findings set epss=$5, epss_percentile=$6, last_seen=$7 where target=$1 and package=$2 and version=$3 and vuln_id=$4 and (epss is distinct from $5 or epss_percentile is distinct from $6 or last_seen is distinct from $7)", [f.target, f.package, f.version, f.vuln_id, f.epss, f.epss_percentile, now]);
+  return wrote;
+}
+
 async function syncTarget(q: Query, t: { target: string; findings: Finding[] }, now: Date): Promise<number> {
   let written = 0;
   const existing = new Map((await q("select * from findings where target = $1 and tool = 'grype'", [t.target])).rows.map((r) => [keyOf({ package: String(r.package), version: String(r.version), vuln_id: String(r.vuln_id) }), r]));
   const seen = new Set<string>();
   for (const f of t.findings) {
-    const k = keyOf(f);
-    seen.add(k);
-    const cur = existing.get(k);
-    const material = [f.severity, f.cvss, f.fixed_version, f.fix_state, f.title, f.description, f.url, f.kev, f.kev_added, f.purl, f.pkg_type, f.target_kind, f.aliases, f.locations];
-    if (!cur) {
-      await q(
-        `insert into findings (target, package, version, vuln_id, finding_id, target_kind, pkg_type, purl, locations, severity, cvss, fixed_version, fix_state, aliases, title, description, url, kev, kev_added, epss, epss_percentile, last_seen, first_seen_at)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$22)`,
-        [f.target, f.package, f.version, f.vuln_id, f.finding_id, f.target_kind, f.pkg_type, f.purl, f.locations, f.severity, f.cvss, f.fixed_version, f.fix_state, f.aliases, f.title, f.description, f.url, f.kev, f.kev_added, f.epss, f.epss_percentile, now],
-      );
-      written++;
-      continue;
-    }
-    const before = [...MATERIAL.map((c) => cur[c]), cur.aliases, cur.locations];
-    const revived = cur.present !== true;
-    if (revived || before.some((v, i) => !same(v, material[i]))) {
-      await q(
-        `update findings set target_kind=$5, pkg_type=$6, purl=$7, locations=$8, severity=$9, cvss=$10, fixed_version=$11, fix_state=$12, aliases=$13, title=$14, description=$15, url=$16, kev=$17, kev_added=$18,
-           present=true, resolved_at=null, resolved_reason=null, out_of_scope_reason=null, seq=nextval('seq')
-         where target=$1 and package=$2 and version=$3 and vuln_id=$4`,
-        [f.target, f.package, f.version, f.vuln_id, f.target_kind, f.pkg_type, f.purl, f.locations, f.severity, f.cvss, f.fixed_version, f.fix_state, f.aliases, f.title, f.description, f.url, f.kev, f.kev_added],
-      );
-      written++;
-    }
-    // EPSS moves daily: written outside the change check, like last_seen.
-    await q("update findings set epss=$5, epss_percentile=$6, last_seen=$7 where target=$1 and package=$2 and version=$3 and vuln_id=$4 and (epss is distinct from $5 or epss_percentile is distinct from $6 or last_seen is distinct from $7)", [f.target, f.package, f.version, f.vuln_id, f.epss, f.epss_percentile, now]);
+    seen.add(keyOf(f));
+    written += await upsertFinding(q, f, { tool: "grype", cur: existing.get(keyOf(f)), now });
   }
   for (const [k, r] of existing) {
     if (seen.has(k) || (r.present !== true && r.out_of_scope_reason === null)) continue;

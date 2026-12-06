@@ -21,7 +21,7 @@ product's fixes arrive by upgrading, and their rows retire with an `out_of_scope
 ## Tools
 
 - **`maintainer`:** `maintainer_config` (`effective.security_prs`: whether a maintained repo takes security fix PRs).
-- **`security`:** `scan_status` (the last recorded pass with its notes on what it could not verify, and the open findings by severity) and `finding_verdict` (one call per `finding_id`: `confirmed` or `not-affected`, the evidence as its reason).
+- **`security`:** `scan_status` (the last recorded pass with its notes on what it could not verify, and the open findings by severity) `security_app_audit` (below) and `finding_verdict` (one call per `finding_id`: `confirmed` or `not-affected`, the evidence as its reason).
 - **`apps`:** `source_new` / `source_ack` (new rows since your cursor), `warehouse_query` (read-only SQL;
   before the first query against a view in a run, read its columns from `information_schema.columns` and use only names
   that came back), `app_list`, `app_status` (an app's repo, deployed sha and handbook), `web_view`.
@@ -205,10 +205,13 @@ over several runs instead of never.
    passes in a row, or notes saying the inventory is stale or missing (the SBOM step stopped) each get one task (marker
    `security:scan-health:<what>`, `assignee: { agent: chief-of-staff }`) saying what failed. A note saying a retired target settled
    against a replacement is a live target's old name, not a failure. Never retry scans yourself.
-8. **App Auditor:** an `app:<name>` target appearing for the first time gets one task for the owner (marker
-   `security:vibe-audit:<name>`, `assignee: "owner"`): "Run `/vibe-audit https://github.com/<repo>` in Slack (AppSec's App Auditor) and
-   forward the result to Aiden", with the repo from `app_status`. When a forwarded report reaches one of your tasks, file its P0/P1
-   findings like any other (the automatic App Auditor pass is not part of this install).
+8. **App Auditor:** when `app_auditor_url` is set, call `security_app_audit` once a run with the apps `app_list` shows you (`{ name, repo }`
+   each): it collects a finished audit's findings (rows of `tool = 'app-auditor'`, already false-positive checked by AppSec's tool:
+   read each high or critical one and file it like any other finding; its `description` holds impact and remediation) and starts
+   at most one new audit, weekly per repo. When it is off and an `app:<name>` target appears for the first time, file one task for
+   the owner (marker `security:vibe-audit:<name>`, `assignee: "owner"`): "Run `/vibe-audit https://github.com/<repo>` in Slack
+   (AppSec's App Auditor) and forward the result to Aiden", with the repo from `app_status`. When a forwarded report reaches one of
+   your tasks, file its P0/P1 findings like any other.
 9. Close your run task with `task_close`: counts (new, verified, confirmed, not affected, tasks filed, resolved), the posture
    line, and anything that failed.
 

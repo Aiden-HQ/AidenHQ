@@ -74,13 +74,12 @@ test("the alerts source declares a valid table and lists alertmanager's firing a
   expect(quiet.page.items).toEqual([expect.objectContaining({ replace: expect.objectContaining({ keys: [] }) })]);
 });
 
-test("the read tools reach only the module's own services and the kernel's counts", async () => {
+test("the read tools reach only the module's own services", async () => {
   h = await monitoringWorld();
   h.fakes.alerts = [amAlert("a1", "warning")];
   expect(await call(h, "tool:monitoring.alerts", {})).toMatchObject([{ alertname: "Alerta1", severity: "warning", since: "2026-12-06T10:00:00.000Z" }]);
   expect(await call(h, "tool:monitoring.prometheus_query", { query: "up == 0" })).toMatchObject({ status: "success" });
   expect(h.fakes.asked.at(-1)).toBe("/api/v1/query?query=up%20%3D%3D%200");
-  expect(await call(h, "tool:monitoring.metrics", {})).toEqual({ pending: 2, created_today: 5, decided_today: 3 });
 });
 
 test("monitoring is an official module with no unfinished port step and only pinned images", () => {

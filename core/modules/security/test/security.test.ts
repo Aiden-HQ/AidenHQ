@@ -168,3 +168,37 @@ test("security is an official module in the default bundle, with the fix agent t
   const bundle: { bundle: string[] } = JSON.parse(readFileSync(`${dir}../defaults.json`, "utf8"));
   expect(bundle.bundle).toContain("security");
 });
+
+test("the App Auditor step collects a finished audit, starts at most one new one per step, and audits only the fleet org's repos", async () => {
+  h = await securityWorld();
+  const pool = h.db.owner.pool;
+  await pool.query("set search_path to mod_security");
+  const q = (sql: string, params: unknown[] = []) => pool.query(sql, params).then((r) => ({ rows: r.rows, rowCount: r.rowCount ?? 0 }));
+  const { auditStep, auditorRows } = await import("../src/auditor.ts");
+  const calls: string[] = [];
+  let status = "running";
+  const call = async (tool: string, args: Record<string, unknown>): Promise<unknown> => {
+    calls.push(`${tool}:${String(args.git_url ?? args.job_id)}`);
+    if (tool === "start_vibe_audit") return { structuredContent: { job_id: `job-${calls.length}` } };
+    if (tool === "get_job_status") return { content: [{ type: "text", text: JSON.stringify({ status }) }] };
+    return { structuredContent: { result: { findings: [{ id: "A1", severity: "P1", title: "Open redirect", component: "login", description: "d", impact: "i", remediation: "r", location: "src/login.ts:4" }, { severity: "P0" }] } } };
+  };
+  const apps = [{ name: "notes", repo: "fleet/notes" }, { name: "notes-copy", repo: "fleet/notes" }, { name: "crm", repo: "fleet/crm" }, { name: "theirs", repo: "other/app" }];
+  const t0 = new Date("2026-12-06T10:00:00Z");
+  // First step: one job starts (the cap), for the first repo only; another org's repo is never sent.
+  expect((await auditStep(q, call, { apps, org: "fleet", now: t0 })).started).toEqual(["fleet/notes"]);
+  expect(calls).toEqual(["start_vibe_audit:https://github.com/fleet/notes"]);
+  // notes is still running (nothing collected); the next repo gets its one new job.
+  expect(await auditStep(q, call, { apps, org: "fleet", now: t0 })).toMatchObject({ collected: [], started: ["fleet/crm"] });
+  // Both complete: their findings land as app-auditor rows, and neither is started again within the week.
+  status = "completed";
+  const done = await auditStep(q, call, { apps, org: "fleet", now: t0 });
+  expect(done).toMatchObject({ collected: ["fleet/notes", "fleet/crm"], written: 2, started: [] });
+  expect(await rows(h, "select target, tool, severity, vuln_id, version from mod_security.findings order by target")).toEqual([
+    { target: "app:crm", tool: "app-auditor", severity: "high", vuln_id: "app-auditor:A1", version: "" },
+    { target: "app:notes", tool: "app-auditor", severity: "high", vuln_id: "app-auditor:A1", version: "" },
+  ]);
+  // Audited within the week: no new job for notes.
+  expect(calls.filter((c) => c.includes("fleet/notes")).length).toBe(1);
+  expect(auditorRows("x", [{ id: "Z", severity: "P9" }])[0]?.severity).toBe("unknown");
+});

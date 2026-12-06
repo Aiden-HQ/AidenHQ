@@ -1,0 +1,145 @@
+// Server manager's own rows (its module schema): the last readout per machine, the schedule's durable slot records, a pending
+// reboot and every maintenance run. Every statement is plain SQL on the module's own tables; nothing here is a key, an address or a
+// package list.
+import type { HostApi } from "@aidenhq/core-sdk";
+import type { Slots } from "./schedule.ts";
+import type { PendingReboot } from "./reboots.ts";
+
+type Query = HostApi["db"]["query"];
+export type Row = Record<string, unknown>;
+export const isMap = (v: unknown): v is Row => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** A slot offered and never finished (its run was never asked for, or its answer was lost) is released after this long, so it is due again. */
+export const SLOT_STALE_HOURS = 12;
+const SLOT_KEEP_DAYS = 30;
+
+export interface StatusEntry {
+  machine: string;
+  row: Row;
+  plan: Row | null;
+  reboot: Row | null;
+  fingerprint: string | null;
+  checked_at: Date;
+}
+
+const asDate = (v: unknown): Date => (v instanceof Date ? v : new Date(String(v)));
+const asRow = (v: unknown): Row | null => (isMap(v) ? v : null);
+
+export async function putStatus(q: Query, e: { machine: string; row: Row; plan: Row | null; reboot: Row | null; fingerprint: string | null }): Promise<void> {
+  await q(
+    `insert into status (machine, row, plan, reboot, fingerprint, checked_at) values ($1, $2, $3, $4, $5, now())
+     on conflict (machine) do update set row = excluded.row, plan = excluded.plan, reboot = excluded.reboot, fingerprint = excluded.fingerprint, checked_at = excluded.checked_at`,
+    [e.machine, JSON.stringify(e.row), e.plan === null ? null : JSON.stringify(e.plan), e.reboot === null ? null : JSON.stringify(e.reboot), e.fingerprint],
+  );
+}
+
+export async function allStatus(q: Query): Promise<StatusEntry[]> {
+  const { rows } = await q("select machine, row, plan, reboot, fingerprint, checked_at from status order by machine");
+  return rows.map((r) => ({ machine: String(r.machine), row: asRow(r.row) ?? {}, plan: asRow(r.plan), reboot: asRow(r.reboot), fingerprint: typeof r.fingerprint === "string" ? r.fingerprint : null, checked_at: asDate(r.checked_at) }));
+}
+
+/** After the owner re-pins a changed host key: the machine's state reads ok again until the next check says otherwise. */
+export async function markPinned(q: Query, machine: string): Promise<void> {
+  await q(`update status set row = jsonb_set(row - 'fingerprint', '{state}', '"ok"'), checked_at = now() where machine = $1`, [machine]);
+}
+
+/** Drops the rows of machines the settings no longer list, so a removed machine is not shown. */
+export async function retireStatus(q: Query, listed: string[]): Promise<void> {
+  await q("delete from status where not (machine = any($1))", [listed]);
+}
+
+export async function markSeen(q: Query, machine: string): Promise<void> {
+  await q("insert into seen (machine) values ($1) on conflict do nothing", [machine]);
+}
+
+/** The records the schedule reads for one machine, as plain lookups. */
+export async function slotsOf(q: Query, machine: string): Promise<Slots> {
+  const seen = (await q("select at from seen where machine = $1", [machine])).rows[0];
+  const started = (await q("select kind, slot from slots where machine = $1", [machine])).rows;
+  const keys = new Set(started.map((r) => `${String(r.kind)}\n${String(r.slot)}`));
+  const at = seen ? asDate(seen.at) : undefined;
+  return { seenAt: () => at, has: (_m, kind, slot) => keys.has(`${kind}\n${slot}`) };
+}
+
+export async function startSlot(q: Query, s: { machine: string; kind: string; slot: string }): Promise<boolean> {
+  const r = await q("insert into slots (machine, kind, slot) values ($1, $2, $3) on conflict do nothing", [s.machine, s.kind, s.slot]);
+  return r.rowCount === 1;
+}
+
+export async function finishSlot(q: Query, s: { machine: string; kind: string; slot: string }, ok: boolean, detail: string): Promise<void> {
+  await q("update slots set done_at = now(), ok = $4, detail = $5 where machine = $1 and kind = $2 and slot = $3", [s.machine, s.kind, s.slot, ok, detail.slice(0, 300)]);
+}
+
+/** Forgets a started slot that never ran, so the next tick offers it again instead of losing the hour. */
+export async function releaseSlot(q: Query, s: { machine: string; kind: string; slot: string }): Promise<void> {
+  await q("delete from slots where machine = $1 and kind = $2 and slot = $3 and done_at is null", [s.machine, s.kind, s.slot]);
+}
+
+/** Releases every slot offered long ago and never finished, and drops done slots past their keep; returns the slots released. */
+export async function tidySlots(q: Query): Promise<{ machine: string; slot: string }[]> {
+  const released = await q("delete from slots where done_at is null and started_at < now() - make_interval(hours => $1) returning machine, slot", [SLOT_STALE_HOURS]);
+  await q("delete from slots where done_at is not null and done_at < now() - make_interval(days => $1)", [SLOT_KEEP_DAYS]);
+  return released.rows.map((r) => ({ machine: String(r.machine), slot: String(r.slot) }));
+}
+
+export async function pendingReboot(q: Query, machine: string): Promise<(PendingReboot & { fingerprint: string | null }) | undefined> {
+  const r = (await q("select pending, fingerprint, noted_at, offered_at from reboots where machine = $1", [machine])).rows[0];
+  return r ? { pending: String(r.pending), fingerprint: typeof r.fingerprint === "string" ? r.fingerprint : null, noted_at: asDate(r.noted_at), offered: r.offered_at !== null } : undefined;
+}
+
+/** A new pending id starts its own 12 hours; the same one keeps its clock and its offered mark. */
+export async function notePending(q: Query, machine: string, pending: string, fingerprint: string | null): Promise<void> {
+  await q(
+    `insert into reboots (machine, pending, fingerprint) values ($1, $2, $3)
+     on conflict (machine) do update set pending = excluded.pending, fingerprint = excluded.fingerprint,
+       noted_at = case when reboots.pending = excluded.pending then reboots.noted_at else now() end,
+       offered_at = case when reboots.pending = excluded.pending then reboots.offered_at else null end`,
+    [machine, pending, fingerprint],
+  );
+}
+
+export async function markOffered(q: Query, machine: string): Promise<void> {
+  await q("update reboots set offered_at = now() where machine = $1", [machine]);
+}
+
+export async function dropPending(q: Query, machine: string): Promise<void> {
+  await q("delete from reboots where machine = $1", [machine]);
+}
+
+export interface RunRow {
+  id: string;
+  machine: string;
+  action: "patch" | "reboot";
+  mode: string | null;
+  slot: string | null;
+  state: string;
+  outcome: Row | null;
+}
+
+const asRun = (r: Row): RunRow => ({
+  id: String(r.id), machine: String(r.machine), action: r.action === "reboot" ? "reboot" : "patch", mode: typeof r.mode === "string" ? r.mode : null,
+  slot: typeof r.slot === "string" ? r.slot : null, state: String(r.state), outcome: asRow(r.outcome),
+});
+
+export async function putRun(q: Query, r: { id: string; machine: string; action: string; mode: string | null; slot: string | null }): Promise<void> {
+  await q("insert into runs (id, machine, action, mode, slot, state) values ($1, $2, $3, $4, $5, 'running') on conflict do nothing", [r.id, r.machine, r.action, r.mode, r.slot]);
+}
+
+export async function getRun(q: Query, id: string): Promise<RunRow | undefined> {
+  const r = (await q("select id, machine, action, mode, slot, state, outcome from runs where id = $1", [id])).rows[0];
+  return r ? asRun(r) : undefined;
+}
+
+export async function finishRun(q: Query, id: string, state: "done" | "interrupted", outcome: Row | null): Promise<void> {
+  await q("update runs set state = $2, outcome = $3, finished_at = now() where id = $1 and state = 'running'", [id, state, outcome === null ? null : JSON.stringify(outcome)]);
+}
+
+export async function runningRuns(q: Query): Promise<RunRow[]> {
+  return (await q("select id, machine, action, mode, slot, state, outcome from runs where state = 'running' order by started_at")).rows.map(asRun);
+}
+
+/** The latest run per machine, for the status answer. */
+export async function lastRuns(q: Query): Promise<(RunRow & { finished_at: Date | null })[]> {
+  const { rows } = await q("select distinct on (machine) id, machine, action, mode, slot, state, outcome, finished_at from runs order by machine, started_at desc");
+  return rows.map((r) => ({ ...asRun(r), finished_at: r.finished_at === null ? null : asDate(r.finished_at) }));
+}

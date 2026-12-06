@@ -40,6 +40,5 @@ export async function monitoringWorld(): Promise<MonitoringWorld> {
   }
   h.host.registerOpNamespace("subscriber", z.string().min(1));
   h.host.registerOpNamespace("source", z.string().min(1));
-  h.host.registerHostFn("decisions.counts", z.strictObject({}), async () => ({ pending: 2, created_today: 5, decided_today: 3 }), () => true);
   return Object.assign(h, { fakes, stop: () => void server.stop(true) });
 }

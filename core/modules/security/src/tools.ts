@@ -1,4 +1,5 @@
 import type { HostApi } from "@aidenhq/core-sdk";
+import { auditStep, type App, type Call, type Step } from "./auditor.ts";
 import { record } from "./record.ts";
 import { parseResult } from "./result.ts";
 
@@ -57,4 +58,16 @@ export async function securityReport(input: unknown, ctx: HostApi): Promise<{ re
   const fix = typeof a.suggested_fix === "string" && a.suggested_fix.trim() ? a.suggested_fix.slice(0, 4000) : null;
   const r = await ctx.db.query("insert into reports (target, severity, title, proof, impact, suggested_fix) values ($1,$2,$3,$4,$5,$6) returning id", [need(a, "target", 200), severity, need(a, "title", 300), need(a, "proof", 20_000), need(a, "impact", 4000), fix]);
   return { report: Number(r.rows[0]?.id) };
+}
+
+/** One App Auditor step over the apps the caller names (from `app_list`): the agents org's repos only, the fleet org's repos only. */
+export async function securityAppAudit(input: unknown, ctx: HostApi): Promise<Step> {
+  const a = only(input, ["apps"], "security_app_audit");
+  if (!Array.isArray(a.apps) || a.apps.length > 200) throw new Error("apps is a list of at most 200 { name, repo }");
+  const apps = a.apps.flatMap((x): App[] => (isMap(x) && typeof x.name === "string" && typeof x.repo === "string" ? [{ name: x.name, repo: x.repo }] : []));
+  const [url, org] = await Promise.all([ctx.host("settings.get", { key: "app_auditor_url" }), ctx.host("settings.get", { key: "github_fleet_org" })]);
+  if (typeof url !== "string" || !url) return { written: 0, started: [], collected: [], notes: ["the App Auditor address is not set: the pass is off"] };
+  const call: Call = (tool, args) => ctx.tools.call("app_auditor", tool, args);
+  // Not one transaction: a started job is recorded at once, so a failure later in the step never loses its id.
+  return auditStep(ctx.db.query, call, { apps, org: typeof org === "string" ? org : "", now: new Date() });
 }
