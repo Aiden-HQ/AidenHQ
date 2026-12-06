@@ -7,7 +7,7 @@ const Lists = z.array(z.object({ tools: z.array(z.string()) }));
 /**
  * A work item's recipe scope: the intersection of its task's `tools` and its snapshot inputs' non-null `tools`, each a
  * `<connection>.<tool>` (core tools as `core.<tool>`). Null narrows nothing; an empty list offers nothing. The context
- * offers only what it names; phase 3a's grant recheck in `authorize` reads the same scope.
+ * offers only what it names, and `authorize` refuses a tool outside it as ungranted.
  */
 export async function scopeOf(tx: Tx, ws: WorkspaceId, workItem: string): Promise<string[] | null> {
   const { rows } = await tx.query(

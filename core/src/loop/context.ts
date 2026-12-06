@@ -27,6 +27,7 @@ export type ContextDeps = {
   coreTools(): ToolView[];
   attests(connection: string): boolean;
   now(): Date;
+  log(msg: string, fields?: Record<string, unknown>): void;
 };
 type Ref = Pick<AttemptRef, "ws" | "agent" | "task" | "attempt">;
 
@@ -100,11 +101,15 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     names.add(t.name);
   }
 
-  const modulePrompts: ModulePrompt[] = (await tx.query("select module, id, text, applies, first from core.module_prompts where workspace_id = $1", [ref.ws])).rows.map((r) => {
+  const modulePrompts: ModulePrompt[] = (await tx.query("select module, id, text, applies, first from core.module_prompts where workspace_id = $1", [ref.ws])).rows.flatMap((r) => {
     const p = PromptRow.parse(r);
     const applies = PromptApplies.safeParse(p.applies);
-    if (!applies.success) throw new Error(`module prompt ${p.module}.${p.id}: its when/unless selectors are invalid: ${applies.error.message}`);
-    return { module: p.module, id: p.id, text: p.text, first: p.first, applies: applies.data };
+    // The loader refuses such a row first; one that slipped through drops only its own prompt, loudly.
+    if (!applies.success) {
+      d.log("context: module prompt skipped, its when/unless selectors are invalid", { prompt: `${p.module}.${p.id}`, error: applies.error.message });
+      return [];
+    }
+    return [{ module: p.module, id: p.id, text: p.text, first: p.first, applies: applies.data }];
   });
 
   const t = TaskRow.parse(
@@ -165,9 +170,9 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   ).rows
     .map((r): Line => {
       const c = CommentRow.parse(r);
-      // Its own reply on this task is the agent's history; its words from another task are data like anyone's. A reply
-      // whose attempt retention pruned (past 62 days) counts as its own.
-      const self = c.kind === "comment" && c.author.kind === "agent" && c.author.agent === ref.agent && (c.from_task === null || c.from_task === ref.task);
+      // Its own reply on this task is the agent's history; its words from another task, or from an attempt retention
+      // pruned (so no longer provably this task's), are data like anyone's.
+      const self = c.kind === "comment" && c.author.kind === "agent" && c.author.agent === ref.agent && c.from_task === ref.task;
       return { from: owned(c.author) ? "owner" : self ? "self" : "other", ...sender(c.author), text: c.body };
     })
     .reverse();
@@ -191,7 +196,8 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     const s = index.get(id);
     return s ? [{ id, summary: s.summary }] : [];
   });
-  const fields = { key: agent.key, name: agent.name, model: agent.model, effort: agent.effort, enabled: agent.enabled, settler: agent.settler, max_parallel: agent.max_parallel };
+  // Every agent on this loop is a crew agent (Engineers run through the coding harness), so `profile` is `crew`.
+  const fields = { profile: "crew", key: agent.key, name: agent.name, model: agent.model, effort: agent.effort, enabled: agent.enabled, settler: agent.settler, max_parallel: agent.max_parallel };
   return {
     chat,
     context: {

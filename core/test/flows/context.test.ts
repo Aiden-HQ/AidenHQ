@@ -29,6 +29,7 @@ const deps = (over: Partial<ContextDeps> = {}): ContextDeps => ({
   coreTools: () => [],
   attests: (c) => c === "attesting",
   now: () => new Date(Date.now() + w.clock.offsetMs),
+  log: () => undefined,
   ...over,
 });
 const say = (task: TaskId, body: string, by: Actor = w.owner) => w.tx((x) => comment(x, task, { body, by }));
@@ -121,6 +122,8 @@ test("module prompts and skills reach the agent from any tier", async () => {
     await prompt("posting", "KIT POSTING RULES", { when: { tools_any: ["slack.post", "mail.send"] } });
     await prompt("opening", "KIT OPENING RULES", { when: { modules: ["kit"] } }, true);
     await prompt("not-for-settlers", "KIT SETTLER RULES", { unless: { fields: { settler: false } } });
+    await prompt("crew", "KIT CREW RULES", { when: { fields: { profile: "crew" } } });
+    await prompt("roles", "KIT ROLE RULES", { when: { roles: ["kernel.fleet-admin"] } });
     await tool("slack", "post", { access: "write" });
     await tool("slack", "read");
 
@@ -135,6 +138,9 @@ test("module prompts and skills reach the agent from any tier", async () => {
     expect(ra).toContain("## Skills\n\n- kit.brief: How to write the morning brief.");
     expect(ra).not.toContain("gone.skill");
     expect(ra).not.toContain("KIT SETTLER RULES");
+    expect(ra).toContain("KIT CREW RULES");
+    // A row with a selector the schema refuses drops only its own prompt.
+    expect(ra).not.toContain("KIT ROLE RULES");
 
     // A recipe's scope narrows what is offered, and a prompt follows the offered tools.
     const recipe = await scopedTask(a.agent, "recipe", ["slack.read"]);
@@ -331,4 +337,18 @@ test("an owner-attributed envelope that is not a comment is data", async () => {
   await say(task, "my own words", attested);
   await w.settled(task, 3);
   expect(seen[2]?.input.at(-1)).toEqual({ role: "user", content: "my own words" });
+});
+
+test("a tool outside the recipe scope is refused at execution", async () => {
+  const calls: unknown[] = [];
+  const executor: Executor = { execute: async (c) => (calls.push(c.args), { outcome: "delivered", result: {} }) };
+  w = await world({ executor });
+  const results: ToolResult[] = [];
+  const agent = await w.agent("recipe");
+  w.bodies.set(agent, async (a) => (results.push(await a.tool("post", { connection: "slack", tool: "post", args: { channel: "c1" } })), {}));
+  await tool("slack", "post", { access: "write" });
+  await grant(agent, "slack", "post");
+  await w.settled(await scopedTask(agent, "scoped", ["slack.read"]));
+  expect(results).toEqual([{ kind: "refused", code: "not_granted", why: "this agent has no grant for the tool" }]);
+  expect(calls).toEqual([]);
 });
