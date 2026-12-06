@@ -6,15 +6,20 @@ const now = Date.now();
 const ahead = (min: number) => new Date(now + min * 60_000).toISOString();
 const ago = (min: number) => new Date(now - min * 60_000).toISOString();
 
+// Scheduled rows the owner paused or resumed (by routine id) and repeating tasks they stopped (by ref).
+const pausedRoutines = new Map<string, boolean>();
+const stoppedRepeats = new Set<string>();
 const libraryMock = { stage: "", install: "ok", plan: "ok", empty: false, moved: false, installed: new Map<string, number>() };
 export function libraryFlags(p: URLSearchParams) {
+  // The mock's own ?empty=1 (every list empty) empties the Library and Scheduled too.
+  if (p.has("empty")) libraryMock.empty = p.get("empty") === "1";
   for (const f of p.getAll("library")) {
     const [k, v = ""] = f.split(":");
     if (k === "stage") libraryMock.stage = v;
     else if (k === "install") libraryMock.install = v || "ok";
     else if (k === "plan") libraryMock.plan = v || "ok";
     else if (k === "empty") libraryMock.empty = v !== "0";
-    else if (k === "reset") (libraryMock.stage = "", libraryMock.install = "ok", libraryMock.plan = "ok", libraryMock.empty = false, libraryMock.moved = false, libraryMock.installed.clear());
+    else if (k === "reset") (libraryMock.stage = "", libraryMock.install = "ok", libraryMock.plan = "ok", libraryMock.empty = false, libraryMock.moved = false, libraryMock.installed.clear(), pausedRoutines.clear(), stoppedRepeats.clear());
   }
 }
 
@@ -78,11 +83,40 @@ const SCHEDULED = [
   { id: "w-790", kind: "repeat", title: "Check the sbom job", ref: "WOR-790", routine: "44444444-4444-4444-4444-444444444444", words: "Every 2 hours", timezone: "Asia/Dubai", nextRunAt: null, paused: true, last: { at: ago(4000), ok: true, summary: "Sent you 2 failures to look at." } },
 ];
 
+/** The Scheduled rows: the seeded ones, one per recipe installed in this session (once its install is active), with the owner's pauses applied. */
+const scheduledRows = () => {
+  if (libraryMock.empty) return [];
+  const installedRows = [...libraryMock.installed.keys()].flatMap((id, i) => {
+    const r = ROWS().find((x) => x.id === id && x.kind === "recipe");
+    return r && installOf(id)?.state === "active" && !SCHEDULED.some((x) => x.ref === id)
+      ? [{ id: `r-${id}`, kind: "recipe", title: r.name, ref: id, routine: `00000000-0000-4000-8000-${String(100 + i).padStart(12, "0")}`, words: r.schedule, timezone: "Asia/Dubai", nextRunAt: ahead(600), paused: false, last: null }]
+      : [];
+  });
+  return [...SCHEDULED, ...installedRows]
+    .filter((r) => !stoppedRepeats.has(r.ref))
+    .map((r) => {
+      const paused = pausedRoutines.get(r.routine) ?? r.paused;
+      return { ...r, paused, nextRunAt: paused ? null : r.nextRunAt ?? ahead(120) };
+    });
+};
+
 export function libraryRoute(method: string, url: URL, body: Record<string, unknown>): [number, unknown] | null {
   const p = url.pathname;
   if (method === "GET" && p === "/api/modules/browse") return [200, { modules: libraryRows() }];
-  if (method === "GET" && p === "/api/scheduled") return [200, { scheduled: libraryMock.empty ? [] : SCHEDULED }];
+  if (method === "GET" && p === "/api/scheduled") return [200, { scheduled: scheduledRows() }];
   if (method === "POST" && /^\/api\/routines\/[0-9a-f-]{36}\/run$/.test(p)) return [200, { ok: true }];
+  const pause = /^\/api\/routines\/([0-9a-f-]{36})\/pause$/.exec(p);
+  if (method === "POST" && pause) return (pausedRoutines.set(pause[1]!, body.paused === true), [200, { status: body.paused === true ? "paused" : "active" }]);
+  // A repeating task's own endpoint: the Board posts pause, resume, stop, run_now and set here.
+  const repeat = /^\/api\/issues\/([^/]+)\/recurring$/.exec(p);
+  const row = repeat && SCHEDULED.find((x) => x.ref === decodeURIComponent(repeat[1]!) && x.kind === "repeat");
+  if (method === "POST" && repeat && row) {
+    const action = String(body.action);
+    if (action === "stop") return (stoppedRepeats.add(row.ref), [200, { recurring: null }]);
+    if (action === "pause" || action === "resume") pausedRoutines.set(row.routine, action === "pause");
+    const paused = pausedRoutines.get(row.routine) ?? row.paused;
+    return [200, { recurring: { summary: row.words ?? "", schedule: row.words ?? "", repos: [], paused, zone: null, nextRunAt: paused ? null : row.nextRunAt } }];
+  }
   if (method === "GET" && p === "/api/library/plan") {
     const entry = url.searchParams.get("entry") ?? "";
     if (libraryMock.plan === "error") return [422, { error: "the kernel didn't answer the plan request" }];

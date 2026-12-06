@@ -15,4 +15,11 @@ describe("linkTasks", () => {
     expect(linkTasks("https://x.slack.com/archives/C1/p2?thread_ts=WOR-9 and WOR-10", "WOR")).toBe("https://x.slack.com/archives/C1/p2?thread_ts=WOR-9 and [WOR-10](#/t/WOR-10)");
     expect(linkTasks("[the ticket](https://example.com/WOR-5)", "WOR")).toBe("[the ticket](https://example.com/WOR-5)");
   });
+
+  it("leaves an identifier inside inline code or a fenced block", () => {
+    expect(linkTasks("run `WOR-12` then WOR-13", "WOR")).toBe("run `WOR-12` then [WOR-13](#/t/WOR-13)");
+    expect(linkTasks("```\nWOR-12\n```\nWOR-14", "WOR")).toBe("```\nWOR-12\n```\n[WOR-14](#/t/WOR-14)");
+    expect(linkTasks("Use ~~~ as a marker, then see WOR-13", "WOR")).toBe("Use ~~~ as a marker, then see [WOR-13](#/t/WOR-13)");
+    expect(linkTasks("~~~~\n~~~\nWOR-12\n~~~~", "WOR")).toBe("~~~~\n~~~\nWOR-12\n~~~~");
+  });
 });

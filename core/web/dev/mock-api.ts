@@ -1,5 +1,5 @@
 // A fixture-backed stand-in for the board's API, for working on the web UI without a kernel or Paperclip:
-//   node web/dev/mock-api.ts & bun run dev:web     (vite proxies /api to :3120)
+//   node web/dev/mock-api.ts & bun run dev:web     (vite proxies /api to :3128, or $MOCK_PORT)
 // Neutral sample data only. Writes answer ok and change nothing (an answer to one task is refused 409, the "already answered" case). GET /__mock?welcome=1|0 starts or ends a fresh install
 // (only Aiden on the team; hiring's writes are kept in memory, a module change goes live in 5 s, a trial finds 4 tasks in 3 s,
 // none with ?empty=1); ?gs=fresh|mid|wait|look|done|off sets Home's Get started (a fresh install with no model; a model done;
@@ -19,10 +19,11 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { suggestAddress } from "./suggest.ts";
 import { libraryFlags, libraryRoute } from "./library-mock.ts";
+import { insightRoute } from "./insight-mock.ts";
 
 /** The frame's own policy: inline script and style only, nothing loaded, nothing sent. */
 const FRAME_CSP = "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
-const port = Number(process.env.PORT ?? 3120);
+const port = Number(process.env.PORT ?? 3128);
 const now = Date.now();
 const ago = (min: number) => new Date(now - min * 60_000).toISOString();
 const ahead = (min: number) => new Date(now + min * 60_000).toISOString();
@@ -428,7 +429,7 @@ const TRIAL_FOUND = [
 ];
 const trial = (ref: string) => { const at = hireMock.trials.get(ref); return !at ? { state: "none", found: [] } : Date.now() - at < 3_000 ? { state: "running", found: [] } : { state: "done", found: mock.empty ? [] : TRIAL_FOUND }; };
 /** Home's Get started (src/get-started.ts) as the mock derives it: ?gs= picks where the install is; the owner's writes are kept in memory. */
-const gsMock = { skipped: new Set<string>(), dismissed: false, wanted: "", tipsHidden: false, tips: new Set<string>(), picked: false };
+const gsMock = { skipped: new Set<string>(), dismissed: false, wanted: "", tipsHidden: false, tips: new Set<string>(), picked: false, transports: null as string[] | null };
 const gsView = () => {
   const g = mock.gs;
   const model = g !== "fresh" && g !== "wait";
@@ -442,7 +443,7 @@ const gsView = () => {
   return {
     phase, steps, model: { ready: model, state: "ready" },
     teammate: row ? { row: { ...row, onTeam: true }, wanted: (gsMock.wanted === row.ref || g === "wait") && !started, started, look: g === "look" ? "running" : started ? trial(row.ref).state : "none" } : null,
-    reach: { set: g === "done" || gsMock.picked, transports: g === "done" ? ["channel-telegram"] : ["slack"] },
+    reach: { set: g === "done" || gsMock.picked, transports: gsMock.transports ?? (g === "done" ? ["channel-telegram"] : ["slack"]) },
     tips: { hidden: gsMock.tipsHidden, dismissed: [...gsMock.tips] },
   };
 };
@@ -547,7 +548,7 @@ const connections = () => ({
     { name: "slack", module: "open-loops", kind: "connection", transport: "http", tools: { read: 9, write: 3 }, grants: [{ agent: "open-loops", name: "Tess", access: "read", tools: 9 }], setup: null, probe: { ok: true, checkedAt: ago(2), channels: { slack: true, telegram: true, push: false, whatsapp: false } }, signIn: { id: "slack", state: "ok", configured: true, since: ago(9000), accounts: slackAccounts } },
     { name: "github", module: "engineering", kind: "connection", transport: "http", tools: { read: 22, write: 11 }, grants: [], setup: null, probe: { ok: false, status: 401, detail: "Token expired", checkedAt: ago(2) }, signIn: { state: mock.lapsed === "none" || mock.lapsed.startsWith("never") ? "ok" : "expired", configured: true, since: ago(60) } },
     { name: "chatapp", module: "chatapp", kind: "connection", transport: "http", tools: { read: 4, write: 1 }, grants: [], setup: null, probe: null, signIn: { state: mock.qr, configured: true, since: ago(60), mode: "qr", disconnect: true } },
-    { name: "jira", module: "engineering", kind: "connection", transport: "http", tools: { read: 7, write: 2 }, grants: [], setup: null, probe: null, signIn: { state: mock.lapsed === "two" ? "expired" : "missing", configured: mock.lapsed === "two" || mock.lapsed === "never2", since: ago(60) } },
+    { name: "jira", module: "engineering", kind: "connection", transport: "http", tools: { read: 7, write: 2 }, grants: [], setup: null, probe: null, signIn: { id: "jira", state: mock.lapsed === "two" ? "expired" : "missing", configured: mock.lapsed === "two" || mock.lapsed === "never2", since: ago(60), fields: [{ secret: "jira_url", label: "Atlassian site address", pattern: "^https://[a-z0-9-]+\\.atlassian\\.net/?$", help: "Your Atlassian site, as in the browser, for example https://your-company.atlassian.net", address: true }] } },
     { name: "lightdash", module: "lightdash", kind: "connection", transport: "http", tools: { read: 15, write: 0 }, grants: [], setup: null, probe: null, signIn: { id: "lightdash", state: mock.lapsed.startsWith("never") ? "missing" : "ok", configured: true, since: ago(60) } },
     { name: "paperclip_tasks", module: "core", kind: "connection", transport: "stdio", tools: { read: 5, write: 5 }, grants: [], setup: null, probe: null, signIn: null },
   ],
@@ -584,6 +585,8 @@ const explanation = (id: string) => ({
 });
 
 /** The Slack sign-in's workspaces (a sample with two: the primary holds the bot; the other stopped working). */
+/** What the setup pages did: secret names saved per module (never the values), pairings (minted at), the Slack app made here. */
+const flowMock = { saved: new Map<string, Set<string>>(), paired: new Map<string, number>(), app: null as { app_id: string; part: "basic" | "advanced"; current: true; url: string } | null };
 const slackAccounts = [
   { id: "T0ACME001", label: "Acme", detail: "acme.slack.com", state: "ok" as const, primary: true, note: "Aiden's bot lives here" },
   { id: "T0EXAMPL2", label: "Example Labs", detail: "example-labs.slack.com", state: "expired" as const, disconnect: true },
@@ -604,10 +607,10 @@ const slackFlow = () => {
     app: {
       label: "App Configuration Token", pattern: "^xoxe\\.xoxp-[A-Za-z0-9-]{20,400}$", console_url: "https://api.slack.com/apps",
       help: "1. Open [Slack's app page](https://api.slack.com/apps) and sign in to your workspace if it asks.\n2. Scroll past your list of apps to **Your App Configuration Tokens** and press **Generate Token**.\n3. Pick your workspace and press **Generate**, then **Copy** the **Access Token** (it starts xoxe.xoxp-) and paste it into the **App Configuration Token** box.\n\nIt lasts 12 hours. AidenHQ uses it once to make your app and keeps nothing.",
-      status: k === "full" ? { app_id: "A0ACME0001", part: "advanced", current: true, url: "https://api.slack.com/apps/A0ACME0001" } : k === "signin" ? { app_id: "A0ACME0001", part: "basic", current: true, url: "https://api.slack.com/apps/A0ACME0001" } : { app_id: null, part: null, current: false, url: null },
+      status: flowMock.app ?? (k === "full" ? { app_id: "A0ACME0001", part: "advanced", current: true, url: "https://api.slack.com/apps/A0ACME0001" } : k === "signin" ? { app_id: "A0ACME0001", part: "basic", current: true, url: "https://api.slack.com/apps/A0ACME0001" } : { app_id: null, part: null, current: false, url: null }),
       org_secrets: k === "org" ? ["slack_client_id"] : [],
     },
-    present: { slack_client_id: k !== "none" && k !== "org", slack_live_bot_token: bot, slack_live_app_token: bot },
+    present: { slack_client_id: (k !== "none" && k !== "org") || !!flowMock.app, slack_live_bot_token: bot, slack_live_app_token: bot },
     signedIn, scopes: true, paired: bot, done: signedIn, dismissed: false,
     advanced: {
       title: "Aiden's Slack bot", why: "Everything on the left, plus a bot of your own app's that you DM, and live Slack events. The bot is always your own app's.",
@@ -635,7 +638,7 @@ const flows = () => ({
     { ...googleFlow(), present: { google_client_id: false, google_client_secret: false }, signedIn: false, paired: false, done: false, dismissed: false },
     slackFlow(),
     { module: "channel-telegram", order: 2, title: "Telegram", why: "Reach Aiden from your phone and approve with one tap.", effort: "3 minutes", steps: "1. Open @BotFather and create a bot.\n2. Paste its token below.", fields: [{ secret: "telegram_bot_token", label: "Bot token", pattern: "^\\d+:[\\w-]+$" }], present: { telegram_bot_token: false }, signedIn: false, paired: false, done: false, dismissed: false },
-  ] as Record<string, any>[]).map((f): Record<string, any> => mock.connected ? { ...f, done: true, signedIn: true, paired: true, ...(f.advanced ? { advanced: { ...f.advanced, done: true } } : {}) } : { ...f, dismissed: hireMock.dismissed.has(f.module) }),
+  ] as Record<string, any>[]).map((f): Record<string, any> => ({ ...f, present: { ...f.present, ...Object.fromEntries([...(flowMock.saved.get(f.module) ?? [])].map((k) => [k, true])) }, ...(flowMock.paired.has(f.module) && Date.now() - flowMock.paired.get(f.module)! > 4000 ? { paired: true } : {}) })).map((f): Record<string, any> => mock.connected ? { ...f, done: true, signedIn: true, paired: true, ...(f.advanced ? { advanced: { ...f.advanced, done: true } } : {}) } : { ...f, dismissed: hireMock.dismissed.has(f.module) }),
 });
 
 // The Reviews page: a watched repo, a PR run, two whole-repo batches, and the catalog a repo review offers.
@@ -874,6 +877,30 @@ function listedRoute(url: URL): [number, unknown] | null {
   }
   return null;
 }
+/** The task drawer's read of one task (IssueView), or null for an id no fixture has. The owner's writes and replies show on the next read. */
+const findCard = (ref: string) => [...Object.values(board().buckets).flat(), ...board().work, ...OLD_DONE()].find((k) => k.identifier === ref || k.id === ref);
+const issueEdits = new Map<string, Record<string, unknown>>();
+const issueReplies = new Map<string, { id: string; body: string; author: { kind: string; name: string }; createdAt: string }[]>();
+type MockIssue = Record<string, unknown> & { identifier?: string; comments: unknown[] };
+const edited = (ref: string, v: MockIssue): MockIssue => ({ ...v, ...issueEdits.get(v.identifier ?? ref), comments: [...v.comments, ...(issueReplies.get(v.identifier ?? ref) ?? [])] });
+function issueView(ref: string, c = findCard(ref)): MockIssue | null {
+  if (ref === "WOR-791") return edited(ref, { ...card(791, "Add CSV export"), parent: { identifier: "WOR-790", title: "Ship the invoices app's export" }, assignee: "engineer", editable: true, labelIds: [], replyTarget: "The Engineer reads replies here and continues the coding job.", scheduled: null, recurring: null, comments: [], files: [], crew: [], grade: gradeFor("WOR-790"), milestones: [] });
+  if (!c) return null;
+  const crew = (c as { crew?: { agent: string }[] }).crew ?? [];
+  const onTask = board().assignees.find((a) => a.key === crew[0]?.agent);
+  const replyTarget = onTask ? (onTask.kind === "engineer" ? "The Engineer reads replies here and continues the coding job." : `${onTask.name} reads replies here.`) : "No agent is assigned; this message stays on the task. @name brings an agent in.";
+  return edited(ref, { ...c, working: (c as { working?: unknown }).working ?? null, description: "Add a **CSV export** to the invoices app and a monthly total row.\n\n- Export respects the current filter\n- Totals in the account currency", bucket: "today", editable: true, labelIds: [], replyTarget, scheduled: null, recurring: null, comments: [{ id: "k1", body: "Started on the export; tests next.", author: { kind: "agent", name: "Engineer" }, createdAt: ago(20) }], files: [], parent: null, crew, grade: gradeFor(ref), milestones: milestones(), about: about(200, { labels: [], holder: null, source: slackSrc("#leadership", "Priya Nair", 200, "1732601234000100"), reason: "Priya asks which week the digest should compare against." }) });
+}
+
+/** An agent's finished tasks, filtered as the page asks: `status` done or cancelled, `q` a word of the title or id. */
+const agentHistory = (status: string | null, q: string) =>
+  [
+    { identifier: "WOR-700", title: "Set up the invoices repo", state: named("WOR-700", STATES.done), updatedAt: ago(3000), from: null },
+    { identifier: "WOR-698", title: "A task you stopped", state: named("WOR-698", STATES.stopped), updatedAt: ago(4000), from: null },
+    { identifier: "WOR-696", title: "Refresh the invoices fixtures", state: named("WOR-696", STATES.done), updatedAt: ago(5000), from: null },
+    { identifier: "WOR-690", title: "Try the old importer", state: named("WOR-690", STATES.stopped), updatedAt: ago(6000), from: null },
+  ].filter((r) => (!status || (status === "done") === (r.state.reason === "closed")) && `${r.identifier} ${r.title}`.toLowerCase().includes(q.trim().toLowerCase()));
+
 function route(method: string, url: URL): [number, unknown] {
   const listed = listedRoute(url);
   if (listed) return listed;
@@ -950,6 +977,8 @@ function route(method: string, url: URL): [number, unknown] {
   if (method === "POST" && /^\/api\/setup-flows\/[^/]+\/dismiss$/.test(p)) return (hireMock.dismissed.add(p.split("/")[3]!), [200, { ok: true }]);
   if (method === "POST" && p === "/api/settings/change") {
     for (const ch of lastBody.changes ?? []) if (ch.kind === "module" && ch.on && HIRE.some((h) => h.id === ch.name) && !hireMock.filed.has(ch.name)) hireMock.filed.set(ch.name, { at: Date.now(), n: 880 + hireMock.filed.size });
+    // The applied reach pick: Home's Get started reads it back as set.
+    for (const ch of lastBody.changes ?? []) if (ch.kind === "setting" && ch.key === "notify_transports") Object.assign(gsMock, { picked: true, transports: ch.value });
     const items = (lastBody.changes ?? []).filter((c: { kind: string }) => c.kind === "setting");
     if (items.length) settingMock.filed.push({ at: Date.now(), n: 910 + settingMock.filed.length, items });
     return [200, { identifier: "WOR-900" }];
@@ -957,13 +986,54 @@ function route(method: string, url: URL): [number, unknown] {
   if (method === "POST" && p === "/api/chats" && lastBody.agent === "architect") return (hireMock.chats.set("WOR-860", { at: Date.now(), text: String(lastBody.text ?? "") }), [200, { identifier: "WOR-860" }]);
   if (p === "/api/chats/WOR-860" && hireMock.chats.has("WOR-860")) return [200, hireChat("WOR-860")];
   if (method === "POST" && p === "/api/chats") { const to = /^@(\w+)/.exec(String(lastBody.text ?? ""))?.[1]?.toLowerCase(); const mate = lastBody.agent === "reviewer-manager" || (to && roster.find((r) => r.teammate && r.name.toLowerCase() === to)); return [200, { identifier: mate ? "WOR-830" : "WOR-820" }]; }
+  const org = /^\/api\/organisations\/([^/]+)\/apply$/.exec(p);
+  if (method === "POST" && org) {
+    const one = (route("GET", new URL("/api/organisations", "http://x"))[1] as { organisations: { id: string; connections: string[] }[] }).organisations.find((o) => o.id === decodeURIComponent(org[1]!));
+    if (!one) return [404, { error: "no such organisation" }];
+    return [200, { ok: true, results: (lastBody.module ? [String(lastBody.module)] : one.connections).map((module) => ({ module, secret: `${module}_client_id`, ok: true })) }];
+  }
+  // Setup pages: a pairing's code, then paired a few seconds later; saved secrets are remembered by name (the next read says present).
+  const sf = /^\/api\/setup-flows\/([^/]+)\/(pair|paired|secret|app)$/.exec(p);
+  if (sf && !(sf[2] === "app" && lastBody.workspace)) {
+    const mod = decodeURIComponent(sf[1]!);
+    if (method === "POST" && sf[2] === "pair") return (flowMock.paired.set(mod, Date.now()), [200, { code: "PAIR-4821", minted_at: flowMock.paired.get(mod), expires_in: 300 }]);
+    if (method === "GET" && sf[2] === "paired") { const at = flowMock.paired.get(mod); return [200, at && Date.now() - at > 4000 ? { paired: true, paired_at: at + 4000 } : { paired: false }]; }
+    if (method === "POST" && sf[2] === "secret") { flowMock.saved.set(mod, (flowMock.saved.get(mod) ?? new Set()).add(String(lastBody.secret))); return [200, { ok: true }]; }
+    if (method === "POST" && sf[2] === "app") {
+      // Slack's app maker: the app is made here, not at Slack.
+      const part = lastBody.part === "advanced" ? "advanced" : "basic";
+      flowMock.app = { app_id: String(lastBody.app_id ?? "A0ACME0001"), part, current: true, url: "https://api.slack.com/apps/A0ACME0001" };
+      flowMock.saved.set(mod, (flowMock.saved.get(mod) ?? new Set()).add("slack_client_id"));
+      return [200, { status: flowMock.app, saved: ["slack_client_id"] }];
+    }
+  }
+  // The drawer and the chat store these replies as a whole task (IssueView): an edit or a reply shows on the next read.
+  const iss = /^\/api\/issues\/([^/]+)(\/comments|\/files|\/agents|\/handover|\/not-right)?$/.exec(p);
+  if (iss && (method === "PATCH" || (method === "POST" && iss[2]))) {
+    const ref = decodeURIComponent(iss[1]!);
+    const found = findCard(ref);
+    const key = found?.identifier ?? ref;
+    const n = Number(/\d+$/.exec(key)?.[0]) || 900;
+    // A chat's reply goes to its own identifier, which is no card: the ack is still a whole task.
+    const v = () => issueView(ref, found ?? (iss[2] === "/comments" ? card(n, "Chat") : undefined));
+    if (!v()) return [404, { error: `no task ${ref}` }];
+    if (method === "PATCH") {
+      const edit = Object.fromEntries(Object.entries(lastBody).filter(([k]) => ["title", "description", "status", "priority", "assignee", "labelIds"].includes(k)));
+      issueEdits.set(key, { ...issueEdits.get(key), ...edit });
+    } else if (iss[2] === "/comments" && lastBody.body) {
+      const sent = issueReplies.get(key) ?? [];
+      sent.push({ id: `c-${sent.length + 1}`, body: String(lastBody.body), author: { kind: "owner", name: "You" }, createdAt: new Date().toISOString() });
+      issueReplies.set(key, sent);
+    }
+    return [200, v()];
+  }
   if (method !== "GET") return [200, { ok: true, identifier: "WOR-900", id: "id-900" }];
   if (p.startsWith("/api/models/")) return [200, { default: "openrouter/~deepseek/deepseek-flash-latest", models: ["openrouter/~deepseek/deepseek-flash-latest", "openrouter/~openai/gpt-luna-latest", "openrouter/z-ai/glm-5.3"], efforts: ["low", "medium", "high"] }];
   const m = (re: RegExp) => re.exec(p);
   switch (p) {
     case "/api/model-catalog": return [200, { models: MODEL_CATALOG, provider: "openrouter" }];
     case "/api/model-provider": return [200, providerView()];
-    case "/api/session": return [200, { mode: "lan", account: { id: "u1", email: mock.email, name: "Alex", role: "admin", owner: true }, signInConnect: true, adminUrl: "http://127.0.0.1:3120" }];
+    case "/api/session": return [200, { mode: "lan", account: { id: "u1", email: mock.email, name: "Alex", role: "admin", owner: true }, signInConnect: true, adminUrl: `http://127.0.0.1:${port}` }];
     case "/api/board": return [200, board()];
     case "/api/sessions": return mock.sessions === "error" ? [502, { error: "the kernel didn't answer: connect ECONNREFUSED" }] : [200, { enabled: mock.sessions !== "off", agent: "session", sessions: mock.sessions === "fresh" || mock.sessions === "off" ? [] : SESSIONS() }];
     case "/api/search": return search(url.searchParams.get("q") ?? "", url.searchParams.get("after"));
@@ -1005,19 +1075,10 @@ function route(method: string, url: URL): [number, unknown] {
   }
   let x: RegExpExecArray | null;
   if ((x = m(/^\/api\/chats\/(WOR-93\d)$/))) { const c = sessionChat(x[1]!); return c ? [200, c] : [404, { error: "no such chat" }]; }
-  if ((x = m(/^\/api\/chats\/([^/]+)$/))) return [200, chatDetail(decodeURIComponent(x[1]!))];
+  if ((x = m(/^\/api\/chats\/([^/]+)$/))) { const c = chatDetail(decodeURIComponent(x[1]!)); return [200, { ...c, messages: [...c.messages, ...(issueReplies.get(c.identifier) ?? []).map((r) => ({ kind: "owner", id: r.id, text: r.body, at: r.createdAt }))] }]; }
   if ((x = m(/^\/api\/issues\/([^/]+)\/feature-cost$/))) return [200, { cost: null }];
   if ((x = m(/^\/api\/issues\/([^/]+)\/lineage$/))) return [200, lineage(decodeURIComponent(x[1]!))];
-  if ((x = m(/^\/api\/issues\/([^/]+)$/))) {
-    const ref = decodeURIComponent(x![1]!);
-    // A crew part of a task: the Engineer's issue, opened from that task's agent tab.
-    if (ref === "WOR-791") return [200, { ...card(791, "Add CSV export"), parent: { identifier: "WOR-790", title: "Ship the invoices app's export" }, assignee: "engineer", editable: true, labelIds: [], replyTarget: "The Engineer reads replies here and continues the coding job.", scheduled: null, recurring: null, comments: [], files: [], crew: [], grade: gradeFor("WOR-790"), milestones: [] }];
-    const c = Object.values(board().buckets).flat().find((k) => k.identifier === ref || k.id === ref) ?? card(790, "Ship the invoices app's export");
-    const crew = (c as { crew?: { agent: string }[] }).crew ?? [];
-    const onTask = board().assignees.find((a) => a.key === crew[0]?.agent);
-    const replyTarget = onTask ? (onTask.kind === "engineer" ? "The Engineer reads replies here and continues the coding job." : `${onTask.name} reads replies here.`) : "No agent is assigned; this message stays on the task. @name brings an agent in.";
-    return [200, { ...c, working: (c as { working?: unknown }).working ?? null, description: "Add a **CSV export** to the invoices app and a monthly total row.\n\n- Export respects the current filter\n- Totals in the account currency", bucket: "today", editable: true, labelIds: [], replyTarget, scheduled: null, recurring: null, comments: [{ id: "k1", body: "Started on the export; tests next.", author: { kind: "agent", name: "Engineer" }, createdAt: ago(20) }], files: [], parent: null, crew, grade: gradeFor(ref), milestones: milestones(), about: about(200, { labels: [], holder: null, source: slackSrc("#leadership", "Priya Nair", 200, "1732601234000100"), reason: "Priya asks which week the digest should compare against." }) }];
-  }
+  if ((x = m(/^\/api\/issues\/([^/]+)$/))) { const v = issueView(decodeURIComponent(x[1]!)); return v ? [200, v] : [404, { error: `no task ${decodeURIComponent(x[1]!)}` }]; }
   if ((x = m(/^\/api\/models\/([^/]+)$/))) return [200, { default: "deepseek-flash", models: ["deepseek-flash", "gpt-luna"], efforts: ["medium", "high"] }];
   if ((x = m(/^\/api\/agents\/by-key\/([^/]+)\/timeline$/))) return [200, { entries: timeline() }];
   if ((x = m(/^\/api\/agents\/by-key\/([^/]+)\/handbook$/))) return [200, { kind: "module", main: { text: "You run the invoices app for the owner.", source: "module", module: "invoices", revision: "4e1a9c2" }, rules: "Answer in short paragraphs.", compiled: "You run the invoices app for the owner.\n\n## What you've learned\n\n(memory, filled when a run starts)", fork: null }];
@@ -1032,7 +1093,7 @@ function route(method: string, url: URL): [number, unknown] {
   if ((x = m(/^\/api\/agents\/by-key\/([^/]+)$/))) return [200, { profile: profile(x[1]!) }];
   if ((x = m(/^\/api\/agents\/by-key\/([^/]+)\/tasks$/))) {
     const rows = [{ identifier: "WOR-790", title: "Ship the invoices app's export", state: named("WOR-790", STATES.running), updatedAt: ago(12), from: "WOR-818" }, { identifier: "WOR-806", title: "Why did the health check fail?", state: named("WOR-806", FAILED), updatedAt: ago(52), from: null }];
-    return url.searchParams.get("view") === "history" ? [200, { rows: [{ identifier: "WOR-700", title: "Set up the invoices repo", state: named("WOR-700", STATES.done), updatedAt: ago(3000), from: null }, { identifier: "WOR-698", title: "A task you stopped", state: named("WOR-698", STATES.stopped), updatedAt: ago(4000), from: null }], next: null }] : [200, { needs: [rows[1]], ongoing: [rows[0], { identifier: "WOR-831", title: "Re-run the nightly import", state: named("WOR-831", STATES.held), updatedAt: ago(6), from: null }, { identifier: "WOR-832", title: "Merge the export change", state: named("WOR-832", STATES.review), updatedAt: ago(4), from: "WOR-818" }, { identifier: "WOR-834", title: "Wait for CI on the export PR", state: named("WOR-834", STATES.moduleWait), updatedAt: ago(50), from: null }, { identifier: "WOR-835", title: "Wait for the design review", state: named("WOR-835", STATES.stalled), updatedAt: ago(400), from: null }, { identifier: "WOR-833", title: "Wait for the design answer", state: named("WOR-833", STATES.delegator), updatedAt: ago(33), from: "WOR-818" }] }];
+    return url.searchParams.get("view") === "history" ? [200, { rows: agentHistory(url.searchParams.get("status"), url.searchParams.get("q") ?? ""), next: null }] : [200, { needs: [rows[1]], ongoing: [rows[0], { identifier: "WOR-831", title: "Re-run the nightly import", state: named("WOR-831", STATES.held), updatedAt: ago(6), from: null }, { identifier: "WOR-832", title: "Merge the export change", state: named("WOR-832", STATES.review), updatedAt: ago(4), from: "WOR-818" }, { identifier: "WOR-834", title: "Wait for CI on the export PR", state: named("WOR-834", STATES.moduleWait), updatedAt: ago(50), from: null }, { identifier: "WOR-835", title: "Wait for the design review", state: named("WOR-835", STATES.stalled), updatedAt: ago(400), from: null }, { identifier: "WOR-833", title: "Wait for the design answer", state: named("WOR-833", STATES.delegator), updatedAt: ago(33), from: "WOR-818" }] }];
   }
   if ((x = m(/^\/api\/agents\/([^/]+)\/scorecard$/))) return [200, { done: { count: 14, prior: 9, tasks: [] }, approvals: { filed: 6, rejected: 1, priorRejected: 2 }, runsFailed: 1, cost: { usd: 4.18, prior: 5.02, perDone: 0.3, billed: true }, daily: days.map((day, i) => ({ day, done: [1, 3, 2, 0, 4, 2, 2][i], costUsd: [0.4, 0.9, 0.6, 0.1, 1.1, 0.5, 0.58][i] })) }];
   if ((x = m(/^\/api\/modules\/([^/]+)$/))) {
@@ -1101,7 +1162,8 @@ createServer((req, res) => {
     // A fresh install starts over: nothing filed, tried, skipped or dismissed.
     if (url.searchParams.get("welcome") === "1" || url.searchParams.has("gs")) {
       Object.assign(hireMock, { filed: new Map(), dismissed: new Set(), trials: new Map(), chats: new Map() });
-      Object.assign(gsMock, { skipped: new Set(), dismissed: false, wanted: "", tipsHidden: false, tips: new Set(), picked: false });
+      Object.assign(gsMock, { skipped: new Set(), dismissed: false, wanted: "", tipsHidden: false, tips: new Set(), picked: false, transports: null });
+      flowMock.saved.clear(), flowMock.paired.clear(), flowMock.app = null;
     }
     if (url.searchParams.has("email")) mock.email = url.searchParams.get("email") ?? mock.email;
     if (url.searchParams.has("slow")) mock.slow = Number(url.searchParams.get("slow"));
@@ -1142,11 +1204,16 @@ createServer((req, res) => {
     if (mock.term === "down" || (mock.term === "flaky" && Math.floor(Date.now() / 12_000) % 2)) return res.writeHead(502, { "content-type": "text/plain" }).end("down");
     return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(fakeScreen(frame[2] as "term" | "web", SESSIONS().find((x) => x.task === frame[1])!.title));
   }
+  // The adminUrl's "Connect a model" page: connecting marks the model done, then returns to the board.
+  if (url.pathname === "/setup/model") {
+    if (mock.gs === "fresh" || mock.gs === "wait") mock.gs = "mid";
+    return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end('<!doctype html><meta charset=utf-8><title>Model connected</title><body style="font:16px system-ui;padding:40px"><p>A model is connected (fixture). Going back to the board.</p><script>setTimeout(() => location.replace(document.referrer || "/"), 600)</script>');
+  }
   let text = "";
   req.on("data", (c) => (text += c));
   req.on("end", () => {
     lastBody = text ? JSON.parse(text) : {};
-    const [status, body] = libraryRoute(req.method!, url, text ? JSON.parse(text) : {}) ?? pageRoute(req.method!, url, text ? JSON.parse(text) : {}) ?? viewRoute(req.method!, url, text ? JSON.parse(text) : {}) ?? route(req.method!, url);
+    const [status, body] = libraryRoute(req.method!, url, text ? JSON.parse(text) : {}) ?? pageRoute(req.method!, url, text ? JSON.parse(text) : {}) ?? viewRoute(req.method!, url, text ? JSON.parse(text) : {}) ?? insightRoute(req.method!, url, mock.empty) ?? route(req.method!, url);
     setTimeout(() => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body)), url.pathname === "/api/sessions" ? mock.slowSessions || mock.slow : mock.slow);
   });
 }).listen(port, "127.0.0.1", () => console.log(`board mock API on :${port}`));

@@ -274,9 +274,10 @@ Evidence is code size and overlap from the source. Usage is **not measured**, be
   - the conflict state's choices, which no longer lose the draft;
   - key hints hidden on the phone, and two-line rows on the phone;
   - a lighter More sheet.
-- **Findings judged wrong, with the reason:**
-  - *Row answers only on hover.* This is today's rule (`board-ui.md` Home). The mockup shows a J/K-picked row. A touch
-    screen opens the drawer, which holds every action.
+- **Design decisions the mockup keeps, with the reason:**
+  - *Row answers only on hover.* This is today's rule (`board-ui.md` Home). The mockup shows a J/K-picked row. At phone
+    widths the mockup hides the row actions and does not draw the drawer; on touch the intended behaviour is that tapping a
+    row opens the task, where every action lives.
   - *Keep Apps top-level, and spend beside Settings.* Decision 9 and spec 11.6 put module pages in the Agents sidebar and
     the spend figure on Agents. The owner then picked layout A.
   - *A Hire sidebar item beside the Hire button.* The sidebar is navigation and the button is the page's next step. Hire

@@ -172,6 +172,7 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
       </ChangesScope>
       {target && (
         <InstallDialog
+          key={target.id}
           m={target}
           stage={stages.get(target.id)}
           onClose={() => (setOpen(null), location.hash.includes("entry=") && history.replaceState(null, "", "#/fleet/library"))}

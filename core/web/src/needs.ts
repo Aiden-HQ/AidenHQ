@@ -25,13 +25,17 @@ const CONTROL = "button, a[href], summary, [role=button], [role=link]";
 
 /** `on`: Home is the page in front (an overlay over it, a task or a run, takes the keys). */
 export function useNeedsKeys(rows: NeedRow[], opts: { open: (id: string) => void; done: (row: NeedRow) => void; snooze: (row: NeedRow) => void }, on = true): { at: string | null; setAt: (id: string | null) => void } {
-  const [at, setAt] = useState<string | null>(null);
+  // A pick is a row and the wait it showed: a follow-up question on the same task is a different row, never picked for the owner.
+  const [pick, setPick] = useState<{ id: string; wait?: string } | null>(null);
+  const waitOf = (r: NeedRow) => (r.kind === "answer" ? r.waitSince : undefined);
+  const at = pick && rows.some((r) => r.id === pick.id && waitOf(r) === pick.wait) ? pick.id : null;
   const ref = useRef({ rows, opts, at, on });
   ref.current = { rows, opts, at, on };
-  // The picked row left the list (answered elsewhere, snoozed): nothing is picked.
+  const setAt = (id: string | null) => setPick(id ? { id, wait: ((r) => (r ? waitOf(r) : undefined))(ref.current.rows.find((x) => x.id === id)) } : null);
+  // The picked row left the list (answered elsewhere, snoozed, or its wait changed): nothing is picked.
   useEffect(() => {
-    if (at && !rows.some((r) => r.id === at)) setAt(null);
-  }, [rows, at]);
+    if (pick && !at) setPick(null);
+  }, [pick, at]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || typing(e.target as Element) || typing(document.activeElement)) return;

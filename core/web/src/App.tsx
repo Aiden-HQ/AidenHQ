@@ -572,6 +572,8 @@ export function App({ updateIn }: { updateIn?: string | null }) {
     const cur = itemsRef.current;
     const from = bucketOf(id);
     const park = parkBucket(todayIn(board!.timezone), date);
+    // Where the card already returns to Today, if it does: Undo restores that date, not just the column.
+    const before = from ? cur?.[from].find((c) => c.id === id)?.scheduled : undefined;
     if (cur && from) {
       const card = { ...cur[from].find((c) => c.id === id)!, scheduled: { date, bucket: "today" as Bucket }, carried: undefined };
       hold();
@@ -579,7 +581,7 @@ export function App({ updateIn }: { updateIn?: string | null }) {
     }
     try {
       await api.schedule(id, { date, bucket: "today", park });
-      toast(`Snoozed until ${dayDate(date)}`, from ? { label: "Undo", run: () => void api.move(id, from).then(() => refresh(true), (e) => toast(`Couldn't undo: ${(e as Error).message}`)) } : undefined);
+      toast(`Snoozed until ${dayDate(date)}`, from ? { label: "Undo", run: () => void (before ? api.schedule(id, { date: before.date, bucket: before.bucket, park: from }) : api.move(id, from)).then(() => refresh(true), (e) => toast(`Couldn't undo: ${(e as Error).message}`)) } : undefined);
       void refresh(true);
     } catch (e) {
       toast(`Couldn't snooze: ${(e as Error).message}`);

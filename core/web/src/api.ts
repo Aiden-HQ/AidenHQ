@@ -32,6 +32,12 @@ async function call<T>(method: string, path: string, body?: unknown, answered?: 
   return data as T;
 }
 
+/** A reply that must be a whole task (the drawer stores it): anything else is refused here, not read as one. */
+export function asIssue(v: IssueView): IssueView {
+  if (!v || typeof v !== "object" || !Array.isArray(v.crew)) throw new Error("the board's answer wasn't a task");
+  return v;
+}
+
 /** A saved board written at a stale revision: `current` is the row now (null: deleted elsewhere). */
 export class ViewConflict extends Error {
   constructor(readonly current: SavedView | null) {
@@ -457,7 +463,7 @@ export const api = {
   update: (ref: string, u: Update) => call<IssueView>("PATCH", `/api/issues/${encodeURIComponent(ref)}`, u),
   /** `brief`: the chat's send, which refetches the chat itself; the board then skips building the whole task view. */
   comment: (ref: string, body: string, answer = false, brief = false, sendId?: string) =>
-    call<IssueView>("POST", `/api/issues/${encodeURIComponent(ref)}/comments`, { body, ...(answer ? { answer: true } : {}), ...(brief ? { brief: true } : {}), ...(sendId ? { send_id: sendId } : {}) }),
+    call<IssueView>("POST", `/api/issues/${encodeURIComponent(ref)}/comments`, { body, ...(answer ? { answer: true } : {}), ...(brief ? { brief: true } : {}), ...(sendId ? { send_id: sendId } : {}) }).then((v) => (brief ? v : asIssue(v))),
   /** An answer to the task's open question, bound to the wait it answers (`waitSince`): refused when that wait is no longer the open one or was answered. */
   answer: (ref: string, body: string, waitSince: string) => call<{ identifier: string; message: string }>("POST", `/api/issues/${encodeURIComponent(ref)}/answer`, { body, wait_since: waitSince }),
   attach: async (ref: string, file: File) =>

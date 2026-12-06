@@ -112,6 +112,12 @@ function AskPanel({ mobile, crew, faces, prefix, go, onSignIn, toast }: Props) {
     </Button>
   );
   const fresh = !history && current === "";
+  // A prefilled message (openAsk({ text })) seeds the composer once; it then lives in the saved draft, so edits survive a remount.
+  const seed = useRef({ text: "", n: 0, last: "" });
+  if (store.text && store.text !== seed.current.last) seed.current = { text: store.text, n: seed.current.n + 1, last: store.text };
+  if (!store.text) seed.current.last = "";
+  const seeded = seed.current;
+  useEffect(() => void (fresh && open && (seed.current.text = "")), [fresh, open, seeded]);
   return (
     <div id="ask-aiden" ref={root} className="ask-aiden">
       <SidePanel
@@ -123,7 +129,7 @@ function AskPanel({ mobile, crew, faces, prefix, go, onSignIn, toast }: Props) {
         headerActions={historyBtn}
         footer={
           fresh ? (
-            <Composer key={`ask:${store.text}`} initialText={store.text} placeholder="Ask Aiden, or @ a teammate" draftKey="draft:ask" mobile={mobile} crew={crew} autoFocus={false} onSend={(t, f) => start(t, f)} starters={STARTERS} />
+            <Composer key={`ask:${seeded.n}`} initialText={seeded.text} placeholder="Ask Aiden, or @ a teammate" draftKey="draft:ask" mobile={mobile} crew={crew} autoFocus={false} onSend={(t, f) => start(t, f)} starters={STARTERS} />
           ) : undefined
         }
       >

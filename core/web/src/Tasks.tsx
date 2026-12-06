@@ -179,9 +179,11 @@ export function TasksList(p: TasksProps) {
   useEffect(() => void (at && !cardOf(at) && setAt(null)), [at, rows]);
 
   /** The task the keys act on: the open drawer's, else the row holding focus, else the one J/K picked. */
-  const current = (el: Element) => open ?? el.closest<HTMLElement>("[data-row]")?.dataset.row ?? at;
+  // A pick in a column the phone's tabs now hide is not a target: the keys never act on a card the owner can't see.
+  const atShown = at && !(asBoard && phoneBoard && laneOf.get(at) !== shownLane) ? at : null;
+  const current = (el: Element) => open ?? el.closest<HTMLElement>("[data-row]")?.dataset.row ?? atShown;
   const step = useCallback((delta: number) => {
-    const cur = rows.findIndex((r) => r.card.id === (open ?? (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-row]")?.dataset.row ?? at));
+    const cur = rows.findIndex((r) => r.card.id === (open ?? (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-row]")?.dataset.row ?? atShown));
     const next = rows[Math.min(rows.length - 1, Math.max(0, cur < 0 ? (delta > 0 ? 0 : rows.length - 1) : cur + delta))];
     if (!next) return;
     setAt(next.card.id);
@@ -193,7 +195,7 @@ export function TasksList(p: TasksProps) {
       // Focus follows the pick, so Enter and the action keys act on the row that is highlighted.
       if (!open) row?.querySelector<HTMLElement>(".ui-digest-open, .aw-title")?.focus({ preventScroll: true });
     });
-  }, [rows, at, open, asBoard, phoneBoard, laneOf, shownLane]);
+  }, [rows, atShown, open, asBoard, phoneBoard, laneOf, shownLane]);
 
   // The list's keys. Typing, a modifier or another layer (a dialog, the palette, the task page) over the list turns them off;
   // inside the drawer J and K step to the next task.

@@ -112,6 +112,8 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   // (filed from any page, a refresh ago, or a Save whose answer was lost) would overwrite it. The filed changes are the one truth:
   // Save waits while one touching the proposal's settings is in flight, and when it lands the page starts over from the live settings.
   const [changes, setChanges] = useState<FiledChange[]>([]);
+  const changesNow = useRef(changes);
+  changesNow.current = changes;
   const latest = useRef(0);
   // Only the newest request's answer counts: an older read must not undo what a newer one showed.
   const refresh = useCallback(() => { const n = ++latest.current; return api.settingsChanges().then((r) => void (n === latest.current && setChanges(r.changes)), () => {}); }, []);
@@ -299,6 +301,13 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       if ([...refused.current].some(([name, seq]) => seq > proposedSeq.current && (!writes || writes.includes(name)))) return setSaid("Not saved: the page's latest change was refused. Fix it and press Save again.");
       const latestProposal = newest.current === undefined ? proposal : newest.current;
       if (!latestProposal) return;
+      // The flush may have added settings the button was not enabled for: check the filed changes again against the proposal as sent.
+      const sent = new Set(latestProposal.changes.map((c) => c.key));
+      const filed = await api.settingsChanges().then((x) => x.changes, () => changesNow.current);
+      const busy = filed.find((c) => IN_FLIGHT.includes(c.stage) && c.items.some((i) => "key" in i && sent.has(i.key)));
+      if (busy) return setSaid(`Not saved: ${busy.identifier} changes the same settings and is still applying. Press Save once it is decided.`);
+      // A newer proposal arrived during that read: it was not the one checked.
+      if ((newest.current === undefined ? proposal : newest.current) !== latestProposal) return setSaid("Not saved: the page changed its proposal while checking. Press Save again.");
       const r = await api.viewSave(page!.id, latestProposal.changes);
       watched.current.add(r.identifier);
       setSaid(`Saved as ${r.identifier}: the change applies in a moment.`);

@@ -780,7 +780,9 @@ export function SecretFields({ module, fields, present, done, elsewhere, reload,
       // (with its window) is passed up, at the latest deadline.
       const left = Math.max(0, ...results.map((r) => (r.status === "fulfilled" && r.value.restarted?.length ? (r.value.restarting_for ?? 0) : 0)));
       if (left) onSaved?.(left);
-      setValues(Object.fromEntries(filled.filter((_, i) => results[i]!.status === "rejected").map((f) => [f.secret, values[f.secret]!])));
+      // Only what was sent and saved clears: a failed field keeps its value, and so does one edited while the save was on its way.
+      const sent = new Map(filled.map((f, i) => [f.secret, { value: values[f.secret]!, ok: results[i]!.status === "fulfilled" }]));
+      setValues((cur) => Object.fromEntries(Object.entries(cur).filter(([k, v]) => !sent.get(k)?.ok || sent.get(k)!.value !== v)));
       await reload();
       if (failed) fail((failed as PromiseRejectedResult).reason);
     } catch (e) {

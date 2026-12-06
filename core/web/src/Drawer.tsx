@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { usePoll } from "./settings-ui";
 import { FeatureCostStrip } from "./FeatureCost";
 import { LineageStrip, useLineage } from "./Lineage";
-import { api } from "./api";
+import { api, asIssue } from "./api";
 import { QUERIES, useQuery } from "./queries";
 import { Avatar, Chips, CloseIcon, CrewAvatar, MergeMenu, MoveMenu, Plan, SnoozeMenu, memberIssue } from "./components";
 import { Markdown } from "./markdown";
@@ -70,7 +70,7 @@ export function Drawer({ refId, focus, board, onClose, onChanged, onMove, onSnoo
     if (!issue) return false;
     setBusy(true);
     try {
-      setIssue(await api.update(issue.id, u));
+      setIssue(asIssue(await api.update(issue.id, u)));
       onChanged();
       if (note) toast(note);
       return true;
@@ -153,10 +153,10 @@ function IssueBody({ issue, focus, board, busy, update, setStatus, onClose, onMo
   const [details, setDetails] = useState(false);
   const [adding, setAdding] = useState(false);
   const member = issue.crew.find((m) => m.agent === tab);
-  const pick = (t: string) => {
+  const pick = (t: string, crew = issue.crew) => {
     setTab(t);
     setAdding(false);
-    history.replaceState(null, "", t === "overview" ? `#/t/${issue.identifier}` : `#/t/${issue.identifier}/${memberIssue(issue.crew.find((m) => m.agent === t)!)}`);
+    history.replaceState(null, "", t === "overview" ? `#/t/${issue.identifier}` : `#/t/${issue.identifier}/${memberIssue(crew.find((m) => m.agent === t)!)}`);
   };
   const who = (key: string) => board.assignees.find((a) => a.key === key);
   // A message that @-mentioned another agent went to their chat: open it once the crew shows it.
@@ -301,7 +301,7 @@ function IssueBody({ issue, focus, board, busy, update, setStatus, onClose, onMo
                 setIssue(v);
                 setAdding(false);
                 onChanged();
-                pick(agent);
+                pick(agent, v.crew);
                 toast(`${shortName(who(agent))} is on it`);
               }}
               toast={toast}
@@ -425,7 +425,8 @@ function AgentPane({ task, member, focus, board, reload, onChanged, toast, moved
   const load = useCallback(async () => {
     try {
       const v = await api.issue(selected);
-      if (live.current) setPart(v);
+      // A late answer for a part the owner has since left must not replace the one on screen.
+      if (live.current && v.identifier === selected) setPart(v);
     // ignore: the part keeps its last view; the next refresh reads again
     } catch {}
   }, [selected]);
@@ -566,7 +567,7 @@ function AgentPane({ task, member, focus, board, reload, onChanged, toast, moved
           </div>
         )}
       </div>
-      {part && part.editable && <Composer issue={part} reload={self ? reload : load} toast={toast} to={agent ? { assignee: agent, label: `Direct to ${name}; @name brings in someone else` } : undefined} crew={task.assignee === "me" && !self ? board.assignees : []} moved={moved} />}
+      {part && part.editable && part.identifier === selected && <Composer issue={part} reload={self ? reload : load} toast={toast} to={agent ? { assignee: agent, label: `Direct to ${name}; @name brings in someone else` } : undefined} crew={task.assignee === "me" && !self ? board.assignees : []} moved={moved} />}
     </>
   );
 }

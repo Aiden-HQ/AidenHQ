@@ -231,11 +231,11 @@ function RoutineField({ r, models, agentModel, zone, reload }: { r: Routine; mod
           </span>
           {paused && <StatusDot tone="idle">Paused</StatusDot>}
           {r.wakes === "not_applied" && <StatusDot tone="idle">Not set up yet</StatusDot>}
-          {r.id && <button className="btn" type="button" disabled={pausing} onClick={togglePause}>{paused ? "Resume" : "Pause"}</button>}
           {pauseError && <span className="st-error" role="alert">{pauseError}</span>}
           {diff.length > 0 && <span className="muted"> · module default differs for {diff.join(", ")}</span>}
         </>
       }
+      action={r.id ? <button className="btn" type="button" disabled={pausing} onClick={togglePause}>{paused ? "Resume" : "Pause"}</button> : undefined}
       details={
         <>
           {filed && <ChangeProgress f={filed} after={busy ? <p className="ui-field-help">A filed change can't be cancelled from here yet: decline its card in Approvals to stop it.</p> : undefined} />}
@@ -249,6 +249,7 @@ function RoutineField({ r, models, agentModel, zone, reload }: { r: Routine; mod
                   {sched.length > 1 && <button className="btn" type="button" aria-label={`Remove schedule ${i + 1}`} onClick={() => (setSched(sched.filter((_, j) => j !== i)), setReview(false))}>Remove</button>}
                 </div>
               ))}
+              {!sched.length && !w && <button className="btn" type="button" onClick={() => (setSched([{ schedule: "", timezone: "", label: "" }]), setReview(false))}>Add a schedule</button>}
               <div className="ui-field">
                 <span className="ui-field-label">Model</span>
                 <ModelPicker label={`${r.title}: model`} value={bare(model, prefix)} catalog={catalog} recommended={models.map((m) => bare(m, prefix))} accepts={TOOL_MODELS} none="Default" onOpen={refreshCatalog} onChange={(m) => (setModel(m && prefix + m), setReview(false))} />

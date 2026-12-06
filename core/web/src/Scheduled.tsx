@@ -91,7 +91,7 @@ function Row({ r, reload, onSignIn }: { r: ScheduledRow; reload: () => Promise<v
         await recurring({ action: "set", schedule: spec, words });
       } else {
         // A recipe's time is the instance's setting: it goes through the same reviewed change as any other.
-        const { identifier } = await api.changeSettings([{ kind: "routine", routine: r.ref, field: "schedules", value: [{ schedule }] }]);
+        const { identifier } = await api.changeSettings([{ kind: "routine", routine: r.ref, field: "schedules", value: [{ schedule, ...(r.timezone ? { timezone: r.timezone } : {}) }] }]);
         setNote(`Filed (${identifier}): the new time starts once it's applied.`);
       }
       setEditing(false);

@@ -55,11 +55,21 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
-/** "PEN-12" in text → a link that opens that task on the board; never inside a URL or a link's destination. */
+// Fenced blocks (opened at a line start, closed by the same fence) and inline code spans (a span never crosses a blank line): their text stays exactly as written.
+const CODE = /(?<![^\n]) {0,3}(`{3,}|~{3,})[\s\S]*?(?:\n {0,3}\1|$)|(`+)(?:(?!\n\n)[\s\S])*?\2/g;
+
+/** "PEN-12" in text → a link that opens that task on the board; never inside a URL, a link's destination or code. */
 export function linkTasks(md: string, prefix: string): string {
   if (!prefix) return md;
   const re = new RegExp(`(^|[^\\w\\[/#-])(${prefix}-\\d+)\\b(?!\\])`, "g");
-  return md.replace(re, (match: string, pre: string, ref: string, offset: number) => (inDestination(md, offset + pre.length) ? match : `${pre}[${ref}](#/t/${ref})`));
+  const link = (text: string) => text.replace(re, (match: string, pre: string, ref: string, offset: number) => (inDestination(text, offset + pre.length) ? match : `${pre}[${ref}](#/t/${ref})`));
+  let out = "";
+  let last = 0;
+  for (const m of md.matchAll(CODE)) {
+    out += link(md.slice(last, m.index)) + m[0];
+    last = m.index + m[0].length;
+  }
+  return out + link(md.slice(last));
 }
 
 /** The character at `at` sits in a URL (…/PEN-12) or a Markdown link's destination ([text](PEN-12)): leave it as written. */

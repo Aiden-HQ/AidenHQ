@@ -572,7 +572,7 @@ kbd {
 .pick.on { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .pick:disabled { opacity: 0.45; cursor: default; }
 .pick-me { width: 40px; height: 40px; font-size: var(--text-lg); }
-.new-task { width: min(560px, calc(100% - 32px)); background: var(--surface); border-radius: 14px; padding: 18px; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: 12px; align-self: flex-start; margin-top: 10vh; }
+.new-task { width: min(560px, calc(100% - 32px)); background: var(--surface); border-radius: 14px; padding: 18px; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: 12px; align-self: flex-start; margin-top: 10vh; max-height: calc(100dvh - 10vh - 16px); overflow-y: auto; }
 .new-task h2 { margin: 0; font-size: var(--text-lg); }
 .new-title { font-size: var(--text-input); padding: 9px 11px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); outline: none; }
 .new-where { margin-right: auto; }

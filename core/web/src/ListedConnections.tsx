@@ -91,6 +91,9 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
   const [dirty, setDirty] = useState(false);
   // The revision this draft started from: a save elsewhere meanwhile makes the kernel refuse this one (409), never overwrite it.
   const [base, setBase] = useState(c.revision);
+  // The tools as they are when a Refresh answers, not as they were when it started: switches made meanwhile stay.
+  const toolsNow = useRef(tools);
+  toolsNow.current = tools;
   // What the kernel holds moved (a save, a Refresh elsewhere): start from it again unless the owner is mid-edit.
   useEffect(() => {
     if (dirty) return;
@@ -114,18 +117,19 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
       // A tool the owner hasn't confirmed arrives off, marked New; he switches on the ones he wants and saves. A tool whose
       // schema changed under the same name is not known either: its row is replaced, off, so it is confirmed again (the kernel
       // has already held it until this save).
-      const shown = new Map(tools.map((t) => [t.name, t]));
+      const current = toolsNow.current;
+      const shown = new Map(current.map((t) => [t.name, t]));
       const fresh = r.tools.filter((t) => !t.known && !shown.has(t.name));
       const changed = new Map(r.tools.filter((t) => !t.known && shown.has(t.name)).map((t) => [t.name, t]));
       // Both changes in one update, or the second replaces the first: an added tool keeps its row beside the changed ones.
       if (fresh.length || changed.size) {
-        setTools([...tools.map((t) => (changed.has(t.name) ? { name: t.name, description: changed.get(t.name)!.description, class: changed.get(t.name)!.proposed, on: false, isNew: true } : t)),
+        setTools([...current.map((t) => (changed.has(t.name) ? { name: t.name, description: changed.get(t.name)!.description, class: changed.get(t.name)!.proposed, on: false, isNew: true } : t)),
           ...fresh.map((t) => ({ name: t.name, description: t.description, class: t.proposed, on: false, isNew: true }))]);
       }
-      // Refresh switched changed tools off, which bumped the revision it answers with: Save is filed against that one. The
-      // automatic one switched nothing off, so it keeps the draft's revision even if another session saved meanwhile: that
-      // save is then refused as a conflict instead of overwriting the other session's grants.
-      if (!auto && typeof r.revision === "number" && r.revision !== base) setBase(r.revision);
+      // Refresh switched changed tools off, which bumped the revision it answers with: Save is filed against that one. A
+      // Refresh that changed nothing (and the automatic one, which switches nothing off) keeps the draft's revision even if
+      // another session saved meanwhile: that save is then refused as a conflict instead of restoring grants revoked there.
+      if (!auto && changed.size && typeof r.revision === "number" && r.revision !== base) setBase(r.revision);
       if ((fresh.length || changed.size) && mine) setDirty(true);
     }, fail).finally(() => setBusy(""));
   };

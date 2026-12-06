@@ -45,6 +45,9 @@ export function useTaskSearch(text: string, keep: (c: WorkCard) => boolean, acti
   const [a, setA] = useState<Answer>(NONE);
   const loaded = useRef(0);
   loaded.current = older ? a.done.length : 0;
+  // How many older closes the answer holds, whether or not paging is on: the refresh swaps in only if the owner didn't page meanwhile.
+  const held = useRef(0);
+  held.current = a.done.length;
   const [want, setWant] = useState(WANT);
   const seq = useRef(0);
   useEffect(() => {
@@ -70,6 +73,7 @@ export function useTaskSearch(text: string, keep: (c: WorkCard) => boolean, acti
     let running = false, gone = false;
     const refresh = async () => {
       const had = loaded.current;
+      const holding = held.current;
       if (had > REFRESH_MAX_DONE) return;
       const r = await api.search(q);
       let { done, next } = r;
@@ -78,7 +82,7 @@ export function useTaskSearch(text: string, keep: (c: WorkCard) => boolean, acti
         done = [...done, ...p.done.filter((c) => !done.some((d) => d.id === c.id))];
         next = p.next;
       }
-      if (!gone) setA((s) => (s.n !== n || n !== seq.current || s.paging || s.done.length !== had ? s : answerOf(n, { ...r, done, next })));
+      if (!gone) setA((s) => (s.n !== n || n !== seq.current || s.paging || s.done.length !== holding ? s : answerOf(n, { ...r, done, next })));
     };
     const timer = setInterval(() => {
       if (document.hidden || running) return;
