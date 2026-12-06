@@ -1106,7 +1106,8 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       return [...staleSources(r.sources, now()), ...failingScopes(r.failing_scopes ?? []), ...shortScopes(r.short_scopes ?? [])];
     },
     async module() {
-      return degradedModules(((await d.kernel.call("GET", "/v1/connections/health")) as { probes?: Record<string, Probe> }).probes ?? {});
+      const r: { probes?: Record<string, Probe> } = await d.kernel.call("GET", "/v1/connections/health");
+      return degradedModules(r.probes ?? {});
     },
     async feedLag() {
       const readers = ((await d.kernel.call("GET", "/v1/events/readers")) as { readers?: Reader[] }).readers ?? [];

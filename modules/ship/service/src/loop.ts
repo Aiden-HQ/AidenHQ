@@ -117,7 +117,7 @@ export function startLoop(o: LoopOptions) {
       const r = await scanRepo(repo, duties, which);
       failing.delete(repo.toLowerCase());
       return r;
-    } catch (e) { failed(repo.toLowerCase(), String((e as Error).message).slice(0, 300)); throw e; }
+    } catch (e) { failed(repo.toLowerCase(), String(e instanceof Error ? e.message : e).slice(0, 300)); throw e; }
   }
   async function scanRepo(repo: string, duties: "all" | "dependabot", which: "off" | "failing" | "all"): Promise<{ open: number; next?: number }> {
     const [owner, name] = repo.split("/");
@@ -207,7 +207,7 @@ export function startLoop(o: LoopOptions) {
         await o.adopted.open(repo, main, pr, new Set(open.map((p) => p.number)), { ...(task ? { opener: task } : {}), ...(under ? { stackedOn: { number: under.number, base: String(under.baseRefName) } } : {}), recover: async () => { const r = await o.recover(repo, pr, state, save); if (r.envRed === "unknown" || r.again) after(RECHECK_MS); return r; }, rerunRed: async () => { const r = (await o.recover.rerunRed?.(repo, pr, state, save)) ?? false; if (r) after(RECHECK_MS); return r; }, ...(bump ? { bump } : {}) });
         failing.delete(url);
       } catch (e) {
-        const err = String((e as Error).message).slice(0, 300);
+        const err = String(e instanceof Error ? e.message : e).slice(0, 300);
         log("PR pass failed", { pr: pr.url, err });
         failed(url, err);
         after(RECHECK_MS);

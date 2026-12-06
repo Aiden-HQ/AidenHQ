@@ -50,18 +50,17 @@ const mcp = serveMcp(createMcp("ship", configTools({
 // github's routes for ship (github service/src/ship-routes.ts), with this module's token.
 const githubUrl = (env.SHIP_GITHUB_URL ?? "http://github:8100").replace(/\/+$/, "");
 async function github(method: "GET" | "POST", op: string, body?: unknown, timeoutMs = 60_000): Promise<any> {
-  // A read github would hold past this call's own timeout (a rate limit's wait) refuses there instead: a call ship gave up on keeps
-  // nothing waiting, and the pass logs the limit and its reset.
-  if (body && typeof body === "object" && (op === "decision" || (op === "gh" && isRead(body as GhCall)))) body = { deadline: Date.now() + timeoutMs - 10_000, ...body };
   const r = await fetch(`${githubUrl}/internal/ship/${op}`, { method, headers: { authorization: `Bearer ${token()}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(timeoutMs) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(`github /internal/ship/${op}: ${r.status} ${String(j?.error ?? "").slice(0, 200)}`);
   return j;
 }
-type GhCall = { method?: string; path?: string; deadline?: number };
-const isRead = (c: GhCall) => c.method === "GET" || (c.method === "POST" && c.path === "/graphql");
+// A read github would hold past github()'s 60 s timeout (a rate limit's wait) refuses there instead: a call ship gave up on keeps
+// nothing waiting, and the pass logs the limit and its reset.
+const readDeadline = () => Date.now() + 50_000;
 const gh = async (method: string, path: string, body?: unknown, o?: { deadline?: number; covers?: string[] }) => {
-  const r = await github("POST", "gh", { method, path, body, ...(o?.deadline !== undefined ? { deadline: o.deadline } : {}), ...(o?.covers ? { covers: o.covers } : {}) });
+  const deadline = o?.deadline ?? (method === "GET" || path === "/graphql" ? readDeadline() : undefined);
+  const r = await github("POST", "gh", { method, path, body, ...(deadline !== undefined ? { deadline } : {}), ...(o?.covers ? { covers: o.covers } : {}) });
   // A refusal the client threw there (a typed need: rate_limited, unreachable, scope) is thrown here the same way.
   if (r.thrown) throw Object.assign(new Error(String(r.thrown.message)), { cause: r.thrown.cause });
   return r as { status: number; body: any };
@@ -100,7 +99,7 @@ const loop = startLoop({
   adopted: adoptedPass({
     gh, state, settings: settingsOf, paused, kernel, log,
     // The list read's node and default branch go along, so github reads neither again.
-    decision: (repo, number, head, view) => github("POST", "decision", { repo, number, head, pr: view.pr, main: view.main, ...(view.stackedOn ? { stackedOn: view.stackedOn } : {}), ...(view.comments ? { comments: view.comments } : {}) }),
+    decision: (repo, number, head, view) => github("POST", "decision", { repo, number, head, deadline: readDeadline(), pr: view.pr, main: view.main, ...(view.stackedOn ? { stackedOn: view.stackedOn } : {}), ...(view.comments ? { comments: view.comments } : {}) }),
     effects,
   }),
 });
