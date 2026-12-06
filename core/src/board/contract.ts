@@ -21,7 +21,8 @@ export const McpClient = z.object({ id: z.string(), client: z.string(), name: z.
 export const McpClients = z.object({ clients: z.array(McpClient) });
 export const BackupCodesInput = z.object({ password: z.string().max(1024) });
 export const BackupCodes = z.object({ codes: z.array(z.string()) });
-export const DeviceDecision = z.object({ digest: z.string(), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional() });
+// `stale`: a reject clearing a stale or duplicate decision, which never counts as the owner's veto.
+export const DeviceDecision = z.object({ digest: z.string(), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional(), stale: z.boolean().optional() });
 export const Decided = z.object({ id: z.string(), state: z.enum(["approved", "rejected"]) });
 export const ConsentInput = z.object({ accept: z.boolean(), oauth_query: z.string() });
 // Enrolment: an account's first authenticator, before its first sign-in. Refused once one is confirmed.
@@ -156,7 +157,8 @@ export const WriteState = z.enum(["intent", "awaiting_decision", "sending", "del
 export const DecisionRow = z.object({
   /** The write's id. */
   id: Id,
-  decision: z.object({ id: Id, state: DecisionState, digest: z.string(), expiresAt: At }).nullable(),
+  /** `stale`: rejected only to clear a stale or duplicate card, never the owner's veto. */
+  decision: z.object({ id: Id, state: DecisionState, digest: z.string(), expiresAt: At, stale: z.boolean() }).nullable(),
   task: TaskRef.nullable(),
   agent: FaceRef.nullable(),
   connection: z.string(),
@@ -490,6 +492,22 @@ export const SettingsUndo = z.object({ revision: z.uuid() });
 export const RevisionsQuery = z.object({ subject: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(30) });
 export const Revisions = z.object({ revisions: z.array(RevisionRow) });
 
+// --- Module pages (Task 10) ---
+
+// `request`: the client's id for one press, so a retried write applies once.
+export const PageToolInput = z.object({ arguments: z.record(z.string(), z.unknown()).default({}), request: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional() });
+// `proposal`: the tool's settings change, shown on the bar outside the frame and saved only by the owner's click.
+export const PageToolAnswer = z.object({ result: z.unknown(), proposal: z.array(z.unknown()).optional() });
+const SecretField = z.object({ name: z.string(), label: z.string(), kind: z.enum(["text", "password", "key", "totp"]), maxLength: z.number().int().positive().optional() });
+export const SecretMaps = z.object({
+  maps: z.array(z.object({ secret: z.string(), fields: z.array(SecretField), keys: z.array(z.object({ key: z.string(), set: z.boolean(), listed: z.boolean() })) })),
+});
+// `values` null clears the key; otherwise it is the whole entry (Set and Replace are the same write).
+export const SecretMapInput = z.object({
+  secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/),
+  key: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
+  values: z.record(z.string().max(64), z.string().max(65536)).nullable(),
+});
 // --- Models: the active provider's catalog, for the role picker (USD per million tokens; `output` the most a reply may write) ---
 export const ModelCatalog = z.object({ provider: z.string(), models: z.array(z.object({ id: z.string(), in: z.number(), cachedIn: z.number(), out: z.number(), output: z.number() })) });
 
@@ -503,7 +521,7 @@ export const Ok = z.object({ ok: z.literal(true) });
 
 const ModuleName = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
 const ModuleSource = z.union([
-  z.object({ marketplace: z.string(), sha: z.string() }),
+  z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() }),
   z.object({ repo: z.string(), path: z.string(), sha: z.string(), digest: z.string() }),
 ]);
 /** One module as Agents › Modules shows it: on/off is the `module` setting (`rev` is its base), `running` whether the host loaded it now. */
