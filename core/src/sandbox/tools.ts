@@ -3,7 +3,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { modelToolName, toolUnavailable, type AttemptRef } from "../kinds/index.ts";
-import { authorize, scopeOf, type Limits } from "../policy/index.ts";
+import { authorize, scopeOf, type LimitsOf } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
 import type { SandboxCaller } from "./token.ts";
@@ -27,7 +27,7 @@ const lockTask = (tx: Tx, ref: AttemptRef) => tx.query("select 1 from core.tasks
 
 // A thin adapter over the module host's read port: listed from the grants as the loop lists them, and each call
 // authorized as the attempt that holds the work item now, before the read and again before its result is released.
-export function readTools(store: Store, ports: Pick<ToolPorts, "read">, limits: () => Limits): ReadTools {
+export function readTools(store: Store, ports: Pick<ToolPorts, "read">, limits: LimitsOf): ReadTools {
   const list = (ref: AttemptRef) =>
     store.tx(async (tx) => {
       const { rows } = await tx.query(
@@ -54,12 +54,12 @@ export function readTools(store: Store, ports: Pick<ToolPorts, "read">, limits: 
     async call(ref, connection, tool, args) {
       if (!(await list(ref)).some((t) => t.connection === connection && t.tool === tool)) return { kind: "refused", code: "unknown_tool", why: `unknown tool ${connection}.${tool}` };
       const c = { connection, tool, args };
-      const before = await store.tx(async (tx) => (await lockTask(tx, ref), authorize(tx, ref, c, limits())));
+      const before = await store.tx(async (tx) => (await lockTask(tx, ref), authorize(tx, ref, c, await limits(tx, ref.ws))));
       if (before.kind === "refused") return before;
       if (before.access !== "read") return { kind: "refused", code: "unknown_tool", why: `unknown tool ${connection}.${tool}` };
       const result = await ports.read(ref, c);
       // A revocation that commits while the read runs withholds its data.
-      const after = await store.tx(async (tx) => (await lockTask(tx, ref), authorize(tx, ref, c, limits())));
+      const after = await store.tx(async (tx) => (await lockTask(tx, ref), authorize(tx, ref, c, await limits(tx, ref.ws))));
       return after.kind === "refused" ? after : result;
     },
   };

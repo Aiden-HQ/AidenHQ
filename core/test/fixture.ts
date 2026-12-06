@@ -37,6 +37,8 @@ export type WorldOpts = {
   http?: { port: number };
   consumer?: Parameters<typeof startCore>[1]["consumer"];
   board?: Omit<BoardOpts, "ws">;
+  sandbox?: Parameters<typeof startCore>[1]["sandbox"];
+  trueUp?: (gen: string) => Promise<number | undefined>;
   // A restart: the core starts again on an earlier world's database and workspace (after that world's `stop()`).
   restart?: { db: Awaited<ReturnType<typeof withDb>>; ws: WorkspaceId; ownerId: UserId };
 };
@@ -81,6 +83,8 @@ export async function world(o: WorldOpts = {}) {
     ...(o.http ? { http: o.http } : {}),
     ...(o.consumer ? { consumer: o.consumer } : {}),
     ...(o.board ? { board: { ...o.board, ws } } : {}),
+    ...(o.sandbox ? { sandbox: o.sandbox } : {}),
+    ...(o.trueUp ? { trueUp: o.trueUp } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
     core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(Date.now() + clock.offsetMs), attests: o.attests ?? ((c) => c === "attesting") }));
