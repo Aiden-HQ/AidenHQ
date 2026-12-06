@@ -1,10 +1,11 @@
-import type { Cursor, FetchFrom, FetchResult, ScopeDecl, StartResult } from "@aidenhq/core-sdk";
+import type { Cursor, FetchFrom, FetchResult, Item, ScopeDecl, StartResult } from "@aidenhq/core-sdk";
 import type { SourceCalls } from "../../src/sources/index.ts";
 
 // A scripted vendor behind the `SourceCalls` port: items with a vendor time and a change number, listed by time
 // (a time cursor), by change number (a token cursor) or by window (history), a few per page. `script` intercepts the
 // next fetches (a dead cursor, a rate limit, a crash, a page with a lost range) and `log` records every call in order.
-export type VItem = { id: string; at: number; scope: string; text?: string; deleted?: boolean; seq: number };
+// `item`, when set, is what the vendor lists for it as is (the captured replay's items); otherwise a message or user row.
+export type VItem = { id: string; at: number; scope: string; text?: string; deleted?: boolean; seq: number; item?: Item };
 type Intercept = (from: FetchFrom, mode: "live" | "history") => FetchResult | "throw" | undefined;
 
 export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pageSize?: number; now: () => Date }) {
@@ -22,9 +23,10 @@ export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pag
   };
   const iso = (ms: number) => new Date(ms).toISOString();
   const item = (i: VItem) =>
-    i.scope === "opt"
+    i.item ??
+    (i.scope === "opt"
       ? { at: iso(i.at), table: "users", row: { user_id: i.id, handle: i.text ?? null } }
-      : { at: iso(i.at), table: "message", row: { channel_id: i.scope, ts: i.id, text: i.text ?? null, sent_at: iso(i.at), deleted: i.deleted ?? false } };
+      : { at: iso(i.at), table: "message", row: { channel_id: i.scope, ts: i.id, text: i.text ?? null, sent_at: iso(i.at), deleted: i.deleted ?? false } });
   const byTime = (a: VItem, b: VItem) => a.at - b.at || a.id.localeCompare(b.id);
   const slice = (list: VItem[], page: string | undefined) => {
     const off = Number(page ?? 0);

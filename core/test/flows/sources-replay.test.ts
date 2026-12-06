@@ -5,15 +5,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { z } from "zod";
-import { openTape, withTape } from "../../src/sources/index.ts";
+import { read } from "../../src/events/index.ts";
+import { commitPage, openTape, withTape } from "../../src/sources/index.ts";
+import type { Tx } from "../../src/store/index.ts";
+import { sourcesDb, testDecl } from "../sources-fixture.ts";
+import { until } from "../until.ts";
+import { clean, readCapture, replayCapture, syntheticCapture, type ReplayReport } from "../fixtures/captured-vendor.ts";
 import { compareMappers, isEmpty, tapeFetch, type Output } from "../fixtures/compare-mappers.ts";
 
 const scratch = () => mkdtempSync(join(tmpdir(), "ahq-tape-"));
 
+type Req = (url: URL, o: { method: string; headers: Record<string, string>; body?: Buffer }) => Promise<{ status: number; headers: Record<string, string>; body: Buffer }>;
+
 // A vendor behind the kernel's request: one list endpoint, paged, and a token it must never see on a tape.
 function vendor() {
   const seen: string[] = [];
-  const request = async (url: URL, o: { method: string; headers: Record<string, string>; body?: Buffer }) => {
+  const request: Req = async (url, o) => {
     seen.push(`${o.method} ${url.href}`);
     const page = Number(url.searchParams.get("page") ?? 0);
     const items = [0, 1].map((i) => ({ id: `m${page * 2 + i}`, text: `hello ${page * 2 + i}`, at: `2026-12-03T00:0${page}:0${i}Z` }));
@@ -35,7 +42,7 @@ async function legacyMapper(fetchFn: ReturnType<typeof tapeFetch>): Promise<Outp
   }
   return { tables: { message: { key: ["id"], rows } }, events: rows.map((r) => `demo:${String(r.id)}`) };
 }
-async function portedMapper(request: ReturnType<typeof vendor>["request"], o: { drop?: string; add?: string } = {}): Promise<Output> {
+async function portedMapper(request: Req, o: { drop?: string; add?: string } = {}): Promise<Output> {
   const rows: Record<string, Json>[] = [];
   for (let page: number | null = 0; page !== null; ) {
     const res = await request(new URL(`https://vendor.test/list?page=${page}`), { method: "GET", headers: { authorization: "Bearer kernel-token-0123456789abcdef" } });
@@ -95,3 +102,101 @@ test("the mapper comparison catches an omitted row", async () => {
   const changed = compareMappers(legacy, { ...legacy, tables: { message: { key: ["id"], rows: (legacy.tables.message?.rows ?? []).map((r) => (r.id === "m1" ? { ...r, text: "edited" } : r)) } } });
   expect(changed.tables.message?.differing).toEqual([{ key: '["m1"]', column: "text", legacy: "hello 1", ported: "edited" }]);
 });
+
+// Two page transactions: the second waits on the first's head lock, so its rows and events can never land behind a reader
+// that checkpointed between them. A subscription reading positions and an app reading `seq` both see every row.
+test("late commit is seen by a checkpointed reader", async () => {
+  const w = await sourcesDb();
+  try {
+    const decl = await w.apply(testDecl());
+    await w.db.store.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'test', 'acct', now() - interval '1 hour')", [w.ws]);
+    const key = { source: "test", connection: "test", account: "acct", scope: "c1" };
+    const msg = (ts: string) => ({ at: new Date().toISOString(), table: "message", row: { channel_id: "c1", ts, text: `t ${ts}`, sent_at: new Date().toISOString() } });
+    const commit = (tx: Tx, ts: string) => commitPage(tx, w.ws, key, { items: [msg(ts)], done: true }, { kind: "webhook" }, { decl, attests: false, writes: () => true, now: new Date() });
+    const reader = { position: 0n, seq: 0n, seen: [] as string[], rows: [] as string[] };
+    const catchUp = async () => {
+      const r = await w.db.store.tx((tx) => read(tx, w.ws, reader.position, { limit: 100 }));
+      for (const e of r.rows) {
+        reader.position = e.position;
+        reader.seen.push(e.sourceId);
+      }
+      for (const row of (await w.db.owner.pool.query("select ts, seq from src_test.message where seq > $1 order by seq", [reader.seq])).rows) {
+        reader.seq = BigInt(String(row.seq));
+        reader.rows.push(String(row.ts));
+      }
+    };
+    const a = await w.db.store.pool.connect();
+    const b = await w.db.store.pool.connect();
+    try {
+      await a.query("begin");
+      await commit(a, "slow");
+      await b.query("begin");
+      const pid = (await b.query("select pg_backend_pid() as pid")).rows[0]?.pid;
+      const late = commit(b, "fast");
+      await until("the second page waits on the head lock", async () => (await w.db.owner.pool.query("select wait_event_type from pg_stat_activity where pid = $1", [pid])).rows[0]?.wait_event_type === "Lock");
+      await catchUp();
+      expect(reader.seen).toEqual([]);
+      await a.query("commit");
+      await late;
+      await catchUp();
+      await b.query("commit");
+      await catchUp();
+    } finally {
+      a.release();
+      b.release();
+    }
+    expect(reader.seen.map((id) => id.slice(id.lastIndexOf("/") + 1))).toEqual(["slow", "fast"]);
+    expect(reader.rows).toEqual(["slow", "fast"]);
+  } finally {
+    await w.close();
+  }
+});
+
+// Counts and the faults injected, never a key list (the capture is private).
+const summary = (r: ReplayReport) => ({ liveSince: r.liveSince, expected: r.expected, missing: r.events.missing.length, extra: r.events.extra.length, twice: r.events.twice.length, rows: { missing: r.rows.missing.length, extra: r.rows.extra.length, baselineWrong: r.rows.baselineWrong.length, dataWrong: r.rows.dataWrong.length }, injected: r.injected, scopes: r.scopes });
+
+test("the capture reader keeps sources, skips views and internal emitters, and names capped tables", () => {
+  const dir = scratch();
+  const cap = readCapture(dir, syntheticCapture(dir));
+  expect(cap.capped).toEqual(["src_github.wf_job"]);
+  expect(cap.events).toHaveLength(240);
+  expect(cap.events.some((e) => e.connection === "intake")).toBe(false);
+  expect(new Set(cap.rows.map((r) => r.rel))).toEqual(new Set(["src_slack.message"]));
+  expect(cap.repeated).toEqual([]);
+});
+
+test("captured traffic replays with no gaps or duplicates", async () => {
+  const dir = scratch();
+  const cap = readCapture(dir, syntheticCapture(dir));
+  const news = await replayCapture(cap, { faults: { late: true, deadCursor: true, deadline: true }, pageSize: 7 });
+  expect(summary(news)).toMatchObject({ missing: 0, extra: 0, twice: 0, rows: { missing: 0, extra: 0, baselineWrong: 0, dataWrong: 0 } });
+  expect(news.expected).toEqual({ events: 240, rows: 80 });
+  expect(news.injected.deadCursor + news.injected.deadline + news.injected.late).toBeGreaterThan(0);
+  // From mid-capture: the half before `live_since` replays as silent history (baseline rows, no events).
+  const mid = await replayCapture(cap, { faults: { deadCursor: true }, mid: true, pageSize: 7 });
+  expect(clean(mid)).toBe(true);
+  expect(mid.expected.events).toBeLessThan(240);
+}, 240_000);
+
+test("dead cursor mid-replay leaves no gap", async () => {
+  const dir = scratch();
+  const cap = readCapture(dir, syntheticCapture(dir));
+  const r = await replayCapture(cap, { faults: { deadCursor: true }, pageSize: 5, seed: 11 });
+  expect(r.injected.deadCursor).toBeGreaterThan(0);
+  expect(summary(r)).toMatchObject({ missing: 0, extra: 0, twice: 0 });
+  expect(clean(r)).toBe(true);
+}, 240_000);
+
+// The private capture (every day from 2026-12-03), run locally before the PR is marked ready: AIDENHQ_CAPTURE_DIR names it.
+const PRIVATE = process.env.AIDENHQ_CAPTURE_DIR;
+test.skipIf(!PRIVATE)("the private capture replays with no gaps or duplicates", async () => {
+  const dir = PRIVATE ?? "";
+  const days = (process.env.AIDENHQ_CAPTURE_DAYS ?? "2026-12-03,2026-12-04,2026-12-05,2026-12-06").split(",");
+  const cap = readCapture(dir, days);
+  console.log("capture", JSON.stringify({ days, events: cap.events.length, rows: cap.rows.length, capped: cap.capped, repeated: cap.repeated.length, reoffers: cap.reoffers.length }));
+  for (const mid of [false, true]) {
+    const r = await replayCapture(cap, { faults: { late: true, deadCursor: true, deadline: true }, mid });
+    console.log("replay", JSON.stringify(summary(r)));
+    expect(clean(r)).toBe(true);
+  }
+}, 3_600_000);

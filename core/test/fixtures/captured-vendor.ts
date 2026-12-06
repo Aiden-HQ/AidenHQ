@@ -1,7 +1,14 @@
+import type { Json } from "@aidenhq/core-sdk";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { z } from "zod";
+import type { SourceCalls } from "../../src/sources/index.ts";
+import { world } from "../fixture.ts";
+import { memVault } from "../sources-fixture.ts";
+import { until } from "../until.ts";
+import { fakeVendor, type FakeVendor, type VItem } from "./fake-source.ts";
 
 // The phase 0 capture as vendor input (phase 4 Task 7, "Fixtures and the gate" half 1): every captured `source_event`
 // and every uncapped `source_row` table become vendor items, served through the real runner, and the capture is the
@@ -9,7 +16,7 @@ import { z } from "zod";
 // (docs/product-history/baselines/capture.md). The real one is private; CI generates a synthetic one in that format.
 
 export type CapturedEvent = { key: string; connection: string; id: string; kind: string; resource?: string; author?: string; bot: boolean; at: number };
-export type CapturedRow = { key: string; rel: string; at: number; row: Record<string, unknown> };
+export type CapturedRow = { key: string; rel: string; at: number; row: Record<string, Json> };
 export type Capture = {
   events: CapturedEvent[];
   rows: CapturedRow[];
@@ -48,7 +55,8 @@ const VIEWS = new Set(
 const Line = z.object({ flow: z.string(), source_key: z.string(), at: z.number(), input: z.unknown(), expected: z.unknown() });
 const EventInput = z.object({ connection: z.string(), id: z.string(), kind: z.string(), resource: z.string().nullish(), author: z.unknown(), bot: z.union([z.number(), z.boolean()]).nullish() });
 const RowInput = z.object({ table: z.string() });
-const RowExpected = z.object({ row: z.record(z.string(), z.unknown()) });
+const JsonValue: z.ZodType<Json> = z.lazy(() => z.union([z.null(), z.boolean(), z.number(), z.string(), z.array(JsonValue), z.record(z.string(), JsonValue)]));
+const RowExpected = z.object({ row: z.record(z.string(), JsonValue) });
 
 // Reads the named days. Unknown release values fail the read, naming the key, unless excluded by name.
 export function readCapture(dir: string, days: string[]): Capture {
@@ -125,3 +133,196 @@ export function syntheticCapture(dir: string, start = Date.parse("2026-12-03T00:
   }
   return days;
 }
+
+// ---- the replay: the capture through the real runner, with faults, against the capture as the oracle -------------------
+
+export type Faults = {
+  // Items listed after the walk passed their time: inside the overlap window for a time cursor (the overlap re-reads
+  // them), anywhere for a token cursor (listed by change number). An item a time cursor's vendor lists later than its
+  // overlap is beyond what any time cursor can see, so that case is the token cursor's only.
+  late?: boolean;
+  // A refused cursor at random pages (S4 repair).
+  deadCursor?: boolean;
+  // A call that dies mid-page (S5 backoff; the next pass re-reads).
+  deadline?: boolean;
+};
+export type ReplayReport = {
+  liveSince: string;
+  expected: { events: number; rows: number };
+  events: { missing: string[]; extra: string[]; twice: string[] };
+  rows: { missing: string[]; extra: string[]; baselineWrong: string[]; dataWrong: string[] };
+  injected: { deadCursor: number; deadline: number; late: number };
+  // Each source's scope at the end and its dispositions: what to read when the report is not clean.
+  scopes: { source: string; state: string; error: string | null; dispositions: string[] }[];
+};
+
+const DAY_MS = 86_400_000;
+const MIN_MS = 60_000;
+const OVERLAP_MS = 2 * 3_600_000;
+const ROWS = "cap_rows";
+const sourceName = (connection: string) => `cap_${connection.replace(/[^a-z0-9_]/g, "_")}`;
+const iso = (ms: number) => new Date(ms).toISOString();
+
+// A small seeded generator, so a failing replay runs again exactly.
+function rng(seed: number) {
+  let x = seed >>> 0 || 1;
+  return () => {
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    return (x >>> 0) / 4_294_967_296;
+  };
+}
+
+type Feed = { vendor: FakeVendor; cursor: "time" | "token"; items: VItem[] };
+
+// One run. Each captured connection is a source of event-only items (time and token cursors alternate); the rows are
+// one more source with one generic table. Run with `mid`, `live_since` sits mid-capture, so the half before it replays
+// as silent history. Returns what differs from the capture: an empty report is a pass.
+export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boolean; seed?: number; pageSize?: number }): Promise<ReplayReport> {
+  const random = rng(o.seed ?? 7);
+  const first = Math.min(cap.events[0]?.at ?? Infinity, cap.rows[0]?.at ?? Infinity);
+  const last = Math.max(cap.events.at(-1)?.at ?? 0, cap.rows.at(-1)?.at ?? 0);
+  if (!Number.isFinite(first)) throw new Error("the capture holds nothing to replay");
+  const liveSince = o.mid ? Math.floor((first + last) / 2) : first - MIN_MS;
+  const historyDays = o.mid ? Math.ceil((liveSince - first) / DAY_MS) + 1 : 0;
+  const clock = { offsetMs: liveSince - Date.now() };
+  const now = () => new Date(Date.now() + clock.offsetMs);
+
+  const connections = [...new Set(cap.events.map((e) => e.connection))].sort();
+  const feeds = new Map<string, Feed>();
+  const loaded = [...connections, ROWS].map((c, i) => {
+    const cursor: "time" | "token" = c === ROWS || i % 2 === 1 ? "token" : "time";
+    const vendor = fakeVendor({ cursor, overlapMs: OVERLAP_MS, pageSize: o.pageSize ?? 250, now });
+    vendor.scopes = [{ scope: "all", retire: "keep" }];
+    const name = c === ROWS ? ROWS : sourceName(c);
+    const items: VItem[] =
+      c === ROWS
+        ? cap.rows.map((r) => ({ id: r.key, at: r.at, scope: "all", seq: 0, item: { at: iso(r.at), table: "row", row: { rel: r.rel, key: r.key, at: iso(r.at), data: r.row } } }))
+        : cap.events
+            .filter((e) => e.connection === c)
+            .map((e) => ({
+              id: e.id,
+              at: e.at,
+              scope: "all",
+              seq: 0,
+              item: { at: iso(e.at), events: [{ id: e.id, kind: e.kind, bot: e.bot, ...(e.resource ? { resource: e.resource } : {}), ...(e.author ? { author: e.author } : {}) }] },
+            }));
+    feeds.set(name, { vendor, cursor, items });
+    const tables = c === ROWS ? [{ name: "row", key: ["rel", "key"], cols: { rel: "text", key: "text", at: "timestamptz", data: "jsonb" } }] : [];
+    return { module: "cap", connection: c, decl: { name, tables, cursor, overlapMs: OVERLAP_MS, historyDays, everyMs: MIN_MS } };
+  });
+  const feed = (name: string) => {
+    const f = feeds.get(name);
+    if (!f) throw new Error(`no captured feed for source ${name}`);
+    return f;
+  };
+  const calls: SourceCalls = {
+    scopes: (src, ...a) => feed(src.decl.name).vendor.calls.scopes(src, ...a),
+    start: (src, ...a) => feed(src.decl.name).vendor.calls.start(src, ...a),
+    fetch: (src, ...a) => feed(src.decl.name).vendor.calls.fetch(src, ...a),
+  };
+
+  const w = await world({ sources: { loaded, calls, vault: memVault(), needs: { bulkIngest: async () => true, enabled: async () => ({ features: [], appSources: [] }) } } });
+  try {
+    w.clock.offsetMs = clock.offsetMs;
+    const api = w.core.sources;
+    if (!api) throw new Error("the sources runner is not wired");
+    await w.db.owner.tx(async (tx) => {
+      await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'cap', 'official', 'd', 'loaded')", [w.ws]);
+      for (const l of loaded) await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, 'cap', '{}', 'connected')", [w.ws, l.connection]);
+    });
+    const add = (f: Feed, list: VItem[]) => {
+      for (const i of list) f.vendor.items.push({ ...i, seq: ++f.vendor.seq });
+    };
+    // What exists before the account connects is the past (history); the rest arrives after the live cursor is taken.
+    for (const f of feeds.values()) add(f, f.items.filter((i) => i.at < liveSince));
+    for (const l of loaded) {
+      const r = await api.connect(w.ws, l.decl.name, "acct");
+      if (r) throw new Error(`connect ${l.decl.name}: ${r.why}`);
+    }
+    await until("every scope took its live cursor", async () => Number((await w.q("select count(*) as n from core.source_scopes where state = 'starting' or live is null"))[0]?.n) === 0, 60_000);
+
+    // Late items are held back and listed only after the first walk; the faults sit at random fetches.
+    const injected = { deadCursor: 0, deadline: 0, late: 0 };
+    const held = new Map<string, VItem[]>();
+    for (const [name, f] of feeds) {
+      const future = f.items.filter((i) => i.at >= liveSince);
+      const lastAt = future.at(-1)?.at ?? 0;
+      const late = o.faults.late ? future.filter((i) => random() < 0.03 && (f.cursor === "token" || i.at >= lastAt - OVERLAP_MS / 2)) : [];
+      held.set(name, late);
+      injected.late += late.length;
+      add(f, future.filter((i) => !late.includes(i)));
+      const pages = Math.ceil(f.vendor.items.length / (o.pageSize ?? 250)) + 4;
+      for (let k = 0; k < pages * 2; k++) {
+        const r = random();
+        if (o.faults.deadCursor && r < 0.08) {
+          injected.deadCursor++;
+          f.vendor.script.push((_from, mode) => (mode === "live" ? { cursorInvalid: true } : undefined));
+        } else if (o.faults.deadline && r > 0.92) {
+          injected.deadline++;
+          f.vendor.script.push(() => "throw");
+        } else {
+          f.vendor.script.push(() => undefined);
+          continue;
+        }
+        // A second refusal before the repair commits a page is S6 (the owner's resync), not a gap: faults stay apart.
+        for (let n = 0; n < 3; n++) f.vendor.script.push(() => undefined);
+      }
+    }
+
+    // Passes run until nothing is due: each round moves the clock past every backoff and waits for the passes it made due.
+    const settle = async (rounds: number) => {
+      for (let r = 0; r < rounds; r++) {
+        w.clock.offsetMs += 10 * MIN_MS;
+        const at = new Date(Date.now() + w.clock.offsetMs);
+        await until(
+          "every due pass ran",
+          async () => Number((await w.q("select count(*) as n from core.source_scopes where state in ('starting', 'history', 'live') and (live_run is not null or next_at <= $1)", [at]))[0]?.n) === 0,
+          600_000,
+        );
+      }
+    };
+    await settle(8);
+    for (const [name, list] of held) add(feed(name), list);
+    await settle(8);
+
+    // The oracle: every captured event at or after `live_since` exactly once, nothing else; every row once, baseline
+    // exactly when it is older than `live_since`, with the captured data.
+    const want = new Set(cap.events.filter((e) => e.at >= liveSince).map((e) => e.key));
+    const got = new Map<string, number>();
+    for (const r of await w.q("select source, body->>'id' as id, count(*) as n from events.log where source = any($1) group by 1, 2", [connections])) got.set(`${String(r.source)}:${String(r.id)}`, Number(r.n));
+    const rowsGot = new Map<string, { baseline: boolean; data: unknown }>();
+    for (const r of await w.q(`select key, baseline, data from src_${ROWS}.row`)) rowsGot.set(String(r.key), { baseline: r.baseline === true, data: r.data });
+    const rowsWant = new Map(cap.rows.map((r) => [r.key, r]));
+    const scopes = (await w.q("select s.source, s.state, s.last_error, coalesce(array_agg(d.outcome || ': ' || d.why) filter (where d.outcome is not null), '{}') as d from core.source_scopes s left join core.dispositions d on d.subject = s.source || '/' || s.account || '/' || s.scope group by 1, 2, 3 order by 1")).map((r) => ({
+      source: String(r.source),
+      state: String(r.state),
+      error: r.last_error == null ? null : String(r.last_error),
+      dispositions: z.array(z.string()).parse(r.d),
+    }));
+    return {
+      liveSince: iso(liveSince),
+      expected: { events: want.size, rows: rowsWant.size },
+      events: {
+        missing: [...want].filter((k) => !got.has(k)).sort(),
+        extra: [...got.keys()].filter((k) => !want.has(k)).sort(),
+        twice: [...got].filter(([, n]) => n > 1).map(([k]) => k).sort(),
+      },
+      rows: {
+        missing: [...rowsWant.keys()].filter((k) => !rowsGot.has(k)).sort(),
+        extra: [...rowsGot.keys()].filter((k) => !rowsWant.has(k)).sort(),
+        baselineWrong: [...rowsWant].filter(([k, r]) => rowsGot.has(k) && rowsGot.get(k)?.baseline !== r.at < liveSince).map(([k]) => k).sort(),
+        dataWrong: [...rowsWant].filter(([k, r]) => rowsGot.has(k) && !isDeepStrictEqual(rowsGot.get(k)?.data, r.row)).map(([k]) => k).sort(),
+      },
+      injected,
+      scopes,
+    };
+  } finally {
+    await w.close();
+  }
+}
+
+// A report with nothing missing, extra, doubled or misclassified.
+export const clean = (r: ReplayReport) =>
+  [r.events.missing, r.events.extra, r.events.twice, r.rows.missing, r.rows.extra, r.rows.baselineWrong, r.rows.dataWrong].every((l) => l.length === 0);
