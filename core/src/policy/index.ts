@@ -20,3 +20,4 @@ export {
   type Receipt,
   type TrueUp,
 } from "./spend.ts";
+export { scopeOf } from "./scope.ts";

@@ -94,7 +94,7 @@ test("destructive write waits for the owner, then runs once", async () => {
 test("a write recorded before tools carried a rule still runs once approved", async () => {
   const { v, task } = await setup({ access: "destructive", review: async () => ({ decision: "escalate", reason: "deletes data" }) });
   const dec = await decisionOf(task);
-  // As recorded and journaled before migration 0009: no `rule` in the write's rules or in its intent step.
+  // As recorded and journaled before migration 0011: no `rule` in the write's rules or in its intent step.
   await w.q("update core.writes set rules = rules - 'rule' where task_id = $1", [task]);
   const stripped = await w.q("update absurd.c_runs set state = state - 'rule' where state ? 'rule' returning 1");
   expect(stripped.length).toBeGreaterThan(0);

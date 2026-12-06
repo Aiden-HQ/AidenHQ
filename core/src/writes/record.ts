@@ -91,7 +91,7 @@ const Resumable = z.discriminatedUnion("kind", [
 ]);
 type Request = { kind: "request"; call: ToolCall; account: string | undefined; args: unknown; rendered: unknown; digest: string };
 // The rules a write was recorded under; the claim refuses if the tool's rules changed since. A write recorded before
-// tools carried a `rule` (migration 0009) has none, and was made under what every tool then had: 'ai', 0009's default.
+// tools carried a `rule` (migration 0011) has none, and was made under what every tool then had: 'ai', 0011's default.
 type Rules = { access: string; review: string; rule?: string | undefined; signs: string | null };
 const ruleOf = (r: Rules) => r.rule ?? "ai";
 const sameRules = (a: Rules, b: Rules) => a.access === b.access && a.review === b.review && ruleOf(a) === ruleOf(b) && a.signs === b.signs;

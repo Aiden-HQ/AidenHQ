@@ -24,6 +24,9 @@ test("one bad manifest never stops the others", async () => {
   expect(by.needsdep).toMatchObject({ state: "refused" });
   expect(String(by.needsdep.why)).toContain("needs the Bundler port");
   expect(by.probe).toMatchObject({ state: "loaded", tier: "official" });
+  // The context's `modules()` port lists only what loaded.
+  expect(h.host.loaded()).toContain("probe");
+  expect(h.host.loaded()).not.toContain("bad");
   expect(await probe(h, [])).toEqual({ ok: true, value: [] });
 }, 30_000);
 

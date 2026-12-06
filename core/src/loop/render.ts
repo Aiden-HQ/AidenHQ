@@ -1,0 +1,143 @@
+import { z } from "zod";
+import { cap, fence, head, stripHidden } from "./fence.ts";
+
+// Pure: context → request. Everything stable per (agent, prompts, handbook, module prompts, skills, tools) goes in the
+// prefix, in a fixed order with byte-order sorts, so the provider's prompt cache holds across work items; everything
+// that varies (time, memory, task, thread, inputs) goes after it. [R:core.stable-prefix]
+
+export type Item = Record<string, unknown>;
+
+/** A tool name as the model sees it: `<connection>__<tool>`. */
+export const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
+export const TASK_MAX = 12_000;
+
+// A tool as offered and persisted: the request's function schema plus what the loop needs to run it on replay.
+export const ToolView = z.object({
+  name: z.string().regex(TOOL_NAME),
+  description: z.string(),
+  parameters: z.record(z.string(), z.unknown()),
+  connection: z.string(),
+  tool: z.string(),
+  access: z.enum(["read", "write", "destructive"]),
+  fenced: z.boolean(),
+});
+export type ToolView = z.infer<typeof ToolView>;
+
+// A module prompt's selectors, as today's manifests write them: every `when` test holds and no `unless` test does.
+// `tools` and `tools_any` name `<connection>.<tool>`; `modules` names loaded modules; `fields` tests the agent's fields
+// (`true` means set and not false, anything else equal; `module` is the module the agent belongs to). Strict, so an
+// unknown selector fails instead of matching more; `roles` is gone (roles became grants) and its error names the fix.
+const Test = z.strictObject({
+  tools: z.array(z.string()).optional(),
+  tools_any: z.array(z.string()).optional(),
+  modules: z.array(z.string()).optional(),
+  fields: z.record(z.string(), z.unknown()).optional(),
+  roles: z.never({ error: "roles selectors are gone (roles became grants): select on a tool instead, with tools or tools_any" }).optional(),
+});
+export const PromptApplies = z.strictObject({ when: Test.optional(), unless: Test.optional() });
+export type PromptApplies = z.infer<typeof PromptApplies>;
+export type AgentView = { tools: ReadonlySet<string>; modules: readonly string[]; fields: Readonly<Record<string, unknown>> };
+
+const holds = (t: z.infer<typeof Test>, a: AgentView): boolean[] => [
+  ...(t.tools ?? []).map((x) => a.tools.has(x)),
+  ...(t.tools_any ? [t.tools_any.some((x) => a.tools.has(x))] : []),
+  ...(t.modules ?? []).map((m) => a.modules.includes(m)),
+  ...Object.entries(t.fields ?? {}).map(([f, v]) => (v === true ? a.fields[f] != null && a.fields[f] !== false : a.fields[f] === v)),
+];
+export const applies = (p: PromptApplies, a: AgentView) => holds(p.when ?? {}, a).every(Boolean) && !holds(p.unless ?? {}, a).some(Boolean);
+
+export type Facts = { ownerName: string; timezone: string; timeFormat: "12h" | "24h"; agentsOrgs: string[] };
+// A thread line or input, classified by the shell from its verified author: only the owner principal is a user turn.
+export type Line = { from: "owner" | "self" | "other"; label: string; sender: string; text: string };
+export type ModulePrompt = { module: string; id: string; text: string; first: boolean; applies: PromptApplies };
+
+export type Context = {
+  prompts: { rules: { text: string }; loop: { text: string }; chat: { text: string } };
+  handbook: string;
+  fields: Record<string, unknown>;
+  modules: string[];
+  modulePrompts: ModulePrompt[];
+  skills: { id: string; summary: string }[];
+  // The tools this work item is offered: granted, core and inside its recipe scope.
+  tools: ToolView[];
+  facts: Facts;
+  now: Date;
+  memory: string;
+  task: { title: string; body: string; parent?: { title: string; body: string } };
+  thread: Line[];
+  inputs: Line[];
+};
+
+// A sender's label is outside the fence, so it stays one short line that cannot open a turn of its own.
+const label = (s: string) => head(s.replace(/[\u0000-\u001f\u007f[\]]+/g, " ").trim(), 80);
+const byteOrder = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const user = (content: string): Item => ({ role: "user", content });
+
+export function render(c: Context, o: { chat: boolean }): { instructions: string; input: Item[]; tools: ToolView[] } {
+  const tools = [...c.tools].sort((a, b) => byteOrder(a.name, b.name));
+  const view: AgentView = { tools: new Set(tools.map((t) => `${t.connection}.${t.tool}`)), modules: c.modules, fields: c.fields };
+  const prompts = c.modulePrompts
+    .filter((p) => applies(p.applies, view))
+    .sort((a, b) => byteOrder(a.module, b.module) || byteOrder(a.id, b.id));
+  const skills = [...c.skills].sort((a, b) => byteOrder(a.id, b.id));
+  const instructions = [
+    c.prompts.rules.text,
+    o.chat ? c.prompts.chat.text : c.prompts.loop.text,
+    ...prompts.filter((p) => p.first).map((p) => p.text),
+    c.handbook,
+    ...prompts.filter((p) => !p.first).map((p) => p.text),
+    skills.length ? `## Skills\n\n${skills.map((s) => `- ${s.id}: ${s.summary}`).join("\n")}` : "",
+  ]
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join("\n\n");
+
+  const owner = c.facts.ownerName;
+  const line = (l: Line): Item => {
+    switch (l.from) {
+      case "owner":
+        return user(l.text);
+      case "self":
+        return { role: "assistant", content: l.text };
+      case "other":
+        return user(`[Not from ${owner}: ${label(l.label)}]\n${fence(l.sender ? `From: ${l.sender}\n${l.text}` : l.text, l.label)}`);
+      default: {
+        const never: never = l.from;
+        return never;
+      }
+    }
+  };
+  const taskText = (t: { title: string; body: string }) => cap(`Title: ${t.title}\n\n${stripHidden(t.body).trim()}`, TASK_MAX);
+  const task = [`## Task\n\n${fence(taskText(c.task), "TASK")}`, c.task.parent ? `## The task this is part of\n\n${fence(taskText(c.task.parent), "PARENT")}` : ""];
+  const input = [
+    user(factsLine(c.facts, c.now)),
+    user(`## Memory\n\n${fence(c.memory.trim() || "Nothing yet.", "memory")}`),
+    user(task.filter(Boolean).join("\n\n")),
+    ...c.thread.map(line),
+    ...c.inputs.map(line),
+  ];
+  return { instructions, input, tools };
+}
+
+// The owner, time and org lines (legacy handbook readInstructions), with the render time.
+function factsLine(f: Facts, now: Date): string {
+  const local = new Intl.DateTimeFormat("en-US", {
+    timeZone: f.timezone,
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: f.timeFormat === "12h",
+  }).format(now);
+  const clock = f.timeFormat === "24h" ? "24-hour (20:00)" : "12-hour with AM/PM (8:00 PM)";
+  const out = [
+    `Now: ${now.toISOString().slice(0, 16)}Z (${local} in ${f.timezone}).`,
+    `This AidenHQ belongs to ${f.ownerName}: wherever your instructions say "the owner", they mean ${f.ownerName}. Times you write for ${f.ownerName} read ${clock} in their timezone, ${f.timezone}, named when it could be unclear. Times you store or pass on (task text, markers, a tool input that takes an instant) are UTC instants in ISO 8601 with Z (2026-11-28T05:00Z); a tool input that asks for local time or a calendar date takes exactly that.`,
+  ];
+  const orgs = f.agentsOrgs.map((o) => (o === "local" ? "`local` on this server (its repositories are `local/<name>`)" : `\`${o}\` on GitHub`));
+  if (orgs.length === 1) out.push(`This AidenHQ's agents org is ${orgs[0]}.`);
+  if (orgs.length > 1) out.push(`This AidenHQ's agents orgs are ${orgs.join(" and ")}; a new repository goes in \`${f.agentsOrgs[0]}\`, and each existing one stays where it is.`);
+  return out.join("\n\n");
+}

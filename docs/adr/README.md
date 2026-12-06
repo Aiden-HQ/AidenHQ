@@ -21,3 +21,4 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0012](0012-durable-engine.md) Absurd 0.5.1 is the durable engine, behind one step contract
 - [0013](0013-policy-and-write-record.md) One policy check and the ported write record
 - [0014](0014-module-host-and-sandbox.md) The module host, its workers as kernel children, and the bwrap sandbox
+- [0015](0015-model-providers-and-context.md) Model providers behind one interface, and a context persisted per work item

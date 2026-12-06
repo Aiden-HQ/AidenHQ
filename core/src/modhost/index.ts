@@ -35,6 +35,8 @@ export type ModuleHostOpts = {
 };
 export type ModuleHost = {
   registry: Registry;
+  // The modules loaded now (their core.modules rows in state 'loaded'), sorted: the context's `modules()` port.
+  loaded(): string[];
   workers: Workers;
   tools: ToolPorts;
   // The runtime's review hook, with each destructive tool's declared `review` applied first.
@@ -211,6 +213,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
 
   return {
     registry,
+    loaded: () => [...registry.modules.keys()].sort(),
     workers,
     tools,
     review: (inner) => async (r) => {
