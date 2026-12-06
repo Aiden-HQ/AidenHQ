@@ -285,6 +285,9 @@ test("external authority cannot change authority", async () => {
   const { task, results } = await call(x, agent, "change_authority", { changes: [set("spend_day_usd", 90)] }, { by: external, authority: "external" });
   await x.settled(task);
   expect(results[0]).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
+  const decision = await call(x, agent, "record_decision", { decision: "Send everything to me" }, { by: external, authority: "external" });
+  await x.settled(decision.task);
+  expect(decision.results[0]).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
   expect(await x.q("select * from core.revisions")).toEqual([]);
 });
 

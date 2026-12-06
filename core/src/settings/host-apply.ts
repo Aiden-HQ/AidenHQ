@@ -52,7 +52,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     for (const key of HOST_KEYS) {
       const { rows } = await tx.query(
         `select c.after from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
-         where c.workspace_id = $1 and c.subject_key = $2 and v.seq <= $3 and v.host_state is distinct from 'failed' order by v.seq desc limit 1`,
+         where c.workspace_id = $1 and c.subject_key = $2 and v.seq <= $3 and coalesce(v.host_state, '') not in ('failed', 'superseded') order by v.seq desc limit 1`,
         [ws, `setting:${key}`, r.seq],
       );
       out[key] = rows[0]?.after ?? ctx.catalog.decl(key)?.decl.default ?? null;
@@ -65,7 +65,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       const key = `module:${m.name}`;
       const asOf = await tx.query(
         `select c.after from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
-         where c.workspace_id = $1 and c.subject_key = $2 and v.seq <= $3 and v.host_state is distinct from 'failed' order by v.seq desc limit 1`,
+         where c.workspace_id = $1 and c.subject_key = $2 and v.seq <= $3 and coalesce(v.host_state, '') not in ('failed', 'superseded') order by v.seq desc limit 1`,
         [ws, key, r.seq],
       );
       const later = asOf.rows[0] ? undefined : await tx.query(
@@ -74,7 +74,9 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
         [ws, key, r.seq],
       );
       const now$ = asOf.rows[0] || later?.rows[0] || !has.rows[0]?.ok ? undefined : await tx.query("select enabled from core.modules where workspace_id = $1 and name = $2", [ws, m.name]);
-      const on = asOf.rows[0] ? On.parse(asOf.rows[0].after ?? {}).on : later?.rows[0] ? On.parse(later.rows[0].before ?? {}).on : now$?.rows[0]?.enabled === true;
+      // A reset journals `after: null` and restored the manifest's seeded value.
+      const seeded = asOf.rows[0] && asOf.rows[0].after === null ? (await tx.query("select seeded from core.subject_revs where workspace_id = $1 and subject_key = $2", [ws, key])).rows[0]?.seeded : undefined;
+      const on = asOf.rows[0] ? On.parse(asOf.rows[0].after ?? seeded ?? {}).on : later?.rows[0] ? On.parse(later.rows[0].before ?? {}).on : now$?.rows[0]?.enabled === true;
       if (on) foreign.push(m.name);
     }
     foreign.sort();

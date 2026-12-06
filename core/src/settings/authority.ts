@@ -4,7 +4,7 @@ import { holds, lowest } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
 import type { ModuleFacts } from "./catalog.ts";
-import { classifySave, shapeProblem, subjectKey, type ClassifyInput, type Rating } from "./decide.ts";
+import { classifySave, shapeProblem, subjectKey, type ClassifyInput, type Rating, type Subject } from "./decide.ts";
 import type { KindCtx, SettingsPorts } from "./kinds.ts";
 import { current, effectiveAfter, lockSubjects, parseChanges, save, type Change, type Saved, type SaveRefusal, type Via } from "./revisions.ts";
 
@@ -31,8 +31,12 @@ function closureOf(name: string, modules: ModuleFacts[], enabled: Set<string>): 
 async function effectiveChange(tx: Tx, ws: WorkspaceId, changes: Change[], ctx: KindCtx, selfAgent?: AgentId): Promise<{ inputs: ClassifyInput[]; effective: Effective[] } | SaveRefusal> {
   const parsed = parseChanges(changes, ctx);
   if ("kind" in parsed) return parsed;
-  const locks = await lockSubjects(tx, ws, parsed.changes.map((c) => c.subject));
   const modules = ctx.ports.modules(ws);
+  // A module change's rating depends on which other modules are on, so every module's counter is locked with it (one
+  // sorted pass): a concurrent enable of a dependant waits.
+  const extra: Subject[] = parsed.changes.some((c) => c.subject.kind === "module") ? modules.map((m) => ({ kind: "module", module: m.name })) : [];
+  const keys = new Set(parsed.changes.map((c) => subjectKey(c.subject)));
+  const locks = await lockSubjects(tx, ws, [...parsed.changes.map((c) => c.subject), ...extra.filter((s) => !keys.has(subjectKey(s)))]);
   // core.modules is phase 3a's table; until it lands, no module is on.
   const has = await tx.query("select to_regclass('core.modules') is not null as ok");
   const rows = has.rows[0]?.ok ? (await tx.query("select name from core.modules where workspace_id = $1 and enabled", [ws])).rows : [];

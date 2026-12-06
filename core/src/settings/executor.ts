@@ -52,7 +52,8 @@ const CORE_TOOLS = [
   {
     tool: "record_decision",
     access: "write",
-    needsOwner: false,
+    // A standing owner decision comes from the owner's own request, never from outside input.
+    needsOwner: true,
     description: "Record one standing owner decision in the owner profile (optionally replacing an earlier line).",
     inputSchema: { type: "object", required: ["decision"], properties: { decision: { type: "string" }, replaces: { type: "string" } } },
   },

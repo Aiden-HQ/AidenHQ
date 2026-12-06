@@ -33,12 +33,18 @@ export function createSettings(store: Store, ports: SettingsPorts, now: () => Da
   const catalog = (ws: WorkspaceId) => catalogOf(ports.modules(ws)).catalog;
   const core = coreTools(store, ports, now);
   // The claim's recheck for a write the owner did not approve: it runs only while today's autonomy lets it.
+  // The autonomy counter is share-locked, so an owner's save of it waits for (or is seen by) every claim reading it.
+  const autonomy = async (tx: Tx, ws: WorkspaceId) => {
+    await tx.query("insert into core.subject_revs (workspace_id, subject_key) values ($1, 'setting:autonomy') on conflict do nothing", [ws]);
+    await tx.query("select 1 from core.subject_revs where workspace_id = $1 and subject_key = 'setting:autonomy' for share", [ws]);
+    return autonomyIn(tx, ws, catalog(ws));
+  };
   const gate: SendGate = async (tx, ws, w) => {
     const { rows } = await tx.query("select access from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, w.connection, w.tool]);
     const access = rows[0]?.access === "write" ? "write" : "destructive";
-    return gateOf(access, await autonomyIn(tx, ws, catalog(ws))) === "review_then_owner" ? "escalate" : "proceed";
+    return gateOf(access, await autonomy(tx, ws)) === "review_then_owner" ? "escalate" : "proceed";
   };
-  const route = async (tx: Tx, ws: WorkspaceId, access: "write" | "destructive"): Promise<Route> => gateOf(access, await autonomyIn(tx, ws, catalog(ws)));
+  const route = async (tx: Tx, ws: WorkspaceId, access: "write" | "destructive"): Promise<Route> => gateOf(access, await autonomy(tx, ws));
   return {
     catalog,
     async ownerSave(ws: WorkspaceId, user: UserId, changes: Change[], via: "board" | "mcp" | "page", allowedKeys?: string[]) {

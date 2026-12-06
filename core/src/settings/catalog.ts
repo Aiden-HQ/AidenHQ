@@ -43,7 +43,8 @@ export function catalogOf(modules: ModuleFacts[]): { catalog: Catalog; errors: C
       else {
         const missing = (parsed.data.writers ?? []).filter((w) => w !== "owner" && !m.writeTools.includes(w));
         const taken = keys.get(key);
-        if (missing.length) problems.push(`${key} names writer tool ${missing.join(", ")}, which ${m.name} does not declare as a write tool`);
+        if (parsed.data.apply === "host") problems.push(`${key} declares apply: host, which only the core's own host settings use`);
+        else if (missing.length) problems.push(`${key} names writer tool ${missing.join(", ")}, which ${m.name} does not declare as a write tool`);
         else if (taken) problems.push(`${key} is declared by both ${taken.module} and ${m.name}`);
         else mine.set(key, { module: m.name, decl: parsed.data });
       }

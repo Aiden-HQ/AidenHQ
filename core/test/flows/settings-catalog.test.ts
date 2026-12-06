@@ -95,6 +95,11 @@ test("a secret-looking key is refused at load", () => {
   expect(catalog.decl("api_token")).toBeUndefined();
 });
 
+test("only core settings apply on the host", () => {
+  const { errors } = catalogOf([facts("kit", { kit_host: { title: "Host thing", apply: "host" } })]);
+  expect(errors[0]?.why).toContain("apply: host");
+});
+
 test("core settings keep their rules", () => {
   for (const [key, decl] of Object.entries(CORE_SETTINGS)) {
     expect(SettingDecl.safeParse(decl).success).toBe(true);

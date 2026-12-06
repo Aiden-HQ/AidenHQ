@@ -140,6 +140,10 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
   }
   // Home rows are written in subject-key order too, so two batches touching the same rows take their locks alike.
   plan.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  // Host revisions take their sequence number in commit order, so the updater applies them in the order they landed. The
+  // lock comes before any write (and so before the event head an effect may take).
+  const host = touchesHost(changes, ctx, ws);
+  if (host) await tx.query("select pg_advisory_xact_lock(hashtext('core.revisions.host:' || $1))", [ws]);
   // ---- Writes from here on.
   const revision = randomUUID();
   const rev: Record<string, number> = {};
@@ -151,9 +155,6 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
     const r = await tx.query("update core.subject_revs set rev = rev + 1, overridden = $3 where workspace_id = $1 and subject_key = $2 returning rev", [ws, p.key, p.c.value !== null]);
     rev[p.key] = z.number().parse(r.rows[0]?.rev);
   }
-  const host = touchesHost(changes, ctx, ws);
-  // Host revisions take their sequence number in commit order, so the updater applies them in the order they landed.
-  if (host) await tx.query("select pg_advisory_xact_lock(hashtext('core.revisions.host:' || $1))", [ws]);
   await tx.query(
     "insert into core.revisions (workspace_id, id, by, authority, via, undoes, effect_key, host_state) values ($1, $2, $3, $4, $5, $6, $7, $8)",
     [ws, revision, JSON.stringify(b.by), b.authority, b.via, o.undoes ?? null, b.effectKey ?? null, host ? "pending" : null],

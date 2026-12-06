@@ -3,7 +3,7 @@ import { WorkspaceId } from "../kinds/index.ts";
 import type { Limits } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
-import { AUTONOMY, type Autonomy } from "./decide.ts";
+import { AUTONOMY, whenActive, type Autonomy } from "./decide.ts";
 
 /**
  * Every workspace's setting values, held in memory for kernel readers that may lag a moment (the signature template,
@@ -39,13 +39,19 @@ export async function startSettingsView(store: Store, catalogOf: (ws: WorkspaceI
   };
   const reload = (only?: WorkspaceId) => void load(only).catch((err: unknown) => console.error("settings: reload failed", err));
   await load();
+  // A setting whose `when` is unmet reads as its default; its saved value is kept for when the condition holds again.
+  const get = (ws: WorkspaceId, key: string, depth = 0): unknown => {
+    const d = catalogOf(ws).decl(key)?.decl;
+    if (d?.when && depth < 4 && !whenActive(d, (k) => get(ws, k, depth + 1))) return d.default;
+    return snap.get(ws)?.has(key) ? snap.get(ws)?.get(key) : d?.default;
+  };
   const sub = await store.listen("core_settings", {
     notify: (p) => reload(WorkspaceId.safeParse(p).data),
     reconnected: () => reload(),
   });
   const timer = setInterval(() => reload(), o.backstopMs ?? 30_000);
   return {
-    get: (ws, key) => (snap.get(ws)?.has(key) ? snap.get(ws)?.get(key) : catalogOf(ws).decl(key)?.decl.default),
+    get,
     onChange(fn) {
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -70,18 +76,16 @@ const Usd = z.coerce.number().positive();
  * row has the default). The task cap is the task's own workspace's.
  */
 export async function limitsIn(tx: Tx, ws: WorkspaceId, catalog: Catalog): Promise<Limits> {
-  const install = async (key: string) => {
-    const dflt = Usd.parse(catalog.decl(key)?.decl.default);
-    const { rows } = await tx.query(
-      `select min((s.value #>> '{}')::numeric)::float8 as lowest, count(s.key)::int < count(*)::int as unset from core.workspaces w
-       left join core.settings s on s.workspace_id = w.id and s.key = $1`,
-      [key],
-    );
-    const r = rows[0];
-    const lowest = r?.lowest === null || r?.lowest === undefined ? dflt : Usd.parse(r.lowest);
-    return r?.unset ? Math.min(lowest, dflt) : lowest;
-  };
-  return { dayUsd: await install("spend_day_usd"), monthUsd: await install("spend_month_usd"), taskUsd: Usd.parse(await valueIn(tx, ws, "task_usd", catalog)) };
+  const dflt = (key: string) => Usd.parse(catalog.decl(key)?.decl.default);
+  // One statement, so the three caps come from one snapshot.
+  const { rows } = await tx.query(
+    `select (select min(coalesce((s.value #>> '{}')::numeric, $2)) from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'spend_day_usd')::float8 as day,
+            (select min(coalesce((s.value #>> '{}')::numeric, $3)) from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'spend_month_usd')::float8 as month,
+            coalesce((select (value #>> '{}')::numeric from core.settings where workspace_id = $1 and key = 'task_usd'), $4)::float8 as task`,
+    [ws, dflt("spend_day_usd"), dflt("spend_month_usd"), dflt("task_usd")],
+  );
+  const r = z.object({ day: Usd, month: Usd, task: Usd }).parse(rows[0]);
+  return { dayUsd: r.day, monthUsd: r.month, taskUsd: r.task };
 }
 
 /** The install's autonomy, read in the caller's transaction (write intent and the claim). */
