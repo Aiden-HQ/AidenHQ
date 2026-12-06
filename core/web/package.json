@@ -6,7 +6,6 @@
   "type": "module",
   "scripts": {
     "dev": "vite -c vite.config.ts",
-    "dev:mock": "node dev/mock-api.ts",
     "build": "vite build -c vite.config.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "oxlint src --deny-warnings && stylelint \"src/**/*.css\"",
