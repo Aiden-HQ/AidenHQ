@@ -276,8 +276,9 @@ export async function pausesFinal(ctx: StepCtx): Promise<Counts> {
       continue;
     }
     const r = await saveIfDiffers(ctx, { kind: "agent", agent, field: "enabled" }, false);
-    if (r === "saved" || r === "same") counts.imported++;
-    else dropped(counts, "refused");
+    // The owner's pause is never dropped quietly: an agent that would run against it stops the cutover by name.
+    if (r !== "saved" && r !== "same") throw new Error(`the legacy pause of agent ${a.id} could not be carried: ${"refused" in r ? r.refused : "no enabled setting"}`);
+    counts.imported++;
   }
   return counts;
 }
