@@ -60,6 +60,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     if ("pairing" in auth) return refuse("not_wired", `${connection} pairs through its adapter's own pairing tool (Task 8)`);
     if (!("oauth" in auth)) return refuse("paste", `${connection} connects with a pasted key, not a browser sign-in`);
     if (!decl) return refuse("no_signin", `module ${m.name} declares no sign-in for ${connection}`);
+    if (c.transport.kind === "mcp" && !URL.canParse(c.transport.url)) return refuse("not_ready", `${connection} has no server address yet: set it in Settings first`);
     // A host-bound module secret (`secrets:`) goes only to its hosts: it is never a sign-in client's id or secret.
     const spec = auth.oauth.client;
     for (const name of spec ? [spec.id_secret, spec.secret_secret] : []) if (name && m.manifest.secrets && Object.hasOwn(m.manifest.secrets, name)) return refuse("bad_client", `${name} is a host-bound secret, not a sign-in client`);

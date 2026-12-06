@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 import { parseManifest, toolsOf, type Manifest } from "@aidenhq/core-sdk";
 
 // The side-by-side connection ports against what they replace: a protocol 2 manifest per connection module keeps every tool
@@ -11,6 +12,8 @@ const product = join(import.meta.dir, "../../..");
 const PORTED = ["channel-push", "glean", "google", "lightdash", "linear", "notion", "slack"];
 // Legacy tags that moved to another connection of the same module.
 const MOVED: Record<string, string> = { "slack_live.slack_post": "slack_bot.slack_post" };
+
+const Fixture = z.object({ connection: z.string(), unverified: z.string().optional(), tools: z.array(z.object({ name: z.string(), inputSchema: z.object({ properties: z.record(z.string(), z.unknown()).optional() }).loose() })) });
 
 const read = (file: string): unknown => Bun.YAML.parse(readFileSync(file, "utf8"));
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -55,7 +58,7 @@ describe("ported connection modules", () => {
     const files = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".json")) : [];
     expect(files.length).toBeGreaterThan(0);
     for (const f of files) {
-      const fx = JSON.parse(readFileSync(join(dir, f), "utf8")) as { connection: string; unverified?: string; tools: { name: string; inputSchema: { properties?: Record<string, unknown> } }[] };
+      const fx = Fixture.parse(JSON.parse(readFileSync(join(dir, f), "utf8")));
       const owner = PORTED.map(manifestOf).find((m) => m.connections?.[fx.connection]);
       const c = owner?.connections?.[fx.connection];
       expect(c).toBeDefined();

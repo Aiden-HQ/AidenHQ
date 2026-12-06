@@ -66,6 +66,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const auth = c.transport.auth;
     const kind = typeof auth === "string" ? auth : Object.keys(auth)[0];
     if (c.transport.kind === "http") return { endpoint: c.transport.base, ...(kind ? { auth: kind } : {}) };
+    // An address still waiting on its setting binds nothing: no token is for it.
+    if (!URL.canParse(c.transport.url)) return {};
     const u = new URL(c.transport.url);
     const resource = typeof auth === "object" && "oauth" in auth && auth.oauth.resource !== false ? u.origin + u.pathname : undefined;
     const h = c.transport.headers;
