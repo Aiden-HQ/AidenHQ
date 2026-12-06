@@ -25,6 +25,7 @@ export { codeHostFor, githubCodeHost, localCodeHost, repoScope, type CodeHost } 
 export { gitCache, type GitCache } from "./git.ts";
 export { type GatewayDeps } from "./gateway.ts";
 export { readTools, type ReadTool, type ReadTools } from "./tools.ts";
+export { launcherApps } from "./apps.ts";
 export { sandboxRoutes, type SandboxDeps, type SandboxRoute } from "./listener.ts";
 
 // Stable across retries, contract successors and every restart: it comes from the work item and the step, never the run.

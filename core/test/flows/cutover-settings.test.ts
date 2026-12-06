@@ -1,0 +1,202 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, test } from "bun:test";
+import { importLegacy, type ImportReport } from "../../src/cutover/index.ts";
+import { AgentId, TaskId, type AgentId as AgentIdT } from "../../src/kinds/index.ts";
+import { reserveKeyed } from "../../src/policy/index.ts";
+import { pendingStep, startScheduler, type PendingState } from "../../src/work/index.ts";
+import { buildLegacyMini, paperclipSnapshot, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
+import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
+import { until } from "../until.ts";
+
+let w: SettingsWorld | undefined;
+let mini: LegacyMini | undefined;
+afterEach(async () => {
+  mini?.close();
+  mini = undefined;
+  await w?.close();
+  w = undefined;
+});
+
+const KERNEL = "data/kernel/kernel.db";
+const write = (path: string, text: string) => (mkdirSync(join(path, ".."), { recursive: true }), writeFileSync(path, text));
+
+// A legacy root with its compiled config, the instance checkout its `.env` names, and an empty Paperclip snapshot.
+async function open(o: { modules?: { name: string; enabled: boolean }[]; instance?: string; grants?: unknown; modulesFacts?: ReturnType<typeof moduleFacts>[] } = {}) {
+  w = await settingsWorld();
+  for (const m of o.modulesFacts ?? []) await w.addModule(m, true);
+  mini = buildLegacyMini({ stores: [KERNEL] });
+  const root = mini.root;
+  const inst = mkdtempSync(join(tmpdir(), "legacy-inst-"));
+  write(join(root, ".env"), `AIDENHQ_INSTANCE_DIR=${inst}\n`);
+  write(join(inst, "instance.yaml"), o.instance ?? "settings: {}\n");
+  write(join(root, "config/modules.json"), JSON.stringify(o.modules ?? []));
+  if (o.grants) write(join(root, "config/grants/grants.json"), JSON.stringify(o.grants));
+  await w.db.owner.tx((tx) => paperclipSnapshot(tx, "cutover_pc"));
+  const world = w;
+  const run = (): Promise<ImportReport> => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "final", { now: () => new Date(), settings: world.s, only: ["settings", "grants", "pauses", "schedules", "spend"] });
+  return { w: world, mini, root, run };
+}
+
+test("settings import only differences", async () => {
+  const x = await open({
+    modulesFacts: [
+      moduleFacts("kit", { settings: { kit_mode: { title: "Mode", default: "a" }, kit_other: { title: "Other", default: "b" } } }),
+      moduleFacts("off"),
+    ],
+    modules: [
+      { name: "kit", enabled: true },
+      { name: "off", enabled: false },
+      { name: "gone", enabled: true },
+    ],
+    instance: "settings:\n  kit_mode: a\n  kit_other: z\n  mystery: 1\n  exposure: tailscale\n",
+  });
+  await x.w.q("update core.modules set enabled = false where name = 'off'");
+  await x.w.q("update core.modules set enabled = false where name = 'kit'");
+  const report = await x.run();
+  // kit_mode equals its default (no row, no revision, not overridden); kit_other differs; kit was off and legacy had it on.
+  expect(await x.w.value("kit_mode")).toBe("a");
+  expect(await x.w.rev("setting:kit_mode")).toBe(0);
+  expect(await x.w.value("kit_other")).toBe("z");
+  expect(await x.w.q("select via from core.revisions order by seq")).toEqual([{ via: "import" }, { via: "import" }]);
+  expect((await x.w.q("select enabled from core.modules where name = 'kit'"))[0].enabled).toBe(true);
+  expect((await x.w.q("select enabled from core.modules where name = 'off'"))[0].enabled).toBe(false);
+  expect(report.listed.map((l) => `${l.kind}:${l.ref}`)).toEqual(expect.arrayContaining(["module:gone", "setting:mystery", "setting:exposure"]));
+  // A second run changes nothing.
+  await x.run();
+  expect((await x.w.q("select 1 from core.revisions")).length).toBe(2);
+});
+
+test("imported grants never widen", async () => {
+  const x = await open();
+  const a: AgentIdT = await x.w.agent("scout");
+  await x.w.tool("conn", "read1", "read");
+  await x.w.tool("conn", "write1", "write");
+  await x.w.grantTools(a, "conn", ["read1"]);
+  const legacy = (tools: string[]) => ({ agents: { [randomUUID()]: { key: "scout", tools: { conn: tools } } } });
+  const put = (g: unknown) => write(join(x.root, "config/grants/grants.json"), JSON.stringify(g));
+  const granted = async () => (await x.w.q("select tool from core.grants where agent_id = $1 order by tool", [a])).map((r) => r.tool);
+
+  // An unknown tool is listed and dropped; what is left equals the default, so nothing is saved.
+  put(legacy(["read1", "retired_tool"]));
+  const report = await x.run();
+  expect(report.listed.map((l) => l.ref)).toContain("scout:conn.retired_tool");
+  expect(await granted()).toEqual(["read1"]);
+  expect((await x.w.q("select 1 from core.revisions")).length).toBe(0);
+
+  // A mapping that would add a tool fails the import, naming the agent and the tool, and writes nothing.
+  put(legacy(["read1", "write1"]));
+  await expect(x.run()).rejects.toThrow("scout conn.write1");
+  expect(await granted()).toEqual(["read1"]);
+
+  // A narrower legacy set is carried.
+  await x.w.grantTools(a, "conn", ["write1"]);
+  put(legacy(["read1"]));
+  await x.run();
+  expect(await granted()).toEqual(["read1"]);
+  expect(await x.w.q("select via from core.revisions")).toEqual([{ via: "import" }]);
+});
+
+test("slots across the freeze fire exactly once", async () => {
+  const x = await open();
+  const a = await x.w.agent("cron");
+  // Legacy fired the slot before the last half-hour boundary; reopening is past that boundary and before the next, so exactly one slot is owed.
+  const half = 30 * 60_000;
+  const boundary = Math.floor(Date.now() / half) * half;
+  const fired = new Date(boundary - half);
+  const far = new Date("3000-01-01T00:00:00Z");
+  const sched = async (key: string) =>
+    (await x.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, key, module) values ($1, $2, $3, '*/30 * * * *', 'UTC', $4, $5, 'kit') returning id", [x.w.ws, a, JSON.stringify({ title: key }), far, key]))[0].id as string;
+  const brief = await sched("brief");
+  const slow = await sched("slow");
+  const [rBrief, rSlow] = [randomUUID(), randomUUID()];
+  await x.w.db.owner.tx(async (tx) => {
+    await tx.query("insert into cutover_pc.routines (id, status) values ($1, 'active'), ($2, 'paused')", [rBrief, rSlow]);
+    await tx.query("insert into cutover_pc.routine_triggers (id, routine_id, kind, enabled, last_fired_at) values ($1, $2, 'schedule', true, $3)", [randomUUID(), rBrief, fired]);
+  });
+  write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: {}, routine_keys: { [rBrief]: "brief", [rSlow]: "slow" } }));
+  await x.run();
+  expect((await x.w.q("select paused from core.schedules where id = $1", [slow]))[0].paused).toBe(true);
+  expect((await x.w.q("select paused from core.schedules where id = $1", [brief]))[0].paused).toBe(false);
+  await until("the owed slot files", async () => (await x.w.q("select 1 from core.tasks where title = 'brief'")).length === 1);
+  await Bun.sleep(2500);
+  const keys = (await x.w.q("select key from core.inputs where key like $1", [`schedule:${brief}:%`])).map((r) => r.key);
+  expect(keys).toEqual([`schedule:${brief}:${new Date(boundary).toISOString()}`]);
+  expect((await x.w.q("select 1 from core.tasks where title = 'slow'")).length).toBe(0);
+});
+
+test("spend limits carry over", async () => {
+  const x = await open();
+  const day = new Date().toISOString().slice(0, 10);
+  const old = new Date(Date.now() - 100 * 86_400_000).toISOString().slice(0, 10);
+  const row = (d: string, agent: string, kind: string, usd: number) => x.mini.insert(KERNEL, "spend_day", { day: d, agent, kind, n: 1, nano: usd * 1e9, billed: usd * 1e9, refused: 0 });
+  row(day, "", "agent", 600);
+  row(day, randomUUID(), "check", 300);
+  row(old, "", "agent", 5000);
+  const agent = await x.w.agent("worker");
+  const task = await x.w.task(agent);
+  await x.w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'task', 'issue-open', $2)", [x.w.ws, task]);
+  x.mini.insert(KERNEL, "spend_task", { subject: "issue-open", n: 3, nano: 19e9 });
+  x.mini.insert(KERNEL, "spend_task", { subject: "issue-unknown", n: 1, nano: 1e9 });
+  x.mini.insert(KERNEL, "spend_task", { subject: "chat-task:2026-01-01", n: 1, nano: 1e9 });
+  const report = await x.run();
+  const limits = { dayUsd: 5000, monthUsd: 1000 };
+  const reserve = (key: string, usd: number) => x.w.core.store.tx((tx) => reserveKeyed(tx, x.w.ws, { key, component: "test", estimateUsd: usd }, limits));
+  expect(await reserve("k150", 150)).toMatchObject({ kind: "refused", code: "spend_limit" });
+  expect(await reserve("k50", 50)).toMatchObject({ fresh: true });
+  expect((await x.w.q("select count(*)::int as n from core.spend_imported where task_id is null"))[0].n).toBe(1);
+  expect((await x.w.q("select usd::float8 as usd from core.spend_imported where task_id is null"))[0].usd).toBe(900);
+  expect((await x.w.q("select usd::float8 as usd from core.spend_imported where task_id = $1", [task]))[0].usd).toBe(19);
+  expect(report.listed.map((l) => l.ref)).toContain("issue-unknown");
+  // The ledger view counts the imported days, not the task rows, which sit inside their day.
+  expect((await x.w.q("select sum(usd)::float8 as usd from core.ledger where day = $1", [day]))[0].usd).toBeGreaterThanOrEqual(900);
+  // Running again changes nothing.
+  await x.run();
+  expect((await x.w.q("select count(*)::int as n from core.spend_imported"))[0].n).toBe(2);
+});
+
+test("retention prunes imported spend and keeps a task's total", async () => {
+  const x = await open();
+  const agent = await x.w.agent("worker");
+  const task = await x.w.task(agent);
+  const old = new Date(Date.now() - 70 * 86_400_000).toISOString().slice(0, 10);
+  await x.w.q("insert into core.spend_imported (workspace_id, day, agent_id, task_id, usd) values ($1, $2, null, null, 5), ($1, $2, null, $3, 7)", [x.w.ws, old, task]);
+  const sch = startScheduler(x.w.core.store, { engine: x.w.core.engine, now: () => new Date(), attests: () => false });
+  await sch.retention();
+  await sch.close();
+  expect((await x.w.q("select 1 from core.spend_imported")).length).toBe(0);
+  expect((await x.w.q("select usd::float8 as usd from core.task_spend_pruned where task_id = $1", [task]))[0].usd).toBe(7);
+});
+
+test("work.abandoned carries the dropped range", () => {
+  const agent = AgentId.parse(randomUUID());
+  const p: PendingState = {
+    agent,
+    task: TaskId.parse(randomUUID()),
+    revision: 4n,
+    acked: 1n,
+    dueAt: new Date(0),
+    liveRun: null,
+    item: { id: "work:1", fromRev: 1n, toRev: 4n, originKey: "k" },
+    seq: 1,
+    fails: 1,
+    failedRev: 4n,
+  };
+  const { effects } = pendingStep(p, { kind: "enqueue", due: new Date(0), now: new Date(1) });
+  expect(effects).toContainEqual({ kind: "event", event: "work.abandoned", body: { item: "work:1", from_rev: 1, to_rev: 4 } });
+});
+
+test("an agent the owner paused in legacy stays off", async () => {
+  const x = await open();
+  const held: AgentIdT = await x.w.agent("held");
+  const free: AgentIdT = await x.w.agent("free");
+  for (const [agent, holds] of [[held, ["manual"]], [free, []]] as const) {
+    const pcId = randomUUID();
+    await x.w.db.owner.pool.query("insert into cutover_pc.agents (id, name, status, lifecycle_holds) values ($1, 'a', 'paused', $2)", [pcId, JSON.stringify(holds)]);
+    await x.w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'agent', $2, $3)", [x.w.ws, pcId, agent]);
+  }
+  await x.run();
+  expect((await x.w.q("select key, enabled from core.agents where id = any($1) order by key", [[held, free]])).map((r) => [r.key, r.enabled])).toEqual([["free", true], ["held", false]]);
+});
