@@ -121,11 +121,13 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
     if (!secureAt(connectionHosts(conn))) refuse(`${url.origin} is not an https origin of connection ${bound.connection}`);
     const missing = () => refuse(`connection ${bound.connection} has no credential for account ${bound.account}: connect it`);
     if (conn.transport.kind === "http" && conn.transport.auth !== "none" && "path_token" in conn.transport.auth) {
-      // The token goes only into the path's `<token>` slot (`/bot<token>/getUpdates`), filled here and never seen by the worker.
-      if (!url.pathname.includes(TOKEN_SLOT)) refuse(`a request on ${bound.connection} names its token as <token> in the path`);
+      // The token goes only into the path's `<token>` slot (`/bot<token>/getUpdates`), filled after every check, never
+      // seen by the worker, and only for a method the connection declares a read.
+      const [, method, ...more] = url.pathname.split(TOKEN_SLOT);
+      if (method === undefined || more.length) refuse(`a request on ${bound.connection} names its token once, as <token> in the path`);
+      if (!(conn.transport.auth.reads ?? []).includes((method ?? "").replace(/^\//, ""))) refuse(`${bound.connection} declares no read ${method ?? ""}: a token call that is not a declared read is a planned write`);
+      if ((a.method !== undefined && a.method !== "GET") || a.graphql) refuse(`a read on ${bound.connection} is a GET`);
       token = (await d.credentials.pathToken?.(bound)) ?? missing();
-      // The same spelling the executor sends: the token's `:` stays literal, as Telegram expects.
-      url.pathname = url.pathname.split(TOKEN_SLOT).join(encodeURIComponent(token).replace(/%3A/gi, ":"));
     } else {
       const creds = (await d.credentials.headers(bound)) ?? missing();
       for (const k of Object.keys(creds)) if (Object.keys(headers).some((h) => h.toLowerCase() === k.toLowerCase())) refuse(`header ${k} is the kernel's to set`);
@@ -159,6 +161,8 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
     if (call.module.tier === "third-party") refuse(`a third-party module's credentialed POST is planned, so the kernel sends it`);
   }
   const body = a.body_base64 !== undefined ? Buffer.from(a.body_base64, "base64") : a.body !== undefined ? Buffer.from(a.body) : undefined;
+  // The same spelling the executor sends: the token's `:` stays literal, as Telegram expects.
+  if (token) url.pathname = url.pathname.split(TOKEN_SLOT).join(encodeURIComponent(token).replace(/%3A/gi, ":"));
   return { url, method, headers, ...(body ? { body } : {}), ...(token ? { token } : {}) };
 }
 
@@ -240,10 +244,14 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     const r = await prepared(d, call, a);
     const e = ending(call);
     try {
-      const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: MAX_BODY, signal: e.ctrl.signal });
+      // A vendor's answer, or a failure, may echo the path, and with it a path token.
+      const token = r.token;
+      const clean = (t: string) => (token ? t.split(token).join("<redacted>").split(encodeURIComponent(token)).join("<redacted>") : t);
+      const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: MAX_BODY, signal: e.ctrl.signal }).catch((err: unknown) => {
+        throw new Error(clean(err instanceof Error ? err.message : String(err)));
+      });
       const text = res.body.toString("utf8");
-      // A vendor's answer may echo the path, and with it a path token.
-      return { status: res.status, headers: res.headers, body: r.token ? text.split(r.token).join("<redacted>").split(encodeURIComponent(r.token)).join("<redacted>") : text };
+      return { status: res.status, headers: token ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: clean(text) };
     } finally {
       e.done();
     }
@@ -264,6 +272,8 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     let e: ReturnType<typeof ending>;
     try {
       r = await prepared(d, call, { ...req, method: "GET" });
+      // A stream's frames can't be redacted as they arrive, so a path token never opens one.
+      if (r.token) refuse("a path-token connection streams nothing");
       e = ending(call);
     } catch (err) {
       streams.delete(call);

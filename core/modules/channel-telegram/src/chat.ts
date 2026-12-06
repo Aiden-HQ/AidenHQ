@@ -1,6 +1,6 @@
 // The owner's messages from the paired chat, handed to an agent's chat as the owner's own words (the `reply` effect with
 // `agent`): `@<agent key> …` starts with that agent, anything else goes to Aiden. A forward's text is someone else's: it
-// lands as passed-on text, fenced, with the owner's line naming where it came from.
+// lands as passed-on text, fenced with who sent it, before the owner's fixed line.
 type Delivered = { position: string; kind: string; actor: unknown; body: unknown };
 type Effect = { kind: "reply"; position: string; agent: string; body: string; passed?: string };
 
@@ -15,10 +15,11 @@ export function chat(events: Delivered[]): Effect[] {
     const text = e.body.text.trim();
     const data = isMap(e.body.data) ? e.body.data : {};
     if (typeof data.forwarded_from === "string") {
-      out.push({ kind: "reply", position: e.position, agent: AIDEN, body: `I forwarded a message from ${data.forwarded_from}.`, passed: text });
+      // Who sent it first is someone else's words too: it stays inside the fenced text, and the owner's line is fixed.
+      out.push({ kind: "reply", position: e.position, agent: AIDEN, body: "I forwarded you the message above.", passed: `Forwarded from ${data.forwarded_from}:\n\n${text}` });
       continue;
     }
-    const to = /^@([a-z][a-z0-9-]{0,63})(?:\s+([\s\S]*))?$/.exec(text);
+    const to = /^@([a-z0-9][a-z0-9_-]{0,63})(?:\s+([\s\S]*))?$/.exec(text);
     out.push({ kind: "reply", position: e.position, agent: to?.[1] ?? AIDEN, body: to?.[2]?.trim() || text });
   }
   return out;

@@ -122,7 +122,7 @@ description: A path-token connection.
 worker: { entry: src/main.ts }
 connections:
   tokened:
-    transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token } }
+    transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token, reads: [getMe] } }
     tools: { read: [get] }
 `);
   writeFileSync(join(local, "tok", "src", "main.ts"), `export default { tools: { tokened: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
@@ -135,8 +135,9 @@ connections:
   // The vendor sees the token in the path; the answer echoing that path comes back redacted.
   expect(await get(at("/bot<token>/getMe"))).toMatchObject({ ok: { status: 200, body: expect.stringContaining("/bot<redacted>/getMe") } });
   expect(seen.map((x) => x.path)).toEqual(["/bot123:secret-token/getMe"]);
-  // A request naming no slot carries no token.
-  expect(await get(at("/getMe"))).toEqual({ error: expect.stringContaining("names its token as <token> in the path") });
+  // A request naming no slot, or a method not declared a read (a token API may act on a GET), carries no token.
+  expect(await get(at("/getMe"))).toEqual({ error: expect.stringContaining("names its token once") });
+  expect(await get(at("/bot<token>/sendMessage?text=hi"))).toEqual({ error: expect.stringContaining("declares no read /sendMessage") });
   expect(seen.length).toBe(1);
 }, 30_000);
 

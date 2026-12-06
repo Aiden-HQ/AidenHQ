@@ -12,6 +12,8 @@ connections:
       base: https://api.telegram.org
       auth:
         path_token: telegram_notify_bot_token
+        # What the module's own code reads with the bot token; every other Bot API call is a planned write.
+        reads: [getUpdates]
     tools:
       read: []
       write:

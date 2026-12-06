@@ -24,7 +24,9 @@ export async function listen(input: unknown, ctx: ListenHost): Promise<void> {
     if (!isMap(body) || body.ok !== true || !Array.isArray(body.result)) throw new Error(`getUpdates answered ${res.status}: ${res.body.slice(0, 200)}`);
     for (const update of body.result) {
       if (!isMap(update) || typeof update.update_id !== "number") continue;
-      await ctx.host("sources.push", { type: "update", payload: { account, update } });
+      // The offset moves only past a committed update; a refused push ends the lease, which resumes from the last commit.
+      const r = await ctx.host("sources.push", { type: "update", payload: { account, update } });
+      if (!isMap(r) || r.committed !== true) throw new Error(`update ${update.update_id} did not commit: ${JSON.stringify(r).slice(0, 200)}`);
       offset = String(update.update_id + 1);
     }
   }
@@ -33,7 +35,9 @@ export async function listen(input: unknown, ctx: ListenHost): Promise<void> {
 // A forward's origin as one line: who sent it first, and when.
 function origin(f: Record<string, unknown>): string {
   const u = isMap(f.sender_user) ? f.sender_user : {};
-  const name = [str(u.first_name), str(u.last_name)].filter(Boolean).join(" ") + (u.username ? ` (@${str(u.username)})` : "");
+  const full = [str(u.first_name), str(u.last_name)].filter(Boolean).join(" ");
+  const handle = u.username ? `@${str(u.username)}` : "";
+  const name = full && handle ? `${full} (${handle})` : full || handle;
   const chat = isMap(f.chat) ? str(f.chat.title) : isMap(f.sender_chat) ? str(f.sender_chat.title) : "";
   const who = name || str(f.sender_user_name) || chat || "someone";
   return typeof f.date === "number" ? `${who}, ${new Date(f.date * 1000).toISOString()}` : who;
@@ -59,7 +63,8 @@ export async function webhook(input: unknown, ctx: HostApi): Promise<{ account: 
   }
   const owner = await ctx.host("pairing.owner", { connection: CONNECTION });
   if (!isMap(owner) || owner.identity !== chatId || !text) return none;
-  const f = isMap(msg.forward_origin) ? msg.forward_origin : undefined;
+  // A forward, or an inline bot's result sent from the owner's chat, is someone else's text.
+  const f = isMap(msg.forward_origin) ? msg.forward_origin : isMap(msg.via_bot) ? { sender_user: msg.via_bot } : undefined;
   const at = typeof msg.date === "number" ? new Date(msg.date * 1000).toISOString() : new Date().toISOString();
   const from = isMap(msg.from) ? str(msg.from.id) : chatId;
   return {

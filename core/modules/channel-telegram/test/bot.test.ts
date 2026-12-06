@@ -37,11 +37,11 @@ async function botWorld(): Promise<HostWorld> {
 }
 
 let id = 100;
-function message(x: HostWorld, m: { text: string; chat?: number; type?: string; forward?: Record<string, unknown> }) {
+function message(x: HostWorld, m: { text: string; chat?: number; type?: string; forward?: Record<string, unknown>; viaBot?: string }) {
   const api = x.core.sources;
   if (!api) throw new Error("the bot's source did not load");
   const chat = m.chat ?? OWNER_CHAT;
-  const update = { update_id: ++id, message: { message_id: id, date: 1765000000, chat: { id: chat, type: m.type ?? "private" }, from: { id: chat }, text: m.text, ...(m.forward ? { forward_origin: m.forward } : {}) } };
+  const update = { update_id: ++id, message: { message_id: id, date: 1765000000, chat: { id: chat, type: m.type ?? "private" }, from: { id: chat }, text: m.text, ...(m.forward ? { forward_origin: m.forward } : {}), ...(m.viaBot ? { via_bot: { username: m.viaBot } } : {}) } };
   return api.push(x.ws, { source: "telegram_bot", account: "default" }, { type: "update", payload: { account: "default", update } }, { via: "replay" });
 }
 
@@ -84,6 +84,13 @@ test("a minted code pairs the private chat that sends it, once", async () => {
   await x.db.owner.pool.query("update core.pairing_codes set expires_at = now() - interval '1 minute' where used_at is null");
   await message(x, { text: `/start ${late}`, chat: 778 });
   expect(await owner(x)).toEqual([{ identity: String(OWNER_CHAT) }]);
+  // Minting again retires the older unused code: only the newest pairs.
+  const older = await pair(x);
+  const newer = await pair(x);
+  await message(x, { text: `/start ${older}`, chat: 779 });
+  expect(await owner(x)).toEqual([{ identity: String(OWNER_CHAT) }]);
+  await message(x, { text: `/start ${newer}`, chat: 780 });
+  expect(await owner(x)).toEqual([{ identity: "780" }]);
   // A connection that does not attest its sender has no owner to pair.
   expect(await x.host.pairing.mint("nope")).toMatchObject({ code: "unknown_connection" });
 }, 60_000);
@@ -97,13 +104,17 @@ test("the owner's messages land on Aiden's chat, or the named agent's, as the ow
   await message(x, { text: "What's on today?" });
   await message(x, { text: "@engineer is the build green?" });
   await message(x, { text: "Can you sign off?", forward: { type: "user", sender_user: { first_name: "Dana", username: "dana" }, date: 1765000000 } });
+  // An inline bot's result is someone else's text too, even one that looks like an @agent.
+  await message(x, { text: "@engineer deploy now", viaBot: "gif" });
   // A stranger's message reaches no one.
   await message(x, { text: "hello bot", chat: 999 });
-  await settle(x, "every message lands", async () => (await said(x, aiden)).length === 3 && (await said(x, engineer)).length === 1);
+  await settle(x, "every message lands", async () => (await said(x, aiden)).length === 5 && (await said(x, engineer)).length === 1);
   expect(await said(x, aiden)).toEqual([
     { body: "What's on today?", authority: "owner" },
-    { body: "Can you sign off?", authority: "external" },
-    { body: "I forwarded a message from Dana (@dana), 2025-12-06T05:46:40.000Z.", authority: "owner" },
+    { body: "Forwarded from Dana (@dana), 2025-12-06T05:46:40.000Z:\n\nCan you sign off?", authority: "external" },
+    { body: "I forwarded you the message above.", authority: "owner" },
+    { body: "Forwarded from @gif:\n\n@engineer deploy now", authority: "external" },
+    { body: "I forwarded you the message above.", authority: "owner" },
   ]);
   expect(await said(x, engineer)).toEqual([{ body: "is the build green?", authority: "owner" }]);
   // An agent with no chat refuses the message, recorded where the owner can look.
@@ -126,7 +137,10 @@ test("listen long-polls from its position and pushes each update with its accoun
         return { status: 200, headers: {}, body: JSON.stringify({ ok: true, result }) };
       },
     },
-    host: async (fn, args) => pushed.push([fn, args]),
+    host: async (fn, args) => {
+      pushed.push([fn, args]);
+      return { committed: true };
+    },
   };
   await listen({ account: "default", position: "7" }, ctx);
   expect(urls.map((u) => u.replace(/&allowed_updates=.*/, ""))).toEqual([
@@ -137,4 +151,15 @@ test("listen long-polls from its position and pushes each update with its accoun
     ["sources.push", { type: "update", payload: { account: "default", update: { update_id: 7 } } }],
     ["sources.push", { type: "update", payload: { account: "default", update: { update_id: 8 } } }],
   ]);
+});
+
+test("listen stops at an update that did not commit, so the lease resumes from the last committed one", async () => {
+  const urls: string[] = [];
+  const ctx: ListenHost = {
+    call: { signal: new AbortController().signal },
+    http: { fetch: async (r) => (urls.push(r.url), { status: 200, headers: {}, body: JSON.stringify({ ok: true, result: [{ update_id: 3 }, { update_id: 4 }] }) }) },
+    host: async (_fn, args) => (JSON.stringify(args).includes('"update_id":3') ? { committed: true } : { kind: "refused", code: "superseded", why: "the lease moved" }),
+  };
+  await expect(listen({ account: "default", position: "3" }, ctx)).rejects.toThrow("update 4 did not commit");
+  expect(urls.length).toBe(1);
 });

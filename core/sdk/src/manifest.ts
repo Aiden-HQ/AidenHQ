@@ -66,7 +66,9 @@ const Auth = z.union([
     }),
   }),
   z.strictObject({ header: text, secret: text, prefix: z.string().optional() }),
-  z.strictObject({ path_token: text }),
+  // `reads`: the methods module code may read with the token (`<base>/bot<token>/<method>`, e.g. getUpdates); every other
+  // call is a planned write, since a token API may act on a plain GET.
+  z.strictObject({ path_token: text, reads: z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/)).optional() }),
   z.strictObject({ pairing: z.enum(["qr", "phone"]) }),
   // Signs in through another connection of the same module and sends its token (GitHub's REST and MCP connections).
   z.strictObject({ credential: name }),
