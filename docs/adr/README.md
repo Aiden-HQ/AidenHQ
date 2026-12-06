@@ -21,3 +21,4 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0012](0012-durable-engine.md) Absurd 0.5.1 is the durable engine, behind one step contract
 - [0013](0013-policy-and-write-record.md) One policy check and the ported write record
 - [0015](0015-model-providers-and-context.md) Model providers behind one interface, and a context persisted per work item
+- [0016](0016-settings-authority-and-autonomy.md) Settings authority and autonomy ride the write record

@@ -23,9 +23,9 @@ export default {
     {
       name: "pure-core",
       severity: "error",
-      comment: "Keep reducers and kinds pure: move the I/O to the module's shell and pass its result in. [R:core.functional-core]",
+      comment: "Keep reducers and kinds pure (they may use the SDK, which is pure by sdk-standalone): move the I/O to the module's shell and pass its result in. [R:core.functional-core]",
       from: { path: "^core/src/(?:([^/]+)/decide[^/]*\\.ts|kinds/.+)$" },
-      to: { pathNot: ["^core/src/kinds/index\\.ts$", "^core/src/$1/decide[^/]*\\.ts$", "node_modules/zod/", "^zod$"] },
+      to: { pathNot: ["^core/src/kinds/index\\.ts$", "^core/src/$1/decide[^/]*\\.ts$", "^core/sdk/src/", "^@aidenhq/core-sdk$", "node_modules/zod/", "^zod$"] },
     },
     {
       name: "pure-loop",

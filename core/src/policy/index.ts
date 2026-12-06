@@ -15,6 +15,7 @@ export {
   type BillingDeps,
   type KeyedStatus,
   type Limits,
+  type LimitsOf,
   type ModelAttempt,
   type ModelStep,
   type Receipt,

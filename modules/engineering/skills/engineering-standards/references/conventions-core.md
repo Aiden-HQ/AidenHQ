@@ -8,7 +8,7 @@ cite them) for any change under `core/`.
   store); only migrations and test fixtures use the login role (the owner store). Enforced by: `core/test/flows/schema.test.ts`.
 - **[R:core.functional-core]** Every branching lifecycle is a pure reducer in its module's `decide.ts`; the module's shell
   loads state, calls the reducer and applies the result. A `decide*.ts` file and `core/src/kinds/` import only `zod`, the
-  kinds entry and their own module's `decide*.ts`. Enforced by: `.dependency-cruiser.mjs` (`pure-core`).
+  kinds entry, the module SDK (`core/sdk`) and their own module's `decide*.ts`. Enforced by: `.dependency-cruiser.mjs` (`pure-core`).
 - **[R:core.state-in-sql]** Stored invariants are SQL constraints (checks, unique and partial unique indexes, foreign
   keys), not code checks before a write. A transition is one conditional `UPDATE` whose `WHERE` is its guard; zero rows
   means it lost and returns a `Refusal`.
@@ -75,3 +75,12 @@ cite them) for any change under `core/`.
   a labelled `fence` block: an agent's comment (whatever authority it carries), a notice, connector input, a fenced
   tool's result, and the task and parent text (hidden comments stripped, at most 12,000 characters). Enforced by:
   `core/test/flows/context.test.ts`.
+- **[R:core.settings-revisions]** A setting, agent field, grant, schedule or module switch changes only through
+  `settings` (`save`, `undo`, the owner's save, a module writer tool's `settings.save`, and the `core.change_settings`,
+  `core.change_authority` and `core.record_decision` tools for agents). Every save locks each subject's counter in sorted
+  order and checks its base before its first write; undo is a new revision, and undoing a change to an inherited value
+  makes it inherit again. Defaults are never stored, and the loader writes manifest values only through `seedDefault`.
+  An agent's change is rated from the effective change read under those locks, the rating is bound into the write's
+  digest and rechecked at execute. Reads that gate money or authority (spend limits, autonomy) read the row in their own
+  transaction, never the in-memory view. Enforced by: `core/test/flows/settings-revisions.test.ts`,
+  `core/test/flows/settings-authority.test.ts`, `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`.

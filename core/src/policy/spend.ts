@@ -4,8 +4,9 @@ import type { Store, Tx } from "../store/index.ts";
 import { holds } from "./held.ts";
 import type { PolicyInput } from "./decide.ts";
 
-// `taskUsd` is the per-task cap (settings.task_usd); absent, today's default.
-export type Limits = { dayUsd: number; monthUsd: number; taskUsd?: number };
+// `taskUsd` is the per-task cap (settings.task_usd); absent, today's default. `timezone`: the owner's IANA zone, whose
+// midnight starts a new day and month of spend; absent, the database's.
+export type Limits = { dayUsd: number; monthUsd: number; taskUsd?: number; timezone?: string };
 export const TASK_USD = 20;
 export type TrueUp = (generationId: string) => Promise<number | undefined>;
 export type Receipt = { generationId?: string; costUsd?: number; model: string; tokens: object };
@@ -21,7 +22,9 @@ export type ModelStep = <T>(name: string, o: BilledOpts<T>) => Promise<T>;
 // The engine's journaled step, passed in so policy stays below the engine.
 type Step = <T>(name: string, fn: () => Promise<T>) => Promise<T>;
 export type ModelAttempt = { ref: AttemptRef; item: string; step: Step; effectKey(name: string): string };
-export type BillingDeps = { store: Store; limits(): Limits; trueUp?: TrueUp; effectKey(item: string, name: string): string };
+// Read inside the reservation's transaction, after the spend lock, so a committed settings save binds the next call.
+export type LimitsOf = (tx: Tx, ws: WorkspaceId) => Limits | Promise<Limits>;
+export type BillingDeps = { store: Store; limits: LimitsOf; trueUp?: TrueUp; effectKey(item: string, name: string): string };
 
 // A model call policy refused: the attempt ends with this code, never retried.
 export class PolicyRefused extends Error {
@@ -40,8 +43,14 @@ const KEYED_ABANDONED = "15 minutes";
 const SPEND_LOCK = "select pg_advisory_xact_lock(hashtext('core.spend.limits'))";
 const HELD = "case when status = 'reserved' then reserved_usd else cost_usd end";
 
+// The day and month windows (and a new reservation's `day`) follow the owner's zone for the rest of the transaction.
+async function inZone(tx: Tx, l: Limits): Promise<void> {
+  if (l.timezone) await tx.query("select set_config('timezone', $1, true)", [l.timezone]);
+}
+
 // Settled and held spend for today and this month across the install: a reservation counts until it settles.
 export async function spent(tx: Tx, _ws: WorkspaceId, l: Limits): Promise<PolicyInput["spend"]> {
+  await inZone(tx, l);
   const { rows } = await tx.query(
     `select coalesce(sum(${HELD}) filter (where day = current_date), 0) as day, coalesce(sum(${HELD}), 0) as month
      from core.spend where day >= date_trunc('month', current_date)`,
@@ -55,6 +64,7 @@ export async function spent(tx: Tx, _ws: WorkspaceId, l: Limits): Promise<Policy
 async function fitsInstall(tx: Tx, usd: number, l: Limits): Promise<boolean> {
   if (!Number.isFinite(usd) || usd < 0) throw new Error(`a model call's estimate must be a cost in dollars, got ${usd}`);
   await tx.query(SPEND_LOCK);
+  await inZone(tx, l);
   const { rows } = await tx.query(
     `select coalesce(sum(${HELD}) filter (where day = current_date), 0) + $1::numeric <= $2::numeric
         and coalesce(sum(${HELD}), 0) + $1::numeric <= $3::numeric as fits
@@ -77,11 +87,13 @@ async function close(store: Store, rows: z.infer<typeof Reserved>[], trueUp: Tru
   }
 }
 
-async function reserve(store: Store, ref: AttemptRef, name: string, key: string, o: { estimateUsd: number; taskSince?: Date }, limits: Limits): Promise<string> {
+async function reserve(store: Store, ref: AttemptRef, name: string, key: string, o: { estimateUsd: number; taskSince?: Date }, limitsOf: LimitsOf): Promise<string> {
   const usd = o.estimateUsd;
   return store.tx(async (tx) => {
     // Only an attempt that still holds its task may spend: a superseded worker gets no new paid call.
     if (!(await holds(tx, ref))) throw new PolicyRefused("stale_authority", "this attempt no longer holds the task");
+    await tx.query(SPEND_LOCK);
+    const limits = await limitsOf(tx, ref.ws);
     if (!(await fitsInstall(tx, usd, limits))) throw new PolicyRefused("spend_limit", "the install's spend limit would be exceeded by this model call");
     const cap = limits.taskUsd ?? TASK_USD;
     const { rows: task } = await tx.query(
@@ -125,7 +137,7 @@ async function bill<T>(d: BillingDeps, ref: AttemptRef, item: string, name: stri
     tx.query("select workspace_id, id, reserved_usd, generation_id from core.spend where workspace_id = $1 and effect_key = $2 and status = 'reserved'", [ws, key]),
   );
   await close(store, earlier.rows.map((r) => Reserved.parse(r)), d.trueUp);
-  const id = await reserve(store, ref, name, key, o, d.limits());
+  const id = await reserve(store, ref, name, key, o, d.limits);
   const out = await o.call(new AbortController().signal, key, id);
   const r = out.receipt;
   // An output that fails its schema still costs money: the receipt settles first, and only a valid output is kept.
@@ -160,7 +172,7 @@ export async function billedCall<T>(ref: AttemptRef, step: string, o: BilledOpts
 }
 
 // The attempt's journaled model call: one engine step around `billedCall`'s path.
-export function modelStep(store: Store, a: ModelAttempt, d: { limits(): Limits; trueUp?: TrueUp }): ModelStep {
+export function modelStep(store: Store, a: ModelAttempt, d: { limits: LimitsOf; trueUp?: TrueUp }): ModelStep {
   const deps: BillingDeps = { store, limits: d.limits, ...(d.trueUp ? { trueUp: d.trueUp } : {}), effectKey: (_item, name) => a.effectKey(name) };
   return (name, o) => a.step(name, () => bill(deps, a.ref, a.item, name, o));
 }
@@ -187,9 +199,11 @@ export async function reserveKeyed(
   tx: Tx,
   ws: WorkspaceId,
   o: { key: string; component: string; estimateUsd: number },
-  limits: Limits,
+  limits: Limits | LimitsOf,
 ): Promise<{ id: string; fresh: boolean; status: KeyedStatus } | Refusal> {
-  const fits = await fitsInstall(tx, o.estimateUsd, limits);
+  // A limit reader is read after the spend lock, like an attempt's reservation.
+  await tx.query(SPEND_LOCK);
+  const fits = await fitsInstall(tx, o.estimateUsd, typeof limits === "function" ? await limits(tx, ws) : limits);
   // Read after the lock, so a racing reservation of the same key is seen.
   const { rows: had } = await tx.query("select id, status from core.spend where workspace_id = $1 and effect_key = $2 and attempt_id is null", [ws, o.key]);
   if (had[0]) return { id: z.string().parse(had[0].id), fresh: false, status: z.enum(["reserved", "settled", "interrupted", "estimated"]).parse(had[0].status) };
