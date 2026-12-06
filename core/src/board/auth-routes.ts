@@ -45,7 +45,7 @@ const OIDC_CALLBACK = "/auth/oidc/callback";
 const Str = z.string().min(1);
 
 // Cookie-header pairs from Better Auth as the browser keeps them; `Secure` is added by the gate over https.
-const setCookies = (pairs: string, maxAge = SESSION_S) =>
+export const setCookies = (pairs: string, maxAge = SESSION_S) =>
   pairs.split("; ").filter((p) => p.includes("=")).map((p) => `${p}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`);
 const cleared = (cookie: string) =>
   cookie.split(";").map((c) => c.trim().split("=")[0] ?? "").filter((n) => n.startsWith("better-auth.")).map((n) => `${n}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);

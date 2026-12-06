@@ -174,6 +174,41 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       }
     },
 
+    // The password step alone, limited like a sign-in: whether the password is right and whether the account already has a
+    // confirmed authenticator. No session is kept. First run uses it to resume a half-finished account.
+    checkPassword: (b: { email: string; password: string }): Promise<{ enrolled: boolean } | Refusal> => serial(b.email, bad(), async (key) => {
+      if (!(await begin(key, b.password))) return bad();
+      const p = await password(b.email, b.password);
+      if (!p) return bad();
+      await signOut(p.cookie);
+      fails.delete(key);
+      return { enrolled: p.enrolled };
+    }),
+
+    // Removes the workspace's owner when it never confirmed an authenticator: nothing can reference it yet (no session was ever
+    // live, so no task, write or device exists), and its Better Auth rows go with it. The way out of a forgotten first-run password.
+    async discardUnenrolledOwner(ws: WorkspaceId): Promise<boolean> {
+      const { rowCount } = await store.pool.query("delete from core.users where workspace_id = $1 and role = 'owner' and not two_factor_enabled", [ws]);
+      return rowCount === 1;
+    },
+
+    // An account's lost authenticator: its sessions end, its authenticator and backup codes go, and the sign-in lockout lifts. It
+    // cannot sign in until it enrols again (a setup link bound to its email does that).
+    async resetAuthenticator(email: string): Promise<boolean> {
+      const key = email.toLowerCase();
+      const id = await store.tx(async (tx) => {
+        const { rows } = await tx.query("select id from core.users where email = $1 for update", [key]);
+        if (!rows[0]) return undefined;
+        const user = UserId.parse(rows[0].id);
+        await tx.query(`delete from auth.session where "userId" = $1`, [user]);
+        await tx.query(`delete from auth.two_factor where "userId" = $1`, [user]);
+        await tx.query("update core.users set two_factor_enabled = false, updated_at = now() where id = $1", [user]);
+        return user;
+      });
+      fails.delete(key);
+      return id !== undefined;
+    },
+
     // Starts enrolment; the first signIn with a code from this authenticator confirms it. Refused once one is confirmed.
     enrollTotp: (b: { email: string; password: string }): Promise<{ uri: string } | Refusal> => serial(b.email, bad(), async (key) => {
       // A locked account answers like a wrong password, so the limit reveals nothing about which addresses exist.

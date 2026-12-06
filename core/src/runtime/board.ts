@@ -1,4 +1,4 @@
-import { mountBoard, sseRoutes, startHub, type StreamBus } from "../board/index.ts";
+import { mountBoard, sseRoutes, startHub, type AnyRoute, type StreamBus } from "../board/index.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
@@ -17,6 +17,8 @@ export type BoardOpts = {
   // The loop's live-text bus (`createLoop().stream`); absent, a task's stream carries only its journaled replies.
   stream?: StreamBus;
   pingMs?: number;
+  // More routes on the Board's gate (first run, today), beside sign-in's and the live streams.
+  routes?: AnyRoute[];
 };
 
 type Parts = {
@@ -33,7 +35,7 @@ export function startBoard(http: Http, p: Parts, o: BoardOpts): { close(): Promi
   const { store, settings } = p;
   const origin = o.origin ?? http.url;
   const hub = startHub(store, o.pingMs === undefined ? {} : { pingMs: o.pingMs });
-  const routes = sseRoutes(store, hub, o.stream ?? createStream(), p.identity);
+  const routes = [...sseRoutes(store, hub, o.stream ?? createStream(), p.identity), ...(o.routes ?? [])];
   mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes });
   return {
     async close() {

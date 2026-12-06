@@ -4,3 +4,4 @@ export { drain, DRAIN_MS } from "./drain.ts";
 export { migrationsDir, runKernel, runMigrate } from "./kernel.ts";
 export { createLifecycle, mountLifecycle, packagedSchema, probeReady, recordOpen, type Lifecycle } from "./open.ts";
 export { reviewUpdate, type OwnerNotice, type UpdateReviewer, type UpdateTarget } from "./review.ts";
+export { runReset, runSetupLink } from "./links.ts";

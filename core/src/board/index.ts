@@ -5,3 +5,4 @@ export { DEVICE_HEADER, SECURITY_HEADERS, serveBoard, type Gate } from "./http.t
 export { boardListen, mountBoard, type BoardMountDeps } from "./serve.ts";
 export { buildDoc, indexTask, queryVector, search, searchTasks, startSearchIndexer, type Embedded, type SearchPorts, type SearchRow } from "./search.ts";
 export { SearchResult } from "./contract.ts";
+export { firstRunRoutes, hashToken, issueSetupLink, type FirstRunDeps } from "./firstrun.ts";

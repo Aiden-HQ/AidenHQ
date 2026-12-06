@@ -1,0 +1,194 @@
+// First run (plan p7 Task 7): three steps bound to one single-use setup token, each resumable. The token, not the enrolment
+// state, decides who may finish: a crash anywhere resumes with the same token and the same pending owner.
+//   POST /v1/firstrun/account  { token, email, name, password }      the owner's account
+//   POST /v1/firstrun/totp     { token, password }                   the authenticator's secret, as an otpauth URI
+//   POST /v1/firstrun/finish   { token, password, totp_code, openrouter_key }   signs in, stores the key, closes the token
+//   GET  /v1/firstrun/state?token=                                   the first unfinished step, for a reload
+import { createHash, randomBytes } from "node:crypto";
+import { z } from "zod";
+import type { Identity } from "../identity/index.ts";
+import type { Refusal, UserId, WorkspaceId } from "../kinds/index.ts";
+import { refuse } from "../kinds/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+import { setCookies } from "./auth-routes.ts";
+import type { AnyRoute } from "./route.ts";
+
+const TTL_MS = 24 * 3_600_000;
+export const hashToken = (raw: string) => createHash("sha256").update(raw).digest("hex");
+const HASH = /^[0-9a-f]{64}$/;
+
+/** A new setup link: older unconsumed ones stop working. `hash` stores a hash the caller already holds (one-click), `email` binds the
+ * account, `pendingUser` resumes an existing account (a reset). Returns the path to open, or none when the caller holds the token. */
+export async function issueSetupLink(store: Store, ws: WorkspaceId, o: { now?: Date; email?: string; hash?: string; pendingUser?: UserId } = {}): Promise<{ path?: string; expiresAt: Date }> {
+  const raw = o.hash === undefined ? randomBytes(32).toString("base64url") : undefined;
+  const hash = o.hash ?? hashToken(raw ?? "");
+  if (!HASH.test(hash)) throw new Error("a token hash is 64 hex characters (sha256)");
+  const expiresAt = new Date((o.now ?? new Date()).getTime() + TTL_MS);
+  await store.tx(async (tx) => {
+    await tx.query("delete from core.setup_tokens where workspace_id = $1 and consumed_at is null", [ws]);
+    await tx.query("insert into core.setup_tokens (workspace_id, hash, expires_at, email, pending_user) values ($1, $2, $3, $4, $5)", [ws, hash, expiresAt, o.email?.toLowerCase() ?? null, o.pendingUser ?? null]);
+  });
+  return { ...(raw === undefined ? {} : { path: `/setup?token=${raw}` }), expiresAt };
+}
+
+const TokenRow = z.object({ email: z.string().nullable(), pending_user: z.uuid().nullable(), expires_at: z.date(), consumed_at: z.date().nullable() });
+type Token = z.infer<typeof TokenRow>;
+const OwnerRow = z.object({ id: z.uuid(), email: z.string(), enrolled: z.boolean() });
+
+export type FirstRunDeps = {
+  store: Store;
+  identity: Identity;
+  ws: WorkspaceId;
+  /** The vault, written in place (a container mounts each secret file, so a rename would leave it holding the old one). */
+  vault: { put(name: string, value: string): void };
+  now?(): Date;
+  /** Tests only: called after each durable step so a crash can be injected there. */
+  after?(step: "signUpOwner" | "pending" | "enrollTotp" | "signIn" | "vault"): void;
+};
+
+const json = (status: number, body: unknown, cookies: string[] = []) => {
+  const h = new Headers({ "content-type": "application/json", "cache-control": "no-store" });
+  for (const c of cookies) h.append("set-cookie", c);
+  return new Response(JSON.stringify(body), { status, headers: h });
+};
+const no = (status: number, r: Refusal) => json(status, { code: r.code, why: r.why });
+const bodyOf = async <S extends z.ZodType>(req: Request, schema: S): Promise<z.infer<S> | undefined> => {
+  try {
+    const r = schema.safeParse(await req.json());
+    return r.success ? r.data : undefined;
+  } catch {
+    return undefined;
+  }
+};
+const Account = z.strictObject({ token: z.string().min(16).max(200), email: z.email(), name: z.string().trim().min(1).max(200), password: z.string().min(1).max(1_000) });
+const Totp = z.strictObject({ token: z.string().min(16).max(200), password: z.string().min(1).max(1_000) });
+const Finish = z.strictObject({ token: z.string().min(16).max(200), password: z.string().min(1).max(1_000), totp_code: z.string().regex(/^\d{6}$/), openrouter_key: z.string().trim().min(8).max(500) });
+
+const USED = refuse("setup_link_used", "this setup link was already used or has expired: ask for a new one");
+const WRONG = refuse("invalid_credentials", "the email, password or code is wrong");
+
+export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
+  const now = () => d.now?.() ?? new Date();
+  const hash = (raw: string) => hashToken(raw);
+  const owner = async (tx: Tx) =>
+    (await tx.query("select id, email, two_factor_enabled as enrolled from core.users where workspace_id = $1 and role = 'owner'", [d.ws])).rows.map((r) => OwnerRow.parse(r))[0];
+
+  // The token row, locked for the whole step so concurrent submissions serialise; an expired, consumed or unknown one is refused.
+  async function withToken<T>(raw: string, fn: (tx: Tx, t: Token, h: string) => Promise<T | Refusal>): Promise<T | Refusal> {
+    const h = hash(raw);
+    return d.store.tx(async (tx) => {
+      const { rows } = await tx.query("select email, pending_user, expires_at, consumed_at from core.setup_tokens where workspace_id = $1 and hash = $2 for update", [d.ws, h]);
+      const t = rows[0] ? TokenRow.parse(rows[0]) : undefined;
+      if (!t || t.consumed_at || t.expires_at.getTime() <= now().getTime()) return USED;
+      return fn(tx, t, h);
+    });
+  }
+
+  // An owner that is not this token's own account closes the token: first run never touches an account it did not make.
+  const foreign = (o: z.infer<typeof OwnerRow> | undefined, t: Token) => (o && o.id !== t.pending_user ? o : undefined);
+
+  const state: AnyRoute = {
+    method: "GET",
+    path: "/v1/firstrun/state",
+    auth: "none",
+    raw: async (req) => {
+      const raw = new URL(req.url).searchParams.get("token") ?? "";
+      const r = await withToken(raw, async (tx, t) => {
+        const o = await owner(tx);
+        if (foreign(o, t)) return USED;
+        // The first unfinished step: no account yet, an account without a confirmed authenticator, or one that only needs `finish`.
+        return { step: t.pending_user === null ? "account" : o?.enrolled ? "finish" : "totp", email: t.email };
+      });
+      if ("kind" in r) return no(410, r);
+      return json(200, r);
+    },
+  };
+
+  const account: AnyRoute = {
+    method: "POST",
+    path: "/v1/firstrun/account",
+    auth: "none",
+    raw: async (req) => {
+      const b = await bodyOf(req, Account);
+      if (!b) return json(400, { code: "invalid_input", why: "the input doesn't match" });
+      const r = await withToken(b.token, async (tx, t, h) => {
+        const email = b.email.toLowerCase();
+        if (t.email && t.email !== email) return refuse("email_bound", `this setup link is for ${t.email}`);
+        const o = await owner(tx);
+        if (foreign(o, t) && !(o && t.pending_user === null && !o.enrolled)) return USED;
+        // A resumed account (a reload, a second tab, a crash after the owner was made): the password must verify.
+        const own = t.pending_user !== null ? o : o && !o.enrolled ? o : undefined;
+        if (own) {
+          if (own.email !== email) return WRONG;
+          const ok = await d.identity.checkPassword({ email, password: b.password });
+          if ("kind" in ok) return WRONG;
+          if (t.pending_user === null) {
+            await tx.query("update core.setup_tokens set pending_user = $3 where workspace_id = $1 and hash = $2", [d.ws, h, own.id]);
+            d.after?.("pending");
+          }
+          return { enrolled: ok.enrolled };
+        }
+        const made = await d.identity.signUpOwner(d.ws, { email, name: b.name, password: b.password });
+        if (typeof made !== "string") return made;
+        d.after?.("signUpOwner");
+        await tx.query("update core.setup_tokens set pending_user = $3 where workspace_id = $1 and hash = $2", [d.ws, h, made]);
+        d.after?.("pending");
+        return { enrolled: false };
+      });
+      if ("kind" in r) return no(r.code === "setup_link_used" ? 410 : r.code === "email_bound" ? 403 : r.code === "invalid_credentials" ? 401 : 422, r);
+      return json(200, { ok: true, enrolled: r.enrolled });
+    },
+  };
+
+  const totp: AnyRoute = {
+    method: "POST",
+    path: "/v1/firstrun/totp",
+    auth: "none",
+    raw: async (req) => {
+      const b = await bodyOf(req, Totp);
+      if (!b) return json(400, { code: "invalid_input", why: "the input doesn't match" });
+      const r = await withToken(b.token, async (tx, t) => {
+        const o = await owner(tx);
+        if (!o || o.id !== t.pending_user) return refuse("account_first", "make the account first");
+        const ok = await d.identity.checkPassword({ email: o.email, password: b.password });
+        if ("kind" in ok) return WRONG;
+        // Already enrolled (a reload after the scan): the page goes straight to finish.
+        if (ok.enrolled) return { enrolled: true as const };
+        const e = await d.identity.enrollTotp({ email: o.email, password: b.password });
+        if ("kind" in e) return e;
+        d.after?.("enrollTotp");
+        return { enrolled: false as const, uri: e.uri };
+      });
+      if ("kind" in r) return no(r.code === "setup_link_used" ? 410 : r.code === "invalid_credentials" ? 401 : 422, r);
+      return json(200, r.enrolled ? { enrolled: true } : { enrolled: false, uri: r.uri });
+    },
+  };
+
+  const finish: AnyRoute = {
+    method: "POST",
+    path: "/v1/firstrun/finish",
+    auth: "none",
+    raw: async (req) => {
+      const b = await bodyOf(req, Finish);
+      if (!b) return json(400, { code: "invalid_input", why: "the input doesn't match" });
+      let cookie = "";
+      const r = await withToken(b.token, async (tx, t, h) => {
+        const o = await owner(tx);
+        if (!o || o.id !== t.pending_user) return refuse("account_first", "make the account first");
+        // Sign-in first: it authenticates the caller, and its first success confirms the enrolment. A failure writes nothing.
+        const s = await d.identity.signIn({ email: o.email, password: b.password, totp: b.totp_code });
+        if ("kind" in s) return s.code === "rate_limited" ? s : WRONG;
+        d.after?.("signIn");
+        d.vault.put("openrouter_key", b.openrouter_key);
+        d.after?.("vault");
+        await tx.query("update core.setup_tokens set consumed_at = now() where workspace_id = $1 and hash = $2", [d.ws, h]);
+        cookie = s.cookie;
+        return { ok: true as const };
+      });
+      if ("kind" in r) return no(r.code === "setup_link_used" ? 410 : r.code === "invalid_credentials" ? 401 : r.code === "rate_limited" ? 429 : 422, r);
+      return json(200, { ok: true }, setCookies(cookie));
+    },
+  };
+
+  return [state, account, totp, finish];
+}

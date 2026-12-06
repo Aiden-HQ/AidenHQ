@@ -1387,3 +1387,11 @@ a.cost-top-name:focus-visible { outline: 2px solid var(--accent); outline-offset
 .app.mobile .batch-actions { flex-wrap: wrap; width: 100%; }
 .app.mobile .batch-actions .decide-reason { flex: 1 1 100%; }
 .app.mobile .batch-actions > .btn { flex: 1 1 0; }
+
+/* First run (FirstRun.tsx): one narrow column, the same screen as sign-in. */
+.firstrun { gap: 12px; }
+.firstrun .ui-stepper { width: min(100%, 360px); }
+.firstrun-form { display: flex; flex-direction: column; gap: 12px; width: min(100%, 360px); text-align: left; }
+.firstrun-form .btn { align-self: stretch; }
+.firstrun-qr { width: 200px; height: 200px; align-self: center; background: white; padding: 8px; border-radius: 12px; }
+.firstrun-qr svg { width: 100%; height: 100%; display: block; }
