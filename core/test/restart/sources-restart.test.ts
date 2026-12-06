@@ -56,6 +56,9 @@ async function rig() {
   };
 }
 
+// This database's waiter on the checkpoint latch, and no other backend of the shared server.
+const WAITER = "locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database()) and objid = (hashtext('latch:checkpoint')::bigint & 4294967295)::text::oid";
+
 const uninterrupted = { events: ALL.map((id) => [id, 1]), rows: ALL.map((id) => [id, false]) };
 
 test("restart mid-page", async () => {
@@ -76,11 +79,11 @@ test("restart mid-page", async () => {
     const checkpoint = await r.hold("checkpoint");
     const before = Number((await r.q("select count(*) as n from src_test.message"))[0]?.n);
     const w2 = await r.start();
-    await until("a page committed and its checkpoint waits", async () => (await r.q("select 1 from pg_locks where locktype = 'advisory' and not granted")).length > 0, 30_000);
+    await until("a page committed and its checkpoint waits", async () => (await r.q(`select 1 from pg_locks where ${WAITER}`)).length > 0, 30_000);
     expect(Number((await r.q("select count(*) as n from src_test.message"))[0]?.n)).toBeGreaterThan(before);
     await r.kill(w2);
     // The killed worker's backend still waits on the lock: it ends with its process, its checkpoint unwritten.
-    await r.q("select pg_terminate_backend(pid) from pg_locks where locktype = 'advisory' and not granted");
+    await r.q(`select pg_terminate_backend(pid) from pg_locks where ${WAITER}`);
     await r.q("drop trigger hold_checkpoint on absurd.c_runs; drop function public.hold_checkpoint()");
     await checkpoint();
 

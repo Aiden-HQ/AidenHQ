@@ -76,6 +76,35 @@ test("a tape replays what it recorded, keeps no credential and refuses an unreco
   await expect(withTape(silent.request, play)(new URL("https://vendor.test/list?page=9"), { method: "GET", headers: {} })).rejects.toThrow("GET https://vendor.test/list?page=9");
 });
 
+test("a tape keys what changes the answer and redacts what names a credential", async () => {
+  const path = join(scratch(), "t.ndjson");
+  const answers: Record<string, { status: number; body: string }> = {
+    "": { status: 200, body: JSON.stringify({ items: [1], access_token: "opaque-value", nested: { client_secret: "x" } }) },
+    '"e1"': { status: 304, body: "" },
+  };
+  const request: Req = async (url, o) => {
+    const a = answers[o.headers["If-None-Match"] ?? ""] ?? { status: 500, body: "" };
+    return { status: a.status, headers: { "set-cookie": `page=${url.searchParams.get("page") ?? ""}` }, body: Buffer.from(a.body) };
+  };
+  const rec = openTape({ record: path });
+  const taped = withTape(request, rec);
+  const u = (page: number) => new URL(`https://vendor.test/list?access_token=abcdefghijklmnopqrstuvwxyz0123&page=${page}`);
+  const live = await taped(u(1), { method: "GET", headers: {} });
+  // The caller sees the whole live answer; the tape keeps neither the cookie nor the credential-named values.
+  expect(live.headers["set-cookie"]).toBe("page=1");
+  await taped(u(2), { method: "GET", headers: {} });
+  await taped(u(1), { method: "GET", headers: { "If-None-Match": '"e1"' } });
+  rec.close();
+  const text = readFileSync(path, "utf8");
+  for (const leak of ["opaque-value", "abcdefghijklmnopqrstuvwxyz0123", "set-cookie", '"x"']) expect(text).not.toContain(leak);
+
+  const play = withTape(request, openTape({ replay: path }));
+  // Distinct pages stay distinct after masking, and a conditional request gets its own answer.
+  expect((await play(u(2), { method: "GET", headers: {} })).status).toBe(200);
+  expect((await play(u(1), { method: "GET", headers: { "If-None-Match": '"e1"' } })).status).toBe(304);
+  expect((await play(u(1), { method: "GET", headers: {} })).status).toBe(200);
+});
+
 test("one tape serves the legacy fetch and the kernel's request alike", async () => {
   const path = join(scratch(), "t.ndjson");
   const rec = openTape({ record: path });
@@ -101,6 +130,10 @@ test("the mapper comparison catches an omitted row", async () => {
   // A changed vendor column is named with both values.
   const changed = compareMappers(legacy, { ...legacy, tables: { message: { key: ["id"], rows: (legacy.tables.message?.rows ?? []).map((r) => (r.id === "m1" ? { ...r, text: "edited" } : r)) } } });
   expect(changed.tables.message?.differing).toEqual([{ key: '["m1"]', column: "text", legacy: "hello 1", ported: "edited" }]);
+  // A second row under one key is named, even when the last one matches.
+  const rows = legacy.tables.message?.rows ?? [];
+  const doubled = compareMappers(legacy, { ...legacy, tables: { message: { key: ["id"], rows: [{ ...rows[0], text: "other" }, ...rows] } } });
+  expect(doubled.tables.message?.duplicates).toEqual(['ported:["m0"]']);
 });
 
 // Two page transactions: the second waits on the first's head lock, so its rows and events can never land behind a reader
@@ -195,8 +228,8 @@ test.skipIf(!PRIVATE)("the private capture replays with no gaps or duplicates", 
   const cap = readCapture(dir, days);
   console.log("capture", JSON.stringify({ days, events: cap.events.length, rows: cap.rows.length, capped: cap.capped, repeated: cap.repeated.length, reoffers: cap.reoffers.length }));
   for (const mid of [false, true]) {
-    const r = await replayCapture(cap, { faults: { late: true, deadCursor: true, deadline: true }, mid });
+    const r = await replayCapture(cap, { faults: { late: true, deadCursor: true, deadline: true }, mid, pageSize: 1000 });
     console.log("replay", JSON.stringify(summary(r)));
     expect(clean(r)).toBe(true);
   }
-}, 3_600_000);
+}, 7_200_000);

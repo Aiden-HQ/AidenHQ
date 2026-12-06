@@ -242,6 +242,13 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
       if (r) throw new Error(`connect ${l.decl.name}: ${r.why}`);
     }
     await until("every scope took its live cursor", async () => Number((await w.q("select count(*) as n from core.source_scopes where state = 'starting' or live is null"))[0]?.n) === 0, 60_000);
+    // Each scope's real `live_since` (its clock ran on while the database started): the oracle splits news there.
+    const cutoff = new Map((await w.q("select source, live_since from core.source_scopes")).map((r) => [String(r.source), z.date().parse(r.live_since).getTime()]));
+    const cutoffOf = (source: string) => {
+      const c = cutoff.get(source);
+      if (c === undefined) throw new Error(`source ${source} has no scope`);
+      return c;
+    };
 
     // Late items are held back and listed only after the first walk; the faults sit at random fetches.
     const injected = { deadCursor: 0, deadline: 0, late: 0 };
@@ -256,12 +263,18 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
       const pages = Math.ceil(f.vendor.items.length / (o.pageSize ?? 250)) + 4;
       for (let k = 0; k < pages * 2; k++) {
         const r = random();
+        // Counted when the vendor answers with the fault, not when it is queued.
         if (o.faults.deadCursor && r < 0.08) {
-          injected.deadCursor++;
-          f.vendor.script.push((_from, mode) => (mode === "live" ? { cursorInvalid: true } : undefined));
+          f.vendor.script.push((_from, mode) => {
+            if (mode !== "live") return undefined;
+            injected.deadCursor++;
+            return { cursorInvalid: true };
+          });
         } else if (o.faults.deadline && r > 0.92) {
-          injected.deadline++;
-          f.vendor.script.push(() => "throw");
+          f.vendor.script.push(() => {
+            injected.deadline++;
+            return "throw";
+          });
         } else {
           f.vendor.script.push(() => undefined);
           continue;
@@ -271,25 +284,32 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
       }
     }
 
-    // Passes run until nothing is due: each round moves the clock past every backoff and waits for the passes it made due.
-    const settle = async (rounds: number) => {
-      for (let r = 0; r < rounds; r++) {
-        w.clock.offsetMs += 10 * MIN_MS;
+    // Passes run until nothing more lands: each round moves the clock past the next pass (and a short backoff) and waits
+    // for every pass it made due. A round is short, so a pass's 10-minute budget is not spent by the clock jumping.
+    const landed = async () => Number((await w.q(`select (select count(*) from events.log) + (select count(*) from src_${ROWS}.row) as n`))[0]?.n);
+    const settle = async () => {
+      let quiet = 0;
+      let seen = -1;
+      while (quiet < 12) {
+        w.clock.offsetMs += 2 * MIN_MS;
         const at = new Date(Date.now() + w.clock.offsetMs);
         await until(
           "every due pass ran",
           async () => Number((await w.q("select count(*) as n from core.source_scopes where state in ('starting', 'history', 'live') and (live_run is not null or next_at <= $1)", [at]))[0]?.n) === 0,
           600_000,
         );
+        const n = await landed();
+        quiet = n === seen ? quiet + 1 : 0;
+        seen = n;
       }
     };
-    await settle(8);
+    await settle();
     for (const [name, list] of held) add(feed(name), list);
-    await settle(8);
+    await settle();
 
     // The oracle: every captured event at or after `live_since` exactly once, nothing else; every row once, baseline
     // exactly when it is older than `live_since`, with the captured data.
-    const want = new Set(cap.events.filter((e) => e.at >= liveSince).map((e) => e.key));
+    const want = new Set(cap.events.filter((e) => e.at >= cutoffOf(sourceName(e.connection))).map((e) => e.key));
     const got = new Map<string, number>();
     for (const r of await w.q("select source, body->>'id' as id, count(*) as n from events.log where source = any($1) group by 1, 2", [connections])) got.set(`${String(r.source)}:${String(r.id)}`, Number(r.n));
     const rowsGot = new Map<string, { baseline: boolean; data: unknown }>();
@@ -302,7 +322,7 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
       dispositions: z.array(z.string()).parse(r.d),
     }));
     return {
-      liveSince: iso(liveSince),
+      liveSince: iso(cutoffOf(ROWS)),
       expected: { events: want.size, rows: rowsWant.size },
       events: {
         missing: [...want].filter((k) => !got.has(k)).sort(),
@@ -312,7 +332,7 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
       rows: {
         missing: [...rowsWant.keys()].filter((k) => !rowsGot.has(k)).sort(),
         extra: [...rowsGot.keys()].filter((k) => !rowsWant.has(k)).sort(),
-        baselineWrong: [...rowsWant].filter(([k, r]) => rowsGot.has(k) && rowsGot.get(k)?.baseline !== r.at < liveSince).map(([k]) => k).sort(),
+        baselineWrong: [...rowsWant].filter(([k, r]) => rowsGot.has(k) && rowsGot.get(k)?.baseline !== r.at < cutoffOf(ROWS)).map(([k]) => k).sort(),
         dataWrong: [...rowsWant].filter(([k, r]) => rowsGot.has(k) && !isDeepStrictEqual(rowsGot.get(k)?.data, r.row)).map(([k]) => k).sort(),
       },
       injected,

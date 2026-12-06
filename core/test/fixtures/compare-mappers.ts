@@ -12,7 +12,8 @@ import { requestKey, type Tape } from "../../src/sources/index.ts";
 // What one mapper produced: each table's key columns and rows (vendor columns only), and the event keys
 // `<connection>:<id>[:<revision>]`, the phase 0 capture's `source_key` without its release.
 export type Output = { tables: Record<string, { key: string[]; rows: Record<string, Json>[] }>; events: string[] };
-export type TableDiff = { missing: string[]; extra: string[]; differing: { key: string; column: string; legacy: Json; ported: Json }[] };
+// `duplicates`: a key either side wrote twice (prefixed with the side), so a changed key can't hide a second row.
+export type TableDiff = { missing: string[]; extra: string[]; duplicates: string[]; differing: { key: string; column: string; legacy: Json; ported: Json }[] };
 export type Diff = { tables: Record<string, TableDiff>; events: { missing: string[]; extra: string[] } };
 
 // The columns the kernel adds: never a vendor column.
@@ -28,7 +29,12 @@ export function compareMappers(legacy: Output, ported: Output): Diff {
     const key = l?.key ?? p?.key ?? [];
     const lm = new Map((l?.rows ?? []).map((r) => [rowKey(key, r), r]));
     const pm = new Map((p?.rows ?? []).map((r) => [rowKey(key, r), r]));
-    const d: TableDiff = { missing: [...lm.keys()].filter((k) => !pm.has(k)).sort(), extra: [...pm.keys()].filter((k) => !lm.has(k)).sort(), differing: [] };
+    const twice = (side: string, rows: Record<string, Json>[]) => {
+      const seen = new Set<string>();
+      return rows.map((r) => rowKey(key, r)).filter((k) => seen.has(k) || !seen.add(k)).map((k) => `${side}:${k}`);
+    };
+    const duplicates = [...new Set([...twice("legacy", l?.rows ?? []), ...twice("ported", p?.rows ?? [])])].sort();
+    const d: TableDiff = { missing: [...lm.keys()].filter((k) => !pm.has(k)).sort(), extra: [...pm.keys()].filter((k) => !lm.has(k)).sort(), duplicates, differing: [] };
     for (const [k, lr] of lm) {
       const pr = pm.get(k);
       if (!pr) continue;
@@ -36,7 +42,7 @@ export function compareMappers(legacy: Output, ported: Output): Diff {
         if (!isDeepStrictEqual(lr[c] ?? null, pr[c] ?? null)) d.differing.push({ key: k, column: c, legacy: lr[c] ?? null, ported: pr[c] ?? null });
       }
     }
-    if (d.missing.length || d.extra.length || d.differing.length) tables[name] = d;
+    if (d.missing.length || d.extra.length || d.duplicates.length || d.differing.length) tables[name] = d;
   }
   const le = new Set(legacy.events);
   const pe = new Set(ported.events);
@@ -87,13 +93,12 @@ export function tapeFetch(tape: Tape): (input: string | URL | Request, init?: Re
   return async (input, init) => {
     const req = new Request(input, init);
     const body = req.body ? Buffer.from(await req.arrayBuffer()) : undefined;
-    const Answer = z.object({ status: z.number(), headers: z.record(z.string(), z.string()), body: z.string().optional(), body_base64: z.string().optional() });
+    const Answer = z.object({ status: z.number(), headers: z.record(z.string(), z.string()), body: z.string() });
     const res = Answer.parse(
-      await tape.call(requestKey(req.method, req.url, body), null, async () => {
+      await tape.call(requestKey(req.method, req.url, Object.fromEntries(req.headers), body), null, async () => {
         throw new Error(`a legacy run never reaches the vendor: ${req.method} ${req.url}`);
       }),
     );
-    const bytes = res.body_base64 !== undefined ? Buffer.from(res.body_base64, "base64") : Buffer.from(res.body ?? "", "utf8");
-    return new Response(res.status === 204 || res.status === 304 ? null : bytes, { status: res.status, headers: res.headers });
+    return new Response(res.status === 204 || res.status === 304 ? null : res.body, { status: res.status, headers: res.headers });
   };
 }
