@@ -101,8 +101,10 @@ test("since clamps to retention", async () => {
   // Every event in the window is pruned: a seen position below the watermark is clamped and claims no count of zero.
   await x.q("delete from core.user_seen");
   expect(await prune(x.core.store, x.ws, new Date(Date.now() + 60_000))).toBeGreaterThan(0);
+  const pruned = (await x.q("select pruned_through from events.heads where workspace_id = $1", [x.ws]))[0].pruned_through;
+  expect(BigInt(pruned)).toBeGreaterThanOrEqual(BigInt(head));
   const clamped = await x.call("GET", "/api/home");
-  expect(clamped.body).toMatchObject({ since: { clamped: true, total: null, items: [], from: String(head) } });
+  expect(clamped.body).toMatchObject({ since: { clamped: true, total: null, items: [], from: String(pruned) } });
 });
 
 test("delegated lanes, one fixture per lane", async () => {

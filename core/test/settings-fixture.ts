@@ -58,7 +58,7 @@ export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: Revie
     },
     async addModule(m: ModuleFacts, enabled = false) {
       facts.push(m);
-      await w.q("insert into core.modules (workspace_id, name, tier, enabled) values ($1, $2, $3, $4)", [w.ws, m.name, m.tier, enabled]);
+      await w.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, $2, $3, $4, $5, $6)", [w.ws, m.name, m.tier, "test", "loaded", enabled]);
     },
     async grantTools(agent: AgentId, connection: string, tools: string[]) {
       for (const t of tools) await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, agent, connection, t]);
