@@ -63,6 +63,7 @@ services:
   run:
     linear-sync:
       build: ./connections/linear-sync
+      egress: true # the kernel's listener is a host address, reached only through an egress network
       tmp: 16m
       data: ["linear-sync:/data"]
       env:
