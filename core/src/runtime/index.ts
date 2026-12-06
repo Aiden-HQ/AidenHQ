@@ -5,12 +5,12 @@ import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import type { HostPorts } from "../loop/index.ts";
 import type { AttemptRef, Refusal, WorkspaceId } from "../kinds/index.ts";
-import { mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { appSources, mountAppCalls, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { applySchema, connectAccount, disconnectAccount, dueSources, reconcileAll, reconcileScopes, resync, sourceHandler, sourcesRetention, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Vault } from "../sources/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
-import { createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
+import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type WorkDeps } from "../work/index.ts";
 import { startBoard, type BoardOpts } from "./board.ts";
 
@@ -72,7 +72,7 @@ const loadedModules: SourceNeeds = {
   bulkIngest: async () => false,
   async enabled(tx, ws) {
     const { rows } = await tx.query("select name from core.modules where workspace_id = $1 and state = 'loaded'", [ws]);
-    return { features: rows.map((r) => String(r.name)), appSources: [] };
+    return { features: rows.map((r) => String(r.name)), appSources: await appSources(tx, ws) };
   },
 };
 const unwired: Executor = { execute: async () => ({ outcome: "failed", error: "no executor is wired in this build" }) };
@@ -150,6 +150,8 @@ export async function startCore(
       const decl = await applySchema(schemaDeps, deps.sources.ws, l.module, l.decl);
       sourceList.set(decl.name, { module: l.module, connection: l.connection, decl });
     }
+    // The sources' views may have changed: every app login reads exactly its declared sources' views again.
+    await host?.apps.reconcile();
   }
   let sourcesDeps: SourcesDeps | undefined;
   let writes: Writes | undefined;
@@ -220,6 +222,22 @@ export async function startCore(
   const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
   const http = listen ? startHttp(listen) : undefined;
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session });
+  if (http && host) {
+    const ws = host.registry.ws;
+    mountAppCalls(http, {
+      apps: host.apps,
+      ws,
+      store,
+      access: async (connection, tool) => {
+        const { rows } = await store.pool.query("select access from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, connection, tool]);
+        const a = rows[0]?.access;
+        return a === "read" || a === "write" || a === "destructive" ? a : undefined;
+      },
+      read: (by, call) => host.readAs(by, call, "external"),
+      write: (call) => w.moduleWrite(ws, call),
+      effectKey: appEffectKey,
+    });
+  }
   const board = http && deps.board ? startBoard(http, { store, identity, settings, view, writes, secret: deps.secret }, deps.board) : undefined;
   return {
     store,

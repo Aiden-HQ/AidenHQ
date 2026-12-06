@@ -2,10 +2,11 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, write
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
+import type { AttemptRef, Authority, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { authorize, authorizeAgent, holds, type LimitsOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import type { Executor, ReviewHook, ToolPorts } from "../writes/index.ts";
+import type { Executor, ReviewHook, ToolPorts, ToolResult } from "../writes/index.ts";
+import { appsAccess, type Apps } from "./apps.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
 import { createExecutor } from "./executor.ts";
 import { hostFns, type Credentials } from "./host-api.ts";
@@ -22,6 +23,7 @@ import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
 export { adapterClient, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts } from "./adapter-client.ts";
+export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
 export type { Credential, CredentialStore } from "./credentials.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
@@ -91,6 +93,10 @@ export type ModuleHost = {
   review(inner: ReviewHook): ReviewHook;
   registerHostFn(name: string, args: z.ZodType, run: (call: LiveCall, args: unknown) => Promise<unknown>, declared: HostFn["declared"]): void;
   registerOpNamespace(prefix: string, rest: z.ZodType): void;
+  // The apps modules declare: their logins, source grants and caller credentials (apps.ts).
+  apps: Apps;
+  // A read as one module's agent outside any attempt, through its grants (a module's `calls.as`, an app's owner).
+  readAs(by: { module: string; agent: string }, c: { connection: string; tool: string; args: unknown }, authority: Authority): Promise<ToolResult | Refusal>;
   stop(): Promise<void>;
 };
 
@@ -156,6 +162,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   })();
   const { lib, sdk } = await buildLib(o.runDir);
   const db = modDb({ databaseUrl: o.databaseUrl, admin: o.admin, store, ws: o.ws, vault: o.vault });
+  const apps = appsAccess({ store, admin: o.admin, ws: o.ws, vault: o.vault });
   const decl = { seed: o.seed ?? writeHome, ...(o.instance ? { instance: o.instance } : {}), timezone: o.timezone ?? "UTC", now: o.now ?? (() => new Date()) };
   // Until phase 5 holds live rows, a module's setting is its declared default.
   const declared: SettingsView = {
@@ -170,8 +177,13 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     bundles: { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname },
     sandbox,
     decl,
-    prepare: (m) => db.provision(m),
+    prepare: async (m) => {
+      const r = await db.provision(m);
+      if ("ok" in r) await apps.provision(m);
+      return r;
+    },
   });
+  await apps.reconcile();
   modules = registry.modules;
   // Each loaded module's skills loaded at its publish, so the whole index builds.
   const skillIndex = () => loadSkills([...registry.modules.values()].map((m) => ({ module: m.name, dir: m.dir })));
@@ -186,6 +198,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if ("ok" in r) {
         registry.modules.set(m.name, m);
         skills = skillIndex();
+        await apps.provision(m);
+        await apps.reconcile();
       }
       return r;
     });
@@ -200,6 +214,15 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // Module code calling a connection's tool: as the attempt the call carries, through `authorize`; with none, as the
   // module's `calls.as` agent. Reads run at once; a write from module code inside an attempt lands with the write arms
   // effect (phase 4), and outside one it is a returned call effect (phase 4), never an inline send.
+  const readAs = async (by: { module: string; agent: string }, c: { connection: string; tool: string; args: unknown }, authority: Authority, parent?: LiveCall): Promise<ToolResult | Refusal> => {
+    const v = await store.tx(async (tx) => authorizeAgent(tx, o.ws, by, c, authority, await o.limits(tx, o.ws)));
+    if (v.kind === "refused") return v;
+    if (v.access !== "read") return { kind: "refused", code: "returned_effect", why: "outside an attempt a module files writes as returned call effects, never inline" };
+    const r = await toolHost.readFor(undefined, c, parent);
+    // A grant revoked or an agent disabled while the read ran withholds its data.
+    const after = await store.tx(async (tx) => authorizeAgent(tx, o.ws, by, c, authority, await o.limits(tx, o.ws)));
+    return after.kind === "refused" ? after : r;
+  };
   const callTool = async (call: LiveCall, c: { connection: string; tool: string; args: unknown }): Promise<unknown> => {
     const ref = call.ref;
     if (ref) {
@@ -212,13 +235,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     }
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
-    const v = await store.tx(async (tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", await o.limits(tx, o.ws)));
-    if (v.kind === "refused") return v;
-    if (v.access !== "read") return { kind: "refused", code: "returned_effect", why: "outside an attempt a module files writes as returned call effects, never inline" };
-    const r = await toolHost.readFor(undefined, c, call);
-    // A grant revoked or an agent disabled while the read ran withholds its data.
-    const after = await store.tx(async (tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", await o.limits(tx, o.ws)));
-    return after.kind === "refused" ? after : r;
+    return readAs({ module: call.module.name, agent: as }, c, "external", call);
   };
 
   const notify = async (ref: AttemptRef, n: { text: string; urgency: "low" | "normal" | "high"; module: string }) => {
@@ -337,6 +354,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if (fns.has(name)) throw new Error(`host function ${name} is already registered`);
       fns.set(name, { args, declared, run });
     },
+    apps,
+    readAs: (by, c, authority) => readAs(by, c, authority),
     registerOpNamespace(prefix, rest) {
       if (ops.has(prefix)) throw new Error(`op namespace ${prefix} is already registered`);
       ops.set(prefix, rest);
