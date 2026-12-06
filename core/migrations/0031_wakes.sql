@@ -9,6 +9,8 @@ create table core.wakes (
   sender jsonb not null,
   authority text not null,
   note text not null,
+  -- The tool scope of the run that set it, kept so the wake's input never widens it (null: unscoped).
+  tools text[],
   primary key (workspace_id, key),
   foreign key (workspace_id, task_id) references core.tasks (workspace_id, id)
 );

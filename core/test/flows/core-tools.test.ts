@@ -46,11 +46,13 @@ test("a reminder never blocks chat, and at its time wakes the task it was set on
   expect(await childrenOf(w, chat)).toEqual([]);
   expect(await w.q("select task_id, note from core.wakes where workspace_id = $1", [w.ws])).toEqual([{ task_id: chat, note: "call the bank" }]);
 
-  // The owner keeps chatting before the reminder is due: answered at once, and the reminder stays set.
-  w.replyAs(agent, { events: answer("Hi again.") });
+  // The owner keeps chatting before the reminder is due: answered at once, the reminder stays set and is listed as due.
+  w.replyAs(agent, { events: calls(call("l1", "core__task_list", { due: true })) }, { events: answer("Hi again.") });
+  const listed = w.bodies(agent).length;
   await say(w, chat, "hello?");
   await w.settled(chat, 3);
   expect((await w.q("select 1 from core.wakes where workspace_id = $1", [w.ws])).length).toBe(1);
+  expect(outputs(w.bodies(agent)[listed + 1]).join("\n")).toMatch(new RegExp(`due ${at.toISOString().slice(0, 16)}`));
 
   // At its time the chat task runs again with the note as its input, once.
   w.replyAs(agent, { events: answer("Time to call the bank.") });

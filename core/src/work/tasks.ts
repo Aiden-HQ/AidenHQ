@@ -141,10 +141,10 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
 }
 
 // P1: records independent input (owed once per key) and spawns the attempt in this transaction when the row is eligible.
-export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Date; key?: string; input: Input; comment?: string }): Promise<{ revision: bigint; spawn?: string }> {
+export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Date; key?: string; input: Input; comment?: string; tools?: string[] | null }): Promise<{ revision: bigint; spawn?: string }> {
   const p = await loadPending(w, b.agent, b.task);
   // Work a scoped run starts (a comment, `child.done`, a question, an assignment) wakes its reader inside the same scope.
-  const tools = await scopeOfActor(w, b.input.sender);
+  const tools = b.tools !== undefined ? b.tools : await scopeOfActor(w, b.input.sender);
   const ins = await w.tx.query(
     `insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, comment_id, tools) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      on conflict (workspace_id, agent_id, task_id, key) do nothing`,
@@ -381,22 +381,25 @@ export function remind(
  * and with the authority that set it. Once per `key`. The scheduler's `fireWakes` delivers it.
  */
 export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; note: string; key: string; sender: Actor; authority: Authority }): Promise<void> {
+  const tools = await scopeOfActor(w, o.sender);
   await w.tx.query(
-    "insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (workspace_id, key) do nothing",
-    [w.ws, o.key, o.agent, o.task, o.due, JSON.stringify(o.sender), o.authority, o.note],
+    "insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note, tools) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (workspace_id, key) do nothing",
+    [w.ws, o.key, o.agent, o.task, o.due, JSON.stringify(o.sender), o.authority, o.note, tools],
   );
 }
 
-const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string() });
+const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string(), tools: z.array(z.string()).nullable() });
 
 /** Each wake due by `now`, delivered once: input on its task while the task is open and still its agent's, else dropped. */
 export async function fireWakes(w: W, now: Date): Promise<void> {
   const { rows } = await w.tx.query("delete from core.wakes where workspace_id = $1 and key in (select key from core.wakes where workspace_id = $1 and due_at <= $2 limit 100 for update skip locked) returning *", [w.ws, now]);
   for (const r of rows.map((x) => WakeRow.parse(x))) {
-    const open = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled')", [w.ws, r.task_id, r.agent_id]);
-    if (!open.rowCount) continue;
+    // The task lock first (the order every task transition takes), so a close or reassignment can't slip in between.
+    const open = await w.tx.query("select assignee_agent_id, status from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, r.task_id]);
+    const t = open.rows[0];
+    if (!t || t.assignee_agent_id !== r.agent_id || t.status === "done" || t.status === "cancelled") continue;
     const sender = ActorSchema.parse(r.sender);
-    await enqueue(w, { agent: r.agent_id, task: r.task_id, key: `wake:${r.key}`, input: { sender, authority: r.authority, body: { kind: "reminder", note: r.note } } });
+    await enqueue(w, { agent: r.agent_id, task: r.task_id, key: `wake:${r.key}`, tools: r.tools, input: { sender, authority: r.authority, body: { kind: "reminder", note: r.note } } });
   }
 }
 

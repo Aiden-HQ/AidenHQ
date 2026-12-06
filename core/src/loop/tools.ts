@@ -259,11 +259,12 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       const rows = await read(async (tx) => {
         const due = p.due === true;
         const { rows } = await tx.query(
-          `select t.number, t.title, t.status, pe.due_at from core.tasks t
+          `select t.number, t.title, t.status, least(case when pe.due_at > $5 and pe.revision > pe.acked then pe.due_at end, k.due_at) as due_at from core.tasks t
            left join core.pending pe on pe.workspace_id = t.workspace_id and pe.task_id = t.id and pe.agent_id = t.assignee_agent_id
+           left join lateral (select min(due_at) as due_at from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.agent_id = $3 and k.due_at > $5) k on true
            where t.workspace_id = $1 and t.status not in ('done', 'cancelled')
              and ($2::boolean is not true or t.assignee_agent_id = $3)
-             and ($4::boolean is not true or (t.assignee_agent_id = $3 and pe.due_at > $5 and pe.revision > pe.acked))
+             and ($4::boolean is not true or (t.assignee_agent_id = $3 and ((pe.due_at > $5 and pe.revision > pe.acked) or k.due_at is not null)))
            order by t.number desc limit ${LIST_MAX}`,
           [ws, p.mine === true || due, a.agent, due, e.now()],
         );
