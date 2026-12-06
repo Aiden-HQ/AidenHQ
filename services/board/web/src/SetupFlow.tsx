@@ -546,7 +546,7 @@ export function Steps({ text }: { text: string }) {
     }
     focusStep();
     for (const code of root.querySelectorAll<HTMLElement>(":not(pre) > code")) {
-      if (code.nextElementSibling?.classList.contains("setup-copy")) continue;
+      if (code.parentElement?.classList.contains("setup-chip")) continue;
       // A placeholder isn't a value: Copy would put the word itself on the clipboard, and the person would paste `@handle`.
       if (COPY_PLACEHOLDER.test((code.textContent ?? "").trim())) continue;
       const b = document.createElement("button");
@@ -554,7 +554,16 @@ export function Steps({ text }: { text: string }) {
       b.className = "setup-copy";
       b.textContent = "Copy";
       b.onclick = () => copy(code, code.textContent ?? "", b);
-      code.after(b);
+      // The value and its Copy wrap as one unit; only a value with path slashes may break, after a `/`.
+      const chip = document.createElement("span");
+      chip.className = "setup-chip";
+      code.before(chip);
+      chip.append(code, b);
+      const value = code.textContent ?? "";
+      if (value.includes("/") && value.length > 24) {
+        chip.classList.add("long");
+        code.replaceChildren(...value.split(/(?<=\/)/).flatMap((part, i) => (i ? [document.createElement("wbr"), part] : [part])));
+      }
     }
   }, [text]);
   return (
