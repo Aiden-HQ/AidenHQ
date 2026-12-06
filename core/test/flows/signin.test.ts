@@ -317,20 +317,24 @@ test("a shared sign-in's status waits for a row another report holds instead of 
   const ws = s.w.ws;
   let release = () => {};
   const released = new Promise<void>((r) => (release = r));
-  let locked = () => {};
-  const isLocked = new Promise<void>((r) => (locked = r));
+  let locked = (_pid: number) => {};
+  const isLocked = new Promise<number>((r) => (locked = r));
   // Another report holds the lender's row (after the borrower in name order), then appends its own event.
   const other = s.w.core.store.tx(async (tx) => {
-    await tx.query("select 1 from core.connections where workspace_id = $1 and name = 'sgn-public' for update", [ws]);
-    locked();
+    const { rows } = await tx.query("select pg_backend_pid() as pid from core.connections where workspace_id = $1 and name = 'sgn-public' for update", [ws]);
+    locked(Number(rows[0]?.pid));
     await released;
     await reportStatus(tx, ws, "sgn-public", { status: "problem", problem: "a racing check" });
   });
-  await isLocked;
-  const shared = s.w.host.credentials.setStatus("sgn-public", "connected");
-  // Once the shared report waits on the lender's row, it must not hold the event head while it waits.
-  await until("the shared report waits on a row lock", async () => (await s.w.q("select 1 from pg_locks where not granted")).length > 0);
-  release();
+  const holder = await isLocked;
+  let shared: Promise<void> | undefined;
+  try {
+    shared = s.w.host.credentials.setStatus("sgn-public", "connected");
+    // Once the shared report waits on the lender's row, it must not hold the event head while it waits.
+    await until("the shared report waits on the lender's row", async () => (await s.w.q("select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))", [holder])).length > 0);
+  } finally {
+    release();
+  }
   await Promise.all([other, shared]);
   expect(await s.status("sgn-borrow")).toEqual({ status: "connected", problem: null });
   expect(await s.status("sgn-public")).toEqual({ status: "connected", problem: null });

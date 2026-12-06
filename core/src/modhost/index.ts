@@ -231,7 +231,6 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const bundles = { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname };
   // Where the event log stood before the load: a module revision from here on is applied live (`converge`).
   const headBefore = z.coerce.bigint().parse((await store.pool.query("select coalesce((select position from events.heads where workspace_id = $1), 0) as p", [o.ws])).rows[0]?.p);
-  const pinsBefore = new Map((await store.pool.query("select name, source from core.modules where workspace_id = $1", [o.ws])).rows.map((r) => [String(r.name), JSON.stringify(r.source ?? null)]));
   const registry = await loadModules(store, o.ws, await dirsNow(), {
     settings: o.settings ?? declared,
     bundles,
@@ -315,9 +314,6 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // (`services`) changes at the next start, beside its container. Answers the modules it started or stopped; one that
   // failed is tried again on the next pass.
   const ModRow = z.object({ tier: z.enum(["official", "local", "third-party"]), enabled: z.boolean(), source: z.unknown() });
-  const pinKey = (source: unknown) => JSON.stringify(source ?? null);
-  // The pin each running module was loaded at, as read before the load: a pin saved during it is applied by its event.
-  const loadedPin = new Map([...registry.modules.keys()].map((n) => [n, pinsBefore.get(n) ?? pinKey(null)]));
   let cursor = headBefore;
   const retry = new Set<string>();
   let converging: Promise<unknown> = Promise.resolve();
@@ -341,8 +337,6 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       }
       const changed: string[] = [];
       const starting: LoadedModule[] = [];
-      // The pin each module was resolved at: a newer one saved meanwhile has its own event and is applied next.
-      const pinOf = new Map<string, string>();
       for (const name of [...names].sort()) {
         try {
           const got = (await store.pool.query("select tier, enabled, source, digest from core.modules where workspace_id = $1 and name = $2", [o.ws, name])).rows[0];
@@ -354,17 +348,15 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           if (!row.success || !row.data.enabled) {
             if (live) {
               await unpublish(live);
-              loadedPin.delete(name);
               changed.push(name);
             }
             continue;
           }
-          if (live && loadedPin.get(name) === pinKey(row.data.source)) continue;
           const found = await readNamed(store, o.ws, await dirsNow(), name, { bundles, sandbox });
           if (found?.module?.manifest.services) continue;
+          // The tree its saved pin resolves to now decides: the same digest is the revision already running.
           if (found?.module && !found.why) {
-            starting.push(found.module);
-            pinOf.set(name, pinKey(row.data.source));
+            if (found.module.digest !== live?.digest) starting.push(found.module);
           }
           else await refused(name, found?.tier ?? row.data.tier, found?.why ?? "no module folder or pinned source holds it", found?.digest);
         } catch (err) {
@@ -377,7 +369,6 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           const res = await publish(m);
           if ("refused" in res) await refused(m.name, m.tier, res.refused, m.digest);
           else {
-            loadedPin.set(m.name, pinOf.get(m.name) ?? pinKey(null));
             registry.refused.delete(m.name);
             changed.push(m.name);
           }

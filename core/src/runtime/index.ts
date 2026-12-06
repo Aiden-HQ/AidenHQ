@@ -343,7 +343,7 @@ export async function startCore(
     // A summon reaction stays only where it is one of this start's kernel receipts; a new one joins at the next start.
     for (const l of await hostSources(host, schemaDeps, host.registry.ws, changed)) {
       const { summon, ...rest } = l;
-      const receipt = summon && systemTools.some((t) => t.connection === l.connection && t.tool === summon.react);
+      const receipt = summon && reactionAllowed(host, l) && systemTools.some((t) => t.connection === l.connection && t.tool === summon.react);
       sourceList.set(l.decl.name, receipt ? l : rest);
     }
   };
