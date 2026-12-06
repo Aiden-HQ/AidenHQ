@@ -40,7 +40,8 @@ export function answer(text: string, o: { items?: Record<string, unknown>[]; cos
   ];
 }
 
-export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: number; token?: () => unknown } = {}) {
+// `route` answers a request before the shared script (a per-caller script, keyed by its headers).
+export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: number; token?: () => unknown; route?: (headers: Headers) => Reply | undefined } = {}) {
   const prefix = o.prefix ?? "/api/v1";
   const requests: Recorded[] = [];
   const script: Reply[] = [];
@@ -64,7 +65,7 @@ export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: nu
       const raw: unknown = await req.json();
       const body = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? Object.fromEntries(Object.entries(raw)) : {};
       requests.push({ path, body, headers: req.headers });
-      const r = script.shift() ?? { events: answer("ok") };
+      const r = o.route?.(req.headers) ?? script.shift() ?? { events: answer("ok") };
       if (r.headersMs) await sleep(r.headersMs);
       if (r.body !== undefined || !r.events) return new Response(r.body ?? "", { status: r.status ?? 500, ...(r.headers ? { headers: r.headers } : {}) });
       const events = r.events;

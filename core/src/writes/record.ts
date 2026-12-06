@@ -463,13 +463,14 @@ export function createWrites(d: WriteDeps) {
       return { kind: "decision", id: await openDecision(tx, w, "the install's autonomy setting holds this write for the owner", detach) };
     };
 
-    // The detached disposition, as the model sees it: a typed error naming the self-task that holds the write.
+    // The detached disposition, as the model sees it: a typed refusal naming the self-task that holds the write. It is a
+    // refusal, never a `failed`, so no vendor's error text can pass for it.
     const heldBy = async (id: string, why: "delivery_unknown" | "awaiting_owner"): Promise<ToolResult> => {
       const { rows } = await store.tx((tx) =>
         tx.query("select x.connection, x.tool, t.number from core.writes x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.wait_task where x.workspace_id = $1 and x.id = $2", [a.ws, id]),
       );
       const r = z.object({ connection: z.string(), tool: z.string(), number: z.coerce.number() }).parse(rows[0]);
-      return { kind: "failed", error: `${why}: ${r.connection}.${r.tool}; followed up on task ${r.number}` };
+      return { kind: "refused", code: why, why: `${r.connection}.${r.tool}; followed up on task ${r.number}` };
     };
 
     // A detached write's next step after the owner's word: an unknown delivery goes to a self-task under this task (once
