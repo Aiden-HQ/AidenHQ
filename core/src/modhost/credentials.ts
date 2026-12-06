@@ -25,7 +25,8 @@ export type CredentialStore = Credentials & {
   // Whether calls naming no account get nothing: no default account, or its token no longer matches the connection's
   // destination. Always false for a connection that holds no credentials.
   unbound(connection: string): Promise<boolean>;
-  remove(connection: string, account: string): Promise<void>;
+  // Deletes the account and returns the token it held, so the caller can revoke it at the vendor.
+  remove(connection: string, account: string): Promise<StoredToken | undefined>;
   accounts(connection: string): Promise<{ account: string; isDefault: boolean }[]>;
   // The destination a token for this connection is bound to; `put` stamps it on every token.
   binding(connection: string): Binding;
@@ -244,14 +245,16 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     },
     async remove(borrower, account) {
       const connection = lender(borrower);
-      await d.store.tx(async (tx) => {
+      return d.store.tx(async (tx) => {
         await lock(tx, lockKey(d.ws, connection));
         await lock(tx, lockKey(d.ws, connection, account));
+        const held = read(connection, account);
         await tx.query("delete from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, account]);
         d.vault.remove(tokenPath(connection, account));
         const left = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
         // The owner disconnected the last account: the connection reads as never connected.
         if (!left.rowCount) await setStatus(connection, "needs_connect", tx, { forget: true });
+        return held;
       });
     },
     async accounts(borrower) {
