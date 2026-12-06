@@ -137,9 +137,6 @@ function fmtChat(c: Chat, muted: boolean) {
   };
 }
 
-/** The read tool names, in the order the manifest lists them. */
-export const READS = ["telegram_owner", "telegram_list_chats", "telegram_read_chat", "telegram_search", "telegram_get_message", "telegram_chat_info"] as const;
-
 export function registerReads(server: McpServer, d: { td: () => TdClient | undefined; me: () => Me | undefined }): void {
   function read<S extends z.ZodObject>(name: string, description: string, inputSchema: S, run: (td: TdClient, args: z.infer<S>) => Promise<unknown>) {
     server.registerTool(

@@ -78,6 +78,8 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
       try {
         chat = await td.invoke<Td.chat>({ _: "getChat", chat_id: chatId });
         if (chat.type._ === "chatTypeSecret") return failed("secret chats aren't supported");
+        // setChatDraftMessage replaces the draft: an unsent message of the owner's own is never overwritten.
+        if (action === "draft" && chat.draft_message) return failed("the chat already holds an unsent draft of yours: it is not replaced");
         if (action === "edit" || action === "delete") {
           const m = await td.invoke<Td.message>({ _: "getMessage", chat_id: chatId, message_id: messageId });
           if (isOwn(m, d.me()) !== true) return failed("only your own messages can be edited or deleted");

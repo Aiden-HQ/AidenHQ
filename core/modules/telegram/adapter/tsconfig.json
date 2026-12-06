@@ -10,13 +10,12 @@
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
     "types": [
-      "node"
+      "bun"
     ],
     "noEmit": true
   },
   "include": [
     "src",
-    "test",
-    "node_modules/bun-types/test.d.ts"
+    "test"
   ]
 }

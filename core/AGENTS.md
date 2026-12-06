@@ -19,9 +19,9 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   retired key with the file, line and fix. `bun run test:modules` runs it and the completeness gate
   (`test/gate/modules-complete.test.ts`: every legacy module has a row, ported, owned or retired; `core/modules/defaults.json`
   is the default bundle).
-- `core/modules/<m>/adapter/` is a foreign-runtime adapter: its own package (own `bun.lock`, `bun run test`, `bun run typecheck`) and
-  its own image, built by the distro's `release-core.yml` from this `core/` directory as the context
-  (`docker buildx build --file core/modules/<m>/adapter/Dockerfile core`). It depends on `core/sdk` by `file:` link, every write
+- `core/modules/<m>/adapter/` is a foreign-runtime adapter: its own package, a member of core's Bun workspace beside `sdk` (one
+  `bun.lock`; `bun run test` and `bun run typecheck` in its folder) and its own image, built by the distro's `release-core.yml` from this `core/` directory as the context
+  (`docker buildx build --file core/modules/<m>/adapter/Dockerfile core`). It depends on `core/sdk` as a workspace package, every write
   goes through `adapterGuard` ([R:core.adapter-signed-sends]), and it holds only its vendor session: secrets arrive as files under
   `SECRETS_DIR`. Telegram (TDLib) is the first; its tests run against a scripted TDLib, never the network.
 - A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` and

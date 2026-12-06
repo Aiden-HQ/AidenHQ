@@ -124,6 +124,14 @@ test("delete_incoming fails closed until the owner is identified, and delete_own
   expect(fake.calls.filter((c) => c._ === "deleteMessages")).toHaveLength(1);
 });
 
+test("a draft never replaces one the owner already has in the chat", async () => {
+  const { fake, send } = setup();
+  fake.on("setChatDraftMessage", {});
+  fake.on("getChat", { id: -1, type: { _: "chatTypeSupergroup", is_channel: false }, draft_message: { _: "draftMessage" } });
+  expect((await send.dispatch("draft", { chat_id: "-1", text: "hi" })).outcome).toBe("failed");
+  expect(fake.calls.some((c) => c._ === "setChatDraftMessage")).toBe(false);
+});
+
 test("block takes only a private chat and calls setMessageSenderBlockList", async () => {
   const { fake, send } = setup();
   fake.on("setMessageSenderBlockList", {});

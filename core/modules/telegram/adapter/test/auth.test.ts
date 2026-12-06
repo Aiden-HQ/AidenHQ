@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { createAuth } from "../src/auth.js";
 import { TdError } from "../src/td.js";
@@ -31,6 +34,19 @@ describe("auth", () => {
     tds[0]!.emit(state({ _: "authorizationStateReady" })); // the old attempt cannot complete
     expect(a.deviceState()).toMatchObject({ state: "pending", qr: "tg://login?token=L2" });
     expect(exits).toEqual([]);
+  });
+
+  it("cancelling a pairing discards TDLib's persisted state, so the next start cannot resume the cancelled QR", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tg-cancel-"));
+    mkdirSync(join(dir, "tdlib"));
+    writeFileSync(join(dir, "tdlib", "td.binlog"), "pending qr token");
+    const td = new FakeTd();
+    td.on("requestQrCodeAuthentication", () => (td.emit(state({ _: "authorizationStateWaitOtherDeviceConfirmation", link: "tg://login?token=L1" })), { _: "ok" }));
+    const a = createAuth({ configured: () => true, open: () => { queueMicrotask(() => td.emit(state({ _: "authorizationStateWaitPhoneNumber" }))); return td; }, store: openStore(tmp("s.sqlite")), dataDir: dir, log: { info() {}, warn() {}, error() {} }, exit: () => undefined });
+    await a.deviceStart();
+    a.cancel();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(existsSync(join(dir, "tdlib"))).toBe(false);
   });
 
   it("disconnect logs out, forgets the revoked flag and restarts idle", async () => {

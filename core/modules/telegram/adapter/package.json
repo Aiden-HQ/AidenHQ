@@ -14,7 +14,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@aidenhq/core-sdk": "file:../../../sdk",
+    "@aidenhq/core-sdk": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",
     "prebuilt-tdlib": "0.1008070.0",
     "tdl": "8.1.0",
@@ -22,8 +22,7 @@
   },
   "devDependencies": {
     "@prebuilt-tdlib/types": "0.1008070.0",
-    "@types/node": "24.19.2",
-    "bun-types": "1.4.5",
+    "@types/bun": "1.4.5",
     "typescript": "7.0.2"
   }
 }

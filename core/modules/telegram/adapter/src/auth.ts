@@ -213,6 +213,8 @@ export function createAuth(o: {
         ours = true;
         generation++; // the old client's late updates are ignored
         closing = old.close().catch((err) => void log.warn({ err: String(err).slice(0, 200) }, "closing the cancelled attempt failed")).finally(() => {
+          // TDLib keeps a pending QR token and password challenge in its database: the next start must not resume this attempt. Nothing is signed in here.
+          rmSync(`${o.dataDir}/tdlib`, { recursive: true, force: true });
           client = undefined;
           state = link = hint = undefined;
           ours = false;
