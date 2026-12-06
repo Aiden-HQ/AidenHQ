@@ -211,6 +211,12 @@ const marketplace: SubjectKind = {
   stored: "home",
   blank: () => ({ value: null }),
   schema: () => MarketplaceValue,
+  // A marketplace an enabled module runs from stays saved, so its advisories keep being read.
+  async check(tx, ws, s, after) {
+    if (s.kind !== "marketplace" || after !== null) return undefined;
+    const used = await one(tx, "select name from core.modules where workspace_id = $1 and enabled and source->>'marketplace' = $2 limit 1", [ws, s.name]);
+    return used ? refuse("in_use", `${String(used.name)} runs from ${s.name}: turn it off before removing the marketplace`) : undefined;
+  },
   async read(tx, ws, s) {
     if (s.kind !== "marketplace") return undefined;
     const row = await one(tx, "select url, sha from core.marketplaces where workspace_id = $1 and name = $2", [ws, s.name]);

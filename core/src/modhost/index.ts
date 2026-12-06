@@ -246,15 +246,17 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     return after.kind === "refused" ? after : r;
   };
 
-  const notify = async (ref: AttemptRef, n: { text: string; urgency: "low" | "normal" | "high"; module: string }) => {
-    const key = `${ref.attempt}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-    // Recorded only while the attempt still holds its task, in the same transaction, and delivered only if recorded.
+  const notify = async (ref: AttemptRef, n: { text: string; urgency: "low" | "normal" | "high"; module: string; key?: string }) => {
+    // A keyed notice is one per module and key, whichever attempt sends it; an unkeyed one is new each time.
+    const key = n.key ? `key:${n.key}` : `${ref.attempt}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+    // Recorded only while the attempt still holds its task, in the same transaction, and delivered only if recorded now.
     const held = await store.tx(async (tx) => {
-      if (!(await holds(tx, ref))) return false;
-      await append(tx, ref.ws, { source: n.module, sourceId: `notice:${key}`, kind: "notice.owner", actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, taskId: ref.task, body: { text: n.text, urgency: n.urgency } });
-      return true;
+      if (!(await holds(tx, ref))) return "stale" as const;
+      const r = await append(tx, ref.ws, { source: n.module, sourceId: `notice:${key}`, kind: "notice.owner", actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, taskId: ref.task, body: { text: n.text, urgency: n.urgency } });
+      return "duplicate" in r ? ("told" as const) : ("new" as const);
     });
-    if (!held) throw new HostRefused("this attempt no longer holds its task");
+    if (held === "stale") throw new HostRefused("this attempt no longer holds its task");
+    if (held === "told") return;
     await o.deliver?.(ref.ws, { text: n.text, urgency: n.urgency, task: ref.task });
   };
 

@@ -1,4 +1,4 @@
--- The advisories open against the installed modules, as the last check left them, and the ones the owner was told of.
+-- The advisories open against the installed modules, as the last check left them.
 create table advisories (
   id text primary key,
   marketplace text not null,
@@ -8,4 +8,3 @@ create table advisories (
   summary text not null,
   url text not null default ''
 );
-create table advisory_notices (id text primary key, at timestamptz not null default now());

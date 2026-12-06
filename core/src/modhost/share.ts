@@ -11,7 +11,7 @@ import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 // profile, secrets and setting values are not module files; the scan is the backstop for text that copied one in.
 
 /** The kernel's read of a repository folder at one commit (the instance repo's git cache: sandbox `gitCache.tree`). */
-export type RepoTrees = { tree(repo: string, sha: string, dir: string): Promise<TreeEntry[] | undefined> };
+export type RepoTrees = { tree(repo: string, sha: string, dir: string, maxBytes: number): Promise<TreeEntry[] | undefined> };
 /**
  * A marketplace's default-branch head, read by the pinned marketplace fetch (phase 5): only its `advisories.json`
  * (undefined when it has none; a throw when it can't be read) and whether one commit descends from another.
@@ -38,6 +38,8 @@ export type Exported = { findings: Finding[] } | { files: { path: string; text: 
 
 /** The bounds of a shared or proposed module: the code hosts' own for one change. */
 export const MODULE_LIMITS = { files: 200, total: 800_000 };
+// The most a share reads from git: past it nothing is loaded, and the folder is too big.
+const READ_MAX = MODULE_LIMITS.total * 4;
 const NAMES = "(file names)";
 // The key a saved marketplace's values are scanned under (no setting key has a space).
 const MARKETPLACE = "saved marketplace";
@@ -47,8 +49,11 @@ const PACKAGE_DIRS = ["agents", "skills", "prompts", "src", "migrations", "pages
 const PORTABLE = /^(?!.*(^|\/)\.{1,2}(\/|$))[\w.-]+(\/[\w.-]+)*$/;
 
 // A value as it may be written down: plain, base64, URL-encoded and form-encoded.
-const forms = (v: string) => [...new Set([v, Buffer.from(v).toString("base64").replace(/=+$/, ""), encodeURIComponent(v), encodeURIComponent(v).replace(/%20/g, "+"), new URLSearchParams({ v }).toString().slice(2)])];
-const scalars = (v: unknown): string[] => (v === null || v === undefined ? [] : typeof v === "object" ? Object.values(v).flatMap(scalars) : [String(v)]);
+// A value as it may be written down: plain, base64, URL-encoded, form-encoded and inside a JSON string.
+const forms = (v: string) => [...new Set([v, Buffer.from(v).toString("base64").replace(/=+$/, ""), encodeURIComponent(v), encodeURIComponent(v).replace(/%20/g, "+"), new URLSearchParams({ v }).toString().slice(2), JSON.stringify(v).slice(1, -1)])];
+// Every key and leaf of a setting's value, as text.
+const scalars = (v: unknown): string[] =>
+  v === null || v === undefined ? [] : Array.isArray(v) ? v.flatMap(scalars) : typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => [k, ...scalars(x)]) : [String(v)];
 // A line as prose holds it: trimmed, without list or quote marks.
 const bare = (l: string) => l.replace(/^\s*(?:[-*>#]+\s*)+/, "").trim();
 const escape = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -125,7 +130,9 @@ export function exportTree(module: string, entries: TreeEntry[], s: Sensitive): 
     else if (!(PACKAGE_DIRS.includes(top) && e.path.includes("/")) && !PACKAGE_FILES.includes(e.path)) findings.push({ file: e.path, rule: "not-portable", detail: `outside a protocol 2 package (${[...PACKAGE_FILES, ...PACKAGE_DIRS.map((d) => `${d}/`)].join(", ")})` });
     else if (e.mode === "120000") findings.push({ file: e.path, rule: "symlink", detail: "a link: share the file itself" });
     else if (!PORTABLE.test(e.path)) findings.push({ file: NAMES, rule: "not-portable", detail: "a file name a share can't carry: letters, digits, . _ - and / only" });
+    else if (e.size !== undefined && !e.bytes) findings.push({ file: "", rule: "too-big", detail: `the folder holds over ${READ_MAX} bytes: a shared module is at most ${MODULE_LIMITS.files} files and ${MODULE_LIMITS.total} characters` });
     else if (!e.bytes) findings.push({ file: e.path, rule: "not-portable", detail: "not a regular file (a submodule)" });
+    else if (e.mode === "100755") findings.push({ file: e.path, rule: "not-portable", detail: "an executable file: a share carries no file modes" });
     else {
       const text = e.bytes.toString("utf8");
       // Text that doesn't round-trip as UTF-8 would publish other bytes than the module's.
@@ -212,7 +219,7 @@ export function shareFns(d: ShareDeps): Map<string, HostFn> {
     if (pin.data.path !== `modules/${a.module}`) refuse(`${a.module} is pinned at another module's folder`);
     if (a.sha !== undefined && a.sha !== pin.data.sha) refuse(`${a.module} is pinned at ${pin.data.sha.slice(0, 12)}, not ${a.sha.slice(0, 12)}: preview the pinned commit`);
     const repos = d.repos ?? refuse("the instance repository is not readable on this install");
-    const entries = (await repos.tree(pin.data.repo, pin.data.sha, pin.data.path)) ?? refuse(`${pin.data.path} is not in the instance repository at ${pin.data.sha.slice(0, 12)}`);
+    const entries = (await repos.tree(pin.data.repo, pin.data.sha, pin.data.path, READ_MAX)) ?? refuse(`${pin.data.path} is not in the instance repository at ${pin.data.sha.slice(0, 12)}`);
     const r = exportTree(a.module, entries, await sensitive(d, a.module, pin.data.repo));
     // The files are exactly the folder the install runs: their digest is the pin's.
     if ("digest" in r && r.digest !== pin.data.digest) refuse(`${a.module}'s files at ${pin.data.sha.slice(0, 12)} are not the ones its pin was reviewed with`);

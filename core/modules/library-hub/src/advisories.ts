@@ -101,15 +101,12 @@ export async function check(ctx: HostApi): Promise<{ open: string[]; unread: str
     // A marketplace no longer saved leaves no advisory behind.
     await q.query("delete from advisories where not (marketplace = any($1))", [reads.map((r) => r.marketplace)]);
   });
-  // Each new advisory's notice row and its message commit together: a failed send leaves it for the next check, a check
-  // running beside this one waits on the row and finds it told, and one notice that can't be sent holds up no other.
+  // Keyed by the advisory: the kernel records and delivers each one once, whichever check sends it; one that can't be
+  // sent holds up no other and is tried again next check.
   for (const o of [...fresh.values()].flat()) {
     const text = `Advisory ${o.id} (${o.severity}) affects the installed ${o.module}: ${o.summary}${o.url ? ` ${o.url}` : ""}. The fix is an ordinary update to a newer pin; nothing changed on its own.`;
-    await ctx.db
-      .tx(async (q) => {
-        if ((await q.query("insert into advisory_notices (id) values ($1) on conflict do nothing", [o.id])).rowCount !== 1) return;
-        await ctx.notify(text.slice(0, 4000), { urgency: o.severity === "high" || o.severity === "critical" ? "high" : "normal" });
-      })
+    await ctx
+      .notify(text.slice(0, 4000), { urgency: o.severity === "high" || o.severity === "critical" ? "high" : "normal", key: `advisory:${o.id}` })
       .catch((err: unknown) => unread.push(`${o.id}: the owner could not be told (${err instanceof Error ? err.message : String(err)}); the next check tries again`));
   }
   return { open: (await open(ctx)).map((o) => o.id), unread };

@@ -40,9 +40,9 @@ export type SourceKey = { source: string; connection: string; account: string; s
 export const SandboxId = z.string().regex(/^[a-z0-9_-]{1,64}$/).brand<"SandboxId">();
 export type SandboxId = z.infer<typeof SandboxId>;
 
-// One entry of a repository folder at a commit: its path inside the folder, its git mode, and its bytes when it is a
-// regular file (sandbox `gitCache.tree`, read by the module host's share export).
-export type TreeEntry = { path: string; mode: string; bytes?: Buffer };
+// One entry of a repository folder at a commit: its path inside the folder, its git mode, and, for a regular file, its
+// size and its bytes (left out when the folder is over the read's bound). Sandbox `gitCache.tree`, read by the share export.
+export type TreeEntry = { path: string; mode: string; size?: number; bytes?: Buffer };
 
 // A local or third-party module's foreign-runtime container, as the kernel hands it to the updater in the host-apply
 // body's `module_services` (phase 3b Task 10; official modules' containers stay the release's `foreign`). Closed on

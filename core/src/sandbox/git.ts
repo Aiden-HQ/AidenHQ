@@ -14,8 +14,9 @@ export type GitCache = {
   has(repo: string, ref: string): Promise<boolean>;
   readFile(repo: string, sha: string, path: string): Promise<Buffer | undefined>;
   // Every entry under the folder `dir` at `sha` (fetched first if the cache lacks it), with its path inside `dir`, its
-  // git mode, and its bytes when it is a regular file; undefined when the commit has no such folder.
-  tree(repo: string, sha: string, dir: string): Promise<TreeEntry[] | undefined>;
+  // git mode, and its size and bytes when it is a regular file; undefined when the commit has no such folder. Past
+  // `maxBytes` of files in all, no bytes are read.
+  tree(repo: string, sha: string, dir: string, maxBytes: number): Promise<TreeEntry[] | undefined>;
 };
 
 export const SHA = /^[0-9a-f]{40}$/;
@@ -132,26 +133,29 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         await ok(repo, ["bundle", "create", "-q", file, ...all, ...exclude]);
         return { file, done: () => rmSync(d, { recursive: true, force: true }) };
       }),
-    async tree(repo, sha, dir) {
+    async tree(repo, sha, dir, maxBytes) {
       if (!SHA.test(sha) || dir.startsWith("-") || dir.startsWith("/") || dir.split("/").includes("..")) return undefined;
       if (!(await has(repo, sha))) await fetchRepo(repo, sha);
       const prefix = `${dir.replace(/\/+$/, "")}/`;
-      const listed = await git(repo, ["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", sha, "--", prefix]);
+      const listed = await git(repo, ["--literal-pathspecs", "ls-tree", "-r", "-l", "-z", "--full-tree", sha, "--", prefix]);
       if (listed.code !== 0) throw new Error(`git ls-tree on ${repo} failed: ${listed.err.trim().slice(0, 300)}`);
       const lines = listed.out.toString("utf8").split("\0").filter(Boolean);
       if (!lines.length) return undefined;
-      const out: TreeEntry[] = [];
-      for (const line of lines) {
+      const listedEntries = lines.map((line) => {
         const tab = line.indexOf("\t");
-        const [mode = "", type = "", oid = ""] = line.slice(0, tab).split(" ");
-        const path = line.slice(tab + 1).slice(prefix.length);
-        if (type !== "blob" || (mode !== "100644" && mode !== "100755")) {
-          out.push({ path, mode });
-          continue;
+        const [mode = "", type = "", oid = "", size = ""] = line.slice(0, tab).split(/ +/);
+        return { path: line.slice(tab + 1).slice(prefix.length), mode, oid, file: type === "blob" && (mode === "100644" || mode === "100755"), size: Number(size) };
+      });
+      const total = listedEntries.reduce((n, e) => n + (e.file ? e.size : 0), 0);
+      const out: TreeEntry[] = [];
+      for (const e of listedEntries) {
+        if (!e.file) out.push({ path: e.path, mode: e.mode });
+        else if (total > maxBytes) out.push({ path: e.path, mode: e.mode, size: e.size });
+        else {
+          const blob = await git(repo, ["cat-file", "blob", e.oid]);
+          if (blob.code !== 0) throw new Error(`git cat-file on ${repo} failed: ${blob.err.trim().slice(0, 300)}`);
+          out.push({ path: e.path, mode: e.mode, size: e.size, bytes: blob.out });
         }
-        const blob = await git(repo, ["cat-file", "blob", oid]);
-        if (blob.code !== 0) throw new Error(`git cat-file on ${repo} failed: ${blob.err.trim().slice(0, 300)}`);
-        out.push({ path, mode, bytes: blob.out });
       }
       return out;
     },
