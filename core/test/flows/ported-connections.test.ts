@@ -70,6 +70,10 @@ test("a tenant address is a setting: unset sends nothing, set reaches the vendor
     address = `${vendor.url}/moved`;
     await h.host.settingsChanged();
     expect(await status()).toMatchObject({ status: "needs_connect", last_ok_at: expect.any(Date) });
+    // Moved back: the saved token fits again, and the connection is connected again with no new sign-in.
+    address = vendor.url;
+    await h.host.settingsChanged();
+    expect(await status()).toMatchObject({ status: "connected" });
   } finally {
     await vendor.close();
   }

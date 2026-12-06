@@ -203,6 +203,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if ("ok" in r) {
         registry.modules.set(m.name, m);
         skills = skillIndex();
+        // A revision may move a connection's endpoint: its saved accounts are checked against the new destination.
+        await reconcileBindings();
       }
       return r;
     });
@@ -253,17 +255,21 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const net = o.net ?? netPolicy();
   // The kernel's store; a caller's own headers port, when given, is what every vendor call signs with.
   const creds = credentialStore({ store, ws: o.ws, vault: o.vault, registry, net });
-  // A connection whose saved accounts no longer fit its destination (a setting moved its endpoint or tenant) can't be
-  // used: the status record says so, so every surface shows the reconnect.
+  // A connection whose saved accounts no longer fit its destination (a setting or a new revision moved its endpoint or
+  // tenant) can't be used: the status record says so, so every surface shows the reconnect. One signed out only for
+  // that is connected again once its accounts fit once more.
   const reconcileBindings = async () => {
-    const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and status = 'connected' and module = any($2)", [o.ws, [...registry.modules.keys()]]);
+    const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and (status = 'connected' or (status = 'needs_connect' and unbound)) and module = any($2)", [o.ws, [...registry.modules.keys()]]);
     for (const r of rows) {
       const name = String(r.name);
-      if (!(await creds.accounts(name)).length || !(await creds.unbound(name))) continue;
-      // Checked again under the row's lock: a sign-in that finished meanwhile stands.
+      if (!(await creds.accounts(name)).length) continue;
+      const fits = !(await creds.unbound(name));
+      // Checked again under the row's lock: a sign-in or sign-out that finished meanwhile stands.
       await store.tx(async (tx) => {
-        const now = await tx.query("select status from core.connections where workspace_id = $1 and name = $2 for update", [o.ws, name]);
-        if (now.rows[0]?.status === "connected" && (await creds.unbound(name))) await reportStatus(tx, o.ws, name, { status: "needs_connect" });
+        const now = await tx.query("select status, unbound from core.connections where workspace_id = $1 and name = $2 for update", [o.ws, name]);
+        const row = now.rows[0];
+        if (row?.status === "connected" && !fits) await reportStatus(tx, o.ws, name, { status: "needs_connect", unbound: true });
+        else if (row?.status === "needs_connect" && row.unbound === true && fits) await reportStatus(tx, o.ws, name, { status: "connected" });
       });
     }
   };
