@@ -109,7 +109,7 @@ function AddWorkspace({ c, onClose }: { c: Connectable; onClose: () => void }) {
       <p>Each workspace gets its own Slack app, made in that workspace. Paste a token and AidenHQ makes it, or paste the Client ID of an app that is already there.</p>
       <label className="ui-field">
         <span className="ui-field-label">App Configuration Token</span>
-        <input className="ui-input" spellCheck={false} autoComplete="off" autoFocus value={token} onChange={(e) => setToken(e.target.value)} aria-invalid={Boolean(t) && !TOKEN.test(t)} />
+        <input className="ui-input" type="password" spellCheck={false} autoComplete="off" autoFocus value={token} onChange={(e) => setToken(e.target.value)} aria-invalid={Boolean(t) && !TOKEN.test(t)} />
         <span className="ui-field-help">
           Generate it at <a href="https://api.slack.com/apps" target="_blank" rel="noreferrer">api.slack.com/apps</a> under Your App Configuration Tokens, picking that workspace. It starts xoxe.xoxp-. It is used once and kept nowhere.
         </span>

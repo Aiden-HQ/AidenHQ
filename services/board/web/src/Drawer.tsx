@@ -11,7 +11,7 @@ import { BUCKETS, BUCKET_NAMES, type Assignee, type Board, type Bucket, type Com
 import { MAX_FILE, PRIORITIES, PRIORITY_NAMES, ago, dayDate, elapsed, fileSize, runTime, handleOf, shortName, todayIn, when, stampOpts } from "./util";
 import { ScheduleField, specFromWords } from "./ScheduleField";
 import { DEFAULT_TIME } from "@aidenhq/sdk/schedule";
-import { ModelPicker, StatusDot, type StatusTone } from "./ui";
+import { ModelPicker, StatusDot, safeHref, type StatusTone } from "./ui";
 import { bare, prefixOf, shortId } from "../../src/model-catalog";
 import { useModelCatalog } from "./useModelCatalog";
 
@@ -732,7 +732,7 @@ function Thread({ issue, board, prefix, title = "Activity" }: { issue: IssueView
               {time(m.at)}
               <span className="milestone-text">{m.text}</span>
               {link && (
-                <a href={link} {...(link.startsWith("http") ? { target: "_blank", rel: "noopener noreferrer" } : {})}>
+                <a href={link.startsWith("#/") ? link : safeHref(link)} {...(link.startsWith("http") ? { target: "_blank", rel: "noopener noreferrer" } : {})}>
                   {m.runId ? "Run ›" : "Open ›"}
                 </a>
               )}
@@ -793,7 +793,7 @@ function DoneMeans({ grade }: { grade: IssueView["grade"] }) {
         {d && (
           <span className="dm-deliverable small">
             {d.href ? (
-              <a href={d.href} {...(d.href.startsWith("http") ? { target: "_blank", rel: "noopener noreferrer" } : {})}>
+              <a href={d.href.startsWith("#/") ? d.href : safeHref(d.href)} {...(d.href.startsWith("http") ? { target: "_blank", rel: "noopener noreferrer" } : {})}>
                 {DELIVERABLE[d.kind]}: {d.ref} ›
               </a>
             ) : (
