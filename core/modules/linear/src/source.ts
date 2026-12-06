@@ -140,21 +140,22 @@ export function linear(now: () => Date = () => new Date()): SourceImpl {
       const items: Item[] = from.page === undefined && live ? await reference(call, from.since) : [];
       const limit = z.number().int().min(MIN_LIMIT).catch(PAGE).parse(state.limit);
       const here: Cursor = { kind: "time", high: new Date(Date.parse(from.since) + (live ? OVERLAP_MS : 0)).toISOString(), ...(from.page === undefined ? {} : { page: from.page }) };
-      let listed: ListPage<Issue>;
+      let issues: Issue[];
+      let next: string | undefined;
       try {
-        listed = await issueRows(call, { updatedAt: window, orderBy: "updatedAt" }, limit, from.page);
+        const listed = await issueRows(call, { updatedAt: window, orderBy: "updatedAt" }, limit, from.page);
+        next = listed.next;
+        // A history walk keeps to its window: the live feed owns everything after it.
+        issues = until === undefined ? listed.items : listed.items.filter((i) => Date.parse(i.source_updated_at) < until);
+        // The first history page also holds every issue assigned to the owner whatever its age, so a row we lack for an issue assigned to them is a new assignment.
+        if (!live && from.page === undefined) {
+          const known = new Set(issues.map((i) => i.issue_id));
+          issues.push(...(await all((cursor) => issueRows(call, { assignee: "me" }, limit, cursor))).filter((i) => !known.has(i.issue_id)));
+        }
       } catch (err) {
         // A page too large for one read is asked again at half the size.
         if (!(err instanceof Error && /oversized/i.test(err.message)) || limit <= MIN_LIMIT) throw err;
         return { items, done: false, next: here, state: { set: { ...set, limit: Math.max(MIN_LIMIT, Math.floor(limit / 2)) } } };
-      }
-      let issues = listed.items;
-      // A history walk keeps to its window: the live feed owns everything after it.
-      if (until !== undefined) issues = issues.filter((i) => Date.parse(i.source_updated_at) < until);
-      // The first history page also holds every issue assigned to the owner whatever its age, so a row we lack for an issue assigned to them is a new assignment.
-      if (!live && from.page === undefined) {
-        const known = new Set(issues.map((i) => i.issue_id));
-        issues.push(...(await all((cursor) => issueRows(call, { assignee: "me" }, limit, cursor))).filter((i) => !known.has(i.issue_id)));
       }
       const prior = new Map<string, string | null>();
       const mineAssigned = issues.filter((i) => i.assignee_id === owner.id).map((i) => i.issue_id);
@@ -179,7 +180,7 @@ export function linear(now: () => Date = () => new Date()): SourceImpl {
         }
       }
       const state_ = Object.keys(set).length ? { state: { set } } : {};
-      if (listed.next) return { items, done: false, next: { kind: "time", high: new Date(Date.parse(from.since) + (live ? OVERLAP_MS : 0)).toISOString(), page: listed.next }, ...state_ };
+      if (next) return { items, done: false, next: { kind: "time", high: new Date(Date.parse(from.since) + (live ? OVERLAP_MS : 0)).toISOString(), page: next }, ...state_ };
       // The cursor is where this pass started, never the newest item it saw: the next pass re-reads the overlap behind it, so an update the vendor's list showed late is still read.
       return live ? { items, done: true, next: { kind: "time", high: stamp }, ...state_ } : { items, done: true, ...state_ };
     },
