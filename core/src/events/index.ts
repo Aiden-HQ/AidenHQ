@@ -47,7 +47,8 @@ export async function read(tx: Tx, ws: WorkspaceId, after: bigint, o: { kinds?: 
        select position, source, source_id as "sourceId", kind, actor, task_id as "taskId", body, at from events.log
        where workspace_id = $1 and position > $2 and ($3::text[] is null or kind = any($3)) and ($4::text[] is null or source = any($4))
        order by position limit $5
-     ) l on true`,
+     ) l on true
+     order by l.position`,
     [ws, after.toString(), o.kinds ?? null, o.sources ?? null, o.limit],
   );
   const prunedThrough = Head.shape.pruned_through.parse(rows[0]?.pruned_through ?? 0);
