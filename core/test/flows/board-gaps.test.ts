@@ -171,3 +171,71 @@ test("a chat message resent with its request id posts once", async () => {
   await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } });
   expect((await x.q("select count(*)::int as n from core.comments where task_id = $1 and body = 'hi'", [chat]))[0].n).toBe(2);
 });
+
+test("a host setting's failure says why, and a pending one waits on the updater until one has answered", async () => {
+  const x = await open();
+  const saved = await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "timezone" }, value: "Asia/Dubai", base: 0 }] } });
+  const revision = z.object({ revision: z.string() }).parse(saved.body).revision;
+  const row = async () => z.object({ rows: z.array(z.object({ key: z.string(), host: z.string().optional(), hostDetail: z.string().optional() }).loose()) }).parse((await x.call("GET", "/api/settings", { input: { scope: "core" } })).body).rows.find((r) => r.key === "setting:timezone");
+  expect(await row()).toMatchObject({ host: "waiting_updater" });
+  await x.q("update core.revisions set host_state = 'failed', host_detail = 'the updater could not write the zone' where id = $1", [revision]);
+  expect(await row()).toMatchObject({ host: "failed", hostDetail: "the updater could not write the zone" });
+  // Once an updater has settled one revision, a newer pending one is simply pending.
+  await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "timezone" }, value: "UTC", base: 1 }] } });
+  const r = await row();
+  expect(r?.host).toBe("pending");
+  expect(r?.hostDetail).toBeUndefined();
+});
+
+test("the model catalog for the role picker: listed, not loaded yet, or not wired", async () => {
+  let list: { provider: string; models: { id: string; in: number; cachedIn: number; out: number; output: number }[] } | "cold" = "cold";
+  const x = await open({ ports: { models: { catalog: () => list } } });
+  expect((await x.call("GET", "/api/models")).body).toMatchObject({ code: "not_ready" });
+  list = { provider: "openrouter", models: [{ id: "deepseek/flash", in: 0.1, cachedIn: 0.01, out: 0.4, output: 8192 }] };
+  expect((await x.call("GET", "/api/models")).body).toEqual(list);
+  await x.close();
+  const y = await open();
+  expect((await y.call("GET", "/api/models")).body).toMatchObject({ code: "not_wired" });
+});
+
+test("spend shows the open tasks nearest the per-task cap, and Costs its costliest tasks", async () => {
+  const x = await open();
+  expect((await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "task_usd" }, value: 5, base: 0 }] } })).status).toBe(200);
+  const agent = await x.agent("spender");
+  x.bodies.set(agent, async () => ({}));
+  const big = await x.task(agent, { title: "Big" });
+  const small = await x.task(agent, { title: "Small" });
+  const done = await x.task(agent, { title: "Done" });
+  for (const t of [big, small, done]) await x.settled(t);
+  const bill = async (task: string, usd: number) => {
+    const a = z.string().parse((await x.q("select id from core.attempts where task_id = $1", [task]))[0]?.id);
+    await x.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, reserved_usd, cost_usd, model) values ($1, $2, $3, 'turn', 'settled', $4, $4, 'm')", [x.ws, a, randomUUID(), usd]);
+  };
+  await bill(big, 3);
+  await bill(big, 1);
+  await bill(small, 0.5);
+  await bill(done, 9);
+  await x.tx((t) => close(t, done, "done", x.owner));
+  const board = z.object({ spend: z.object({ task: z.object({ cap: z.number(), tasks: z.array(z.object({ task: z.object({ id: z.string() }), spent: z.number() })) }) }) }).parse((await x.call("GET", "/api/board")).body);
+  expect(board.spend.task.cap).toBe(5);
+  expect(board.spend.task.tasks.map((t) => [t.task.id, t.spent])).toEqual([[big, 4], [small, 0.5]]);
+  const costs = z.object({ tasks: z.array(z.object({ task: z.object({ id: z.string() }), usd: z.number(), calls: z.number() })) }).parse((await x.call("GET", "/api/costs", { input: {} })).body);
+  expect(costs.tasks.map((t) => [t.task.id, t.usd, t.calls])).toEqual([[done, 9, 1], [big, 4, 2], [small, 0.5, 1]]);
+});
+
+test("marketplace sources: saved, listed with the modules that run from them, and kept while one does", async () => {
+  const x = await open();
+  const sha = "a".repeat(40);
+  const save = (value: unknown, base: number) => x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "marketplace", name: "acme" }, value, base }] } });
+  expect((await save({ url: "https://github.com/acme/modules", sha }, 0)).status).toBe(200);
+  const list = async () => z.object({ marketplaces: z.array(z.object({ name: z.string(), url: z.string(), sha: z.string(), rev: z.number(), usedBy: z.array(z.string()) })) }).parse((await x.call("GET", "/api/marketplaces")).body).marketplaces;
+  expect(await list()).toEqual([{ name: "acme", url: "https://github.com/acme/modules", sha, rev: 1, usedBy: [] }]);
+  await x.q(`insert into core.modules (workspace_id, name, tier, digest, state, source) values ($1, 'notes', 'third-party', 'd', 'loaded', $2)`, [x.ws, JSON.stringify({ marketplace: "acme", sha })]);
+  expect((await list())[0]?.usedBy).toEqual(["notes"]);
+  const refused = await save(null, 1);
+  expect(refused.body).toMatchObject({ code: "in_use" });
+  expect(String(z.object({ why: z.string() }).parse(refused.body).why)).toContain("notes");
+  await x.q("update core.modules set enabled = false where name = 'notes'");
+  expect((await save(null, 1)).status).toBe(200);
+  expect(await list()).toEqual([]);
+});

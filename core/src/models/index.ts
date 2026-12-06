@@ -77,6 +77,8 @@ export type Models = {
   resolveAgent(models: AgentModels, role: Role): ModelPick;
   /** Loads the active provider's price list now (start-up and tests). */
   refresh(): Promise<void>;
+  /** The active provider's models with their prices, for the role picker; `cold` until its list has loaded. */
+  catalog(): { provider: string; models: CatalogModel[] } | "cold";
   close(): void;
 };
 
@@ -290,6 +292,11 @@ export function createModels(o: ModelsOptions): Models {
     },
     async refresh() {
       await current().prices.refresh();
+    },
+    catalog() {
+      const { p, prices } = current();
+      const list = prices.list();
+      return list === "cold" ? "cold" : { provider: p.id, models: list };
     },
     close() {
       clearInterval(timer);

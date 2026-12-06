@@ -139,6 +139,19 @@ async function taskOver(tx: Tx, ws: WorkspaceId, task: string, usd: number, limi
   );
 }
 
+/** The open tasks that have spent the most toward their cap, counted as `taskOver` counts it (pruned spend included). */
+export async function openTaskSpend(tx: Tx, ws: WorkspaceId, limit: number): Promise<{ task: string; spent: number }[]> {
+  const { rows } = await tx.query(
+    `select t.id as task, (coalesce(sum(${HELD}), 0) + coalesce(max(p.usd), 0))::float8 as spent
+     from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
+       join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
+       left join core.task_spend_pruned p on p.workspace_id = t.workspace_id and p.task_id = t.id
+     where s.workspace_id = $1 and t.status not in ('done', 'cancelled') group by t.id order by spent desc limit $2`,
+    [ws, limit],
+  );
+  return rows.map((r) => z.object({ task: z.string(), spent: z.number() }).parse(r));
+}
+
 // Steps 0-4 of a paid call: the stored output, closing an earlier try's reservation, the reservation, the call, then
 // settlement and the stored output in one transaction.
 async function bill<T>(d: BillingDeps, ref: AttemptRef, item: string, name: string, o: BilledOpts<T>): Promise<T> {

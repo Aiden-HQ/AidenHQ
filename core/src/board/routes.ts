@@ -5,7 +5,7 @@ import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { assign, attach, authorityFor, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, skipStep, snooze, stop, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Board, ChatMessage, GetStartedSkip, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  Agents, AgentPage as AgentPageOut, Board, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
 } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
@@ -557,6 +557,19 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const p = ports?.search;
         const { q, limit } = ctx.input;
         return p ? searchTasks(store, p, ctx.ws, q, { limit, requestId: randomUUID() }) : store.tx((tx) => search(tx, ctx.ws, q, { limit, vector: null, model: "" }));
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/models",
+      auth: "session",
+      input: NoInput,
+      output: ModelCatalog,
+      handle: async (ctx) => {
+        if (!ctx.user) return noOwner;
+        const c = ports?.models?.catalog();
+        if (!c) return refuse("not_wired", "the model catalog is not available in this build");
+        return c === "cold" ? refuse("not_ready", "the model list isn't loaded yet; try again in a moment") : c;
       },
     }),
     route({

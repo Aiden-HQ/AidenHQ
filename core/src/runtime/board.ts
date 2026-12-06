@@ -1,4 +1,4 @@
-import { boardRoutes, mountBoard, sseRoutes, startHub, startSearchIndexer, type SearchPorts, type SourcesPort, type StreamBus } from "../board/index.ts";
+import { boardRoutes, buildIdOf, mountBoard, sseRoutes, startHub, startSearchIndexer, type ModelsPort, type SearchPorts, type SourcesPort, type StreamBus } from "../board/index.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
@@ -20,6 +20,8 @@ export type BoardOpts = {
   stream?: StreamBus;
   // Task search's embeddings (`models.embed`); absent, search is keyword-only.
   search?: { model?: string; embed?: SearchPorts["embed"] };
+  // The models' catalog (`models.catalog`) for the role picker; absent, its route refuses `not_wired`.
+  models?: ModelsPort;
   pingMs?: number;
 };
 
@@ -56,11 +58,12 @@ export function startBoard(http: Http, p: Parts, o: BoardOpts): { close(): Promi
           },
         },
         ...(p.sources ? { sources: { resync: p.sources.resync } } : {}),
+        ...(o.models ? { models: o.models } : {}),
       },
     }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
   ];
-  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes });
+  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes, build: buildIdOf(o.listen.webDir) });
   return {
     async close() {
       await hub.close();

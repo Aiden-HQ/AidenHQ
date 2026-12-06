@@ -12,8 +12,10 @@ export const SignInOptions = z.object({ login: Login, issuer: z.string().nullabl
 const Credentials = z.object({ email: z.string().max(320), password: z.string().max(1024) });
 // The second step: the authenticator's code, or one of the owner's single-use backup codes.
 export const SignInInput = z.union([Credentials.extend({ totp: z.string().regex(/^\d{6}$/) }), Credentials.extend({ backupCode: z.string().min(1).max(64) })]);
-export const SessionView = z.object({ user: z.string(), name: z.string(), role: z.enum(["owner", "member"]), ready: z.boolean(), login: Login });
-export const SessionRow = z.object({ id: z.string(), created: z.string(), seen: z.string(), expires: z.string(), agent: z.string().nullable() });
+/** `build`: the running web build (its hashed entry script's name, "" when unknown); a tab on another build reloads. */
+export const SessionView = z.object({ user: z.string(), name: z.string(), role: z.enum(["owner", "member"]), ready: z.boolean(), login: Login, build: z.string() });
+/** `current`: the session this request came with ("This browser"). */
+export const SessionRow = z.object({ id: z.string(), created: z.string(), seen: z.string(), expires: z.string(), agent: z.string().nullable(), current: z.boolean() });
 export const Sessions = z.object({ sessions: z.array(SessionRow) });
 export const McpClient = z.object({ id: z.string(), client: z.string(), name: z.string(), lastUsed: z.string().nullable() });
 export const McpClients = z.object({ clients: z.array(McpClient) });
@@ -22,6 +24,17 @@ export const BackupCodes = z.object({ codes: z.array(z.string()) });
 export const DeviceDecision = z.object({ digest: z.string(), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional() });
 export const Decided = z.object({ id: z.string(), state: z.enum(["approved", "rejected"]) });
 export const ConsentInput = z.object({ accept: z.boolean(), oauth_query: z.string() });
+// Enrolment: an account's first authenticator, before its first sign-in. Refused once one is confirmed.
+export const EnrollInput = Credentials;
+export const Enrolled = z.object({ uri: z.string() });
+export const PasswordChange = z.object({ current: z.string().max(1024), password: z.string().max(1024) });
+
+// --- People ---
+export const Person = z.object({ id: z.string(), email: z.string(), name: z.string(), role: z.enum(["owner", "member"]), disabled: z.boolean() });
+export const People = z.object({ people: z.array(Person) });
+// A second person, as a member: they enrol an authenticator, then sign in with the password and its code.
+export const PersonAdd = z.object({ email: z.string().max(320), name: z.string().trim().min(1).max(100), password: z.string().max(1024) });
+export const PersonAdded = z.object({ id: z.string() });
 
 // --- Tasks: fields, search (Task 5) and the board (Task 7) ---
 
@@ -95,7 +108,12 @@ export type Card = z.infer<typeof Card>;
 /** One agent task in its lane; `failed` marks work that stopped on an error and waits for a retry. */
 export const WorkCard = Card.extend({ lane: Lane, failed: z.boolean(), openChildren: z.number(), closedAt: At.nullable() });
 export type WorkCard = z.infer<typeof WorkCard>;
-export const SpendNow = z.object({ day: z.object({ spent: z.number(), cap: z.number() }), month: z.object({ spent: z.number(), cap: z.number() }) });
+/** `task`: the per-task cap (`task_usd`) and the open tasks that have spent the most against it. */
+export const SpendNow = z.object({
+  day: z.object({ spent: z.number(), cap: z.number() }),
+  month: z.object({ spent: z.number(), cap: z.number() }),
+  task: z.object({ cap: z.number(), tasks: z.array(z.object({ task: TaskRef, spent: z.number() })) }),
+});
 export type SpendNow = z.infer<typeof SpendNow>;
 export const ScheduledRow = z.object({ id: Id, agent: FaceRef, title: z.string(), cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), lastRunAt: At.nullable(), paused: z.boolean(), task: Id.nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number() }) });
 export type ScheduledRow = z.infer<typeof ScheduledRow>;
@@ -296,6 +314,8 @@ export const SettingRow = z.object({
   /** False while a `when` condition is unmet. */
   active: z.boolean(),
   host: z.enum(["pending", "applied", "failed", "waiting_updater"]).optional(),
+  /** Why the host apply failed, when it did. */
+  hostDetail: z.string().optional(),
 });
 export type SettingRow = z.infer<typeof SettingRow>;
 
@@ -388,6 +408,8 @@ export const CostLedger = z.object({
   models: z.array(LedgerMetrics.extend({ model: z.string() })),
   agents: z.array(LedgerMetrics.extend({ agentId: Id, name: z.string(), model: z.string().nullable(), today: z.number() })),
   features: z.array(LedgerMetrics.extend({ feature: z.string() })),
+  /** The costliest tasks in the window. */
+  tasks: z.array(z.object({ task: TaskRef, usd: z.number(), calls: z.number() })),
   series: z.array(z.object({ t: z.string(), model: z.string(), usd: z.number(), calls: z.number() })),
 });
 export type CostLedger = z.infer<typeof CostLedger>;
@@ -467,5 +489,12 @@ export type SettingsSaved = z.infer<typeof SettingsSaved>;
 export const SettingsUndo = z.object({ revision: z.uuid() });
 export const RevisionsQuery = z.object({ subject: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(30) });
 export const Revisions = z.object({ revisions: z.array(RevisionRow) });
+
+// --- Models: the active provider's catalog, for the role picker (USD per million tokens; `output` the most a reply may write) ---
+export const ModelCatalog = z.object({ provider: z.string(), models: z.array(z.object({ id: z.string(), in: z.number(), cachedIn: z.number(), out: z.number(), output: z.number() })) });
+
+// --- Marketplaces: the owner's saved sources (settings subject `marketplace`; save and remove through /api/settings) ---
+export const MarketplaceRow = z.object({ name: z.string(), url: z.string(), sha: z.string(), rev: z.number(), usedBy: z.array(z.string()) });
+export const Marketplaces = z.object({ marketplaces: z.array(MarketplaceRow) });
 
 export const Ok = z.object({ ok: z.literal(true) });

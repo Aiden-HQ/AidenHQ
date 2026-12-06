@@ -10,6 +10,12 @@ import {
   ConsentInput,
   Decided,
   DeviceDecision,
+  Enrolled,
+  EnrollInput,
+  PasswordChange,
+  People,
+  PersonAdd,
+  PersonAdded,
   McpClients,
   Sessions,
   SessionView,
@@ -31,6 +37,8 @@ export type AuthDeps = {
   // The same policy from its rows (`settings.login`), read again where a session is issued.
   login(tx: Tx, ws: WorkspaceId): Promise<LoginPolicy>;
   secret(name: string): string;
+  // The running web build's id (`buildIdOf` the web directory); absent, "".
+  build?: string;
   // openid-client request options (tests only: the fake issuer speaks http).
   oidcExecute?: Parameters<typeof createOidc>[0]["execute"];
 };
@@ -39,7 +47,7 @@ const SESSION_S = 30 * 86_400;
 const OIDC_ONLY = { ...refuse("oidc_only", "this install signs in with its OIDC provider only"), status: 403 };
 // The routes `login: oidc` closes: every way in that needs a password, an authenticator or the first-run token
 // (first run, TOTP enrolment included, is phase 7's `/v1/firstrun/*`).
-const PASSWORD_DOORS = new Set(["POST /api/sign-in", "POST /api/backup-codes"]);
+const PASSWORD_DOORS = new Set(["POST /api/sign-in", "POST /api/sign-in/enroll", "POST /api/backup-codes", "POST /api/password"]);
 // The provider returns here, or to a shared relay that forwards `code` and `state` here (docs/design/access.md).
 const OIDC_CALLBACK = "/auth/oidc/callback";
 const Str = z.string().min(1);
@@ -125,6 +133,59 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       },
     },
     {
+      // A new account's first authenticator (a member the owner added): the answer's otpauth URI goes into an
+      // authenticator app, and the first sign-in with its code confirms it. Refused once one is confirmed, and limited as
+      // sign-in is.
+      method: "POST",
+      path: "/api/sign-in/enroll",
+      auth: "none",
+      raw: async (req) => {
+        const b = await bodyOf(req, EnrollInput);
+        if (!b) return bad();
+        const r = await d.identity.enrollTotp(b);
+        return "kind" in r ? answer(401, { code: r.code, why: r.why }) : answer(200, Enrolled.parse(r));
+      },
+    },
+    {
+      // The committed policy is read again, as for backup codes: a switch to OIDC closes this at once.
+      method: "POST",
+      path: "/api/password",
+      auth: "session",
+      raw: async (req, { ws, user }) => {
+        const b = await bodyOf(req, PasswordChange);
+        if (!b || !user) return bad();
+        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return answer(OIDC_ONLY.status, { code: OIDC_ONLY.code, why: OIDC_ONLY.why });
+        const r = await d.identity.changePassword(req.headers.get("cookie") ?? "", user, b);
+        if ("kind" in r) return answer(r.code === "weak_password" ? 400 : 401, { code: r.code, why: r.why });
+        return answer(200, { ok: true }, setCookies(r.cookie));
+      },
+    },
+    route({
+      method: "GET",
+      path: "/api/people",
+      auth: "session",
+      input: NoInput,
+      output: People,
+      handle: async ({ ws, user }) => {
+        if (!user) return refuse("not_owner", "sign in");
+        const { rows } = await d.store.pool.query("select id, email, name, role, disabled_at is not null as disabled from core.users where workspace_id = $1 order by role desc, created_at", [ws]);
+        return { people: rows };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/people",
+      auth: "session",
+      input: PersonAdd,
+      output: PersonAdded,
+      // The board's session is the owner's (the gate admits no other role), so only the owner adds people.
+      handle: async ({ ws, user, input }) => {
+        if (!user) return refuse("not_owner", "sign in");
+        const id = await d.identity.signUp(ws, input, "member");
+        return typeof id === "string" ? { id } : id;
+      },
+    }),
+    {
       method: "POST",
       path: "/api/sign-out",
       auth: "session",
@@ -143,7 +204,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       handle: async ({ ws, user }) => {
         const { rows } = await d.store.pool.query("select name, role from core.users where id = $1", [user]);
         // Every session the core holds is ready: TOTP confirmed at sign-in, or the OIDC provider's second factor.
-        return { user, name: rows[0]?.name, role: rows[0]?.role, ready: true, login: oidcMode(ws) ? "oidc" : "password" };
+        return { user, name: rows[0]?.name, role: rows[0]?.role, ready: true, login: oidcMode(ws) ? "oidc" : "password", build: d.build ?? "" };
       },
     }),
     route({
@@ -152,7 +213,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       auth: "session",
       input: NoInput,
       output: Sessions,
-      handle: async ({ user }) => (user ? { sessions: await d.identity.sessions(user) } : refuse("not_owner", "sign in")),
+      handle: async ({ user, req }) => (user ? { sessions: await d.identity.sessions(user, req.headers.get("cookie") ?? "") } : refuse("not_owner", "sign in")),
     }),
     route({
       method: "DELETE",

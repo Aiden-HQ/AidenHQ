@@ -9,6 +9,7 @@ export {
   envelopeUsd,
   isEnvelope,
   modelStep,
+  openTaskSpend,
   PolicyRefused,
   reconcileSpend,
   releaseChild,

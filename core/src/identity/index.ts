@@ -154,7 +154,8 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
   };
 
   return {
-    async signUpOwner(ws: WorkspaceId, b: { email: string; name: string; password: string }): Promise<UserId | Refusal> {
+    // The workspace's one owner at first run, or a member the owner adds; each enrols an authenticator before signing in.
+    async signUp(ws: WorkspaceId, b: { email: string; name: string; password: string }, role: "owner" | "member" = "owner"): Promise<UserId | Refusal> {
       const ctx = await auth.$context;
       if (!z.email().safeParse(b.email).success) return refuse("invalid_email", "that is not an email address");
       const { minPasswordLength: min, maxPasswordLength: max } = ctx.password.config;
@@ -162,7 +163,7 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       const hash = await ctx.password.hash(b.password);
       try {
         return await store.tx(async (tx) => {
-          const { rows } = await tx.query("insert into core.users (workspace_id, email, name, role) values ($1, $2, $3, 'owner') returning id", [ws, b.email.toLowerCase(), b.name]);
+          const { rows } = await tx.query("insert into core.users (workspace_id, email, name, role) values ($1, $2, $3, $4) returning id", [ws, b.email.toLowerCase(), b.name, role]);
           const id = UserId.parse(rows[0]?.id);
           await tx.query(`insert into auth.account ("accountId", "providerId", "userId", password, "updatedAt") values ($1::text, 'credential', $1::uuid, $2, now())`, [id, hash]);
           return id;
@@ -214,13 +215,15 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       await signOut(cookie);
     },
 
-    async sessions(user: UserId): Promise<{ id: string; created: string; seen: string; expires: string; agent: string | null }[]> {
+    // `cookie`: the request's own, whose session is marked current.
+    async sessions(user: UserId, cookie = ""): Promise<{ id: string; created: string; seen: string; expires: string; agent: string | null; current: boolean }[]> {
+      const mine = cookie ? await auth.api.getSession({ headers: new Headers({ cookie }) }).catch(refused) : undefined;
       const { rows } = await store.pool.query(
           `select id, "createdAt" as created, "updatedAt" as seen, "expiresAt" as expires, "userAgent" as agent from auth.session
            where "userId" = $1 and "expiresAt" > now() order by "createdAt"`,
           [user],
         );
-      return rows.map((r) => SessionRow.parse(r)).map((r) => ({ id: r.id, created: r.created.toISOString(), seen: r.seen.toISOString(), expires: r.expires.toISOString(), agent: r.agent }));
+      return rows.map((r) => SessionRow.parse(r)).map((r) => ({ id: r.id, created: r.created.toISOString(), seen: r.seen.toISOString(), expires: r.expires.toISOString(), agent: r.agent, current: r.id === mine?.session.id }));
     },
 
     // Better Auth keeps no cookie cache here, so a deleted row ends that session on its next request.
@@ -235,6 +238,22 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       const r = await auth.api.generateBackupCodes({ body: { password }, headers: new Headers({ cookie }) }).catch(refused);
       if (!r) return refuse("invalid_credentials", "the password is wrong");
       return { codes: z.object({ backupCodes: z.array(z.string()) }).parse(r).backupCodes };
+    },
+
+    // A new password needs the current one (wrong tries count toward the account's limit, as sign-in's do) and ends every
+    // other session of the account; the answer is the new session's cookie, which replaces this one.
+    async changePassword(cookie: string, user: UserId, b: { current: string; password: string }): Promise<{ cookie: string } | Refusal> {
+      const { rows } = await store.pool.query("select email from core.users where id = $1", [user]);
+      const key = z.string().parse(rows[0]?.email);
+      const { minPasswordLength: min, maxPasswordLength: max } = (await auth.$context).password.config;
+      if (b.password.length < min || b.password.length > max) return refuse("weak_password", `the password must be ${min} to ${max} characters`);
+      return serial(key, refuse("invalid_credentials", "the password is wrong"), async () => {
+        if (!(await begin(key, b.current))) return refuse("invalid_credentials", "the password is wrong");
+        const r = await auth.api.changePassword({ body: { currentPassword: b.current, newPassword: b.password, revokeOtherSessions: true }, headers: new Headers({ cookie }), returnHeaders: true }).catch(refused);
+        if (!r) return refuse("invalid_credentials", "the password is wrong");
+        fails.delete(key);
+        return { cookie: cookiesOf(r.headers) };
+      });
     },
 
     // The owner the OIDC provider vouched for (issuer and subject already matched to the settings): a Better Auth
