@@ -50,13 +50,13 @@ const GM = "/gmail/v1/users/me";
 const mime = (raw: string) => Buffer.from(raw, "base64url").toString("utf8");
 
 // Each write tool is tagged destructive, so the kernel files every call as a write record at floor 1 (the AI reviewer decides
-// before it runs; kernel/src/writes.ts fileTool), and is granted only by name. gmail_label is unreviewed (Tier 0).
+// before it runs; kernel/src/writes.ts fileTool), and is granted only by name. gmail_label and gmail_mark_read are unreviewed (Tier 0).
 describe("module.yaml: the write tools are reviewed records", () => {
   const yaml = readFileSync(join(import.meta.dirname, "../../../module.yaml"), "utf8");
   const list = (tag: string) => (new RegExp(`^\\s+${tag}: \\[([^\\]]*)\\]`, "m").exec(yaml)?.[1] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  it("tags every calendar, Gmail, Docs, Sheets and Slides write destructive, and only gmail_label unreviewed", () => {
+  it("tags every calendar, Gmail, Docs, Sheets and Slides write destructive, and only gmail_label and gmail_mark_read unreviewed", () => {
     expect(list("destructive").sort()).toEqual(["calendar_create_event", "calendar_delete_event", "calendar_respond", "calendar_update_event", "docs_write", "drive_create_file", "gmail_archive", "gmail_draft", "gmail_label", "gmail_mark_read", "gmail_send", "gmail_trash", "gmail_untrash", "sheets_share", "sheets_write", "slides_write"]);
-    expect(list("unreviewed")).toEqual(["gmail_label"]);
+    expect(list("unreviewed")).toEqual(["gmail_label", "gmail_mark_read"]);
     expect(list("write")).toEqual([]);
   });
 });
