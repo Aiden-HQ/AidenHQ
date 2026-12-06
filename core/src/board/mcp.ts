@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { AgentState, Bucket, DecisionState, Lane, Priority, SettingsSave, WriteState } from "./contract.ts";
+import { AgentState, Bucket, DecisionState, Explanation, Lane, Priority, SettingsSave, WriteState } from "./contract.ts";
 import { refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { FENCE_CLOSE, FENCE_OPEN } from "../loop/index.ts";
 import { scheduleProblem, Subject, type Settings } from "../settings/index.ts";
@@ -89,7 +89,7 @@ const VALID = new Map<string, Valid>([
   ...["agent", "assignee", "filedBy"].map((k): [string, Valid] => [k, any(agentKey, uuid)]),
   ["key", any(agentKey, uuid, settingKey)],
   ["field", oneOf(...FIELDS)],
-  ...["cut", "part"].map((k): [string, Valid] => [k, any(uuid, oneOf("description"))]),
+  ...["cut", "part"].map((k): [string, Valid] => [k, any(uuid, oneOf("description", "args", "rendered"))]),
   ...["link", "connect_link", "add_connection"].map((k): [string, Valid] => [k, link]),
   ["position", re(/^\d{1,18}$/)],
   ["next_cursor", re(/^\d{1,9}$/)],
@@ -169,13 +169,26 @@ const cursorIn = { cursor: z.string().regex(/^\d{1,9}$/).optional().describe("ne
 const TaskRefIn = z.string().regex(/^(?:T-\d{1,12}|[0-9a-f-]{36})$/i).describe("A task id or identifier, like T-12");
 const Day = z.iso.date();
 const Recurring = z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60) }).describe("A cron line (no more often than every 15 minutes) and its IANA timezone");
-// A reply's budget (R:design.small-replies): each long text's preview, the thread's share, and one part read in full.
+// A reply's budget (R:design.small-replies): each long text's preview, a list's or thread's share, and one part read in full.
 const PREVIEW_CHARS = 1500;
 const THREAD_CHARS = 5000;
 const PART_CHARS = 6000;
+// Up to `limit` items from `cursor`, fewer once they pass the list's share; at least one, so the cursor always moves.
 const page = <T>(all: T[], cursor: string | undefined, limit: number) => {
   const at = Number(cursor ?? 0);
-  return { items: all.slice(at, at + limit), next_cursor: at + limit < all.length ? String(at + limit) : null };
+  const items: T[] = [];
+  let size = 0;
+  for (const x of all.slice(at, at + limit)) {
+    size += JSON.stringify(x).length;
+    if (items.length > 0 && size > THREAD_CHARS) break;
+    items.push(x);
+  }
+  return { items, next_cursor: at + items.length < all.length ? String(at + items.length) : null };
+};
+// One text read in parts.
+const partOf = (name: string, text: string, offset: number): ToolOut => {
+  const end = offset + PART_CHARS;
+  return { text: `${name}: characters ${offset} to ${Math.min(end, text.length)} of ${text.length}.`, data: { part: name, text: text.slice(offset, end), next_offset: end < text.length ? end : null } };
 };
 // The newest `limit` of a chronological list, ending `cursor` from its end.
 const newest = <T>(all: T[], cursor: string | undefined, limit: number) => {
@@ -318,9 +331,7 @@ function boardTools(): OwnerTool[] {
         const description = z.string().catch("").parse(task.description);
         if (a.part !== undefined) {
           const text = a.part === "description" ? description : comments.find((x) => x.id === a.part)?.body;
-          if (text === undefined) return refuse("not_found", "no such part of this task");
-          const end = a.offset + PART_CHARS;
-          return { text: `${task.identifier}: characters ${a.offset} to ${Math.min(end, text.length)} of ${text.length}.`, data: { part: a.part, text: text.slice(a.offset, end), next_offset: end < text.length ? end : null } };
+          return text === undefined ? refuse("not_found", "no such part of this task") : partOf(a.part, text, a.offset);
         }
         // Long texts are cut to a preview and the thread is trimmed from its oldest end, so the reply stays small.
         const cut: string[] = [];
@@ -444,18 +455,26 @@ function boardTools(): OwnerTool[] {
     }),
     ownerTool({
       name: "approvals",
-      description: "Writes and their decisions: pending ones by default, or `recent` outcomes. Each pending decision carries its id and digest (pass both to decide). With `id` (a write's id), its explanation: who decides, why, the exact request and its digest; a request marked `partial` reads whole with `full`.",
-      input: z.object({ state: z.enum(["pending", "recent"]).default("pending"), id: z.uuid().optional(), full: z.boolean().default(false), limit: z.number().int().min(1).max(200).default(50) }),
+      description: "Writes and their decisions: pending ones by default, or `recent` outcomes. Each pending decision carries its id and digest (pass both to decide). With `id` (a write's id), its explanation: who decides, why, the exact request and its digest; a request marked `partial` reads whole with `part` (args or rendered) and `offset`.",
+      input: z.object({
+        state: z.enum(["pending", "recent"]).default("pending"),
+        id: z.uuid().optional(),
+        part: z.enum(["args", "rendered"]).optional(),
+        offset: z.number().int().min(0).default(0),
+        ...cursorIn,
+      }),
       access: "read",
       async run(c, a) {
         if (a.id) {
-          const r = await c.call("GET", "/api/writes/:id", { params: { id: a.id }, input: { full: String(a.full) } });
-          return fail(r) ? r : { text: `Write ${a.id}.`, data: { explanation: r } };
+          const r = await c.call("GET", "/api/writes/:id", { params: { id: a.id }, input: a.part ? { full: "true" } : {} });
+          if (fail(r) || !a.part) return fail(r) ? r : { text: `Write ${a.id}.`, data: { explanation: r } };
+          const text = Explanation.parse(r).request[a.part]?.text;
+          return text === undefined ? refuse("not_found", "this write has no rendered request") : partOf(a.part, text, a.offset);
         }
-        const r = await c.call("GET", "/api/writes", { input: { pending: a.state === "pending" ? "true" : "false", limit: String(a.limit) } });
+        const r = await c.call("GET", "/api/writes", { input: { pending: a.state === "pending" ? "true" : "false", limit: "200" } });
         if (fail(r)) return r;
-        const rows = z.object({ rows: z.array(Obj) }).parse(r).rows;
-        return { text: `${rows.length} ${a.state === "pending" ? "pending" : "recent"} writes.`, data: { approvals: rows } };
+        const p = page(z.object({ rows: z.array(Obj) }).parse(r).rows, a.cursor, a.limit);
+        return { text: `${p.items.length} ${a.state === "pending" ? "pending" : "recent"} writes.`, data: { approvals: p.items, next_cursor: p.next_cursor } };
       },
     }),
     ownerTool({

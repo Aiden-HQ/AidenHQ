@@ -542,7 +542,7 @@ test("a merge locks both tasks in one order, never the source first", async () =
   await holder.query("begin");
   await holder.query("select 1 from core.tasks where id = $1 for no key update", [lo]);
   const merging = x.call("POST", "/api/tasks/:id/merge", { params: { id: hi ?? "" }, input: { into: lo } });
-  await until("the merge waiting on the lower task", async () => (await x.db.owner.pool.query("select 1 from pg_stat_activity where wait_event_type = 'Lock' and query like '%core.tasks%'")).rowCount === 1);
+  await until("the merge waiting on the lower task", async () => ((await x.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%core.tasks%'")).rowCount ?? 0) > 0);
   // While it waits, it holds nothing on the higher task, so the opposite merge can take both in turn.
   const probe = await x.db.owner.pool.connect();
   await probe.query("begin");

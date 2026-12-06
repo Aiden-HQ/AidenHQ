@@ -168,7 +168,7 @@ test("each ported tool matches its route", async () => {
   expect(await x.data("get_task", { id: mine.identifier })).toEqual({ task, thread: comments, next_cursor: null });
   expect(await x.data("fleet")).toEqual(await x.direct("GET", "/api/agents"));
   expect(await x.data("fleet", { agent: "helper" })).toEqual(await x.direct("GET", "/api/agents/:key", { params: { key: "helper" } }));
-  expect(await x.data("approvals")).toEqual({ approvals: Obj.parse(await x.direct("GET", "/api/writes", { input: { pending: "true" } })).rows });
+  expect(await x.data("approvals")).toEqual({ approvals: Obj.parse(await x.direct("GET", "/api/writes", { input: { pending: "true" } })).rows, next_cursor: null });
   expect(steady(await x.data("costs"))).toEqual(steady(await x.direct("GET", "/api/costs")));
   expect(await x.data("modules")).toEqual({ modules: await f.ports.modules?.list(x.w.ws) });
   expect(await x.data("modules", { name: "kit" })).toMatchObject({ module: { name: "kit" }, settings: await x.direct("GET", "/api/settings", { input: { scope: "kit" } }) });
@@ -228,6 +228,22 @@ test("decide through the owner MCP decides the card as the route does", async ()
   expect(out).toMatchObject({ outcomes: [{ id: d.id, ok: true, state: "approved" }, { id: d.id, ok: false }] });
   expect(unfence(out)).toMatchObject({ outcomes: [{}, { code: "not_pending" }] });
   expect((await x.w.q("select state, decided_by, via from core.decisions where id = $1", [d.id]))[0]).toMatchObject({ state: "approved", decided_by: { user: x.user }, via: "mcp" });
+  // The card reads back through approvals with the channel it was decided on.
+  expect(unfence((await x.tool("approvals", { state: "recent" })).structuredContent)).toMatchObject({ approvals: [{ decision: { id: d.id, state: "approved" }, via: "mcp" }] });
+  // A long request is previewed, marked partial, and reads whole in parts.
+  const write = pending.approvals[0]?.id ?? "";
+  const long = "y".repeat(9000);
+  await x.w.q("update core.writes set args = $2 where id = $1", [write, JSON.stringify({ text: long })]);
+  const preview = await x.tool("approvals", { id: write });
+  expect(JSON.stringify(preview.structuredContent).length).toBeLessThan(8000);
+  expect(preview.structuredContent).toMatchObject({ explanation: { request: { partial: true } } });
+  let text = "";
+  for (let offset: number | null = 0; offset !== null; ) {
+    const p = z.object({ text: z.string(), next_offset: z.number().nullable() }).parse(unfence((await x.tool("approvals", { id: write, part: "args", offset })).structuredContent));
+    text += p.text;
+    offset = p.next_offset;
+  }
+  expect(JSON.parse(text)).toEqual({ text: long });
 });
 
 test("untrusted text comes back fenced", async () => {
@@ -298,6 +314,21 @@ test("get_task stays small for long texts, and every cut text and older comment 
   expect(await read("description")).toBe(long("d"));
   const newest = r.thread.at(-1);
   expect(await read(newest?.id ?? "")).toBe(long("l"));
+});
+
+test("a long list pages by size as well as count", async () => {
+  const x = await setup();
+  for (let i = 0; i < 60; i++) await x.direct("POST", "/api/tasks", { input: { title: `${String(i).padStart(2, "0")} ${"t".repeat(190)}`, assignee: "me", bucket: "today" } });
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  do {
+    const r = await x.tool("tasks", { limit: 100, ...(cursor ? { cursor } : {}) });
+    expect(JSON.stringify(r.structuredContent).length).toBeLessThan(8000);
+    const p = z.object({ tasks: z.array(z.object({ id: z.string() }).loose()), next_cursor: z.string().nullable() }).parse(unfence(r.structuredContent));
+    for (const t of p.tasks) seen.add(t.id);
+    cursor = p.next_cursor;
+  } while (cursor);
+  expect(seen.size).toBe(60);
 });
 
 test("change_settings through MCP is the owner's own save, and a stale base is refused", async () => {

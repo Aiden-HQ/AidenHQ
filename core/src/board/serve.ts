@@ -13,10 +13,13 @@ export type BoardHttpDeps = Omit<AuthDeps, "origin"> & {
 
 // A task attachment: 25 MiB decoded, sent base64 inside JSON (4/3 of it, plus the fields).
 const UPLOADS = { path: /^\/api\/tasks\/[^/]+\/attachments$/, maxBytes: 34 * 1024 * 1024 };
-// Above their own deadlines: `ask` waits up to 50 s and a page's tool 60 s (through /mcp or the page route).
+// Above their own deadlines: `ask` waits up to 50 s and a page's tool 60 s (through /mcp or the page route), a search's
+// query embedding 30 s, and the OIDC provider's discovery and code exchange openid-client's 30 s.
 const SLOW = [
   { path: /^\/mcp$/, seconds: 90 },
   { path: /^\/api\/pages\//, seconds: 90 },
+  { path: /^\/api\/search$/, seconds: 45 },
+  { path: /^\/(?:api\/sign-in\/oidc|auth\/oidc\/callback)$/, seconds: 45 },
 ];
 
 /** The kernel's one listener serving the Board: the web, the API, the owner MCP's OAuth server and the sign-in callbacks. */

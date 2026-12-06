@@ -295,6 +295,7 @@ test("an existing OIDC owner signs in", async () => {
   const riskOnly = await attempt();
   expect([riskOnly.r.status, session(riskOnly.r)]).toEqual([403, []]);
   // An assurance profile or a bare level beside a password-only login is no evidence of a second factor.
+  issuer.next.amr = ["pwd"];
   for (const acr of ["urn:mace:incommon:iap:silver", "urn:mace:incommon:iap:bronze", 2, "aal2"]) {
     issuer.next.acr = acr;
     const assured = await attempt();
