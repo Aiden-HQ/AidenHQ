@@ -134,6 +134,10 @@
       "source": "./hubspot"
     },
     {
+      "name": "microsoft",
+      "source": "./microsoft"
+    },
+    {
       "name": "jira",
       "source": "./jira"
     },
