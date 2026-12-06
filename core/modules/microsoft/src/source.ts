@@ -18,7 +18,7 @@ const TEXT_MAX = 2000;
 const FOLDERS = ["inbox", "sentitems"] as const;
 type Folder = (typeof FOLDERS)[number];
 
-export const microsoftDecl: SourceDecl = { name: "microsoft", tables: [], cursor: "token", overlapMs: 10 * 60_000, historyDays: 0, everyMs: 20_000 };
+const microsoftDecl: SourceDecl = { name: "microsoft", tables: [], cursor: "token", overlapMs: 10 * 60_000, historyDays: 0, everyMs: 20_000 };
 
 // Mail is read every 20 s and needed by Intake; OneDrive every minute and only by what an app or the bulk setting asks for.
 const scopes: ScopeDecl[] = [
@@ -78,6 +78,7 @@ export function microsoftSource({ http, now }: Deps): SourceImpl {
   async function get<T>(path: string): Promise<T> {
     const url = path.startsWith("https://") ? path : `${GRAPH}${path}`;
     const res = await http({ url, headers: { accept: "application/json", prefer: PREFER }, credential: true });
+    // as: the caller names the vendor's documented shape; the kernel parses every item this produces before using it
     if (res.status >= 200 && res.status < 300) return JSON.parse(res.body) as T;
     let body: { error?: { message?: string; code?: string } } = {};
     try {

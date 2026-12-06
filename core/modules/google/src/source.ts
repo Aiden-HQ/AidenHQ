@@ -43,6 +43,7 @@ function getter(http: Http) {
     const u = new URL(url);
     for (const [k, v] of Object.entries(params)) if (v !== undefined) u.searchParams.set(k, String(v));
     const res = await http({ url: u.toString(), credential: true });
+    // as: the caller names the vendor's documented shape; the kernel parses every item this produces before using it
     if (res.status >= 200 && res.status < 300) return JSON.parse(res.body) as T;
     const retry = Number(res.headers["retry-after"]);
     if (res.status === 429 || (res.status === 403 && /rateLimitExceeded|quotaExceeded/i.test(res.body))) throw new Vendor(429, "rate limited", Number.isFinite(retry) ? retry * 1000 : undefined);
@@ -66,7 +67,7 @@ const isoSecond = (ms: number) => iso(ms).replace(/\.\d{3}Z$/, "Z");
 const gmailLink = (thread: string, account: string) => `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#all/${encodeURIComponent(thread)}`;
 const gmailScope: ScopeDecl = { scope: "mail", retire: "keep", requiredBy: ["intake", "aria"] };
 
-export const gmailDecl: SourceDecl = { name: "gmail", tables: [], cursor: "token", overlapMs: 120_000, historyDays: 0, everyMs: 20_000 };
+const gmailDecl: SourceDecl = { name: "gmail", tables: [], cursor: "token", overlapMs: 120_000, historyDays: 0, everyMs: 20_000 };
 
 type GmailHistory = {
   history?: { id: string; messagesAdded?: { message: GmailRef }[]; labelsAdded?: { message: GmailRef; labelIds?: string[] }[]; labelsRemoved?: { message: GmailRef; labelIds?: string[] }[] }[];

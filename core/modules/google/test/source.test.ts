@@ -135,7 +135,7 @@ test("drive: same input, same events and rows as legacy", () =>
       await until("history ends", async () => (await s.scope("docs", "drive")).state === "live" && (await s.scope("docs", "drive")).live_run === null);
       const golden = legacy("drive-live");
       expect(await keys(s)).toEqual(golden.events);
-      expect((await s.w.q("select source, doc_id from src_docs.doc order by doc_id")).map((r) => [r.source, r.doc_id])).toEqual(golden.rows?.doc);
+      expect((await s.w.q("select source, doc_id from src_docs.doc order by doc_id")).map((r) => [r.source, r.doc_id])).toEqual(golden.rows?.doc ?? []);
     },
     { bulk: true },
   ), 30_000);
