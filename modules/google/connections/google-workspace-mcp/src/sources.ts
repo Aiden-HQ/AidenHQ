@@ -30,6 +30,13 @@ function isDocumentRefusal(err: unknown): boolean {
 const SHARED_FIELD = /^(model|reasoning|reasoning\.effort|effort|instructions|tools|text|stream|store|include|max_output_tokens|schema|temperature|top_p|service_tier|metadata|user|parallel_tool_calls)$/;
 const SUMMARISABLE = ["application/vnd.google-apps.document", "application/vnd.google-apps.presentation"];
 
+/** A connect-level failure: the warehouse is not deployed (or not up) yet; SourceStore itself backs off and warns once. */
+const UNREACHABLE = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"]);
+const isUnreachable = (err: unknown) => {
+  const code = err && typeof err === "object" && "code" in err ? err.code : undefined;
+  return typeof code === "string" && UNREACHABLE.has(code);
+};
+
 const DOC: Table = {
   name: "doc",
   key: ["source", "doc_id"],
@@ -82,8 +89,10 @@ const FOLDER = "application/vnd.google-apps.folder";
  */
 export function docsSink(store: SourceStore, drive: Pick<Drive, "modifiedSince">, log?: Logger) {
   let relisted = 0, baselined = false;
-  const sink = async (files: DriveFile[], rebaseline: boolean, now = Date.now()): Promise<number> => {
-    if (!files.length && !rebaseline && baselined && now - relisted < RELIST_MINUTES * 60_000) return 0;
+  /** Writes the files a poll carries. Resolves `false` only when the warehouse was unreachable and nothing landed, so the caller
+   * keeps its Drive token and reads the same changes again; `SourceStore` owns the retry, so every later poll still reaches it. */
+  const sink = async (files: DriveFile[], rebaseline: boolean, now = Date.now()): Promise<boolean> => {
+    if (!files.length && !rebaseline && baselined && now - relisted < RELIST_MINUTES * 60_000) return true;
     return store.run("docs", "drive", async () => {
       await store.migrate(DDL);
       const st = await store.scope("drive");
@@ -112,10 +121,22 @@ export function docsSink(store: SourceStore, drive: Pick<Drive, "modifiedSince">
       await store.saveScope("drive", null, true);
       baselined = true;
       return written;
+    }).then(() => true, (err: unknown) => {
+      if (!isUnreachable(err)) throw err;
+      // No state: the rows and the scope did not land, so the caller's token stays put and the next poll reads the same changes.
+      return false;
     });
   };
-  /** The page token the warehouse's own sync (before this reader took over) saved: the reader starts from it once, so the changes since the last warehouse pass are not skipped. */
-  const cursor = async (): Promise<string | null> => (await store.migrate(DDL), (await store.scope("drive")).cursor);
+  /** The page token the warehouse's own sync (before this reader took over) saved: the reader starts from it once, so the changes since the last warehouse pass are not skipped. `undefined` while the warehouse is unreachable: that is not a confirmed first poll. */
+  const cursor = async (): Promise<string | null | undefined> => {
+    try {
+      await store.migrate(DDL);
+      return (await store.scope("drive")).cursor;
+    } catch (err) {
+      if (!isUnreachable(err)) throw err;
+      return undefined;
+    }
+  };
   return { sync: sink, cursor };
 }
 
