@@ -346,7 +346,7 @@ On the old host:
    copies section 0 kept:
 
    ```sh
-   cd ~/aidenhq
+   cd ~/aidenhq || exit
    set -a; . ./.env; set +a
    dumps="${AIDENHQ_DATA_DIR:-data}/dumps"
    ops/warehouse-dump.sh take "$dumps/migration-warehouse-final-$(date -u +%Y%m%dT%H%M%SZ)-$$.dump"
