@@ -14,3 +14,16 @@ export const signText = (template: string, agent: string, text: string) => {
   const t = text.trimEnd();
   return endsSigned(sig, t) ? t : `${t}\n\n${sig}`;
 };
+
+// Text as a person reads it: markdown and Slack links down to their labels, whitespace folded (an echo comes back in the
+// source's own markup).
+const plain = (s: string) => s.replace(/\[([^\]]*)\]\([^)\s]*\)/g, "$1").replace(/<[^|>\s]+\|([^>]*)>/g, "$1").replace(/\s+/g, " ").trim();
+const lastLine = (t: string) => t.slice(t.lastIndexOf("\n") + 1);
+
+/** Whether `text` came back ending with the signature of one of `names`: as its own footer, or in the source's markup. */
+export const echoSigned = (template: string, text: string, names: string[]) =>
+  names.some((n) => {
+    const sig = agentSignature(template, n);
+    if (!n || !sig) return false;
+    return endsSigned(sig, text) || (plain(text).endsWith(plain(sig)) && !/^\s*>/.test(lastLine(text.trimEnd())));
+  });

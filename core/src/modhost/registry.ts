@@ -11,6 +11,7 @@ import { buildModule } from "./bundle.ts";
 import type { LoadedModule } from "./module.ts";
 
 export type { LoadedModule } from "./module.ts";
+import { retractApps, writeApps } from "./apps.ts";
 import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, seedGrants, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 
@@ -227,6 +228,8 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     const stale = await tx.query("delete from core.connections where workspace_id = $1 and module = $2 and not (name = any($3)) returning name", [ws, m.name, names]);
     if (stale.rows.length) await tx.query("delete from core.tools where workspace_id = $1 and connection = any($2)", [ws, stale.rows.map((r) => String(r.name))]);
     await loadDeclarations({ tx, ws, all: new Map([...o.all, [m.name, m]]), admitted: new Map([...o.admitted, [m.name, m]]), settled: o.settled }, m, o);
+    const appTaken = await writeApps(tx, ws, m);
+    if (appTaken) throw new DeclRefused(appTaken);
     return { ok: true };
   });
 }
@@ -261,6 +264,7 @@ async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: T
     await tx.query("update core.connections set status = 'problem', problem = $3 where workspace_id = $1 and module = $2 and status <> 'disabled'", [ws, name, `module refused: ${why}`.slice(0, 2000)]);
     await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
     await retractDeclarations(tx, ws, name);
+    await retractApps(tx, ws, name);
   });
 }
 

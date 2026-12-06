@@ -55,17 +55,18 @@ export async function append(tx: Tx, ws: WorkspaceId, e: NewEvent): Promise<{ po
   return { position };
 }
 
-export async function read(tx: Tx, ws: WorkspaceId, after: bigint, o: { kinds?: string[]; sources?: string[]; limit: number }): Promise<{ rows: Logged[]; gap: boolean; prunedThrough: bigint }> {
+export async function read(tx: Tx, ws: WorkspaceId, after: bigint, o: { kinds?: string[]; sources?: string[]; limit: number; through?: bigint }): Promise<{ rows: Logged[]; gap: boolean; prunedThrough: bigint }> {
   // One statement, so the page and the prune watermark share a snapshot and a concurrent prune can't hide a gap.
   const { rows } = await tx.query(
     `select h.pruned_through, l.* from (select coalesce((select pruned_through from events.heads where workspace_id = $1), 0) as pruned_through) h
      left join lateral (
        select position, source, source_id as "sourceId", kind, actor, task_id as "taskId", body, at from events.log
        where workspace_id = $1 and position > $2 and ($3::text[] is null or kind = any($3)) and ($4::text[] is null or source = any($4))
+         and ($6::bigint is null or position <= $6)
        order by position limit $5
      ) l on true
      order by l.position`,
-    [ws, after.toString(), o.kinds ?? null, o.sources ?? null, o.limit],
+    [ws, after.toString(), o.kinds ?? null, o.sources ?? null, o.limit, o.through?.toString() ?? null],
   );
   const prunedThrough = Head.shape.pruned_through.parse(rows[0]?.pruned_through ?? 0);
   // On a gap a reader may resume from prunedThrough: everything at or below it is gone.

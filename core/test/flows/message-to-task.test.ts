@@ -49,9 +49,10 @@ test("captured slack message becomes a task", async () => {
   expect(run?.state).toBe("done");
   expect(await w.steps(run?.id)).toEqual(["admitted", "inputs", "createTask:dispatch", "finish"]);
   expect(child.created_by.attempt).toBe(run?.id);
-  const sub = (await w.q("select position from core.subscriptions"))[0];
+  const sub = (await w.q("select position from core.subscriptions where owner_kind = 'agent'"))[0];
   const ev = (await w.q("select position from events.log where source = 'slack'"))[0];
-  expect(sub.position).toBe(ev.position);
+  // The checkpoint reaches the router's position, past the message.
+  expect(BigInt(sub.position)).toBeGreaterThanOrEqual(BigInt(ev.position));
 
   expect(await publish()).toEqual({ duplicate: true });
   await Bun.sleep(300);
