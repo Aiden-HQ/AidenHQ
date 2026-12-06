@@ -405,11 +405,16 @@ test("an app reaches its gate and Postgres by name and nothing else, and the gat
   const other = `${RUN}y`, name = `${RUN}w`, image = appImage(3), port = apps();
   const o = await port.start(other, 1, appSpec(image));
   const pgCore = sh("docker", ["inspect", "-f", `{{(index .NetworkSettings.Networks "${CORE_NET}").IPAddress}}`, PG]).trim();
-  const targets = ["postgres:5432", "gate:7000", `${pgCore}:5432`, o.address ?? ""];
+  // On Linux, computer-net.sh's rule also keeps the app off a host listener and the LAN.
+  const decoy = createServer((x) => x.end()).listen(0, "0.0.0.0");
+  await until("the decoy to listen", async () => decoy.listening || undefined);
+  const offHost = linux ? [`${GATEWAY}:${boundPort(decoy.address())}`, "10.0.0.1:80", "192.168.1.1:80"] : [];
+  const targets = ["postgres:5432", "gate:7000", `${pgCore}:5432`, o.address ?? "", ...offHost];
   await port.start(name, 1, appSpec(image, { env: { PROBE: targets.join(",") } }));
   await appLog(name, "connect ");
+  decoy.close();
   const line = (await port.logs(name)).split("\n").find((l) => l.startsWith("connect ")) ?? "";
-  expect(JSON.parse(line.slice(8))).toEqual({ [targets[0] ?? ""]: true, [targets[1] ?? ""]: true, [targets[2] ?? ""]: false, [targets[3] ?? ""]: false });
+  expect(JSON.parse(line.slice(8))).toEqual(Object.fromEntries(targets.map((t, i) => [t, i < 2])));
   const address = (await until("an address", async () => (await port.status(name))?.address ?? undefined)) ?? "";
   const fromGate = () => sh("docker", ["exec", GATE, "bun", "-e", `console.log((await fetch("http://${address}/health")).status)`]).trim();
   expect(fromGate()).toBe("200");

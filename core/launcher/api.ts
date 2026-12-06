@@ -10,7 +10,7 @@ import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { ensureAppNetwork, memberHosts, removeAppNetwork } from "./appnet.ts";
 import { appNetwork, appVolume, type Ctx, inDir, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
-import { type AppStatus, BuildResult, CheckpointManifest, CheckResult, containerName, PutRun, type RunResult, RunId, type RunView } from "./protocol.ts";
+import { type AppSpec, type AppStatus, BuildResult, CheckpointManifest, CheckResult, containerName, PutRun, type RunResult, RunId, type RunView } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 
 class Problem extends Error {
@@ -123,7 +123,15 @@ export function controlServer(cfg: Config, runtime: string) {
       const same = have.find((b) => b.gen === gen);
       // A container that never started (the launch was cut off) is removed and run again.
       if (same && same.state !== "created") return view(same);
-      for (const b of have) await removeBox(b.name);
+      // A running app keeps serving until its replacement's image, network, volume and secrets are ready.
+      const app = spec.kind === "app" ? await prepareApp(id, gen, spec) : undefined;
+      // A generation that will not go never runs beside the next (an app's would share its volume). An app is stopped
+      // first, so it can flush its writes.
+      for (const b of have) {
+        if (b.kind === "app") await docker(["stop", "-t", "10", b.name], { timeoutMs: 30_000 });
+        const rm = await removeBox(b.name);
+        if (rm.exitCode !== 0 && !rm.stderr.includes("No such container")) throw new Problem(500, "docker_rm_failed", rm.stderr.trim());
+      }
       const out = freshOut(id, gen, spec.kind);
       if (spec.kind === "session") {
         const resume = spec.sessionJson.resumeFrom;
@@ -135,18 +143,8 @@ export function controlServer(cfg: Config, runtime: string) {
         mkdirSync(join(cfg.state, "env"), { recursive: true, mode: 0o700 });
         writeFileSync(envFile, Object.entries(sessionSecrets(spec.token)).map(([k, v]) => `${k}=${v}\n`).join(""), { mode: 0o600 });
       }
-      let hosts: string[] | undefined;
-      if (spec.kind === "app") {
-        const subnet = await ensureAppNetwork(appNetwork(id), id, cfg.apps.pool, cfg.apps.members);
-        hosts = memberHosts(subnet, cfg.apps.members);
-        writeSecrets(id, spec.secrets);
-        if (spec.stateful) {
-          const v = await docker(["volume", "create", appVolume(id)]);
-          if (v.exitCode !== 0) throw new Problem(500, "docker_volume_failed", v.stderr.trim());
-        }
-      }
       try {
-        const r = await docker(runArgs(id, gen, spec, { ...ctx(), ...(envFile ? { envFile } : {}), ...(hosts ? { hosts } : {}) }), { timeoutMs: RUN_MS });
+        const r = await docker(runArgs(id, gen, spec, { ...ctx(), ...(envFile ? { envFile } : {}), ...(app ? { hosts: app.hosts } : {}) }), { timeoutMs: RUN_MS });
         if (r.exitCode !== 0) {
           await removeBox(containerName(id, gen));
           throw new Problem(500, "docker_run_failed", r.stderr.trim());
@@ -158,18 +156,48 @@ export function controlServer(cfg: Config, runtime: string) {
       }
       const made = latest(await boxes(id));
       if (!made) throw new Problem(500, "docker_run_failed", "the container is gone");
+      if (app) for (const g of listConfined(join(runDir(cfg.state, id), "app"), "")) if (g !== `g${gen}`) rmSync(join(runDir(cfg.state, id), "app", g), { recursive: true, force: true });
       return view(made);
     });
   }
 
+  async function prepareApp(id: string, gen: number, spec: AppSpec) {
+    if ((await docker(["image", "inspect", spec.image])).exitCode !== 0) {
+      const p = await docker(["pull", spec.image], { timeoutMs: RUN_MS });
+      if (p.exitCode !== 0) throw new Problem(500, "docker_pull_failed", p.stderr.trim());
+    }
+    const subnet = await ensureAppNetwork(appNetwork(id), id, cfg.apps.pool, cfg.apps.members);
+    if (spec.stateful) {
+      const owner = await volumeOwner(id);
+      if (owner === undefined) {
+        const v = await docker(["volume", "create", "--label", `${EXTRA.app}=${id}`, appVolume(id)]);
+        if (v.exitCode !== 0) throw new Problem(500, "docker_volume_failed", v.stderr.trim());
+      } else if (owner !== id) throw new Problem(409, "volume_taken", `volume ${appVolume(id)} is not this app's`);
+    }
+    writeSecrets(id, gen, spec.secrets);
+    return { hosts: memberHosts(subnet, cfg.apps.members) };
+  }
+
+  // The run an app's volume belongs to (its label), or undefined when there is no such volume.
+  async function volumeOwner(id: string) {
+    const r = await docker(["volume", "inspect", "-f", "{{json .Labels}}", appVolume(id)]);
+    return r.exitCode === 0 ? (z.record(z.string(), z.string()).nullable().parse(JSON.parse(r.stdout)) ?? {})[EXTRA.app] ?? "" : undefined;
+  }
+
   // Readable by any uid in the box (the app runs as its image's user); on the host the run's 0700 `app` folder keeps them.
-  function writeSecrets(id: string, secrets: Record<string, string>) {
-    const dir = secretsDir(cfg.state, id);
-    mkdirSync(join(dir, ".."), { recursive: true, mode: 0o700 });
-    chmodSync(join(dir, ".."), 0o700);
+  // Modes are set after creation, whatever the launcher's umask.
+  function writeSecrets(id: string, gen: number, secrets: Record<string, string>) {
+    const top = join(runDir(cfg.state, id), "app"), dir = secretsDir(cfg.state, id, gen);
+    mkdirSync(top, { recursive: true });
+    chmodSync(top, 0o700);
     rmSync(dir, { recursive: true, force: true });
-    mkdirSync(dir, { mode: 0o755 });
-    for (const [k, v] of Object.entries(secrets)) writeFileSync(join(dir, k), v, { mode: 0o444 });
+    mkdirSync(dir, { recursive: true });
+    for (const [k, v] of Object.entries(secrets)) {
+      writeFileSync(join(dir, k), v);
+      chmodSync(join(dir, k), 0o444);
+    }
+    chmodSync(join(dir, ".."), 0o755);
+    chmodSync(dir, 0o755);
   }
 
   async function appStatus(b: Box): Promise<AppStatus> {
@@ -214,7 +242,7 @@ export function controlServer(cfg: Config, runtime: string) {
   }
 
   const logs = async (name: string) => {
-    const r = await docker(["logs", "--tail", "400", name]);
+    const r = await docker(["logs", "--tail", "400", name], { max: 64 * 1024 });
     return (r.stdout + r.stderr).slice(-64 * 1024);
   };
 
@@ -317,8 +345,10 @@ export function controlServer(cfg: Config, runtime: string) {
     // The folder, and an app's network and data, go only when no container of the run remains.
     if ((await boxes(id)).length === 0) {
       await removeAppNetwork(appNetwork(id));
-      const v = await docker(["volume", "rm", "-f", appVolume(id)]);
-      if (v.exitCode !== 0) throw new Problem(500, "docker_volume_failed", v.stderr.trim());
+      if ((await volumeOwner(id)) === id) {
+        const v = await docker(["volume", "rm", appVolume(id)]);
+        if (v.exitCode !== 0) throw new Problem(500, "docker_volume_failed", v.stderr.trim());
+      }
       rmSync(runDir(cfg.state, id), { recursive: true, force: true });
     }
     return { removed: some.map((b) => b.name) };

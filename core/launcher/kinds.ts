@@ -10,8 +10,9 @@ export const outRoot = (state: string, id: string) => join(runDir(state, id), "o
 export const outDir = (state: string, id: string, gen: number) => join(outRoot(state, id), `g${gen}`);
 export const inDir = (state: string, id: string) => join(runDir(state, id), "in");
 export const loginDir = (state: string) => join(state, "claude-login");
-// An app's secrets, rewritten at each generation and kept while it runs (its restart policy restarts it with them).
-export const secretsDir = (state: string, id: string) => join(runDir(state, id), "app", "secrets");
+// An app's secrets, one folder per generation, kept while it runs (its restart policy restarts it with them). The run's
+// `app` folder is 0700, so only the launcher and the box see them.
+export const secretsDir = (state: string, id: string, gen: number) => join(runDir(state, id), "app", `g${gen}`, "secrets");
 // An app's own network and volume, named from its run id so every generation shares them (appnet.ts makes the network).
 export const appNetwork = (id: string) => `aidenhq-${id}`;
 export const appVolume = (id: string) => `aidenhq-${id}-data`;
@@ -84,9 +85,11 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     // network's members (the gate, Postgres) are named by `hosts`.
     return [
       ...head(spec.limits, { user: null, network: appNetwork(id), shm: false, extra: { [EXTRA.port]: String(spec.port), [EXTRA.health]: spec.health } }), "--restart", "unless-stopped", "--cap-drop", "ALL",
+      // The local driver rotates by default, so an app that runs for months never fills the disk with its logs.
+      "--log-driver", "local",
       ...(c.hosts ?? []).flatMap((h) => ["--add-host", h]),
       ...Object.entries(spec.env).flatMap(([k, x]) => ["-e", `${k}=${x}`]),
-      ...v(resolv, `${secretsDir(c.state, id)}:/run/secrets:ro`, ...(spec.stateful ? [`${appVolume(id)}:/data`] : [])),
+      ...v(resolv, `${secretsDir(c.state, id, gen)}:/run/secrets:ro`, ...(spec.stateful ? [`${appVolume(id)}:/data`] : [])),
       spec.image,
     ];
   }

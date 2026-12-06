@@ -4,19 +4,21 @@ import { LABEL } from "./protocol.ts";
 
 export type Result = { exitCode: number | null; timedOut: boolean; stdout: string; stderr: string };
 
-export function exec(cmd: string, args: string[], o: { timeoutMs?: number } = {}): Promise<Result> {
+// `max` keeps only the last bytes of each stream, for output a box controls (its logs).
+export function exec(cmd: string, args: string[], o: { timeoutMs?: number; max?: number } = {}): Promise<Result> {
   return new Promise((resolve) => {
     const c = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "", timedOut = false;
     const t = setTimeout(() => ((timedOut = true), c.kill("SIGKILL")), o.timeoutMs ?? 60_000);
-    c.stdout.on("data", (d) => (stdout += d));
-    c.stderr.on("data", (d) => (stderr += d));
+    const keep = (s: string) => (o.max !== undefined && s.length > o.max ? s.slice(-o.max) : s);
+    c.stdout.on("data", (d) => (stdout = keep(stdout + d)));
+    c.stderr.on("data", (d) => (stderr = keep(stderr + d)));
     c.on("error", (e) => (clearTimeout(t), resolve({ exitCode: 1, timedOut: false, stdout, stderr: e.message })));
     c.on("close", (code) => (clearTimeout(t), resolve({ exitCode: timedOut ? null : code, timedOut, stdout, stderr })));
   });
 }
 
-export const docker = (args: string[], o: { timeoutMs?: number } = {}) => exec("docker", args, o);
+export const docker = (args: string[], o: { timeoutMs?: number; max?: number } = {}) => exec("docker", args, o);
 
 // The label names the launcher adds beside protocol.ts's: when a check or build must be killed, and what a build tags.
 // `app` marks an app's own network (appnet.ts); `port` and `health` are where an app's health is probed.

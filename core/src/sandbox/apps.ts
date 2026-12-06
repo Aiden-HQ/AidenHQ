@@ -18,6 +18,7 @@ export function launcherApps(o: { url: string; key: string }): AppPort {
       await call(`/runs/${appRunId(name)}`, { method: "PUT", body: JSON.stringify({ gen, spec: { kind: "app", ...spec } }) });
       const s = await status(name);
       if (!s) throw new Error(`app ${name} is gone right after its start`);
+      if (s.gen !== gen) throw new Error(`app ${name} is at generation ${s.gen}, not ${gen}`);
       return s;
     },
     async stop(name, gen, { remove = false } = {}) {
