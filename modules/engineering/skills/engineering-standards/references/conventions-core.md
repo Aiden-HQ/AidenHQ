@@ -71,6 +71,11 @@ cite them) for any change under `core/`.
 - **[R:core.writes-through-executor]** Module code never sends a mutating vendor request with a credential: a
   credentialed host request may use GET or HEAD, a declared read POST or a named GraphQL query document, and every
   mutation is planned and sent by the kernel's write executor. Enforced by: `core/test/flows/host-api.test.ts`.
+- **[R:core.module-powers]** Every module power is a declaration the core loads generically: agents, grants, routines,
+  recipes, skills, prompts, labels and points become rows in the module revision's own transaction, and no module's
+  name appears in kernel code. A local module has exactly an official module's powers apart from `PRODUCT_ONLY`; a
+  third-party module's agents keep writes only on their own module's connections. Enforced by:
+  `core/test/flows/declarations.test.ts`.
 - **[R:core.adapter-signed-sends]** A foreign-runtime adapter (a process holding a vendor session that can write as the
   user) runs a write only with the kernel's Ed25519 `SendAuth` for exactly that call: its connection, tool, effect key
   and arguments' digest, unexpired, and for a signed tool the agent signature its signed field must close with. Every
