@@ -62,6 +62,12 @@ describe("fast chat lane", () => {
     expect(posted.at(-1)).toEqual({ id: "i-chat", body: "ping" });
     expect(await call(up, "POST", "/api/chats", { text: "@Aria hello", agent: "aria" })).toEqual({ identifier: "lane:aria", message: "c9" });
     expect(posted.at(-1)).toEqual({ id: "i-chat", body: "@Aria hello" });
+    // A key the owner types in the fast lane is posted masked; ordinary words are posted unchanged.
+    const token = ["gh", "p_abcdefghijklmnopqrstuvwxyz0123456789"].join("");
+    await call(up, "POST", "/api/lane/aria/messages", { text: `use ${token}` });
+    expect(posted.at(-1)).toEqual({ id: "i-chat", body: "use [secret masked]" });
+    await call(up, "POST", "/api/lane/aria/messages", { text: "ship fe43b919 on Monday" });
+    expect(posted.at(-1)).toEqual({ id: "i-chat", body: "ship fe43b919 on Monday" });
   });
 
 });

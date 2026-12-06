@@ -32,6 +32,8 @@ export const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  */
 function sharedCopies(root = repo) {
   const files = {
+  // The secret detector: the board masks what the owner types before it posts it (its own build context, so kernel/src is not importable).
+  "kernel/src/mask-secrets.ts": ["services/board/src/mask-secrets.ts"],
   // The reviewer's fence stays a copy: its eval runs as a check job from a bare read-only snapshot of the subject commit (no
   // node_modules, no registry), so its service can't import @aidenhq/sdk from npm.
   "kernel/sdk/src/fence.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/fence.ts"],

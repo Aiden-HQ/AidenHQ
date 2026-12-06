@@ -41,6 +41,7 @@ import { gatherFacts, scorecard, statusSummary } from "./fleet-stats.js";
 import type { AuthorKind, Flow } from "./flow.js";
 import { gradeShown, milestonesOf, runLineOf } from "./task-truth.js";
 import { searchView, type TaskSearch } from "./search.js";
+import { maskSecrets } from "./mask-secrets.js";
 import { moduleAuthority, moduleId, moduleStates } from "./modules.js";
 import { CommitUnreadable, agentGrants, browseModules, createDescends, createResolver, marketplacesOf } from "./marketplace.js";
 import { connectionsView, readSources, readUpdates, settingsView, type Probe, type Wakes } from "./settings.js";
@@ -1216,6 +1217,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * (the board), whose digest is kept so Aiden can pass it on; an agent's chat for him leaves it out.
    */
   async function startChat(text: string, agentRef: string | undefined, req: IncomingMessage | undefined, owned: boolean) {
+    // The owner's words: keys masked before they reach a task title, a description or a lane comment.
+    const words = maskSecrets(text);
     const ctx = await context();
     // Only a teammate takes a chat; hidden agents work through their teammate (teammates.ts).
     const { keys, is } = teammates();
@@ -1228,22 +1231,23 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     }
     // A paused teammate named outright is refused, never quietly sent to someone else.
     if (named && agentPaused(named)) throw new HttpError(409, `${named.name} is paused; resume ${named.name} to chat`);
-    const { agent, note } = named ? { agent: named, note: undefined } : pickAgent(text, crew);
+    const { agent, note } = named ? { agent: named, note: undefined } : pickAgent(words, crew);
     // A fast-lane agent answers in the lane, not in a task: the board opens its lane chat (`lane:<key>`).
     const lane = (await laneAgents(pc, opts.lane)).find((l) => l.id === agent.id);
     if (lane) {
-      const message = await laneSend(pc, opts.lane, lane.key, text, await laneByline(req!));
+      const message = await laneSend(pc, opts.lane, lane.key, words, await laneByline(req!));
       return { identifier: `lane:${lane.key}`, message };
     }
     const label = await labelNamed(ctx, "chat", "#0ea5e9");
-    const title = text.split("\n")[0]!.replace(/^(?:@\S+|\[(?:telegram|slack)[^\]]*\])\s*/, "").slice(0, 80) || "New chat";
-    const description = `${note ? `${text}\n\n${note}` : text}\n\n${chatAgentMarker(agent.id)}`;
+    // Masked first, so a token is never cut and a marker never split between title and description.
+    const title = words.split("\n")[0]!.replace(/^(?:@\S+|\[(?:telegram|slack)[^\]]*\])\s*/, "").slice(0, 80) || "New chat";
+    const description = `${note ? `${words}\n\n${note}` : words}\n\n${chatAgentMarker(agent.id)}`;
     // A chat is never another one: Paperclip would hand back an open chat whose title matches (the same first line) and the message would go nowhere.
     const issue = await pc.createIssue({ title, description, status: "todo", assigneeAgentId: agent.id, labelIds: [label.id], allowDuplicate: true });
     // The owner's own opening message (a request; a chat the board opens on its own has none), so Aiden can pass it on like his
     // later messages (/internal/relay, comment_id = the chat's own id). The board keeps only a digest of the description
     // as created, never the text: an agent's edit to the description no longer matches, so it is never passed on.
-    if (owned && req) store.setMeta(`${CHAT_OPENING}${issue.id}`, JSON.stringify({ sha: sha256(description), length: text.length, createdAt: new Date().toISOString() }));
+    if (owned && req) store.setMeta(`${CHAT_OPENING}${issue.id}`, JSON.stringify({ sha: sha256(description), length: words.length, createdAt: new Date().toISOString() }));
     log.info({ issue: issue.identifier, agent: agent.name }, "chat started");
     return { identifier: issue.identifier, id: issue.id, message: `${issue.id}:opening` };
   }
@@ -2800,7 +2804,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const { issue } = own;
         const { text } = parse(z.object({ text: z.string().trim().min(1).max(500) }).strict(), body);
         const label = await labelNamed(ctx, "correction", "#dc2626");
-        await pc.addComment(issue.id, `Not right: ${text}\n\n<!-- aidenhq-correction -->`);
+        await pc.addComment(issue.id, `Not right: ${maskSecrets(text)}\n\n<!-- aidenhq-correction -->`);
         const labelIds = [...new Set([...(issue.labelIds ?? issue.labels?.map((l) => l.id) ?? []), label.id])];
         // Back to the chat's agent, so the correction wakes it (agents often hand a chat back to the owner).
         const agentId = issue.assigneeAgentId ? undefined : chatAgent(issue);
@@ -3231,7 +3235,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       path: /^\/api\/issues\/([^/]+)$/,
       handle: async (m, body) => {
         const { ctx, issue } = await editableIssue(dec(m[1]!));
-        const update = parse(UpdateSchema, body);
+        const parsed = parse(UpdateSchema, body);
+        // Everything the owner typed on this route: the hand-off note, the title and the description.
+        const update = { ...parsed, ...(parsed.note !== undefined ? { note: maskSecrets(parsed.note) } : {}), ...(parsed.title !== undefined ? { title: maskSecrets(parsed.title) } : {}), ...(parsed.description !== undefined ? { description: maskSecrets(parsed.description) } : {}) };
         // A hand-off: the task goes to someone else (an agent, or back to the owner).
         const holder = issue.assigneeAgentId ?? (issue.assigneeUserId ? "me" : null);
         const handOff = update.assignee !== undefined && update.assignee !== holder;
@@ -3293,6 +3299,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         // `brief`: the chat's send, which refetches the chat itself, so the reply skips building the whole task view.
         // `send_id`: the browser's id for this message; a retry of a send whose first try was stored does not post it again.
         const { body: text, brief, send_id: sendId } = parse(z.object({ body: z.string().trim().min(1).max(30_000), answer: z.boolean().optional(), brief: z.boolean().optional(), send_id: z.string().min(1).max(64).optional() }).strict(), body);
+        // Masked once here: the comment, the @-mentioned copy and the chat's opening all carry the same words.
+        const words = maskSecrets(text);
         const ref = dec(m[1]!);
         // The send itself: a retry with the same send_id waits for an in-flight one and then reads its result, so the check and each
         // write happen once (the issue is read inside, after the wait, so a retry sees the state the first request left).
@@ -3312,14 +3320,14 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           // A message to a finished or handed-back chat goes back to the chat's agent (below): only a teammate takes chats.
           const back = isChat(issue, ctx) && (!issue.assigneeAgentId || issue.status === "done" || issue.status === "cancelled") ? chatAgent(issue) : undefined;
           if (back && !is({ id: back })) throw new HttpError(409, `${ctx.agents.find((a) => a.id === back)?.name ?? "This agent"} isn't a teammate: hidden agents work through their teammate, so start a chat with that teammate instead`);
-          const named = task ? mentionedAgents(text, ctx.assignees.filter((a) => a.kind !== "me" && is({ id: a.key }))) : [];
+          const named = task ? mentionedAgents(words, ctx.assignees.filter((a) => a.kind !== "me" && is({ id: a.key }))) : [];
           const others = named.filter((a) => a.key !== own);
           // Hidden markers are machine-only: the runner ignores comments that carry its marker.
           let posted: { id: string } | undefined;
           // `sent:<…>` is a comment's id once written, `-` when this send posts none; `trying:<…>` is the instant of a post that
           // may have committed before its answer was lost (a timeout), so a retry reconciles that instead of posting it again.
           const tryingKey = sentKey && `trying:${issue.id}:${sendId}`;
-          const toPost = !others.length || named.length > others.length ? displayText(text) : issue.id === task!.id ? `${displayText(text)}\n\n${FOR_OTHERS}` : undefined;
+          const toPost = !others.length || named.length > others.length ? displayText(words) : issue.id === task!.id ? `${displayText(words)}\n\n${FOR_OTHERS}` : undefined;
           const before = sentKey ? store.meta(sentKey) : undefined;
           if (before) posted = before === "-" ? undefined : { id: before };
           else {
@@ -3365,7 +3373,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
               parts.push(JSON.parse(done));
               continue;
             }
-            const part = await deliver(ctx, task!, a, text, { identifier: issue.identifier, commentId: posted?.id, note: `Written in ${where} on ${issue.identifier}.` });
+            const part = await deliver(ctx, task!, a, words, { identifier: issue.identifier, commentId: posted?.id, note: `Written in ${where} on ${issue.identifier}.` });
             parts.push(part);
             if (dk) store.setMeta(dk, JSON.stringify({ identifier: part.identifier, message: part.message }));
           }
@@ -3391,7 +3399,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const claimed = await taskStates.claimAnswer(issue.id, waitSince);
         if (claimed !== "ok") throw new HttpError(409, "Already answered, or the question changed.");
         const started = Date.now() - 5000;
-        const words = displayText(text);
+        const words = displayText(maskSecrets(text));
         try {
           const posted = await pc.addComment(issue.id, words, true);
           log.info({ issue: issue.identifier }, "question answered");
@@ -3429,7 +3437,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const input = parse(AddAgentSchema, body);
         const agent = ctx.assignees.find((a) => a.key === input.agent && a.kind !== "me");
         if (!agent) throw new HttpError(400, "unknown agent");
-        await addToCrew(ctx, issue, agent, input.instructions, { model: input.model, effort: input.effort });
+        await addToCrew(ctx, issue, agent, maskSecrets(input.instructions), { model: input.model, effort: input.effort });
         return issueView(issue.id);
       },
     },
@@ -3510,8 +3518,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const ctx = await context();
         const todo = ctx.labels.find((l) => l.name === "todo");
         const issue = await pc.createIssue({
-          title: input.title,
-          description: input.description,
+          title: maskSecrets(input.title),
+          description: maskSecrets(input.description),
           status: "todo",
           priority: "medium",
           assigneeUserId: ctx.me,

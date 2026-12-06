@@ -59,6 +59,8 @@ prompts:
   - { id: task-files, file: prompts/task-files.md, when: { tools: [ paperclip_tasks.task_file_read ] } }
   # How anything an agent writes into a chat reads: one copy for every agent that holds a chat or email send tool.
   - { id: chat-writing, file: prompts/chat-writing.md, when: { tools_any: [ conversation.conversation_reply, slack_live.slack_post, slack.slack_send_message, slack.slack_send_message_draft, slack.slack_schedule_message, chat_lane.chat_send, telegram_account.telegram_send, whatsapp_account.whatsapp_send, whatsapp_account.whatsapp_reply, telegram_account.telegram_reply, telegram_account.telegram_save_draft, owner_channel.notify, google_workspace.gmail_send, google_workspace.gmail_draft ] }, lane: true }
+  # A masked secret: the one rule for every agent that can comment on a task or reply in a chat (it says where the key is set instead).
+  - { id: secret-links, file: prompts/secret-links.md, when: { tools_any: [ paperclip_tasks.task_comment, conversation.conversation_reply, slack_live.slack_post, slack.slack_send_message, slack.slack_send_message_draft, slack.slack_schedule_message, chat_lane.chat_send, telegram_account.telegram_send, whatsapp_account.whatsapp_send, whatsapp_account.whatsapp_reply, telegram_account.telegram_reply, telegram_account.telegram_save_draft, owner_channel.notify, google_workspace.gmail_send, google_workspace.gmail_draft ] }, lane: true }
 services:
   data: true
   run:

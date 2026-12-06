@@ -4,6 +4,7 @@
 // the kernel). No lane key: the task is the only conversation store.
 import { readFileSync } from "node:fs";
 import { displayText } from "./board.js";
+import { maskSecrets } from "./mask-secrets.js";
 import type { Comment, Paperclip } from "./paperclip.js";
 
 export interface LaneOptions {
@@ -56,5 +57,5 @@ export async function laneMessages(pc: Paperclip, lane: LaneOptions | undefined,
 export async function laneSend(pc: Paperclip, lane: LaneOptions | undefined, key: string, text: string, by?: string): Promise<string> {
   const t = chatTasks(lane).find((x) => x.key === key);
   if (!t) throw new Error(`${key} has no fast chat`);
-  return (await pc.addComment(t.task, `${by ? `(by ${by}) ` : ""}${displayText(text)}`, true)).id;
+  return (await pc.addComment(t.task, `${by ? `(by ${by}) ` : ""}${displayText(maskSecrets(text))}`, true)).id;
 }
