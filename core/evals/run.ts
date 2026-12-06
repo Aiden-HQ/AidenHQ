@@ -135,7 +135,8 @@ const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00
 
 function defaultFiles(dir: string, from: string, to: string): { day: string; path: string }[] {
   const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
-  // The day before the window holds the open-task markers it starts from; 8 days after it, the correction windows.
+  // The day before the window holds the open-task markers it starts from; the 8 days after it hold the correction windows
+  // (7 days, plus the day a correction made late on the 7th is captured).
   const first = shift(from, -1);
   const last = shift(to, CORRECTION_DAYS + 1);
   return readdirSync(dir)
@@ -171,8 +172,11 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const ripe = built.cases.filter((c) => mature(c.day));
   const ripeDays = new Set(ripe.map((c) => c.day)).size;
   if (ripeDays < MIN_DAYS && !o.allowSmall) throw new Error(`only ${ripeDays} day(s) in the window have a closed ${CORRECTION_DAYS}-day correction window; ${MIN_DAYS} are needed`);
-  const cases = o.limit ? ripe.slice(0, o.limit) : ripe;
-  const uncovered = built.uncovered.filter((u) => mature(u.day));
+  // `--limit` takes the first n eligible jobs by time, covered or not, so coverage keeps one denominator.
+  const eligibleJobs = [...ripe.map((c) => ({ at: c.at, c })), ...built.uncovered.filter((u) => mature(u.day)).map((u) => ({ at: u.at, u }))].sort((a, b) => a.at - b.at);
+  const chosen = o.limit ? eligibleJobs.slice(0, o.limit) : eligibleJobs;
+  const cases = chosen.flatMap((x) => ("c" in x ? [x.c] : []));
+  const uncovered = chosen.flatMap((x) => ("u" in x ? [x.u] : []));
   const eligible = cases.length + uncovered.length;
   const skills = o.skills ?? loadSkills(readdirSync(SKILL_ROOTS).filter((m) => existsSync(join(SKILL_ROOTS, m, "skills"))).map((m) => ({ module: m, dir: join(SKILL_ROOTS, m) })));
   const databases = evalDatabases(o.adminUrl);
@@ -214,11 +218,14 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
           const got2 = outcomes(refs.items, r2, agent);
           const refText = new Map(cases.flatMap((c) => (c.inputs[0]?.items ?? []).map((b) => [b.item, JSON.stringify(b.refs)] as const)));
           const judged = new Map<string, boolean>();
+          let unscoredItems = 0;
           await pool(toJudge(refs.items, got1), o.concurrency ?? 4, async (it: ItemRef) => {
             const v = await judge(m1, { id: it.item, work: `One incoming item to triage:\n${refText.get(it.item) ?? ""}`, today: `Decision: ${it.reference}`, now: `Decision: ${got1.get(it.item) ?? "missing"}` });
+            // A verdict the judge never gave counts as a miss, and is reported as unscored.
+            if (!v) unscoredItems++;
             judged.set(it.item, v !== undefined && v.winner !== "today");
           });
-          const coverage = { ...coverageOf(r1.runs), open_window: refs.open };
+          const coverage = { ...coverageOf(r1.runs), unscored: unscoredItems, open_window: refs.open };
           // Days that contribute scored items, not days merely read.
           const days = new Set(refs.items.map((i) => i.day)).size;
           const score = scoreIntake({ items: refs.items, run1: got1, run2: got2, judged, state: r1, closed: closedOnEvidence(store.outcomes, agent), coverage: coverage.rate, days });

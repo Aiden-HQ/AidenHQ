@@ -25,8 +25,8 @@ const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00
 const RuleRec = z.looseObject({ kind: z.literal("rule"), origin: z.string(), action: z.string(), key: z.string().nullable() });
 const MarkerRec = z.looseObject({ kind: z.literal("marker"), conv: z.string(), task: z.union([z.string(), z.number()]) });
 const TaskRec = z.looseObject({ kind: z.literal("task"), task: z.union([z.string(), z.number()]), created_at: z.union([z.string(), z.number()]).optional() });
-const TaskOutcome = z.looseObject({ status: z.string().optional(), last_changed_by: z.string().optional(), last_changed_at: z.union([z.string(), z.number()]).optional() });
-const ms = (v: string | number | undefined) => (typeof v === "number" ? v : v ? Date.parse(v) : Number.NaN);
+const TaskOutcome = z.looseObject({ status: z.string().nullish(), last_changed_by: z.string().nullish(), last_changed_at: z.union([z.string(), z.number()]).nullish() });
+const ms = (v: string | number | null | undefined) => (typeof v === "number" ? v : v ? Date.parse(v) : Number.NaN);
 // An owner rule's action as the outcome it asks for (intake rules.ts): `leave` and `drop` file nothing.
 function ruleLabel(action: string): Label | undefined {
   if (action === "drop" || action === "leave") return "nothing";
@@ -37,7 +37,7 @@ function ruleLabel(action: string): Label | undefined {
 }
 
 // The owner's board account changed it; an agent's changes are `agent:<key>`.
-const byOwner = (by: string | undefined) => !!by && /^(account|user):/.test(by);
+const byOwner = (by: string | null | undefined) => !!by && /^(account|user):/.test(by);
 
 /**
  * Each judged item's reference: the owner's correction within 7 days when one exists (an owner rule on its key; an
@@ -79,7 +79,9 @@ export function intakeReferences(cases: readonly EvalCase[], outcomes: Store["ou
         for (const o of window) {
           const t = TaskRec.safeParse(o.o);
           if (!t.success || !tasks.has(String(t.data.task))) continue;
-          const e = TaskOutcome.parse(o.expected);
+          const parsed = TaskOutcome.safeParse(o.expected);
+          if (!parsed.success) continue;
+          const e = parsed.data;
           if (e.status === "cancelled" && byOwner(e.last_changed_by) && inWindow(ms(e.last_changed_at), o.day) && ms(e.last_changed_at) - ms(t.data.created_at) <= CANCEL_MS) {
             reference = "nothing";
             corrected = true;
@@ -129,7 +131,12 @@ function decisionsOf(run: CaseRun): Map<string, NewDecision> {
   return out;
 }
 
-const carries = (t: TaskState, conv: string) => conv !== "" && t.markers.some((m) => m.includes(conv));
+// A marker carries a conversation when it names that id as a whole token (`source:<conv>`, `<conv>`), never a longer id.
+const carries = (t: TaskState, conv: string) => {
+  if (!conv) return false;
+  const token = new RegExp(`(^|[^A-Za-z0-9_.-])${conv.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^A-Za-z0-9_.-])`);
+  return t.markers.some((m) => token.test(m));
+};
 
 /**
  * Whether a decision's effect is in the task state its own run left (the decision plus its effect is the outcome): a named
@@ -146,7 +153,7 @@ export function effectHolds(d: NewDecision, state: IntakeReplay, on: { conv: str
     case "owner":
       return mine.some((t) => t.assignee === "owner");
     case "agent":
-      return mine.some((t) => t.assignee !== "owner" && t.assignee !== intakeAgent && (!d.agent || t.assignee === d.agent));
+      return mine.some((t) => t.assignee !== "owner" && t.assignee !== intakeAgent && (!d.agent || t.assignee === agentKey(d.agent)));
     case "note":
       return mine.some((t) => t.comments > (prev.find((p) => p.number === t.number)?.comments ?? 0));
     case "alert":

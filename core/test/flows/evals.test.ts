@@ -205,6 +205,10 @@ test("an owner decision is backed only by an owner task, and noise past the cap 
   expect(effectHolds({ outcome: "owner" }, state, on)).toBe(false);
   expect(effectHolds({ outcome: "agent", agent: "researcher" }, state, on)).toBe(true);
   expect(effectHolds({ outcome: "nothing" }, state, on)).toBe(false);
+  // A longer id that starts with the conversation's is another conversation.
+  const prefixed: IntakeReplay = { ...state, tasks: [{ number: 3, status: "open", assignee: "owner", markers: ["source:c12"], comments: 0, seeded: false, run: "r1" }] };
+  expect(effectHolds({ outcome: "owner" }, prefixed, on)).toBe(false);
+  expect(effectHolds({ outcome: "nothing" }, prefixed, on)).toBe(true);
 
   const items: ItemRef[] = Array.from({ length: 100 }, (_, i) => ({ item: `i${i}`, conv: `c${i}`, day: "2030-01-01", run: "r", today: "nothing", reference: "nothing", corrected: false }));
   const run1 = new Map(items.map((i) => [i.item, "nothing"]));
@@ -241,6 +245,9 @@ test("a correction lands only inside a closed window", async () => {
   const refs = intakeReferences(cases, store.outcomes);
   expect(refs.open).toBe(1);
   expect(refs.items.find((i) => i.item === "itm-three")).toMatchObject({ today: "owner", reference: "nothing", corrected: true });
+  // A task record with null fields in the window is skipped, never fatal.
+  const nulls = [...store.outcomes, { day: "2030-01-03", o: { kind: "marker", conv: "conv-alpha", task: "9" }, expected: {} }, { day: "2030-01-03", o: { kind: "task", task: "9" }, expected: { status: null, last_changed_by: null } }];
+  expect(intakeReferences(cases, nulls).items.length).toBe(refs.items.length);
   // Without the outcome days, no window has closed and nothing is scored.
   expect(intakeReferences(cases, []).items).toEqual([]);
 });

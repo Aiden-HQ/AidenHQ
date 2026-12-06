@@ -18,8 +18,8 @@ replay in parallel (`--concurrency`, default 4); Intake replays its window in or
 
 ## What it reads and what leaves the Mac
 
-- It reads `~/Development/Aiden/.private/core-rebuild-fixtures/<day>.ndjson.gz`, from `--from` to 7 days past `--to` (the
-  correction windows), and the skills under `modules/*/skills`. Phase 8 calls `runEval` with its manifest's files.
+- It reads `~/Development/Aiden/.private/core-rebuild-fixtures/<day>.ndjson.gz`, from the day before `--from` (the open
+  tasks it starts from) to 8 days past `--to` (the 7-day correction windows and the day they are captured), and the skills under `modules/*/skills`. Phase 8 calls `runEval` with its manifest's files.
 - Model calls go to OpenRouter with ZDR on the eval key. Answers are cached in the store's `eval-cache/`, keyed by the
   request body, so a re-run after a scorer change costs nothing. The noise pass has its own cache namespace.
 - It prints, and writes to the store's `reports/`, one JSON report per model: counts, rates, coverage, model ids and

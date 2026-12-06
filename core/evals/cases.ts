@@ -88,13 +88,14 @@ export async function readStore(files: readonly { day: string; path: string }[])
     for await (const line of lines) {
       if (!line) continue;
       const raw: unknown = JSON.parse(line);
-      const head = FlowOf.parse(raw);
-      if (!FLOWS.has(head.flow)) continue;
-      if (head.input?.agent) s.team.add(head.input.agent);
-      switch (head.flow) {
+      // A line of a flow the evals don't read is never checked: only its flow name decides.
+      const head = FlowOf.safeParse(raw);
+      if (!head.success || !FLOWS.has(head.data.flow)) continue;
+      if (head.data.input?.agent) s.team.add(head.data.input.agent);
+      switch (head.data.flow) {
         case "intake":
         case "job": {
-          if (head.flow === "job" && head.input?.agent !== AGENTS.aiden) break;
+          if (head.data.flow === "job" && head.data.input?.agent !== AGENTS.aiden) break;
           s.jobs.push({ day: f.day, rec: JobRec.parse(raw) });
           break;
         }
@@ -223,36 +224,36 @@ const assigneeOf = (args: unknown): string | undefined => {
 };
 
 /** One case per eligible job in [from, to] for the workload; every other eligible job is listed with why it is uncovered. */
-export function buildCases(s: Store, workload: Workload, from: string, to: string): { cases: EvalCase[]; uncovered: { id: string; day: string; why: Uncovered; unmapped?: string[] }[] } {
+export function buildCases(s: Store, workload: Workload, from: string, to: string): { cases: EvalCase[]; uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] } {
   const agent = AGENTS[workload];
   const cases: EvalCase[] = [];
-  const uncovered: { id: string; day: string; why: Uncovered; unmapped?: string[] }[] = [];
+  const uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] = [];
   for (const { day, rec } of s.jobs) {
     if (day < from || day > to || rec.input.agent !== agent || (workload === "intake") !== (rec.flow === "intake")) continue;
     const id = rec.source_key;
     const e = rec.expected;
     if (!e.tape) {
-      uncovered.push({ id, day, why: "no_tape" });
+      uncovered.push({ id, day, at: rec.at, why: "no_tape" });
       continue;
     }
     if (e.tape_check?.unpaired_ids?.length) {
-      uncovered.push({ id, day, why: "tape_unpaired" });
+      uncovered.push({ id, day, at: rec.at, why: "tape_unpaired" });
       continue;
     }
     const cov = coverage(e.tape);
     if (!cov.complete) {
-      uncovered.push({ id, day, why: "tape_incomplete", unmapped: cov.unmapped });
+      uncovered.push({ id, day, at: rec.at, why: "tape_incomplete", unmapped: cov.unmapped });
       continue;
     }
     const handbook = s.handbooks.get(`${agent}:${day}`);
     if (!handbook) {
-      uncovered.push({ id, day, why: "no_handbook" });
+      uncovered.push({ id, day, at: rec.at, why: "no_handbook" });
       continue;
     }
     const p = parsePrompt(rec.input.prompt);
     // A resumed job's prompt holds only what is new; its task and earlier thread were in the old session.
     if (workload === "aiden" && !p.title) {
-      uncovered.push({ id, day, why: "no_task_context" });
+      uncovered.push({ id, day, at: rec.at, why: "no_task_context" });
       continue;
     }
     const reference: Reference =
