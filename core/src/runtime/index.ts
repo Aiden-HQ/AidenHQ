@@ -2,6 +2,7 @@ import type { Config } from "../config/index.ts";
 import { startEngine, type Engine } from "../engine/index.ts";
 import { createIdentity } from "../identity/index.ts";
 import { migrate, openStore, type Store } from "../store/index.ts";
+import type { ToolPorts } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, type AttemptBody, type WorkDeps } from "../work/index.ts";
 
 type CoreDeps = {
@@ -12,6 +13,8 @@ type CoreDeps = {
   leaseSeconds?: number;
   retry?: { attempts: number; baseSeconds: number };
   replyExpiryMs?: number;
+  // The module host's tool registry, which the write record calls; absent, no tools are wired.
+  tools?: ToolPorts;
 };
 
 const migrations = new URL("../../migrations/", import.meta.url);
