@@ -71,7 +71,6 @@ const Auth = z.union([
   }),
   z.strictObject({ header: text, secret: text, prefix: z.string().optional() }),
   z.strictObject({ path_token: text }),
-  z.strictObject({ pairing: z.enum(["qr", "phone"]) }),
   // Signs in through another connection of the same module and sends its token (GitHub's REST and MCP connections).
   z.strictObject({ credential: name }),
 ]);
@@ -244,6 +243,8 @@ const Signin = z.strictObject({
   missing: text,
   stopped: text,
   disconnect: z.boolean().optional(),
+  // An adapter's sign-in that can also link by a code typed in the vendor's app for the owner's number, instead of a QR code.
+  phone: z.boolean().optional(),
 }).superRefine((s, ctx) => {
   const first = (s.callback_path ?? `/${s.id}/callback`).split("/")[1] ?? "";
   if (RESERVED_SEGMENTS.has(first)) ctx.addIssue({ code: "custom", path: [s.callback_path ? "callback_path" : "id"], message: `a callback under /${first}/ would shadow the kernel's own routes: pick another path` });

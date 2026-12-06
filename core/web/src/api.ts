@@ -26,7 +26,7 @@ async function call<T>(method: string, path: string, body?: unknown, answered?: 
     throw e;
   }
   // A proxy's HTML error page is not the board's JSON: the status still decides, so a restart reads as one.
-  let data: { error?: string; redo?: Redo } = {};
+  let data: { error?: string; why?: string; redo?: Redo } = {};
   try {
     data = text ? JSON.parse(text) : {};
   } catch (e) {
@@ -34,7 +34,7 @@ async function call<T>(method: string, path: string, body?: unknown, answered?: 
   }
   // Not signed in, or no authenticator yet: the app shows the right screen.
   if ((res.status === 401 && data.error === "sign in") || (res.status === 403 && data.error === "totp")) throw new SignInRequired();
-  if (!res.ok) throw new HttpStatusError(res.status, data.error ?? `${res.status}`, data.redo);
+  if (!res.ok) throw new HttpStatusError(res.status, data.error ?? data.why ?? `${res.status}`, data.redo);
   return data as T;
 }
 
@@ -127,6 +127,18 @@ export interface SignInView {
   /** What stops this sign-in before it starts, in words. */
   preflight?: string | null;
 }
+
+/** The Board API's pairing step and state (`core/src/board/contract.ts`: PairStep, PairState). */
+export interface PairStep { kind: "qr" | "code" | "password_needed"; value?: string; label?: string; hint?: string }
+export interface PairState { state: "waiting" | "linked" | "failed"; step?: PairStep; account?: string; why?: string }
+const pairing = (p: { expiresAt?: number; interval?: number }) => ({ expires_in: p.expiresAt ? Math.max(1, Math.round((p.expiresAt - Date.now()) / 1000)) : 300, interval: p.interval ?? 2 });
+/** What the dialog follows: a QR code (it refreshes), the password step, linked, or why it stopped. */
+const deviceProgress = (s: PairState): DeviceProgress => {
+  if (s.state === "linked") return { state: "ok" };
+  if (s.state === "failed") return { state: "failed", ...(s.why ? { detail: s.why } : {}) };
+  if (s.step?.kind === "password_needed") return { state: "secret", secret: { label: s.step.label ?? "Password", ...(s.step.hint ? { hint: s.step.hint } : {}) } };
+  return { state: "pending", ...(s.step?.kind === "qr" && s.step.value ? { qr: s.step.value } : {}) };
+};
 
 /** A device sign-in's code, for the person to type on the vendor's page; the board then follows it. */
 export type DeviceCode =
@@ -377,12 +389,13 @@ export const api = {
   signInDismiss: (id: string, key: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/dismiss`, { key }),
   /** `params`: the account or app the pasted address is for (its own client proved it takes loopback). */
   signInFinish: (id: string, url: string, params?: Record<string, string>) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/finish`, { url, ...params }),
-  deviceStart: (id: string) => call<DeviceCode>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device`, {}),
-  deviceProgress: (id: string) => call<DeviceProgress>("GET", `/api/sign-ins/${encodeURIComponent(id)}/device`),
-  deviceSecret: (id: string, value: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/secret`, { value }),
+  // An adapter's pairing (a QR code, a two-step password, a code typed in the vendor's app) on the kernel's Board API; `id` is the connection's name.
+  deviceStart: (id: string) => call<{ pair: PairStep & { expiresAt?: number; interval?: number } }>("POST", `/api/connections/${encodeURIComponent(id)}/connect`, {}).then(({ pair }): DeviceCode => ({ qr: pair.kind === "qr" ? (pair.value ?? "") : "", ...pairing(pair) })),
+  deviceProgress: (id: string) => call<PairState>("GET", `/api/connections/${encodeURIComponent(id)}/pair`).then(deviceProgress),
+  deviceSecret: (id: string, value: string) => call<{ ok: boolean }>("POST", `/api/connections/${encodeURIComponent(id)}/pair/submit`, { value }),
   disconnect: (id: string, account?: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/disconnect`, account ? { account } : {}),
-  devicePhone: (id: string, phone: string) => call<{ code: string; expires_in: number }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/phone`, { phone }),
-  deviceCancel: (id: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/cancel`, {}),
+  devicePhone: (id: string, phone: string) => call<{ pair: PairStep & { expiresAt?: number } }>("POST", `/api/connections/${encodeURIComponent(id)}/connect`, { phone }).then(({ pair }) => ({ code: pair.value ?? "", expires_in: pairing(pair).expires_in })),
+  deviceCancel: (id: string) => call<{ ok: boolean }>("POST", `/api/connections/${encodeURIComponent(id)}/pair/cancel`, {}),
   googleFinish: (url: string) => call<{ ok: boolean }>("POST", "/api/google/finish", { url }),
   googlePrimary: (account: string) => call<{ ok: boolean }>("POST", "/api/google/primary", { account }),
   organisations: () => call<Organisations>("GET", "/api/organisations"),

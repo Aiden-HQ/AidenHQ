@@ -17,6 +17,7 @@ import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
 import { codeRefused, loadModules, refuseModule, publishModule, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
+import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
 import { signins, type Signin } from "./signin.ts";
@@ -25,7 +26,7 @@ import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
-export { adapterClient, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts } from "./adapter-client.ts";
+export { adapterClient, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts, type AdapterPairing } from "./adapter-client.ts";
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
 export type { Credential, CredentialStore } from "./credentials.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
@@ -63,7 +64,7 @@ export type ModuleHostOpts = {
   // same notice may be handed over again after a crash, and reaches the owner once.
   deliver?(ws: WorkspaceId, n: OwnerNotice & { id: string; task: string }): Promise<void>;
   // The foreign-runtime adapters' client (Task 8); absent, adapter writes fail before anything is sent.
-  adapter?: Executor & { account?(connection: string): Promise<string | undefined> };
+  adapter?: Executor & { account?(connection: string): Promise<string | undefined>; pair?: AdapterPairing };
   // How the loader writes a manifest value the owner may change; default: the home row (phase 5 binds `seedDefault`).
   seed?: Seed;
   // The instance's own rules per agent key (its `agents/<key>.md`), appended to that agent's handbook.
@@ -450,6 +451,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     registry,
     net,
     creds,
+    ...(o.adapter?.pair ? { pair: o.adapter.pair } : {}),
     ...(o.board ? { board: httpsBoard(o.board) } : {}),
     probe: (connection, tool, args) => toolHost.readFor(undefined, { connection, tool, args }),
   });

@@ -50,6 +50,8 @@ connections:
       send: send_notice
       silent: true
     attests: true
+signins:
+  - { id: whatsapp, label: WhatsApp, connection: whatsapp_account, route: {}, missing: "The agents can't read or send your WhatsApp until it is linked.", stopped: "The agents can't reach your WhatsApp.", disconnect: true, phone: true }
 settings:
   whatsapp_exclude_chats:
     title: Excluded WhatsApp chats
