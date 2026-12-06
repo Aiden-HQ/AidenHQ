@@ -120,12 +120,3 @@ export const legacyTime = z.union([z.number(), z.string()]).transform((v, ctx) =
   }
   return d;
 });
-// A JSON text column.
-export const jsonText = z.string().transform((s, ctx): unknown => {
-  try {
-    return JSON.parse(s);
-  } catch {
-    ctx.addIssue({ code: "custom", message: "not JSON" });
-    return z.NEVER;
-  }
-});

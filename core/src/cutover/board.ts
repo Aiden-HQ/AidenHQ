@@ -7,7 +7,7 @@ import type { Tx } from "../store/index.ts";
 import { BUCKETS } from "../work/index.ts";
 import { KIND, listed, mapped } from "./idmap.ts";
 import { legacyTime, withSqlite } from "./legacy.ts";
-import type { Counts, StepCtx } from "./index.ts";
+import type { Counts, StepCtx } from "./step.ts";
 
 // Projects, Intake's conversation markers, agent memory and the owner's Board state. Board fields are history on the
 // imported task rows ("as rows", plan store map): `work.plan` would append `task.planned`, and history appends nothing.

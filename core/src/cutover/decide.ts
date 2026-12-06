@@ -4,7 +4,7 @@ import { AttemptId, refuse, type Actor, type AgentId, type Authority, type Refus
 // The importer's mappings that branch, as data and pure functions; the shells read legacy rows and apply these.
 
 /** Paperclip issue status → new task status; any other status fails the import naming it. */
-export const ISSUE_STATUS: Record<string, "open" | "done" | "cancelled"> = {
+const ISSUE_STATUS: Record<string, "open" | "done" | "cancelled"> = {
   backlog: "open",
   todo: "open",
   in_progress: "open",

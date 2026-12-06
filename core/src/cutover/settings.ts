@@ -10,7 +10,7 @@ import { HOST_KEYS, type Change, type Settings } from "../settings/index.ts";
 import type { Subject } from "../settings/index.ts";
 import { listed } from "./idmap.ts";
 import { TOOL_RENAMES } from "./map.ts";
-import type { Counts, StepCtx } from "./index.ts";
+import type { Counts, StepCtx } from "./step.ts";
 
 // Plan Decision 8: only what differs from the new manifests' defaults is saved (`via: "import"`). Saving every value
 // would mark every subject `overridden`, and no later manifest change would ever reach it again. Everything dropped or

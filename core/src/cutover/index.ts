@@ -3,28 +3,22 @@ import { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { importIdentity } from "./identity.ts";
 import type { LegacySources } from "./legacy.ts";
+import type { Counts, DumpSchema, ImportReport, ImportStep, Stage } from "./step.ts";
 import type { Settings } from "../settings/index.ts";
 import { importBoard, importMarkers, importMemoryFiles, importProjects } from "./board.ts";
 import { grantsFinal, schedulesFinal, settingsFinal } from "./settings.ts";
 import { spendFinal } from "./spend.ts";
-import { pgDumpSchema, warehousePre, warehouseTail, type DumpSchema } from "./warehouse.ts";
+import { pgDumpSchema, warehousePre, warehouseTail } from "./warehouse.ts";
 import { TASK_STEPS } from "./tasks.ts";
 
 export { census, type Census, type Owed, type Unclassified } from "./census.ts";
 export { checkRelease, pickOwner, taskStatus, type LegacyAccount } from "./decide.ts";
 export { LEGACY_RELEASE, STORES, TOOL_RENAMES, type Fate } from "./map.ts";
 export type { LegacySources } from "./legacy.ts";
-export { pgDumpSchema, warehouseDiff, type DumpSchema } from "./warehouse.ts";
+export type { Counts, DumpSchema, ImportReport, ImportStep, Stage, StepCtx } from "./step.ts";
+export { pgDumpSchema, warehouseDiff } from "./warehouse.ts";
 export { TASK_STEPS } from "./tasks.ts";
 
-export type Stage = "pre" | "final" | "tail";
-export type Counts = { legacy: number; imported: number; dropped: Record<string, number> };
-export type ImportReport = { stage: Stage; counts: Record<string, Counts>; listed: { kind: string; ref: string; why: string }[] };
-
-/** What every import step gets: the app store (product entries), the owner store (bulk copies), the frozen sources. */
-// `ownerEmail` is `--owner`: it only confirms the legacy account marked owner.
-export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: LegacySources; stage: Stage; now(): Date; dumpSchema: DumpSchema; settings: Settings; ownerEmail?: string };
-export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promise<Counts> };
 
 // The import steps, in order within each stage: identity and agents before the tasks that name them, history before
 // the obligations that act on it.

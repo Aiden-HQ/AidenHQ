@@ -7,7 +7,7 @@ import type { Tx } from "../store/index.ts";
 import { createAgent, importHistory, type HistoricalAttachment, type HistoricalComment, type HistoricalTask } from "../work/index.ts";
 import { agentKey, commentAuthor, IMPORTED_ATTEMPT, legacyAgentKey, openOwnerWait, parentsFirst, taskStatus, type LegacyFact } from "./decide.ts";
 import { KIND, listed, mapped, upsertMapped } from "./idmap.ts";
-import type { Counts, ImportStep, StepCtx } from "./index.ts";
+import type { Counts, ImportStep, StepCtx } from "./step.ts";
 import { withSqlite } from "./legacy.ts";
 
 // Paperclip's agents, issues, comments and attachments (plan "Legacy store mapping", Decisions 9 and 10), read from the

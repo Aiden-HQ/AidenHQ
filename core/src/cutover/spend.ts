@@ -3,7 +3,7 @@ import { WorkspaceId } from "../kinds/index.ts";
 import { nanoToUsd, dayTotals, spendCutoff, wholeLifeSubject } from "./decide.ts";
 import { KIND, listed, mapped } from "./idmap.ts";
 import { openSqlite } from "./legacy.ts";
-import type { Counts, StepCtx } from "./index.ts";
+import type { Counts, StepCtx } from "./step.ts";
 
 // E8-4: the legacy ledger's totals become `core.spend_imported`, so the day, month and task limits keep counting across
 // the cutover instead of resetting mid-month. Per day and agent for the last 62 days, and per open task for its whole-life

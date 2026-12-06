@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { importLegacy, type ImportReport } from "../../src/cutover/index.ts";
-import { KIND } from "../../src/cutover/idmap.ts";
 import { AgentId, TaskId, type AgentId as AgentIdT } from "../../src/kinds/index.ts";
 import { reserveKeyed } from "../../src/policy/index.ts";
 import { pendingStep, startScheduler, type PendingState } from "../../src/work/index.ts";
@@ -138,7 +137,7 @@ test("spend limits carry over", async () => {
   row(old, "", "agent", 5000);
   const agent = await x.w.agent("worker");
   const task = await x.w.task(agent);
-  await x.w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, $2, 'issue-open', $3)", [x.w.ws, KIND.task, task]);
+  await x.w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'task', 'issue-open', $2)", [x.w.ws, task]);
   x.mini.insert(KERNEL, "spend_task", { subject: "issue-open", n: 3, nano: 19e9 });
   x.mini.insert(KERNEL, "spend_task", { subject: "issue-unknown", n: 1, nano: 1e9 });
   x.mini.insert(KERNEL, "spend_task", { subject: "chat-task:2026-01-01", n: 1, nano: 1e9 });

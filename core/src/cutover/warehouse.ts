@@ -6,7 +6,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { listed } from "./idmap.ts";
 import { readOnlyPg, type ReadOnlyPg } from "./legacy.ts";
-import type { Counts, StepCtx } from "./index.ts";
+import type { Counts, DumpSchema, StepCtx } from "./step.ts";
 
 // The warehouse (plan Decision 4): `src_*` rows are copied up to a `seq` watermark while legacy is live (`pre`), then
 // reconciled by primary key and a hash of every copied column on the quiesced warehouse (`tail`), so a late commit, an
@@ -14,8 +14,6 @@ import type { Counts, StepCtx } from "./index.ts";
 // are carried whole: their DDL from `pg_dump`, their rows by the same reconciliation. The new side is written through
 // the owner store (the plan's bulk-copy exception); the legacy side is only ever read.
 
-/** The DDL of one legacy schema; the cutover verb runs `pg_dump` from the release's Postgres image (plan Tech Stack). */
-export type DumpSchema = (legacyUrl: string, schema: string) => Promise<string>;
 const run = promisify(execFile);
 export const pgDumpSchema: DumpSchema = async (url, schema) =>
   (await run("pg_dump", ["--schema-only", "--no-owner", "--no-privileges", "--schema", schema, url], { maxBuffer: 64 * 1024 * 1024 })).stdout;
