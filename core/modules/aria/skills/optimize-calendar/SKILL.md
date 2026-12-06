@@ -6,8 +6,9 @@ tools: [ google_workspace.calendar_list_events, google_workspace.calendar_get_ev
 
 # The nightly tidy-up
 
-The task's description carries the owner's own tidy-up prompt. It is the brief: follow it, including every limit it states (how
-far ahead, how close a meeting may be and still move, the most moves a night). If the task is anything else, do nothing and say so.
+Start with `aria_config`: its `settings.aria_optimizer_prompt` is the owner's own tidy-up prompt. It is the brief: follow it,
+including every limit it states (how far ahead, how close a meeting may be and still move, the most moves a night). If you can't
+read it, or the task is anything else, do nothing and say so.
 
 ## What a move is
 

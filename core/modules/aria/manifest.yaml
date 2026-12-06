@@ -105,14 +105,16 @@ routines:
       Today is {{date}}. Calendar replies arrived in the owner's mail. For each, follow "Declines, double bookings, time away, holds" in
       your skill scheduling (a counter-proposal first). Then close this task with one line saying what you did.
     event: { connection: google_workspace, resource: "*", kind: [calendar_reply] }
-  # The nightly tidy-up: paused until the owner resumes it, so nothing runs or is spent while off.
+  # The nightly tidy-up: paused until the owner resumes it, so nothing runs or is spent while off. Its brief is the owner's
+  # saved prompt, read live with aria_config on each run.
   optimize-calendar:
     title: Aria nightly calendar tidy-up
     agent: aria
     status: paused
     concurrency: skip_if_active
     description: |
-      Today is {{date}}. Follow your skill optimize-calendar. The owner's tidy-up prompt: ${settings.aria_optimizer_prompt}
+      Today is {{date}}. Follow your skill optimize-calendar: its brief is the owner's tidy-up prompt, aria_config's
+      settings.aria_optimizer_prompt.
     needs: [google_workspace]
     schedules:
       - { schedule: "0 2 * * *", timezone: "${settings.timezone}", label: nightly }

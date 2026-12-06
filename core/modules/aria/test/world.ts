@@ -1,12 +1,10 @@
 // Loads the real Aria module beside stand-ins for the modules it names (google, board and the chief of staff), whose own
 // ports land in their phases: each stand-in declares only what Aria's manifest reaches. Settings read the loaded modules'
-// declarations, as the registry's settings port will.
+// declarations through the runtime's registry port.
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import type { ModuleHost } from "../../../src/modhost/index.ts";
-import type { ModuleFacts, SettingsPorts } from "../../../src/settings/index.ts";
 import type { ReviewHook } from "../../../src/writes/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
@@ -67,35 +65,8 @@ function root(): string {
   return dir;
 }
 
-// Each loaded module's settings facts, from its manifest.
-function factsOf(host: ModuleHost): ModuleFacts[] {
-  return [...host.registry.modules.values()].map((m) => ({
-    name: m.name,
-    tier: m.tier,
-    requires: m.manifest.requires ?? [],
-    settings: m.manifest.settings ?? {},
-    writeTools: Object.entries(m.manifest.connections ?? {}).flatMap(([c, d]) => [...d.tools.write, ...(d.tools.destructive ?? [])].map((t) => `${c}.${t}`)),
-    safeguard: false,
-    foreign: false,
-    validates: m.name === "aria",
-    secrets: {},
-  }));
-}
-
 export async function ariaWorld(o: { review?: ReviewHook } = {}): Promise<HostWorld> {
-  let host: ModuleHost | undefined;
-  const ports: SettingsPorts = {
-    modules: () => (host ? factsOf(host) : []),
-    ceilingOf: async (_tx, _ws, _agent, tools) => tools,
-    validate: async (_ws, module, input) => {
-      const r = await host?.workers.invoke(module, "hook:validate", input, 10_000);
-      if (!r || !("ok" in r)) throw new Error(`validate failed: ${r?.why ?? "no host"}`);
-      // as: the hook answers in this shape (Aria's `validate`); the settings service reads only ok and errors.
-      return r.value as { ok: true } | { ok: false; errors: { field: string; message: string }[] };
-    },
-  };
-  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, ports, review: o.review ?? (async () => ({ decision: "approve", reason: "test" })) });
-  host = h.host;
+  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, review: o.review ?? (async () => ({ decision: "approve", reason: "test" })) });
   const refused = h.host.registry.refused;
   if (refused.size || !h.host.registry.modules.has("aria")) throw new Error(`aria did not load: ${JSON.stringify([...refused])}`);
   // Phase 5 registers the page namespace with its frame route; the page is called the way it will call it.

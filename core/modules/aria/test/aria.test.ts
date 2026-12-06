@@ -48,9 +48,9 @@ test("the manifest's defaults, the tools' defaults and every setting the page ed
   expect(problems(DEFAULTS)).toEqual({});
   expect(problem("aria_working_hours", { ...(DEFAULTS.aria_working_hours as object), mon: "18:00-09:00" })).toMatch(/ends before/);
   expect(problem("aria_optimizer_prompt", "a\nb")).toBe(problem("aria_optimizer_prompt", "x".repeat(501)));
-  // The nightly tidy-up is declared paused, with the owner's prompt.
+  // The nightly tidy-up is declared paused; its brief is the owner's saved prompt, read live.
   expect(manifest.routines["optimize-calendar"]).toMatchObject({ status: "paused", schedules: [{ schedule: "0 2 * * *" }] });
-  expect(manifest.routines["optimize-calendar"].description).toContain("${settings.aria_optimizer_prompt}");
+  expect(manifest.routines["optimize-calendar"].description).toContain("aria_optimizer_prompt");
 });
 
 test("prefill: four weeks of meetings give hours covering at least 90% of them", () => {
@@ -77,8 +77,9 @@ test("aria settings are written only through her tools: the page proposes, her c
   const proposed = await page(x, "aria_configure", { changes: { aria_working_hours: { sat: "10:00-14:00" } } });
   expect(proposed._aidenhq).toEqual({ settings_change: [{ kind: "setting", key: "aria_working_hours", value: { ...(DEFAULTS.aria_working_hours as object), sat: "10:00-14:00" } }] });
   expect((await setting(x, "aria_working_hours"))?.value).toEqual(DEFAULTS.aria_working_hours);
-  // A saved field Aria can't hold is named; an altered one refuses the draft whole.
+  // An altered field Aria can't hold refuses the draft whole; a reset stays a reset, so the default applies again.
   expect((await page(x, "aria_configure", { changes: { aria_stretch_hours: 9 } }))._aidenhq).toEqual({ settings_change: [] });
+  expect((await page(x, "aria_configure", { changes: { aria_stretch_hours: null } }))._aidenhq).toEqual({ settings_change: [{ kind: "setting", key: "aria_stretch_hours", value: null }] });
   // Her own call saves, held to the settings that name aria_configure as their writer.
   const [saved, bad] = await run(x, [
     { connection: "aria", tool: "aria_configure", args: { changes: { aria_stretch_hours: 1, aria_working_hours: { sat: "10:00-12:00" } } } },
@@ -90,6 +91,10 @@ test("aria settings are written only through her tools: the page proposes, her c
   expect((await setting(x, "aria_working_hours"))?.value).toMatchObject({ mon: "09:00-18:00", sat: "10:00-12:00" });
   const [rev] = await x.q("select by from core.revisions where workspace_id = $1 order by seq desc limit 1", [x.ws]);
   expect(rev?.by).toMatchObject({ kind: "agent", agent: await ariaId(x) });
+  // Her reset goes back to following the declared default, not to a saved copy of it.
+  expect(await run(x, [{ connection: "aria", tool: "aria_configure", args: { changes: { aria_stretch_hours: null } } }])).toMatchObject([{ kind: "ok" }]);
+  expect(await setting(x, "aria_stretch_hours")).toMatchObject({ value: 2, overridden: false });
+  expect(await run(x, [{ connection: "aria", tool: "aria_configure", args: { changes: { aria_stretch_hours: 1 } } }])).toMatchObject([{ kind: "ok" }]);
   // A save from any other path goes through her hook:validate.
   const stretch = await setting(x, "aria_stretch_hours");
   const refused = await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "setting", key: "aria_stretch_hours" }, value: 9, base: stretch?.rev ?? 0 }], "board");

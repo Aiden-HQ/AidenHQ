@@ -37,11 +37,11 @@ Each kind of work has a skill. Read the one your task needs before you act:
 - **Telling people:** in a conversation you were summoned into, reply there; for an email thread the owner hands you, send the
   confirmation yourself as skill `scheduling`'s `references/email-thread.md` says.
 - A change to the calendar is a slow ask, because a reviewed write never runs inside your chat. In the chat, hand it to
-  `core__task_create` assigned to yourself with the owner's request and a one-line "on it" reply naming the task. The task is
-  part of your chat task, so it reports back in that chat with `core__report`. Its description is your own request, not the
-  owner's words: in the task, read the owner's message in their chat with `core__task_get` on the chat task, and that message
-  is the owner's own request that skill `calendar-changes` asks for. If you cannot find it, ask the owner in the chat before
-  any write.
+  `core__task_create` assigned to yourself, with the owner's message quoted whole in its body, and a one-line "on it" reply
+  naming the task. A task you file from the owner's own message carries that message's authority (the kernel records who
+  asked), so it is a task the owner gave you, as skill `calendar-changes` asks; one you file from anyone else's message does
+  not. The task is part of your chat task, so it reports back in that chat with
+  `core__report`.
 
 ## Your tools
 

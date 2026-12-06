@@ -14,7 +14,7 @@ const DECLARED = {
     },
     aria_configure: {
       description: `Change Aria's settings, in one settings change: { changes: { <setting>: <value> | null } }, null putting the default back. Settings: ${KEYS.join(", ")}. A map setting takes only the fields you name (the rest stay); a list inside it is replaced whole. The change must be valid whole, or nothing changes. On the owner's Aria page it only proposes: the owner's Save applies it.`,
-      input_schema: obj({ changes: { type: "object" } }, ["changes"]),
+      input_schema: obj({ changes: { type: "object" }, base: { type: "object", description: "set by Aria's check: the revision each value was computed from" } }, ["changes"]),
     },
     aria_suggest: {
       description:

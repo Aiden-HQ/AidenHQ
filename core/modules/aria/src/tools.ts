@@ -12,18 +12,17 @@ const CORE = ["timezone", "time_format", "owner_email"] as const;
 const isMeeting = (v: unknown): v is Meeting => isMap(v) && typeof v.start === "string" && typeof v.end === "string" && (v.all_day === undefined || typeof v.all_day === "boolean");
 
 /** Aria's settings and the core settings she phrases answers in, as the install holds them now. */
-async function read(ctx: HostApi): Promise<{ settings: Record<string, unknown>; env: { timezone: string; time_format: string; owner_email: string } }> {
+async function read(ctx: HostApi): Promise<{ settings: Record<string, unknown>; revs: Record<string, number>; env: { timezone: string; time_format: string; owner_email: string } }> {
   const got = await ctx.host("settings.read", { keys: [...KEYS, ...CORE] });
-  const at = (k: string): unknown => (isMap(got) && isMap(got[k]) ? got[k].value : undefined);
+  const row = (k: string): Dict | undefined => (isMap(got) && isMap(got[k]) ? got[k] : undefined);
+  const at = (k: string): unknown => row(k)?.value;
   const str = (k: string, d: string) => (typeof at(k) === "string" && at(k) !== "" ? String(at(k)) : d);
   const settings = Object.fromEntries(KEYS.map((k) => [k, at(k) ?? structuredClone(DEFAULTS[k])]));
-  return { settings, env: { timezone: str("timezone", "UTC"), time_format: str("time_format", "12h"), owner_email: str("owner_email", "") } };
+  const revs = Object.fromEntries(KEYS.map((k) => [k, typeof row(k)?.rev === "number" ? Number(row(k)?.rev) : 0]));
+  return { settings, revs, env: { timezone: str("timezone", "UTC"), time_format: str("time_format", "12h"), owner_email: str("owner_email", "") } };
 }
 
-function applyChange(current: unknown, change: unknown, key: Key): unknown {
-  if (change === null) return structuredClone(DEFAULTS[key]);
-  return isMap(current) && isMap(change) ? { ...current, ...change } : change;
-}
+const merged = (current: unknown, change: unknown): unknown => (isMap(current) && isMap(change) ? { ...current, ...change } : change);
 
 async function suggestion(ctx: HostApi): Promise<unknown> {
   const { rows } = await ctx.db.query("select body, at from suggestion");
@@ -46,7 +45,9 @@ export const ariaTools = {
     if (altered) return { changes: Object.values(invalid), ...trouble, _aidenhq: { settings_change: [] } };
     if (!out.length) return { changes: ["no changes"], ...trouble, _aidenhq: { settings_change: [] } };
     if (owner) return { changes: summary, ...trouble, _aidenhq: { settings_change: out.map((o) => ({ kind: "setting", ...o })) } };
-    const saved = await ctx.host("settings.save", { changes: out });
+    // The revisions `hook:args` read when it pinned these values: a change made since is refused, never overwritten.
+    const base = isMap(input) && isMap(input.base) ? input.base : {};
+    const saved = await ctx.host("settings.save", { changes: out.map((o) => ({ ...o, ...(typeof base[o.key] === "number" ? { base: base[o.key] } : {}) })) });
     return { saved, changes: summary };
   },
 
@@ -61,7 +62,8 @@ export const ariaTools = {
  * One settings change against the current values. The page proposes every setting at once: a saved value Aria can't use
  * must not make the others unsavable, so for the owner it is left out and named. A value this change alters has to be
  * valid: the draft is refused whole (`altered`), so the page never partly saves and the Board's bar can't keep an older
- * draft. An agent's change must be valid whole, or it throws the refusal.
+ * draft. An agent's change must be valid whole, or it throws the refusal. A reset (null) stays a reset, so the setting
+ * follows its declared default again.
  */
 function planChange(input: unknown, now: Record<string, unknown>, owner: boolean): { out: { key: Key; value: unknown }[]; invalid: Partial<Record<Key, string>>; altered: boolean } {
   const changes = isMap(input) ? input.changes : undefined;
@@ -72,7 +74,11 @@ function planChange(input: unknown, now: Record<string, unknown>, owner: boolean
   for (const [k, v] of Object.entries(changes)) {
     const key = KEYS.find((x) => x === k);
     if (!key) throw new Error(`there is no setting ${k.slice(0, 40)} (${KEYS.join(", ")})`);
-    const next = applyChange(now[key], v, key);
+    if (v === null) {
+      out.push({ key, value: null });
+      continue;
+    }
+    const next = merged(now[key], v);
     const same = JSON.stringify(next) === JSON.stringify(now[key]);
     const bad = problem(key, next);
     if (bad && owner) {
@@ -98,15 +104,17 @@ function planSuggest(input: unknown, timeZone: string): Suggestion {
 
 /**
  * `hook:args`: an agent's write is checked before it is recorded, so a change Aria can't hold is refused with its reason
- * and never becomes a write. Her settings change is pinned to the whole values it sets, which is what review sees.
+ * and never becomes a write. Her settings change is pinned to the whole values it sets, which is what review sees, and to
+ * the revisions it was computed from.
  */
 export async function checkArgs(input: unknown, ctx: HostApi): Promise<{ refuse: string } | { args: unknown } | undefined> {
   const c = isMap(input) ? input : {};
   if (c.connection !== "aria" || !ctx.call.ref) return undefined;
   try {
     if (c.tool === "aria_configure") {
-      const { out } = planChange(c.args, (await read(ctx)).settings, false);
-      return out.length ? { args: { changes: Object.fromEntries(out.map((o) => [o.key, o.value])) } } : undefined;
+      const { settings, revs } = await read(ctx);
+      const { out } = planChange(c.args, settings, false);
+      return out.length ? { args: { changes: Object.fromEntries(out.map((o) => [o.key, o.value])), base: Object.fromEntries(out.map((o) => [o.key, revs[o.key] ?? 0])) } } : undefined;
     }
     if (c.tool === "aria_suggest") planSuggest(c.args, (await read(ctx)).env.timezone);
   } catch (err) {
