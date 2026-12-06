@@ -16,7 +16,7 @@ export const owner = (user: UserId): Actor => ({ kind: "user", user });
 export const external: Actor = { kind: "connector", connection: "slack", externalId: "U1", attestedOwner: false };
 
 // A running core on a fresh database: one workspace, an owner, scripted bodies per agent, a movable clock.
-type WorldOpts = {
+export type WorldOpts = {
   attests?: (c: string) => boolean;
   replyExpiryMs?: number;
   attempts?: number;
