@@ -85,7 +85,7 @@ export function leavesNoHolder(cur: { status?: string | null; assigneeAgentId?: 
 const EVIDENCE = /https?:\/\/\S+|\b[A-Z][A-Z0-9]*-\d+\b/;
 const NO_HOLDER = "every open task has a holder: an agent (assigneeAgentId, yourself included) or the owner (assigneeUserId)";
 
-export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfFinished = () => {}, agentKey, grants, apps = () => ({}), fleetIssues = () => "", controlUrl, checks, appOwners, facts, observe, projects, db, log = () => {} }: {
+export function createCp({ whoami, asserter, plugin, once, frozen = () => false, sawn = () => 0, selfFinished = () => {}, agentKey, grants, apps = () => ({}), fleetIssues = () => "", controlUrl, checks, appOwners, facts, observe, projects, db, log = () => {} }: {
   /** Projects (projects.ts): an agent's `project` tag by name. */
   projects?: Pick<Projects, "serial" | "named">;
   /** The wake inbox's observe (wakes.ts): a task this route just changed has its facts recorded at once, from the issue the write returned. */
@@ -93,6 +93,8 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
   /** Flow's fact log (facts.ts): task.commented for each comment a job writes through here. */
   facts?: Facts;
   whoami: Whoami; asserter: Asserter; plugin: PluginPost;
+  /** The cutover freeze (freeze.ts): while it stands an agent's writes are refused (503); its reads still pass. */
+  frozen?: () => boolean;
   /** The one durable once-only write (once.ts): each write is keyed by its call, and a retry returns the first run's result. */
   once: Once;
   /** How many comment steps a job has read (jobs.ts sawn): a comment it writes carries it in its tag, so a reader knows which messages it answers. */
@@ -144,6 +146,7 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
       res.writeHead(status, { "content-type": type, "content-length": out.length }).end(out);
     };
     if (method === "GET") { const r = await read(`${path}${query}`); return answer(r.status, r.out, r.type); }
+    if (frozen()) throw fail(503, "draining", "the kernel is frozen for a cutover: task writes wait until it is lifted");
 
     let b: Record<string, unknown>;
     try { b = JSON.parse(raw.toString("utf8") || "{}"); } catch { throw fail(400, "bad_request", "the body must be JSON"); }

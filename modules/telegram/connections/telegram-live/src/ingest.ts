@@ -75,7 +75,11 @@ const STRIKES = 3;
 /** TDLib's answer for a chat the owner is no longer in (left, removed, banned, or never joined): nothing there to recover. */
 const noAccess = (e: unknown) => e instanceof TdError && e.code === 400 && /can't access the chat|chat not found/i.test(e.message);
 
-export function createIngest(o: { td: TdClient; store: Store; me: () => Me | undefined; settings: Settings; log: Pick<Logger, "info" | "warn" | "error">; now?: () => number }): Ingest {
+/** The updates `process` maps to a kept message, edit, delete or reaction: the only ones the cutover's ingress tap copies. */
+const CAPTURED = new Set(["updateNewMessage", "updateMessageSendSucceeded", "updateMessageContent", "updateMessageEdited", "updateDeleteMessages", "updateMessageInteractionInfo"]);
+
+/** `capture`: the cutover's ingress tap (ingress-capture.ts), handed each mapped update once it is committed. Never awaited. */
+export function createIngest(o: { td: TdClient; store: Store; me: () => Me | undefined; settings: Settings; log: Pick<Logger, "info" | "warn" | "error">; now?: () => number; capture?: (u: TdUpdate) => void }): Ingest {
   const { td, store, settings, log } = o;
   const now = o.now ?? Date.now;
   const db = store.db;
@@ -538,6 +542,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       busy++;
       chain = chain
         .then(() => process(u))
+        .then(() => { if (CAPTURED.has(u._)) o.capture?.(u); })
         .catch((err) => {
           log.warn({ update: u._, err: String((err as Error)?.message ?? err).slice(0, 300) }, "update not handled");
           // A message whose update failed is read back from history (its chat waits for that, so no later message passes it).

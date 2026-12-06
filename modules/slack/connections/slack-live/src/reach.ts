@@ -108,6 +108,8 @@ interface ReachOptions {
   owner: () => string | undefined;
   /** The one forward every entry point shares (main.ts): dedupe, naming, attestation, the kernel. Throws when the kernel didn't take it. */
   forward: (e: SourceEvent) => Promise<void>;
+  /** The cutover's ingress tap (ingress-capture.ts): each forwarded envelope of an agent's app, once acked. Never awaited. */
+  capture?: (agent: string, body: unknown) => void;
   slack?: Slack;
   listen?: typeof listen;
 }
@@ -163,6 +165,7 @@ export function reach(o: ReachOptions) {
           return;
         }
         await ack();
+        o.capture?.(agent, msg.body);
       },
     });
     workers.set(agent, w);

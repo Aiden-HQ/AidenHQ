@@ -6,6 +6,7 @@ import { AuthInputError, createAuth, sessionExists } from "./auth.js";
 import { createChannel, type Message } from "./channel.js";
 import { aliases, exclusions } from "./filter.js";
 import { createIngest, type Ingest } from "./ingest.js";
+import { captureEnvelope } from "./ingress-capture.js";
 import { createKernel } from "./kernel.js";
 import { buildServer } from "./mcp.js";
 import { sender } from "./send.js";
@@ -40,7 +41,11 @@ let ingest!: Ingest;
 const auth = createAuth({
   open: () => openWa({ bin: process.env.WA_BIN ?? "/usr/local/bin/wa", dataDir: `${dataDir}/wa`, onFatal: (why) => { log.error({ why }, "wa is gone; exiting for a restart"); process.exit(1); } }),
   hasSession: () => sessionExists(dataDir),
-  dispatch: (e) => ingest.handle(e),
+  // The cutover's ingress tap (ingress-capture.ts): each live message once it is stored; off unless the host made the folder.
+  dispatch: async (e) => {
+    await ingest.handle(e);
+    if (e.event === "message") void captureEnvelope(`${dataDir}/ingress-capture`, { source: "whatsapp", account: auth.me()?.jid ?? "", transport: "whatsapp", raw: e }, { log: (m, err) => log.warn({ err }, m) });
+  },
   quiesce: () => ingest.stop(),
   onPaired: () => channel.ensureChat(),
   purgeWarehouse: async () => {

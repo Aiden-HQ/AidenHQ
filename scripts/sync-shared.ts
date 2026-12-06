@@ -17,6 +17,7 @@
 //   kernel/sdk/src/{responses,provider}.ts  the Responses reader and the provider's words, in the reviewer's service and the code-review recipe
 //   services/shared/review-files.ts  the changed files as the reviewer reads them, in the reviewer module's service
 //   kernel/sdk/src/{types,engine-io,progress,model-text}.ts  the SDK's engine side, in every module with an sdk/ folder
+//   kernel/sdk/src/ingress-capture.ts  the cutover's ingress tap, in each push transport's service
 //   modules/engine-opencode/{plugins.json,package.json,bun.lock,bunfig.toml}  opencode's curated, locked plugin set, in the computer image
 //   modules/github/checks/{tests,history}.sh  a change's tests, in codehost-local's `change` check job
 //   node scripts/sync-shared.ts
@@ -62,6 +63,8 @@ function sharedCopies(root = repo) {
     // A check recipe's folder is flat (compile reads regular files only) and its job runs with no node_modules, so the planner's copies sit beside plan.ts.
     "modules/code-review/recipe/" + f,
   ]])),
+  // The cutover's ingress tap, in each push transport (their services pin @aidenhq/sdk from npm, so a copy reaches them in the PR that adds it).
+  "kernel/sdk/src/ingress-capture.ts": ["modules/slack/connections/slack-live/src/ingress-capture.ts", "modules/telegram/connections/telegram-live/src/ingress-capture.ts", "modules/channel-telegram/connections/telegram/src/ingress-capture.ts", "modules/whatsapp/connections/whatsapp-live/src/ingress-capture.ts", "modules/primer/connections/primer-mcp/src/ingress-capture.ts"],
   // Where a named_host sign-in returns on a board at an IP: the proxies that check that redirect (the board and the Slack app that lists it import it from the SDK; so does Caddy's site).
   "kernel/sdk/src/vendor/signin-host.ts": ["modules/hubspot/connections/hubspot-mcp/src/signin-host.ts", "modules/slack/connections/slack-mcp/src/signin-host.ts"],
   // The changed files' shaping: the code host's plan shapes them for the reviewer, which (and its eval) reads this copy.

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# The cutover freeze (docs/operations.md "Cutover freeze"), root only:
+#   aidenhq-freeze on|off|status
+# `on` writes data/kernel/FROZEN: the kernel then starts no job or check, claims no write, sends no notice and runs none of its
+# acting timers, while the event log and every source's ingest keep running. `off` removes it. The kernel reads the marker at
+# each of those gates, so both act at once and survive a kernel restart. Each prints the jobs still running, the writes
+# claimed and the event log's head, read from the kernel's stores read-only.
+set -euo pipefail
+
+repo="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+[ "$(id -u)" = 0 ] || { echo "aidenhq-freeze: run it as root" >&2; exit 1; }
+case "${1:-}" in on|off|status) ;; *) echo "usage: aidenhq-freeze on|off|status" >&2; exit 2 ;; esac
+data="${AIDENHQ_DATA_DIR:-$(sed -n 's/^[[:space:]]*AIDENHQ_DATA_DIR=//p' "$repo/.env" 2>/dev/null | tail -n 1 | tr -d "\"'")}"
+data="${data:-data}"
+case "$data" in /*) ;; *) data="$repo/$data" ;; esac
+exec node --disable-warning=ExperimentalWarning "$repo/kernel/src/freeze.ts" "$1" "$data"

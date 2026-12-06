@@ -4,10 +4,12 @@
 // single-use decision tokens (approvals.ts). This service holds only the bot token and its own kernel token: no control-plane key,
 // no decide key.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { dirname, join } from "node:path";
 import { bearer, env, json, readJson, serviceLog } from "@aidenhq/sdk/service-kit";
 import { applyButtons, forgetGone, sendOutcomes, showCard } from "./approvals.js";
 import { makeChat, startTelegramPoll } from "./chat.js";
 import { quickCommand } from "./commands.js";
+import { captureEnvelope } from "./ingress-capture.js";
 import { kernelClient } from "./kernel.js";
 import { openStore } from "./store.js";
 import { CODE_TTL_MS, botUsername, createPairing, handleStart, seedOwnerChat } from "./pair.js";
@@ -23,7 +25,8 @@ const port = Number(process.env.PORT ?? 8089);
 const inboundToken = env("CHANNEL_TOKEN");
 if (!inboundToken) throw new Error("CHANNEL_TOKEN(_FILE) is required");
 const kernel = kernelClient(kernelUrl, inboundToken, (msg, f) => log.warn(f ?? {}, msg));
-const store = openStore(process.env.TELEGRAM_DB ?? "/data/telegram.sqlite");
+const dbFile = process.env.TELEGRAM_DB ?? "/data/telegram.sqlite";
+const store = openStore(dbFile);
 // The owner chat is this service's own state, set by pairing (pair.ts); an id from the host's .env is taken once (upgrade).
 seedOwnerChat(store, env("TELEGRAM_OWNER_CHAT_ID"), (msg) => log.info(msg));
 const pairing = createPairing(store);
@@ -127,5 +130,6 @@ else {
     reply: (r) => postTelegram(cfg, r.text, r.markup ?? buttonsMarkup(store, r.actions ?? [])),
     stop: chat.stop,
     approvals: { kernel },
+    capture: (u) => void captureEnvelope(join(dirname(dbFile), "ingress-capture"), { source: "telegram-bot", account: cfg.telegramToken.split(":")[0] ?? "", transport: "bot", raw: u }, { log: (m, err) => log.warn({ err }, m) }),
   });
 }
