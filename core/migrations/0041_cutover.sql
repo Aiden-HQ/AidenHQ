@@ -69,3 +69,16 @@ create table core.spend_imported (
   foreign key (workspace_id, task_id) references core.tasks (workspace_id, id)
 );
 grant select, insert, update, delete on core.spend_imported to aidenhq_app;
+
+-- E8-4: the ledger view counts the imported day totals, so the day and month limits carry across the cutover. A task's
+-- own imported rows (task_id set) feed only its whole-life cap and are already inside its day's total.
+create or replace view core.ledger as
+  select s.workspace_id, s.id, s.attempt_id, s.step, s.try, s.status, s.day, s.model, s.generation_id, s.at,
+         case when s.status <> 'reserved' then s.cost_usd
+              when s.parent_id is not null then s.reserved_usd
+              else greatest(0, s.reserved_usd - coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c
+                                                         where c.workspace_id = s.workspace_id and c.parent_id = s.id), 0)) end as usd
+  from core.spend s
+  union all
+  select i.workspace_id, null::uuid, null::text, 'imported', 0, 'settled', i.day, null::text, null::text, i.day::timestamptz, i.usd
+  from core.spend_imported i where i.task_id is null;

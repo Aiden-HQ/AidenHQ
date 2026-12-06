@@ -1,0 +1,251 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { Cron } from "croner";
+import pg from "pg";
+import YAML from "yaml";
+import { z } from "zod";
+import { AgentId } from "../kinds/index.ts";
+import { HOST_KEYS, type Change, type Settings } from "../settings/index.ts";
+import type { Subject } from "../settings/index.ts";
+import { listed } from "./idmap.ts";
+import { TOOL_RENAMES } from "./map.ts";
+import type { Counts, StepCtx } from "./index.ts";
+
+// Plan Decision 8: only what differs from the new manifests' defaults is saved (`via: "import"`). Saving every value
+// would mark every subject `overridden`, and no later manifest change would ever reach it again. Everything dropped or
+// refused is listed in the import report, so an owner setting never disappears quietly.
+
+const BY = { kind: "system" } as const;
+const empty = (): Counts => ({ legacy: 0, imported: 0, dropped: {} });
+const dropped = (c: Counts, why: string) => void (c.dropped[why] = (c.dropped[why] ?? 0) + 1);
+
+function settingsOf(ctx: StepCtx): Settings {
+  if (!ctx.settings) throw new Error("the settings steps need the settings entry (importLegacy's `settings` option)");
+  return ctx.settings;
+}
+
+/** Saves `value` for one subject when it differs from what the new core holds now; returns whether a revision was written. */
+async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unknown): Promise<"saved" | "same" | { refused: string } | { missing: true }> {
+  const s = settingsOf(ctx);
+  const [cur] = await s.read(ctx.ws, [subject]);
+  if (!cur) return { missing: true };
+  if (isDeepStrictEqual(cur.value, value)) return "same";
+  const change: Change = { subject, value, base: cur.rev };
+  const saved = await s.save(ctx.ws, { changes: [change], by: BY, authority: "owner", via: "import" });
+  return "kind" in saved ? { refused: saved.why } : "saved";
+}
+
+// ---- legacy files
+
+const ModulesJson = z.array(z.object({ name: z.string(), enabled: z.boolean() }));
+const Instance = z.object({ settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional() });
+const GrantsJson = z.object({
+  agents: z.record(z.string(), z.object({ key: z.string(), tools: z.record(z.string(), z.array(z.string())).default({}) })).default({}),
+  routine_keys: z.record(z.string(), z.string()).default({}),
+});
+const AppsYaml = z.object({ apps: z.array(z.object({ name: z.string() })).optional() });
+
+const readJson = <T>(path: string, schema: z.ZodType<T>): T | undefined => (existsSync(path) ? schema.parse(JSON.parse(readFileSync(path, "utf8"))) : undefined);
+
+/** The instance checkout the legacy compile read: `AIDENHQ_INSTANCE_DIR` from the legacy root's `.env`. */
+function instanceDir(root: string): string | undefined {
+  const env = join(root, ".env");
+  if (!existsSync(env)) return undefined;
+  const m = /^\s*AIDENHQ_INSTANCE_DIR=(.*)$/m.exec(readFileSync(env, "utf8"));
+  return m?.[1]?.replace(/^["']|["']$/g, "").trim() || undefined;
+}
+// ---- module enablement and owner settings
+
+export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
+  const { owner, ws, src } = ctx;
+  const s = settingsOf(ctx);
+  const counts = empty();
+  const issues: { kind: string; ref: string; why: string }[] = [];
+  const list = (kind: string, ref: string, why: string, drop: string) => (issues.push({ kind, ref, why }), dropped(counts, drop));
+
+  const modules = readJson(join(src.root, "config/modules.json"), ModulesJson) ?? [];
+  for (const m of modules) {
+    counts.legacy++;
+    const subject: Subject = { kind: "module", module: m.name };
+    const [cur] = await s.read(ws, [subject]);
+    if (!cur) {
+      if (m.enabled) list("module", m.name, "no module of this name in the new core: not enabled", "no_module");
+      else dropped(counts, "no_module");
+      continue;
+    }
+    const value = z.object({ on: z.boolean() }).loose().parse(cur.value);
+    const r = await saveIfDiffers(ctx, subject, { ...value, on: m.enabled });
+    if (r === "saved") counts.imported++;
+    else if (typeof r === "object" && "refused" in r) list("module", m.name, r.refused, "refused");
+  }
+
+  const dir = instanceDir(src.root);
+  const instance = dir && existsSync(join(dir, "instance.yaml")) ? Instance.parse(YAML.parse(readFileSync(join(dir, "instance.yaml"), "utf8")) ?? {}) : undefined;
+  const catalog = s.catalog(ws);
+  for (const [key, value] of Object.entries(instance?.settings ?? {})) {
+    counts.legacy++;
+    if ((HOST_KEYS as readonly string[]).includes(key)) {
+      list("setting", key, "a host setting: the cutover verb carries the host's own configuration", "host");
+      continue;
+    }
+    if (!catalog.decl(key)) {
+      list("setting", key, "no module declares this setting in the new core: not carried", "unknown_key");
+      continue;
+    }
+    const r = await saveIfDiffers(ctx, { kind: "setting", key }, value);
+    if (r === "saved") counts.imported++;
+    else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
+  }
+
+  // Apps: their definitions live in modules now; the per-app owner settings and any leftover apps.yaml entries go to the apps platform's import.
+  for (const name of Object.keys(instance?.apps ?? {})) list("app_settings", name, "carried by the apps platform's legacy import (Task 7)", "app");
+  const appsFile = dir && join(dir, "apps.yaml");
+  if (appsFile && existsSync(appsFile)) for (const a of AppsYaml.parse(YAML.parse(readFileSync(appsFile, "utf8")) ?? {}).apps ?? []) list("app", a.name, "an apps.yaml entry: carried by the apps platform's legacy import (Task 7)", "app");
+
+  await owner.tx(async (tx) => {
+    for (const i of issues) await listed(tx, ws, "final", i);
+  });
+  return counts;
+}
+
+// ---- grants
+
+const key = (connection: string, tool: string) => `${connection}.${tool}`;
+
+/**
+ * A legacy tool as the new core names it: the rename table first, else the same name when the connection has it. A tool
+ * neither finds is dropped (and listed by the caller).
+ */
+function renamed(connection: string, tool: string, known: Map<string, Set<string>>): { connection: string; tool: string } | undefined {
+  const to = TOOL_RENAMES[key(connection, tool)];
+  if (to) {
+    const at = to.indexOf(".");
+    const c = to.slice(0, at);
+    const t = to.slice(at + 1);
+    return known.get(c)?.has(t) ? { connection: c, tool: t } : undefined;
+  }
+  return known.get(connection)?.has(tool) ? { connection, tool } : undefined;
+}
+
+export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
+  const { owner, ws, src } = ctx;
+  const counts = empty();
+  const legacy = readJson(join(src.root, "config/grants/grants.json"), GrantsJson);
+  if (!legacy) return counts;
+  settingsOf(ctx);
+
+  const { known, agents, held } = await owner.tx(async (tx) => {
+    const tools = new Map<string, Set<string>>();
+    for (const r of (await tx.query("select connection, tool from core.tools where workspace_id = $1", [ws])).rows.map((x) => z.object({ connection: z.string(), tool: z.string() }).parse(x)))
+      tools.set(r.connection, (tools.get(r.connection) ?? new Set()).add(r.tool));
+    const ids = new Map<string, AgentId>();
+    for (const r of (await tx.query("select key, id from core.agents where workspace_id = $1", [ws])).rows.map((x) => z.object({ key: z.string(), id: AgentId }).parse(x))) ids.set(r.key, r.id);
+    const current = new Map<string, Set<string>>();
+    for (const r of (await tx.query("select agent_id, connection, tool from core.grants where workspace_id = $1", [ws])).rows.map((x) => z.object({ agent_id: z.string(), connection: z.string(), tool: z.string() }).parse(x)))
+      current.set(`${r.agent_id}\0${r.connection}`, (current.get(`${r.agent_id}\0${r.connection}`) ?? new Set()).add(r.tool));
+    return { known: tools, agents: ids, held: current };
+  });
+
+  // Plan first, write after: a widening anywhere fails the import before the first save.
+  const plan: { agent: AgentId; connection: string; tools: string[]; key: string }[] = [];
+  const issues: { kind: string; ref: string; why: string }[] = [];
+  const widened: string[] = [];
+  for (const g of Object.values(legacy.agents)) {
+    const agent = agents.get(g.key);
+    if (!agent) {
+      counts.legacy++;
+      dropped(counts, "no_agent");
+      issues.push({ kind: "grant", ref: g.key, why: "no agent of this key in the new core: its grants are not carried" });
+      continue;
+    }
+    const mine = new Map<string, Set<string>>();
+    for (const [connection, tools] of Object.entries(g.tools)) {
+      for (const tool of tools) {
+        counts.legacy++;
+        const to = renamed(connection, tool, known);
+        if (!to) {
+          dropped(counts, "unknown_tool");
+          issues.push({ kind: "grant", ref: `${g.key}:${key(connection, tool)}`, why: "the new manifests have no such tool: the grant is dropped" });
+          continue;
+        }
+        (mine.get(to.connection) ?? mine.set(to.connection, new Set()).get(to.connection))?.add(to.tool);
+      }
+    }
+    for (const [connection, tools] of mine) {
+      const has = held.get(`${agent}\0${connection}`) ?? new Set<string>();
+      for (const t of tools) if (!has.has(t)) widened.push(`${g.key} ${key(connection, t)}`);
+      // Only a narrower set differs from the default; an equal one is left to the loader's seed.
+      if (!widened.length && tools.size !== has.size) plan.push({ agent, connection, tools: [...tools].sort(), key: g.key });
+    }
+  }
+  if (widened.length) throw new Error(`the imported grants would widen what the new manifests give: ${widened.join("; ")}`);
+
+  for (const p of plan) {
+    const r = await saveIfDiffers(ctx, { kind: "grant", agent: p.agent, connection: p.connection }, p.tools);
+    if (r === "saved") counts.imported++;
+    else if (typeof r === "object" && "refused" in r) {
+      dropped(counts, "refused");
+      issues.push({ kind: "grant", ref: `${p.key}:${p.connection}`, why: r.refused });
+    }
+  }
+  await owner.tx(async (tx) => {
+    for (const i of issues) await listed(tx, ws, "final", i);
+  });
+  return counts;
+}
+
+// ---- schedules
+
+const PcRoutine = z.object({ id: z.string(), status: z.string(), last_fired: z.date().nullable(), paused_trigger: z.boolean() });
+// A routine with no cron (an event or after-connect routine) has no slot to carry.
+const SchedRow = z.object({ id: z.uuid(), cron: z.string().nullable(), tz: z.string().nullable() });
+
+/**
+ * The loader seeds `core.schedules`; this carries only what the owner changed (`paused`) and where each routine stood, so a
+ * slot missed in the freeze fires once and a slot legacy already fired does not fire again (Review Focus 3). Owner edits
+ * of a routine's cron in Paperclip's UI never survived an apply, so they are not a source.
+ */
+export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
+  const { owner, ws, src } = ctx;
+  const counts = empty();
+  const legacy = readJson(join(src.root, "config/grants/grants.json"), GrantsJson);
+  if (!legacy) return counts;
+  const pc = pg.escapeIdentifier(src.pcSchema);
+  const routines = await owner.tx(async (tx) =>
+    (
+      await tx.query(
+        `select r.id::text as id, r.status,
+                (select max(t.last_fired_at) from ${pc}.routine_triggers t where t.routine_id = r.id and t.kind = 'schedule') as last_fired,
+                coalesce((select bool_and(not t.enabled) from ${pc}.routine_triggers t where t.routine_id = r.id and t.kind = 'schedule'), false) as paused_trigger
+         from ${pc}.routines r`,
+      )
+    ).rows.map((x) => PcRoutine.parse(x)),
+  );
+  const issues: { kind: string; ref: string; why: string }[] = [];
+  for (const r of routines) {
+    const routineKey = legacy.routine_keys[r.id];
+    if (!routineKey) continue;
+    counts.legacy++;
+    const sched = await owner.tx(async (tx) => (await tx.query("select id, cron, tz from core.schedules where workspace_id = $1 and key = $2", [ws, routineKey])).rows[0]);
+    if (!sched) {
+      dropped(counts, "no_schedule");
+      issues.push({ kind: "schedule", ref: routineKey, why: "no schedule of this key in the new core: not carried" });
+      continue;
+    }
+    const s = SchedRow.parse(sched);
+    if (r.status === "paused" || r.paused_trigger) {
+      const out = await saveIfDiffers(ctx, { kind: "schedule", schedule: s.id, field: "paused" }, true);
+      if (typeof out === "object" && "refused" in out) issues.push({ kind: "schedule", ref: routineKey, why: out.refused });
+    }
+    if (r.last_fired && s.cron && s.tz) {
+      const next = new Cron(s.cron, { timezone: s.tz, paused: true }).nextRun(r.last_fired) ?? new Date(8.64e15);
+      await ctx.store.tx((tx) => tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [ws, s.id, r.last_fired, next]));
+    }
+    counts.imported++;
+  }
+  await owner.tx(async (tx) => {
+    for (const i of issues) await listed(tx, ws, "final", i);
+  });
+  return counts;
+}
