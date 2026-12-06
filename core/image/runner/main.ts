@@ -205,7 +205,9 @@ async function main() {
     const preamble = readFileSync(join(import.meta.dirname, "..", "preamble.md"), "utf8");
     const resume = spec.resumeFrom ? loadSession(STATE) : null;
     const task = [preamble, spec.preamble, spec.prompt].filter((s) => s.trim() !== "").join("\n\n");
-    const prompt = resume ? CONTINUE : spec.resumeFrom ? `${task}\n\n${CONTINUE}` : task;
+    // A relaunch resumes its own interrupted work; a `continue` of an earlier session brings the agent's new instruction.
+    const relaunch = spec.resumeFrom?.sandbox === spec.sandbox;
+    const prompt = relaunch ? (resume ? CONTINUE : `${task}\n\n${CONTINUE}`) : resume ? spec.prompt : task;
     timer = setInterval(() => {
       ticking = ticking.then(() => cp.tick({ final: false })).catch((e) => progress(`checkpoint failed: ${e instanceof Error ? e.message : e}`));
     }, Math.min(CKPT_MIN_MS, 5_000));

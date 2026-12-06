@@ -180,6 +180,8 @@ export function codeSession(d: SessionDeps): CodeSession {
     if (args.base && !(await d.git.has(args.repo, args.base))) return refuse("bad_base", `${args.base} is not a commit of ${args.repo}`);
     const foreign = args.base !== undefined && !(await d.git.reachable(args.repo, args.base));
     const branchTip = args.branch !== defaultBranch && (await d.git.has(args.repo, `refs/heads/${args.branch}`)) ? await d.git.resolve(args.repo, `refs/heads/${args.branch}`) : undefined;
+    // The box checks out an existing branch at its tip: a different base for it would be ignored, so it is refused.
+    if (args.base && branchTip && branchTip !== args.base && !args.continue) return refuse("branch_exists", `\`${args.branch}\` already exists at ${branchTip.slice(0, 12)}: work on it without a base, or name a new branch`);
 
     const out = await store.tx(async (tx): Promise<{ id: SandboxId; deadline: string } | Refusal> => {
       const limits = await d.limits(tx, a.ws);
@@ -200,7 +202,8 @@ export function codeSession(d: SessionDeps): CodeSession {
         prevUntrusted = prev.untrusted;
         base = spec.data.base;
         const n = z.object({ checkpoint: z.number().nullable() }).safeParse(prev.result).data?.checkpoint;
-        if (typeof n === "number") resumeFrom = { sandbox: prev.id, checkpoint: n };
+        // Checkpoint 0 is none: a session that saved nothing leaves nothing to resume.
+        if (typeof n === "number" && n > 0) resumeFrom = { sandbox: prev.id, checkpoint: n };
       }
       const marked = (await tx.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [a.ws, a.task])).rowCount === 1;
       const untrusted = marked || prevUntrusted || foreign;
@@ -240,6 +243,9 @@ export function codeSession(d: SessionDeps): CodeSession {
     const lostCheckpoint = first.state === "exited" ? null : ((await d.launcher.result(id).catch(() => undefined))?.checkpoint?.n ?? null);
     return store.tx(async (tx): Promise<CodeResult | Refusal> => {
       if (!(await holds(tx, ref))) return refuse("stale_authority", "this attempt no longer holds the task");
+      // The grant and the connection, as at launch: a revocation while the box ran withholds its result.
+      const az = await authorize(tx, ref, { connection: CODE, tool: "code_session" }, await d.limits(tx, a.ws));
+      if (az.kind === "refused") return refuse(az.code, az.why);
       const row = await loadRow(tx, a.ws, id, true);
       if (!row) return refuse("lost", "the session's record is gone");
       if (row.code_result) return CodeResult.parse(row.code_result);
@@ -262,7 +268,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       );
       const code: CodeResult = {
         session: id, status, repo: spec.repo, branch: spec.branch, base: spec.base, head: done?.head ?? null, commits: done?.commits ?? 0,
-        diffstat: done?.diffstat ?? { files: 0, added: 0, removed: 0 }, summary: (done?.final ?? (done?.why ?? "")).slice(0, SUMMARY_MAX),
+        diffstat: done?.diffstat ?? { files: 0, added: 0, removed: 0 }, summary: (done?.final || done?.why || ("why" in result ? (result.why ?? "") : "")).slice(0, SUMMARY_MAX),
         evidence: (done?.evidence ?? []).map((e) => ({ name: e.name, ok: e.exitCode === 0 && e.at === done?.head, ms: e.ms, attachment: at(`evidence-${e.name}.txt`) })),
         screenshots: files.filter((f) => f.shot).map((f) => at(f.file.name)),
         costUsd: Number(cost.rows[0]?.usd ?? 0), relaunches: row.relaunches, steered: done?.steered ?? [], provider: row.provider,
@@ -282,8 +288,8 @@ export function codeSession(d: SessionDeps): CodeSession {
     for (const e of r.data.evidence) {
       out.push({ file: { name: `evidence-${e.name}.txt`, mime: "text/plain", bytes: new TextEncoder().encode(`$ ${e.command}\n(exit ${e.exitCode} at ${e.at}, ${e.ms} ms)\n\n${e.output}`) }, shot: false });
       for (const f of e.files) {
-        const bytes = await d.launcher.file(id, f).catch(() => undefined);
-        if (bytes && bytes.byteLength <= ATTACH_MAX) out.push({ file: { name: f.split("/").at(-1) ?? f, mime: f.endsWith(".png") ? "image/png" : "application/octet-stream", bytes }, shot: e.name === "screenshots" });
+        const bytes = await d.launcher.file(id, f, ATTACH_MAX).catch(() => undefined);
+        if (bytes) out.push({ file: { name: f.split("/").at(-1) ?? f, mime: f.endsWith(".png") ? "image/png" : "application/octet-stream", bytes }, shot: e.name === "screenshots" });
       }
     }
     return out;

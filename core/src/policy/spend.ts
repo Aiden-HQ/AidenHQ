@@ -319,11 +319,13 @@ export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string
 
 // A harness call's reservation under its envelope. Past the envelope it raises the envelope by at least a step. The
 // day, month and task limits are checked on the ledger the charge leaves, under the one spend lock.
-export async function chargeChild(store: Store, env: SpendRef, estimateUsd: number, model: string, limits: Limits): Promise<{ id: string } | Refusal> {
+// `limits` may be read under the spend lock (a cap lowered while the call waited for the lock holds).
+export async function chargeChild(store: Store, env: SpendRef, estimateUsd: number, model: string, limitsOf: Limits | LimitsOf): Promise<{ id: string } | Refusal> {
   if (!Number.isFinite(estimateUsd) || estimateUsd < 0) throw new Error(`a model call's estimate must be a cost in dollars, got ${estimateUsd}`);
   try {
     return await store.tx(async (tx) => {
       await tx.query(SPEND_LOCK);
+      const limits = typeof limitsOf === "function" ? await limitsOf(tx, env.ws) : limitsOf;
       const { rows } = await tx.query(
         `select e.attempt_id, e.effect_key, e.step, e.status, e.reserved_usd, a.task_id,
                 coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c where c.workspace_id = e.workspace_id and c.parent_id = e.id), 0) as used

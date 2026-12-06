@@ -199,7 +199,7 @@ test("stop keeps the checkpoint", async () => {
   const task = await x.task(agent);
   await until("the session is ready", async () => {
     const r = await sessionOf(x, task);
-    return r && (await launcher().file(r.id, "ready")) ? r : undefined;
+    return r && (await launcher().file(r.id, "ready", 1024)) ? r : undefined;
   }, 90_000);
   // Past the next checkpoint, then the owner stops it.
   await Bun.sleep(2500);
@@ -212,7 +212,7 @@ test("stop keeps the checkpoint", async () => {
   await x.tx((t) => comment(t, task, { body: "follow up", by: x.owner }));
   await settled(x, task, 2);
   const second = await sessionOf(x, task, 1);
-  const resumed = z.object({ log: z.string(), state: z.string() }).parse(JSON.parse(new TextDecoder().decode(await launcher().file(second.id, "resumed.json"))));
+  const resumed = z.object({ log: z.string(), state: z.string() }).parse(JSON.parse(new TextDecoder().decode(await launcher().file(second.id, "resumed.json", 1 << 20))));
   expect(resumed.state).toBe("remembered");
   expect(resumed.log.split("\n").filter(Boolean)).toHaveLength(2);
 }, 180_000);

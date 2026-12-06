@@ -128,7 +128,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
         console.error(`sandbox: ${r.id} could not be reconciled`, e);
       }
     }
-    await removeCollected();
+    await removeFinished();
   }
 
   async function one(r: Row, view: RunView | undefined, busy: Map<string, number>) {
@@ -170,11 +170,9 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     for (const e of effects) {
       if (e.kind === "stop") await d.launcher.stop(r.id, e.gen, "stop");
       if (e.kind === "ensure" || e.kind === "relaunch") {
-        // A relaunch already holds its computer; a new box waits for one.
-        if (e.kind === "ensure" && (busy.get(r.workspace_id) ?? 0) >= d.computersMax(r.workspace_id)) continue;
-        const made = await ensure(r, e.gen);
-        if (made === "refused") continue;
-        if (e.kind === "ensure" && made) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
+        // A box waits for a computer, a relaunch too (its last one is gone); it stays launching until one frees.
+        if ((busy.get(r.workspace_id) ?? 0) >= d.computersMax(r.workspace_id)) continue;
+        if ((await ensure(r, e.gen)) === true) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
       }
     }
   }
@@ -221,9 +219,10 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     await append(tx, r.workspace_id, { source: "core", sourceId: `${kind}:${r.id}:${String(body["gen"] ?? "")}`, kind, actor: { kind: "system" }, ...(r.task_id ? { taskId: r.task_id } : {}), body: { sandbox: r.id, ...body } });
   }
 
-  // A collected run's containers go; its folder stays for `continue` and push until retention purges it.
-  async function removeCollected() {
-    const { rows } = await store.pool.query("select workspace_id, id, gen from core.sandboxes where state = 'collected' and removed_at is null limit 50");
+  // A finished run's containers go at once (collect reads only its row and folder); the folder stays for `continue` and
+  // push until retention purges it.
+  async function removeFinished() {
+    const { rows } = await store.pool.query("select workspace_id, id, gen from core.sandboxes where state in ('exited', 'collected') and removed_at is null limit 50");
     for (const r of rows) {
       try {
         await d.launcher.stop(z.string().parse(r.id), z.number().parse(r.gen), "remove");

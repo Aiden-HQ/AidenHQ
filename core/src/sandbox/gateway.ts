@@ -166,7 +166,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const { body, usd } = prepared;
   const sse = body["stream"] === true;
 
-  const child = await chargeChild(d.store, env, usd, model, await d.store.tx(async (tx) => d.limits(tx, env.ws)));
+  const child = await chargeChild(d.store, env, usd, model, d.limits);
   if ("kind" in child) return error(child.code === "envelope_closed" ? 409 : 402, child.code, child.why);
   const c: SpendRef = { ws: env.ws, id: child.id };
   const key = d.openrouterKey();

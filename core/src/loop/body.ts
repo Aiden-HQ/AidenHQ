@@ -227,7 +227,10 @@ export function createBody(d: BodyDeps): AttemptBody {
                 output = c.tool.fenced && !r.error ? fence(cap(r.text, TOOL_RESULT_MAX), `core.${c.tool.tool}`) : r.text;
               } else if (c.tool.connection === "code" && c.tool.tool === "code_session" && d.code) {
                 const code = d.code;
-                const r = await beating(a, d.heartbeatMs, d.log, () => code.run(a, name, c.args));
+                // A session waits up to hours on its box; the chat never waits [R:core.no-chat-suspension].
+                const r = chat
+                  ? { kind: "refused" as const, code: "not_in_chat", why: "a coding session runs on a task: file one (task_create) and run code_session there" }
+                  : await beating(a, d.heartbeatMs, d.log, () => code.run(a, name, c.args));
                 output = resultText("kind" in r ? r : { kind: "ok", result: r }, c.tool);
               } else {
                 const r = await beating(a, d.heartbeatMs, d.log, () => a.tool(name, { connection: c.tool.connection, tool: c.tool.tool, args: c.args, ...(chat ? { detachDelivery: true } : {}) }));

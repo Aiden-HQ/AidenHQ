@@ -12,7 +12,8 @@ export type LauncherClient = {
   // `stop` keeps the containers and the folder, `remove` keeps the folder, `purge` takes both.
   stop(id: string, gen: number, mode: "stop" | "remove" | "purge"): Promise<void>;
   result(id: string): Promise<RunResult | undefined>;
-  file(id: string, path: string): Promise<Uint8Array | undefined>;
+  // At most `max` bytes: a larger file reads as absent, and is never buffered whole.
+  file(id: string, path: string, max: number): Promise<Uint8Array | undefined>;
 };
 
 const TIMEOUT_MS = 60_000;
@@ -65,11 +66,22 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
       if (!res.ok) return fail(`GET /runs/${id}/result`, res);
       return RunResult.parse(await res.json());
     },
-    async file(id, rel) {
+    async file(id, rel, max) {
       const res = await call("GET", `${path(id)}/files/${rel.split("/").map(encodeURIComponent).join("/")}`);
       if (res.status === 404) return undefined;
       if (!res.ok) return fail(`GET /runs/${id}/files`, res);
-      return new Uint8Array(await res.arrayBuffer());
+      if (!res.body) return new Uint8Array();
+      const parts: Uint8Array[] = [];
+      let size = 0;
+      for await (const c of res.body) {
+        size += c.byteLength;
+        if (size > max) {
+          await res.body.cancel().catch(() => undefined);
+          return undefined;
+        }
+        parts.push(c);
+      }
+      return new Uint8Array(Buffer.concat(parts));
     },
   };
 }
