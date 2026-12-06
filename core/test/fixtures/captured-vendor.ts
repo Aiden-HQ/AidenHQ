@@ -1,4 +1,4 @@
-import type { Json } from "@aidenhq/core-sdk";
+import type { FetchFrom, FetchResult, Json } from "@aidenhq/core-sdk";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -141,7 +141,7 @@ export type Faults = {
   // them), anywhere for a token cursor (listed by change number). An item a time cursor's vendor lists later than its
   // overlap is beyond what any time cursor can see, so that case is the token cursor's only.
   late?: boolean;
-  // A refused cursor at random pages (S4 repair).
+  // A refused cursor on random continuation pages of the live walk (S4 repair after part of the walk committed).
   deadCursor?: boolean;
   // A call that dies mid-page (S5 backoff; the next pass re-reads).
   deadline?: boolean;
@@ -265,11 +265,17 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
         const r = random();
         // Counted when the vendor answers with the fault, not when it is queued.
         if (o.faults.deadCursor && r < 0.08) {
-          f.vendor.script.push((_from, mode) => {
-            if (mode !== "live") return undefined;
+          // Only on a continuation page of a live walk (a refusal after part of the walk committed): until one comes, it
+          // waits at the head of the script.
+          const refuse = (from: FetchFrom, mode: "live" | "history"): FetchResult | undefined => {
+            if (mode !== "live" || !("page" in from) || from.page === undefined) {
+              f.vendor.script.unshift(refuse);
+              return undefined;
+            }
             injected.deadCursor++;
             return { cursorInvalid: true };
-          });
+          };
+          f.vendor.script.push(refuse);
         } else if (o.faults.deadline && r > 0.92) {
           f.vendor.script.push(() => {
             injected.deadline++;
