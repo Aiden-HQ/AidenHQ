@@ -192,9 +192,25 @@ test("expired approval is refused at decide", async () => {
 test("decision transitions are conditional", async () => {
   const { v, task } = await setup({ access: "destructive", review: async () => ({ decision: "escalate", reason: "deletes data" }) });
   const dec = await decisionOf(task);
-  const other: AgentId = await w.agent("other");
-  await w.tx((x) => assign(x, task, { to: { agent: other }, by: w.owner, authority: "owner" }));
+  expect(await decide(dec.id, { digest: dec.digest, decision: "reject" })).toEqual({ id: dec.id, state: "rejected" });
   expect(await decide(dec.id, { digest: dec.digest, decision: "approve" })).toMatchObject({ code: "not_pending" });
-  expect((await decisionOf(task)).state).toBe("cancelled");
+  await done(task);
+  expect(v.calls).toHaveLength(0);
+});
+
+test("a decision racing a reassignment never deadlocks and never sends", async () => {
+  const { v, task, agent } = await setup({ access: "destructive", review: async () => ({ decision: "escalate", reason: "deletes data" }) });
+  const dec = await decisionOf(task);
+  const other: AgentId = await w.agent("other");
+  const [decided] = await Promise.all([
+    decide(dec.id, { digest: dec.digest, decision: "approve" }),
+    w.tx((x) => assign(x, task, { to: { agent: other }, by: w.owner, authority: "owner" })),
+  ]);
+  const state = (await w.q("select state from core.decisions where id = $1", [dec.id]))[0].state;
+  // Whichever commits first wins; the other changes nothing.
+  if ("code" in decided) expect([decided.code, state]).toEqual(["not_pending", "cancelled"]);
+  else expect(state).toBe("approved");
+  await until("the old run to stop", async () => (await w.attempts(task)).find((r) => r.agent_id === agent && r.state !== "running"));
+  await Bun.sleep(300);
   expect(v.calls).toHaveLength(0);
 });

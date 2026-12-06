@@ -65,6 +65,7 @@ const DecisionRow = z.object({
 });
 const Decided = z.object({ decision: z.enum(["approve", "reject", "expired"]) });
 const Resolved = z.object({ outcome: z.enum(["delivered", "failed"]) });
+type Request = { kind: "request"; call: ToolCall; account: string | undefined; args: unknown; rendered: unknown; digest: string };
 type First = { kind: "read"; result: ToolResult } | { kind: "write"; id: WriteId; review: "none" | "destructive" } | Refusal;
 type Gate = { kind: "go" } | { kind: "decision"; id: string } | Refusal;
 // Who a write's intent belongs to: an attempt (its row's attempt, task and agent), an allow-listed system receipt, or
@@ -74,6 +75,10 @@ type Owner = { kind: "attempt"; ref: AttemptRef; authority: Authority } | { kind
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const event = (tx: Tx, ws: WorkspaceId, kind: string, id: string, actor: Actor, task: TaskId | null, body: unknown = {}) =>
   append(tx, ws, { source: "core", sourceId: `${kind}:${id}`, kind, actor, ...(task ? { taskId: task } : {}), body });
+
+// Every transaction here that touches a task's attempt, decision or write locks the task first, the order assign and close
+// take, so an owner's decision racing a reassignment waits instead of deadlocking.
+const lockTask = (tx: Tx, ws: WorkspaceId, task: TaskId) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, task]);
 
 async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow> {
   const { rows } = await tx.query(
@@ -145,19 +150,22 @@ export function createWrites(d: WriteDeps) {
   const { store } = d;
   const ports = d.ports ?? defaultPorts;
 
-  // prepare, then sign, then render; the digest covers the logical args and the exact request, and the row is
-  // inserted or retrieved by its effect key, so a replay finds the same write and a different request is refused.
-  async function intent(tx: Tx, ws: WorkspaceId, o: { owner: Owner; key: string; call: ToolCall; signs: string | null; signer: string }): Promise<{ kind: "write"; id: WriteId } | Refusal> {
-    const ref = o.owner.kind === "attempt" ? o.owner.ref : undefined;
-    const prepared = await ports.prepare(ref, o.call);
+  // prepare, then sign, then render, outside any transaction (the ports may call the module host); the digest covers the
+  // logical args and the exact request, so the reviewer and a decision see what the vendor will get.
+  async function request(ref: AttemptRef | undefined, call: ToolCall, signs: string | null, signer: string): Promise<Request | Refusal> {
+    const prepared = await ports.prepare(ref, call);
     if ("kind" in prepared) return prepared;
-    const s = signed(prepared.args, o.signs, d.signature, o.signer);
+    const s = signed(prepared.args, signs, d.signature, signer);
     if (s.kind === "refused") return s;
     const account = prepared.account;
-    const rendered = ports.render ? await ports.render(ref, { connection: o.call.connection, tool: o.call.tool, args: s.args, ...(account ? { account } : {}) }) : undefined;
+    const rendered = ports.render ? await ports.render(ref, { connection: call.connection, tool: call.tool, args: s.args, ...(account ? { account } : {}) }) : undefined;
     if (rendered && "kind" in rendered) return rendered;
-    const digest = sha256(canonical({ connection: o.call.connection, tool: o.call.tool, account, args: s.args, rendered: rendered?.rendered }));
-    const owner = o.owner;
+    const digest = sha256(canonical({ connection: call.connection, tool: call.tool, account, args: s.args, rendered: rendered?.rendered }));
+    return { kind: "request", call, account, args: s.args, rendered: rendered?.rendered, digest };
+  }
+
+  // Inserts the intent or retrieves it by its effect key, so a replay finds the same write and a different request is refused.
+  async function record(tx: Tx, ws: WorkspaceId, owner: Owner, key: string, r: Request): Promise<{ kind: "write"; id: WriteId } | Refusal> {
     const ins = await tx.query(
       `insert into core.writes (workspace_id, attempt_id, task_id, agent_id, origin, connection, tool, account, args, rendered, digest, effect_key, authority)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) on conflict (workspace_id, effect_key) do nothing returning id`,
@@ -167,24 +175,23 @@ export function createWrites(d: WriteDeps) {
         owner.kind === "attempt" ? owner.ref.task : null,
         owner.kind === "attempt" ? owner.ref.agent : null,
         owner.kind === "attempt" ? null : JSON.stringify(owner),
-        o.call.connection,
-        o.call.tool,
-        account ?? null,
-        JSON.stringify(s.args),
-        rendered ? JSON.stringify(rendered.rendered) : null,
-        digest,
-        o.key,
+        r.call.connection,
+        r.call.tool,
+        r.account ?? null,
+        JSON.stringify(r.args),
+        r.rendered === undefined ? null : JSON.stringify(r.rendered),
+        r.digest,
+        key,
         owner.kind === "attempt" ? owner.authority : owner.kind === "owner" ? "owner" : "external",
       ],
     );
     if (ins.rows[0]) {
       const id = WriteId.parse(ins.rows[0].id);
-      const actor = actorOf(owner);
-      await event(tx, ws, "write.intent", id, actor, owner.kind === "attempt" ? owner.ref.task : null, { connection: o.call.connection, tool: o.call.tool });
+      await event(tx, ws, "write.intent", id, actorOf(owner), owner.kind === "attempt" ? owner.ref.task : null, { connection: r.call.connection, tool: r.call.tool });
       return { kind: "write", id };
     }
-    const { rows } = await tx.query("select id, digest from core.writes where workspace_id = $1 and effect_key = $2", [ws, o.key]);
-    if (rows[0]?.digest !== digest) return refuse("conflict", "this step already recorded a different write");
+    const { rows } = await tx.query("select id, digest from core.writes where workspace_id = $1 and effect_key = $2", [ws, key]);
+    if (rows[0]?.digest !== r.digest) return refuse("conflict", "this step already recorded a different write");
     return { kind: "write", id: WriteId.parse(rows[0]?.id) };
   }
 
@@ -194,6 +201,7 @@ export function createWrites(d: WriteDeps) {
     const w = await store.tx((tx) => loadWrite(tx, ws, id));
     if (w.state === "intent") {
       const refused = await store.tx(async (tx) => {
+        if (w.task_id) await lockTask(tx, ws, w.task_id);
         const v = await recheck(tx);
         await move(tx, ws, w, v ? { kind: "refuse" } : { kind: "claim" }, actor, v?.why);
         return v;
@@ -229,21 +237,21 @@ export function createWrites(d: WriteDeps) {
   }
 
   function toolStep(a: ToolAttempt): ToolStep {
+    // Only these six fields leave the write record: ports and policy never see the attempt's inputs or step functions.
+    const ref: AttemptRef = { ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority };
     const agent: Actor = { kind: "agent", agent: a.agent, attempt: a.attempt };
     const key = (name: string) => effectKey(a.item, name);
 
     // Authorizes the call, then runs a read through the read port or records a write's intent.
     const first = (name: string, call: ToolCall) =>
       a.step(name, async (): Promise<First> => {
-        const r = await store.tx(async (tx): Promise<First | { kind: "read-ok" }> => {
-          const v = await d.authorize(tx, a, call);
-          if (v.kind === "refused") return v;
-          if (v.access === "read") return { kind: "read-ok" };
-          const rec = await intent(tx, a.ws, { owner: { kind: "attempt", ref: a, authority: v.authority }, key: key(name), call, signs: v.signs, signer: a.agentName });
-          return rec.kind === "write" ? { ...rec, review: v.review } : rec;
-        });
-        if (r.kind !== "read-ok") return r;
-        return { kind: "read", result: await ports.read(a, call) };
+        const v = await store.tx(async (tx) => (await lockTask(tx, ref.ws, ref.task), d.authorize(tx, ref, call)));
+        if (v.kind === "refused") return v;
+        if (v.access === "read") return { kind: "read", result: await ports.read(ref, call) };
+        const r = await request(ref, call, v.signs, a.agentName);
+        if (r.kind === "refused") return r;
+        const rec = await store.tx(async (tx) => (await lockTask(tx, ref.ws, ref.task), record(tx, ref.ws, { kind: "attempt", ref, authority: v.authority }, key(name), r)));
+        return rec.kind === "write" ? { ...rec, review: v.review } : rec;
       });
 
     // A destructive write is reviewed once; an escalation opens a decision the run then waits on until its deadline.
@@ -274,6 +282,7 @@ export function createWrites(d: WriteDeps) {
         });
         if (verdict.decision === "approve") return { kind: "go" };
         return store.tx(async (tx) => {
+          await lockTask(tx, a.ws, a.task);
           const now = await loadWrite(tx, a.ws, id);
           if (verdict.decision === "reject") {
             await move(tx, a.ws, now, { kind: "refuse" }, agent, verdict.reason);
@@ -343,7 +352,7 @@ export function createWrites(d: WriteDeps) {
       }
       const out = await a.step(`${name}:effect`, () =>
         send(a.ws, f.id, agent, async (tx) => {
-          const v = await d.authorize(tx, a, call);
+          const v = await d.authorize(tx, ref, call);
           return v.kind === "refused" ? v : undefined;
         }),
       );
@@ -353,14 +362,18 @@ export function createWrites(d: WriteDeps) {
 
   // A write with no attempt: the same record, executor and effect key, once per key; no review hook.
   async function unattended(ws: WorkspaceId, owner: Exclude<Owner, { kind: "attempt" }>, key: string, call: ToolCall, check: (tx: Tx) => Promise<Refusal | undefined>): Promise<ToolResult> {
-    const rec = await store.tx(async (tx) => {
+    const signs = await store.tx(async (tx) => {
       const refused = await check(tx);
       if (refused) return refused;
       const tool = await tx.query("select signs from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, call.connection, call.tool]);
       // A system receipt is signed as the product; an owner's own action carries the owner's words unsigned.
-      const signs = owner.kind === "system" ? z.string().nullable().parse(tool.rows[0]?.signs ?? null) : null;
-      return intent(tx, ws, { owner, key, call, signs, signer: SYSTEM_SIGNER });
+      return { kind: "signs" as const, field: owner.kind === "system" ? z.string().nullable().parse(tool.rows[0]?.signs ?? null) : null };
     });
+    if (signs.kind === "refused") return signs;
+    const r = await request(undefined, call, signs.field, SYSTEM_SIGNER);
+    if (r.kind === "refused") return r;
+    // The owner check runs again where the intent is recorded, so a session revoked meanwhile records nothing.
+    const rec = await store.tx(async (tx) => (await check(tx)) ?? record(tx, ws, owner, key, r));
     if (rec.kind === "refused") return rec;
     return send(ws, rec.id, actorOf(owner), async () => undefined);
   }
@@ -382,8 +395,16 @@ export function createWrites(d: WriteDeps) {
     );
   }
 
+  const lockDecisionTask = async (tx: Tx, ws: WorkspaceId, id: string): Promise<boolean> => {
+    const { rows } = await tx.query("select task_id from core.decisions where workspace_id = $1 and id = $2", [ws, id]);
+    if (!rows[0]) return false;
+    await lockTask(tx, ws, TaskId.parse(rows[0].task_id));
+    return true;
+  };
+
   // D2, guarded on the deadline: the decision expires, its write is cancelled and the owner hears of it once.
   async function expire(tx: Tx, ws: WorkspaceId, id: string): Promise<boolean> {
+    if (!(await lockDecisionTask(tx, ws, id))) return false;
     const { rows } = await tx.query(
       "update core.decisions set state = 'expired' where workspace_id = $1 and id = $2 and state = 'pending' and expires_at <= now() returning *",
       [ws, id],
@@ -421,6 +442,7 @@ export function createWrites(d: WriteDeps) {
     const user = await ownerOf(tx, ws, b.by);
     if (!user) return refuse("not_owner", "only the owner or the owner's paired device decides");
     const state = b.decision === "approve" ? "approved" : "rejected";
+    if (!(await lockDecisionTask(tx, ws, id))) return refuse("not_found", "no such decision");
     const { rows } = await tx.query(
       `update core.decisions set state = $4, decided_by = $5, via = $6, reason = $7
        where workspace_id = $1 and id = $2 and state = 'pending' and digest = $3 and expires_at > now() returning *`,
@@ -446,6 +468,8 @@ export function createWrites(d: WriteDeps) {
   async function resolveUnknown(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", by: Decider): Promise<{ id: string } | Refusal> {
     const user = await ownerOf(tx, ws, by);
     if (!user) return refuse("not_owner", "only the owner or the owner's paired device resolves a delivery");
+    const of = await tx.query("select task_id from core.writes where workspace_id = $1 and id = $2", [ws, id]);
+    if (of.rows[0]?.task_id) await lockTask(tx, ws, TaskId.parse(of.rows[0].task_id));
     const { rows } = await tx.query(
       `select w.task_id, i.origin_key from core.writes w
        left join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
