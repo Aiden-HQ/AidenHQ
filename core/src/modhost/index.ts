@@ -14,10 +14,12 @@ import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
-import { loadModules, publishModule, type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
+import { loadModules, publishModule, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { pinnedRoots, type FetchOpts, type Instance } from "./fetch.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
 import { signins, type Signin } from "./signin.ts";
+import { reportModuleStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
@@ -30,10 +32,13 @@ export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { ceilingOf, seedGrants, WEB_SEARCH, writeHome, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
 export { publishModule, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
+export { KERNEL_DIGEST, loadModules, seedKernelModule, type PinnedDir } from "./registry.ts";
+export { browse, fetchListed, fetchLocal, fetchThirdParty, listedAt, marketplacesOf, pinnedRoots, SHA, sourceOf, THIRD_PARTY_HOSTS, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
 export { moduleServices } from "./services.ts";
 export { mountSignin, type Signin } from "./signin.ts";
+export { reportModuleStatus, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
 export { HostRefused, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
@@ -58,6 +63,9 @@ export type ModuleHostOpts = {
   seed?: Seed;
   // The instance's own rules per agent key (its `agents/<key>.md`), appended to that agent's handbook.
   instance?: { agentRules: Record<string, string> };
+  // Where pinned modules are fetched to (`data/modules`) and how: each enabled module with a saved source loads from its
+  // pin, or is refused, never from an unpinned folder of the same name. Absent, saved pins are not resolved here.
+  pins?: { root: string; fetch: FetchOpts; instance?: Instance };
   // The install's time zone for routines that name none; default UTC (phase 5 makes it a live setting).
   timezone?: string;
   now?(): Date;
@@ -165,7 +173,16 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
   };
   let modules: Map<string, LoadedModule> | undefined;
-  const registry = await loadModules(store, o.ws, o.dirs, {
+  // A saved pin decides its module: it loads from its pinned source or is refused, ahead of any folder of the same name.
+  // No marketplace list is wired yet: a third-party pin loads from its extracted folder, or is refused until it can be fetched.
+  const pinned: PinnedDir[] = o.pins
+    ? await pinnedRoots(store, o.ws, { ...o.pins, marketplaces: [] })
+    : (await store.pool.query("select name, tier from core.modules where workspace_id = $1 and enabled and source is not null order by name", [o.ws])).rows.map((r) => ({
+        name: String(r.name),
+        tier: r.tier === "local" ? ("local" as const) : ("third-party" as const),
+        refused: "its pinned source can't be fetched: this install has no module fetch configured",
+      }));
+  const registry = await loadModules(store, o.ws, { ...o.dirs, pinned: [...pinned, ...(o.dirs.pinned ?? [])] }, {
     settings: o.settings ?? declared,
     bundles: { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname },
     sandbox,
@@ -273,8 +290,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     ops,
     hung: (module, kills) => {
       if (kills < HUNG_KILLS) return;
-      void store.pool
-        .query("update core.connections set status = 'problem', problem = 'keeps hanging' where workspace_id = $1 and module = $2 and status <> 'disabled'", [o.ws, module])
+      void store
+        .tx((tx) => reportModuleStatus(tx, o.ws, module, { status: "problem", problem: "keeps hanging" }))
         .catch((err: unknown) => console.error("modhost: recording a hanging module failed", err));
     },
   });

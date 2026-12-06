@@ -1,0 +1,487 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { afterEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
+import {
+  boardEventOf,
+  bannerRows,
+  Connections,
+  SigninRoutes,
+  connectionRoutes,
+  connectionStatusPort,
+  connectionView,
+  isRefusal,
+  providerSignin,
+  refusalBody,
+  startHub,
+  statusOf,
+  type ConnectionDecl,
+  type ProviderSignin,
+  type Route,
+  type StatusPort,
+} from "../../src/board/index.ts";
+import type { UserId } from "../../src/kinds/index.ts";
+import { reportStatus, type Signin } from "../../src/modhost/index.ts";
+import { createChatGPT, createClaude, createModels, createOpenRouter, type Provider } from "../../src/models/index.ts";
+import { Subject } from "../../src/settings/index.ts";
+import { world } from "../fixture.ts";
+import { fakeBox, success } from "../fake-claude-box.ts";
+import { fakeServer, listed } from "../fake-openrouter.ts";
+import { until } from "../until.ts";
+
+let stop: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const s of stop) await s();
+  stop = [];
+});
+
+const SECRET = "planted value NEVER RETURNED";
+const glean: ConnectionDecl = {
+  name: "glean",
+  module: "glean",
+  title: "Glean",
+  kind: "connection",
+  signin: { id: "glean", label: "Glean", callbackPath: "/callback", mode: "redirect", route: { via: "callback", origin: "https://board.test", why: "the board's own address" } },
+};
+const jira: ConnectionDecl = { name: "jira", module: "jira", title: "Jira", kind: "connection", signin: { id: "jira", label: "Jira", callbackPath: "/jira/callback", mode: "redirect", route: { via: "loopback", origin: "http://localhost:3121", why: "an ssh tunnel" } } };
+
+async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w: Awaited<ReturnType<typeof world>>) => ProviderSignin } = {}) {
+  const w = await world();
+  const status: StatusPort = connectionStatusPort(w.core.store);
+  const saved: { module: string; secret: string; value: string }[] = [];
+  const signin = fakeSignin();
+  const names = new Set(decls.map((d) => d.module).concat("models"));
+  await w.db.owner.tx(async (tx) => {
+    for (const m of names) await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [w.ws, m]);
+    for (const d of decls) await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, '{\"kind\":\"http\"}', 'needs_connect')", [w.ws, d.name, d.module]);
+    for (const p of ["openrouter", "chatgpt", "claude"]) await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, 'models', '{\"kind\":\"http\"}', 'needs_connect')", [w.ws, p]);
+  });
+  const routes = connectionRoutes({
+    store: w.core.store,
+    settings: { read: (ws, s) => w.core.settings.read(ws, s), checkSecret: async () => undefined },
+    signin: signin.port,
+    connections: { decls: () => decls, organisations: () => [{ id: "acme", name: "Acme" }] },
+    providers: [
+      { id: "openrouter", label: "OpenRouter", terms: "Zero data retention applies." },
+      { id: "chatgpt", label: "ChatGPT", terms: "Runs under your own plan's terms." },
+      { id: "claude", label: "Claude", terms: "Runs under your own plan's terms." },
+    ],
+    secrets: { save: async (_ws, module, secret, value) => (saved.push({ module, secret, value }), { ok: true }) },
+    setup: { flows: (_ws, module) => (module === "glean" ? [{ id: "app", label: "App", steps: [{ id: "id", kind: "paste", secret: "client_id" }] }] : undefined), run: async () => ({ ok: true, value: { done: true } }) },
+    ...(o.provider ? { provider: o.provider(w) } : {}),
+  });
+  const find = (method: string, path: string): Route => {
+    const r = routes.find((x) => x.method === method && x.path === path);
+    if (!r) throw new Error(`no route ${method} ${path}`);
+    return r;
+  };
+  async function call(method: "GET" | "POST", path: string, c: { input?: unknown; params?: Record<string, string>; user?: UserId | null } = {}) {
+    const r = find(method, path);
+    const user = c.user === null ? undefined : (c.user ?? w.ownerId);
+    const out = await r.handle({ ws: w.ws, ...(user ? { user } : {}), via: "board", input: c.input ?? {}, params: c.params ?? {}, req: new Request("http://board.test/") });
+    if (isRefusal(out)) return { status: statusOf(out.code), body: refusalBody(out) };
+    return { status: 200, body: r.output.parse(JSON.parse(JSON.stringify(out))) };
+  }
+  const report = (name: string, s: Parameters<typeof reportStatus>[3]) => w.core.store.tx((tx) => reportStatus(tx, w.ws, name, s));
+  stop.push(() => w.close());
+  return { w, routes, find, call, report, saved, signin, status };
+}
+// 3a's sign-in, faked: it records each call and answers as a redirect sign-in would.
+function fakeSignin() {
+  const calls: string[] = [];
+  const port: Pick<Signin, "start" | "check" | "disconnect"> = {
+    async start(connection, o) {
+      calls.push(`start:${connection}:${o.host}:${o.returnTo ?? ""}`);
+      return { url: `https://vendor.test/authorize?c=${connection}`, route: { via: "callback", origin: "https://board.test", why: "the board's own address" } };
+    },
+    async check(connection) {
+      calls.push(`check:${connection}`);
+      return { ok: false, problem: `${connection} is not connected`, fix: "connect it" };
+    },
+    async disconnect(connection, account) {
+      calls.push(`disconnect:${connection}:${account}`);
+      return { ok: true };
+    },
+  };
+  return { port, calls };
+}
+
+const listed_ = async (c: Awaited<ReturnType<typeof setup>>) => Connections.parse((await c.call("GET", "/api/connections")).body);
+const view = async (c: Awaited<ReturnType<typeof setup>>, name: string) => {
+  const r = await listed_(c);
+  return [...r.tiles, ...r.added].find((t) => t.name === name)?.view;
+};
+
+// Reads an SSE body as text frames.
+function tap(res: Response) {
+  const reader = res.body!.getReader();
+  const dec = new TextDecoder();
+  let text = "";
+  void (async () => {
+    for (;;) {
+      const { done, value } = await reader.read().catch(() => ({ done: true, value: undefined }));
+      if (done) return;
+      text += dec.decode(value);
+    }
+  })();
+  const frames = () => text.split("\n\n").filter((f) => f && !f.startsWith("event: ping")).map((f) => Object.fromEntries(f.split("\n").map((l) => [l.slice(0, l.indexOf(": ")), l.slice(l.indexOf(": ") + 2)])));
+  return { frames, stop: () => void reader.cancel() };
+}
+
+test("status change reaches every surface", async () => {
+  const c = await setup();
+  const { w } = c;
+  await c.report("glean", { status: "connected", account: "me@x.test" });
+  expect((await view(c, "glean"))?.state).toBe("connected");
+  expect((await c.call("GET", "/api/connections/banner")).body).toEqual({ rows: [] });
+  // Home's Get started reads the same row through the status port.
+  const connected = async () => (await c.status.facts(w.ws)).connected;
+  expect(await connected()).toEqual(["glean"]);
+
+  const hub = startHub(w.core.store, { pingMs: 50 });
+  const ac = new AbortController();
+  const s = tap(hub.stream(new Request("http://x/api/events", { signal: ac.signal }), w.ws, async () => true));
+  try {
+    await hub.ready;
+    // The stream has joined once it says where it stands.
+    await until("the stream's checkpoint", async () => (s.frames().length > 0 ? true : undefined));
+    const out = await c.report("glean", { status: "needs_connect" });
+    expect(out).toEqual({ changed: true });
+    // A second report of the same state is not a change: no second event.
+    expect(await c.report("glean", { status: "needs_connect" })).toEqual({ changed: false });
+    expect(await c.report("glean", { status: "needs_connect" })).toEqual({ changed: false });
+    const got = await until("the connections event", async () => (s.frames().some((f) => f["event"] === "connections") ? s.frames() : undefined));
+    expect(got.filter((f) => f["event"] === "connections")).toHaveLength(1);
+    expect(got.filter((f) => f["event"] === "home")).toHaveLength(1);
+  } finally {
+    s.stop();
+    ac.abort();
+    await hub.close();
+  }
+  expect(boardEventOf("connection.status")).toEqual(["connections", "home"]);
+  const v = await view(c, "glean");
+  expect(v).toMatchObject({ state: "needs_reconnect", label: "Needs reconnecting", action: { kind: "reconnect", label: "Reconnect" } });
+  expect((await c.call("GET", "/api/connections/banner")).body).toEqual({ rows: [{ connection: "glean", name: "Glean" }] });
+  expect(await connected()).toEqual([]);
+});
+
+test("a module connection connects, checks and disconnects through 3a's sign-in", async () => {
+  const c = await setup();
+  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "/#/connections" } })).body).toEqual({ url: "https://vendor.test/authorize?c=glean" });
+  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "https://evil.test/" } })).status).toBe(422);
+  // What the check found is read back from the row: never connected is not a problem.
+  expect((await c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: {} })).body).toEqual({ state: "checked", status: "needs_connect", problem: null });
+  expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "glean" }, input: {} })).body).toEqual({ ok: true });
+  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "nope" }, input: {} })).status).toBe(404);
+  expect(c.signin.calls).toEqual(["start:glean:board.test:/#/connections", "check:glean", "disconnect:glean:default"]);
+});
+
+test("never connected is not a banner", async () => {
+  const c = await setup([glean, { name: "jira", module: "jira", title: "Jira", kind: "connection" }]);
+  expect(await view(c, "glean")).toMatchObject({ state: "not_connected", action: { kind: "connect" } });
+  expect((await view(c, "jira"))?.action).toBeUndefined();
+  expect((await c.call("GET", "/api/connections/banner")).body).toEqual({ rows: [] });
+  // Connected once, then explicitly disconnected: forgotten, so not owed either.
+  await c.report("glean", { status: "connected" });
+  await c.report("glean", { status: "needs_connect", account: null, forget: true });
+  expect((await view(c, "glean"))?.state).toBe("not_connected");
+  expect((await c.call("GET", "/api/connections/banner")).body).toEqual({ rows: [] });
+});
+
+test("a stored secret is never returned", async () => {
+  const c = await setup();
+  const saved = await c.call("POST", "/api/secrets", { input: { module: "glean", secret: "api_token", value: SECRET } });
+  expect(saved).toEqual({ status: 200, body: { ok: true } });
+  expect(c.saved).toEqual([{ module: "glean", secret: "api_token", value: SECRET }]);
+  const bodies = [
+    JSON.stringify(saved),
+    JSON.stringify(await c.call("GET", "/api/connections")),
+    JSON.stringify(await c.call("GET", "/api/connections/banner")),
+    JSON.stringify(await c.call("GET", "/api/connections/setup/:module", { params: { module: "glean" } })),
+    JSON.stringify(await c.call("GET", "/v1/signin/routes", { user: null })),
+    JSON.stringify(await c.call("POST", "/api/secrets", { input: { module: "glean", secret: "api_token", value: SECRET }, user: null })),
+  ];
+  for (const b of bodies) expect(b).not.toContain(SECRET);
+  expect((await c.call("POST", "/api/secrets", { input: { module: "glean", secret: "api_token", value: SECRET }, user: null })).status).toBe(403);
+  // A member's session is not the owner's.
+  const member = (await w2(c)).member;
+  expect((await c.call("POST", "/api/secrets", { input: { module: "glean", secret: "api_token", value: SECRET }, user: member })).status).toBe(403);
+  expect(c.saved).toHaveLength(1);
+});
+const w2 = async (c: Awaited<ReturnType<typeof setup>>) => {
+  const rows = await c.w.q("insert into core.users (workspace_id, email, name, role) values ($1, 'm@x.test', 'Member', 'member') returning id", [c.w.ws]);
+  return { member: rows[0].id as UserId };
+};
+
+describe("connectionView", () => {
+  const at = new Date("2026-01-01T00:00:00Z");
+  const redirect = { id: "g", label: "G", callbackPath: "/g/callback", mode: "redirect" as const, route: { via: "callback" as const, why: "" } };
+  const v = (status: "connected" | "needs_connect" | "problem" | "disabled", ok: Date | null, d: Parameters<typeof connectionView>[1] = {}, problem: string | null = null) => connectionView({ status, problem, lastOkAt: ok }, d);
+
+  test("never connected is Connect, never Reconnect; stopped is Reconnect", () => {
+    expect(v("needs_connect", null, { signin: redirect })).toMatchObject({ state: "not_connected", action: { kind: "connect" } });
+    expect(v("needs_connect", at, { signin: redirect })).toMatchObject({ state: "needs_reconnect", action: { kind: "reconnect" } });
+    expect(v("needs_connect", null, { signin: { ...redirect, mode: "none" } }).action).toBeUndefined();
+  });
+  test("a connected sign-in carries Reconnect, Change access where the service offers scopes", () => {
+    expect(v("connected", at, { signin: redirect })).toMatchObject({ state: "connected", action: { kind: "reconnect", label: "Reconnect" } });
+    expect(v("connected", at, { signin: { ...redirect, offer: true } }).action?.label).toBe("Change access");
+    expect(v("connected", at).action).toBeUndefined();
+    expect(v("connected", at, { builtin: true }).label).toBe("Built in");
+  });
+  test("a failure with no sign-in of its own has no reconnect, and one that never worked offers none", () => {
+    expect(v("problem", at, {}, "health check answered HTTP 401")).toMatchObject({ state: "problem", why: "health check answered HTTP 401" });
+    expect(v("problem", at, {}, "x").action).toBeUndefined();
+    expect(v("problem", null, { signin: redirect }, "x").action).toBeUndefined();
+    expect(v("problem", at, { signin: redirect }, "x").action?.kind).toBe("reconnect");
+    // A sign-in to nothing (local Grafana's token) is fixed where it lives.
+    expect(v("problem", at, { signin: { ...redirect, mode: "none" } }, "401").action).toBeUndefined();
+  });
+  test("not set up yet asks for setup first; a declared note explains the absence", () => {
+    expect(v("needs_connect", null, { module: "slack", setup: { flow: "app", done: false }, signin: redirect, why: "Aiden's bot is a separate connection." })).toMatchObject({ state: "needs_setup", why: "Aiden's bot is a separate connection.", action: { kind: "setup", href: "#/connections/setup/slack" } });
+    expect(v("needs_connect", null, { setup: { flow: "app", done: true }, signin: redirect }).state).toBe("not_connected");
+    expect(v("disabled", null).state).toBe("disabled");
+  });
+  test("the banner names one row per short name and skips what has no way back", () => {
+    const row = (name: string, status: "connected" | "needs_connect" | "problem", ok: Date | null, decl?: ConnectionDecl) => ({ name, row: { status, problem: status === "problem" ? "x" : null, account: null, lines: null, accounts: null, connected_at: null, last_ok_at: ok }, decl });
+    const d = (name: string, short?: string, signin = true): ConnectionDecl => ({ name, module: name, title: `${name} long`, ...(short ? { short } : {}), kind: "connection", ...(signin ? { signin: redirect } : {}) });
+    const rows = [
+      row("slack", "needs_connect", at, d("slack", "Slack")),
+      row("slack_live", "needs_connect", at, d("slack_live", "Slack")),
+      row("jira", "needs_connect", null, d("jira")),
+      row("lightdash", "connected", at, d("lightdash")),
+      row("github_official", "problem", at, d("github_official", undefined, false)),
+      row("glean", "problem", at, d("glean")),
+      // Device and QR sign-ins and optional extra access are reconnected from their tile.
+      row("tv", "needs_connect", at, { ...d("tv"), signin: { ...redirect, mode: "device" } }),
+      row("phone", "needs_connect", at, { ...d("phone"), signin: { ...redirect, mode: "qr" } }),
+      row("drive", "needs_connect", at, { ...d("drive"), signin: { ...redirect, offer: true } }),
+    ];
+    expect(bannerRows(rows)).toEqual([{ connection: "slack", name: "Slack" }, { connection: "glean", name: "glean long" }]);
+  });
+});
+
+test("the sign-in routes read needs no cookie", async () => {
+  const c = await setup();
+  expect(c.find("GET", "/v1/signin/routes").auth).toBe("none");
+  const r = await c.call("GET", "/v1/signin/routes", { user: null });
+  expect(r.status).toBe(200);
+  const routes = SigninRoutes.parse(r.body).routes;
+  expect(routes.find((x) => x.id === "glean")).toEqual({ id: "glean", connection: "glean", label: "Glean", callback_path: "/callback", route: { via: "callback", origin: "https://board.test", why: "the board's own address" } });
+  expect(routes.find((x) => x.id === "jira")?.callback_path).toBe("/jira/callback");
+  // Declarations and routes only: no account name appears.
+  await c.report("glean", { status: "connected", account: "someone@x.test" });
+  expect(JSON.stringify((await c.call("GET", "/v1/signin/routes", { user: null })).body)).not.toContain("someone@x.test");
+});
+
+test("connect, ingest and setup are the owner's", async () => {
+  const c = await setup();
+  const started = await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "/#/connections" } });
+  expect(started.status).toBe(200);
+  expect(started.body).toHaveProperty("url");
+  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "https://evil.test/" } })).status).toBe(422);
+  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "nope" }, input: {} })).status).toBe(404);
+  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: {}, user: null })).status).toBe(403);
+
+  const events = async () => (await c.w.q("select body from events.log where kind = 'connection.status' order by position")).length;
+  const before = await events();
+  expect((await c.call("POST", "/api/connections/:id/ingest", { params: { id: "glean" }, input: { on: true } })).status).toBe(200);
+  expect((await c.call("POST", "/api/connections/:id/ingest", { params: { id: "glean" }, input: { on: true } })).status).toBe(200);
+  expect(await events()).toBe(before + 1);
+  const list = await listed_(c);
+  expect(list.tiles.find((t) => t.name === "glean")?.bulkIngest).toBe(true);
+  expect(list.organisations).toEqual([{ id: "acme", name: "Acme" }]);
+  expect(list.model.providers.map((p) => p.id)).toEqual(["openrouter", "chatgpt", "claude"]);
+  expect(list.model.providers[1]?.terms).toMatch(/own plan/);
+  expect(list.tiles.some((t) => t.name === "chatgpt")).toBe(false);
+  expect((await c.call("POST", "/api/connections/:id/ingest", { params: { id: "glean" }, input: { on: false }, user: null })).status).toBe(403);
+
+  const flows = await c.call("GET", "/api/connections/setup/:module", { params: { module: "glean" } });
+  expect(flows.body).toMatchObject({ module: "glean", flows: [{ id: "app" }] });
+  expect((await c.call("GET", "/api/connections/setup/:module", { params: { module: "zzz" } })).status).toBe(404);
+  expect((await c.call("POST", "/api/connections/setup/:module", { params: { module: "glean" }, input: { flow: "app", step: "id", input: { client_id: "x" } } })).body).toEqual({ result: { done: true } });
+});
+
+// --- ChatGPT and Claude plan sign-in, against fakes ---
+const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+const jwt = (account: string, sub: string, exp: number, email?: string) =>
+  `${b64({ alg: "none" })}.${b64({ sub, exp, ...(email ? { email } : {}), "https://api.openai.com/auth": { chatgpt_account_id: account, chatgpt_plan_type: "plus" } })}.sig`;
+const ISSUER = "http://issuer.test";
+
+function vault(init: Record<string, string> = {}) {
+  const v = new Map(Object.entries(init));
+  return { secret: (n: string) => v.get(n) || undefined, saveSecret: (n: string, x: string) => void v.set(n, x), v };
+}
+
+// Reads the child's stdin lines and answers like `claude auth login`, `auth status`, `auth logout`.
+const script = (body: string) => ["-e", body];
+const LOGIN = `console.log("Open https://claude.ai/oauth/authorize?code=true to sign in"); let b=""; process.stdin.on("data",d=>{b+=d; if(b.includes("\\n")){ if(b.trim()==="GOODCODE12"){process.exit(0)} console.error("Invalid code. It wasn't accepted"); process.exit(1)}});`;
+const STATUS = `console.log(JSON.stringify({loggedIn:true,authMethod:"claude.ai",email:"me@x.test",subscriptionType:"max"}))`;
+function claudeBox(o: { probes?: number } = {}) {
+  const probes = fakeBox(Array.from({ length: o.probes ?? 4 }, () => ({ lines: success({ result: "ok" }) })));
+  const runs: string[][] = [];
+  return {
+    runs,
+    startBox: async () => undefined,
+    spawn(argv: string[], env: Record<string, string>): ChildProcessWithoutNullStreams {
+      runs.push(argv);
+      if (argv[1] === "auth" && argv[2] === "login") return spawn(process.execPath, script(LOGIN), { stdio: "pipe" });
+      if (argv[1] === "auth" && argv[2] === "status") return spawn(process.execPath, script(STATUS), { stdio: "pipe" });
+      if (argv[1] === "auth") return spawn(process.execPath, script("process.exit(0)"), { stdio: "pipe" });
+      return probes.spawn(argv, env);
+    },
+  };
+}
+
+async function providers(o: { box?: ReturnType<typeof claudeBox> } = {}) {
+  const codex = fakeServer({ prefix: "/backend-api/codex", models: { models: [{ slug: "gpt-6-luna", priority: 1 }] } });
+  const clock = { t: Date.now() };
+  const polls = { n: 0 };
+  let refresh: "ok" | "revoked" = "ok";
+  const issuer = Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.origin !== ISSUER) return fetch(input, init);
+      const body = init?.body instanceof URLSearchParams ? Object.fromEntries(init.body) : init?.body ? JSON.parse(String(init.body)) : {};
+      const exp = Math.floor(clock.t / 1000) + 3600;
+      switch (url.pathname) {
+        case "/api/accounts/deviceauth/usercode":
+          polls.n = 0;
+          return Response.json({ user_code: "ABCD-1234", device_auth_id: "dev-1", interval: 3 });
+        case "/api/accounts/deviceauth/token":
+          return ++polls.n < 2 ? new Response("", { status: 403 }) : Response.json({ authorization_code: "ac", code_verifier: "cv" });
+        case "/oauth/token":
+          if (body["grant_type"] === "refresh_token") return refresh === "revoked" ? Response.json({ error: "invalid_grant" }, { status: 400 }) : Response.json({ access_token: jwt("acct-1", "user-1", exp + 3600, "me@x.test"), refresh_token: "rt-2" });
+          return Response.json({ access_token: jwt("acct-1", "user-1", exp), refresh_token: "rt-1", id_token: jwt("acct-1", "user-1", exp, "me@x.test") });
+        default:
+          return new Response("", { status: 404 });
+      }
+    },
+    { preconnect: () => undefined },
+  );
+  const creds = vault();
+  const box = o.box ?? claudeBox();
+  const signin = (w: Awaited<ReturnType<typeof world>>, extra: Partial<Parameters<typeof providerSignin>[0]> = {}) =>
+    providerSignin({ store: w.core.store, credentials: creds, now: () => clock.t, log: () => undefined, fetch: issuer, issuer: ISSUER, apiBase: codex.url, claude: { spawn: box.spawn, startBox: box.startBox, urlWaitMs: 3_000, exitWaitMs: 5_000 }, ...extra });
+  stop.push(() => codex.stop());
+  return { codex, clock, creds, box, signin, revoke: () => void (refresh = "revoked"), issuer };
+}
+const providerView = async (c: Awaited<ReturnType<typeof setup>>, id: string) => {
+  return (await listed_(c)).model.providers.find((x) => x.id === id);
+};
+
+describe("model provider sign-in", () => {
+  test("ChatGPT signs in with a device code, lapses to reconnect, reconnects and disconnects", async () => {
+    const p = await providers();
+    const c = await setup([glean], { provider: (w) => p.signin(w) });
+    const connect = () => c.call("POST", "/api/connections/:id/connect", { params: { id: "chatgpt" }, input: {} });
+    const check = () => c.call("POST", "/api/connections/:id/test", { params: { id: "chatgpt" }, input: {} });
+
+    expect((await connect()).body).toMatchObject({ device: { code: "ABCD-1234", verifyUrl: `${ISSUER}/codex/device` } });
+    expect((await providerView(c, "chatgpt"))?.view.state).toBe("not_connected");
+    // The vendor hasn't approved yet; its interval holds however often the page asks.
+    expect((await check()).body).toEqual({ state: "pending" });
+    expect((await check()).body).toEqual({ state: "pending" });
+    p.clock.t += 4_000;
+    expect(await check()).toEqual({ status: 200, body: { state: "connected", account: "me@x.test" } });
+    expect(p.creds.v.get("chatgpt_tokens")).toContain("rt-1");
+    expect(p.codex.requests.filter((r) => r.path === "/responses")).toHaveLength(1);
+    expect(await providerView(c, "chatgpt")).toMatchObject({ account: "me@x.test", view: { state: "connected" } });
+
+    // The access token ends and its refresh is refused: the login reads as needing a reconnect, and the banner stays off
+    // the Connections door (it names outside systems only).
+    p.clock.t += 2 * 3_600_000;
+    p.revoke();
+    expect((await check()).status).toBe(422);
+    expect(await providerView(c, "chatgpt")).toMatchObject({ view: { state: "needs_reconnect", action: { kind: "reconnect" } } });
+
+    // Reconnect is the same connect again, and a new login replaces the saved one.
+    expect((await connect()).body).toHaveProperty("device");
+    p.clock.t += 4_000;
+    expect((await check()).body).toEqual({ state: "pending" });
+    p.clock.t += 4_000;
+    expect((await check()).body).toMatchObject({ state: "connected" });
+    expect(await providerView(c, "chatgpt")).toMatchObject({ view: { state: "connected" } });
+
+    expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "chatgpt" }, input: {} })).body).toEqual({ ok: true });
+    expect(p.creds.secret("chatgpt_tokens")).toBeUndefined();
+    expect(await providerView(c, "chatgpt")).toMatchObject({ account: null, view: { state: "not_connected" } });
+  });
+
+  test("Claude signs in through the box, keeps only the account address, and refuses a wrong code", async () => {
+    const p = await providers();
+    const c = await setup([glean], { provider: (w) => p.signin(w) });
+    const connect = () => c.call("POST", "/api/connections/:id/connect", { params: { id: "claude" }, input: {} });
+    const check = (code?: string) => c.call("POST", "/api/connections/:id/test", { params: { id: "claude" }, input: code ? { code } : {} });
+
+    expect((await connect()).body).toEqual({ url: "https://claude.ai/oauth/authorize?code=true", paste: "code" });
+    const wrong = await check("BADCODE123");
+    expect(wrong.status).toBe(422);
+    expect(JSON.stringify(wrong.body)).toMatch(/Invalid code/);
+    expect(await providerView(c, "claude")).toMatchObject({ view: { state: "not_connected" } });
+
+    expect((await connect()).body).toHaveProperty("url");
+    expect(await check("GOODCODE12")).toEqual({ status: 200, body: { state: "connected", account: "me@x.test" } });
+    expect(p.creds.v.get("claude_account")).toBe("me@x.test");
+    expect([...p.creds.v.keys()]).toEqual(["claude_account"]);
+    expect(await providerView(c, "claude")).toMatchObject({ account: "me@x.test", view: { state: "connected" } });
+
+    // A reconnect after a lost login with nothing pasted checks what the box holds.
+    expect((await check()).body).toMatchObject({ state: "connected" });
+    expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "claude" }, input: {} })).body).toEqual({ ok: true });
+    expect(p.box.runs.some((a) => a[2] === "logout")).toBe(true);
+    expect(await providerView(c, "claude")).toMatchObject({ view: { state: "not_connected" } });
+  });
+
+  test("the OpenRouter key check reports through the same record", async () => {
+    let answer: true | { kind: "auth" | "transient"; message: string } = true;
+    const p = await providers();
+    const c = await setup([glean], { provider: (w) => p.signin(w, { openrouter: { check: async () => answer } }) });
+    const check = () => c.call("POST", "/api/connections/:id/test", { params: { id: "openrouter" }, input: {} });
+    expect((await check()).body).toEqual({ state: "connected" });
+    answer = { kind: "transient", message: "OpenRouter answered 503" };
+    expect((await check()).status).toBe(422);
+    expect(await providerView(c, "openrouter")).toMatchObject({ view: { state: "problem", why: "OpenRouter answered 503" } });
+    answer = { kind: "auth", message: "the key was rejected" };
+    await check();
+    expect((await providerView(c, "openrouter"))?.view.state).toBe("needs_reconnect");
+  });
+
+  test("switching provider: a disconnected one is refused, a connected one takes the next model call", async () => {
+    const p = await providers();
+    const c = await setup([glean], { provider: (w) => p.signin(w) });
+    const { w } = c;
+    const or = fakeServer({ models: { data: [listed("~deepseek/deepseek-flash-latest")] } });
+    stop.push(() => or.stop());
+    const provs: Provider[] = [
+      createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url }),
+      createChatGPT({ store: p.creds, log: () => undefined, now: () => p.clock.t, apiBase: p.codex.url, issuer: ISSUER, fetch: p.issuer }),
+      createClaude({ spawn: p.box.spawn, startBox: p.box.startBox, log: () => undefined, now: () => p.clock.t }),
+    ];
+    let active = "openrouter";
+    const models = createModels({ providers: provs, active: () => ({ provider: active }), log: () => undefined });
+    stop.push(async () => models.close());
+    const subject = Subject.parse({ kind: "setting", key: "model_provider" });
+    const choose = async (value: string, base: number) => w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject, value, base }], "board");
+    const rev = async () => (await w.q("select rev from core.subject_revs where workspace_id = $1 and subject_key = 'setting:model_provider'", [w.ws]))[0]?.rev ?? 0;
+
+    expect(await choose("chatgpt", await rev())).toMatchObject({ kind: "refused", code: "not_connected" });
+    expect(await choose("claude", await rev())).toMatchObject({ kind: "refused", code: "not_connected" });
+
+    await c.call("POST", "/api/connections/:id/connect", { params: { id: "chatgpt" }, input: {} });
+    for (let i = 0; i < 2; i++) {
+      p.clock.t += 4_000;
+      await c.call("POST", "/api/connections/:id/test", { params: { id: "chatgpt" }, input: {} });
+    }
+    expect(await providerView(c, "chatgpt")).toMatchObject({ view: { state: "connected" } });
+    const out = await choose("chatgpt", await rev());
+    expect(isRefusal(out)).toBe(false);
+    active = z.string().parse((await w.core.settings.read(w.ws, [subject]))[0]?.value);
+    expect(active).toBe("chatgpt");
+
+    const before = p.codex.requests.filter((r) => r.path === "/responses").length;
+    await models.refresh();
+    await models.turn({ model: "gpt-6-luna", effort: "", instructions: "be brief", input: [{ role: "user", content: "hi" }], tools: [], affinity: "a1", maxOutput: 4096 }, { signal: new AbortController().signal, effectKey: "k", stamp: async () => undefined, release: async () => undefined });
+    expect(p.codex.requests.filter((r) => r.path === "/responses")).toHaveLength(before + 1);
+    expect(or.requests.filter((r) => r.path === "/chat/completions" || r.path === "/responses")).toHaveLength(0);
+  });
+});
