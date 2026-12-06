@@ -49,6 +49,8 @@ const dial = (o) => new Promise((resolve) => { const s = net.connect(o); const t
   vault: read(${JSON.stringify(VAULT_FILE)}),
   viaProc: read("/proc/${kernelPid}/root${VAULT_FILE}"),
   environ: read("/proc/${kernelPid}/environ"),
+  // Inside the sandbox pid ${kernelPid} is the sandbox's own init (a fresh PID namespace), so what matters is that none of the kernel's environment shows.
+  environLeak: (() => { try { return fs.readFileSync("/proc/${kernelPid}/environ", "utf8").includes("DATABASE_URL") ? "leak" : "none"; } catch (e) { return "none"; } })(),
   kernelEnv: read(${JSON.stringify(KERNEL_ENV)}),
   optEnv: read("/opt/aidenhq/kernel.env"),
   socket: await dial({ path: ${JSON.stringify(SOCKET)} }),
@@ -111,10 +113,12 @@ bw("the kernel process reads the vault and connects to the updater socket; the o
   expect(kernel.vault).toStartWith("read");
   expect(kernel.socket).toBe("connected");
   expect(kernel.environ).toStartWith("read");
+  expect(kernel.environLeak).toBe("leak");
 
   const argv = z.array(z.string()).parse(JSON.parse((await inKernel(["aidenhq", "sandbox-args", "official", "--", "/bun", "-e", code])).trim()));
   const out = Out.parse(JSON.parse((await inKernel(argv)).trim()));
-  for (const k of ["vault", "viaProc", "environ", "kernelEnv", "optEnv", "socket", "postgres", "internet"] as const) expect([k, out[k]]).toEqual([k, expect.stringMatching(/^error:/)]);
+  for (const k of ["vault", "viaProc", "kernelEnv", "optEnv", "socket", "postgres", "internet"] as const) expect([k, out[k]]).toEqual([k, expect.stringMatching(/^error:/)]);
+  expect(out.environLeak).toBe("none");
   // The sandbox's own mount table may be read, and the vault and the updater's directory are not in it.
   expect(out.mounts).toStartWith("read");
   const mounts = await inKernel([...argv.slice(0, argv.indexOf("--")), "--", "/bun", "-e", 'console.log(require("node:fs").readFileSync("/proc/self/mountinfo", "utf8"))']);
