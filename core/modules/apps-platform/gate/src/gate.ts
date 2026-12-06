@@ -114,7 +114,7 @@ const callerPath = (url: string) => {
 
 type Refusal = { status: number; msg: string; location?: string; cookies?: string[] };
 type Pass = { app: string; at: { host: string; port: number }; token: string; host: string; proto: string; strip?: string };
-type Decision = { refuse: Refusal } | { handoff: URLSearchParams } | { signOut: true } | { pass: Pass };
+type Decision = { refuse: Refusal } | { handoff: URLSearchParams } | { signOut: string } | { pass: Pass };
 const no = (status: number, msg: string, extra: Omit<Refusal, "status" | "msg"> = {}): Decision => ({ refuse: { status, msg, ...extra } });
 export type Log = (o: Record<string, unknown>) => void;
 
@@ -175,7 +175,7 @@ export function createGate(d: GateDeps): Server {
       if (ENCODED.test(raw)) return no(400, "bad request");
       if (!sessions || upgrade) return no(404, "not found");
       if (read && norm.pathname === "/.auth/handoff") return { handoff: norm.searchParams };
-      if (req.method === "POST" && norm.pathname === "/.auth/sign-out") return sameOrigin(req, origin) ? { signOut: true } : no(403, "forbidden: cross-origin");
+      if (req.method === "POST" && norm.pathname === "/.auth/sign-out") return sameOrigin(req, origin) ? { signOut: t.signin } : no(403, "forbidden: cross-origin");
       return no(404, "not found");
     }
 
@@ -237,11 +237,11 @@ export function createGate(d: GateDeps): Server {
     plain(res, 302, "signed in", { location: localPath(q.get("next")), "set-cookie": [`${SESSION_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax`, STATE_CLEAR], "referrer-policy": "no-referrer" });
   }
 
-  async function signOut(req: IncomingMessage, res: ServerResponse) {
+  async function signOut(req: IncomingMessage, res: ServerResponse, board: string) {
     const session = cookieValue(req, SESSION_COOKIE);
     if (session) await d.kernel.signOut({ host: hostOf(req), session });
     // To the Board, not the app: the app's root would hand a still signed-in Board session straight back.
-    plain(res, 303, "signed out", { "set-cookie": [SESSION_CLEAR], location: `${(await d.kernel.table()).signin}/` });
+    plain(res, 303, "signed out", { "set-cookie": [SESSION_CLEAR], location: `${board}/` });
   }
 
   const answer = (res: ServerResponse, r: Refusal) =>
@@ -261,7 +261,7 @@ export function createGate(d: GateDeps): Server {
     const a = await authorize(req, false);
     if ("refuse" in a) return answer(res, a.refuse);
     if ("handoff" in a) return handoff(req, res, a.handoff);
-    if ("signOut" in a) return signOut(req, res);
+    if ("signOut" in a) return signOut(req, res, a.signOut);
     const p = a.pass;
     proxyHttp(req, res, { host: p.at.host, port: p.at.port, method: req.method, path: req.url, headers: upstreamHeaders(req, p.token, { upgrade: false, proto: p.proto, host: p.host, ...(p.strip ? { strip: p.strip } : {}) }) }, (h: IncomingHttpHeaders) => {
       delete h["set-auth-token"];
