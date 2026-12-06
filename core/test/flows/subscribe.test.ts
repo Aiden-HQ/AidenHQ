@@ -21,7 +21,7 @@ async function setup() {
   const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
   const w = await world({
     executor,
-    sources: { loaded: [{ module: "test", connection: CONN, decl: testDecl(), reads: ["history"] }], calls: base.calls, vault: memVault() },
+    sources: { loaded: [{ module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"] }], calls: base.calls, vault: memVault() },
     consumer: {
       subscribers: { handle: async (_m, h, events) => (handled.push(events), ref.handle(events, h)) },
       callsOf: () => ref.calls,
@@ -358,4 +358,50 @@ test("kernel events reach only a core subscription, and only the task lifecycle"
     for (const r of ids) await drained(s, z.string().parse(r.id));
     expect(seen.any).toEqual([]);
     expect(seen.kernel).toEqual(["task.created", "task.done"]);
+  }));
+
+test("a reply speaks only for an attested owner's event and only to the wait it names", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("asker");
+    const task = await s.w.task(agent, { title: "asks the owner" });
+    await s.w.settled(task);
+    const waiting = { kind: "reply", run: "r-ask", wait: "o:reply:q", requester: { kind: "owner" } };
+    await s.w.q("update core.tasks set status = 'waiting_owner', waiting_on = $2 where id = $1", [task, JSON.stringify(waiting)]);
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "reply", position: e.position, task, wait: (e.body as { text: string }).text === "stale" ? "o:reply:old" : "o:reply:q", body: "yes" }));
+    await s.post({ id: "n1", text: "now" });
+    await s.post({ id: "s1", text: "stale", owner: true });
+    await drained(s, sub);
+    const refused = await s.w.q("select why from core.dispositions where outcome = 'refused' order by at");
+    expect(refused.map((r) => String(r.why))).toEqual([expect.stringContaining("does not carry the owner's authority"), expect.stringContaining("no longer waits on o:reply:old")]);
+    expect(await s.w.q("select 1 from core.comments where task_id = $1", [task])).toEqual([]);
+    await s.post({ id: "o1", text: "now", owner: true });
+    await drained(s, sub);
+    const said = await s.w.q("select authority, author from core.comments where task_id = $1", [task]);
+    expect(said).toEqual([{ authority: "owner", author: expect.objectContaining({ kind: "connector", attestedOwner: true }) }]);
+    expect((await s.w.q("select status, waiting_on from core.tasks where id = $1", [task]))[0]).toEqual({ status: "open", waiting_on: null });
+  }));
+
+test("module code reads a source only as its owner or through a designated read grant; emitted events by producer", () =>
+  run(async (s) => {
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "chat", filter: { connection: CONN, resource: "*" } }, { handler: "notes", filter: { connection: "watcher", resource: "*", kind: ["note.made"] } }]));
+    const sub = await s.sub();
+    const ids = (await s.w.q("select id from core.subscriptions where module = 'other'")).map((r) => z.string().parse(r.id));
+    const got: Record<string, string[]> = { chat: [], notes: [], on_chat: [] };
+    s.ref.handle = async (events, handler) => {
+      got[handler ?? ""]?.push(...events.map((e) => e.kind));
+      return handler === "on_chat" ? events.map((e) => ({ kind: "emit", position: e.position, event: "note.made", body: { from: e.position } })) : [];
+    };
+    await s.post({ id: "g1" });
+    await drained(s, sub);
+    for (const id of ids) await drained(s, id);
+    // The owner of the source reads it; another module with no read grant does not, but gets the owner's emitted note.
+    expect(got).toEqual({ on_chat: ["message"], chat: [], notes: ["note.made"] });
+    const reader = await s.w.agent("reader");
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'history')", [s.w.ws, reader, CONN]);
+    s.ref.calls = { as: "reader", tools: {} };
+    await s.post({ id: "g2" });
+    await drained(s, sub);
+    for (const id of ids) await drained(s, id);
+    expect(got.chat).toEqual(["message"]);
   }));

@@ -146,13 +146,22 @@ export type WebhookDeps = PushDeps & { ws: WorkspaceId; vault: Pick<Vault, "get"
 // signature is checked over the raw bytes with the module's vault secret before anything is parsed or module code runs;
 // 200 only after the commit.
 export function mountWebhooks(http: Http, deps: WebhookDeps): void {
+  const taken = new Map<string, string>();
   for (const src of deps.loaded()) {
     const wh = src.webhook;
     if (!wh) continue;
     const name = src.decl.name;
+    const path = wh.path ?? `/hooks/${name}/:account`;
+    // Two sources declaring one path: the first keeps it and the other's webhook stays off, loudly.
+    const first = taken.get(path);
+    if (first !== undefined) {
+      console.error(`sources: ${name}'s webhook path ${path} is already ${first}'s; its webhook is off`);
+      continue;
+    }
+    taken.set(path, name);
     http.route(
       "POST",
-      wh.path ?? `/hooks/${name}/:account`,
+      path,
       async (req, params) => {
         const raw = Buffer.from(await req.arrayBuffer());
         const secret = deps.vault.get(`secrets/${src.module}/${wh.verify.secret}`);

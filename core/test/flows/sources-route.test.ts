@@ -33,7 +33,7 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer> } = {
   const seen: Delivered[] = [];
   const w = await world({
     executor,
-    sources: { loaded: [{ module: "test", connection: CONN, decl: testDecl(), reads: ["history"], summon: { react: "react" } }], calls, vault: memVault() },
+    sources: { loaded: [{ module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], summon: { react: "react" } }], calls, vault: memVault() },
     consumer: {
       subscribers: { handle: async (_m, _h, events) => (seen.push(...events), []) },
       callsOf: () => ({ tools: {} }),
@@ -96,14 +96,19 @@ test("unattested owner fields are stripped and recorded", () =>
     expect(await s.claims()).toEqual([]);
   }));
 
-test("owner summons an agent", () =>
-  run({}, async (s) => {
+test("owner summons an agent", async () => {
+  // The source's answer waits until all three lines are routed and seen pending, so a fast settle never races them.
+  const gate: { open?: (a: Answer) => void } = {};
+  await run({ answer: () => new Promise<Answer>((r) => (gate.open = r)) }, async (s) => {
     await s.post({ id: "m1", text: "cc Ada can you check the invoice", owner: true });
     await s.post({ id: "m2", text: "it's the one from March", owner: true });
     await s.post({ id: "m3", text: "thanks", owner: true });
     await pass(s.w);
+    await until("the lines reach the subscriber", async () => s.seen.length === 3 || (await pass(s.w), false));
     const [claim] = await s.claims();
     expect(claim?.state).toBe("pending");
+    await until("the source is asked", async () => gate.open !== undefined && true);
+    gate.open?.("ok");
     await claimIs(s, "filed");
     const [task] = await s.tasksOf(s.ada);
     const comments = await s.comments(task.id);
@@ -115,7 +120,8 @@ test("owner summons an agent", () =>
     // Triage never saw the summoned lines; the module subscriber saw them flagged.
     expect(await s.intakeInputs()).toEqual([]);
     expect(s.seen.map((e) => [e.body && z.object({ id: z.string() }).parse(e.body).id, e.route])).toEqual([["m1", "pending"], ["m2", "pending"], ["m3", "pending"]]);
-  }));
+  });
+});
 
 test("a stranger in a summoned conversation is external", () =>
   run({}, async (s) => {

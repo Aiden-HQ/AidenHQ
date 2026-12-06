@@ -282,6 +282,8 @@ export async function createTask(
     input?: { key?: string; body: unknown };
     // Created already waiting on the owner, with no input for its assignee: nothing runs until the wait ends.
     waiting?: WaitOn;
+    // Its first input is owed but runs with the next input that spawns (a routine's standing task waits for events).
+    hold?: boolean;
   },
 ): Promise<TaskId> {
   if (b.effect) {
@@ -317,7 +319,7 @@ export async function createTask(
   if (b.waiting) await emit(w, "task.waiting_owner", { actor: b.by, task: id });
   else if ("agent" in b.assignee) {
     const input = { sender: b.by, authority: b.authority, body: b.input?.body ?? { kind: "assigned" } };
-    await enqueue(w, { agent: b.assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), ...(b.due ? { due: b.due } : {}), input });
+    await enqueue(w, { agent: b.assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), ...(b.due ? { due: b.due } : {}), ...(b.hold ? { hold: true } : {}), input });
   }
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;

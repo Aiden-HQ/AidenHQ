@@ -242,7 +242,8 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
         }
         const res = await append(tx, ws, {
           source: key.connection,
-          sourceId: e.revision === undefined ? e.id : `${e.id}:${e.revision}`,
+          // Two accounts of one connection may reuse an id: the account is part of the event's identity.
+          sourceId: `${key.account ? `${key.account}/` : ""}${e.revision === undefined ? e.id : `${e.id}:${e.revision}`}`,
           kind: e.kind,
           actor: { kind: "connector", connection: key.connection, externalId: e.author ?? "", attestedOwner: e.from_owner === true && ctx.attests },
           // The account is host-bound like the connection: the summons it opens is settled as that account.
