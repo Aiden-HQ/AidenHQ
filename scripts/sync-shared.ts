@@ -71,6 +71,8 @@ function sharedCopies(root = repo) {
   // The engineering rules every agent reads, in the standards skill (agents in other repositories have no product checkout). The only copies of rule text outside docs/conventions-*.md (the design rules write-code cites apply in every repository); the rule-ids check skips them.
   // write-code carries them too: an agent granted write-code only through an instance override still gets the rules it cites.
   ...Object.fromEntries(["code", "design"].map((p) => [`docs/conventions-${p}.md`, ["engineering-standards", "write-code"].map((s) => `modules/engineering/skills/${s}/references/conventions-${p}.md`)])),
+  // The core's own rules, for agents working on core/ (the standards skill's references).
+  "docs/conventions-core.md": ["modules/engineering/skills/engineering-standards/references/conventions-core.md"],
   // opencode's curated plugin set: the computer image installs exactly this list (its build context is the image folder).
   // Its package.json and bun.lock pin the plugins' whole tree: the image runs `bun install --frozen-lockfile` on them.
   "modules/engine-opencode/plugins.json": ["services/computer/image/opencode/plugins.json"],

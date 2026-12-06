@@ -3,8 +3,8 @@ import { cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { migrate } from "../src/store/index.ts";
-import { emptyDb, migrationsDir, withDb } from "./harness.ts";
+import { migrate } from "../../src/store/index.ts";
+import { emptyDb, migrationsDir, withDb } from "../harness.ts";
 
 const files = readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
 

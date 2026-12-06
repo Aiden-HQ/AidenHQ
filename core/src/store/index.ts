@@ -4,15 +4,23 @@ import pg from "pg";
 import type { Config } from "../config/index.ts";
 
 export type Tx = pg.PoolClient;
+export type Listener = { notify(payload: string): void; reconnected(): void };
 export type Store = {
   tx<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
+  // Shared with the engine and Better Auth; never used for LISTEN, so a listener never pins a pooled connection.
+  pool: pg.Pool;
+  listen(channel: string, h: Listener): Promise<{ close(): Promise<void> }>;
   close(): Promise<void>;
 };
 
-export function openStore(cfg: Config): Store {
-  const pool = new pg.Pool({ connectionString: cfg.databaseUrl });
+// "owner" keeps the login role (migrations, harness DDL); "app" is the kernel's non-bypass role for everything else.
+export function openStore(cfg: Config, o: { role: "app" | "owner" } = { role: "app" }): Store {
+  const conn = connection(cfg, o.role);
+  const pool = new pg.Pool(conn);
   pool.on("error", (err) => console.error("store: idle connection failed", err.message));
+  const listeners = new Set<Promise<{ close(): Promise<void> }>>();
   return {
+    pool,
     async tx(fn) {
       const client = await pool.connect();
       try {
@@ -27,7 +35,78 @@ export function openStore(cfg: Config): Store {
         client.release();
       }
     },
-    close: () => pool.end(),
+    async listen(channel, h) {
+      const opened = listenOn(conn, channel, h, () => listeners.delete(opened));
+      listeners.add(opened);
+      return opened.catch((err: unknown) => {
+        listeners.delete(opened);
+        throw err;
+      });
+    },
+    // A listener still connecting is awaited and closed too, so none outlives the store.
+    async close() {
+      await Promise.all([...listeners].map((l) => l.then((x) => x.close(), () => undefined)));
+      await pool.end();
+    },
+  };
+}
+
+// The role is a startup option, not a later SET ROLE, so a connection that cannot take it fails instead of running as
+// the login role. pg lets a URL's own `options` replace the config's, so the URL's are folded in with the role last.
+function connection(cfg: Config, role: "app" | "owner"): pg.ClientConfig {
+  if (role === "owner") return { connectionString: cfg.databaseUrl };
+  const url = new URL(cfg.databaseUrl);
+  const own = url.searchParams.get("options");
+  url.searchParams.delete("options");
+  return { connectionString: url.toString(), options: [own, "-c role=aidenhq_app"].filter(Boolean).join(" ") };
+}
+
+async function listenOn(conn: pg.ClientConfig, channel: string, h: Listener, closed: () => void): Promise<{ close(): Promise<void> }> {
+  let client: pg.Client | undefined;
+  let stopped = false;
+  let backoff = 1000;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const connect = async () => {
+    const c = new pg.Client(conn);
+    client = c;
+    let ready = false;
+    c.on("notification", (n) => { if (!stopped && n.channel === channel) h.notify(n.payload ?? ""); });
+    // Loss counts only once listening: a failed setup is retried by its caller, never twice.
+    c.on("error", () => { if (ready) lost(c); });
+    c.on("end", () => { if (ready) lost(c); });
+    try {
+      await c.connect();
+      await c.query(`listen ${pg.escapeIdentifier(channel)}`);
+    } catch (err) {
+      void c.end().catch(() => undefined);
+      throw err;
+    }
+    ready = true;
+    backoff = 1000;
+  };
+  const lost = (c: pg.Client) => {
+    if (stopped || client !== c) return;
+    client = undefined;
+    void c.end().catch(() => undefined);
+    const retry = () => {
+      timer = setTimeout(() => {
+        if (stopped) return;
+        connect().then(
+          () => { if (!stopped) h.reconnected(); },
+          () => { backoff = Math.min(backoff * 2, 30_000); retry(); },
+        );
+      }, backoff);
+    };
+    retry();
+  };
+  await connect();
+  return {
+    async close() {
+      stopped = true;
+      clearTimeout(timer);
+      closed();
+      await client?.end().catch(() => undefined);
+    },
   };
 }
 

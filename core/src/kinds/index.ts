@@ -1,0 +1,30 @@
+import { z } from "zod";
+
+export const WorkspaceId = z.uuid().brand<"WorkspaceId">();
+export const AgentId = z.uuid().brand<"AgentId">();
+export const TaskId = z.uuid().brand<"TaskId">();
+export const UserId = z.uuid().brand<"UserId">();
+export const AttemptId = z.string().min(1).brand<"AttemptId">();
+export type WorkspaceId = z.infer<typeof WorkspaceId>;
+export type AgentId = z.infer<typeof AgentId>;
+export type TaskId = z.infer<typeof TaskId>;
+export type UserId = z.infer<typeof UserId>;
+export type AttemptId = z.infer<typeof AttemptId>;
+
+export const Authority = z.enum(["owner", "external"]);
+export type Authority = z.infer<typeof Authority>;
+
+export const Actor = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("user"), user: UserId }),
+  z.object({ kind: z.literal("agent"), agent: AgentId, attempt: AttemptId }),
+  z.object({ kind: z.literal("connector"), connection: z.string(), externalId: z.string(), attestedOwner: z.boolean() }),
+  z.object({ kind: z.literal("schedule"), schedule: z.string() }),
+  z.object({ kind: z.literal("system") }),
+]);
+export type Actor = z.infer<typeof Actor>;
+
+export const Input = z.object({ sender: Actor, authority: Authority, body: z.unknown() });
+export type Input = z.infer<typeof Input>;
+
+export type Refusal = { kind: "refused"; code: string; why: string };
+export const refuse = (code: string, why: string): Refusal => ({ kind: "refused", code, why });
