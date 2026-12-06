@@ -305,6 +305,8 @@ export async function startCore(
   let lastSourcesReconcile = 0;
   let lastAppsReconcile = Date.now();
   let modulesSeen: string | undefined;
+  let accountsSyncing: Promise<void> | undefined;
+  const connectRetries = new Map<string, number>();
   let sourcesReconciling: Promise<void> | undefined;
   const reconciler =
     sb && launcher
@@ -373,8 +375,15 @@ export async function startCore(
       ...(sd
         ? {
             due: async () => {
-              // A completed sign-in connects its account to every source on that connection; a removed one disconnects it.
-              if (host) await syncAccounts(sd, host.registry.ws, async (c) => (host.credentials.signsIn(c) ? (await host.credentials.accounts(c)).map((a) => a.account) : undefined));
+              // A completed sign-in connects its account to every source on that connection, a removed one disconnects it.
+              // Connecting lists the vendor's scopes, so it runs beside the pass, one sync at a time.
+              if (host && !accountsSyncing) {
+                accountsSyncing = syncAccounts(sd, host.registry.ws, async (c) => (host.credentials.signsIn(c) ? (await host.credentials.accounts(c)).map((a) => a.account) : undefined), connectRetries)
+                  .catch((err: unknown) => console.error("sources: account sync failed", err))
+                  .finally(() => {
+                    accountsSyncing = undefined;
+                  });
+              }
               await dueSources(sd);
             },
           }
