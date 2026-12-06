@@ -17,6 +17,7 @@
     "@aidenhq/core-sdk": "workspace:*",
     "@better-auth/cimd": "1.7.28",
     "@better-auth/oauth-provider": "1.7.28",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "absurd-sdk": "0.5.1",
     "better-auth": "1.7.28",
     "croner": "11.0.1",
