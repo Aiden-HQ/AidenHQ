@@ -11,18 +11,35 @@ import { hostMatches } from "./host-api.ts";
 // renderer lives here too: its endpoint and keys come from the kernel's subscription rows, never from the worker.
 
 const Pointer = z.object({ arg: z.string(), at: z.string() });
-/** A tool's declared `verify`, as stored in `core.tools.sends`. */
+/** A tool's declared `verify`, as stored in `core.tools.sends`. `recipient` may list several pointers (To, Cc, Bcc);
+ *  `raw` names the JSON body field that carries a `mime` message as base64url (Gmail's `{ raw, threadId }`). */
 export const Verify = z.object({
-  format: z.enum(["json", "mime", "form", "webpush"]),
-  recipient: Pointer.optional(),
+  format: z.enum(["json", "mime", "form", "webpush", "related"]),
+  recipient: z.union([Pointer, z.array(Pointer).min(1)]).optional(),
   content: Pointer.optional(),
+  raw: z.string().optional(),
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+  // The pins hold only on requests whose body value at `at` is one of `in` (Drive takes sendNotificationEmail only on
+  // a user or group grant, the only kinds that mail anyone).
+  // A route may hold only when an argument has one of the listed values (a permanent delete only in mode permanent).
+  routes: z.array(z.union([z.string(), z.object({ route: z.string(), when: z.object({ arg: z.string(), in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }) })])).optional(),
+  // The top-level body fields and query parameters a request may carry at all.
+  only: z.object({ body: z.array(z.string()).optional(), query: z.array(z.string()).optional() }).optional(),
+  // A body value, when present, must be the argument or one of its items (a grant names one of the given emails).
+  member: z.array(Pointer).optional(),
+  // The values a body field may hold: a scalar, or each item of a list, must match one of the patterns (whole match);
+  // an absent field passes, and `[]` allows only an absent or empty one.
+  allowed: z.record(z.string(), z.array(z.string())).optional(),
+  fixed_when: z.object({ at: z.string(), in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }).optional(),
 });
+type Pointer = z.infer<typeof Pointer>;
+const recipients = (v: Verify): Pointer[] => (v.recipient === undefined ? [] : Array.isArray(v.recipient) ? v.recipient : [v.recipient]);
 export type Verify = z.infer<typeof Verify>;
 type Tool = { signs?: string; verify?: Verify };
 
 // The headers a plan may set: credentials are the kernel's alone.
-const PLAN_HEADERS = new Set(["content-type", "content-encoding", "ttl", "urgency", "topic"]);
+// `if-match` is a precondition: it can only make the vendor refuse.
+const PLAN_HEADERS = new Set(["content-type", "content-encoding", "ttl", "urgency", "topic", "if-match"]);
 const Ref = z.strictObject({ $ref: z.string() });
 const Segment = z.union([z.string(), Ref]);
 const PlanRequest = z.strictObject({
@@ -154,13 +171,52 @@ const RECIPIENTS = ["to", "cc", "bcc"];
 
 /** One request decoded with the declared format, as the document its pointers read. A MIME message decodes to the
  *  header and text views `at` names. */
-async function decode(format: Verify["format"], req: PlanRequest): Promise<{ doc: unknown } | { mime: Awaited<ReturnType<typeof PostalMime.parse>> } | string> {
+async function decode(v: Verify, req: PlanRequest): Promise<{ doc: unknown } | { mime: Awaited<ReturnType<typeof PostalMime.parse>> } | string> {
+  const format = v.format;
   const type = (header(req.headers, "content-type") ?? "").toLowerCase();
+  const parseMime = async (raw: Buffer) => {
+    try {
+      return { mime: await PostalMime.parse(raw) };
+    } catch (err) {
+      return `the message could not be read: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  };
   switch (format) {
     case "json":
+      // A bodiless request (a DELETE, a POST action) carries no content to check.
+      if (req.body === undefined && req.body_base64 === undefined) return { doc: undefined };
       if (typeof req.body !== "object" || req.body === null || req.body_base64 !== undefined) return "a json request carries an object or array as `body`";
       if (type && !type.startsWith("application/json")) return `a json request is sent as application/json, not ${type}`;
       return { doc: req.body };
+    case "related": {
+      // multipart/related: a JSON metadata part, then one media part (a Drive upload).
+      const boundary = /boundary="?([^";]+)"?/i.exec(header(req.headers, "content-type") ?? "")?.[1];
+      if (!type.startsWith("multipart/related") || !boundary) return "a related request is sent as multipart/related with a boundary";
+      if (req.body_base64 === undefined) return "a related request carries its parts as `body_base64`";
+      // Exactly `--B CRLF part CRLF --B CRLF part CRLF --B--` (an optional CRLF after): one framing, so what is checked
+      // is what Drive reads.
+      const raw = Buffer.from(req.body_base64, "base64").toString("latin1");
+      const open = `--${boundary}\r\n`;
+      const mid = `\r\n--${boundary}\r\n`;
+      const close = `\r\n--${boundary}--`;
+      const end = raw.endsWith(`${close}\r\n`) ? raw.length - close.length - 2 : raw.endsWith(close) ? raw.length - close.length : -1;
+      if (!raw.startsWith(open) || end < 0) return "a related body is framed by its boundary lines";
+      const inner = raw.slice(open.length, end);
+      const parts = inner.split(mid);
+      if (parts.length !== 2 || parts.some((p) => p.includes(`--${boundary}`))) return "a related body has exactly a metadata part and a media part";
+      const split = (p: string) => {
+        const at = p.indexOf("\r\n\r\n");
+        return at < 0 ? undefined : { head: p.slice(0, at).toLowerCase(), body: Buffer.from(p.slice(at + 4), "latin1") };
+      };
+      const [meta, media] = parts.map(split);
+      if (!meta || !media || !/^content-type:\s*application\/json\b[^\r\n]*$/.test(meta.head)) return "a related body's first part is its JSON metadata, with one Content-Type header";
+      if (!/^content-type:[^\r\n]+$/.test(media.head)) return "a related body's media part has one Content-Type header";
+      try {
+        return { doc: { metadata: JSON.parse(meta.body.toString("utf8")), media: media.body.toString("base64") } };
+      } catch {
+        return "a related body's metadata is not JSON";
+      }
+    }
     case "form": {
       if (!isMap(req.body) || req.body_base64 !== undefined) return "a form request carries its fields as an object `body`";
       if (!type.startsWith("application/x-www-form-urlencoded")) return "a form request is sent as application/x-www-form-urlencoded";
@@ -172,14 +228,18 @@ async function decode(format: Verify["format"], req: PlanRequest): Promise<{ doc
       return { doc: fields };
     }
     case "mime": {
+      if (v.raw !== undefined) {
+        // The message rides base64url in one field of a JSON body; no other field may carry text a person reads.
+        if (!isMap(req.body) || req.body_base64 !== undefined) return "this mime request carries a JSON object body";
+        if (type && !type.startsWith("application/json")) return `this mime request is sent as application/json, not ${type}`;
+        const raw = pointerGet(req.body, v.raw);
+        if (typeof raw !== "string" || !/^[A-Za-z0-9_-]*={0,2}$/.test(raw)) return `${v.raw} holds the message as base64url`;
+        return parseMime(Buffer.from(raw, "base64url"));
+      }
       if (!type.startsWith("message/rfc822")) return "a mime request is sent as message/rfc822";
       const raw = req.body_base64 !== undefined ? Buffer.from(req.body_base64, "base64") : typeof req.body === "string" ? Buffer.from(req.body) : undefined;
       if (!raw) return "a mime request carries the message as `body_base64` or a text `body`";
-      try {
-        return { mime: await PostalMime.parse(raw) };
-      } catch (err) {
-        return `the message could not be read: ${err instanceof Error ? err.message : String(err)}`;
-      }
+      return parseMime(raw);
     }
     case "webpush":
       return "a webpush plan is a `webpush` result, not requests";
@@ -194,23 +254,62 @@ async function decode(format: Verify["format"], req: PlanRequest): Promise<{ doc
 const same = (a: unknown, b: unknown, asText = false) => (asText && scalar(a) && scalar(b) ? String(a) === String(b) : isDeepStrictEqual(a, b));
 
 /** A problem with the request against the signed args and the declaration, or undefined. */
-async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, unknown>): Promise<string | undefined> {
+async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, unknown>, url: URL): Promise<string | undefined> {
   const names = Object.keys(req.headers ?? {}).map((k) => k.toLowerCase());
   if (new Set(names).size !== names.length) return "a header is named twice";
   for (const k of names) if (!PLAN_HEADERS.has(k)) return `header ${k} is the kernel's to set`;
   if (req.body !== undefined && req.body_base64 !== undefined) return "a request carries `body` or `body_base64`, not both";
-  const d = await decode(v.format, req);
+  if (v.only?.query) for (const k of url.searchParams.keys()) if (!v.only.query.includes(k)) return `query parameter ${k} is not one the tool may send`;
+  const d = await decode(v, req);
   if (typeof d === "string") return d;
   if ("mime" in d) return checkMime(v, d.mime, args);
-  for (const [name, pt] of [["recipient", v.recipient], ["content", v.content]] as const) {
+  const bodiless = req.body === undefined && req.body_base64 === undefined;
+  for (const [name, pt] of [...recipients(v).map((p) => ["recipient", p] as const), ["content", v.content] as const]) {
     if (!pt) continue;
+    // Content the agent left out is sent nowhere: the request holds none at its place either.
+    if (name === "content" && fieldAt(args, pt.arg) === undefined) {
+      if (!bodiless && pointerGet(d.doc, pt.at) !== undefined) return `the content (${pt.at}) is in the request, and the agent gave no ${pt.arg}`;
+      // A response reference could fill it in at send time, unsigned.
+      if (hasRef(d.doc)) return `the agent gave no ${pt.arg}, so the request may hold no response reference that could fill it`;
+      continue;
+    }
     if (fieldAt(args, pt.arg) === undefined) return `${name}: the tool has no argument ${pt.arg}`;
     const got = pointerGet(d.doc, pt.at);
     if (!same(got, fieldAt(args, pt.arg), v.format === "form")) return `the ${name} in the request (${pt.at}) is not the argument ${pt.arg} the agent gave`;
     // A response reference inside a checked value is replaced at send time, so what was checked is not what is sent.
     if (hasRef(got)) return `the ${name} (${pt.at}) may not hold a response reference`;
   }
-  for (const [at, want] of Object.entries(v.fixed ?? {})) if (!same(pointerGet(d.doc, at), want, v.format === "form")) return `${at} must be ${JSON.stringify(want)} in the request`;
+  if (v.only?.body && isMap(d.doc)) for (const k of Object.keys(d.doc)) if (!v.only.body.includes(k)) return `body field ${k} is not one the tool may send`;
+  for (const pt of v.member ?? []) {
+    const got = pointerGet(d.doc, pt.at);
+    if (got === undefined) continue;
+    const arg = args[pt.arg];
+    const form = v.format === "form";
+    if (!(Array.isArray(arg) ? arg.some((x) => same(x, got, form)) : same(arg, got, form))) return `${pt.at} is not one of the argument ${pt.arg} the agent gave`;
+  }
+  for (const [at, patterns] of Object.entries(v.allowed ?? {})) {
+    const got = pointerGet(d.doc, at);
+    if (got === undefined) continue;
+    const items = Array.isArray(got) ? got : [got];
+    const fits = (x: unknown) => scalar(x) && patterns.some((p) => new RegExp(`^(?:${p})$`).test(String(x)));
+    if (!items.every(fits)) return `${at} holds a value the tool may not set`;
+  }
+  // A pin holds on every request that carries content: `?name` is a query parameter (text on the wire), anything else a
+  // pointer into the body. A bodiless request (a DELETE, a POST action) creates nothing a pin could guard.
+  if (bodiless) return undefined;
+  if (v.fixed_when) {
+    const sel = pointerGet(d.doc, v.fixed_when.at);
+    // The condition is decided now, so the body may not wait on a value an earlier response fills in at send time.
+    if (hasRef(d.doc)) return `${v.fixed_when.at} decides which pins hold, so the body may hold no response reference`;
+    if (!v.fixed_when.in.some((x) => same(sel, x, v.format === "form"))) return undefined;
+  }
+  for (const [at, want] of Object.entries(v.fixed ?? {})) {
+    if (at.startsWith("?")) {
+      // The URL as it will be sent: a parameter written into the path counts too, and exactly once.
+      const got = url.searchParams.getAll(at.slice(1));
+      if (got.length !== 1 || got[0] !== String(want)) return `query parameter ${at.slice(1)} must be ${JSON.stringify(String(want))}, once, in the request`;
+    } else if (!same(pointerGet(d.doc, at), want, v.format === "form")) return `${at} must be ${JSON.stringify(want)} in the request`;
+  }
   return undefined;
 }
 
@@ -220,10 +319,16 @@ function checkMime(v: Verify, m: Awaited<ReturnType<typeof PostalMime.parse>>, a
   if (m.attachments?.length) return "a mime message carries no attachments";
   const headerOf = (name: string) => m.headers.find((h) => h.key === name.toLowerCase())?.value;
   const count = (name: string) => m.headers.filter((h) => h.key === name.toLowerCase()).length;
-  for (const h of [...RECIPIENTS, "from", "subject"]) if (count(h) > 1) return `the message has the ${h} header more than once`;
+  // One text/plain part: a multipart message could show its reader an alternative the check never compared.
+  if (!/^text\/plain\b/i.test(headerOf("content-type") ?? "text/plain")) return "a mime message is a single text/plain part";
+  // Where replies go is part of who the message reaches: only a pinned Reply-To may be set.
+  if (count("reply-to") > 0 && !Object.keys(v.fixed ?? {}).some((k) => k.toLowerCase() === "reply-to")) return "the message has a Reply-To the tool does not declare";
+  for (const h of [...RECIPIENTS, "from", "subject", "reply-to", "content-type", "content-transfer-encoding"]) if (count(h) > 1) return `the message has the ${h} header more than once`;
   const want = new Set<string>();
-  for (const [name, pt] of [["recipient", v.recipient], ["content", v.content]] as const) {
+  for (const [name, pt] of [...recipients(v).map((p) => ["recipient", p] as const), ["content", v.content] as const]) {
     if (!pt) continue;
+    // An optional recipient list left out: its header must be absent (checked below with the undeclared ones).
+    if (name === "recipient" && fieldAt(args, pt.arg) === undefined && Array.isArray(v.recipient)) continue;
     if (fieldAt(args, pt.arg) === undefined) return `${name}: the tool has no argument ${pt.arg}`;
     const arg = fieldAt(args, pt.arg);
     if (pt.at.toLowerCase() === "text") {
@@ -261,7 +366,7 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     if (c.transport.kind !== "http" || c.transport.auth !== "none") return "a webpush goes out on a connection with `auth: none`";
     if (verify.format !== "webpush") return `the tool declares verify.format ${verify.format}, and its plan is a webpush`;
     const doc = { subscription: plan.webpush.subscription, payload: plan.webpush.payload };
-    for (const [name, pt] of [["recipient", verify.recipient], ["content", verify.content]] as const) {
+    for (const [name, pt] of [...recipients(verify).map((p) => ["recipient", p] as const), ["content", verify.content] as const]) {
       if (!pt) continue;
       if (fieldAt(args, pt.arg) === undefined) return `${name}: the tool has no argument ${pt.arg}`;
       if (!same(pointerGet(doc, pt.at), fieldAt(args, pt.arg))) return `the ${name} of the push (${pt.at}) is not the argument ${pt.arg} the agent gave`;
@@ -282,7 +387,11 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     }
     const target = targetOf(c, req, { allowHttp: o.allowHttp });
     if (typeof target === "string") return `request ${i}: ${target}`;
-    const bad = await checkRequest(verify, req, args);
+    // The routes a tool may write to: its review and access are decided from its name, so it may reach only its own.
+    const route = `${req.method} ${target.pathname}`;
+    const open = (r: NonNullable<Verify["routes"]>[number]) => typeof r === "string" || (Object.hasOwn(args, r.when.arg) && r.when.in.some((x) => same(args[r.when.arg], x)));
+    if (verify.routes && !verify.routes.some((r) => open(r) && new RegExp(`^(?:${typeof r === "string" ? r : r.route})$`).test(route))) return `request ${i}: ${route} is not one of the tool's routes for these arguments`;
+    const bad = await checkRequest(verify, req, args, target);
     if (bad) return `request ${i}: ${bad}`;
   }
   return undefined;

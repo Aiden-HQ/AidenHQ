@@ -1,0 +1,108 @@
+import { z } from "zod";
+import { docker, EXTRA } from "./docker.ts";
+
+// Each app has a network of its own, so no app reaches another. The launcher's members (the apps platform's gate, the core
+// Postgres) are joined to every app network at fixed addresses, so an app names them through `--add-host` (Docker's DNS fails
+// under gVisor) and a member recreated by an apply rejoins at the same address. An app network is a /28 from the pool:
+// .1 the gateway, .2 on the members in configured order, .8-.14 the app containers. Its bridge is `ahqa<n>`, which
+// computer-net.sh keeps off the host, the LAN and the tailnet, as it does for boxes.
+export type Member = { role: string; container: string };
+export type Pool = { a: number; b: number };
+
+const MEMBERS_MAX = 6;
+// computer-net.sh matches this prefix.
+const APP_BRIDGE = "ahqa";
+const octets = (subnet: string) => subnet.split("/")[0]?.split(".").map(Number) ?? [];
+const at = (base: number[], n: number) => `${base[0]}.${base[1]}.${base[2]}.${(base[3] ?? 0) + n}`;
+
+export function parseMembers(v: string | undefined): Member[] {
+  const list = (v ?? "").split(",").filter(Boolean).map((x) => {
+    const [role = "", container = ""] = x.split("=");
+    if (!/^[a-z][a-z0-9-]{0,30}$/.test(role) || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(container)) throw new Error(`"${x}" is not role=container`);
+    return { role, container };
+  });
+  if (list.length > MEMBERS_MAX) throw new Error(`at most ${MEMBERS_MAX} app network members`);
+  return list;
+}
+
+export function parsePool(v: string): Pool {
+  const m = /^(\d{1,3})\.(\d{1,3})\.0\.0\/16$/.exec(v);
+  if (!m || Number(m[1]) > 255 || Number(m[2]) > 255) throw new Error(`"${v}" is not an a.b.0.0/16 pool`);
+  return { a: Number(m[1]), b: Number(m[2]) };
+}
+
+// Each member's fixed address on one app network, as `--add-host` values.
+export const memberHosts = (subnet: string, members: Member[]) => members.map((m, i) => `${m.role}:${at(octets(subnet), 2 + i)}`);
+
+const Nets = z.array(
+  z.object({
+    Name: z.string(),
+    Labels: z.record(z.string(), z.string()).nullable(),
+    IPAM: z.object({ Config: z.array(z.object({ Subnet: z.string().optional() })).nullable() }),
+    Containers: z.record(z.string(), z.object({ Name: z.string() })).nullable(),
+  }),
+);
+
+async function appNetworks() {
+  const ls = await docker(["network", "ls", "-q", "--filter", `label=${EXTRA.app}`]);
+  if (ls.exitCode !== 0) throw new Error(`docker network ls failed: ${ls.stderr.trim()}`);
+  const ids = ls.stdout.split("\n").filter(Boolean);
+  if (!ids.length) return [];
+  const r = await docker(["network", "inspect", ...ids]);
+  return Nets.parse(JSON.parse(r.stdout || "[]")).map((n) => ({
+    name: n.Name,
+    subnet: n.IPAM.Config?.[0]?.Subnet ?? "",
+    containers: Object.values(n.Containers ?? {}).map((c) => c.Name),
+  }));
+}
+
+// Connects every running member that is missing from an app network, at its fixed address. A member that is not running
+// is joined on a later sweep.
+async function join(nets: { name: string; subnet: string; containers: string[] }[], members: Member[]) {
+  for (const n of nets)
+    for (const [i, m] of members.entries()) {
+      if (n.containers.includes(m.container)) continue;
+      const r = await docker(["network", "connect", "--ip", at(octets(n.subnet), 2 + i), n.name, m.container]);
+      if (r.exitCode !== 0 && !/already exists|No such container|is not running/.test(r.stderr)) throw new Error(`joining ${m.container} to ${n.name} failed: ${r.stderr.trim()}`);
+    }
+}
+
+// One change to app networks at a time, so a sweep never rejoins a member to a network being removed.
+let lock: Promise<unknown> = Promise.resolve();
+const serial = <T>(f: () => Promise<T>): Promise<T> => {
+  const run = lock.then(f, f);
+  lock = run.catch(() => undefined);
+  return run;
+};
+
+export const joinMembers = (members: Member[]) => serial(async () => (members.length ? join(await appNetworks(), members) : undefined));
+
+// The app's network, made on its first start with the lowest free /28 of the pool and its members joined; returns its subnet.
+export function ensureAppNetwork(name: string, id: string, pool: Pool, members: Member[]): Promise<string> {
+  return serial(async () => {
+    const nets = await appNetworks();
+    let net = nets.find((n) => n.name === name);
+    if (!net) {
+      const used = new Set(nets.map((n) => n.subnet));
+      const i = Array.from({ length: 4096 }, (_, k) => k).find((k) => !used.has(`${pool.a}.${pool.b}.${k >> 4}.${(k & 15) << 4}/28`));
+      if (i === undefined) throw new Error("the app network pool is full");
+      const base = [pool.a, pool.b, i >> 4, (i & 15) << 4];
+      const subnet = `${base.join(".")}/28`;
+      const r = await docker(["network", "create", "--driver", "bridge", "-o", `com.docker.network.bridge.name=${APP_BRIDGE}${i}`, "--subnet", subnet, "--gateway", at(base, 1), "--ip-range", `${at(base, 8)}/29`, "--label", `${EXTRA.app}=${id}`, name]);
+      if (r.exitCode !== 0) throw new Error(`creating ${name} failed: ${r.stderr.trim()}`);
+      net = { name, subnet, containers: [] };
+    }
+    await join([net], members);
+    return net.subnet;
+  });
+}
+
+// Takes an app's network away: its members first, since Docker refuses to remove a network with containers on it.
+export const removeAppNetwork = (name: string) =>
+  serial(async () => {
+    const net = (await appNetworks()).find((n) => n.name === name);
+    if (!net) return;
+    for (const c of net.containers) await docker(["network", "disconnect", "-f", name, c]);
+    const r = await docker(["network", "rm", name]);
+    if (r.exitCode !== 0) throw new Error(`removing ${name} failed: ${r.stderr.trim()}`);
+  });
