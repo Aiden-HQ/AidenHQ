@@ -15,7 +15,7 @@ import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
-import { codeRefused, loadModules, publishModule, type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
+import { codeRefused, loadModules, refuseModule, publishModule, type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
 import { signins, type Signin } from "./signin.ts";
@@ -204,10 +204,14 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         const opts = { ...decl, all: registry.modules, admitted: registry.modules, settled: true };
         const published = await publishModule(store, o.ws, m, opts);
         // Its own schema is migrated before its code can be reached, as at load. A migration that fails puts the
-        // previous revision's rows back, so its running code keeps its own declarations.
+        // previous revision's rows back, so its running code keeps its own declarations; a first revision is refused
+        // as the loader refuses one.
         r = "refused" in published ? published : await db.provision(m);
-        const before = registry.modules.get(m.name);
-        if ("refused" in r && !("refused" in published) && before) await publishModule(store, o.ws, before, opts);
+        if ("refused" in r && !("refused" in published)) {
+          const before = registry.modules.get(m.name);
+          if (before) await publishModule(store, o.ws, before, opts);
+          else await refuseModule(store, o.ws, m.name, m.tier, r.refused, m.digest);
+        }
       } finally {
         if (!r || !("ok" in r)) await code.abort();
       }

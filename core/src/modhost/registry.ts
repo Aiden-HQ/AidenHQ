@@ -258,7 +258,7 @@ async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Ti
 // A refused module keeps its row with the reason; its connections show the problem (an owner's `disabled` stays) and
 // its tools are retracted, so nothing still recorded reaches a module that no longer runs. A good revision writes them
 // again. The others load on.
-async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: Tier, why: string, digest = "") {
+export async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: Tier, why: string, digest = "") {
   await store.tx(async (tx) => {
     await upsertModule(tx, ws, name, { tier, digest, why, later: {}, services: {} });
     await tx.query("update core.connections set status = 'problem', problem = $3 where workspace_id = $1 and module = $2 and status <> 'disabled'", [ws, name, `module refused: ${why}`.slice(0, 2000)]);
