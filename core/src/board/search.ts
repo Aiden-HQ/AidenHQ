@@ -227,9 +227,9 @@ async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId): Promise
     // No vector: the row stays keyword-only and the next attempt waits out a backoff, under a new key.
     const fail = (tx: Tx) =>
       tx.query(
-        `update core.task_search set embed_tries = embed_tries + 1, embed_after = now() + least($4::float8 * power(2, embed_tries), $5::float8) * interval '1 millisecond'
-         where workspace_id = $1 and task_id = $2 and content_hash = $3 and embed_hash is distinct from content_hash`,
-        [ws, row.task_id, row.content_hash, BACKOFF_MS, BACKOFF_CAP_MS],
+        `update core.task_search set embed_tries = embed_tries + 1, embed_after = now() + least($4::float8 * power(2, least(embed_tries, 6)), $5::float8) * interval '1 millisecond'
+         where workspace_id = $1 and task_id = $2 and content_hash = $3 and embed_hash is distinct from content_hash and embed_tries = $6`,
+        [ws, row.task_id, row.content_hash, BACKOFF_MS, BACKOFF_CAP_MS, row.embed_tries],
       );
     if (!held.fresh) {
       // A key still reserved is another pass's call, which stores its own vector; one already spent is a lost attempt.
