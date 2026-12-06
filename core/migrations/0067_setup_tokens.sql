@@ -7,6 +7,8 @@ create table core.setup_tokens (
   expires_at timestamptz not null,
   email text,
   pending_user uuid,
+  -- A token issued for an existing owner's recovery (`aidenhq reset`): the account it names is never removed as an unfinished first run.
+  recovery boolean not null default false,
   consumed_at timestamptz,
   created_at timestamptz not null default now(),
   foreign key (workspace_id, pending_user) references core.users (workspace_id, id) on delete set null (pending_user)

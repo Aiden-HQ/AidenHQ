@@ -27,15 +27,17 @@ export async function issueSetupLink(store: Store, ws: WorkspaceId, o: { now?: D
   await store.tx(async (tx) => {
     // Replacing is serialised per workspace; the partial unique index backs it.
     await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`setup-link:${ws}`]);
-    // An owner whose first run was never finished (no authenticator, and the open token is the one that made it) goes with the
-    // old link, in the same transaction, so a forgotten first-run password starts over. An enrolled owner is never touched.
-    await tx.query(
+    // An owner whose first run was never finished (a password account with no authenticator, and no recovery link names it) goes
+    // with the old link, in the same transaction, so a forgotten first-run password starts over, also after a crash between the
+    // account and its link. An enrolled owner, a recovered one and an identity-provider owner (no password account) stay.
+    if (o.pendingUser === undefined) await tx.query(
       `delete from core.users u where u.workspace_id = $1 and u.role = 'owner' and not u.two_factor_enabled
-         and exists (select 1 from core.setup_tokens t where t.workspace_id = u.workspace_id and t.pending_user = u.id and t.consumed_at is null)`,
+         and exists (select 1 from auth.account a where a."userId" = u.id and a."providerId" = 'credential')
+         and not exists (select 1 from core.setup_tokens t where t.workspace_id = u.workspace_id and t.pending_user = u.id and t.recovery)`,
       [ws],
     );
     await tx.query("delete from core.setup_tokens where workspace_id = $1 and consumed_at is null", [ws]);
-    await tx.query("insert into core.setup_tokens (workspace_id, hash, expires_at, email, pending_user) values ($1, $2, $3, $4, $5)", [ws, hash, expiresAt, o.email?.toLowerCase() ?? null, o.pendingUser ?? null]);
+    await tx.query("insert into core.setup_tokens (workspace_id, hash, expires_at, email, pending_user, recovery) values ($1, $2, $3, $4, $5, $6)", [ws, hash, expiresAt, o.email?.toLowerCase() ?? null, o.pendingUser ?? null, o.pendingUser !== undefined]);
   });
   return { ...(raw === undefined ? {} : { path: `/setup?token=${raw}` }), expiresAt };
 }
