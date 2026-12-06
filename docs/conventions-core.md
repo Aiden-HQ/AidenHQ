@@ -71,6 +71,13 @@ cite them) for any change under `core/`.
 - **[R:core.writes-through-executor]** Module code never sends a mutating vendor request with a credential: a
   credentialed host request may use GET or HEAD, a declared read POST or a named GraphQL query document, and every
   mutation is planned and sent by the kernel's write executor. Enforced by: `core/test/flows/host-api.test.ts`.
+- **[R:core.adapter-signed-sends]** A foreign-runtime adapter (a process holding a vendor session that can write as the
+  user) runs a write only with the kernel's Ed25519 `SendAuth` for exactly that call: its connection, tool, effect key
+  and arguments' digest, unexpired, and for a signed tool the agent signature its signed field must close with. Every
+  write handler goes through the SDK's `adapterGuard`, which claims the effect key in the adapter's own ledger before
+  the vendor call, so a replay, a duplicate or a restart never calls the vendor twice and a send cut off mid-call stays
+  `unknown`. Adapters hold only the public key and their own session; every call carries the adapter's own bearer.
+  Enforced by: `core/test/restart/signed-send.test.ts`.
 - **[R:core.zdr-one-builder]** One provider-neutral builder, `models` `buildRequest`, makes every model request body,
   for every caller; a provider's `send` only finishes that body for its vendor. The OpenRouter provider is the only place
   an OpenRouter body is finished, and it always sets `provider: { zdr: true, ignore: IGNORED_UPSTREAMS }`. Enforced by:

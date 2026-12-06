@@ -13,6 +13,7 @@ import { loadModules, type ModuleDirs, type Registry } from "./registry.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
 
+export { adapterClient, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts } from "./adapter-client.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
 export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";

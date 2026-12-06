@@ -6,7 +6,7 @@ import { AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, Wri
 import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { canonical, writeStep, type WriteEvent, type WriteState } from "./decide.ts";
-import { signText } from "./signature.ts";
+import { signText, SYSTEM_SIGNER } from "./signature.ts";
 import { defaultPorts, type Executor, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
 
 type Refused = Extract<Verdict, { kind: "refused" }>;
@@ -41,7 +41,6 @@ export type ToolAttempt = AttemptRef & {
 };
 export type Decider = { user: UserId } | { device: string };
 
-const SYSTEM_SIGNER = "AidenHQ";
 // Longer than any vendor call: a `sending` claim untouched this long has no live sender.
 const ABANDONED_MS = 15 * 60_000;
 
