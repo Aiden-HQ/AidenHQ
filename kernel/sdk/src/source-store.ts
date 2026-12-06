@@ -272,7 +272,7 @@ export class SourceStore {
       }
     };
     /** The gate: during an outage a call is refused with the cached failure, unless it is the one outstanding probe. */
-    const admit = (cb?: (...a: unknown[]) => void): { ok: true } | { ok: false; value: unknown } => {
+    const admit = (cb?: (...a: unknown[]) => void): { ok: true; probe?: Unreachable } | { ok: false; value: unknown } => {
       const open = this.unreachable;
       if (!open) return { ok: true };
       const wait = open.probeAt - this.now();
@@ -287,7 +287,7 @@ export class SourceStore {
         return { ok: false, value: Promise.reject(err) };
       }
       open.probing = true;
-      return { ok: true };
+      return { ok: true, probe: open };
     };
     const dispatch = (method: unknown, args: unknown[]): unknown => {
       const last = args.at(-1);
@@ -296,6 +296,15 @@ export class SourceStore {
       const begunIn = this.unreachable;
       const gate = admit(cb);
       if (!gate.ok) return gate.value;
+      try {
+        return forward(method, args, cb, begunIn);
+      } catch (err) {
+        // A synchronous throw (the abandoned-pass fence) reaches neither settlement handler, so the probe slot it holds is freed here.
+        if (gate.probe) gate.probe.probing = false;
+        throw err;
+      }
+    };
+    const forward = (method: unknown, args: unknown[], cb: ((...a: unknown[]) => void) | undefined, begunIn: Unreachable | undefined): unknown => {
       // Keep every argument `pg` hands the callback: `connect(cb)`'s `(err, client, release)` carries a third, and a caller
       // that checks out a client releases it through that one.
       const settled = (...a: unknown[]) => {

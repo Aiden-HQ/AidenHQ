@@ -49,7 +49,7 @@ function kernel(db, h) {
   const writes = createWrites({
     records, registry: () => ({ "kernel.apply": { module: "kernel", floor: 1, tools: [] } }), connections: () => ({}), secret: () => "", resolver: {},
     onTask: { open: async () => true, notify: async (task, text) => void notices.push(text) }, replay: async () => ({ ok: false, text: "" }),
-    native: { "kernel.apply": applies.execute }, resume: ["kernel.apply"],
+    native: { "kernel.apply": applies.execute }, peek: { "kernel.apply": applies.peek }, resume: ["kernel.apply"],
   });
   return { records, applies, writes, notices };
 }
@@ -165,6 +165,45 @@ test("a crash between launching the unit and recording its outcome never starts 
   await until(() => d.records.get(r2.id).state === "failed");
   assert.match(d.records.get(r2.id).outcome.text, /no apply applied it.*not started again/s);
   assert.equal(h3.launches.length, 0);
+});
+
+test("a cutover freeze follows an interrupted apply read-only: running stays claimed, ended settles, never launched again", async () => {
+  const db = dbFile();
+  const h = fakeHost();
+  h.hang = true;
+  const a = kernel(db, h);
+  const r = claimed(a.records);
+  void a.applies.execute(r);
+  await until(() => h.launches.length === 1);
+  const frozen = new Date(Date.now() + 60_000).toISOString();
+  h.hang = false;
+  const b = kernel(db, h);
+  assert.deepEqual(await b.writes.reconcile(undefined, frozen, true), []);
+  assert.equal(b.records.get(r.id).state, "claimed", "its unit still runs: the drain waits for it");
+  h.gens.push({ n: 2, instance: SHA, health: "good" });
+  delete h.units[h.launches[0]];
+  assert.deepEqual(await b.writes.reconcile(undefined, frozen, true), []);
+  assert.equal(b.records.get(r.id).state, "done");
+  assert.equal(h.launches.length, 1);
+  // systemd unreadable: still waited on, until it has been unreadable for the whole window since its first failed read.
+  const d = claimed(b.records);
+  const hd = fakeHost();
+  hd.hang = true;
+  const e = kernel(db, hd);
+  void e.applies.execute(d);
+  await until(() => hd.launches.length === 1);
+  const unread = { ...hd, unit: () => Promise.reject(new Error("busy")), launch: hd.launch };
+  const f = createApply({ db: b.records.db, ...unread, pollMs: 5, unitWaitMs: 40 });
+  assert.equal(await f.peek(b.records.get(d.id)), "running");
+  await new Promise((ok) => setTimeout(ok, 60));
+  assert.equal(await f.peek(b.records.get(d.id)), undefined, "unreadable past the window: unknown, not launched");
+  assert.equal(hd.launches.length, 1);
+  b.records.close(d.id, "cancelled", "test");
+  // A claim nothing was launched for settles as unknown, never run: the drain can finish.
+  const c = claimed(b.records);
+  assert.deepEqual(await b.writes.reconcile(undefined, frozen, true), [`${c.id} kernel.apply unknown`]);
+  assert.equal(b.records.get(c.id).state, "unknown");
+  assert.equal(h.launches.length, 1);
 });
 
 test("an apply is done by the first good generation whose instance contains its commit, never by an auto-revert's", async () => {

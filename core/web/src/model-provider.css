@@ -1,0 +1,12 @@
+.mp-prov { display: inline-flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.mp-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.mp-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; }
+.mp-list li + li { border-top: 1px solid var(--border); }
+.mp-name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 480px) { .mp-list li { flex-wrap: wrap; } }
+.mp-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.mp-prov { font-size: var(--text-lg); }
+.mp-account { font-size: var(--text-md); color: var(--muted); overflow-wrap: anywhere; }
+.mp-note { margin: 0; font-size: var(--text-sm); color: var(--muted); }
+.mp-form { display: grid; gap: 18px; }
+.mp-save { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
-import { effectKey } from "../../src/engine/index.ts";
+import { effectKey, type StepCtx } from "../../src/engine/index.ts";
 import { AttemptId, UserId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { comment, assign, type AttemptCtx } from "../../src/work/index.ts";
 import { createHash } from "node:crypto";
@@ -37,6 +37,17 @@ async function setup(o: { access: "write" | "destructive"; signs?: string; revie
   const task = await w.task(agent);
   return { v, agent, task, results, seen, reviews: () => reviews };
 }
+// A world whose agent body does nothing, so the task's own attempt finishes without touching the vendor or a decision.
+async function quiet(o: { access: "write" | "destructive"; title: string; review?: ReviewHook }) {
+  const v = vendor();
+  w = o.review ? await world({ executor: v.executor, review: o.review }) : await world({ executor: v.executor });
+  const agent = await w.agent("mailer");
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', $2)", [w.ws, o.access]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
+  w.bodies.set(agent, async () => ({}));
+  return { v, agent, task: await w.task(agent, { title: o.title }) };
+}
+
 const writes = (task: TaskId) => w.q("select * from core.writes where task_id = $1", [task]);
 const decisionOf = (task: TaskId) => until("a pending decision", async () => (await w.q("select * from core.decisions where task_id = $1", [task]))[0]);
 const decide = (id: string, b: { digest: string; decision: "approve" | "reject"; by?: Decider }) =>
@@ -239,6 +250,72 @@ test("a recent claim from another attempt of the item is left to its sender", as
   expect(await tool("send", call)).toMatchObject({ kind: "refused", code: "in_flight" });
   expect((await w.q("select state from core.writes where effect_key = $1", [effectKey(item, "send")]))[0].state).toBe("sending");
   expect(v.calls.length).toBe(before);
+});
+
+test("a retired attempt's late step dedupes to the existing write", async () => {
+  const { v, agent, task } = await quiet({ access: "write", title: "zombie" });
+  await done(task);
+  const item = `work:${agent}:${task}:9`;
+  const [live, retired] = [crypto.randomUUID(), crypto.randomUUID()];
+  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [w.ws, item, agent, task]);
+  for (const id of [retired, live])
+    await w.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence) values ($1, $2, $3, $4, $2, $5, 'owner', 'running', 1)", [w.ws, id, agent, task, item]);
+  // The live attempt owns the item's pending row; the retired process is still running, just not the one the item waits on.
+  await w.q("update core.pending set live_run = $3 where agent_id = $1 and task_id = $2", [agent, task, live]);
+  const call = { connection: "chat", tool: "send", args: { text: "once" } };
+  const tool = (attempt: string) =>
+    w.core.writes.toolStep({ ws: w.ws, agent, task, attempt: AttemptId.parse(attempt), fence: 1, authority: "owner", item, runId: attempt, origKey: item, agentName: "mailer", inputs: [], step: journalStep(), waitFor: async () => "expired" });
+  expect(await tool(live)("send", call)).toEqual({ kind: "ok", result: { id: "m1" } });
+  const [first] = await w.q("select id, state, attempt_id from core.writes where effect_key = $1", [effectKey(item, "send")]);
+  // The retired attempt's late step finds the recorded write by its effect key: the same id, no second send.
+  expect(await tool(retired)("send", call)).toEqual({ kind: "ok", result: { id: "m1" } });
+  const intents = () => w.q("select 1 from events.log where kind = 'write.intent' and source_id = $1", [`write.intent:${first.id}`]);
+  expect(await w.q("select id, state, attempt_id from core.writes where effect_key = $1", [effectKey(item, "send")])).toEqual([{ id: first.id, state: "delivered", attempt_id: live }]);
+  expect(await intents()).toHaveLength(1);
+  expect(v.calls).toHaveLength(1);
+  // A different request on the same key is refused rather than sent again.
+  expect(await tool(retired)("send", { ...call, args: { text: "twice" } })).toMatchObject({ kind: "refused", code: "conflict" });
+  expect(await w.q("select 1 from core.writes where effect_key = $1", [effectKey(item, "send")])).toHaveLength(1);
+  expect(await intents()).toHaveLength(1);
+  expect(v.calls).toHaveLength(1);
+  // Once the item's row marks the old attempt superseded, its process is fenced before the write record: still no duplicate.
+  await w.q("update core.attempts set state = 'superseded' where id = $1", [retired]);
+  expect(await tool(retired)("send", call)).toMatchObject({ kind: "refused", code: "stale_authority" });
+  expect(await w.q("select 1 from core.writes where effect_key = $1", [effectKey(item, "send")])).toHaveLength(1);
+  expect(await intents()).toHaveLength(1);
+  expect(v.calls).toHaveLength(1);
+});
+
+test("an approval landing before the wait is registered is honoured", async () => {
+  const { v, agent, task } = await quiet({ access: "destructive", title: "approval race", review: async () => ({ decision: "escalate", reason: "deletes data" }) });
+  await done(task);
+  const item = `work:${agent}:${task}:9`;
+  const attempt = crypto.randomUUID();
+  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [w.ws, item, agent, task]);
+  await w.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence) values ($1, $2, $3, $4, $2, $5, 'owner', 'running', 1)", [w.ws, attempt, agent, task, item]);
+  await w.q("update core.pending set live_run = $3 where agent_id = $1 and task_id = $2", [agent, task, attempt]);
+  // The approval commits while the run sits between its decision lookup and its wait registration, and the wait answers
+  // at once with the approval as though its signal landed before registration. The re-read after the wait is what sees
+  // it: the run must send once and never enter the expiry step, as a decision still pending at that point would.
+  const seen: string[] = [];
+  const steps: string[] = [];
+  const step: StepCtx["step"] = async (name, fn) => (steps.push(name), fn());
+  const tool = w.core.writes.toolStep({
+    ws: w.ws, agent, task, attempt: AttemptId.parse(attempt), fence: 1, authority: "owner", item, runId: attempt, origKey: item, agentName: "mailer", inputs: [], step,
+    async waitFor(name, o) {
+      const dec = (await w.q("select * from core.decisions where id = $1", [name]))[0];
+      seen.push(dec.state);
+      expect(await decide(dec.id, { digest: dec.digest, decision: "approve" })).toEqual({ id: dec.id, state: "approved" });
+      return o.schema.parse({ decision: "approve" });
+    },
+  });
+  expect(await tool("drop", { connection: "chat", tool: "send", args: { text: "drop it" } })).toEqual({ kind: "ok", result: { id: "m1" } });
+  expect(seen).toEqual(["pending"]);
+  expect(steps).not.toContain("drop:expire");
+  expect(await w.q("select state from core.decisions where task_id = $1", [task])).toEqual([{ state: "approved" }]);
+  expect((await writes(task)).map((r) => r.state)).toEqual(["delivered"]);
+  expect(await w.events("notice.owner")).toHaveLength(0);
+  expect(v.calls).toHaveLength(1);
 });
 
 const journalStep =

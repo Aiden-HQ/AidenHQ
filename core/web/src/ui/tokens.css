@@ -1,0 +1,216 @@
+/* The board's design tokens: every colour, the type scale, spacing, radius, elevation and motion, in one place.
+   Each colour is light-dark(light, dark): the page follows the system theme, and [data-theme] forces one on any subtree
+   (the #/design page shows both side by side). Raw colours and px font sizes live only here (stylelint enforces it:
+   web/.stylelintrc.json). What to use for what: docs/design/board-ui.md. */
+:root { color-scheme: light dark; }
+[data-theme="light"] { color-scheme: light; }
+[data-theme="dark"] { color-scheme: dark; }
+
+:root {
+  /* Surfaces: a cool near-white page, white cards, a slightly sunk column. */
+  --bg: light-dark(#f6f7f9, #000000);
+  --col: light-dark(#eceef2, #0a0a0c);
+  --surface: light-dark(#ffffff, #121216);
+  --surface-2: light-dark(#f9fafb, #19191e);
+  --border: light-dark(#e1e4ea, #26262d);
+  --border-strong: light-dark(#80889a, #6a6a78);
+  --hover: light-dark(rgba(15, 23, 42, 0.045), rgba(255, 255, 255, 0.06));
+  --pressed: light-dark(rgba(15, 23, 42, 0.08), rgba(255, 255, 255, 0.1));
+  --scrim: light-dark(rgba(10, 15, 30, 0.32), rgba(0, 0, 0, 0.7));
+
+  /* Ink. */
+  --text: light-dark(#12151c, #f5f5f7);
+  --muted: light-dark(#4a5163, #b4b6c2);
+  --faint: light-dark(#5d6477, #8b8e9b); /* AA (4.5:1) on every surface in both themes */
+  --on-solid: #ffffff; /* text on a saturated fill (danger button, priority chip) */
+  --knob: #ffffff; /* a switch's knob */
+
+  /* Accent: indigo, for the primary action, focus and links. */
+  --accent: light-dark(#3b5bdb, #8099ff);
+  --accent-soft: light-dark(#e8edfd, #18214a);
+  --accent-text: light-dark(#ffffff, #050817);
+  /* The primary button's brand gradient: the same in light and dark, white text on both ends is AA. */
+  --brand-from: #7c3aed; --brand-to: #3b3be8;
+  --brand-grad: linear-gradient(135deg, var(--brand-from), var(--brand-to));
+
+  /* Status. One vocabulary (ui/StatusDot.tsx): working/ok = green, needs you = amber, failed = red, idle = grey. */
+  --working: light-dark(#2f9e44, #34d36b);
+  --ok-text: light-dark(#237a35, #5ce58a);
+  --warn: light-dark(#e8a400, #ffb81f);
+  --warn-text: light-dark(#8a5d00, #ffd060);
+  --needs-text: var(--warn-text);
+  --urgent: light-dark(#e03131, #ff5757);
+  --bad-text: light-dark(#c92a2a, #ff8a8a);
+  --danger: light-dark(#d6336c, #ff5c9d);
+  --high: #e8590c;
+  --low: light-dark(#b0b6c2, #5c5a55);
+  --on-warn: #2b1e00;
+
+  /* Task buckets (the Tasks board). */
+  --triage: #e8a400;
+  --today: #3b5bdb;
+  --tomorrow: #7048e8;
+  --later: #868e96;
+  --backlog: #adb5bd;
+
+  /* Per-item hues (ui/hue.ts): 3:1 or better on --bg, --surface and --surface-2 in both themes. */
+  --hue-0: light-dark(#3b5bdb, #7c9bff);
+  --hue-1: light-dark(#0c8599, #3bc9db);
+  --hue-2: light-dark(#2b8a3e, #69db7c);
+  --hue-3: light-dark(#b26a00, #fcc419);
+  --hue-4: light-dark(#d9480f, #ff922b);
+  --hue-5: light-dark(#c2255c, #f783ac);
+  --hue-6: light-dark(#7048e8, #b197fc);
+  --hue-7: light-dark(#5c6773, #a5b0bc);
+
+  /* Monogram tones (ui/hue.ts tone): 7:1 text on its fill in both themes. */
+  --tone-0-bg: light-dark(#dbe4ff, #22305c); --tone-0-fg: light-dark(#1e3a8a, #c9d6ff);
+  --tone-1-bg: light-dark(#d3f3ee, #173f3a); --tone-1-fg: light-dark(#0f4f45, #b5eee4);
+  --tone-2-bg: light-dark(#dcf2d9, #1f3d22); --tone-2-fg: light-dark(#1f5420, #c3ecbf);
+  --tone-3-bg: light-dark(#fbebc8, #4a3812); --tone-3-fg: light-dark(#6b4500, #f8dfa5);
+  --tone-4-bg: light-dark(#fde0cf, #4d2a17); --tone-4-fg: light-dark(#7a2e0b, #fcd0b5);
+  --tone-5-bg: light-dark(#fadbe3, #4d1f2e); --tone-5-fg: light-dark(#7d1d3a, #f8c6d3);
+  --tone-6-bg: light-dark(#e7defc, #33275a); --tone-6-fg: light-dark(#46238f, #dacdfc);
+  --tone-7-bg: light-dark(#e2e6ea, #2b333c); --tone-7-fg: light-dark(#2f3a45, #d2d9e0);
+
+  /* The owner's own avatar (styles.css .avatar-me). */
+  --who-me: #495057;
+
+  /* Costs chart series (Costs.tsx). */
+  --cost-s1: light-dark(#2a78d6, #3987e5); --cost-s2: light-dark(#eb6834, #d95926); --cost-s3: light-dark(#1baf7a, #199e70);
+  --cost-s4: light-dark(#eda100, #c98500); --cost-s5: light-dark(#e87ba4, #d55181); --cost-s6: light-dark(#6250d6, #9085e9);
+  --cost-other: light-dark(#b0b6c2, #5c5a55);
+
+  /* Categorical series in a fixed order (validated for colour-blind separation between neighbours, both themes): a journey's
+     phases (Flow.tsx) by their declared order, and the three author kinds. Idle time inside a block is hatched with --hatch. */
+  --series-0: var(--cost-s1); --series-1: var(--cost-s2); --series-2: var(--cost-s3); --series-3: var(--cost-s4);
+  --series-4: var(--cost-s5); --series-5: light-dark(#4d5b75, #8a9bb8); --series-6: var(--cost-s6); --series-7: light-dark(#e34948, #e66767);
+  --series-8: light-dark(#0c8599, #3bc9db);
+  --heat: light-dark(#e8590c, #ff922b); /* the PR table's sequential tint: slower cells are warmer */
+  --hatch: light-dark(rgba(255, 255, 255, 0.62), rgba(0, 0, 0, 0.55));
+
+  /* Code review severities (Reviews.tsx), as GitHub shows them: important red, nit amber, pre-existing violet. */
+  --sev-important: light-dark(#e03131, #ff6b6b);
+  --sev-nit: light-dark(#e8a400, #f0b429);
+  --sev-pre: light-dark(#7048e8, #b197fc);
+
+  /* Full-width strips under the top bar (styles.css .offline, .alert), and the inverted toast. */
+  --strip-warn-bg: light-dark(#fff3bf, #3d3410); --strip-warn-fg: light-dark(#5c4400, #f5e3a3);
+  --strip-bad-bg: light-dark(#ffe3e3, #3d1518); --strip-bad-fg: light-dark(#7a1414, #f5c2c2);
+  --strip-ok-bg: light-dark(#d3f9d8, #13361b); --strip-ok-fg: light-dark(#1b4d24, #b2f2bb);
+  --toast-bg: light-dark(#12151c, #f5f5f7); --toast-fg: light-dark(#f6f7f9, #0a0a0c); --toast-link: light-dark(#9db1ff, #3b5bdb);
+  --diff-add: rgba(34, 197, 94, 0.15); --diff-del: rgba(239, 68, 68, 0.15);
+
+  /* A terminal stays dark in both themes (a console is a console): its screen, its bar, its text, and a cursor-green. */
+  --term-bg: #0b0d12; --term-bar: #12151c; --term-edge: #232733; --term-fg: #d6dbe6; --term-dim: #8b93a7; --term-ok: #4ade80; --term-warn: #fbbf24; --term-bad: #f87171;
+
+  /* Type: one family; a fixed small scale for dense UI, fluid steps from body size up. */
+  --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --text-3xs: 10px;
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 12.5px;
+  --text-base: 13px;
+  --text-md: 13.5px;
+  --text-body: 14px;
+  --text-input: 16px; /* form fields on a phone: iOS zooms into anything smaller */
+  --text-row: clamp(13.5px, 0.2vw + 11px, 15px);
+  --text-lg: clamp(15px, 0.25vw + 11px, 17px);
+  --text-xl: clamp(17px, 0.3vw + 12.5px, 20px);
+  --text-2xl: clamp(20px, 0.6vw + 16px, 26px);
+  --text-3xl: clamp(22px, 1.1vw + 14px, 30px);
+
+  /* Space: a 4px grid, and the page's fluid gutters. */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px;
+  --gutter: clamp(16px, 2.4vw, 56px);
+  --page-top: clamp(16px, 1.6vw + 6px, 40px);
+  --stack: clamp(16px, 1vw + 8px, 26px);
+
+  /* Radius: moderate, and smaller as things get smaller. Never a pill. */
+  --radius-sm: 5px; /* tags, small marks */
+  --radius-md: 8px; /* buttons, inputs, menu items */
+  --radius: 10px; /* cards, rows, tiles */
+  --radius-lg: 14px; /* dialogs */
+
+  /* Elevation. On black a shadow can't show, so dark surfaces lift with a faint top highlight instead. */
+  --lift: inset 0 1px 0 light-dark(rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.045));
+  --shadow: 0 1px 2px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0)), 0 1px 1px light-dark(rgba(15, 23, 42, 0.04), rgba(0, 0, 0, 0)), var(--lift);
+  --shadow-hover: 0 6px 18px light-dark(rgba(15, 23, 42, 0.08), rgba(0, 0, 0, 0)), 0 0 0 1px light-dark(rgba(15, 23, 42, 0), rgba(255, 255, 255, 0.06));
+  --shadow-lg: 0 16px 40px light-dark(rgba(15, 23, 42, 0.16), rgba(0, 0, 0, 0.8)), 0 2px 6px light-dark(rgba(15, 23, 42, 0.08), rgba(0, 0, 0, 0.5)), 0 0 0 1px light-dark(rgba(15, 23, 42, 0), rgba(255, 255, 255, 0.08));
+  --shadow-knob: 0 1px 2px rgba(0, 0, 0, 0.25);
+  /* The focus ring: one look for every control. */
+  --ring: 0 0 0 2px var(--bg), 0 0 0 4px color-mix(in srgb, var(--accent) 70%, transparent);
+
+  /* Motion: quick, and mostly in answer to an action. Exits are faster than entrances. */
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); /* things arriving */
+  --ease-in: cubic-bezier(0.4, 0, 1, 1); /* things leaving */
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1); /* a small overshoot, for a pressed control settling */
+  --instant: 90ms;
+  --fast: 160ms;
+  --medium: 220ms;
+  --slow: 320ms;
+  /* The motion classes (ui.css .enter, .lift, .press): how far a thing rises as it arrives, the delay between siblings
+     (style --i: n), how far a card lifts on hover, and how much a pressed control shrinks. */
+  --enter-y: 6px;
+  --stagger: 35ms;
+  --lift-y: -2px;
+  --press-scale: 0.97;
+
+  /* Layout: the widest a page's content runs, a side pane's width (DetailPane, SidePanel) and a card grid's narrowest column (.ui-grid). */
+  --page-max: 1920px;
+  /* A page's side padding: the gutter, or what centres it at --page-max. */
+  --page-pad: max(var(--gutter), (100% - var(--page-max)) / 2);
+  --pane-w: clamp(360px, 30vw, 560px);
+  --grid-min: 280px;
+  --shadow-pane: -12px 0 32px light-dark(rgba(15, 23, 42, 0.08), rgba(0, 0, 0, 0.6));
+
+  /* Faces (Face.tsx): illustration colours, the same in both themes, and only here. Index n of each list is one
+     character's pick (palette: background and shirt; skin; hair, whose brow follows); a module's face spec names indexes. */
+  --face-bg-0: #dbe4ff; --face-shirt-0: #3b5bdb;
+  --face-bg-1: #fde0cf; --face-shirt-1: #d9480f;
+  --face-bg-2: #d3f3ee; --face-shirt-2: #0c8599;
+  --face-bg-3: #dcf2d9; --face-shirt-3: #2b8a3e;
+  --face-bg-4: #e7defc; --face-shirt-4: #7048e8;
+  --face-bg-5: #fbebc8; --face-shirt-5: #b26a00;
+  --face-bg-6: #fadbe3; --face-shirt-6: #c2255c;
+  --face-bg-7: #fff3bf; --face-shirt-7: #5c6773;
+  --face-bg-8: #e2e6ea; --face-shirt-8: #343a40;
+  --face-bg-9: #d0ebff; --face-shirt-9: #1c7ed6;
+  --face-skin-0: #f1c7a5; --face-skin-1: #c98b62; --face-skin-2: #f3d2b6; --face-skin-3: #e8b48f; --face-skin-4: #8d5a3b;
+  --face-skin-5: #f6d5bd; --face-skin-6: #a86f4c; --face-skin-7: #f0c8a8; --face-skin-8: #d9a07a; --face-skin-9: #f7dcc6;
+  --face-hair-0: #2b2d42; --face-brow-0: #2b2d42;
+  --face-hair-1: #3a2418; --face-brow-1: #3a2418;
+  --face-hair-2: #b5533c; --face-brow-2: #8a3a26;
+  --face-hair-3: #c9a227; --face-brow-3: #8a6d12;
+  --face-hair-4: #1b1b1b; --face-brow-4: #1b1b1b;
+  --face-hair-5: #6b4226; --face-brow-5: #6b4226;
+  --face-hair-6: #241a14; --face-brow-6: #241a14;
+  --face-hair-7: #6b6b6b; --face-brow-7: #4a4a4a;
+  --face-hair-8: #5f3dc4; --face-brow-8: #3b2591;
+  --face-ink: #1a1c24; /* pupils */
+  --face-eye: #ffffff; /* eye whites and the pupils' glint */
+  --face-mouth: #7a3b2a;
+  --face-blush: #ff6b6b;
+  /* Accessories and body marks: one look each, whoever wears it. */
+  --face-headset: #12151c;
+  --face-pencil: #e8a400;
+  --face-glasses: #12151c;
+  --face-cap: #e03131; --face-cap-line: #a51d1d;
+  --face-earrings: #fcc419; --face-earrings-line: #b08800;
+  --face-hard-hat: #f5b700; --face-hard-hat-line: #a37900;
+  --face-headband: #495057;
+  --face-round-glasses: #1864ab;
+  --face-tie: #12151c;
+  --face-notepad: #ffffff; --face-notepad-line: #0a5f6e;
+  --face-badge: #fff3bf; --face-badge-line: #7a4a00;
+  --face-shield: #adb5bd; --face-shield-line: #f1f3f5;
+}
+
+.hue-0 { --hue: var(--hue-0); } .hue-1 { --hue: var(--hue-1); } .hue-2 { --hue: var(--hue-2); } .hue-3 { --hue: var(--hue-3); }
+.hue-4 { --hue: var(--hue-4); } .hue-5 { --hue: var(--hue-5); } .hue-6 { --hue: var(--hue-6); } .hue-7 { --hue: var(--hue-7); }
+.tone-0 { --tone-bg: var(--tone-0-bg); --tone-fg: var(--tone-0-fg); } .tone-1 { --tone-bg: var(--tone-1-bg); --tone-fg: var(--tone-1-fg); }
+.tone-2 { --tone-bg: var(--tone-2-bg); --tone-fg: var(--tone-2-fg); } .tone-3 { --tone-bg: var(--tone-3-bg); --tone-fg: var(--tone-3-fg); }
+.tone-4 { --tone-bg: var(--tone-4-bg); --tone-fg: var(--tone-4-fg); } .tone-5 { --tone-bg: var(--tone-5-bg); --tone-fg: var(--tone-5-fg); }
+.tone-6 { --tone-bg: var(--tone-6-bg); --tone-fg: var(--tone-6-fg); } .tone-7 { --tone-bg: var(--tone-7-bg); --tone-fg: var(--tone-7-fg); }
