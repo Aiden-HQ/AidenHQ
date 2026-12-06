@@ -452,75 +452,10 @@ export const SettingsUndo = z.object({ revision: z.uuid() });
 export const RevisionsQuery = z.object({ subject: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(30) });
 export const Revisions = z.object({ revisions: z.array(RevisionRow) });
 
-// --- Modules and the Library (Task 7) ---
-const ModuleSource = z.union([
-  z.object({ marketplace: z.string(), sha: z.string() }),
-  z.object({ repo: z.string(), path: z.string(), sha: z.string(), digest: z.string() }),
-]);
-/** One module as Agents › Modules shows it: on/off is the `module` setting (`rev` is its base), `running` whether the host loaded it now. */
-export const ModuleRow = z.object({
-  name: z.string(),
-  title: z.string(),
-  description: z.string(),
-  tier: z.enum(["official", "local", "third-party"]),
-  on: z.boolean(),
-  running: z.boolean(),
-  why: z.string().nullable(),
-  source: ModuleSource.nullable(),
-  rev: z.number(),
-});
-export type ModuleRow = z.infer<typeof ModuleRow>;
-/** A module a marketplace lists at its pin that isn't installed (the Library). */
-const LibraryListing = z.object({ name: z.string(), marketplace: z.string(), title: z.string(), description: z.string(), sha: z.string() });
-export const ModulesList = z.object({ modules: z.array(ModuleRow), library: z.array(LibraryListing), problems: z.array(z.string()) });
-export type ModulesList = z.infer<typeof ModulesList>;
 /** A module page in the Agents sidebar: enabled modules only. */
 export const PageRow = z.object({ id: z.string(), title: z.string(), icon: z.string(), order: z.number(), module: z.string() });
 export type PageRow = z.infer<typeof PageRow>;
 export const PagesList = z.object({ pages: z.array(PageRow) });
-
-// --- Connections (Task 9) ---
-
-const ConnState = z.enum(["connected", "not_connected", "needs_reconnect", "problem", "needs_setup", "disabled"]);
-const ConnectionAction = z.object({ kind: z.enum(["connect", "reconnect", "setup", "link"]), label: z.string(), href: z.string().optional() });
-/** What a connection means for the owner, derived once on the server (`connectionView`). */
-const ConnectionStateView = z.object({ state: ConnState, label: z.string(), why: z.string().optional(), action: ConnectionAction.optional(), since: z.string().optional() });
-type ConnectionStateView = z.infer<typeof ConnectionStateView>;
-const ConnLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional() });
-const ConnAccount = z.object({ id: z.string(), label: z.string(), detail: z.string().optional(), state: z.enum(["ok", "expired", "unknown"]), primary: z.boolean().optional() });
-export const ConnectionTile = z.object({
-  name: z.string(),
-  module: z.string(),
-  title: z.string(),
-  kind: z.enum(["connection", "service"]),
-  view: ConnectionStateView,
-  account: z.string().nullable(),
-  lines: z.array(ConnLine).nullable(),
-  accounts: z.array(ConnAccount).nullable(),
-  connectedAt: z.string().nullable(),
-  lastOkAt: z.string().nullable(),
-  signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean() }).nullable(),
-  setup: z.object({ flow: z.string(), done: z.boolean() }).nullable(),
-  /** The "Ingest everything" toggle (phase 4 reads it). */
-  bulkIngest: z.boolean(),
-});
-export type ConnectionTile = z.infer<typeof ConnectionTile>;
-const ProviderTile = z.object({ id: z.enum(["openrouter", "chatgpt", "claude"]), label: z.string(), terms: z.string(), connection: z.string(), view: ConnectionStateView, account: z.string().nullable() });
-export const Connections = z.object({
-  tiles: z.array(ConnectionTile),
-  /** Connections the owner added themself. */
-  added: z.array(ConnectionTile),
-  organisations: z.array(z.object({ id: z.string(), name: z.string() })),
-  model: z.object({ active: z.string(), providers: z.array(ProviderTile) }),
-});
-export const ReconnectBanner = z.object({ rows: z.array(z.object({ connection: z.string(), name: z.string() })) });
-
-// --- Module pages (Task 10) ---
-
-const SecretField = z.object({ name: z.string(), label: z.string(), kind: z.enum(["text", "password", "key", "totp"]), maxLength: z.number().int().positive().optional() });
-export const SecretMaps = z.object({
-  maps: z.array(z.object({ secret: z.string(), fields: z.array(SecretField), keys: z.array(z.object({ key: z.string(), set: z.boolean(), listed: z.boolean() })) })),
-});
 
 export const Ok = z.object({ ok: z.literal(true) });
 
