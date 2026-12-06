@@ -47,6 +47,7 @@ export function TaskPage({ refId, t, onClose, toast, mobile }: { refId: string; 
   }, [onClose]);
 
   const board = t.board;
+  /** True once `f` succeeded: a form keeps what was typed when it failed. */
   const run = async (what: string, f: () => Promise<unknown>, said?: string) => {
     setBusy(true);
     try {
@@ -54,8 +55,10 @@ export function TaskPage({ refId, t, onClose, toast, mobile }: { refId: string; 
       if (said) toast(said);
       await load();
       void t.reload();
+      return true;
     } catch (e) {
       toast(`Couldn't ${what}: ${(e as Error).message}`);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -131,7 +134,7 @@ export function TaskPage({ refId, t, onClose, toast, mobile }: { refId: string; 
 const PRIORITIES = [["none", "No priority"], ["low", "Low"], ["medium", "Normal"], ["high", "High"], ["urgent", "Urgent"]] as const;
 
 /** Priority and labels: the task's own fields, saved through plan. */
-function Fields({ issue, busy, plan }: { issue: IssueView; busy: boolean; plan: (p: TaskPlan) => Promise<void> }) {
+function Fields({ issue, busy, plan }: { issue: IssueView; busy: boolean; plan: (p: TaskPlan) => Promise<unknown> }) {
   const [labels, setLabels] = useState(issue.labels.map((l) => l.name).join(", "));
   useEffect(() => setLabels(issue.labels.map((l) => l.name).join(", ")), [issue.labels]);
   const save = () => {
@@ -152,11 +155,11 @@ function Fields({ issue, busy, plan }: { issue: IssueView; busy: boolean; plan: 
 }
 
 /** Hands part of the task to someone: a sub-task under it, for you or an agent. */
-function SubTask({ issue, board, busy, add }: { issue: IssueView; board: Board; busy: boolean; add: (title: string, to: string) => Promise<void> }) {
+function SubTask({ issue, board, busy, add }: { issue: IssueView; board: Board; busy: boolean; add: (title: string, to: string) => Promise<boolean> }) {
   const [title, setTitle] = useState("");
   const [to, setTo] = useState(board.assignees.find((a) => a.kind === "agent")?.key ?? "me");
   return (
-    <form className="tp-sub" onSubmit={(e) => (e.preventDefault(), title.trim() && void add(title.trim(), to).then(() => setTitle("")))}>
+    <form className="tp-sub" onSubmit={(e) => (e.preventDefault(), title.trim() && void add(title.trim(), to).then((ok) => ok && setTitle("")))}>
       <input aria-label={`Add a sub-task to ${issue.title}`} placeholder="Add a sub-task" value={title} disabled={busy} onChange={(e) => setTitle(e.target.value)} />
       <label className="tk-sel">
         <select aria-label="Who takes the sub-task" value={to} onChange={(e) => setTo(e.target.value)}>
@@ -170,7 +173,7 @@ function SubTask({ issue, board, busy, add }: { issue: IssueView; board: Board; 
 }
 
 /** An agent's task can repeat: set once here; its time, pause and Run now are the schedule's, on Tasks › Scheduled. */
-function Repeats({ issue, zone, busy, save }: { issue: IssueView; zone: string; busy: boolean; save: (cron: string, tz: string) => Promise<void> }) {
+function Repeats({ issue, zone, busy, save }: { issue: IssueView; zone: string; busy: boolean; save: (cron: string, tz: string) => Promise<unknown> }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
   const [problem, setProblem] = useState("");
@@ -203,7 +206,7 @@ function Repeats({ issue, zone, busy, save }: { issue: IssueView; zone: string; 
   );
 }
 
-function Files({ issue, busy, attach }: { issue: IssueView; busy: boolean; attach: (f: { name: string; mime: string; data: string }) => Promise<void> }) {
+function Files({ issue, busy, attach }: { issue: IssueView; busy: boolean; attach: (f: { name: string; mime: string; data: string }) => Promise<unknown> }) {
   const input = useRef<HTMLInputElement>(null);
   const [tooBig, setTooBig] = useState(false);
   const pick = (f: File | undefined) => {

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { clearCache } from "../src/cache";
+import { TaskPage } from "../src/Drawer";
 import type { Board, Card, WorkCard } from "../src/kernel-tasks";
 import { cardsOf, delegatedOf, upcomingGroups } from "../src/own-tasks";
 import { KEYS, keyOf } from "../src/task-keys";
@@ -68,13 +69,15 @@ const click = async (el: Element | null | undefined) => {
   await settle(3);
 };
 
-function Page({ view, toast }: { view: TasksTab; toast: (t: string, a?: { label: string; run: () => void }) => void }) {
+function Page({ view, toast }: { view: TasksTab | "task"; toast: (t: string, a?: { label: string; run: () => void }) => void }) {
   const t = useTasks(toast, () => {});
-  return t.board ? createElement(TasksPage, { t, mobile: false, toast, view }) : null;
+  if (!t.board) return null;
+  // "task": the task page (#/t/<id>) on the first card.
+  return view === "task" ? createElement(TaskPage, { refId: uuid(1), t, onClose: () => {}, toast, mobile: false }) : createElement(TasksPage, { t, mobile: false, toast, view });
 }
 
 /** Mounts Tasks on a view against a stub kernel; `route` answers first (return undefined to fall through). */
-async function mount(view: TasksTab, route: (path: string, method: string, body: unknown, init?: RequestInit) => unknown = () => undefined) {
+async function mount(view: TasksTab | "task", route: (path: string, method: string, body: unknown, init?: RequestInit) => unknown = () => undefined) {
   const sent: Sent[] = [];
   stubGlobal("EventSource", FakeEventSource);
   stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
@@ -353,6 +356,23 @@ describe("the task drawer", () => {
     await settle();
     expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(1)}/comments`, body: { body: "one\ntwo" } });
     expect(box.style.height).toBe("");
+  });
+
+  it("keeps a sub-task's title when the add fails, and clears it once one is added", async () => {
+    let fail = true;
+    await mount("task", (path, method) => (path === "/api/tasks" && method === "POST" && fail ? answer({ code: "boom", why: "the board refused" }, 500) : routes(path, method)));
+    const input = document.querySelector<HTMLInputElement>('input[aria-label^="Add a sub-task"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Call the vendor");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => void input.form!.requestSubmit());
+    await settle();
+    expect(input.value).toBe("Call the vendor");
+    fail = false;
+    await act(async () => void input.form!.requestSubmit());
+    await settle();
+    expect(input.value).toBe("");
   });
 });
 
