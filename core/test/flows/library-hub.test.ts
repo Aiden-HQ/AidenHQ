@@ -175,23 +175,26 @@ test("the scan matches vault values in the kernel", async () => {
 }, 60_000);
 
 test("a share reads only the pinned module's own package", async () => {
-  const inst = instance({ ".env": "DB_PASSWORD=plain-password-here\n", "scratch/todo.txt": "later\n", "prompts/pin.md": "Unlock with 4821 at https://git.example.test/private-market.\n" });
+  const inst = instance({ ".env": "DB_PASSWORD=plain-password-here\n", "scratch/todo.txt": "later\n", "prompts/pin.md": "Unlock with 4821 at https://git.example.test/private-market.\n", "prompts/auth.md": "Send the Bearer header with pw12345.\n" });
   const w = await start({ repos: inst.repos, local: localRoot() });
   w.vault.put("secrets/notes/pin", "4821");
+  // A short field named like a secret counts; a token type does not.
+  w.vault.put("connections/notes/a.json", JSON.stringify({ access_token: "pw12345", token_type: "Bearer" }));
   expect(await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "marketplace", name: "private" }, value: { url: "https://git.example.test/private-market", sha: "c".repeat(40) }, base: 0 }], "board")).toMatchObject({ revision: expect.any(String) });
   await pin(w, inst, inst.sha);
   expect(refused(await preview(w, "notes")).findings).toEqual([
     { file: ".env", rule: "not-portable", detail: "a hidden file (like .env) is never shared" },
     { file: "scratch/todo.txt", rule: "not-portable", detail: expect.stringContaining("outside a protocol 2 package") },
+    { file: "prompts/auth.md", rule: "secret-value", detail: "a vault secret's value" },
     { file: "prompts/pin.md", rule: "secret-value", detail: "a vault secret's value" },
-    { file: "prompts/pin.md", rule: "setting-value", detail: "the value of the setting marketplace private" },
+    { file: "prompts/pin.md", rule: "setting-value", detail: "a saved marketplace's address or pin" },
   ]);
   // A pin at another module's folder, or whose digest is not the folder's, releases nothing.
   await pin(w, inst, inst.sha, "modules/other");
   await expect(preview(w, "notes")).rejects.toThrow("pinned at another module's folder");
   await pin(w, inst, inst.sha);
   await w.q("update core.modules set source = jsonb_set(source, '{digest}', to_jsonb($2::text)) where workspace_id = $1 and name = 'notes'", [w.ws, `sha256:${"0".repeat(64)}`]);
-  const tidy = inst.work.commit({ "modules/notes/.env": null, "modules/notes/scratch/todo.txt": null, "modules/notes/prompts/pin.md": null });
+  const tidy = inst.work.commit({ "modules/notes/.env": null, "modules/notes/scratch/todo.txt": null, "modules/notes/prompts/pin.md": null, "modules/notes/prompts/auth.md": null });
   inst.push();
   const right = (await w.q("select source from core.modules where name = 'notes'"))[0]?.source;
   await w.q("update core.modules set source = $2 where workspace_id = $1 and name = 'notes'", [w.ws, JSON.stringify({ ...right, sha: tidy })]);

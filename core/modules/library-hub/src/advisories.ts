@@ -50,7 +50,7 @@ const line = (s: string) => s.replace(/[\p{Cc}\p{Cf}`]+/gu, " ").replace(/\s+/g,
 const link = (u: string | undefined) => {
   if (!u || !URL.canParse(u)) return "";
   const href = new URL(u).href;
-  return /^https:\/\/[A-Za-z0-9.~:/?#@!$&+,;=%_-]+$/.test(href) ? href : "";
+  return href.length <= 500 && /^https:\/\/[A-Za-z0-9.~:/?#@!$&+,;=%_-]+$/.test(href) ? href : "";
 };
 
 // The advisories of one marketplace's file that affect a module installed from it.
@@ -99,13 +99,16 @@ export async function check(ctx: HostApi): Promise<{ open: string[]; unread: str
     // A marketplace no longer saved leaves no advisory behind.
     await q.query("delete from advisories where not (marketplace = any($1))", [reads.map((r) => r.marketplace)]);
   });
-  // Told first, then recorded: a check that stops between the two tells the owner once more, never not at all.
-  const { rows } = await ctx.db.query("select id from advisory_notices");
-  const told = new Set(rows.map((r) => String(r.id)));
+  // Each new advisory's notice row and its message commit together: a failed send leaves it for the next check, a check
+  // running beside this one waits on the row and finds it told, and one notice that can't be sent holds up no other.
   for (const o of [...fresh.values()].flat()) {
-    if (told.has(o.id)) continue;
-    await ctx.notify(`Advisory ${o.id} (${o.severity}) affects the installed ${o.module}: ${o.summary}${o.url ? ` ${o.url}` : ""}. The fix is an ordinary update to a newer pin; nothing changed on its own.`, { urgency: o.severity === "high" || o.severity === "critical" ? "high" : "normal" });
-    await ctx.db.query("insert into advisory_notices (id) values ($1) on conflict do nothing", [o.id]);
+    const text = `Advisory ${o.id} (${o.severity}) affects the installed ${o.module}: ${o.summary}${o.url ? ` ${o.url}` : ""}. The fix is an ordinary update to a newer pin; nothing changed on its own.`;
+    await ctx.db
+      .tx(async (q) => {
+        if ((await q.query("insert into advisory_notices (id) values ($1) on conflict do nothing", [o.id])).rowCount !== 1) return;
+        await ctx.notify(text.slice(0, 4000), { urgency: o.severity === "high" || o.severity === "critical" ? "high" : "normal" });
+      })
+      .catch((err: unknown) => unread.push(`${o.id}: the owner could not be told (${err instanceof Error ? err.message : String(err)}); the next check tries again`));
   }
   return { open: (await open(ctx)).map((o) => o.id), unread };
 }

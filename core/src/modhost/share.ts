@@ -39,36 +39,45 @@ export type Exported = { findings: Finding[] } | { files: { path: string; text: 
 /** The bounds of a shared or proposed module: the code hosts' own for one change. */
 export const MODULE_LIMITS = { files: 200, total: 800_000 };
 const NAMES = "(file names)";
+// The key a saved marketplace's values are scanned under (no setting key has a space).
+const MARKETPLACE = "saved marketplace";
 // What a protocol 2 package holds: its manifest, the worker's package files, and these folders.
 const PACKAGE_FILES = ["manifest.yaml", "package.json", "bun.lock", "README.md", "LICENSE"];
 const PACKAGE_DIRS = ["agents", "skills", "prompts", "src", "migrations", "pages", "points", "graphql", "kits"];
 const PORTABLE = /^(?!.*(^|\/)\.{1,2}(\/|$))[\w.-]+(\/[\w.-]+)*$/;
 
 // A value as it may be written down: plain, base64, URL-encoded and form-encoded.
-const forms = (v: string) => [...new Set([v, Buffer.from(v).toString("base64").replace(/=+$/, ""), encodeURIComponent(v), encodeURIComponent(v).replace(/%20/g, "+")])];
+const forms = (v: string) => [...new Set([v, Buffer.from(v).toString("base64").replace(/=+$/, ""), encodeURIComponent(v), new URLSearchParams({ v }).toString().slice(2)])];
 const scalars = (v: unknown): string[] => (v === null || v === undefined ? [] : typeof v === "object" ? Object.values(v).flatMap(scalars) : [String(v)]);
 // A line as prose holds it: trimmed, without list or quote marks.
 const bare = (l: string) => l.replace(/^\s*(?:[-*>#]+\s*)+/, "").trim();
 const escape = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// What the scan looks for: a long value anywhere; a short one (at least 4 characters) only as a whole token or line,
-// so a PIN or a short fact is caught without every common word tripping it.
+// What the scan looks for: a long value anywhere; a short one only as a whole token or line, so a PIN or a short fact
+// is caught without every common word tripping it. Under `floor` characters a value can't be told from ordinary text.
 type Needle = { v: string; short?: "token" | "line" };
-const needles = (values: string[], long: number, short: "token" | "line"): Needle[] =>
-  [...new Set(values.map((v) => v.trim()).filter((v) => v.length >= 4))].map((v) => (v.length >= long ? { v } : { v, short }));
+const needles = (values: string[], long: number, short: "token" | "line", floor = 3): Needle[] =>
+  [...new Set(values.map((v) => v.trim()).filter((v) => v.length >= floor))].map((v) => (v.length >= long ? { v } : { v, short }));
 function found(text: string, n: Needle): boolean {
   if (!n.short) return text.includes(n.v);
   if (n.short === "line") return text.split("\n").some((l) => bare(l) === n.v);
   return new RegExp(`(?<![A-Za-z0-9])${escape(n.v)}(?![A-Za-z0-9])`).test(text);
 }
 const withForms = (list: Needle[]): Needle[] => list.flatMap((n) => forms(n.v).map((v) => ({ ...n, v })));
-// A vault file whole, and each value inside one: a JSON credential's string values, else each line's value.
-const leaves = (v: unknown): string[] => (typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).flatMap(leaves) : []);
-function inside(s: string): string[] {
+// The values inside a vault file, each with the name it sits under: a JSON credential's string fields, else each line
+// of an env-style file. A field named like a secret is scanned for at any length; the rest (a token type, an account
+// name, a scope) only when long enough to be a value of its own, so "Bearer" in a handbook is no finding.
+const SECRET_NAME = /(^|[_.-])(token|secret|password|passwd|pass|key|pin|cookie|session|credential)s?$/i;
+const fields = (v: unknown, name = ""): [string, string][] =>
+  typeof v === "string" ? [[name, v]] : v && typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => fields(x, k)) : [];
+function inside(s: string): [string, string][] {
   try {
-    return leaves(JSON.parse(s));
+    return fields(JSON.parse(s));
   } catch {
-    return s.split("\n").map((l) => l.trim().replace(/^(?:export\s+)?[\w.-]+\s*=\s*/, "").replace(/^(["'])(.*)\1$/, "$2"));
+    return s.split("\n").map((l) => {
+      const m = /^\s*(?:export\s+)?([\w.-]+)\s*=\s*(.*)$/.exec(l);
+      return m ? [m[1] ?? "", (m[2] ?? "").trim().replace(/^(["'])(.*)\1$/, "$2")] : ["", l.trim()];
+    });
   }
 }
 
@@ -81,10 +90,12 @@ const ManifestRefs = z.looseObject({
 
 /** The protocol 2 package of `module` from its folder's entries, or every reason it can't be shared. */
 export function exportTree(module: string, entries: TreeEntry[], s: Sensitive): Exported {
-  // A vault file's whole value, even a short one; a value inside one (a JSON credential's fields, an env file's lines)
-  // only when long, so a field like `"token_type": "Bearer"` doesn't refuse every module that says Bearer.
-  const secrets = withForms([...needles(s.secrets, 6, "token"), ...needles(s.secrets.flatMap(inside), 12, "token").filter((n) => !n.short)]);
-  const settings = s.settings.flatMap(({ key, value }) => withForms(needles(scalars(value), 6, "token")).map((n) => [key, n] as const));
+  const within = s.secrets.flatMap(inside);
+  const secrets = withForms([
+    ...needles([...s.secrets, ...within.filter(([k]) => SECRET_NAME.test(k)).map(([, v]) => v)], 6, "token"),
+    ...needles(within.filter(([k]) => !SECRET_NAME.test(k)).map(([, v]) => v), 12, "token").filter((n) => !n.short),
+  ]);
+  const settings = s.settings.flatMap(({ key, value }) => withForms(needles(scalars(value), 6, "token", 4)).map((n) => [key, n] as const));
   const facts = needles(s.facts.map(bare), 20, "line");
   const profile = needles(s.profile.split("\n").map(bare), 20, "line");
   const otherPaths = s.others.map((o) => `modules/${o.name}/`);
@@ -94,7 +105,7 @@ export function exportTree(module: string, entries: TreeEntry[], s: Sensitive): 
   const scan = (file: string, text: string): Finding[] => {
     const out: Finding[] = [];
     if (secrets.some((n) => found(text, n))) out.push({ file, rule: "secret-value", detail: "a vault secret's value" });
-    for (const key of new Set(settings.filter(([, n]) => found(text, n)).map(([k]) => k))) out.push({ file, rule: "setting-value", detail: `the value of the setting ${key}` });
+    for (const key of new Set(settings.filter(([, n]) => found(text, n)).map(([k]) => k))) out.push({ file, rule: "setting-value", detail: key === MARKETPLACE ? "a saved marketplace's address or pin" : `the value of the setting ${key}` });
     if (facts.some((n) => found(text, n))) out.push({ file, rule: "memory-fact", detail: "a fact from an agent's memory" });
     if (profile.some((n) => found(text, n))) out.push({ file, rule: "profile-fact", detail: "a line of the owner's profile" });
     if (SECRET_SHAPES.test(text)) out.push({ file, rule: "secret-shaped", detail: "text shaped like a token or key" });
@@ -140,7 +151,7 @@ export function exportTree(module: string, entries: TreeEntry[], s: Sensitive): 
     const ownerOf = (agent: string) => s.others.find((o) => o.agents.includes(agent))?.name;
     // Fixed text: a manifest value may itself hold a secret, so none is repeated here.
     const local = (what: string, other: string | undefined) => {
-      if (other) findings.push({ file: "manifest.yaml", rule: "local-reference", detail: `${what} from this instance's ${other} module: share it inside this module, or drop it` });
+      if (other) findings.push({ file: "manifest.yaml", rule: "local-reference", detail: `${what} from another of this instance's local modules: share it inside this module, or drop it` });
     };
     if (m.data?.name !== module) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: `its name is not ${module}` });
     for (const a of Object.values(m.data?.agents ?? {})) {
@@ -170,7 +181,7 @@ async function sensitive(d: ShareDeps, module: string, repo: string): Promise<Se
   const secrets = d.vault.list().flatMap((name) => d.vault.get(name) ?? []);
   const q = (sql: string) => d.store.pool.query(sql, [d.ws]).then((r) => r.rows);
   // The marketplaces the owner saved count as setting values: a private one's address stays here.
-  const settings = await q("select key, value from core.settings where workspace_id = $1 union all select 'marketplace ' || name, to_jsonb(url) from core.marketplaces where workspace_id = $1");
+  const settings = await q("select key, value from core.settings where workspace_id = $1 union all select 'saved marketplace', jsonb_build_array(url, sha) from core.marketplaces where workspace_id = $1");
   const facts = await q("select fact from core.memory where workspace_id = $1 and forgotten_at is null");
   const others = await q(
     "select m.name, coalesce(array_agg(a.key) filter (where a.key is not null), '{}') as agents from core.modules m left join core.agents a on a.workspace_id = m.workspace_id and a.module = m.name where m.workspace_id = $1 and m.tier = 'local' group by m.name",

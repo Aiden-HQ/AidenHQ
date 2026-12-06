@@ -1,4 +1,4 @@
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { append } from "../events/index.ts";
@@ -131,17 +131,21 @@ export function fileVault(dir: string): Vault {
       rmSync(path(name), { force: true });
     },
     list() {
-      // Links are followed as `get` follows them (a folder link once, so a loop ends), so every readable value is listed.
+      // Links are followed as `get` follows them, so every readable value is listed; a folder already open on the
+      // current path (a link loop) is not entered twice.
       const out: string[] = [];
-      const walk = (rel: string, depth: number) => {
-        for (const e of existsSync(join(dir, rel)) ? readdirSync(join(dir, rel)) : []) {
+      const walk = (rel: string, open: Set<string>) => {
+        const here = realpathSync(join(dir, rel));
+        if (open.has(here)) return;
+        const path = new Set(open).add(here);
+        for (const e of readdirSync(join(dir, rel))) {
           const name = rel ? `${rel}/${e}` : e;
           const st = statSync(join(dir, name), { throwIfNoEntry: false });
-          if (st?.isDirectory() && depth < 16) walk(name, depth + 1);
+          if (st?.isDirectory()) walk(name, path);
           else if (st?.isFile() && named(name)) out.push(name);
         }
       };
-      walk("", 0);
+      if (existsSync(dir)) walk("", new Set());
       return out.sort();
     },
   };
