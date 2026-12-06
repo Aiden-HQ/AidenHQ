@@ -230,17 +230,16 @@ async function repair(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: Loa
   }
   if (walk === "history") {
     const { page: _page, ...fresh } = s.history ?? { kind: "time" as const, high: since.toISOString() };
-    await apply({ kind: "repaired", run: ctx.runId, walk, cursor: fresh, takenAt: deps.now() });
+    await apply({ kind: "repaired", run: ctx.runId, walk, cursor: fresh });
     return { done: false, stop: false, rows: 0 };
   }
-  const takenAt = deps.now();
   const c = await leased(ctx, () => startCursor(deps, src, key, since, deadlineMs));
   if ("windowExpired" in c) {
     // Nothing since the last commit can be listed: the whole stretch to now is resynced.
     await apply({ kind: "expired", run: ctx.runId, from: since.toISOString(), to: now, why: "the cursor died after the vendor's replay window passed" });
     return stop;
   }
-  const r = await apply({ kind: "repaired", run: ctx.runId, walk, cursor: c, takenAt });
+  const r = await apply({ kind: "repaired", run: ctx.runId, walk, cursor: c });
   return "kind" in r ? stop : { done: false, stop: false, rows: 0 };
 }
 

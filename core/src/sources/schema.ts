@@ -247,7 +247,9 @@ function refuseChanges(schema: string, t: Table, e: Existing) {
   // The search column is generated once: a changed search list is refused, never silently ignored.
   const expr = e.tsv.get(t.name);
   const search = t.search ?? [];
-  const covered = expr !== undefined && (expr.match(/coalesce\(/gi) ?? []).length === search.length && search.every((c) => new RegExp(`coalesce\\(${c},`, "i").test(expr));
+  // The columns the stored expression reads, in order (Postgres quotes an identifier only where it must).
+  const stored = expr === undefined ? [] : [...expr.matchAll(/coalesce\(("?)([a-z_][a-z0-9_]*)\1,/gi)].map((m) => m[2]);
+  const covered = stored.join(",") === search.join(",");
   if ((expr === undefined) !== (search.length === 0) || (expr !== undefined && !covered)) throw new Error(`source table ${schema}.${t.name}: search (${search.join(", ")}) cannot change on an existing table`);
   for (const [col, type] of Object.entries(t.cols)) {
     const had = e.cols.get(`${t.name}.${col}`);
