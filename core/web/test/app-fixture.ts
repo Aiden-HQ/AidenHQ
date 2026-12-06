@@ -33,7 +33,7 @@ export type Sent = { path: string; method: string; body: unknown; signal?: Abort
 export const answer = (body: unknown, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
 
 /** Mounts the board at `hash`; `routes` answers first (return undefined to fall through to the defaults). */
-export async function mountApp(hash: string, routes: (path: string, method: string, body: unknown, init?: RequestInit) => unknown = () => undefined, props: { updateIn?: string | null } = {}) {
+export async function mountApp(hash: string, routes: (path: string, method: string, body: unknown, init?: RequestInit) => unknown = () => undefined) {
   location.hash = hash;
   const sent: Sent[] = [];
   stubGlobal(
@@ -44,7 +44,7 @@ export async function mountApp(hash: string, routes: (path: string, method: stri
       sent.push({ path, method, body, signal: init?.signal ?? undefined });
       const own = routes(path, method, body, init);
       if (own !== undefined) return own;
-      if (path === "/api/session") return answer({ mode: "lan", account: { id: "u1", email: "alex@example.com", name: "Alex", role: "admin", owner: true } });
+      if (path === "/api/session") return answer({ user: "u1", name: "Alex", role: "owner", ready: true, login: "password" });
       if (path === "/api/board") return answer(board);
       if (path.startsWith("/api/home/")) return answer({ seen: body && (body as { as_of?: string }).as_of, until: "2026-11-27T08:00:00Z" });
       if (path.startsWith("/api/home")) return answer(home);
@@ -54,10 +54,9 @@ export async function mountApp(hash: string, routes: (path: string, method: stri
       const chat = /^\/api\/chats\/([^/?]+)/.exec(path)?.[1];
       if (chat) return answer({ id: `id-${chat}`, identifier: chat, title: "A chat", open: true, agent: { key: "chief-of-staff", name: "Aiden" }, state: null, messages: [], working: null, files: [], approvals: [], handedOut: [], parent: null, runs: [], asks: [] });
       if (path.startsWith("/api/chats")) return method === "POST" ? answer({ identifier: "WOR-900" }) : answer({ chats: [], agents: [], more: false });
-      if (path === "/api/apps") return answer({ apps: [] });
+      if (path === "/api/connections/banner") return answer({ rows: [] });
       if (path === "/api/pages") return answer({ pages: [] });
       if (path === "/api/lane") return answer({ agents: [] });
-      if (path === "/api/sessions") return answer({ enabled: false, agent: null, sessions: [] });
       if (path === "/api/views") return answer({ views: [] });
       if (path.startsWith("/api/approvals/") && method === "POST") return answer({ ok: true });
       if (path.startsWith("/api/issues/")) return answer({ error: "no such task" }, 404);
@@ -67,7 +66,7 @@ export async function mountApp(hash: string, routes: (path: string, method: stri
   const el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
-  await act(async () => root!.render(createElement(App, props as never)));
+  await act(async () => root!.render(createElement(App)));
   await settle();
   return { el, sent };
 }

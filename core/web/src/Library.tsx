@@ -90,9 +90,9 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
   // Setup opens over this page: the dialog steps aside so the setup's controls work.
   useEffect(() => {
     const away = () => {
-      if (location.hash.startsWith("#/setup/")) return setOpen(null);
+      if (location.hash.startsWith("#/connections/setup/")) return setOpen(null);
       // Back from setup, even to the same entry: read the connections again and reopen its dialog.
-      if (location.hash.startsWith("#/fleet/library")) (load(), setOpen(new URLSearchParams(location.hash.split("?")[1] ?? "").get("entry")));
+      if (location.hash.startsWith("#/agents/library")) (load(), setOpen(new URLSearchParams(location.hash.split("?")[1] ?? "").get("entry")));
     };
     window.addEventListener("hashchange", away);
     return () => window.removeEventListener("hashchange", away);
@@ -175,7 +175,7 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
           key={target.id}
           m={target}
           stage={stages.get(target.id)}
-          onClose={() => (setOpen(null), location.hash.includes("entry=") && history.replaceState(null, "", "#/fleet/library"))}
+          onClose={() => (setOpen(null), location.hash.includes("entry=") && history.replaceState(null, "", "#/agents/library"))}
           filing={Boolean(filing[target.id])}
           onFiled={(identifier) => (setLocal((l) => ({ ...l, [target.id]: { state: "review", identifier } })), load())}
           failure={failure[target.id]}

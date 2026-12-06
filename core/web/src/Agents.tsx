@@ -1,6 +1,5 @@
 import { useEffect, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { Plan, PlusIcon } from "./components";
-import { useBuildInClaude } from "./build-in-claude";
 import { AttentionStrip } from "./Attention";
 import { useEvents } from "./events";
 import { QUERIES, agentOpenQuery, agentProfileQuery, scorecardQuery, useQuery } from "./queries";
@@ -25,7 +24,7 @@ const STATUS: Record<string, { text: string; tone: "ok" | "bad" | "meh" }> = {
 const runStatus = (status: string) => STATUS[status] ?? { text: status, tone: "meh" as const };
 
 /** "+ New agent": Team's bar, where the person describes the teammate and the Agent Architect (found by role) builds it with them. */
-const newAgent = () => void (location.hash = "#/team");
+const newAgent = () => void (location.hash = "#/agents");
 
 type Department = RosterAgent["department"];
 const GENERAL: Department = { id: "general", name: "General", order: 1_000 };
@@ -117,7 +116,6 @@ export function CrewView({ crew, onSignIn }: { crew: Assignee[]; onSignIn: () =>
   const fleet = useQuery(QUERIES.roster, onSignIn);
   const runs = useQuery(QUERIES.agents, onSignIn);
   const builders = useQuery(QUERIES.builders, onSignIn);
-  const claude = useBuildInClaude("teammate");
   const [now, setNow] = useState(Date.now());
   const [open, setOpen] = useState<Set<string>>(new Set());
 
@@ -146,11 +144,7 @@ export function CrewView({ crew, onSignIn }: { crew: Assignee[]; onSignIn: () =>
           <PlusIcon /> New agent
         </button>
       )}
-      <button className={`btn${builders.data?.teammate ? "" : " primary"}`} onClick={() => void claude.start()}>
-        Build in Claude
-      </button>
     </header>
-    {claude.panel}
     </>
   );
   if (!roster)

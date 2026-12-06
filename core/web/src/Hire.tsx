@@ -123,7 +123,7 @@ function Browse({ data, setup, install, owner, reload, onSignIn }: { data: Teamm
           </EmptyState>
         )}
         {row && (
-          <DetailPane open title={row.onTeam ? `Set up ${row.name}` : `Add ${row.name}`} onClose={() => (setOpen(null), location.hash.includes("?") && location.replace("#/team/hire"))}>
+          <DetailPane open title={row.onTeam ? `Set up ${row.name}` : `Add ${row.name}`} onClose={() => (setOpen(null), location.hash.includes("?") && location.replace("#/agents/hire"))}>
             <HirePane key={row.ref} row={row} owner={owner} onSignIn={onSignIn} onHired={reload} />
           </DetailPane>
         )}

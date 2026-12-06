@@ -34,7 +34,7 @@ export function ScheduledView({ onSignIn }: { onSignIn: () => void }) {
     [onSignIn],
   );
   useEffect(() => void load(), [load]);
-  useEvents(["tasks"], load);
+  useEvents(["tasks", "settings"], load);
   const header = <PageHeader title="Scheduled" sub="Everything that runs on its own. Times are in each schedule's time zone." actions={<a className="btn" href="#/agents/library">Browse the library</a>} />;
   return (
     <main className="mods page wide lib">

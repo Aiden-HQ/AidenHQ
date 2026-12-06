@@ -142,7 +142,7 @@ describe("a setup page open while its flow changes", () => {
 
     // The sign-in lands in the tab Connect opened. The read that follows still answers from before it settled: the page shows a
     // pending step instead of the Connect prompt, so it doesn't read as a failed sign-in or invite a second Connect.
-    act(() => FakeEventSource.last!.emit("connections", JSON.stringify({ issue: "channel-hub" })));
+    act(() => FakeEventSource.last!.emit("connections", JSON.stringify({ task: "channel-hub" })));
     await pump(350); // the event's 250 ms debounce
     await settle();
     expect(el.textContent).toContain("Finishing connection…");
@@ -152,7 +152,7 @@ describe("a setup page open while its flow changes", () => {
 
     // The next read shows the sign-in: the pending step becomes Connected.
     state.signedIn = true;
-    act(() => FakeEventSource.last!.emit("connections", JSON.stringify({ issue: "channel-hub" })));
+    act(() => FakeEventSource.last!.emit("connections", JSON.stringify({ task: "channel-hub" })));
     await pump(350);
     await settle();
     expect(el.textContent).toContain("Connected.");
@@ -185,7 +185,7 @@ describe("a setup page open while its flow changes", () => {
     const buttons = () => [...el.querySelectorAll("button")].map((b) => b.textContent);
     expect(buttons()).toContain("Connect");
 
-    act(() => FakeEventSource.last!.emit("connections", JSON.stringify({ issue: "channel-hub" })));
+    act(() => FakeEventSource.last!.emit("connections", JSON.stringify({ task: "channel-hub" })));
     await pump(350);
     await settle();
     expect(el.textContent).toContain("Finishing connection…");
@@ -213,7 +213,7 @@ describe("a setup page open while its flow changes", () => {
     expect(buttons()).toContain("Connect");
 
     // A sign-in lands but never shows as signed in (it failed or expired): after the wait the prompt is back.
-    act(() => FakeEventSource.last!.emit("connections", JSON.stringify({ issue: "channel-hub" })));
+    act(() => FakeEventSource.last!.emit("connections", JSON.stringify({ task: "channel-hub" })));
     await pump(400); // the event's 250 ms debounce
     expect(el.textContent).toContain("Finishing connection…");
     expect(buttons()).not.toContain("Connect");

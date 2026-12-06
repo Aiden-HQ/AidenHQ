@@ -48,7 +48,7 @@ export function useLineage(refId: string, onSignIn: () => void): Lineage | null 
     return load();
   }, [load]);
   useEffect(() => () => clearTimeout(later.current), []);
-  useLive(["tasks", "approvals"], throttled, 15_000);
+  useLive(["tasks", "approvals"], throttled);
   return data;
 }
 

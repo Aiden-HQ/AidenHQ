@@ -68,7 +68,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
   const reload = q.reload;
   const [pane, setPane] = useState<Pane>(null);
   const waitingOn = useWaitingOn(data?.waiting.rows ?? null, timezone, toast, reload, pane?.kind === "waiting" ? pane.id : null, (id) => setPane({ kind: "waiting", id }), onSignIn);
-  useLive(["home", "approvals", "tasks"], reload, 15_000);
+  useLive(["home", "approvals", "tasks"], reload);
   // A snapshot loaded before this visit (an earlier one's) shows while this visit's own read runs; only a read of this visit is marked seen.
   const fresh = !!data && !q.stale;
   const since = useVisitSince(data, fresh);

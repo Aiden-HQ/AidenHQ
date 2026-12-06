@@ -16,7 +16,7 @@ export function duration(ms: number): string {
 export function FeatureCostStrip({ refId }: { refId: string }) {
   const [cost, setCost] = useState<FeatureCost | null>(null);
   const load = useCallback(() => api.featureCost(refId).then((r) => setCost(r.cost), () => undefined), [refId]);
-  useLive(["tasks", "approvals"], load, 30_000);
+  useLive(["tasks", "approvals"], load);
   if (!cost) return null;
   return (
     <div className="lin-strip fc-strip">

@@ -10,7 +10,7 @@ import { Bone } from "./Skeleton";
 /** One line, the same height loading, empty and filled, so the page below it lands where it stays. */
 export function AttentionStrip({ onSignIn }: { onSignIn: () => void }) {
   const q = useQuery(QUERIES.home, onSignIn);
-  useLive(["home", "tasks"], q.reload, 30_000);
+  useLive(["home", "tasks"], q.reload);
   const [open, setOpen] = useState(false);
   const d = q.data;
   if (!d && q.error)

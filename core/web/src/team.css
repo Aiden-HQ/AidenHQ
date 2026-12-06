@@ -3,6 +3,9 @@
 .team-grid > .enter { display: grid; min-width: 0; }
 .team-grid .ui-tile-desc { min-height: 0; }
 .team-grid .ui-tile-title { white-space: normal; }
+.team-ask { max-width: 720px; min-width: 0; display: grid; gap: var(--sp-3); }
+.team-note { margin: 0; font-size: var(--text-base); color: var(--muted); }
+.team-error { color: var(--bad-text); }
 .team-plus { display: inline-grid; place-items: center; width: 64px; height: 64px; flex: none; border: 1px dashed var(--border-strong); border-radius: 50%; color: var(--muted); font-size: var(--text-2xl); }
 
 /* The teammate's page: its header, then the chat beside a side column (stacked under 1100px). */
