@@ -2,6 +2,7 @@ import { Cron } from "croner";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { AgentModels } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
 import { ModuleValue, validateValue, type Subject } from "./decide.ts";
@@ -59,10 +60,9 @@ const setting: SubjectKind = {
   },
 };
 
-const ModelPick = z.strictObject({ model: z.string().regex(/^[A-Za-z0-9~][\w./~:@-]{0,119}$/), effort: z.string().regex(/^[a-z]{1,20}$/).optional() });
 const AGENT_SCHEMA = {
   name: z.string().trim().min(1).max(80),
-  models: z.record(z.string().regex(/^[a-z][a-z0-9-]{0,30}$/), ModelPick),
+  models: AgentModels,
   enabled: z.boolean(),
   handbook: z.string().max(120_000),
   rules: z.string().max(20_000).nullable(),
@@ -148,15 +148,14 @@ const SCHEDULE_SCHEMA = {
   cron: z.string().max(200).refine(validCron, "not a cron expression"),
   tz: z.string().max(64).refine(validTz, "not a time zone"),
   paused: z.boolean(),
-  model: z.string().regex(/^[A-Za-z0-9~][\w./~:@-]{0,119}$/).nullable(),
 };
-const SCHEDULE_COLUMN: Record<keyof typeof SCHEDULE_SCHEMA, string> = { cron: "cron", tz: "tz", paused: "paused", model: "model" };
+const SCHEDULE_COLUMN: Record<keyof typeof SCHEDULE_SCHEMA, string> = { cron: "cron", tz: "tz", paused: "paused" };
 const ScheduleRow = z.object({ cron: z.string(), tz: z.string(), paused: z.boolean() });
 
 const schedule: SubjectKind = {
   stored: "home",
   schema: (s) => (s.kind === "schedule" ? SCHEDULE_SCHEMA[s.field] : refuse("invalid", "not a schedule field")),
-  blank: (s) => (s.kind === "schedule" && s.field === "paused" ? { value: false } : s.kind === "schedule" && s.field === "model" ? { value: null } : undefined),
+  blank: (s) => (s.kind === "schedule" && s.field === "paused" ? { value: false } : undefined),
   async read(tx, ws, s) {
     if (s.kind !== "schedule") return undefined;
     const row = await one(tx, `select ${SCHEDULE_COLUMN[s.field]} as v from core.schedules where workspace_id = $1 and id = $2`, [ws, s.schedule]);
@@ -168,7 +167,7 @@ const schedule: SubjectKind = {
   },
   // A new cron or zone, or a resumed schedule, runs from now: the next slot is recomputed here and missed ones are not owed.
   async effect(tx, ws, s, before, after, ctx) {
-    if (s.kind !== "schedule" || s.field === "model" || (s.field === "paused" && !(before === true && after === false))) return;
+    if (s.kind !== "schedule" || (s.field === "paused" && !(before === true && after === false))) return;
     const r = ScheduleRow.parse(await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]));
     const next = new Cron(r.cron, { timezone: r.tz, paused: true }).nextRun(ctx.now) ?? new Date(8.64e15);
     await tx.query("update core.schedules set next_at = $3, last_slot = null where workspace_id = $1 and id = $2", [ws, s.schedule, next]);
@@ -181,6 +180,8 @@ const module: SubjectKind = {
   schema: () => ModuleValue,
   async read(tx, ws, s) {
     if (s.kind !== "module") return undefined;
+    // core.modules is phase 3a's table; until it lands there is no module to change.
+    if (!(await one(tx, "select to_regclass('core.modules') is not null as ok", []))?.ok) return undefined;
     const row = await one(tx, "select enabled, source from core.modules where workspace_id = $1 and name = $2", [ws, s.module]);
     return row ? { value: ModuleValue.parse({ on: row.enabled, ...(row.source ? { source: row.source } : {}) }) } : undefined;
   },
@@ -188,6 +189,7 @@ const module: SubjectKind = {
   async check(_tx, ws, s, after, ctx) {
     if (s.kind !== "module") return undefined;
     const v = ModuleValue.parse(after);
+    if (!v.on && !v.source) return undefined;
     const tier = ctx.ports.modules(ws).find((m) => m.name === s.module)?.tier;
     if (!v.source) return tier === "third-party" ? refuse("invalid", `${s.module} is third-party: it runs only at a pinned marketplace source`) : undefined;
     const want = tier === "third-party" ? "marketplace" : tier === "local" ? "repo" : undefined;

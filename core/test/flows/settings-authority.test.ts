@@ -271,6 +271,7 @@ test("record_decision merges one line", async () => {
   expect(await x.value("owner_profile")).toBe("## Owner decisions\n\n- Prefer async updates\n");
   expect(await add({ decision: "prefer async updates." })).toMatchObject({ kind: "refused", code: "duplicate" });
   expect(await add({ decision: "Prefer calls", replaces: "Prefer async updates" })).toMatchObject({ kind: "ok" });
+  expect(await add({ decision: "One\n## Heading" })).toMatchObject({ kind: "refused", code: "bad_args" });
   expect(await x.value("owner_profile")).toBe("## Owner decisions\n\n- Prefer calls\n");
   // Another tool on the profile is refused, naming its writer tool.
   const other = await call(x, aiden, "change_settings", { changes: [set("owner_profile", "x", 2)] });

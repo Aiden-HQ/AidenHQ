@@ -137,7 +137,7 @@ export const SettingDecl = z.strictObject({
   type: z.enum(["string", "number", "boolean", "url", "object", "array"]).optional(),
   default: z.unknown().optional(),
   values: z.array(SettingScalar).optional(),
-  pattern: z.string().optional(),
+  pattern: Regex.optional(),
   host: z.string().optional(),
   min: z.number().optional(),
   max: z.number().optional(),

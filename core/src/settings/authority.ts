@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { refuse, type Actor, type AgentId, type AttemptRef, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
-import { holds } from "../policy/index.ts";
+import { Authority, refuse, type Actor, type AgentId, type AttemptRef, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { holds, lowest } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
 import type { ModuleFacts } from "./catalog.ts";
@@ -90,6 +90,7 @@ export async function ownerSave(tx: Tx, ws: WorkspaceId, user: UserId, changes: 
 export async function moduleSave(tx: Tx, ws: WorkspaceId, invoke: { module: string; tool: string; ref?: AttemptRef }, changes: Change[], ctx: KindCtx): Promise<Saved | SaveRefusal> {
   const { ref, tool } = invoke;
   if (!ref) return refuse("no_invoke", "settings.save runs only inside an agent's call of the module's writer tool");
+  if (ref.ws !== ws) return refuse("stale_authority", "the invoke belongs to another workspace");
   for (const c of changes) {
     const key = subjectKey(c.subject);
     const d = c.subject.kind === "setting" ? ctx.catalog.decl(c.subject.key) : undefined;
@@ -99,8 +100,11 @@ export async function moduleSave(tx: Tx, ws: WorkspaceId, invoke: { module: stri
   const granted = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4 for share", [ws, ref.agent, tool.slice(0, dot), tool.slice(dot + 1)]);
   if (!granted.rowCount) return refuse("not_granted", `this agent no longer holds ${tool}`);
   if (!(await holds(tx, ref))) return refuse("stale_authority", "this attempt no longer holds its task");
+  // The attempt's stored authority may have fallen since the invoke began; the lower one is recorded.
+  const stored = await tx.query("select authority from core.attempts where workspace_id = $1 and id = $2", [ws, ref.attempt]);
+  const authority = lowest([ref.authority, Authority.parse(stored.rows[0]?.authority)]);
   const by: Actor = { kind: "agent", agent: ref.agent, attempt: ref.attempt };
-  return save(tx, ws, { changes, by, authority: ref.authority, via: "module" }, ctx);
+  return save(tx, ws, { changes, by, authority, via: "module" }, ctx);
 }
 
 /**
@@ -135,7 +139,8 @@ export async function checkSecret(ws: WorkspaceId, s: { module: string; name: st
     const bad = shapeProblem(s.name, decl.shape, s.value);
     if (bad) return bad;
   }
-  if (!m.validates || !ports.validate) return undefined;
+  if (!m.validates) return undefined;
+  if (!ports.validate) return s.op === "clear" ? { ...refuse("invalid", `couldn't ask ${s.module} whether ${s.name} is in use: try again`), errors: [{ field: s.name, message: "its module isn't running" }] } : undefined;
   const secret = { name: s.name, op: s.op, ...(s.key ? { key: s.key } : {}) };
   const v = await ports.validate(ws, s.module, { secret }).catch(() => (s.op === "clear" ? { ok: false as const, errors: [{ field: s.name, message: `couldn't ask ${s.module} whether it is in use: try again` }] } : undefined));
   if (v && !v.ok) return { ...refuse("invalid", v.errors.map((e) => `${e.field}: ${e.message}`).join(" ")), errors: v.errors };

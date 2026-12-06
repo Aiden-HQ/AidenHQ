@@ -191,9 +191,11 @@ export async function reserveKeyed(
   tx: Tx,
   ws: WorkspaceId,
   o: { key: string; component: string; estimateUsd: number },
-  limits: Limits,
+  limits: Limits | LimitsOf,
 ): Promise<{ id: string; fresh: boolean; status: KeyedStatus } | Refusal> {
-  const fits = await fitsInstall(tx, o.estimateUsd, limits);
+  // A limit reader is read after the spend lock, like an attempt's reservation.
+  await tx.query(SPEND_LOCK);
+  const fits = await fitsInstall(tx, o.estimateUsd, typeof limits === "function" ? await limits(tx, ws) : limits);
   // Read after the lock, so a racing reservation of the same key is seen.
   const { rows: had } = await tx.query("select id, status from core.spend where workspace_id = $1 and effect_key = $2 and attempt_id is null", [ws, o.key]);
   if (had[0]) return { id: z.string().parse(had[0].id), fresh: false, status: z.enum(["reserved", "settled", "interrupted", "estimated"]).parse(had[0].status) };

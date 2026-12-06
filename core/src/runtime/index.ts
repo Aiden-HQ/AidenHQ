@@ -136,7 +136,7 @@ export async function startCore(
   const billingDeps = { store, limits, effectKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) };
   const billing: Billing = {
     billedCall: (ref, step, o) => billedCall(ref, step, o, billingDeps),
-    reserveKeyed: async (tx, ws, o) => reserveKeyed(tx, ws, o, await limits(tx, ws)),
+    reserveKeyed: (tx, ws, o) => reserveKeyed(tx, ws, o, limits),
     settleKeyed,
   };
   return {

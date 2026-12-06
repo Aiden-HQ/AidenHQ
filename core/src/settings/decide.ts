@@ -169,7 +169,7 @@ export function shapeProblem(name: string, shape: SecretShape | undefined, value
 // ---- Subjects: what one change names.
 
 const AGENT_FIELDS = ["name", "models", "enabled", "handbook", "rules", "max_parallel"] as const;
-const SCHEDULE_FIELDS = ["cron", "tz", "paused", "model"] as const;
+const SCHEDULE_FIELDS = ["cron", "tz", "paused"] as const;
 export const Subject = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("setting"), key: z.string().regex(SETTING_KEY) }),
   z.strictObject({ kind: z.literal("agent"), agent: AgentId, field: z.enum(AGENT_FIELDS) }),
@@ -183,12 +183,13 @@ export function subjectKey(s: Subject): string {
   switch (s.kind) {
     case "setting":
       return `setting:${s.key}`;
+    // Ids in lowercase: Postgres reads both spellings as one row, so they must share one counter and lock.
     case "agent":
-      return `agent:${s.agent}:${s.field}`;
+      return `agent:${s.agent.toLowerCase()}:${s.field}`;
     case "grant":
-      return `grant:${s.agent}:${s.connection}`;
+      return `grant:${s.agent.toLowerCase()}:${s.connection}`;
     case "schedule":
-      return `schedule:${s.schedule}:${s.field}`;
+      return `schedule:${s.schedule.toLowerCase()}:${s.field}`;
     case "module":
       return `module:${s.module}`;
     default: {

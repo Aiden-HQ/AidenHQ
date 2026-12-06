@@ -63,11 +63,25 @@ async function valueIn(tx: Tx, ws: WorkspaceId, key: string, catalog: Catalog): 
   return rows[0] ? rows[0].value : catalog.decl(key)?.decl.default;
 }
 
-const Usd = z.number().positive();
-/** The spend limits from their rows, read in the reservation's own transaction, so a committed save binds the next one. */
+const Usd = z.coerce.number().positive();
+/**
+ * The spend limits from their rows, read in the reservation's own transaction, so a committed save binds the next one.
+ * The day and month limits are install-wide like the spend they cap: the lowest any workspace sets (a workspace with no
+ * row has the default). The task cap is the task's own workspace's.
+ */
 export async function limitsIn(tx: Tx, ws: WorkspaceId, catalog: Catalog): Promise<Limits> {
-  const usd = async (key: string) => Usd.parse(await valueIn(tx, ws, key, catalog));
-  return { dayUsd: await usd("spend_day_usd"), monthUsd: await usd("spend_month_usd"), taskUsd: await usd("task_usd") };
+  const install = async (key: string) => {
+    const dflt = Usd.parse(catalog.decl(key)?.decl.default);
+    const { rows } = await tx.query(
+      `select min((s.value #>> '{}')::numeric)::float8 as lowest, count(s.key)::int < count(*)::int as unset from core.workspaces w
+       left join core.settings s on s.workspace_id = w.id and s.key = $1`,
+      [key],
+    );
+    const r = rows[0];
+    const lowest = r?.lowest === null || r?.lowest === undefined ? dflt : Usd.parse(r.lowest);
+    return r?.unset ? Math.min(lowest, dflt) : lowest;
+  };
+  return { dayUsd: await install("spend_day_usd"), monthUsd: await install("spend_month_usd"), taskUsd: Usd.parse(await valueIn(tx, ws, "task_usd", catalog)) };
 }
 
 /** The install's autonomy, read in the caller's transaction (write intent and the claim). */
@@ -88,4 +102,5 @@ export function moduleScope(module: string, modules: ModuleFacts[], catalog: Cat
 }
 
 /** The agent signature template, live. */
-export const signatureOf = (view: SettingsView, ws: WorkspaceId, fallback: string): string => z.string().min(1).catch(fallback).parse(view.get(ws, "agent_signature"));
+export const signatureOf = (view: SettingsView, ws: WorkspaceId, fallback: string): string =>
+  z.string().refine((t) => t.trim().length > 0).catch(fallback).parse(view.get(ws, "agent_signature"));

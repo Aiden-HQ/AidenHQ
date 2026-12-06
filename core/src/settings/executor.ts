@@ -14,7 +14,9 @@ export const CORE_CONNECTION = "core";
 const ChangeIn = z.object({ subject: Subject, value: z.unknown(), base: z.number().int().min(0) });
 // Stripping, not strict: anything else the agent sends (a `bound` of its own, a made-up flag) is dropped before binding.
 const ChangesIn = z.object({ changes: z.array(ChangeIn).min(1).max(50) });
-const DecisionIn = z.object({ decision: z.string().trim().min(3).max(500), replaces: z.string().max(500).optional() });
+// One plain line each, so a decision can never add lines or headings to the profile.
+const Line = z.string().trim().max(500).regex(/^[^\n\r]*$/, "one line");
+const DecisionIn = z.object({ decision: Line.min(3), replaces: Line.optional() });
 const Bound = z.object({ rating: z.enum(["plain", "authority", "owner_only"]), actor: AgentId, effective: z.unknown() });
 const Prepared = ChangesIn.extend({ bound: Bound });
 

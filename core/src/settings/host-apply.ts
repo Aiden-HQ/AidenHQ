@@ -3,7 +3,7 @@ import { append } from "../events/index.ts";
 import { Actor, Authority, WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { SettingsPorts } from "./kinds.ts";
-import { ctxOf, HOST_KEYS, lockSubjects, undo } from "./revisions.ts";
+import { ctxOf, HOST_KEYS, hostSubject, undo } from "./revisions.ts";
 import { Subject } from "./decide.ts";
 
 export type HostConfig = {
@@ -20,7 +20,10 @@ export type HostResult = { revision: string; state: "applied" | "failed"; detail
 /** Phase 7's updater client: the kernel pushes; the updater never calls the kernel. */
 export type UpdaterClient = { config(body: HostConfig): Promise<HostResult>; status(): Promise<{ config?: HostResult }> };
 
-const Pending = z.object({ workspace_id: WorkspaceId, id: z.string(), seq: z.coerce.number(), by: Actor, authority: Authority });
+const Pending = z.object({ workspace_id: WorkspaceId, id: z.string(), seq: z.coerce.number(), by: Actor, authority: Authority, via: z.string(), undoes: z.string().nullable() });
+// One driver pushes at a time across every kernel process sharing the database.
+const HOST_LOCK = 7_204_118_005;
+const On = z.object({ on: z.boolean() }).catch({ on: false });
 const ChangeRow = z.object({ subject_key: z.string(), subject: Subject, after: z.unknown(), rev: z.number() });
 type Pending = z.infer<typeof Pending>;
 
@@ -34,11 +37,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   let running: Promise<void> = Promise.resolve();
   let closed = false;
 
-  const hostSubject = (ws: WorkspaceId, s: Subject) =>
-    (s.kind === "setting" && HOST_KEYS.some((k) => k === s.key)) || (s.kind === "module" && ports.modules(ws).some((m) => m.name === s.module && m.foreign));
-
   const changesOf = async (tx: Tx, ws: WorkspaceId, id: string) =>
-    (await tx.query("select subject_key, subject, after, rev from core.revision_changes where workspace_id = $1 and revision_id = $2", [ws, id])).rows.map((r) => ChangeRow.parse(r)).filter((c) => hostSubject(ws, c.subject));
+    (await tx.query("select subject_key, subject, after, rev from core.revision_changes where workspace_id = $1 and revision_id = $2", [ws, id])).rows.map((r) => ChangeRow.parse(r)).filter((c) => hostSubject(c.subject, ws, ports));
 
   const mark = (tx: Tx, ws: WorkspaceId, id: string, state: "applied" | "superseded" | "failed", detail?: string) =>
     tx.query("update core.revisions set host_state = $3, host_detail = $4 where workspace_id = $1 and id = $2 and host_state = 'pending'", [ws, id, state, detail ?? null]);
@@ -57,32 +57,46 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       );
       out[key] = rows[0]?.after ?? ctx.catalog.decl(key)?.decl.default ?? null;
     }
+    // Each foreign-runtime module as of r too: its latest change at or before r, else the value before its first later
+    // change, else its row now.
+    const foreign: string[] = [];
     const has = await tx.query("select to_regclass('core.modules') is not null as ok");
-    const enabled = has.rows[0]?.ok ? (await tx.query("select name from core.modules where workspace_id = $1 and enabled", [ws])).rows.map((x) => z.string().parse(x.name)) : [];
-    const foreign = enabled.filter((n) => ports.modules(ws).some((m) => m.name === n && m.foreign)).sort();
+    for (const m of ports.modules(ws).filter((x) => x.foreign)) {
+      const key = `module:${m.name}`;
+      const asOf = await tx.query(
+        `select c.after from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
+         where c.workspace_id = $1 and c.subject_key = $2 and v.seq <= $3 and v.host_state is distinct from 'failed' order by v.seq desc limit 1`,
+        [ws, key, r.seq],
+      );
+      const later = asOf.rows[0] ? undefined : await tx.query(
+        `select c.before from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
+         where c.workspace_id = $1 and c.subject_key = $2 and v.seq > $3 order by v.seq limit 1`,
+        [ws, key, r.seq],
+      );
+      const now$ = asOf.rows[0] || later?.rows[0] || !has.rows[0]?.ok ? undefined : await tx.query("select enabled from core.modules where workspace_id = $1 and name = $2", [ws, m.name]);
+      const on = asOf.rows[0] ? On.parse(asOf.rows[0].after ?? {}).on : later?.rows[0] ? On.parse(later.rows[0].before ?? {}).on : now$?.rows[0]?.enabled === true;
+      if (on) foreign.push(m.name);
+    }
+    foreign.sort();
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
     return { revision: r.id, auto_update: out.auto_update, timezone: out.timezone, exposure: out.exposure, ...opt("domain"), ...opt("board_hostname"), ...opt("deadman_url"), foreign_enabled: foreign };
   }
 
-  // A failed apply is undone only while every host subject still holds the revision's own result; otherwise a newer save
-  // stands and is pushed next.
+  // A failed apply is undone only while the whole revision is still current (undo refuses otherwise, and a newer save
+  // stands and is pushed next). A failed rollback is never rolled back again: the owner is told.
   async function failed(r: Pending, detail: string): Promise<void> {
     await store.tx(async (tx) => {
       const ws = r.workspace_id;
-      const changes = await changesOf(tx, ws, r.id);
-      const locks = await lockSubjects(tx, ws, changes.map((c) => c.subject));
-      const current = changes.every((c) => locks.get(c.subject_key)?.rev === c.rev);
       await mark(tx, ws, r.id, "failed", detail);
-      if (current) {
-        const u = await undo(tx, ws, r.id, { by: { kind: "system" }, authority: r.authority, via: "updater" }, ctxOf(ws, ports, now()));
-        if ("kind" in u) throw new Error(`settings: undoing failed host revision ${r.id}: ${u.why}`);
-      }
+      const rollback = r.via === "updater" && r.undoes !== null;
+      const u = rollback ? undefined : await undo(tx, ws, r.id, { by: { kind: "system" }, authority: r.authority, via: "updater" }, ctxOf(ws, ports, now()));
+      const current = u !== undefined && !("kind" in u);
       await append(tx, ws, {
         source: "core",
         sourceId: `notice.owner:host-failed:${r.id}`,
         kind: "notice.owner",
         actor: { kind: "system" },
-        body: { revision: r.id, detail, undone: current },
+        body: { revision: r.id, detail, undone: current, ...(rollback ? { rollback: true } : {}) },
       });
     });
   }
@@ -94,7 +108,19 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
 
   async function pass(): Promise<void> {
     if (!updater) return;
-    const pendingRows = async () => (await store.pool.query("select workspace_id, id, seq, by, authority from core.revisions where host_state = 'pending' order by seq")).rows.map((r) => Pending.parse(r));
+    const lock = await store.pool.connect();
+    try {
+      if (!(await lock.query("select pg_try_advisory_lock($1) as ok", [HOST_LOCK])).rows[0]?.ok) return;
+      await drain();
+    } finally {
+      await lock.query("select pg_advisory_unlock($1)", [HOST_LOCK]).catch(() => undefined);
+      lock.release();
+    }
+  }
+
+  async function drain(): Promise<void> {
+    if (!updater) return;
+    const pendingRows = async () => (await store.pool.query("select workspace_id, id, seq, by, authority, via, undoes from core.revisions where host_state = 'pending' order by seq")).rows.map((r) => Pending.parse(r));
     // A kernel that restarted mid-push reconciles from the last config the updater finished, before pushing again.
     const st = await updater.status();
     const done = st.config;
@@ -108,7 +134,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       if (!r) return;
       const superseded = await store.tx(async (tx) => {
         const mine = await changesOf(tx, r.workspace_id, r.id);
-        if (!mine.length) return true;
+        // Nothing the updater applies (its module is no longer foreign): settle it rather than block the queue.
+        if (!mine.length) return (await mark(tx, r.workspace_id, r.id, "superseded"), true);
         for (const c of mine) {
           const newer = await tx.query(
             "select 1 from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id where c.workspace_id = $1 and c.subject_key = $2 and v.seq > $3",

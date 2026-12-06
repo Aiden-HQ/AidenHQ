@@ -46,6 +46,15 @@ test("a saved limit binds the next reservation", async () => {
   expect(await x.core.store.tx((tx) => x.core.billing.reserveKeyed(tx, x.ws, { key: "embed:1", component: "search", estimateUsd: 0.02 }))).toMatchObject({ code: "spend_limit" });
 });
 
+test("the day limit is install-wide", async () => {
+  const x = (w = await settingsWorld());
+  const other = crypto.randomUUID();
+  await x.db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [other]));
+  await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 0.01, 0)], "board");
+  const ws2 = z.uuid().brand<"WorkspaceId">().parse(other);
+  expect(await x.core.store.tx((tx) => x.core.billing.reserveKeyed(tx, ws2, { key: "embed:2", component: "search", estimateUsd: 0.02 }))).toMatchObject({ code: "spend_limit" });
+});
+
 test("a module worker sees its setting change without a restart", async () => {
   const x = (w = await settingsWorld());
   await x.addModule(moduleFacts("kit", { settings: { kit_mode: { title: "Mode", default: "a" } } }), true);
@@ -117,6 +126,20 @@ test("a failed host apply undoes itself", async () => {
   ]);
   expect(await x.q("select * from core.settings where key = 'exposure'")).toEqual([]);
   expect((await x.events("notice.owner")).map((e) => e.body)).toEqual([{ revision: r1, detail: "no certificate", undone: true }]);
+});
+
+test("a failed rollback is never rolled back again", async () => {
+  const { x, u, host, states, save } = await hostWorld();
+  u.box.answer = async (b) => ({ revision: b.revision, state: "failed", detail: "host is broken" });
+  const r1 = await save("exposure", "public");
+  await host.kick();
+  const s = await states();
+  expect(s.map((r) => r.state)).toEqual(["failed", "failed"]);
+  expect(s[1]?.undoes).toBe(r1);
+  expect((await x.events("notice.owner")).map((e) => e.body)).toEqual([
+    { revision: r1, detail: "host is broken", undone: true },
+    { revision: s[1]?.id, detail: "host is broken", undone: false, rollback: true },
+  ]);
 });
 
 test("an updater that returns alone is caught up", async () => {

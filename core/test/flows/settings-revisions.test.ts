@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { AgentId } from "../../src/kinds/index.ts";
 import { seedDefault, type Change } from "../../src/settings/index.ts";
 import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 
@@ -114,7 +115,7 @@ test("undo restores inheritance", async () => {
   const x = await open();
   const agent = await x.agent("intake");
   const models = { kind: "agent" as const, agent, field: "models" as const };
-  const pick = (model: string) => ({ openrouter: { model } });
+  const pick = (model: string) => ({ openrouter: { model, effort: "high" } });
   await x.core.store.tx((tx) => seedDefault(tx, x.ws, models, pick("a")));
   const saved = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: models, value: pick("b"), base: 0 }], "board");
   if ("kind" in saved) throw new Error(saved.why);
@@ -135,18 +136,18 @@ test("a manifest reload keeps a saved override", async () => {
   const model = { kind: "agent" as const, agent, field: "models" as const };
   const handbook = { kind: "agent" as const, agent, field: "handbook" as const };
   const seed = (s: typeof model | typeof handbook, v: unknown) => x.core.store.tx((tx) => seedDefault(tx, x.ws, s, v));
-  await seed(model, { openrouter: { model: "a" } });
+  await seed(model, { openrouter: { model: "a", effort: "high" } });
   await seed(handbook, "v1");
-  await x.s.ownerSave(x.ws, x.ownerId, [{ subject: model, value: { openrouter: { model: "b" } }, base: 0 }], "board");
-  expect(await seed(model, { openrouter: { model: "c" } })).toBe("kept");
+  await x.s.ownerSave(x.ws, x.ownerId, [{ subject: model, value: { openrouter: { model: "b", effort: "high" } }, base: 0 }], "board");
+  expect(await seed(model, { openrouter: { model: "c", effort: "high" } })).toBe("kept");
   expect(await seed(handbook, "v2")).toBe("written");
   const [m, h] = await x.s.read(x.ws, [model, handbook]);
-  expect(m?.value).toEqual({ openrouter: { model: "b" } });
+  expect(m?.value).toEqual({ openrouter: { model: "b", effort: "high" } });
   expect(h?.value).toBe("v2");
   // A reset writes the newest manifest value and inherits again.
   await x.s.ownerSave(x.ws, x.ownerId, [{ subject: model, value: null, base: 1 }], "board");
-  expect((await x.s.read(x.ws, [model]))[0]?.value).toEqual({ openrouter: { model: "c" } });
-  expect(await seed(model, { openrouter: { model: "d" } })).toBe("written");
+  expect((await x.s.read(x.ws, [model]))[0]?.value).toEqual({ openrouter: { model: "c", effort: "high" } });
+  expect(await seed(model, { openrouter: { model: "d", effort: "high" } })).toBe("written");
 });
 
 test("schedule change recomputes next_at in the same transaction", async () => {
@@ -198,4 +199,19 @@ test("a local source pin saves through the module kind", async () => {
   // A marketplace pin is a third-party module's form, not a local one's.
   const wrong = { on: true, source: { marketplace: "aidenhq", sha: "c".repeat(40) } };
   expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject, value: wrong, base: 1 }], "board")).toMatchObject({ code: "invalid" });
+});
+
+test("undo restores an explicit value nobody seeded, and both spellings of an id share one counter", async () => {
+  const x = await open();
+  const agent = await x.agent("helper");
+  const name = { kind: "agent" as const, agent, field: "name" as const };
+  const r = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: name, value: "Helper Two", base: 0 }], "board");
+  if ("kind" in r) throw new Error(r.why);
+  // The same agent spelled in capitals is the same subject: its base is stale.
+  const upper = { ...name, agent: AgentId.parse(agent.toUpperCase()) };
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [{ subject: upper, value: "Helper Three", base: 0 }], "board")).toMatchObject({ code: "stale_base", rev: 1 });
+  expect(await x.s.undo(x.ws, r.revision, x.ownerId)).toMatchObject({ rev: { [`agent:${agent}:name`]: 2 } });
+  expect((await x.q("select name from core.agents where id = $1", [agent]))[0].name).toBe("helper");
+  // A reset of an unknown setting is refused, not recorded.
+  expect(await x.s.ownerSave(x.ws, x.ownerId, [setting("no_such_key", null, 0)], "board")).toMatchObject({ code: "not_found" });
 });
