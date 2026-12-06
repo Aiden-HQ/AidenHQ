@@ -9,8 +9,18 @@ import { z } from "zod";
 export type CodeHost = {
   reach(repo: string): Promise<boolean>;
   defaultBranch(repo: string): Promise<string>;
-  token(repo: string, access: "read" | "write"): Promise<{ token: string; expiresAt: Date }>;
+  token(repo: string, access: Access): Promise<{ token: string; expiresAt: Date }>;
   remote(repo: string): string;
+  // The numbers of the open pull requests whose head is this branch of the repo (none for org `local`).
+  openPulls(repo: string, branch: string): Promise<number[]>;
+};
+// `workflows`: a push that changes `.github/workflows/` (GitHub refuses it with contents alone); `pulls`: reading PRs.
+export type Access = "read" | "write" | "workflows" | "pulls";
+const PERMISSIONS: Record<Access, Record<string, string>> = {
+  read: { contents: "read" },
+  write: { contents: "write" },
+  workflows: { contents: "write", workflows: "write" },
+  pulls: { contents: "read", pull_requests: "read" },
 };
 
 // `owner/repo`, each part a name GitHub accepts: no `..`, no leading dash or dot.
@@ -37,6 +47,13 @@ function appJwt(appId: string, key: string, now: number): string {
 const Installation = z.looseObject({ id: z.number().int() });
 const Token = z.looseObject({ token: z.string().min(1), expires_at: z.string() });
 const Repo = z.looseObject({ default_branch: z.string().min(1) });
+const OPEN_PULLS = `query($owner: String!, $name: String!, $ref: String!) {
+  repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { associatedPullRequests(states: OPEN, first: 100) { nodes { number } } } }
+}`;
+const OpenPulls = z.looseObject({
+  data: z.looseObject({ repository: z.looseObject({ ref: z.looseObject({ associatedPullRequests: z.looseObject({ nodes: z.array(z.looseObject({ number: z.number().int() })) }) }).nullable() }).nullable() }),
+  errors: z.array(z.unknown()).optional(),
+});
 
 // The App's id and key are read from the credential store on every mint (`github-app/app_id`, `github-app/key.pem`),
 // so a new App works without a restart. The key is used only to sign here and is never logged.
@@ -75,7 +92,7 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     installs.set(k, { id, at: now() });
     return id;
   };
-  const token = async (repo: string, access: "read" | "write") => {
+  const token = async (repo: string, access: Access) => {
     const [, name] = repoParts(repo);
     const k = `${creds().id}:${repo.toLowerCase()}:${access}`;
     const hit = tokens.get(k);
@@ -84,7 +101,7 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     if (id === null) throw new Error(`the GitHub App is not installed on ${repo}`);
     const c = creds();
     // Narrowed to this one repository and to its contents only.
-    const r = await call("POST", `/app/installations/${id}/access_tokens`, appJwt(c.id, c.key, now()), { repositories: [name], permissions: { contents: access } });
+    const r = await call("POST", `/app/installations/${id}/access_tokens`, appJwt(c.id, c.key, now()), { repositories: [name], permissions: PERMISSIONS[access] });
     if (r.status !== 201) throw new Error(`the GitHub App could not mint a token for ${repo} (GitHub said ${r.status})`);
     const t = Token.parse(r.json);
     const minted = { token: t.token, expiresAt: new Date(Date.parse(t.expires_at) || now() + 3_600_000) };
@@ -101,6 +118,17 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
       return Repo.parse(r.json).default_branch;
     },
     remote: (repo) => `https://github.com/${repoParts(repo).join("/")}.git`,
+    // Open PRs whose head is this branch, into any repository of its fork network (GitHub's head-ref association).
+    // An answer that cannot be read throws: an unverifiable PR refuses the push.
+    async openPulls(repo, branch) {
+      const [owner, name] = repoParts(repo);
+      const r = await call("POST", "/graphql", (await token(repo, "pulls")).token, { query: OPEN_PULLS, variables: { owner, name, ref: `refs/heads/${branch}` } });
+      const got = OpenPulls.safeParse(r.json);
+      if (r.status !== 200 || !got.success || got.data.errors?.length) throw new Error(`GitHub could not list the pull requests of ${repo}'s ${branch} (it said ${r.status})`);
+      // No repository means nothing was looked up; a repository without the branch has no PR on it.
+      if (!got.data.data.repository) throw new Error(`GitHub did not show ${repo}, so its pull requests could not be checked`);
+      return (got.data.data.repository.ref?.associatedPullRequests.nodes ?? []).map((p) => p.number);
+    },
   };
 }
 
@@ -132,6 +160,8 @@ export function localCodeHost(dir: string): CodeHost {
     },
     token: async () => ({ token: "", expiresAt: new Date(8.64e15) }),
     remote: path,
+    // Change requests on this server are 3b's codehost-local; until it binds publish facts, none is open.
+    openPulls: async () => [],
   };
 }
 
@@ -147,6 +177,7 @@ export function codeHostFor(o: { local: CodeHost; github?: CodeHost }): CodeHost
     defaultBranch: (repo) => pick(repo).defaultBranch(repo),
     token: (repo, access) => pick(repo).token(repo, access),
     remote: (repo) => pick(repo).remote(repo),
+    openPulls: (repo, branch) => pick(repo).openPulls(repo, branch),
   };
 }
 

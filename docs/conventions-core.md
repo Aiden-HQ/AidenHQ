@@ -171,6 +171,10 @@ cite them) for any change under `core/`.
   or running, and, for a session, while its work item is live. It never names an attempt, so it survives lease
   reclaims, retries and contract successors and dies with a relaunch. No vendor credential ever enters a box. Enforced
   by: `core/test/flows/identity.test.ts`, `core/test/flows/sandbox-gateway.test.ts`.
+- **[R:core.box-no-credentials]** No vendor credential ever enters a box: repos arrive as kernel-made bundles, reads go
+  through granted read tools, and writes go through write tools (`code.push`), where the kernel pushes what the session
+  left. An untrusted session (its task's code came from outside the repository) gets no read tools and is never pushed.
+  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`. See ADR 0021.
 - **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own
   `.aidenhq/computer.yaml`, read at launch from the default-branch head; the core assumes no repo, toolchain or host.
   Enforced by: `core/test/flows/sandbox-decide.test.ts`, `core/test/sandbox/code-session.test.ts`.

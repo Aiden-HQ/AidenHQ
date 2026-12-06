@@ -118,6 +118,9 @@ type Owner =
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 /** An app write's effect key: one per app and request id, whoever owns the app now, so a retry never sends twice. */
 export const appEffectKey = (app: string, request: string) => sha256(`app:${app}:${request}`);
+// The digest a write is authorized under: exactly the request that executes. Executors re-hash the stored row with it.
+export const writeDigest = (r: { connection: string; tool: string; account?: string | null | undefined; args: unknown; rendered?: unknown }): string =>
+  sha256(canonicalJson({ connection: r.connection, tool: r.tool, account: r.account ?? undefined, args: r.args, rendered: r.rendered ?? undefined }));
 const event = (tx: Tx, ws: WorkspaceId, kind: string, id: string, actor: Actor, task: TaskId | null, body: unknown = {}) =>
   append(tx, ws, { source: "core", sourceId: `${kind}:${id}`, kind, actor, ...(task ? { taskId: task } : {}), body });
 
@@ -225,7 +228,7 @@ export function createWrites(d: WriteDeps) {
     // Hashed in the form it is stored and sent, so the digest names exactly the request that executes.
     const args: unknown = JSON.parse(JSON.stringify(s.args));
     const sent: unknown = rendered === undefined || rendered.rendered === undefined ? undefined : JSON.parse(JSON.stringify(rendered.rendered));
-    const digest = sha256(canonicalJson({ connection: call.connection, tool: call.tool, account, args, rendered: sent }));
+    const digest = writeDigest({ connection: call.connection, tool: call.tool, account, args, rendered: sent });
     return { kind: "request", call, account, args, rendered: sent, digest, signed: s.signed };
   }
 
@@ -289,6 +292,7 @@ export function createWrites(d: WriteDeps) {
       if (refused) return refused;
       const out = await d.executor
         .execute({
+          ws,
           writeId: w.id,
           connection: w.connection,
           tool: w.tool,

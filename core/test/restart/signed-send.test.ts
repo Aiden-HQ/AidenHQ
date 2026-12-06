@@ -78,7 +78,7 @@ async function world() {
        values ($1, $2, $3, 't', 'telegram_send', $7, $4, $5, $6, 'owner', 'sending')`,
       [gw.ws, id, JSON.stringify({ kind: "owner", user: randomUUID() }), JSON.stringify(args), digest, effectKey, account ?? null],
     );
-    return client.execute({ writeId: WriteId.parse(id), connection: "t", tool: "telegram_send", effectKey, args });
+    return client.execute({ ws: gw.ws, writeId: WriteId.parse(id), connection: "t", tool: "telegram_send", effectKey, args });
   };
   return { g: gw, client, vault, auth, call, send, start, kill, kernel, ownerWrite };
 }
