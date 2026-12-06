@@ -127,20 +127,20 @@ const tip = async (r: Rig, branch: string, repo = "demo") => {
 // An agent granted both pushes whose body files the given calls on its first work item, keeping each result by name.
 async function pusher(r: Rig, key = "eng") {
   const a = await r.x.agent(key);
-  for (const t of ["push", "push_reviewed", "code_session"]) await r.x.tx((x) => grant(x, a, "code", t));
+  for (const t of ["push", "push_reviewed", "code_session", "propose_module"]) await r.x.tx((x) => grant(x, a, "code", t));
   const got = new Map<string, ToolResult>();
-  const calls: { name: string; tool: string; session: string }[] = [];
+  const calls: { name: string; tool: string; args: unknown }[] = [];
   r.x.bodies.set(a, async (ctx: AttemptCtx) => {
-    for (const c of calls.splice(0)) got.set(c.name, await ctx.tool(c.name, { connection: "code", tool: c.tool, args: { session: c.session } }));
+    for (const c of calls.splice(0)) got.set(c.name, await ctx.tool(c.name, { connection: "code", tool: c.tool, args: c.args }));
     return {};
   });
   const task = await r.x.task(a);
   await r.x.settled(task);
   const number = z.coerce.number().parse((await r.x.q("select number from core.tasks where id = $1", [task]))[0].number);
   // Runs the calls on a fresh work item of the task.
-  const push = async (...cs: { name: string; tool?: string; session: string }[]) => {
+  const push = async (...cs: ({ name: string; tool?: string; session: string } | { name: string; tool: string; args: unknown })[]) => {
     const n = (await r.x.attempts(task)).length;
-    calls.push(...cs.map((c) => ({ name: c.name, tool: c.tool ?? "push", session: c.session })));
+    calls.push(...cs.map((c) => ({ name: c.name, tool: c.tool ?? "push", args: "args" in c ? c.args : { session: c.session } })));
     await r.x.tx((x) => comment(x, task, { body: "push", by: r.x.owner }));
     await until("the push attempt", async () => (await r.x.q("select 1 from core.attempts where task_id = $1 and state <> 'running'", [task])).length > n || undefined, 30_000);
   };
@@ -382,4 +382,47 @@ test("a reviewed push with a binary file is refused, and an unreviewed one lands
   expect(code(p.got.get("a"))).toBe("binary_in_review");
   expect(code(p.got.get("b"))).toBe("ok");
   expect(await tip(r, `agent/${p.number}/bin`)).toBe(head);
+}, 60_000);
+
+test("a module proposal writes only its module path at its base", async () => {
+  const r = await setup();
+  const p = await pusher(r);
+  const inst = join(r.remotes, "instance.git");
+  const main = async () => (await git(r.dir, "--git-dir", inst, "rev-parse", "main")).trim();
+  const base = await main();
+  const kit = { "module.yaml": "name: kit\n", "skills/hello/SKILL.md": "# hello\n" };
+  const proposal = (o: object = {}) => ({ name: "kit", base, files: kit, plan: "Add kit.", ...o });
+  await p.push(
+    { name: "outside", tool: "propose_module", args: proposal({ files: { ...kit, "../../instance.yaml": "x" } }) },
+    { name: "secret", tool: "propose_module", args: proposal({ files: { ...kit, "x.ts": `const k = "${"sk-or-" + "a".repeat(40)}";` } }) },
+    { name: "stale", tool: "propose_module", args: proposal({ base: "1".repeat(40) }) },
+  );
+  expect(code(p.got.get("outside"))).toBe("bad_proposal");
+  expect(code(p.got.get("secret"))).toBe("bad_proposal");
+  expect(code(p.got.get("stale"))).toBe("base_moved");
+  expect(await main()).toBe(base);
+  await p.push({ name: "ok", tool: "propose_module", args: proposal() });
+  expect(code(p.got.get("ok"))).toBe("ok");
+  const landed = await main();
+  expect(await git(r.dir, "--git-dir", inst, "rev-parse", `${landed}^`)).toBe(base);
+  expect((await git(r.dir, "--git-dir", inst, "diff", "--name-only", base, landed)).split("\n").sort()).toEqual(["modules/kit/PLAN.md", "modules/kit/module.yaml", "modules/kit/skills/hello/SKILL.md"]);
+  // The write bound the commit before sending, and status finds it in history even after the main moved on.
+  const [row] = await r.x.q("select effect_key, args from core.writes where connection = 'code' and tool = 'propose_module' and state = 'delivered'");
+  expect(row.args.expected).toBe(landed);
+  await git(r.work, "push", "-q", "-f", inst, `${base}:refs/heads/side`);
+  const exec = codePush({ store: r.x.core.store, git: gitCache(r.dir, r.codeHost), codeHost: r.codeHost, launcher: launcherClient({ url: r.launcherUrl, key: () => "k" }), facts: openPrFacts(r.codeHost), scope: { ...r.scope, ...r.publish } }).executor;
+  expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toMatchObject({ state: "delivered" });
+  // A proposal on the old base now is refused, and a plain push to the instance repo stays refused.
+  await p.push({ name: "again", tool: "propose_module", args: proposal({ plan: "Again." }) });
+  expect(code(p.got.get("again"))).toBe("base_moved");
+  expect(await main()).toBe(landed);
+}, 60_000);
+
+test("an official module's name is never proposed", async () => {
+  const r = await setup();
+  const p = await pusher(r);
+  await r.x.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded') on conflict do nothing", [r.x.ws]);
+  const base = (await git(r.dir, "--git-dir", join(r.remotes, "instance.git"), "rev-parse", "main")).trim();
+  await p.push({ name: "o", tool: "propose_module", args: { name: "github", base, files: { "module.yaml": "name: github\n" }, plan: "x" } });
+  expect(code(p.got.get("o"))).toBe("official_module");
 }, 60_000);
