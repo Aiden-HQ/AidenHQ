@@ -5,7 +5,7 @@
 // returns), `confluence`, and one-time `history:<project>` walks. No LLM: ingest is code. Confluence page summaries are not ingest; their
 // columns are declared and left to the summaries routine.
 import { capText, readOwn, readTool, USERS, type FetchFrom, type HostApi, type Item, type Json, type Page, type Row, type ScopeDecl, type SourceDecl, type SourceImpl, type Table, z } from "@aidenhq/core-sdk";
-import { ChangelogPage, changeRows, confluencePage, DAY, fieldsFor, iso, fieldsKey, issueRow, learnFields, listOf, MINUTE, pageRow, peopleOf, searchPage, toolData, type FieldIds, type Issue } from "./map.ts";
+import { ChangelogPage, changeRows, confluencePage, DAY, fieldsFor, iso, siteCloudId, fieldsKey, issueRow, learnFields, listOf, MINUTE, pageRow, peopleOf, searchPage, toolData, type FieldIds, type Issue } from "./map.ts";
 
 const CONNECTION = "jira";
 const FEATURES = ["apps-platform"];
@@ -129,6 +129,18 @@ async function siteOf(ctx: HostApi): Promise<string> {
   const site = (await setting(ctx, "jira_url")).trim();
   if (!site) throw new Error("Jira has no site yet: the jira_url setting is empty");
   return site;
+}
+// Atlassian's tools take the site as `cloudId`: found once from the configured site and kept in the scope's state, then set on every call this source makes.
+async function onSite(ctx: HostApi, state: Record<string, Json>): Promise<{ ctx: HostApi; set?: Record<string, Json> }> {
+  const site = await siteOf(ctx);
+  const kept = z.object({ site: z.string(), id: z.string() }).safeParse(state.cloud);
+  let id = kept.success && kept.data.site === site ? kept.data.id : undefined;
+  if (id === undefined) {
+    id = siteCloudId(await call(ctx, "getAccessibleAtlassianResources", {}), site);
+    if (id === undefined) throw new Error(`the signed-in Atlassian account can't reach ${site} through Atlassian's MCP server (check its Rovo access, then Reconnect on the board)`);
+  }
+  const cloudId = id;
+  return { ctx: { ...ctx, tools: { call: (connection, tool, args) => ctx.tools.call(connection, tool, { ...(typeof args === "object" && args !== null ? args : {}), cloudId }) } }, ...(kept.success && kept.data.id === id ? {} : { set: { cloud: { site, id } } }) };
 }
 const projectsOf = async (ctx: HostApi) => (await setting(ctx, "history_projects")).split(",").map((p) => p.trim()).filter((p) => /^[A-Za-z][A-Za-z0-9_]*$/.test(p));
 
@@ -391,29 +403,37 @@ export function jira(o: JiraOptions = {}): SourceImpl {
     async start(_at, since) {
       return { kind: "time", high: (since === "now" ? now() : since).toISOString() };
     },
-    async fetch({ scope }, from, mode, state, ctx): Promise<Page> {
-      if (scope === "issues") return issuesPage(ctx, from, mode, state, { jqlPrefix: "", extra: mode === "history" ? OVERLAP_MS : 0 });
-      if (scope.startsWith("history:")) {
-        // The live walk of a history scope has nothing to read: its one history walk is the scope.
-        if (mode === "live") return done([], "live");
-        const project = scope.slice("history:".length);
-        if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(project)) throw new Error(`${project} is not a project key`);
-        return issuesPage(ctx, from, mode, state, { jqlPrefix: `project = "${project}" AND `, extra: 5 * MINUTE });
-      }
-      if (scope === "confluence") return confluence(ctx, from, mode);
-      if (mode === "history") return done([], "history");
-      switch (scope) {
-        case "boards":
-          return boards(ctx);
-        case "changelog":
-          return changelogs(ctx, from, state);
-        case "user_emails":
-          return userEmails(ctx, state);
-        case "reconcile":
-          return reconcile(ctx);
-        default:
-          throw new Error(`no scope ${scope}`);
-      }
+    async fetch({ scope }, from, mode, state, raw): Promise<Page> {
+      // Nothing to read, so no call: the live walk of a history scope, and a history walk of a scope that has none.
+      if (scope.startsWith("history:") ? mode === "live" : mode === "history" && scope !== "issues" && scope !== "confluence") return done([], mode);
+      const { ctx, set } = await onSite(raw, state);
+      const page = await scopePage(scope, from, mode, state, ctx);
+      return set ? { ...page, state: { ...page.state, set: { ...page.state?.set, ...set } } } : page;
     },
   };
+
+  async function scopePage(scope: string, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>, ctx: HostApi): Promise<Page> {
+    if (scope === "issues") return issuesPage(ctx, from, mode, state, { jqlPrefix: "", extra: mode === "history" ? OVERLAP_MS : 0 });
+    if (scope.startsWith("history:")) {
+      // The live walk of a history scope has nothing to read: its one history walk is the scope.
+      if (mode === "live") return done([], "live");
+      const project = scope.slice("history:".length);
+      if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(project)) throw new Error(`${project} is not a project key`);
+      return issuesPage(ctx, from, mode, state, { jqlPrefix: `project = "${project}" AND `, extra: 5 * MINUTE });
+    }
+    if (scope === "confluence") return confluence(ctx, from, mode);
+    if (mode === "history") return done([], "history");
+    switch (scope) {
+      case "boards":
+        return boards(ctx);
+      case "changelog":
+        return changelogs(ctx, from, state);
+      case "user_emails":
+        return userEmails(ctx, state);
+      case "reconcile":
+        return reconcile(ctx);
+      default:
+        throw new Error(`no scope ${scope}`);
+    }
+  }
 }

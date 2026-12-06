@@ -1,0 +1,222 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { pgDumpSchema, TASK_STEPS, type StepCtx } from "../../src/cutover/index.ts";
+import { TaskId, type AgentId } from "../../src/kinds/index.ts";
+import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
+import { comment } from "../../src/work/index.ts";
+import { buildLegacyMini, paperclipSnapshot, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
+import { external, world, type World } from "../fixture.ts";
+import { until } from "../until.ts";
+
+const KERNEL = "data/kernel/kernel.db";
+const STORAGE = "data/paperclip/instances/default/data/storage";
+
+// A Paperclip snapshot with the instance's company `work` (WOR) and an archived bake-off (BAK) whose numbers collide,
+// one board user (the owner, by email), and agents keyed by the grants table or the setup marker.
+type Setup = { w: World; mini: LegacyMini; ctx: StepCtx; pc: { work: string; bak: string; user: string; chief: string; eng: string; old: string }; core: { chief: AgentId; eng: AgentId } };
+let open: Setup | undefined;
+afterEach(async () => {
+  open?.mini.close();
+  await open?.w.close();
+  open = undefined;
+});
+
+async function setup(): Promise<Setup> {
+  const w = await world();
+  const mini = buildLegacyMini({ stores: [KERNEL] });
+  const core = { chief: await w.agent("chief-of-staff"), eng: await w.agent("engineer") };
+  const pc = { work: randomUUID(), bak: randomUUID(), user: "pcuser-1", chief: randomUUID(), eng: randomUUID(), old: randomUUID() };
+  const file = (rel: string, text: string) => {
+    mkdirSync(dirname(join(mini.root, rel)), { recursive: true });
+    writeFileSync(join(mini.root, rel), text);
+  };
+  file("config/paperclip.yaml", "company:\n  name: work\n");
+  file("config/grants/grants.json", JSON.stringify({ agents: { [pc.chief]: { key: "chief-of-staff" }, [pc.eng]: { key: "engineer" } } }));
+  await w.db.owner.tx(async (tx) => {
+    await paperclipSnapshot(tx, "cutover_pc");
+    await tx.query("insert into cutover_pc.companies (id, name, status, issue_prefix) values ($1, 'work', 'active', 'WOR'), ($2, 'bakeoff', 'archived', 'BAK')", [pc.work, pc.bak]);
+    await tx.query(`insert into cutover_pc."user" (id, name, email) values ($1, 'Owner', 'O@x.test')`, [pc.user]);
+    const agent = (id: string, name: string, meta: unknown) =>
+      tx.query("insert into cutover_pc.agents (id, company_id, name, status, metadata, created_at) values ($1, $2, $3, 'idle', $4, now())", [id, pc.work, name, JSON.stringify(meta)]);
+    await agent(pc.chief, "Aiden", { setupKey: "aidenhq:chief-of-staff" });
+    await agent(pc.eng, "Engineer", { setupKey: "aidenhq:engineer" });
+    await agent(pc.old, "Old Scout", { setupKey: "aidenhq:old-scout" });
+    await tx.query("insert into core.projects (workspace_id, name) values ($1, 'AidenHQ')", [w.ws]);
+  });
+  const ctx: StepCtx = { store: w.core.store, owner: w.db.owner, ws: w.ws, src: { root: mini.root, pcSchema: "cutover_pc", warehouseUrl: "" }, stage: "final", now: () => new Date(), dumpSchema: pgDumpSchema, settings: createSettings(w.core.store, NO_MODULES) };
+  open = { w, mini, ctx, pc, core };
+  return open;
+}
+
+type IssueRow = { n: number; status: string; company?: string; parent?: string; project?: string; agent?: string; user?: string; byUser?: boolean; description?: string };
+async function issue(s: Setup, i: IssueRow): Promise<string> {
+  const id = randomUUID();
+  await s.w.db.owner.tx(async (tx) => {
+    const project = i.project ? (await tx.query("insert into cutover_pc.projects (id, company_id, name) values (gen_random_uuid(), $1, $2) returning id", [s.pc.work, i.project])).rows[0].id : null;
+    await tx.query(
+      `insert into cutover_pc.issues (id, company_id, issue_number, identifier, title, description, status, parent_id, project_id, assignee_agent_id, assignee_user_id, created_by_user_id, created_at, updated_at)
+       values ($1, $2, $3, $4, $5, $12, $6, $7, $8, $9, $10, $11, now() - interval '2 days', now() - interval '1 day')`,
+      [id, i.company ?? s.pc.work, i.n, `${i.company === s.pc.bak ? "BAK" : "WOR"}-${i.n}`, `task ${i.n}`, i.status, i.parent ?? null, project, i.agent ?? null, i.user ?? null, i.byUser ? s.pc.user : null, i.description ?? "body"],
+    );
+  });
+  return id;
+}
+async function pcComment(s: Setup, issueId: string, c: { body: string; user?: boolean; agent?: string; deleted?: boolean; at?: number }): Promise<string> {
+  const id = randomUUID();
+  await s.w.db.owner.tx((tx) =>
+    tx.query(
+      `insert into cutover_pc.issue_comments (id, company_id, issue_id, author_agent_id, author_user_id, body, created_at, deleted_at)
+       values ($1, $2, $3, $4, $5, $6, now() - make_interval(secs => $7), $8)`,
+      [id, s.pc.work, issueId, c.agent ?? null, c.user ? s.pc.user : null, c.body, c.at ?? 0, c.deleted ? new Date() : null],
+    ),
+  );
+  return id;
+}
+const run = async (s: Setup) => {
+  const out: Record<string, unknown> = {};
+  for (const step of TASK_STEPS) out[step.name] = await step.run(s.ctx);
+  return out;
+};
+const taskByNumber = async (s: Setup, n: number) => (await s.w.q("select * from core.tasks where workspace_id = $1 and number = $2", [s.w.ws, n]))[0];
+
+describe("cutover tasks", () => {
+  test("tasks, threads and attachments round-trip", async () => {
+    const s = await setup();
+    const parent = await issue(s, { n: 5, status: "done", project: "AidenHQ", agent: s.pc.eng, byUser: true });
+    const child = await issue(s, { n: 7, status: "blocked", parent, user: s.pc.user });
+    await issue(s, { n: 5, status: "done", company: s.pc.bak });
+    await issue(s, { n: 8, status: "todo", agent: s.pc.eng, byUser: true, description: "filed\n<!-- aidenhq-module:intake -->" });
+    const ownerWords = await pcComment(s, parent, { body: "please ship", user: true, at: 30 });
+    await pcComment(s, parent, { body: "[wake] relayed\n\n<!-- aidenhq:job=kernel -->", user: true, at: 20 });
+    await pcComment(s, parent, { body: "shipped", agent: s.pc.eng, at: 10 });
+    const gone = await pcComment(s, child, { body: "oops", user: true, deleted: true });
+    const bytes = Buffer.from("png-bytes");
+    const sha = createHash("sha256").update(bytes).digest("hex");
+    const key = `${s.pc.work}/issues/${parent}/2026/11/13/shot.png`;
+    mkdirSync(dirname(join(s.mini.root, STORAGE, key)), { recursive: true });
+    writeFileSync(join(s.mini.root, STORAGE, key), bytes);
+    await s.w.db.owner.tx(async (tx) => {
+      const asset = randomUUID();
+      await tx.query("insert into cutover_pc.assets (id, company_id, provider, object_key, content_type, byte_size, sha256, original_filename) values ($1, $2, 'local_disk', $3, 'image/png', $4, $5, 'shot.png')", [asset, s.pc.work, key, bytes.length, sha]);
+      await tx.query("insert into cutover_pc.issue_attachments (id, company_id, issue_id, asset_id, issue_comment_id, created_at) values (gen_random_uuid(), $1, $2, $3, $4, now())", [s.pc.work, parent, asset, ownerWords]);
+    });
+
+    const counts = await run(s);
+    expect(counts.tasks).toEqual({ legacy: 4, imported: 3, dropped: { "archived company": 1 } });
+    const p = await taskByNumber(s, 5);
+    const c = await taskByNumber(s, 7);
+    expect([p.status, c.status]).toEqual(["done", "open"]);
+    expect(c.parent_id).toBe(p.id);
+    expect(p.project_id).toBeTruthy();
+    expect(p.assignee_agent_id).toBe(s.core.eng);
+    expect(c.assignee_user_id).toBe(s.w.ownerId);
+    expect(p.created_authority).toBe("owner");
+    const filed = await taskByNumber(s, 8);
+    expect([filed.created_authority, filed.created_by.kind]).toEqual(["external", "system"]);
+    const comments = await s.w.q("select body, authority, author from core.comments where task_id = $1 order by at", [p.id]);
+    expect(comments.map((r) => [r.body.slice(0, 6), r.authority, r.author.kind])).toEqual([
+      ["please", "owner", "user"],
+      ["[wake]", "external", "system"],
+      ["shippe", "external", "agent"],
+    ]);
+    expect(await s.w.q("select 1 from core.comments where task_id = $1", [c.id])).toHaveLength(0);
+    const [att] = await s.w.q("select a.sha256, a.bytes, a.name, c.body from core.attachments a join core.comments c on c.id = a.comment_id where a.task_id = $1", [p.id]);
+    expect(att.sha256).toBe(sha);
+    expect(createHash("sha256").update(att.bytes).digest("hex")).toBe(sha);
+    expect(att.body).toBe("please ship");
+    const report = await s.w.q("select kind, ref, why from cutover.report where workspace_id = $1 order by kind, ref", [s.w.ws]);
+    expect(report).toContainEqual({ kind: "company", ref: "BAK", why: "dropped: archived company (1 issues)" });
+    expect(report).toContainEqual({ kind: "comment", ref: gone, why: "dropped: deleted on WOR-7" });
+  });
+
+  test("import is idempotent", async () => {
+    const s = await setup();
+    const t = await issue(s, { n: 3, status: "todo", agent: s.pc.eng });
+    await pcComment(s, t, { body: "hello", user: true });
+    const first = await run(s);
+    const events = (await s.w.q("select count(*)::int n from events.log"))[0].n;
+    const rows = async () => (await s.w.q("select (select count(*)::int from core.tasks) t, (select count(*)::int from core.comments) c, (select count(*)::int from core.agents) a, (select count(*)::int from cutover.idmap) m"))[0];
+    const before = await rows();
+    expect(await run(s)).toEqual(first);
+    expect(await rows()).toEqual(before);
+    expect((await s.w.q("select count(*)::int n from events.log"))[0].n).toBe(events);
+  });
+
+  test("historical import wakes nothing", async () => {
+    const s = await setup();
+    const events = (await s.w.q("select count(*)::int n from events.log"))[0].n;
+    const runs = (await s.w.q("select count(*)::int n from absurd.t_runs"))[0].n;
+    const done = await issue(s, { n: 1, status: "done", agent: s.pc.eng });
+    await pcComment(s, done, { body: "reopen this", user: true });
+    const live = await issue(s, { n: 2, status: "todo", agent: s.pc.eng });
+    await pcComment(s, live, { body: "from outside", agent: s.pc.chief });
+    // Paperclip keeps only the current assignee: a reassigned task arrives with its last one, which nothing supersedes.
+    await issue(s, { n: 3, status: "in_progress", agent: s.pc.chief });
+    await run(s);
+    expect(await s.w.q("select 1 from core.inputs")).toHaveLength(0);
+    expect(await s.w.q("select 1 from core.pending")).toHaveLength(0);
+    expect(await s.w.q("select 1 from core.attempts")).toHaveLength(0);
+    expect((await s.w.q("select count(*)::int n from absurd.t_runs"))[0].n).toBe(runs);
+    expect((await s.w.q("select count(*)::int n from events.log"))[0].n).toBe(events);
+    expect((await taskByNumber(s, 1)).status).toBe("done");
+  });
+
+  test("owner reply on an imported wait wakes the agent once", async () => {
+    const s = await setup();
+    const asked = await issue(s, { n: 9, status: "todo", agent: s.pc.eng });
+    const answered = await issue(s, { n: 10, status: "todo", agent: s.pc.eng });
+    const at = (ms: number) => new Date(Date.now() - ms).toISOString();
+    let seq = 0;
+    const fact = (type: string, subject: string, task: string, actor: string, data: unknown, when: string) =>
+      s.mini.insert(KERNEL, "facts", { id: `f${++seq}`, type, subject, version: `v${seq}`, task, at: when, seen_at: when, actor, data: JSON.stringify(data) });
+    fact("work.waiting", `wait:${asked}`, asked, "agent:engineer", { reason: "owner_wait", question: "Ship it?", until: at(-86_400_000) }, at(60_000));
+    fact("work.waiting", `wait:${answered}`, answered, "agent:engineer", { reason: "owner_wait", question: "Which one?" }, at(60_000));
+    fact("task.commented", `task:${answered}`, answered, "account:pcuser-1", { kind: "comment" }, at(30_000));
+    await run(s);
+
+    const t = await taskByNumber(s, 9);
+    expect(t.status).toBe("waiting_owner");
+    expect(t.waiting_on.kind).toBe("reply");
+    expect(t.waiting_on.run).toBeUndefined();
+    expect(t.waiting_on.requester).toEqual({ kind: "owner" });
+    const [q] = await s.w.q("select body, author from core.comments where task_id = $1", [t.id]);
+    expect(q.body).toBe("Ship it?");
+    expect(q.author.agent).toBe(s.core.eng);
+    expect((await taskByNumber(s, 10)).status).toBe("open");
+
+    const task = TaskId.parse(t.id);
+    await s.w.tx((x) => comment(x, task, { body: "fyi", by: external }));
+    await s.w.settled(task, 1);
+    expect((await taskByNumber(s, 9)).status).toBe("waiting_owner");
+    const reply = await s.w.tx((x) => comment(x, task, { body: "yes, ship", by: s.w.owner }));
+    expect((await taskByNumber(s, 9)).status).toBe("open");
+    await s.w.settled(task, 2);
+    await until("the second attempt ends", async () => (await s.w.q("select 1 from core.attempts where task_id = $1 and state <> 'running'", [task])).length === 2);
+    expect(await s.w.attempts(task)).toHaveLength(2);
+    expect(s.w.calls.get(s.core.eng)).toBe(2);
+    const input = await s.w.q("select authority from core.inputs where task_id = $1 and comment_id = $2", [task, reply]);
+    expect(input).toEqual([{ authority: "owner" }]);
+  });
+
+  test("retired agent keeps history", async () => {
+    const s = await setup();
+    await issue(s, { n: 11, status: "done", agent: s.pc.old });
+    await issue(s, { n: 12, status: "todo", agent: s.pc.old });
+    await run(s);
+    const [old] = await s.w.q("select id, enabled, name from core.agents where workspace_id = $1 and key = 'old-scout'", [s.w.ws]);
+    expect(old.enabled).toBe(false);
+    expect((await taskByNumber(s, 11)).assignee_agent_id).toBe(old.id);
+    const moved = await taskByNumber(s, 12);
+    expect(moved.assignee_agent_id).toBe(s.core.chief);
+    const notes = await s.w.q("select body from core.comments where task_id = $1", [moved.id]);
+    expect(notes).toHaveLength(1);
+    expect(notes[0].body).toContain("retired");
+    const report = await s.w.q("select kind, ref from cutover.report where workspace_id = $1 order by kind, ref", [s.w.ws]);
+    expect(report).toEqual([
+      { kind: "agent", ref: "old-scout" },
+      { kind: "task", ref: "WOR-12" },
+    ]);
+  });
+});

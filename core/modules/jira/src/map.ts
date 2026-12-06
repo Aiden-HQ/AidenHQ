@@ -223,3 +223,18 @@ export function pageRow(r: unknown, site: string): Row | undefined {
     source_updated_at: updated, version: v?.number != null ? String(v.number) : updated, body_excerpt: capText(stripHtml(excerpt) || null, 1000).text,
   };
 }
+
+const Resource = z.looseObject({ id: z.unknown().optional(), cloudId: z.unknown().optional(), url: z.unknown().optional() });
+/** The configured site's cloudId from getAccessibleAtlassianResources' answer (a bare list, `{ resources }` or `{ data: { resources } }`); undefined when the account can't reach that site. */
+export function siteCloudId(result: unknown, siteUrl: string): string | undefined {
+  const want = new URL(siteUrl).host.toLowerCase();
+  const v = toolData("getAccessibleAtlassianResources", result);
+  const list = z.array(z.unknown()).safeParse(v).data ?? z.looseObject({ resources: z.array(z.unknown()).optional() }).safeParse(v).data?.resources ?? [];
+  for (const raw of list) {
+    const s = Resource.safeParse(raw);
+    if (!s.success) continue;
+    const id = typeof s.data.id === "string" ? s.data.id : s.data.cloudId;
+    if (typeof id === "string" && typeof s.data.url === "string" && URL.canParse(s.data.url) && new URL(s.data.url).host.toLowerCase() === want) return id;
+  }
+  return undefined;
+}

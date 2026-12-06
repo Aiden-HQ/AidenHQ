@@ -19,7 +19,8 @@ import { billingPorts, refOf, runCore, sideCall, type BilledCall, type Status, t
 // call is a step (`m<i>`, `fix<k>`), every tool call too (`t<i>.<j>`), so a rerun replays them and buys nothing twice;
 // the reply, the requester's notice and the own-task close are committed by `finish`. [R:core.loop-steps]
 
-export const TOOL_RESULT_MAX = 16_000;
+export { TOOL_RESULT_MAX } from "../kinds/index.ts";
+import { TOOL_RESULT_MAX } from "../kinds/index.ts";
 export const PAUSE_MS = 5 * 60_000;
 
 type BodyDeps = ContextDeps & {
