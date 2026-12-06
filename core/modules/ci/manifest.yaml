@@ -1,0 +1,51 @@
+# Ported from modules/ci/module.yaml (phase 3b Task 8). The runner container is no longer a module service: phase 7's
+# `ciRunners` compose profile places `ci_runners` slots of the release's ci-runner image, and the host's per-unit
+# registration (aidenhq-ci-runner@, ops/ci-runner.sh) is gone. What stays here is which orgs the runners serve and the
+# one-hour registration token each needs, requested through the code host's `runner_registration_token` write.
+protocol: 2
+name: ci
+title: Build runners
+description: Runs your repositories' GitHub Actions checks on this server, each job in a fresh container.
+requires:
+  - github
+  - engineering
+settings:
+  # Repositories outside the fleet org whose jobs the runners take (space-separated owner/name), from a push to the
+  # default branch or a same-repo PR only (the runner's job-started hook). That org's runner group (ci_org_runner_group)
+  # must also serve them.
+  ci_runner_repos:
+    title: Repos with CI runners
+    default: "Aiden-HQ/AidenHQ Aiden-HQ/aidenhq-distro"
+    pattern: '^[\w.-]+/[\w.-]+( [\w.-]+/[\w.-]+)*$'
+  # The runner group (by name) that runners serving another org join: create it there, limited to the repos above.
+  ci_org_runner_group:
+    title: Runner group
+    default: ""
+  # How many runners the server keeps ready, one job each. Zero (the default) runs none: a fresh install starts no runner.
+  ci_runners:
+    title: Runner slots
+    doc: How many self-hosted runners stay ready on this server. 0 stops them all; each takes one job in a fresh container.
+    default: 0
+    type: number
+    min: 0
+    max: 16
+    whole: true
+    apply: host
+connections:
+  ci:
+    transport: { kind: worker }
+    returns: trusted
+    tools:
+      # The orgs the runners serve, with each one's registration state and the slots and group the host applies.
+      read: [ci_runners]
+# The registration token is requested as the Engineer's granted work (a `call` effect the subscriber returns). It goes to
+# the updater through the host-apply body and never into this module's rows.
+calls:
+  as: engineer
+  github: [runner_registration_token]
+migrations: true
+worker: { entry: src/worker.ts }
+subscribes:
+  core:
+    handler: sync
+    filter: { kind: [settings.changed] }

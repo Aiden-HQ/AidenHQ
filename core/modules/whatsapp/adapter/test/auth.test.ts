@@ -66,3 +66,29 @@ test("events that are not the link's own go to the store handler", async () => {
   await w.wa.emit({ event: "message", data: { chat: "5551@s.whatsapp.net" } });
   expect(w.dispatched).toEqual(["message"]);
 });
+
+test("a halt WhatsApp caused is a notice under a key of its own, until the owner connects again", async () => {
+  const w = world();
+  await w.auth.resume();
+  await w.wa.emit({ event: "connected", data: {} });
+  expect(w.auth.notices()).toEqual([]);
+  await w.wa.emit({ event: "banned" });
+  const seen = w.auth.notices();
+  expect(seen).toHaveLength(1);
+  expect(seen[0]!.key).toMatch(/^whatsapp:halt:banned:20/);
+  expect(seen[0]).toMatchObject({ kind: "alert", text: expect.stringContaining("restricted the account") });
+  expect(w.auth.notices()[0]!.key).toBe(seen[0]!.key);
+});
+
+test("a client that cannot say who it is names no account, whatever the store held before", async () => {
+  const w = world();
+  await w.auth.resume();
+  await w.wa.emit({ event: "connected", data: {} });
+  expect(w.auth.me()?.jid).toBe(ME.jid);
+  w.wa.client.call = async () => {
+    throw new Error("no answer");
+  };
+  await w.wa.emit({ event: "connected", data: {} });
+  expect(w.auth.me()).toBeUndefined();
+  expect(w.auth.status().state).toBe("ok");
+});

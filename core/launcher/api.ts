@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, createReadStream, createWriteStream, fstatSync, mkdirSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, createReadStream, createWriteStream, existsSync, fstatSync, mkdirSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -93,21 +93,23 @@ export function controlServer(cfg: Config, runtime: string) {
     return out;
   };
 
-  // A relaunch that resumes this run's own checkpoint gets it as /aidenhq-in/checkpoint, copied from the latest earlier generation.
-  async function stageCheckpoint(id: string, gen: number, n: number) {
-    const root = outRoot(cfg.state, id);
+  // A resumed session gets the checkpoint as /aidenhq-in/checkpoint: a relaunch from its own latest earlier generation, a
+  // `continue` from the session it continues (any generation; the kernel authorized it before asking).
+  async function stageCheckpoint(id: string, gen: number, from: string, n: number) {
+    const root = outRoot(cfg.state, from);
     const prev = listConfined(root, "")
-      .flatMap((x) => (/^g\d+$/.test(x) && Number(x.slice(1)) < gen ? [Number(x.slice(1))] : []))
+      .flatMap((x) => (/^g\d+$/.test(x) && (from !== id || Number(x.slice(1)) < gen) ? [Number(x.slice(1))] : []))
       .sort((a, b) => b - a)
       .find((g) => listConfined(root, `g${g}/checkpoint/${n}`).length > 0);
-    if (prev === undefined) throw new Problem(409, "resume_missing", `run ${id} has no checkpoint ${n} to resume`);
+    if (prev === undefined) throw new Problem(409, "resume_missing", `run ${from} has no checkpoint ${n} to resume`);
     const stage = join(runDir(cfg.state, id), `ckpt-${randomBytes(6).toString("hex")}`);
-    mkdirSync(stage);
+    mkdirSync(stage, { recursive: true });
     try {
       for (const name of listConfined(root, `g${prev}/checkpoint/${n}`).filter((x) => CKPT_FILES.includes(x))) {
         const fd = openConfined(root, `g${prev}/checkpoint/${n}/${name}`);
         await pipeline(createReadStream("", { fd }), createWriteStream(join(stage, name)));
       }
+      mkdirSync(inDir(cfg.state, id), { recursive: true });
       rmSync(join(inDir(cfg.state, id), "checkpoint"), { recursive: true, force: true });
       renameSync(stage, join(inDir(cfg.state, id), "checkpoint"));
     } finally {
@@ -133,7 +135,7 @@ export function controlServer(cfg: Config, runtime: string) {
       const out = freshOut(id, gen, spec.kind);
       if (spec.kind === "session") {
         const resume = spec.sessionJson.resumeFrom;
-        if (resume?.sandbox === id) await stageCheckpoint(id, gen, resume.checkpoint);
+        if (resume) await stageCheckpoint(id, gen, resume.sandbox, resume.checkpoint);
         writeFileSync(join(out, "session.json"), JSON.stringify(spec.sessionJson));
       }
       const envFile = spec.kind === "session" ? join(cfg.state, "env", `${id}-g${gen}.env`) : undefined;
@@ -316,27 +318,41 @@ export function controlServer(cfg: Config, runtime: string) {
     if (m === "PUT" && sub === "context") return await putContext(id, req), json(res, 200, { ok: true });
     if (m === "DELETE" && !sub) {
       const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
-      return json(res, 200, await serial(id, () => stop(id, gen, url.searchParams.get("purge") === "1")));
+      const mode = url.searchParams.get("purge") === "1" ? "purge" : url.searchParams.get("remove") === "1" ? "remove" : "stop";
+      return json(res, 200, await serial(id, () => stop(id, gen, mode)));
     }
     if (m !== "GET" || !sub) throw new Problem(404, "not_found");
     const b = latest(await boxes(id));
-    if (!b) throw new Problem(404, "not_found");
-    if (sub === "result") return json(res, 200, await resultOf(b));
-    if (sub === "logs") return json(res, 200, { log: await logs(b.name) });
-    if (sub === "app") {
-      if (b.kind !== "app") throw new Problem(404, "not_found");
-      return json(res, 200, await appStatus(b));
+    // A removed run's files stay readable from its newest folder until it is purged (a collected session's checkpoint).
+    const folder = b ? dir(b) : newestOut(id);
+    if (!folder) throw new Problem(404, "not_found");
+    // With no container left, a run's latest checkpoint still answers, so a relaunch resumes from it.
+    // A session's own result stays in its generation's folder: `gen` reads it when Docker has removed the container.
+    if (sub === "result") {
+      const gen = z.coerce.number().int().positive().optional().catch(undefined).parse(url.searchParams.get("gen") ?? undefined);
+      if (b && (gen === undefined || b.gen === gen)) return json(res, 200, await resultOf(b));
+      const out = gen === undefined ? undefined : outDir(cfg.state, id, gen);
+      return json(res, 200, { result: out && existsSync(out) ? readConfinedJson(out, "result.json") : null, checkpoint: checkpoint(folder) });
     }
-    if (sub === "progress") return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
+    if (sub === "logs" || sub === "app" || sub === "progress") {
+      if (!b) throw new Problem(404, "not_found");
+      if (sub === "logs") return json(res, 200, { log: await logs(b.name) });
+      if (sub === "app") {
+        if (b.kind !== "app") throw new Problem(404, "not_found");
+        return json(res, 200, await appStatus(b));
+      }
+      return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
+    }
     const rel = sub.slice(6);
     let fd: number;
     try {
-      fd = openConfined(dir(b), rel.split("/").map(decodeURIComponent).join("/"));
+      fd = openConfined(folder, rel.split("/").map(decodeURIComponent).join("/"));
     } catch (e) {
       throw e instanceof Missing || e instanceof URIError ? new Problem(404, "not_found") : e;
     }
     res.writeHead(200, { "content-type": "application/octet-stream" });
-    createReadStream("", { fd }).on("error", () => res.destroy()).pipe(res);
+    // Torn down with the response: a client that stops reading never leaves the file open.
+    void pipeline(createReadStream("", { fd }), res).catch(() => res.destroy());
   }
 
   // A stop or removal that Docker refuses fails the call; a container already gone counts as done.
@@ -346,14 +362,18 @@ export function controlServer(cfg: Config, runtime: string) {
   const stopBox = async (name: string) => done(await docker(["stop", "-t", "10", name], { timeoutMs: 30_000 }), "docker_stop_failed");
   const rmBox = async (name: string) => done(await removeBox(name), "docker_rm_failed");
 
-  // Stop keeps the exited containers and the folder, so the result is still there to collect; purge removes them.
-  async function stop(id: string, gen: number, purge: boolean) {
+  // Stop keeps the exited containers and the folder, so the result is still there to collect; remove takes the containers
+  // and keeps the folder (a collected session's checkpoint and files); purge takes both.
+  async function stop(id: string, gen: number, mode: "stop" | "remove" | "purge") {
     const some = (await boxes(id)).filter((b) => b.gen <= gen);
     for (const b of some) await stopBox(b.name);
-    if (!purge) return { stopped: some.map((b) => b.name) };
+    if (mode === "stop") return { stopped: some.map((b) => b.name) };
     for (const b of some) await rmBox(b.name);
+    // Acknowledged only once they are gone: the kernel records the removal and stops asking.
+    const left = (await boxes(id)).filter((b) => b.gen <= gen);
+    if (left.length) throw new Problem(500, "remove_failed", `${left.map((b) => b.name).join(", ")} could not be removed`);
     // The folder, and an app's network and data, go only when no container of the run remains.
-    if ((await boxes(id)).length === 0) {
+    if (mode === "purge" && (await boxes(id)).length === 0) {
       await removeAppNetwork(appNetwork(id));
       if ((await volumeOwner(id)) === id) {
         const v = await docker(["volume", "rm", appVolume(id)]);
@@ -363,6 +383,11 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     return { removed: some.map((b) => b.name) };
   }
+
+  const newestOut = (id: string) => {
+    const g = Math.max(...listConfined(outRoot(cfg.state, id), "").flatMap((x) => (/^g\d+$/.test(x) ? [Number(x.slice(1))] : [])));
+    return Number.isFinite(g) ? outDir(cfg.state, id, g) : undefined;
+  };
 
   const server = http.createServer((req, res) => {
     route(req, res).catch((e: unknown) => {

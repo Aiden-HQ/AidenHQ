@@ -69,9 +69,8 @@ async function syncRepo(spec: SessionSpec) {
   const file = join(OUT, "repo.bundle");
   await download(spec, spec.repo, file, have);
   await git(REPO, ["fetch", "-q", file, "+refs/heads/*:refs/remotes/kernel/*"]);
-  const remote = `refs/remotes/kernel/${spec.branch}`;
-  const exists = (await run(["git", "rev-parse", "--verify", "-q", remote], { cwd: REPO })).code === 0;
-  await git(REPO, ["checkout", "-q", "-f", "-B", spec.branch, exists ? remote : spec.base]);
+  // The commit recorded at launch, never a branch tip that moved since: the session's work is counted from it.
+  await git(REPO, ["checkout", "-q", "-f", "-B", spec.branch, spec.base]);
   for (const other of spec.also) await syncAlso(spec, other);
 }
 
@@ -205,7 +204,9 @@ async function main() {
     const preamble = readFileSync(join(import.meta.dirname, "..", "preamble.md"), "utf8");
     const resume = spec.resumeFrom ? loadSession(STATE) : null;
     const task = [preamble, spec.preamble, spec.prompt].filter((s) => s.trim() !== "").join("\n\n");
-    const prompt = resume ? CONTINUE : spec.resumeFrom ? `${task}\n\n${CONTINUE}` : task;
+    // A relaunch resumes its own interrupted work; a `continue` of an earlier session brings the agent's new instruction.
+    const relaunch = spec.resumeFrom?.sandbox === spec.sandbox;
+    const prompt = relaunch ? (resume ? CONTINUE : `${task}\n\n${CONTINUE}`) : resume ? spec.prompt : task;
     timer = setInterval(() => {
       ticking = ticking.then(() => cp.tick({ final: false })).catch((e) => progress(`checkpoint failed: ${e instanceof Error ? e.message : e}`));
     }, Math.min(CKPT_MIN_MS, 5_000));

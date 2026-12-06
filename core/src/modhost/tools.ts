@@ -38,7 +38,7 @@ type ToolHost = {
   refresh(o?: { live: boolean; only?: string }): Promise<void>;
   stop(): Promise<void>;
 };
-type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number };
+type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined> };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
@@ -204,6 +204,12 @@ export function createToolHost(d: Deps): ToolHost {
     if ((account === undefined || account === "default") && (o.c.transport.kind === "mcp" || o.c.transport.kind === "http")) {
       const mine = (await d.creds.accounts(c.connection).catch(() => [])).find((a) => a.isDefault);
       if (mine) account = mine.account;
+    }
+    // An adapter holds one session: the write is tied now to the account it is signed in as, so a relink while the write waits for
+    // review cannot send it from another (the adapter refuses a write whose account is not its own). A session that cannot be named sends nothing.
+    if (account === undefined && o.c.transport.kind === "adapter" && d.adapterAccount) {
+      account = await d.adapterAccount(c.connection).catch(() => undefined);
+      if (account === undefined) return refuse("not_connected", `${c.connection} is signed out or its adapter is down: a write could not be tied to the account it is approved for`);
     }
     // A vendor MCP server knows nothing of the kernel's accounts: the selector the catalog added is taken off.
     if (o.c.accounts === "many" && o.c.transport.kind === "mcp" && isMap(args) && isSelector(row.input_schema)) args = Object.fromEntries(Object.entries(args).filter(([k]) => k !== "account"));
