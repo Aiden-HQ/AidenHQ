@@ -1915,7 +1915,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       const key = status?.client_id ?? status?.accounts?.find((a) => a.primary)?.client_id ?? "";
       if (!key) return { key: "", signedBefore: states.includes(status?.state ?? ""), existing: true };
       const grant = status?.accounts?.find((a) => a.client_id === key);
-      return { key, signedBefore: states.includes(grant?.state ?? ""), existing: Boolean(grant) };
+      // A sign-in with no accounts list (Microsoft) names the client of its one grant in `client_id`, and says "missing" once the app is replaced.
+      const only = !status?.accounts?.length && states.includes(status?.state ?? "");
+      return { key, signedBefore: states.includes(grant?.state ?? "") || only, existing: Boolean(grant) || only };
     }
     // "existing": this account is one the proxy already reports. A brand-new app is not, so no earlier landing may stand in for it.
     return { key: which.client_id ?? account?.client_id ?? `account:${which.account}`, signedBefore: states.includes(account?.state ?? ""), existing: Boolean(account) };

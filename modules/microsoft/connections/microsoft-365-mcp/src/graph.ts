@@ -1,4 +1,6 @@
 // Microsoft Graph v1.0 as the signed-in owner, and the sign-in itself (the SDK's OAuth 2.1 + PKCE flow with Entra's fixed endpoints).
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { oauth, SignInError, type Auth } from "@aidenhq/sdk/vendor/oauth";
 
 export const GRAPH = "https://graph.microsoft.com/v1.0";
@@ -90,6 +92,19 @@ export function microsoftAuth(o: { stateDir: string; clientId: () => string | un
 }
 
 export const NO_CLIENT = "Microsoft 365 needs your own Entra app: follow the steps at #/setup/microsoft and paste its client ID, then Connect";
+
+/**
+ * The status the board reads. `client_id` is the Entra app the board keys the redirect a sign-in last landed with on: the one the
+ * grant was made with, else the configured one. A grant made with another app than the configured one is not a sign-in: the
+ * owner replaced the app, so the board says Connect and starts from the https callback the new app was registered with.
+ */
+export function signInStatus(auth: Auth, configured: string | undefined, stateDir: string) {
+  const s = auth.status();
+  const granted = auth.signedIn() ? (() => { try { return (JSON.parse(readFileSync(join(stateDir, "token.json"), "utf8")) as { client_id?: string }).client_id; } catch { return undefined; } })() : undefined;
+  if (granted && configured && granted !== configured) return { state: "missing", since: s.since, detail: "Your Microsoft app changed since it was connected: Connect again", client_id: configured };
+  const client_id = granted ?? configured;
+  return { ...s, ...(client_id ? { client_id } : {}) };
+}
 
 /** Whether the sign-in's granted scopes include one of `scopes` (Entra answers short names for Graph); an unknown grant passes. */
 export function granted(auth: Auth, scopes: string[]): boolean {

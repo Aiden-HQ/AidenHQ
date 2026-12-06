@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Feeds, type FeedEvent } from "../src/feed.js";
-import { graph, microsoftAuth } from "../src/graph.js";
+import { graph, microsoftAuth, signInStatus } from "../src/graph.js";
 import { State } from "../src/state.js";
 import { tools } from "../src/tools.js";
 
@@ -168,4 +168,10 @@ it("outlook_send stamps a recorded token on the message and sends it; a reply go
   // Invitees come back as the two lists calendar_update_event takes.
   expect(page.items[0]).toMatchObject({ attendees: ["a@acme.com"], optional_attendees: ["b@acme.com"] });
   await expect(all.find((t) => t.name === "outlook_search")!.run({ cursor: page.next_cursor }, caller)).rejects.toThrow(/cursor/);
+});
+
+it("names the client its grant was made with, and says Connect when the owner replaced the app", async () => {
+  const s = await signedIn({ "GET /me": () => ({ mail: "Owner@Example.com" }) });
+  expect(signInStatus(s.auth, CLIENT, s.dir)).toMatchObject({ state: "ok", client_id: CLIENT });
+  expect(signInStatus(s.auth, "99999999-2222-3333-4444-555555555555", s.dir)).toMatchObject({ state: "missing", client_id: "99999999-2222-3333-4444-555555555555" });
 });

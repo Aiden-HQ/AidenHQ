@@ -9,7 +9,7 @@ import { serveModuleMcp } from "@aidenhq/sdk/module-mcp";
 import { bearer, env, json, readJson, serviceLog } from "@aidenhq/sdk/service-kit";
 import { SignInError } from "@aidenhq/sdk/vendor/oauth";
 import { Feeds, type FeedEvent } from "./feed.js";
-import { graph, microsoftAuth, NO_CLIENT } from "./graph.js";
+import { graph, microsoftAuth, NO_CLIENT, signInStatus } from "./graph.js";
 import { State } from "./state.js";
 import { tools } from "./tools.js";
 
@@ -53,9 +53,8 @@ async function handleAuth(req: IncomingMessage, res: ServerResponse, path: strin
   if (path === "/auth/status" && req.method === "GET") {
     // ignore: a failed live check leaves the stored state, which status still reports
     await auth.check?.().catch(() => undefined);
-    const s = auth.status();
-    // `client_id`: the board keeps the redirect a client last landed with per client, so a replaced Entra app starts from the https callback.
-    return json(res, 200, { configured: true, ...s, ...(clientId() ? { client_id: clientId() } : {}), ...(s.state === "missing" && !clientId() ? { detail: NO_CLIENT } : {}) });
+    const s = signInStatus(auth, clientId(), stateDir);
+    return json(res, 200, { configured: true, ...s, ...(s.state === "missing" && !clientId() ? { detail: NO_CLIENT } : {}) });
   }
   if (path === "/auth/check" && req.method === "GET") return json(res, 200, await check());
   try {
