@@ -48,7 +48,7 @@ WantedBy=multi-user.target
 `;
 
 class SkipInit extends Error {}
-const releases: Record<string, { distro: string; apt: Record<string, string> }> = pins.releases;
+const releases: Record<string, { distro: string; apt: Record<string, string>; base?: Record<string, string> }> = pins.releases;
 export type Setup = ReturnType<typeof hostSetup>;
 
 export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void; tailscale?: boolean; mirror?: string }) {
@@ -107,7 +107,9 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       const repo = (k: keyof typeof pins.repos) => pins.repos[k].replace("{distro}", rel.distro).replace("{codename}", cn);
       mkdirSync(paths.opt, { recursive: true });
       await apt("update");
-      await apt("install", "ca-certificates", "curl", "gnupg", "jq", "ufw", "fuse3", "gocryptfs", "apparmor", "apparmor-utils", "nftables", "iproute2");
+      // The base tools at the exact versions the archive offered when they were pinned (host-pins.json), like Docker and runsc below.
+      if (!rel.base) throw new Error(`no base package pins for ${cn}`);
+      await apt("install", "--allow-downgrades", ...Object.entries(rel.base).map(([k, v]) => `${k}=${v}`));
       await vendorKey("docker", `https://download.docker.com/linux/${rel.distro}/gpg`, "/etc/apt/keyrings/docker.asc", false);
       writeFileSync("/etc/apt/sources.list.d/docker.list", `deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] ${repo("docker")}\n`);
       await vendorKey("gvisor", "https://gvisor.dev/archive.key", "/usr/share/keyrings/gvisor-archive-keyring.gpg", true);

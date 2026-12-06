@@ -32,6 +32,19 @@
         "containerd.io": "2.4.2-4~ubuntu.24.04~noble",
         "docker-buildx-plugin": "0.39.0-1~ubuntu.24.04~noble",
         "docker-compose-plugin": "5.7.0-1~ubuntu.24.04~noble"
+      },
+      "base": {
+        "ca-certificates": "20261130ubuntu0.24.04.1",
+        "curl": "8.5.0-2ubuntu10.16",
+        "gnupg": "2.4.4-2ubuntu17.6",
+        "jq": "1.7.1-3ubuntu0.24.04.3",
+        "ufw": "0.36.2-6",
+        "fuse3": "3.14.0-5build1",
+        "gocryptfs": "2.4.0-1ubuntu0.24.04.3",
+        "apparmor": "4.0.1really4.0.1-0ubuntu0.24.04.9",
+        "apparmor-utils": "4.0.1really4.0.1-0ubuntu0.24.04.9",
+        "nftables": "1.0.9-1ubuntu0.2",
+        "iproute2": "6.1.0-1ubuntu6.4"
       }
     },
     "resolute": {
