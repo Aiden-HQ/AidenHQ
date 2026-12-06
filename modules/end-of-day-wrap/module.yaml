@@ -1,10 +1,11 @@
 name: end-of-day-wrap
+title: "End-of-day wrap"
 kind: recipe
 description: "Every weekday evening, what got done today, what slipped, and tomorrow's top three."
 requires: [ chief-of-staff ]
 needs: [ google, slack? ]
 group: week
-sample: "**Today: 6 done, 2 slipped.** Done: contract redline, Q1 hiring plan, 4 reviews. Slipped: WOR-231 (vendor call), WOR-240. Tomorrow's top 3: board deck (due Thu), 10:00 Priya 1:1, WOR-231. You told Lee you'd send the draft."
+sample: "**Today: 6 done, 2 slipped.** Done: contract redline, Q1 hiring plan, 4 reviews. Slipped: TASK-231 (vendor call), TASK-240. Tomorrow's top 3: board deck (due Thu), 10:00 Priya 1:1, TASK-231. You told Lee you'd send the draft."
 uses:
   paperclip_tasks: [ task_list, task_search, task_get, task_finish ]
   google_workspace: [ calendar_list_events ]

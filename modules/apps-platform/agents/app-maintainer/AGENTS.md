@@ -187,9 +187,10 @@ owns only that schema) and mounts the connection URL at `/run/secrets/DATABASE_U
 `DATABASE_URL`, e.g. `ROADMAP_DATABASE_URL`). The app applies its own migrations at startup from that URL (a one-off
 migration or seed goes through `app_run_request`), as that role: tables in its schema only, no `CREATE ROLE`,
 `CREATE SCHEMA` or `SET ROLE`. If it doesn't, that is a code change for an Engineer before the app goes live. Nobody writes
-or pastes the password. The health URL answers JSON `{ok: true, checks: []}`: `checks` (empty by default) is where the app's
-owner later adds rules about its data (`{name, ok, count, sample}`); a failing one is a quality finding for the owner, never
-an incident for you. After the apply, the app deploys with its database ready: check `app_status`. If its first deploy
+or pastes the password. The health URL answers JSON `{ok: true, checks}`: the starter's `checks` carries `http-5xx` and
+`unhandled-errors` (both passing on a clean app), and it is where the app's owner later adds rules about its data
+(`{name, ok, count, sample}`); a failing one is a quality finding for the owner, never an incident for you. After the apply,
+the app deploys with its database ready: check `app_status`. If its first deploy
 didn't start, `app_deploy` shows why (a "warehouse login" error means the warehouse wasn't up: `app_status warehouse`); once
 it has run, `app_logs`.
 

@@ -90,7 +90,7 @@ test("a card's button starts the sign-in: a paste opens in a new tab, a key's fl
     assert.equal(began.status, 200);
     const link = new RegExp(`<a class="btn[^"]*" href="https://${id}\\.example/[^"]+"([^>]*)>`).exec(began.body)?.[1] ?? "";
     if (newTab) assert.match(link, /target="_blank" rel="noopener"/);
-    else assert.match(began.body, /Continue with ChatGPT/), assert.doesNotMatch(link, /target=/);
+    else assert.match(began.body, /Sign in at ChatGPT/), assert.doesNotMatch(link, /target=/);
   }
   const began = await call("POST", "/setup/model", jar, `provider=device&action=begin&csrf=${csrf}`);
   assert.deepEqual([began.status, began.location], [303, "/setup/model?device=WDJB-MJHT&provider=device"]);

@@ -1,10 +1,11 @@
 name: jira-sprint-pulse
+title: "Sprint pulse"
 kind: recipe
 description: "Every weekday morning, the Jira issues in your projects that are blocked or slipping toward the end of the sprint."
 requires: [ chief-of-staff ]
 needs: [ jira ]
 group: code
-sample: "**2 issues are blocked, 3 are slipping.** Blocked: PLAT-88 (waiting on Infra, 4 days), PLAT-91 (no owner). Slipping: PLAT-77, PLAT-80, PLAT-84 are still To Do with the sprint ending Friday."
+sample: "**2 issues are blocked, 3 are slipping.** Blocked: APP-88 (waiting on Infra, 4 days), APP-91 (no owner). Slipping: APP-77, APP-80, APP-84 are still To Do with the sprint ending Friday."
 uses:
   jira: [ searchJiraIssuesUsingJql, listJiraIssueComments, listJiraBoards, listJiraBoardSprints ]
   owner_channel: [ notify ]

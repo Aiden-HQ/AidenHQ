@@ -1,10 +1,11 @@
 name: standup-draft
+title: "Standup draft"
 kind: recipe
 description: "Every weekday morning, your standup update drafted from what you did yesterday (pull requests, tickets, Slack threads), ready to paste."
 requires: [ chief-of-staff ]
 needs: [ github, jira?, slack? ]
 group: start-your-day
-sample: "Standup draft is ready. Yesterday: merged #412 (retry on webhook timeouts), reviewed #418 and #421, moved PLAT-88 to Done. Today: finish #425. Blocked: none. Full text to paste is below."
+sample: "Standup draft is ready. Yesterday: merged #412 (retry on webhook timeouts), reviewed #418 and #421, moved APP-88 to Done. Today: finish #425. Blocked: none. Full text to paste is below."
 uses:
   github: [ github_whoami, github_search_issues, github_issue_read ]
   jira?: [ searchJiraIssuesUsingJql, listJiraIssueChangelogs ]

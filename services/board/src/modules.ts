@@ -6,6 +6,8 @@ type ModuleState = "core" | "on" | "dependency" | "off";
 
 interface CatalogEntry {
   name: string;
+  /** The display name (module.yaml `title`); absent for a module without one. */
+  title?: string;
   description: string;
   enabled: boolean;
   /** Listed in instance.yaml `modules` (an enabled module that isn't chosen is there as a dependency). */
@@ -49,6 +51,7 @@ export function moduleStates(catalogJson: string, rebuilt: Record<string, { at?:
   return catalog.map((m) => ({
     name: m.name,
     id: moduleId(m),
+    title: m.title ?? m.name,
     browse: Boolean(m.browse),
     description: m.description,
     agents: m.agents,

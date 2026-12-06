@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 const json = (body: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
-const row = { key: "iris", name: "Iris", job: "App builder", sample: "Build me an app", description: "Builds apps.", department: "Engineering", module: "iris", id: "iris", ref: "iris:iris", marketplace: "aidenhq", browse: false, onTeam: false, pending: false, face: null, requires: [], connections: [] };
+const row = { key: "iris", name: "Iris", job: "App builder", sample: "Build me an app", description: "Builds apps.", department: "Engineering", module: "iris", id: "iris", ref: "iris:iris", marketplace: "aidenhq", browse: false, onTeam: false, pending: false, face: null, requires: [], connections: [], ready: false };
 
 const mount = async (refusal: Error) => {
   stubGlobal("fetch", vi.fn(async (path: string) => {

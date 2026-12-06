@@ -1,11 +1,12 @@
 name: topic-watch
+title: "Topic watch"
 kind: recipe
 description: "Every weekday morning, the news from the last day on the topics you name, from the open web, with links."
 requires: [ chief-of-staff ]
 needs: []
 web_search: true
 group: start-your-day
-sample: "**2 stories on your topics.** Stablecoin rules: the EU published its final technical standards (Reuters). Rollups: a new fraud-proof client shipped on testnet (The Block). Links below."
+sample: "**2 stories on your topics.** Electric cars: a major maker announced a lower-priced model for next year (Reuters). Remote work: a new survey finds most teams now meet in person once a week (BBC). Links below."
 uses:
   apps: [ web_view ]
   owner_channel: [ notify ]

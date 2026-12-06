@@ -1,5 +1,6 @@
 name: channel-push
-description: "Notifications on the owner's phone and desktop (Web Push), with one-tap Approve and Reject on approval cards, and a transport for owner-channel's notify. In the default bundle; it stays off until a device turns notifications on in the board's Settings."
+title: "Phone notifications"
+description: "Notifications on your phone and desktop, with one-tap Approve and Reject on approval cards. Stays off until you turn notifications on in Settings."
 license: MIT
 # A channel (channel@1): it fetches each routed card's single-use approve and reject tokens (bound to this channel and the card's
 # digest); the board spends one through /decide on a tap. It can approve every card it is sent. Also a transport for owner-channel.

@@ -1,5 +1,6 @@
 name: google
-description: "Google Workspace: Gmail, Calendar, Drive, Docs and Sheets (reads), plus calendar changes, Gmail drafts, sends, labels, read/unread, archive, trash and restore, Drive file uploads, and Docs, Sheets and Slides edits as you, each reviewed first except label and read/unread."
+title: "Google Workspace"
+description: "Gmail, Calendar, Drive, Docs, Sheets and Slides. Agents read them, draft and send mail, change your calendar and edit documents as you; each change is reviewed first, except labels and read marks."
 requires:
   - warehouse # its source schema lives in the shared warehouse
   - board # its guided setup
@@ -64,7 +65,7 @@ contributes:
           steps: |
             1. {#project} [Create a project](https://console.cloud.google.com/projectcreate) named `AidenHQ`, then **Create**.
             2. {#enable} [Turn on the six APIs](https://console.cloud.google.com/flows/enableapi?apiid=calendar-json.googleapis.com,drive.googleapis.com,gmail.googleapis.com,docs.googleapis.com,sheets.googleapis.com,slides.googleapis.com) Calendar, Drive, Gmail, Docs, Sheets and Slides in one go: check that **AidenHQ** is the project named at the top, then press **Enable**.
-            3. {#audience} Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) and press **Get started**. App name `AidenHQ`, your email as the support email. Audience: **Internal** (only your organisation can sign in, Google needs no review, sign-ins never expire; your Workspace admin may need to allow it). Your email again as the contact, accept the policy, **Create**.
+            3. {#audience} Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) and press **Get started**. App name `AidenHQ`, your email as the support email. Audience: **Internal** for a Google Workspace organisation (only your organisation can sign in, Google needs no review, sign-ins never expire; your Workspace admin may need to allow it). A personal Gmail address cannot pick Internal: choose **External**, then once created open [Audience](https://console.cloud.google.com/auth/audience), add your address under **Test users** and press **Publish app** (it keeps sign-in from expiring every 7 days; no verification needed). Your email again as the contact, accept the policy, **Create**.
             4. {#scopes} On [Data access](https://console.cloud.google.com/auth/scopes) press **Add or remove scopes**, paste these into *Manually add scopes* (one per line), then **Add to table**, **Update**, **Save**:
                {scopes}
             5. {#client} Open [Clients](https://console.cloud.google.com/auth/clients/create): type **Web application**, name `AidenHQ`, add this under **Authorized redirect URIs**, then **Create**: `{redirect_url}`
@@ -97,7 +98,7 @@ contributes:
 connections:
   google_workspace:
     setup: "Follow the steps at #/setup/google on the board (one OAuth client per Workspace: a Web application for your own, the organisation's Desktop app otherwise), then press Connect Google. Your own Web client returns to the board by itself; the organisation's Desktop client signs in from the board's loopback address (http://127.0.0.1:3121) or you paste the redirected address back."
-    guide: "Google Drive, Docs, Sheets, Calendar and Gmail directly: a document's full current text, a spreadsheet's tabs and cell ranges, events, threads; and, when granted, calendar changes, Gmail drafts, sends and labels, marking a thread read or unread, archive and trash (including a permanent delete), and untrash (restore a trashed thread to the Inbox), uploads of a file's bytes to Drive (converted by Google to a Doc or kept as they are), Docs, Sheets and Slides edits as the owner, and shares of files the app created. Glean finds Drive documents faster; read them here when you need the exact current text."
+    guide: "Google Drive, Docs, Sheets, Calendar and Gmail directly: a document's full current text, a spreadsheet's tabs and cell ranges, events, threads; and, when granted, calendar changes, Gmail drafts, sends and labels, marking a thread read or unread, archive and trash (including a permanent delete), untrash (restore a trashed thread to the Inbox), restore-to-Inbox (put an archived thread back in the Inbox), uploads of a file's bytes to Drive (converted by Google to a Doc or kept as they are), Docs, Sheets and Slides edits as the owner, and shares of files the app created. Glean finds Drive documents faster; read them here when you need the exact current text."
     url: http://google-workspace-mcp:8081/mcp
     auth: google_service_key
     tools:
@@ -105,8 +106,8 @@ connections:
       write: []
       # Writes act as the owner on one account (`account`, default the primary): destructive, so only a grant naming one reaches it and every call is a record the AI reviewer decides first (floor 1),
       # except gmail_label (upkeep of the owner's own existing labels, checked in code) and gmail_mark_read (read/unread is flipped back in one call, on exactly the reviewed message ids): each runs at once (Tier 0).
-      # gmail_trash's mode permanent permanently deletes only the reviewed message ids; mode trash moves the whole thread to Trash, recoverable for 30 days; gmail_untrash restores a trashed thread to the Inbox (removes TRASH, adds INBOX), leaving its other labels as they are. Rules for agents: skills calendar-changes, gmail-writes, docs-writes.
-      destructive: [ calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond, gmail_draft, gmail_send, gmail_label, gmail_mark_read, gmail_archive, gmail_trash, gmail_untrash, docs_write, drive_create_file, sheets_write, slides_write, sheets_share ]
+      # gmail_trash's mode permanent permanently deletes only the reviewed message ids; mode trash moves the whole thread to Trash, recoverable for 30 days; gmail_untrash restores a trashed thread to the Inbox (removes TRASH, adds INBOX), leaving its other labels as they are; gmail_restore_to_inbox puts an archived thread back in the Inbox (adds INBOX), and fails if Gmail did not. Rules for agents: skills calendar-changes, gmail-writes, docs-writes.
+      destructive: [ calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond, gmail_draft, gmail_send, gmail_label, gmail_mark_read, gmail_archive, gmail_restore_to_inbox, gmail_trash, gmail_untrash, docs_write, drive_create_file, sheets_write, slides_write, sheets_share ]
       unreviewed: [ gmail_label, gmail_mark_read ]
       # An agent's gmail_send ends with its signature (setting agent_signature), appended by the kernel before review; a draft is the owner's to finish, unsigned.
       signed: { gmail_send: body }

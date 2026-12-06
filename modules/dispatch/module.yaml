@@ -1,5 +1,6 @@
 name: dispatch
-description: "Turns the kernel's wakes into jobs for every agent: which inbox rows start work (the asker rules), the job's prompt, and its outcome posted once."
+title: "Task dispatch"
+description: "Starts work for your agents when something needs doing, and posts the result once."
 license: MIT
 # Unprivileged: its own module token only (dispatch_token), never a Paperclip or GitHub credential. It claims wakes and starts,
 # follows and feeds jobs (kernel.jobs), and reads tasks through the kernel (kernel.cp-read). The kernel owns admission,

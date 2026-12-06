@@ -63,6 +63,8 @@ function AskPanel({ mobile, crew, faces, prefix, go, onSignIn, toast }: Props) {
   // Undefined while the first read of Aiden's chats is on its way (an unreadable list shows a new chat).
   const current = store.chat ?? (active.data || active.error ? active.data?.chats.find((c) => c.open)?.identifier ?? "" : undefined);
   const reloadLists = useCallback(() => Promise.all([active.reload(), list.reload()]), [active.reload, list.reload]);
+  // A chat opened from elsewhere (Home's Connect your email) shows over the history list.
+  useEffect(() => setHistory(false), [store.chat]);
   const pick = (chat: string) => ((store.chat = chat), setHistory(false), emit());
   const close = useCallback(() => {
     store.open = false;
@@ -148,7 +150,7 @@ function ChatHistory({ rows, state, setState, current, pick }: { rows: ChatRow[]
   return (
     <div className="ask-history">
       <div className="ask-history-head">
-        <Segmented label="Show" value={state} onChange={setState} options={[["active", "Active"], ["settled", "Settled"]] as const} />
+        <Segmented label="Show" value={state} onChange={setState} options={[["active", "Active"], ["settled", "Archived"]] as const} />
         <Button size="sm" onClick={() => pick("")}>New chat</Button>
       </div>
       {rows === null ? (
@@ -159,14 +161,14 @@ function ChatHistory({ rows, state, setState, current, pick }: { rows: ChatRow[]
             <li key={c.identifier}>
               <button type="button" className={`ask-row lift${c.identifier === current ? " on" : ""}`} onClick={() => pick(c.identifier)}>
                 <b>{c.title}</b>
-                <span>{c.preview?.text ?? c.identifier}</span>
+                <span>{c.preview?.text ?? ""}</span>
                 <time>{ago(c.preview?.at ?? c.updatedAt)}</time>
               </button>
             </li>
           ))}
         </ul>
       ) : (
-        <p className="ask-empty">{state === "settled" ? "No settled chats." : "No open chats with Aiden."}</p>
+        <p className="ask-empty">{state === "settled" ? "No archived chats." : "No open chats with Aiden."}</p>
       )}
     </div>
   );

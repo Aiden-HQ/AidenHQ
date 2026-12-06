@@ -1,5 +1,6 @@
 name: notion
-description: "Notion's hosted MCP server, passed through as the owner: search, pages, databases and their rows, comments, meeting notes, files, calendars, and its writes by name and reviewed."
+title: "Notion"
+description: "Lets your agents search and read Notion pages and databases, and make reviewed changes, signed in as you."
 requires:
   - board
   - connections

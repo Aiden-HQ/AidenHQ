@@ -51,7 +51,7 @@ const meetingNameHints = ["Transcript", "Notes by Gemini"];
 
 // MultiWorkspace (real Google, one or more accounts) or FixtureWorkspace (tests).
 type WorkspaceLike = Pick<MultiWorkspace, "listEvents" | "getEvent" | "recentFilesPaged" | "meetingDocuments" | "searchFiles" | "readFile"> &
-  Partial<Pick<MultiWorkspace, "readDoc" | "readSheet" | "gmailSearch" | "gmailThread" | "accounts" | "findOccurrence" | "findTimes" | "freeBusyView" | "checkTimes" | "createEvent" | "updateEvent" | "deleteEvent" | "respondToEvent" | "gmailDraft" | "gmailSend" | "gmailLabel" | "gmailArchive" | "gmailTrash" | "docsWrite" | "sheetsWrite" | "slidesWrite">> & { primary?: string };
+  Partial<Pick<MultiWorkspace, "readDoc" | "readSheet" | "gmailSearch" | "gmailThread" | "accounts" | "findOccurrence" | "findTimes" | "freeBusyView" | "checkTimes" | "createEvent" | "updateEvent" | "deleteEvent" | "respondToEvent" | "gmailDraft" | "gmailSend" | "gmailLabel" | "gmailArchive" | "gmailRestoreToInbox" | "gmailTrash" | "docsWrite" | "sheetsWrite" | "slidesWrite">> & { primary?: string };
 let workspace: WorkspaceLike | undefined;
 let multi: MultiWorkspace | undefined;
 let authError: unknown;

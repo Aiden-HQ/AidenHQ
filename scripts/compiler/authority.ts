@@ -68,7 +68,7 @@ export function resolveResource(r: unknown, s: Dict): string[] | "*" | undefined
 const added = (b: unknown, h: unknown) => list(h).map((x) => (isMap(x) ? x.name ?? x.id : x)).filter((x) => !list(b).map((y) => (isMap(y) ? y.name ?? y.id : y)).includes(x));
 
 /** Top-level keys that never hand out authority by themselves (their contents are checked where they can). */
-const PLAIN = new Set(["stages", "journeys", "name", "version", "description", "license", "publisher", "homepage", "kernel", "requires", "provides", "conflicts", "replaces", "data_version", "labels", "company", "departments", "setup", "apps", "events", "checks", "points", "contributes", "prompts", "skills", "jobcaps", "kind", "needs", "sample", "group"]);
+const PLAIN = new Set(["stages", "journeys", "name", "version", "title", "description", "license", "publisher", "homepage", "kernel", "requires", "provides", "conflicts", "replaces", "data_version", "labels", "company", "departments", "setup", "apps", "events", "checks", "points", "contributes", "prompts", "skills", "jobcaps", "kind", "needs", "sample", "group"]);
 const CHECKED = new Set(["facts", "writes", "privileged", "secrets", "generated_secrets", "optional_secrets", "roles", "default_grants", "connections", "services", "agents", "providers", "isolation", "routines", "board_env", "workspaces", "codehost", "check_jobs", "settings", "validate", "subscribes", "calls", "summon", "uses", "web_search"]);
 /** Every top-level module.yaml key the kernel knows; any other is a compile error (module.yaml is strict). */
 export const MANIFEST_KEYS = new Set([...PLAIN, ...CHECKED]);

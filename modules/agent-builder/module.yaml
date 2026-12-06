@@ -1,5 +1,6 @@
 name: agent-builder
-description: "The Agent Architect (designs, builds and improves agents; onboards each on its first work) and the agent templates it starts from."
+title: "Agent Architect"
+description: "Designs, builds and improves your agents, and starts each new one from a ready-made template."
 requires: [ owner-channel, primer ] # the Architect tells the owner through its notify tool; its design reviews are Primer documents
 roles:
   requests: [ kernel.architect, kernel.repo-checkout ]

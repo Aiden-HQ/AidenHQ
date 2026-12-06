@@ -1,5 +1,6 @@
 name: whatsapp
-description: "Your own WhatsApp account as a linked device: every chat in the warehouse (src_whatsapp), Intake triage of what you owe or are asked, agents that read and (reviewed) send as you, and a chat with Aiden in a WhatsApp group of your own. Unofficial: WhatsApp may restrict accounts that use it."
+title: "WhatsApp"
+description: "Your own WhatsApp account as a linked device: every chat is stored and triaged for what you owe or are asked, agents read and (reviewed) send as you, and you can chat with Aiden in a WhatsApp group of your own. Unofficial: WhatsApp may restrict accounts that use it."
 requires:
   - warehouse # src_whatsapp lives in the shared warehouse
   - board # its sign-in and setup flow

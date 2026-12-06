@@ -1,5 +1,6 @@
 name: maintainer
-description: "Watches, triages and fixes the GitHub repos you list (setting maintainer_repos): validates each issue labelled for a fix, hands the fix to an engineer, and sees it through to a merged PR that closes the issue. Behaviour changes, and per repo new-feature requests, wait under needs-decision for your answer: the agent-build label or your comment. Issues only: pull requests are Ship's."
+title: "Maintainer"
+description: "Looks after the GitHub repositories you list: checks each issue labelled for a fix, hands it to an engineer and follows it to a merged pull request. Behaviour changes wait for your answer."
 # The repo list is the github module's setting maintainer_repos (github-mcp reads it), so the Maintainer's tools need it.
 requires:
   - github
