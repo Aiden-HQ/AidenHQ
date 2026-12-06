@@ -19,6 +19,18 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   retired key with the file, line and fix. `bun run test:modules` runs it and the completeness gate
   (`test/gate/modules-complete.test.ts`: every legacy module has a row, ported, owned or retired; `core/modules/defaults.json`
   is the default bundle).
+- `core/modules/<m>/adapter/` is a foreign-runtime adapter: its own package, a member of core's Bun workspace beside `sdk` (one
+  `bun.lock`; `bun run test` and `bun run typecheck` in its folder) and its own image, built by the distro's `release-core.yml` from this `core/` directory as the context
+  (`docker buildx build --file core/modules/<m>/adapter/Dockerfile core`). It depends on `core/sdk` as a workspace package, every write
+  goes through `adapterGuard` ([R:core.adapter-signed-sends]), and it holds only its vendor session: secrets arrive as files under
+  `SECRETS_DIR`. Telegram (TDLib) is the first; its tests run against a scripted TDLib, never the network.
 - A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` and
   local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by
   `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`.
+- The release image and the kernel's lifecycle (phase 7): `Dockerfile` (build context: the repository root; `bun run build:image`) holds the
+  kernel, the module host, the Board web and the launcher entry behind `ENTRYPOINT aidenhq` (`bin/aidenhq.ts`: `kernel`, `migrate`,
+  `schema --packaged`, `prepared`, `open --release <r>`, `ready`, `sandbox-args`, `launcher`). `src/lifecycle/` is the reopen gate (a kernel
+  starts held and opens only when `core_meta.reopened` has a row for its release), the SIGTERM drain and the update review.
+  `release-pins.json` pins the upstream images a release names (`release-core.yml` adds the aidenhq image). `src/updater/` also renders the
+  compose file (`compose.ts`) and runs the host (`host.ts`: dump, restore, pull, up, prune; the kernel's AppArmor and seccomp profiles are
+  in `src/updater/profiles/`). `bun run test:image` builds the image and proves the worker boundary (Linux, AppArmor; CI job `core-image`).

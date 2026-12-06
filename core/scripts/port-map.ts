@@ -616,13 +616,42 @@ function mapSubscribes(L: Obj, f: Findings, out: Obj): void {
   out.subscribes = subs;
 }
 
+// Registry keys the platform now derives (an app's networks) or that were owner settings, not a module's.
+const APP_DROPPED: Record<string, string> = {
+  connects: "the platform puts an app on its own network: a database or source reaches it through its declared database and sources",
+  compose: "an app runs from its image on the launcher's app kind, not a compose file",
+  host: "apps run on this server",
+  internet: "an app's outbound network is the launcher's",
+  auto_deploy: "deploys follow the app's own repository",
+  access: "people's roles are the gate's",
+  share: "sharing is the owner's gate setting, not a module's",
+  panel: "the Board's nav is the owner's",
+  feedback_by: "feedback wakes the owner agent's routine",
+};
+
+function mapApp(a: Obj, at: (string | number)[], f: Findings): Obj {
+  const out: Obj = {};
+  for (const [k, v] of Object.entries(a)) {
+    const why = APP_DROPPED[k];
+    if (why) f.note([...at, k], `${k} is dropped: ${why}`, "nothing to do");
+    else if (k === "untrusted") out.isolation = v === true ? "untrusted" : "trusted";
+    else if (typeof v === "string" && v.includes("${settings.")) out[k] = todo(`${k} names a setting (${v}): write the value, or move the app to a module that knows it`);
+    else out[k] = v;
+  }
+  return out;
+}
+
 function mapMisc(L: Obj, f: Findings, out: Obj): void {
   for (const k of ["journeys", "codehost", "isolation", "summon", "provides", "apps", "kind", "needs", "uses", "web_search", "group", "sample", "labels", "points", "default_grants", "calls"]) {
     if (k === "uses" && isObj(L.uses)) out.uses = coreUses(L.uses, f);
     else if (L[k] !== undefined) out[k] = k === "default_grants" ? list(L[k]).map((g, i) => (isObj(g) ? { ...g, ...(g.when === undefined ? {} : { when: selector(g.when, ["default_grants", i, "when"], f) }), ...(g.unless === undefined ? {} : { unless: selector(g.unless, ["default_grants", i, "unless"], f) }) } : g)) : L[k];
   }
   if (L.journeys !== undefined) f.note(["journeys"], "journeys correlate by subject, head and parent fields now", "add the head and parent field names each journey reads (code host task)");
-  if (L.apps !== undefined) f.note(["apps"], "apps are carried as declared; their code folder moves with the apps platform port", "port the app folder with the apps platform");
+  if (L.apps !== undefined) {
+    f.note(["apps"], "apps are carried as declared; their code folder moves with the apps platform port", "port the app folder with the apps platform");
+    // A malformed list is kept as written, so the schema names it.
+    out.apps = Array.isArray(L.apps) ? L.apps.map((a: unknown, i) => (isObj(a) ? mapApp(a, ["apps", i], f) : a)) : L.apps;
+  }
   for (const k of ["facts", "stages"]) if (L[k] !== undefined) f.note([k], `${k} are retired: Flow's Stages tab is gone`, "journeys carry the grouping");
   if (L.writes !== undefined) f.note(["writes"], `write kinds ${Object.keys(isObj(L.writes) ? L.writes : {}).join(", ")} are retired with the approval-card trust model`, "every write tool declares sends; an AI review covers destructive ones");
   if (L.providers !== undefined && isObj(L.providers)) {

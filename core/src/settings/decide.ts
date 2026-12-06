@@ -176,6 +176,7 @@ export const Subject = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("grant"), agent: AgentId, connection: z.string().regex(NAME) }),
   z.strictObject({ kind: z.literal("schedule"), schedule: z.uuid(), field: z.enum(SCHEDULE_FIELDS) }),
   z.strictObject({ kind: z.literal("module"), module: z.string().regex(NAME) }),
+  z.strictObject({ kind: z.literal("marketplace"), name: z.string().regex(NAME) }),
 ]);
 export type Subject = z.infer<typeof Subject>;
 
@@ -192,6 +193,8 @@ export function subjectKey(s: Subject): string {
       return `schedule:${s.schedule.toLowerCase()}:${s.field}`;
     case "module":
       return `module:${s.module}`;
+    case "marketplace":
+      return `marketplace:${s.name}`;
     default: {
       const never: never = s;
       return never;
@@ -206,6 +209,16 @@ const LocalPin = z.strictObject({
   sha: z.string().regex(/^[0-9a-f]{40}$/),
   digest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
 });
+/** A marketplace the owner saved: its repository and the commit its listings are read at; null removes it. */
+export const MarketplaceValue = z
+  .strictObject({
+    url: z.string().max(300).regex(/^https:\/\/\S/, "an address starting https://").superRefine((u, c) => {
+      const bad = urlProblem(u);
+      if (bad) c.addIssue({ code: "custom", message: bad });
+    }),
+    sha: z.string().regex(/^[0-9a-f]{40}$/),
+  })
+  .nullable();
 /** A module's on/off and, for a third-party or local module, the pinned source it runs. */
 export const ModuleValue = z.strictObject({ on: z.boolean(), source: z.union([Marketplace, LocalPin]).optional() });
 export type ModuleValue = z.infer<typeof ModuleValue>;
@@ -266,6 +279,9 @@ export function classify(c: ClassifyInput, actor: { owner: boolean }): Rating | 
       }
       return r;
     }
+    // A new or moved marketplace changes what can be installed (installing still rates on its own), so it is reviewed.
+    case "marketplace":
+      return c.after !== null && !sameJson(c.before, c.after) ? "authority" : "plain";
     default: {
       const never: never = s;
       return never;

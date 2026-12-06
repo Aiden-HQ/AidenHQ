@@ -82,7 +82,7 @@ cite them) for any change under `core/`.
   write handler goes through the SDK's `adapterGuard`, which claims the effect key in the adapter's own ledger before
   the vendor call, so a replay, a duplicate or a restart never calls the vendor twice and a send cut off mid-call stays
   `unknown`. Adapters hold only the public key and their own session; every call carries the adapter's own bearer.
-  Enforced by: `core/test/restart/signed-send.test.ts`.
+  Enforced by: `core/test/restart/signed-send.test.ts`, and each adapter's `test/signed.test.ts` (over its real server).
 - **[R:core.one-executor]** Every vendor write, whatever its origin, is sent by the module host's one executor. It
   re-reads the write row, recomputes its digest, checks a signing tool's field against the signature recorded at
   intent (`core.writes.signed`), then sends exactly the stored request with the row's own connection and account. Once a
@@ -140,8 +140,15 @@ cite them) for any change under `core/`.
   taken before any history page is read. Enforced by: `core/test/flows/sources-commit.test.ts`,
   `core/test/flows/sources-pass.test.ts`.
 - **[R:core.one-live-consumer]** Each source account has one live consumer, owned by its module, and nothing reads it
-  while its `source_accounts.live` flag is false; reconcile never writes that flag. Enforced by:
-  `core/test/flows/sources-pass.test.ts`.
+  while its `source_accounts.live` flag is false; reconcile never writes that flag. A pushed envelope is acknowledged
+  only after its page commits. Enforced by: `core/test/flows/sources-pass.test.ts`, `core/test/flows/sources-push.test.ts`.
+- **[R:core.routed-before-delivered]** Subscribers read only up to the router's position: no router row means nothing is
+  delivered. Owner fields (`from_owner`, `to_agent`, `entry`) count only from a connection that attests, and readers never
+  see them otherwise; a summoned conversation's lines reach its task, never triage, until a host-marked release hands
+  them back once. A source's events reach module code only through the module that owns the connection or its `calls.as`
+  agent's designated read grant. A module subscriber's effects act with the authority of the logged event they name,
+  never their own; a `reply` speaks as the owner only for an attested owner's event. Enforced by:
+  `core/test/flows/sources-route.test.ts`, `core/test/flows/subscribe.test.ts`.
 - **[R:core.settings-revisions]** A setting, agent field, grant, schedule or module switch changes only through
   `settings` (`save`, `undo`, the owner's save, a module writer tool's `settings.save`, and the `core.change_settings`,
   `core.change_authority` and `core.record_decision` tools for agents). Every save locks each subject's counter in sorted
