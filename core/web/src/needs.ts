@@ -1,38 +1,42 @@
-// Home's Needs you list from the keyboard: J/K move, Enter opens the row's pane, E does the row's main action, S snoozes.
-// Bound on the window only while Home is mounted; Enter, E and S do nothing until J/K or a click picked a row; every key is
-// off while typing, with a modifier, or while focus is in Ask Aiden, a pane, a dialog or the ⌘K palette.
+// Home's Needs you list from the keyboard: J/K move, Enter opens the row's drawer, E does the row's main action, X dismisses,
+// S puts it off until later. Bound on the window only while Home is mounted; the keys do nothing until J/K or a click picked
+// a row; every key is off while typing, with a modifier, or while focus is in Ask Aiden, a drawer, a dialog or the ⌘K palette.
 import { useEffect, useRef, useState } from "react";
-import type { NeedRow } from "./types";
+import type { NeedRow } from "./kernel-home";
 
-/** A wait answered in the pane's form, never by one tap: several questions (answered whole) or one that takes several options. */
-export const formOnly = (row: NeedRow & { kind: "answer" }) => row.questions.length > 1 || !!row.questions[0]?.multi;
+/** A row's key: ids are task ids for most kinds and a decision's id for an approval, so the kind is part of it. */
+export const needKey = (r: NeedRow) => `${r.kind}:${r.id}`;
+/** The id of the row's element on the page. */
+export const needDom = (r: NeedRow) => `need-${r.kind}-${r.id}`;
+/** The row's Later reference: a card is put off by its decision, every other kind by its task. */
+export const laterRef = (r: NeedRow) => (r.kind === "approval" ? `decision:${r.id}` : `task:${r.task.id}`);
 
-/** What E does to a row: approve a card, answer a one-question wait with its first (recommended) option, or mark an open
- * task done; null opens the pane (formOnly). */
-export function doneAction(row: NeedRow): "approve" | { answer: string } | "close" | null {
-  if (row.kind === "approval") return "approve";
-  if (row.kind === "open") return "close";
-  return !formOnly(row) && row.options[0] ? { answer: row.options[0] } : null;
+export type Action = "approve" | "done" | "retry" | "dismiss";
+
+/** What E does to a row: approve a card, mark an open task done, retry failed work; null opens the drawer (an answer is
+ * words, and a delivery is the owner's check). */
+export function doneAction(row: NeedRow): Action | null {
+  return row.kind === "approval" ? (row.decision.decision?.state === "pending" ? "approve" : null) : row.kind === "open" ? "done" : row.kind === "failed" ? "retry" : null;
 }
+/** X closes an open task as cancelled. */
+export const dismissable = (row: NeedRow) => row.kind === "open";
 
 const typing = (el: Element | null) => !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el as HTMLElement).isContentEditable);
-// A menu portaled to the page (a row's Later, Move or Merge) is its own layer: its keys belong to it, never to Home's rows.
-// It is tested by its presence, not only by focus: a click on its heading or blank space can leave focus on the body with the
-// menu still open.
+// A menu portaled to the page (a row's Later) is its own layer: its keys belong to it, never to Home's rows. It is tested by
+// its presence, not only by focus: a click on its heading or blank space can leave focus on the body with the menu still open.
 const AWAY = "#ask-aiden, .ui-detail, dialog[open], .palette, .drawer-backdrop, .menu.popover";
 const LAYER = "dialog[open], .palette, .drawer-backdrop, .menu.popover";
 const CONTROL = "button, a[href], summary, [role=button], [role=link]";
 
+type Opts = { open: (r: NeedRow) => void; done: (r: NeedRow) => void; dismiss: (r: NeedRow) => void; later: (r: NeedRow) => void };
+
 /** `on`: Home is the page in front (an overlay over it, a task or a run, takes the keys). */
-export function useNeedsKeys(rows: NeedRow[], opts: { open: (id: string) => void; done: (row: NeedRow) => void; snooze: (row: NeedRow) => void }, on = true): { at: string | null; setAt: (id: string | null) => void } {
-  // A pick is a row and the wait it showed: a follow-up question on the same task is a different row, never picked for the owner.
-  const [pick, setPick] = useState<{ id: string; wait?: string } | null>(null);
-  const waitOf = (r: NeedRow) => (r.kind === "answer" ? r.waitSince : undefined);
-  const at = pick && rows.some((r) => r.id === pick.id && waitOf(r) === pick.wait) ? pick.id : null;
+export function useNeedsKeys(rows: NeedRow[], opts: Opts, on = true): { at: string | null; setAt: (key: string | null) => void } {
+  const [pick, setPick] = useState<string | null>(null);
+  const at = pick && rows.some((r) => needKey(r) === pick) ? pick : null;
   const ref = useRef({ rows, opts, at, on });
   ref.current = { rows, opts, at, on };
-  const setAt = (id: string | null) => setPick(id ? { id, wait: ((r) => (r ? waitOf(r) : undefined))(ref.current.rows.find((x) => x.id === id)) } : null);
-  // The picked row left the list (answered elsewhere, snoozed, or its wait changed): nothing is picked.
+  // The picked row left the list (answered elsewhere, put off): nothing is picked.
   useEffect(() => {
     if (pick && !at) setPick(null);
   }, [pick, at]);
@@ -42,26 +46,27 @@ export function useNeedsKeys(rows: NeedRow[], opts: { open: (id: string) => void
       if ((document.activeElement as HTMLElement | null)?.closest(AWAY) || document.querySelector(LAYER)) return;
       const { rows, opts, at, on } = ref.current;
       if (!on) return;
-      const i = rows.findIndex((r) => r.id === at);
+      const i = rows.findIndex((r) => needKey(r) === at);
       const k = e.key.toLowerCase();
       if (k === "j" || k === "k") {
         e.preventDefault();
         const next = rows[i < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, i + (k === "j" ? 1 : -1)))];
         if (!next) return;
-        setAt(next.id);
-        requestAnimationFrame(() => document.getElementById(`need-${next.id}`)?.scrollIntoView?.({ block: "nearest" }));
+        setPick(needKey(next));
+        requestAnimationFrame(() => document.getElementById(needDom(next))?.scrollIntoView?.({ block: "nearest" }));
         return;
       }
       const row = rows[i];
       if (!row) return;
       // A focused button or link keeps its own Enter.
       if (e.key === "Enter" && (e.target as Element | null)?.closest?.(CONTROL)) return;
-      if (e.key === "Enter") return e.preventDefault(), opts.open(row.id);
+      if (e.key === "Enter") return e.preventDefault(), opts.open(row);
       if (k === "e") return e.preventDefault(), opts.done(row);
-      if (k === "s") return e.preventDefault(), opts.snooze(row);
+      if (k === "x" && dismissable(row)) return e.preventDefault(), opts.dismiss(row);
+      if (k === "s") return e.preventDefault(), opts.later(row);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  return { at, setAt };
+  return { at, setAt: setPick };
 }

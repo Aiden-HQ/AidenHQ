@@ -1,6 +1,7 @@
 // The board's cached reads (cache.ts): one place names each route's cache key and whether it may be kept on the device,
 // so a page and the tab that prefetches it share the same entry.
 import { accountsApi, api } from "./api";
+import { homeApi } from "./kernel-home";
 import { adoptStoredAccount, load, prefetch, useCached, type Persist } from "./cache";
 import { chatListForDevice } from "./conversation";
 
@@ -25,13 +26,9 @@ export interface Query<T> {
 }
 const q = <T,>(key: string, fetch: () => Promise<T>, persist: Persist = true): Query<T> => ({ key, fetch, persist });
 
-/** Home's since window for this visit (its first response's `since_from`): refetches during the visit keep it, so the
- * block never empties while the owner reads it. Home sets it and clears it on leaving; the badge's polls send none. */
-export const homeFrom = { value: undefined as string | undefined };
-
 export const QUERIES = {
   // The one Home entry: Home, the top bar's badge and the notifications read it (one event, one server build). Memory only.
-  home: q("home", () => api.home(homeFrom.value), false),
+  home: q("home", homeApi.read, false),
   roster: q("agents.roster", api.roster),
   agents: q("agents", api.agents),
   apps: q("apps", api.apps),
