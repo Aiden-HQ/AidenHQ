@@ -107,6 +107,14 @@ export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): 
         signal: x.signal,
       });
     },
+    embed(model, texts, x) {
+      return fetch(`${upstream}/embeddings`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${key()}` },
+        body: JSON.stringify({ model, input: texts, provider: { zdr: true, ignore: [...IGNORED_UPSTREAMS] } }),
+        signal: x.signal,
+      });
+    },
     async trueUp(gen) {
       const k = key();
       if (!k) return undefined;

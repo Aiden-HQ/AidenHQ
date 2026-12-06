@@ -45,11 +45,14 @@ export type ModelErrorKind = z.infer<typeof ModelErrorKind>;
 export class ModelError extends Error {
   readonly kind: ModelErrorKind;
   readonly resetAt: string | undefined;
-  constructor(kind: ModelErrorKind, message: string, resetAt?: string) {
+  // Proven never to have reached the vendor (no provider, a refused connection, a refusal with no generation), so it cost nothing.
+  readonly unsent: boolean;
+  constructor(kind: ModelErrorKind, message: string, resetAt?: string, unsent = false) {
     super(message);
     this.name = "ModelError";
     this.kind = kind;
     this.resetAt = resetAt;
+    this.unsent = unsent;
   }
 }
 
@@ -66,6 +69,8 @@ export type Provider = {
   prices(): Promise<CatalogModel[]>;
   send(body: RequestBody, x: { signal: AbortSignal; affinity: string }): Promise<Response>;
   trueUp?(gen: string): Promise<number | undefined>;
+  /** Embeds texts with the one embedding model; absent on a provider that serves none. */
+  embed?(model: string, texts: string[], x: { signal: AbortSignal }): Promise<Response>;
   classify(status: number, text: string): Classified;
   /** False when the vendor refuses an output bound: the whole ceiling is reserved. */
   boundsOutput: boolean;

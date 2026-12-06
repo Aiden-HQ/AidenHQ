@@ -3,3 +3,5 @@ export { boardEventOf, sseRoutes, startHub, type BoardEvent, type StreamBus } fr
 export { authRoutes, type AuthDeps } from "./auth-routes.ts";
 export { DEVICE_HEADER, SECURITY_HEADERS, serveBoard, type Gate } from "./http.ts";
 export { boardListen, mountBoard, type BoardMountDeps } from "./serve.ts";
+export { buildDoc, indexTask, queryVector, search, searchTasks, startSearchIndexer, type Embedded, type SearchPorts, type SearchRow } from "./search.ts";
+export { SearchResult } from "./contract.ts";

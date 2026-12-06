@@ -24,4 +24,9 @@ export const Decided = z.object({ id: z.string(), state: z.enum(["approved", "re
 export const ConsentInput = z.object({ accept: z.boolean(), oauth_query: z.string() });
 
 
+// --- Task search (Task 5) ---
+
+export const SearchHit = z.object({ id: z.string(), identifier: z.string(), title: z.string(), status: z.string() });
+export const SearchResult = z.object({ rows: z.array(SearchHit), semantic: z.boolean() });
+
 export const Ok = z.object({ ok: z.literal(true) });
