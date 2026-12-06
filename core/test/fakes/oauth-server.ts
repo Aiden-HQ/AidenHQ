@@ -36,7 +36,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean } = {}) {
         case "/.well-known/oauth-authorization-server":
         case "/.well-known/openid-configuration":
           if (Boolean(o.openid) !== (url.pathname === "/.well-known/openid-configuration")) return new Response("<html>app</html>", { headers: { "content-type": "text/html" } });
-          return json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`, device_authorization_endpoint: `${base}/device`, scopes_supported: ["read", "write", "offline_access"], response_types_supported: ["code"] });
+          return json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`, device_authorization_endpoint: `${base}/device`, scopes_supported: ["read", "write", "offline_access"], response_types_supported: ["code"], ...(o.openid ? { jwks_uri: `${base}/jwks`, subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"] } : {}) });
         case "/register": {
           stats.register += 1;
           const b: unknown = await req.json();

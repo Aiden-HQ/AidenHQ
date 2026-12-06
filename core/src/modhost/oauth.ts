@@ -9,8 +9,9 @@ import {
   startAuthorization,
 } from "@modelcontextprotocol/sdk/client/auth.js";
 import { OAuthError, ServerError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
-import { OAuthMetadataSchema, OAuthTokensSchema, type AuthorizationServerMetadata, type OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
+import { OAuthMetadataSchema, OAuthTokensSchema, OpenIdProviderDiscoveryMetadataSchema, type AuthorizationServerMetadata, type OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { NetPolicy } from "./netpolicy.ts";
 
@@ -83,8 +84,9 @@ function policyFetch(net: NetPolicy, seen?: (status: number) => void): FetchLike
 // The vendor's words for a failed call: a standard OAuth error code and its description, else only the status. The
 // SDK's `server_error` also carries an unparsed body in its message, and that never reaches the owner.
 function vendorWords(err: unknown, status: number): string {
-  if (err instanceof OAuthError && !(err instanceof ServerError)) return `${err.errorCode}${err.message ? `: ${err.message}` : ""}`.slice(0, 200);
-  if (err instanceof OAuthError || err instanceof z.ZodError) return status ? `it answered ${status}` : "its answer was not a valid OAuth answer";
+  if (err instanceof ServerError) return `it answered ${status}`;
+  if (err instanceof OAuthError) return `${err.errorCode}${err.message ? `: ${err.message}` : ""}`.slice(0, 200);
+  if (err instanceof SyntaxError || (err instanceof Error && err.name === "ZodError")) return "its answer was not a valid OAuth answer";
   return (err instanceof Error ? err.message : String(err)).slice(0, 200);
 }
 
@@ -147,22 +149,26 @@ export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Reco
     resourceScopes = found.r.scopes_supported;
   }
   // The SDK's RFC 8414 and OpenID candidates, then the origin's RFC 8414 document for a path issuer. A candidate that
-  // fails or isn't metadata (a catch-all page) is a miss; the loose schema keeps the device endpoint OpenID adds.
+  // fails or isn't valid metadata of its kind (a catch-all page) is a miss. The device endpoint is read from the same
+  // document, since the SDK's OpenID schema drops it.
   const is = new URL(issuer);
-  const candidates = [...buildDiscoveryUrls(issuer).map((c) => c.url), ...(is.pathname.replace(/\/$/, "") ? [new URL("/.well-known/oauth-authorization-server", is.origin)] : [])];
-  let metadata: z.infer<typeof OAuthMetadataSchema> | undefined;
-  for (const u of candidates) {
-    const r = await fetchFn(u, { headers: { accept: "application/json" } }).catch(() => undefined);
-    const m = r?.ok ? OAuthMetadataSchema.safeParse(await r.json().catch(() => undefined)) : undefined;
-    if (!m?.success) continue;
+  const root = new URL("/.well-known/oauth-authorization-server", is.origin);
+  const candidates = [...buildDiscoveryUrls(issuer), ...(is.pathname.replace(/\/$/, "") ? [{ url: root, type: "oauth" as const }] : [])];
+  let metadata: AuthorizationServerMetadata | undefined;
+  let device: string | undefined;
+  for (const c of candidates) {
+    const r = await fetchFn(c.url, { headers: { accept: "application/json", "mcp-protocol-version": LATEST_PROTOCOL_VERSION } }).catch(() => undefined);
+    const raw: unknown = r?.ok ? await r.json().catch(() => undefined) : undefined;
+    const m = (c.type === "oauth" ? OAuthMetadataSchema : OpenIdProviderDiscoveryMetadataSchema).safeParse(raw);
+    if (!m.success) continue;
     metadata = m.data;
+    device = str(Obj.safeParse(raw).data?.device_authorization_endpoint);
     break;
   }
   if (!metadata) throw new SignInError(`couldn't find the sign-in server for ${o.mcpUrl}`);
   // RFC 8414 §3.3: the metadata names the issuer it was asked for, and every endpoint is https.
   if (!sameIssuer(metadata.issuer, issuer)) throw new SignInError(`the sign-in server doesn't name its issuer ${issuer.slice(0, 100)}`);
   const registration = metadata.registration_endpoint;
-  const device = str(metadata.device_authorization_endpoint);
   for (const e of [metadata.authorization_endpoint, metadata.token_endpoint, ...(registration ? [registration] : []), ...(device ? [device] : [])]) if (!secureUrl(d.net, e)) throw new SignInError(`sign-in endpoints must be https (got ${e.slice(0, 100)})`);
   const offered = metadata.scopes_supported ?? [];
   return {
