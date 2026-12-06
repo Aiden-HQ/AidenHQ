@@ -53,6 +53,12 @@ const setting: SubjectKind = {
     const row = await one(tx, "select value from core.settings where workspace_id = $1 and key = $2", [ws, s.key]);
     return row ? { value: row.value } : { value: ctx.catalog.decl(s.key)?.decl.default ?? null };
   },
+  // A plan provider that isn't signed in can't run the agents: choosing it is refused.
+  async check(tx, ws, s, after) {
+    if (s.kind !== "setting" || s.key !== "model_provider" || (after !== "chatgpt" && after !== "claude")) return undefined;
+    const row = await one(tx, "select status from core.connections where workspace_id = $1 and name = $2", [ws, after]);
+    return row?.status === "connected" ? undefined : refuse("not_connected", `sign in to ${after === "chatgpt" ? "ChatGPT" : "Claude"} first: it isn't connected`);
+  },
   async write(tx, ws, s, v) {
     if (s.kind !== "setting") return;
     if (v === null) await tx.query("delete from core.settings where workspace_id = $1 and key = $2", [ws, s.key]);
@@ -191,6 +197,14 @@ const schedule: SubjectKind = {
   },
 };
 
+const Tier = z.enum(["official", "local", "third-party"]);
+/** A module's tier as its `core.modules` row records it (phase 3a's table), for a module the registry hasn't loaded. */
+export async function rowTier(tx: Tx, ws: WorkspaceId, name: string) {
+  if (!(await one(tx, "select to_regclass('core.modules') is not null as ok", []))?.ok) return undefined;
+  const t = Tier.safeParse((await one(tx, "select tier from core.modules where workspace_id = $1 and name = $2", [ws, name]))?.tier);
+  return t.success ? t.data : undefined;
+}
+
 const module: SubjectKind = {
   stored: "home",
   blank: () => ({ value: { on: false } }),
@@ -201,11 +215,12 @@ const module: SubjectKind = {
     return row ? { value: ModuleValue.parse({ on: row.enabled, ...(row.source ? { source: row.source } : {}) }) } : undefined;
   },
   // The source form follows the tier: a marketplace pin for third-party code, an instance-repo pin for a local module.
-  async check(_tx, ws, s, after, ctx) {
+  async check(tx, ws, s, after, ctx) {
     if (s.kind !== "module") return undefined;
     const v = ModuleValue.parse(after);
     if (!v.on && !v.source) return undefined;
-    const tier = ctx.ports.modules(ws).find((m) => m.name === s.module)?.tier;
+    // A module installed but not yet loaded is known only by its row.
+    const tier = ctx.ports.modules(ws).find((m) => m.name === s.module)?.tier ?? (await rowTier(tx, ws, s.module));
     if (!v.source) return tier === "third-party" ? refuse("invalid", `${s.module} is third-party: it runs only at a pinned marketplace source`) : undefined;
     const want = tier === "third-party" ? "marketplace" : tier === "local" ? "repo" : undefined;
     if (!want || !(want in v.source)) return refuse("invalid", `${s.module} is ${tier ?? "unknown"}: its source is ${want === "marketplace" ? "{ marketplace, sha }" : want === "repo" ? "{ repo, path, sha, digest }" : "not pinned"}`);
