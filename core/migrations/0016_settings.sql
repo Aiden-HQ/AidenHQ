@@ -51,6 +51,12 @@ create table core.revision_changes (
 );
 create index revision_changes_subject on core.revision_changes (workspace_id, subject_key, rev);
 
+-- Module on/off and the pinned source of a third-party or local module (the `module` subject). Every loaded module runs
+-- today, so existing rows start on.
+alter table core.modules
+  add column enabled boolean not null default true,
+  add column source jsonb;
+
 -- Subject fields phase 3a may add first, with the same definitions.
 alter table core.agents add column if not exists rules text;
 alter table core.schedules

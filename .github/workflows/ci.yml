@@ -137,7 +137,7 @@ jobs:
     needs: checks
     if: contains(needs.checks.outputs.suites, '"name":"core"')
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 8
     permissions:
       contents: read
     steps:
@@ -149,6 +149,12 @@ jobs:
         with:
           cache: core-pg
       - run: docker compose -f core/compose.dev.yaml up -d --wait
+      # The module sandbox tests fail, never skip, on Linux without bubblewrap. Hosted Ubuntu restricts unprivileged user
+      # namespaces through AppArmor, so bwrap gets a profile that lets it create them.
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends bubblewrap
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
       - run: cd core && bun install --frozen-lockfile --ignore-scripts && bun run test && bun run test:restart
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres

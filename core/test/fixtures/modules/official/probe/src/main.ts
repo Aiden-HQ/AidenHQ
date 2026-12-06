@@ -1,0 +1,30 @@
+import { defineModule, type HostApi } from "@aidenhq/core-sdk";
+
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+// Runs each step and records its result or its error, so a test sees what the kernel allowed.
+async function run(input: unknown, ctx: HostApi) {
+  const steps = isMap(input) && Array.isArray(input.steps) ? input.steps.filter(isMap) : [];
+  const out: unknown[] = [];
+  for (const s of steps) {
+    try {
+      if (typeof s.sleep === "number") await Bun.sleep(s.sleep);
+      else if (Array.isArray(s.tx)) {
+        const stmts = s.tx.filter(isMap);
+        out.push(await ctx.db.tx(async (q) => {
+          for (const t of stmts) await q.query(String(t.sql), Array.isArray(t.params) ? t.params : []);
+          return "committed";
+        }));
+      } else if (s.wait === "abort") out.push(await new Promise((r) => ctx.call.signal.addEventListener("abort", () => r("aborted"))));
+      else out.push({ ok: await ctx.host(String(s.fn), s.args ?? {}) });
+    } catch (err) {
+      out.push({ error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return out;
+}
+
+export default defineModule({
+  tools: { probe: { run, peek: (input) => ({ peeked: input }), hidden: () => "hidden", guarded: () => "guarded", forward: () => "forwarded" } },
+  hooks: { args: run },
+});

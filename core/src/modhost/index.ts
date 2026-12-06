@@ -1,0 +1,280 @@
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { z } from "zod";
+import { append } from "../events/index.ts";
+import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
+import { authorize, authorizeAgent, holds, type LimitsOf } from "../policy/index.ts";
+import type { Store } from "../store/index.ts";
+import type { ReviewHook, ToolPorts, ToolResult } from "../writes/index.ts";
+import { credentialStore, type CredentialStore } from "./credentials.ts";
+import { hostFns, type Credentials } from "./host-api.ts";
+import { modDb, type Vault } from "./moddb.ts";
+import { netPolicy, type NetPolicy } from "./netpolicy.ts";
+import { loadModules, type ModuleDirs, type Registry } from "./registry.ts";
+import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
+import { signins, type Signin } from "./signin.ts";
+import { HostRefused, opNamespaces, startWorkers, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
+
+export { adapterClient, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts } from "./adapter-client.ts";
+export type { Credential, CredentialStore } from "./credentials.ts";
+export { hostMatches, type Credentials } from "./host-api.ts";
+export type { Vault } from "./moddb.ts";
+export { netPolicy, type NetPolicy } from "./netpolicy.ts";
+export { publishModule, type LoadedModule, type ModuleDirs, type Registry } from "./registry.ts";
+export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
+export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
+export { mountSignin, type Signin } from "./signin.ts";
+export { HostRefused, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
+
+export type ModuleHostOpts = {
+  ws: WorkspaceId;
+  dirs: ModuleDirs;
+  runDir: string;
+  vault: Vault;
+  // Defaults: the platform's sandbox, the kernel's credential store, the public-internet net policy.
+  sandbox?: Sandbox | { unavailable: string };
+  credentials?: Credentials;
+  // The board's https address, if it has one: where a sign-in's vendor may return (route.ts).
+  board?: string;
+  net?: NetPolicy;
+  livenessMs?: number;
+  // Delivers an owner notice once it is recorded (Task 11 binds the owner's channels).
+  deliver?(ws: WorkspaceId, n: { text: string; urgency: string; task: string }): Promise<void>;
+};
+export type ModuleHost = {
+  registry: Registry;
+  // The modules loaded now (their core.modules rows in state 'loaded'), sorted: the context's `modules()` port.
+  loaded(): string[];
+  workers: Workers;
+  tools: ToolPorts;
+  credentials: CredentialStore;
+  signin: Signin;
+  // The runtime's review hook, with each destructive tool's declared `review` applied first.
+  review(inner: ReviewHook): ReviewHook;
+  registerHostFn(name: string, args: z.ZodType, run: (call: LiveCall, args: unknown) => Promise<unknown>, declared: HostFn["declared"]): void;
+  registerOpNamespace(prefix: string, rest: z.ZodType): void;
+  stop(): Promise<void>;
+};
+
+const TOOL_MS = 60_000;
+const HUNG_KILLS = 3;
+const SDK = new URL("../../sdk/src/", import.meta.url);
+
+// A vault directory of files, one per secret, written in place: containers bind-mount each file, so a rename would
+// leave them holding the old one.
+export function fileVault(dir: string): Vault {
+  const path = (name: string) => {
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(name) || name.split("/").includes("..")) throw new Error(`bad secret name ${name}`);
+    return join(dir, name);
+  };
+  return {
+    get(name) {
+      const p = path(name);
+      return existsSync(p) ? readFileSync(p, "utf8").trim() : undefined;
+    },
+    put(name, value) {
+      const p = path(name);
+      mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
+      const fd = openSync(p, "w", 0o600);
+      try {
+        writeSync(fd, value);
+      } finally {
+        closeSync(fd);
+      }
+    },
+    remove(name) {
+      rmSync(path(name), { force: true });
+    },
+  };
+}
+
+// The SDK and the worker's main file, built once per start: every module bundle resolves the SDK to this file.
+async function buildLib(runDir: string): Promise<{ lib: string; sdk: string }> {
+  const lib = join(runDir, "lib");
+  mkdirSync(lib, { recursive: true });
+  for (const [entry, out] of [["index.ts", "sdk.js"], ["main.ts", "main.js"]] as const) {
+    const r = await Bun.build({ entrypoints: [new URL(entry, SDK).pathname], target: "bun", format: "esm" });
+    const file = r.outputs[0];
+    if (!r.success || !file) throw new Error(`modhost: building the SDK's ${entry} failed: ${r.logs.map((l) => l.message).join("; ")}`);
+    await Bun.write(join(lib, out), file);
+  }
+  return { lib, sdk: join(lib, "sdk.js") };
+}
+
+const toolResult = (r: InvokeResult): ToolResult => ("ok" in r ? { kind: "ok", result: r.value } : r.error === "refused" ? { kind: "refused", code: "refused", why: r.why } : { kind: "failed", error: r.why });
+
+// The board's https address: an http one would hand an https-only vendor a plain callback, so it is refused.
+function httpsBoard(board: string): URL {
+  const u = new URL(board);
+  if (u.protocol !== "https:") throw new Error(`modhost: the board address ${u.origin} is not https; leave it unset where the board has no https address`);
+  return u;
+}
+
+type HostWiring = { databaseUrl: string; admin(): Store; limits: LimitsOf; mint(worker: string, gen: number): string; verify(token: string): { worker: string; gen: number } | undefined };
+
+export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiring): Promise<ModuleHost> {
+  mkdirSync(o.runDir, { recursive: true, mode: 0o700 });
+  const sandbox = o.sandbox ?? (() => {
+    const s = detectSandbox();
+    return "sandbox" in s ? s.sandbox : s;
+  })();
+  const { lib, sdk } = await buildLib(o.runDir);
+  const db = modDb({ databaseUrl: o.databaseUrl, admin: o.admin, store, ws: o.ws, vault: o.vault });
+  const registry = await loadModules(store, o.ws, o.dirs, {
+    bundles: { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname },
+    sandbox,
+    prepare: (m) => db.provision(m),
+  });
+  const fns = new Map<string, HostFn>();
+  const ops = opNamespaces();
+  const ownerConn = (c: string) => registry.ownerOf(c);
+  const timeoutOf = (connection: string) => (ownerConn(connection)?.manifest.connections?.[connection]?.timeout_s ?? TOOL_MS / 1000) * 1000;
+
+  // A read of a connection's tool: a module's own `worker` tools run in its worker as the attempt; vendor transports
+  // join with the MCP client and HTTP transport (Task 7).
+  const readTool = async (ref: AttemptRef | undefined, c: { connection: string; tool: string; args: unknown }, parent?: LiveCall): Promise<ToolResult> => {
+    if (ref && ref.ws !== o.ws) return { kind: "refused", code: "other_workspace", why: "this module host serves another workspace" };
+    const m = ownerConn(c.connection);
+    const conn = m?.manifest.connections?.[c.connection];
+    if (!m || !conn) return { kind: "refused", code: "unknown_connection", why: `no loaded module declares ${c.connection}` };
+    if (conn.transport.kind !== "worker") return { kind: "refused", code: "not_wired", why: `${conn.transport.kind} connections are read through the kernel's client (Task 7)` };
+    // A tool module code calls lives within its caller's call: never started after it, never past its deadline.
+    if (parent && (parent.ended || Date.now() >= parent.deadline)) return { kind: "refused", code: "cancelled", why: "the calling module's call ended" };
+    const ms = parent ? Math.min(timeoutOf(c.connection), parent.deadline - Date.now()) : timeoutOf(c.connection);
+    // The child is cancelled the moment its caller ends, however it ends.
+    const stop = new AbortController();
+    const hook = () => stop.abort();
+    parent?.cleanup.push(hook);
+    try {
+      return toolResult(await workers.invoke(m.name, `tool:${c.connection}.${c.tool}`, c.args, ms, { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: "default" }, signal: stop.signal }));
+    } finally {
+      const i = parent?.cleanup.indexOf(hook) ?? -1;
+      if (i >= 0) parent?.cleanup.splice(i, 1);
+    }
+  };
+
+  // Module code calling a connection's tool: as the attempt the call carries, through `authorize`; with none, as the
+  // module's `calls.as` agent. Reads run at once; a write from module code inside an attempt lands with the write arms
+  // (Task 7), and outside one it is a returned call effect (phase 4), never an inline send.
+  const callTool = async (call: LiveCall, c: { connection: string; tool: string; args: unknown }): Promise<unknown> => {
+    const ref = call.ref;
+    if (ref) {
+      const v = await store.tx(async (tx) => authorize(tx, ref, c, await o.limits(tx, ref.ws)));
+      if (v.kind === "refused") return v;
+      if (v.access !== "read") return { kind: "refused", code: "not_wired", why: "a write from module code inside an attempt runs through the write arms (Task 7)" };
+      const r = await readTool(ref, c, call);
+      const after = await store.tx(async (tx) => authorize(tx, ref, c, await o.limits(tx, ref.ws)));
+      return after.kind === "refused" ? after : r;
+    }
+    const as = call.module.manifest.calls?.as;
+    if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
+    const v = await store.tx(async (tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", await o.limits(tx, o.ws)));
+    if (v.kind === "refused") return v;
+    if (v.access !== "read") return { kind: "refused", code: "returned_effect", why: "outside an attempt a module files writes as returned call effects, never inline" };
+    const r = await readTool(undefined, c, call);
+    // A grant revoked or an agent disabled while the read ran withholds its data.
+    const after = await store.tx(async (tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", await o.limits(tx, o.ws)));
+    return after.kind === "refused" ? after : r;
+  };
+
+  const notify = async (ref: AttemptRef, n: { text: string; urgency: "low" | "normal" | "high"; module: string }) => {
+    const key = `${ref.attempt}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+    // Recorded only while the attempt still holds its task, in the same transaction, and delivered only if recorded.
+    const held = await store.tx(async (tx) => {
+      if (!(await holds(tx, ref))) return false;
+      await append(tx, ref.ws, { source: n.module, sourceId: `notice:${key}`, kind: "notice.owner", actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, taskId: ref.task, body: { text: n.text, urgency: n.urgency } });
+      return true;
+    });
+    if (!held) throw new HostRefused("this attempt no longer holds its task");
+    await o.deliver?.(ref.ws, { text: n.text, urgency: n.urgency, task: ref.task });
+  };
+
+  const net = o.net ?? netPolicy();
+  const credentials = credentialStore({ store, ws: o.ws, vault: o.vault, registry, net });
+  for (const [k, f] of hostFns({
+    store,
+    ws: o.ws,
+    registry,
+    db,
+    vault: o.vault,
+    net,
+    credentials: o.credentials ?? credentials,
+    notify,
+    callTool,
+  })) fns.set(k, f);
+
+  // Where the sandbox can't start, the registry refused every module with code, so no worker is spawned at all.
+  const workers = startWorkers({
+    registry,
+    runDir: o.runDir,
+    lib,
+    sandbox: "unavailable" in sandbox ? devSandbox() : sandbox,
+    livenessMs: o.livenessMs ?? 5_000,
+    mint: o.mint,
+    verify: o.verify,
+    hostFns: fns,
+    ops,
+    hung: (module, kills) => {
+      if (kills < HUNG_KILLS) return;
+      void store.pool
+        .query("update core.connections set status = 'problem', problem = 'keeps hanging' where workspace_id = $1 and module = $2 and status <> 'disabled'", [o.ws, module])
+        .catch((err: unknown) => console.error("modhost: recording a hanging module failed", err));
+    },
+  });
+
+  // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
+  // since its rows were written serves nothing.
+  const tools: ToolPorts = {
+    prepare: async (_ref, c) => {
+      if (c.ws !== o.ws) return { kind: "refused", code: "other_workspace", why: "this module host serves another workspace" };
+      if (!ownerConn(c.connection)) return { kind: "refused", code: "unavailable", why: `no loaded module serves ${c.connection}` };
+      return { args: c.args };
+    },
+    read: (ref, c) => readTool(ref, c),
+  };
+
+  const signin = signins({
+    store,
+    ws: o.ws,
+    vault: o.vault,
+    registry,
+    net,
+    creds: credentials,
+    ...(o.board ? { board: httpsBoard(o.board) } : {}),
+    probe: (connection, tool, args) => readTool(undefined, { connection, tool, args }),
+  });
+
+  return {
+    registry,
+    loaded: () => [...registry.modules.keys()].sort(),
+    workers,
+    tools,
+    credentials,
+    signin,
+    review: (inner) => async (r) => {
+      // This host's workspace only; a write it can't find there goes to the owner, the strictest rule.
+      const { rows } = await store.pool.query(
+        "select t.review from core.writes w join core.tools t on t.workspace_id = w.workspace_id and t.connection = w.connection and t.tool = w.tool where w.workspace_id = $1 and w.id = $2",
+        [o.ws, r.write.id],
+      );
+      const review = z.enum(["ai", "owner", "none"]).catch("owner").parse(rows[0]?.review);
+      if (review === "owner") return { decision: "escalate", reason: "this tool always goes to the owner" };
+      if (review === "none") return { decision: "approve", reason: "this tool is declared to need no review" };
+      return inner(r);
+    },
+    registerHostFn(name, args, run, declared) {
+      if (fns.has(name)) throw new Error(`host function ${name} is already registered`);
+      fns.set(name, { args, declared, run });
+    },
+    registerOpNamespace(prefix, rest) {
+      if (ops.has(prefix)) throw new Error(`op namespace ${prefix} is already registered`);
+      ops.set(prefix, rest);
+    },
+    async stop() {
+      signin.stop();
+      await workers.stop();
+      await db.close();
+    },
+  };
+}
+

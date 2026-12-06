@@ -1,4 +1,4 @@
-# ADR 0016: Settings authority and autonomy ride the write record
+# ADR 0018: Settings authority and autonomy ride the write record
 
 Status: accepted (2026-12-06)
 

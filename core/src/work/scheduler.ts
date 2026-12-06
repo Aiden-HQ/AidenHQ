@@ -14,7 +14,8 @@ const Orphan = Key.extend({ live_run: AttemptId });
 const RunRow = z.object({ fence: z.number(), authority: Authority });
 const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: z.object({ title: z.string(), body: z.string().default("") }), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable() });
 
-export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: number; owner?: Store; reconcile?: () => Promise<void> } = {}) {
+// `due` adds another module's due pass to this one loop (the source runner's spawns), and `retain` its hourly retention.
+export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: number; owner?: Store; reconcile?: () => Promise<void>; due?: () => Promise<void>; retain?: () => Promise<void> } = {}) {
   const inWs = <T>(ws: WorkspaceId, fn: (w: W) => Promise<T>) => store.tx((tx) => fn({ ...deps, tx, ws }));
   let lastRetention = 0;
   let lastReconcile = 0;
@@ -119,6 +120,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
         );
       });
     }
+    if (o.retain) await o.retain();
     await store.pool.query("select * from absurd.cleanup_all_queues()");
     if (o.owner) await partitionUpkeep(o.owner);
   };
@@ -128,6 +130,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     async () => {
       await due();
       await schedules();
+      if (o.due) await o.due();
       // Reconciliation waits on vendors, so it runs beside the pass: a slow vendor never holds up due work or routines.
       if (o.reconcile && !reconciling && Date.now() - lastReconcile >= 60_000) {
         lastReconcile = Date.now();

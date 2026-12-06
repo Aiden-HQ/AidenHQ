@@ -36,3 +36,36 @@ export function agentTokens(key: string) {
     },
   };
 }
+
+const CAP = "ahqm_";
+const CapClaim = z.object({ worker: z.string().min(1), gen: z.number().int().nonnegative() });
+export type CapClaims = z.infer<typeof CapClaim>;
+
+// A module worker's capability token, minted at each worker start: it names the worker and its generation, and the MAC
+// covers the prefix too, so it never verifies as an agent token or the other way round. The module host refuses any
+// generation but the worker's current one.
+export function capTokens(key: string) {
+  if (key.length < 32) throw new Error("agent_token_key must be at least 32 characters");
+  const sign = (body: string) => createHmac("sha256", key).update(`${CAP}${body}`).digest("base64url");
+  return {
+    mint(worker: string, gen: number): string {
+      const body = Buffer.from(JSON.stringify({ worker, gen })).toString("base64url");
+      return `${CAP}${body}.${sign(body)}`;
+    },
+    verify(token: string): CapClaims | undefined {
+      if (!token.startsWith(CAP)) return undefined;
+      const [body, mac, extra] = token.slice(CAP.length).split(".");
+      if (!body || !mac || extra !== undefined) return undefined;
+      const want = Buffer.from(sign(body));
+      const got = Buffer.from(mac);
+      if (got.length !== want.length || !timingSafeEqual(got, want)) return undefined;
+      try {
+        const claim = CapClaim.safeParse(JSON.parse(Buffer.from(body, "base64url").toString("utf8")));
+        return claim.success ? claim.data : undefined;
+      } catch {
+        // ignore: a body that is not JSON was never minted here.
+        return undefined;
+      }
+    },
+  };
+}

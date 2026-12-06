@@ -1,0 +1,3 @@
+name: library
+title: library
+description: A local module of the instance repo (frozen stub for the completeness gate).

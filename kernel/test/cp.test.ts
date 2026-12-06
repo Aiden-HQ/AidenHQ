@@ -46,7 +46,7 @@ async function setup(t, { projects } = {}) {
     [FORM]: { id: FORM, identifier: "WOR-14", status: "todo", assigneeAgentId: null, assigneeUserId: "u-owner", createdByUserId: "u-owner", companyId: "co", parentId: null },
   });
   const plugin = [];
-  let k, jobs, failPost = 0;
+  let k, jobs, failPost = 0, failBody = "";
   // The module's tool makes the control-plane call its arguments name, for the caller it serves.
   const todo = await moduleServer(t, { key: "todo-key", tools: ["act"], answer: async (msg, req) => {
     const { method = "POST", path, body, twice } = msg.params.arguments;
@@ -76,8 +76,9 @@ async function setup(t, { projects } = {}) {
       const ref = /^\/api\/issues\/([^/?]+)$/.exec(req.url)?.[1];
       if (ref && req.method === "GET") { const i = Object.values(h.issues).find((x) => x.id === decodeURIComponent(ref) || x.identifier === decodeURIComponent(ref)); return i ? { body: i } : { status: 404, body: {} }; }
       if (req.url === "/api/plugins/aidenhq.events/actions/post") {
-        // `failPost`: the first post's answer is lost (a 5xx the kernel treats as unknown), so the same write is retried.
-        if (failPost) return (failPost--, { status: 503, body: {} });
+        // `failPost`: the first post's answer is lost (a 5xx the kernel treats as unknown), so the same write is retried;
+        // `failBody` is the plugin's own error, as Paperclip's action route relays a throw.
+        if (failPost) return (failPost--, { status: 503, body: failBody ? { error: failBody } : {} });
         const b = JSON.parse(body);
         plugin.push(b.params);
         return { body: { data: await post(h.ctx, { ...b.params, companyId: b.companyId, renderEnvironment: null }, { actor: { type: "agent", agentId: me, runId: null }, companyId: b.companyId }, "post-key") } };
@@ -96,7 +97,7 @@ async function setup(t, { projects } = {}) {
   // The live job the caller's token is minted for (helpers.ts mints `job-${alias}`): its finish is what cp.ts marks.
   insert.run("job-ada", ADA, OWN);
   const act = async (who, method, path, body, twice = false) => JSON.parse((await (await k.call("todo", who, { method: "tools/call", params: { name: "act", arguments: { method, path, body, twice } } })).json()).result.content[0].text);
-  return { k, h, act, plugin, finished, jobs, failFirstPost: () => (failPost = 1) };
+  return { k, h, act, plugin, finished, jobs, failFirstPost: () => (failPost = 1), failFirstPostWith: (error) => (failPost = 1, failBody = error) };
 }
 
 test("a job writes on its own task and the tasks it created, as its agent through the plugin; another agent's task is refused", async (t) => {
@@ -322,6 +323,19 @@ test("a finish whose first answer was lost is still marked: the retry a later ca
   const r = await act("ada", "PATCH", "/api/issues/WOR-1", body);
   assert.equal(r.status, 200, "the retry reads the held write");
   assert.equal((await jobs.get("dispatch", "job-ada")).selfFinished, true, "the job is marked on the retry, not only on the first try");
+});
+
+test("a plugin 5xx carries the plugin's error text into cp.ts's 502 and stays retryable", async (t) => {
+  const { h, act, failFirstPostWith } = await setup(t);
+  failFirstPostWith("updating the task failed: the database is locked");
+  const r = await act("ada", "PATCH", "/api/issues/WOR-1", { status: "in_progress", comment: "Working." });
+  assert.equal(r.status, 502);
+  assert.equal(r.json.error.type, "unknown", "still an unknown outcome dispatch retries");
+  assert.match(r.json.error.message, /the database is locked/);
+  // The same write on a later call is retried and lands.
+  const again = await act("ada", "PATCH", "/api/issues/WOR-1", { status: "in_progress", comment: "Working." });
+  assert.equal(again.status, 200);
+  assert.equal(h.comments.at(-1).body.split("\n")[0], "Working.");
 });
 
 test("a `done` the plugin refuses clears the mark: the task stays open, and an owner's later close is still theirs", async (t) => {

@@ -60,7 +60,6 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     // Each foreign-runtime module as of r too: its latest change at or before r, else the value before its first later
     // change, else its row now.
     const foreign: string[] = [];
-    const has = await tx.query("select to_regclass('core.modules') is not null as ok");
     for (const m of ports.modules(ws).filter((x) => x.foreign)) {
       const key = `module:${m.name}`;
       const asOf = await tx.query(
@@ -73,7 +72,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
          where c.workspace_id = $1 and c.subject_key = $2 and v.seq > $3 order by v.seq limit 1`,
         [ws, key, r.seq],
       );
-      const now$ = asOf.rows[0] || later?.rows[0] || !has.rows[0]?.ok ? undefined : await tx.query("select enabled from core.modules where workspace_id = $1 and name = $2", [ws, m.name]);
+      const now$ = asOf.rows[0] || later?.rows[0] ? undefined : await tx.query("select enabled from core.modules where workspace_id = $1 and name = $2", [ws, m.name]);
       // A reset journals `after: null` and restored the manifest's seeded value.
       const seeded = asOf.rows[0] && asOf.rows[0].after === null ? (await tx.query("select seeded from core.subject_revs where workspace_id = $1 and subject_key = $2", [ws, key])).rows[0]?.seeded : undefined;
       const on = asOf.rows[0] ? On.parse(asOf.rows[0].after ?? seeded ?? {}).on : later?.rows[0] ? On.parse(later.rows[0].before ?? {}).on : now$?.rows[0]?.enabled === true;

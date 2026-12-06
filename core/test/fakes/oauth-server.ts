@@ -1,0 +1,107 @@
+import { createHash, randomBytes } from "node:crypto";
+
+// A local OAuth 2.1 vendor for sign-in tests: an MCP endpoint that answers 401 naming its resource metadata, RFC 9728
+// and RFC 8414 discovery, dynamic client registration, PKCE codes, refresh with rotation, revocation and the device
+// flow. It records what it was asked so tests can count vendor calls.
+export function oauthServer(o: { expiresIn?: number } = {}) {
+  const clients = new Map<string, string[]>();
+  const codes = new Map<string, { client: string; redirect: string; challenge: string; scope: string }>();
+  const refreshes = new Map<string, string>();
+  const devices = new Map<string, { user: string; approved: boolean; client: string }>();
+  const stats = { register: 0, refresh: 0, tokens: 0 };
+  // `hold`: a refresh answers only once the test releases it.
+  const cfg: { expiresIn: number; revoked: boolean; hold?: Promise<void> } = { expiresIn: o.expiresIn ?? 3600, revoked: false };
+  let n = 0;
+  const issue = (client: string) => {
+    n += 1;
+    const refresh = `rt-${n}-${randomBytes(4).toString("hex")}`;
+    refreshes.set(refresh, client);
+    return { access_token: `at-${n}`, refresh_token: refresh, token_type: "Bearer", expires_in: cfg.expiresIn, scope: "read" };
+  };
+  const json = (body: unknown, status = 200) => Response.json(body, { status });
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      const base = url.origin;
+      const form = req.method === "POST" && (req.headers.get("content-type") ?? "").includes("form") ? new URLSearchParams(await req.text()) : undefined;
+      switch (url.pathname) {
+        case "/mcp":
+          return new Response("unauthorized", { status: 401, headers: { "www-authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"` } });
+        case "/.well-known/oauth-protected-resource/mcp":
+          return json({ resource: `${base}/mcp`, authorization_servers: [base], scopes_supported: ["read", "write", "offline_access"] });
+        case "/.well-known/oauth-authorization-server":
+          return json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`, device_authorization_endpoint: `${base}/device`, scopes_supported: ["read", "write", "offline_access"] });
+        case "/register": {
+          stats.register += 1;
+          const b: unknown = await req.json();
+          const uris = typeof b === "object" && b !== null && "redirect_uris" in b && Array.isArray(b.redirect_uris) ? b.redirect_uris.map(String) : [];
+          const id = `client-${stats.register}`;
+          clients.set(id, uris);
+          return json({ client_id: id }, 201);
+        }
+        case "/authorize": {
+          const p = url.searchParams;
+          const client = p.get("client_id") ?? "";
+          const redirect = p.get("redirect_uri") ?? "";
+          const allowed = clients.get(client);
+          if (allowed && !allowed.includes(redirect)) return new Response("redirect_uri_mismatch", { status: 400 });
+          const code = `code-${randomBytes(6).toString("hex")}`;
+          codes.set(code, { client, redirect, challenge: p.get("code_challenge") ?? "", scope: p.get("scope") ?? "" });
+          const back = new URL(redirect);
+          back.searchParams.set("code", code);
+          back.searchParams.set("state", p.get("state") ?? "");
+          return new Response(null, { status: 302, headers: { location: back.toString() } });
+        }
+        case "/device": {
+          const device = `dc-${randomBytes(6).toString("hex")}`;
+          const user = randomBytes(3).toString("hex").toUpperCase();
+          devices.set(device, { user, approved: false, client: form?.get("client_id") ?? "" });
+          return json({ device_code: device, user_code: user, verification_uri: `${base}/activate`, interval: 1, expires_in: 60 });
+        }
+        case "/token": {
+          stats.tokens += 1;
+          const grant = form?.get("grant_type");
+          if (grant === "authorization_code") {
+            const c = codes.get(form?.get("code") ?? "");
+            codes.delete(form?.get("code") ?? "");
+            const verifier = form?.get("code_verifier") ?? "";
+            if (!c || c.redirect !== form?.get("redirect_uri") || c.client !== form?.get("client_id") || createHash("sha256").update(verifier).digest("base64url") !== c.challenge) return json({ error: "invalid_grant" }, 400);
+            return json(issue(c.client));
+          }
+          if (grant === "refresh_token") {
+            stats.refresh += 1;
+            await cfg.hold;
+            const rt = form?.get("refresh_token") ?? "";
+            const client = refreshes.get(rt);
+            if (cfg.revoked || !client) return json({ error: "invalid_grant", error_description: "Token has been expired or revoked" }, 400);
+            refreshes.delete(rt);
+            return json(issue(client));
+          }
+          if (grant === "urn:ietf:params:oauth:grant-type:device_code") {
+            const d = devices.get(form?.get("device_code") ?? "");
+            if (!d) return json({ error: "expired_token" }, 400);
+            if (!d.approved) return json({ error: "authorization_pending" }, 400);
+            devices.delete(form?.get("device_code") ?? "");
+            return json(issue(d.client));
+          }
+          return json({ error: "unsupported_grant_type" }, 400);
+        }
+        default:
+          return new Response("not found", { status: 404 });
+      }
+    },
+  });
+  const port = server.port ?? 0;
+  return {
+    port,
+    base: `http://127.0.0.1:${port}`,
+    stats,
+    cfg,
+    approve(user: string) {
+      for (const d of devices.values()) if (d.user === user) d.approved = true;
+    },
+    stop: () => server.stop(true),
+  };
+}
