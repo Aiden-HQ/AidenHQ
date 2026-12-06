@@ -1,0 +1,26 @@
+import { startHttp, type Http, type HttpOptions } from "../http/index.ts";
+import { authRoutes, type AuthDeps } from "./auth-routes.ts";
+import { SECURITY_HEADERS, serveBoard } from "./http.ts";
+import type { AnyRoute } from "./route.ts";
+
+export type BoardHttpDeps = Omit<AuthDeps, "origin"> & {
+  listen: HttpOptions;
+  // The board's public origin (the https name, or http://localhost:3121 in local exposure); absent, the listener's own.
+  origin?: string;
+  // Every other task's routes, beside sign-in's.
+  routes?: AnyRoute[];
+};
+
+/** The kernel's one listener serving the Board: the web, the API, the owner MCP's OAuth server and the sign-in callbacks. */
+export function boardHttp(d: BoardHttpDeps): Http {
+  let origin = d.origin;
+  const own = () => {
+    if (origin === undefined) throw new Error("board: the listener's origin is read before it listens");
+    return origin;
+  };
+  const auth = authRoutes({ ...d, origin: own });
+  const handler = serveBoard({ identity: d.identity, ws: d.ws, origin: own, late: auth.late, closed: auth.closed }, [...auth.routes, ...(d.routes ?? [])]);
+  const http = startHttp({ ...d.listen, headers: { ...SECURITY_HEADERS, ...d.listen.headers } }, handler);
+  origin ??= http.url.origin;
+  return http;
+}

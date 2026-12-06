@@ -1,0 +1,295 @@
+import { afterEach, expect, test } from "bun:test";
+import { createHash, randomBytes } from "node:crypto";
+import { base32 } from "@better-auth/utils/base32";
+import { createOTP } from "@better-auth/utils/otp";
+import { allowInsecureRequests } from "openid-client";
+import { authRoutes, boardHttp, DEVICE_HEADER, NO_SIGNIN, type AnyRoute, type RawRoute } from "../../src/board/index.ts";
+import { world, type World } from "../fixture.ts";
+import { fakeIssuer } from "../fakes/oidc-issuer.ts";
+import { fakeSignin } from "../fakes/signin.ts";
+
+const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
+const CLIENT = { clientId: "aidenhq", clientSecret: "issuer-client-secret" };
+const vault = (n: string) => (n === "oidc_client_secret" ? CLIENT.clientSecret : `${n}-test-secret-0123456789abcdef0123456789`);
+// Task 11's owner MCP replaces this: here only the bearer check in front of it matters.
+const mcp: RawRoute = { method: "POST", path: "/mcp", auth: "bearer", raw: async (_req, ctx) => Response.json({ jsonrpc: "2.0", id: 1, result: { user: ctx.user, via: ctx.via } }) };
+
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const c of cleanups.splice(0).reverse()) await c();
+});
+
+async function setup(o: { origin?: string } = {}) {
+  const w: World = await world();
+  cleanups.push(() => w.close());
+  // The fixture's owner has no password; this one signs in for real.
+  await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
+  const user = await w.core.identity.signUpOwner(w.ws, owner);
+  if (typeof user !== "string") throw new Error(user.why);
+  const enrolled = await w.core.identity.enrollTotp(owner);
+  if (!("uri" in enrolled)) throw new Error(enrolled.why);
+  const settings = new Map<string, unknown>();
+  const signin = fakeSignin([
+    { id: "google", callbackPath: "/google/callback" },
+    { id: "glean", callbackPath: "/callback" },
+  ]);
+  const extra: AnyRoute[] = [mcp];
+  const http = boardHttp({
+    store: w.core.store,
+    identity: w.core.identity,
+    writes: w.core.writes,
+    ws: w.ws,
+    settingOf: (ws, k) => (settings.has(k) ? settings.get(k) : w.core.view.get(ws, k)),
+    secret: vault,
+    signin,
+    routes: extra,
+    oidcExecute: [allowInsecureRequests],
+    listen: { port: 0, hostname: "127.0.0.1" },
+    ...(o.origin ? { origin: o.origin } : {}),
+  });
+  cleanups.push(() => http.stop());
+  const base = http.url.origin;
+  const at = (path: string, init: RequestInit = {}) => fetch(`${base}${path}`, { redirect: "manual", ...init });
+  const totp = () => createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
+  const signIn = async (): Promise<string> => {
+    const r = await at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp: await totp() }) });
+    expect(r.status).toBe(200);
+    return cookieOf(r);
+  };
+  // A JSON mutation from the board's own page.
+  const post = (path: string, cookie: string, body: unknown = {}, method = "POST") =>
+    at(path, { method, headers: { cookie, origin: base, "content-type": "application/json" }, body: JSON.stringify(body) });
+  return { w, user, base, at, signIn, post, settings, totp, extra };
+}
+type Board = Awaited<ReturnType<typeof setup>>;
+
+const cookieOf = (r: Response) => r.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
+
+// Discover from /mcp's 401, register, authorize as the signed-in owner, consent, and exchange the code form-encoded:
+// no Origin anywhere but the web's consent post.
+async function mcpToken(b: Board, cookie: string): Promise<string> {
+  const challenge = (await b.at("/mcp", { method: "POST", body: "{}" })).headers.get("www-authenticate") ?? "";
+  const meta = await (await fetch(/resource_metadata="([^"]+)"/.exec(challenge)?.[1] ?? "")).json();
+  expect(meta.resource).toBe(`${b.base}/mcp`);
+  const as = await (await fetch(`${meta.authorization_servers[0]}/.well-known/oauth-authorization-server`)).json();
+  expect(as.issuer).toBe(b.base);
+  const redirect = "http://127.0.0.1:9/callback";
+  const reg = await fetch(as.registration_endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: [redirect], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], client_name: "Claude" }) });
+  expect(reg.status).toBeLessThan(300);
+  const clientId = String((await reg.json()).client_id);
+  const verifier = randomBytes(32).toString("base64url");
+  const q = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirect, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256", state: "s1", resource: meta.resource, scope: "offline_access" });
+  const auth = await fetch(`${as.authorization_endpoint}?${q}`, { headers: { cookie }, redirect: "manual" });
+  expect(auth.status).toBe(302);
+  const consent = new URL(auth.headers.get("location") ?? "", b.base);
+  expect(consent.hash.startsWith("#/consent")).toBe(true);
+  const ok = await b.post("/oauth2/consent", cookie, { accept: true, oauth_query: consent.hash.slice(consent.hash.indexOf("?") + 1) });
+  expect(ok.status).toBe(200);
+  const code = new URL(String((await ok.json()).url)).searchParams.get("code") ?? "";
+  const tok = await fetch(as.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirect, client_id: clientId, code_verifier: verifier, resource: meta.resource }) });
+  expect(tok.status).toBe(200);
+  return String((await tok.json()).access_token);
+}
+
+const callMcp = (b: Board, token: string) => b.at("/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "status", arguments: {} } }) });
+
+test("no session, no data", async () => {
+  const b = await setup();
+  const { routes } = authRoutes({ store: b.w.core.store, identity: b.w.core.identity, writes: b.w.core.writes, ws: b.w.ws, origin: () => b.base, settingOf: () => undefined, secret: vault, signin: NO_SIGNIN });
+  for (const r of [...routes, ...b.extra].filter((x) => x.auth !== "none")) {
+    const res = await b.at(r.path.replace(/:\w+/g, "x"), { method: r.method, headers: { "content-type": "application/json", origin: b.base }, ...(r.method === "GET" ? {} : { body: "{}" }) });
+    expect([r.method, r.path, res.status]).toEqual([r.method, r.path, 401]);
+  }
+  const cookie = await b.signIn();
+  // Each credential opens only its own routes.
+  expect((await b.at("/mcp", { method: "POST", headers: { cookie, origin: b.base, "content-type": "application/json" }, body: "{}" })).status).toBe(401);
+  expect((await b.at(`/api/decisions/${crypto.randomUUID()}`, { method: "POST", headers: { cookie, origin: b.base, "content-type": "application/json" }, body: "{}" })).status).toBe(401);
+  expect((await b.at("/api/session", { headers: { authorization: "Bearer anything", [DEVICE_HEADER]: "ahqd_x" } })).status).toBe(401);
+  // The OAuth server exposes only its client endpoints, not the rest of Better Auth.
+  expect((await b.at("/sign-in/email", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(owner) })).status).toBe(404);
+  expect((await b.at("/oauth2/introspect", { method: "POST" })).status).toBe(404);
+});
+
+test("cross-site POST refused", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const [{ id }] = (await (await b.at("/api/sessions", { headers: { cookie } })).json()).sessions;
+  const foreign = await b.at(`/api/sessions/${id}`, { method: "DELETE", headers: { cookie, origin: "https://evil.test", "content-type": "application/json" } });
+  expect(foreign.status).toBe(403);
+  const form = await b.at("/api/sign-out", { method: "POST", headers: { cookie, origin: b.base, "content-type": "application/x-www-form-urlencoded" }, body: "a=1" });
+  expect(form.status).toBe(403);
+  const noOrigin = await b.at("/api/sign-out", { method: "POST", headers: { cookie, "content-type": "application/json", "sec-fetch-site": "cross-site" }, body: "{}" });
+  expect(noOrigin.status).toBe(403);
+  // Nothing changed: the session still reads, until the board's own page signs out.
+  expect((await b.at("/api/session", { headers: { cookie } })).status).toBe(200);
+  const out = await b.post("/api/sign-out", cookie);
+  expect(out.status).toBe(200);
+  expect(out.headers.getSetCookie().some((c) => c.startsWith("better-auth.session_token=;") && c.includes("Max-Age=0"))).toBe(true);
+  expect((await b.at("/api/session", { headers: { cookie } })).status).toBe(401);
+});
+
+test("sign-in needs TOTP", async () => {
+  const b = await setup();
+  const json = { "content-type": "application/json" };
+  expect((await b.at("/api/sign-in", { method: "POST", headers: json, body: JSON.stringify(owner) })).status).toBe(400);
+  const wrong = await b.at("/api/sign-in", { method: "POST", headers: json, body: JSON.stringify({ ...owner, totp: "000000" }) });
+  expect(wrong.status).toBe(401);
+  expect(wrong.headers.getSetCookie()).toEqual([]);
+  const r = await b.at("/api/sign-in", { method: "POST", headers: json, body: JSON.stringify({ ...owner, totp: await b.totp() }) });
+  expect(r.status).toBe(200);
+  const session = r.headers.getSetCookie().find((c) => c.startsWith("better-auth.session_token=")) ?? "";
+  expect(session).toContain("HttpOnly");
+  expect(session).toContain("SameSite=Strict");
+  expect(session).toContain("Path=/");
+  const me = await (await b.at("/api/session", { headers: { cookie: cookieOf(r) } })).json();
+  expect(me).toEqual({ user: b.user, name: "Owner", role: "owner", ready: true, login: "password" });
+  expect((await b.post("/api/backup-codes", cookieOf(r), { password: "wrong password!" })).status).toBe(422);
+  const codes = await b.post("/api/backup-codes", cookieOf(r), { password: owner.password });
+  expect((await codes.json()).codes.length).toBeGreaterThan(0);
+});
+
+test("a session cookie is Secure over https", async () => {
+  const b = await setup({ origin: "https://board.test" });
+  const r = await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp: await b.totp() }) });
+  expect(r.status).toBe(200);
+  expect(r.headers.getSetCookie().find((c) => c.startsWith("better-auth.session_token="))).toContain("; Secure");
+});
+
+test("sign-out ends the session everywhere", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const [{ id }] = (await (await b.at("/api/sessions", { headers: { cookie } })).json()).sessions;
+  expect((await b.post(`/api/sessions/${id}`, cookie, {}, "DELETE")).status).toBe(200);
+  expect((await b.at("/api/session", { headers: { cookie } })).status).toBe(401);
+});
+
+test("device decides only while paired", async () => {
+  const b = await setup();
+  const code = await b.w.core.identity.pairCode({ user: b.user, workspace: b.w.ws, role: "owner" });
+  const paired = await b.w.core.identity.pairDevice(code, "phone");
+  if (!("deviceKey" in paired)) throw new Error(paired.why);
+  const decide = () => b.at(`/api/decisions/${crypto.randomUUID()}`, { method: "POST", headers: { [DEVICE_HEADER]: paired.deviceKey, "content-type": "application/json" }, body: JSON.stringify({ digest: "d", decision: "approve" }) });
+  // Past the gate, with no Origin: the decision itself is unknown.
+  expect((await decide()).status).toBe(404);
+  const d = await b.w.core.identity.device(paired.deviceKey);
+  await b.w.core.identity.revokeDevice(b.w.ws, d?.device ?? "");
+  expect((await decide()).status).toBe(401);
+});
+
+test("an OAuth bearer reaches /mcp only for its resource", async () => {
+  const b = await setup();
+  await b.signIn();
+  const mint = async (resource: string) => {
+    const token = randomBytes(24).toString("base64url");
+    await b.w.db.owner.tx((tx) =>
+      tx.query(
+        `insert into auth.oauth_access_token (token, "clientId", "userId", resources, "expiresAt", "createdAt", scopes) values ($1, 'c1', $2, $3, now() + interval '1 hour', now(), '[]')`,
+        [createHash("sha256").update(token).digest("base64url"), b.user, JSON.stringify([resource])],
+      ),
+    );
+    return token;
+  };
+  await b.w.db.owner.tx((tx) => tx.query(`insert into auth.oauth_client ("clientId", "redirectUris") values ('c1', '[]')`));
+  expect((await callMcp(b, await mint("https://elsewhere.test/mcp"))).status).toBe(401);
+  expect((await callMcp(b, await mint(`${b.base}/mcp`))).status).toBe(200);
+});
+
+test("a native MCP client authorizes and calls a tool", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const token = await mcpToken(b, cookie);
+  const r = await callMcp(b, token);
+  expect(r.status).toBe(200);
+  expect(await r.json()).toMatchObject({ result: { user: b.user, via: "mcp" } });
+  // The client shows on the account page; revoking it ends its token at once.
+  const { clients } = await (await b.at("/api/mcp-clients", { headers: { cookie } })).json();
+  expect(clients).toHaveLength(1);
+  expect((await b.post(`/api/mcp-clients/${clients[0].id}`, cookie, {}, "DELETE")).status).toBe(200);
+  expect((await callMcp(b, token)).status).toBe(401);
+});
+
+test("a sign-in callback works without a session or Origin", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const started = await (await b.post("/c/google/auth/start", cookie, { returnTo: "/#/connections" })).json();
+  const state = new URL(started.url).searchParams.get("state") ?? "";
+  const back = await b.at(`/google/callback?state=${state}&code=abc`);
+  expect(back.status).toBe(302);
+  expect(await (await b.at("/c/google/auth/status", { headers: { cookie } })).json()).toEqual({ status: "connected" });
+  expect((await b.at(`/google/callback?state=${state}&code=abc`)).status).toBe(400);
+});
+
+test("a declared callback_path routes", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const started = await (await b.post("/c/glean/auth/start", cookie, { returnTo: "/" })).json();
+  const back = await b.at(`/callback?state=${new URL(started.url).searchParams.get("state")}`);
+  expect(back.status).toBe(302);
+  expect(await (await b.at("/c/glean/auth/status", { headers: { cookie } })).json()).toEqual({ status: "connected" });
+  // Routed from the declaration, never from the name.
+  expect((await b.at("/glean/callback?state=x")).status).toBe(404);
+});
+
+test("oidc login closes the password doors", async () => {
+  const b = await setup();
+  const json = { "content-type": "application/json" };
+  expect((await b.at("/api/sign-in/oidc")).status).toBe(404);
+  expect((await b.at("/auth/oidc/callback?code=x&state=y")).status).toBe(404);
+  b.settings.set("login", "oidc");
+  for (const path of ["/api/sign-in", "/api/backup-codes", "/v1/firstrun/totp"]) {
+    const r = await b.at(path, { method: "POST", headers: json, body: JSON.stringify({ ...owner, totp: await b.totp() }) });
+    expect([path, r.status, (await r.json()).code]).toEqual([path, 403, "oidc_only"]);
+  }
+  expect(await (await b.at("/api/sign-in")).json()).toEqual({ login: "oidc", issuer: null });
+});
+
+test("an existing OIDC owner signs in", async () => {
+  const b = await setup();
+  const issuer = fakeIssuer(CLIENT);
+  cleanups.push(async () => issuer.stop());
+  for (const [k, v] of Object.entries({ login: "oidc", oidc_issuer: issuer.url, oidc_client_id: CLIENT.clientId, oidc_owner_subject: "owner-sub", oidc_redirect_uri: `${b.base}/auth/oidc/callback`, oidc_require_mfa: false })) b.settings.set(k, v);
+  // Start, let the provider sign `issuer.next` in, and return to the callback with the state cookie: the response.
+  const attempt = async () => {
+    const start = await b.at("/api/sign-in/oidc?next=/%23/tasks");
+    expect(start.status).toBe(302);
+    const state = cookieOf(start);
+    const back = await fetch(start.headers.get("location") ?? "", { redirect: "manual" });
+    // The provider returns to oidc_redirect_uri; a relay there forwards code and state to the instance's own callback.
+    const search = new URL(back.headers.get("location") ?? "").search;
+    const r = await b.at(`/auth/oidc/callback${search}`, { headers: { cookie: state } });
+    return { r, replay: () => b.at(`/auth/oidc/callback${search}`, { headers: { cookie: state } }) };
+  };
+  const session = (r: Response) => r.headers.getSetCookie().filter((c) => c.startsWith("better-auth.") && !/Max-Age=0/.test(c));
+
+  issuer.next.sub = "someone-else";
+  const other = await attempt();
+  expect([other.r.status, session(other.r)]).toEqual([403, []]);
+  issuer.next.sub = "owner-sub";
+  issuer.next.iss = "https://another-issuer.test";
+  const wrongIssuer = await attempt();
+  expect(wrongIssuer.r.status).toBeGreaterThanOrEqual(400);
+  expect(session(wrongIssuer.r)).toEqual([]);
+  delete issuer.next.iss;
+  b.settings.set("oidc_require_mfa", true);
+  issuer.next.amr = ["pwd"];
+  const oneFactor = await attempt();
+  expect([oneFactor.r.status, session(oneFactor.r)]).toEqual([403, []]);
+  issuer.next.amr = ["pwd", "otp"];
+
+  const ok = await attempt();
+  expect(ok.r.status).toBe(302);
+  expect(ok.r.headers.get("location")).toBe("/#/tasks");
+  expect(session(ok.r)).toHaveLength(1);
+  const cookie = cookieOf(ok.r).split("; ").filter((c) => c.startsWith("better-auth.")).join("; ");
+  expect(await (await b.at("/api/session", { headers: { cookie } })).json()).toMatchObject({ user: b.user, ready: true, login: "oidc" });
+  // The same state and code again: refused, no cookie.
+  const replay = await ok.replay();
+  expect([replay.status, session(replay)]).toEqual([400, []]);
+  // An OIDC session authorizes an MCP client like a TOTP one.
+  expect((await callMcp(b, await mcpToken(b, cookie))).status).toBe(200);
+
+  // Through a shared relay: the exchange uses the relay's redirect_uri, and the instance completes it itself.
+  b.settings.set("oidc_redirect_uri", "https://relay.test/callback");
+  const relayed = await attempt();
+  expect([relayed.r.status, session(relayed.r).length]).toEqual([302, 1]);
+});
