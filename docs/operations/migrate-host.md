@@ -80,7 +80,8 @@ Not moved:
   replace the local recovery point for nothing, and on any host it would replace the pre-upgrade dump this migration
   may need. Only a host that still has `app-warehouse_backups` takes a fresh dump in the script's non-rotating `take`
   mode, keeps it in the data dir's `dumps/` under a name the rotation does not match, copies the sidecar's nightly dumps
-  aside (they can hold a row deleted since the fresh dump), then stops the sidecar and removes its volume:
+  aside (they can hold a row deleted since the fresh dump), hands that copy to the operator's own uid, and only then
+  stops the sidecar and removes its volume:
 
   ```sh
   cd ~/aidenhq || exit
@@ -92,9 +93,11 @@ Not moved:
     archive="$(mkdir -p "$dumps" && cd "$dumps" && pwd)/retired-volume-archive-$(date -u +%Y%m%dT%H%M%SZ)-$$"
     if ! mkdir -m 0700 "$archive"; then
       echo "cannot make $archive: not removing the retired backups" >&2
-    elif docker run --rm --entrypoint sh -v app-warehouse_backups:/v:ro -v "$archive":/a \
+    elif docker run --rm --entrypoint sh -u 0 -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+        -v app-warehouse_backups:/v:ro -v "$archive":/a \
         postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f \
-        -c 'chmod 0700 /a && cp -a /v/. /a/ && chmod 0700 /a' && \
+        -c 'chmod 0700 /a && cp -a /v/. /a/ && chown -R "$HOST_UID:$HOST_GID" /a' && \
+        [ -z "$(find "$archive" -type f ! -readable -print -quit)" ] && \
         ops/warehouse-dump.sh take "$part" && [ -s "$part" ] && mv -- "$part" "$dump"; then
       docker rm -f app-warehouse-backup-1
       docker volume rm app-warehouse_backups
@@ -343,17 +346,42 @@ On the old host:
 1. Dump the warehouse first, while it still runs (`ops/warehouse-dump.sh` exits 10 with no dump once it is down), then
    stop everything. Section 0 may have skipped its cleanup dump, so this is the one guaranteed logical copy at the
    cutover. Use `take` mode to a name the `warehouse*.dump` rotation does not match, or its default publish deletes the
-   copies section 0 kept:
+   copies section 0 kept. The dump goes to a `.part` name and is renamed only once it is non-empty, so a dropped session
+   or Ctrl-C leaves no truncated file that looks like the cutover copy. Stop only when the block prints `cutover dump:`
+   or `no warehouse on this host`:
 
    ```sh
    cd ~/aidenhq || exit
    set -a; . ./.env; set +a
    dumps="${AIDENHQ_DATA_DIR:-data}/dumps"
-   ops/warehouse-dump.sh take "$dumps/migration-warehouse-final-$(date -u +%Y%m%dT%H%M%SZ)-$$.dump"
+   mkdir -p "$dumps" && chmod 0700 "$dumps" || exit 1
+   # A host that once ran the warehouse still counts as deployed even with no secrets dir, so exit 10 stops there too.
+   # The pgdata volume outlives the container, so it shows a warehouse whose container is currently stopped.
+   deployed=0
+   if [ -n "${AIDENHQ_SECRETS_DIR:-}" ] && [ -d "$AIDENHQ_SECRETS_DIR/apps/warehouse" ]; then deployed=1; fi
+   if [ "$(docker volume inspect app-warehouse_pgdata >/dev/null 2>&1 && echo yes)" = yes ]; then deployed=1; fi
+   if [ -n "$(docker ps -aq --filter 'name=^app-warehouse-postgres-1$')" ]; then deployed=1; fi
+   part="$dumps/.migration-warehouse-final.$$.part"
+   dump="$dumps/migration-warehouse-final-$(date -u +%Y%m%dT%H%M%SZ)-$$.dump"
+   status=0
+   ops/warehouse-dump.sh take "$part" || status=$?
+   if [ "$status" = 10 ] && [ "$deployed" = 0 ]; then
+     rm -f -- "$part"
+     echo "no warehouse on this host: no cutover dump taken"
+   elif [ "$status" = 0 ] && [ -s "$part" ] && mv -- "$part" "$dump"; then
+     echo "cutover dump: $dump"
+   else
+     rm -f -- "$part"
+     echo "no cutover dump in $dumps: not stopping the fleet" >&2
+     exit 1
+   fi
    ```
 
-   A failed or empty dump stops the move: fix it (`ops/warehouse-dump.sh check` says whether this host can dump) and
-   take it again. A host with no warehouse deployment has nothing to dump and can go on.
+   Either message continues the move: `cutover dump:` with the dump's name, or `no warehouse on this host` when exit 10
+   came back and nothing shows a warehouse: no `$AIDENHQ_SECRETS_DIR/apps/warehouse`, no `app-warehouse_pgdata` volume
+   and no `app-warehouse-postgres-1` container. Exit 10 with any of those present, any other exit status, or an empty
+   dump stops the move: fix it (`ops/warehouse-dump.sh check` says whether this host can dump) and take it again. Any
+   other output, in particular the block exiting 1, means the fleet is not stopped.
 
    Stop everything:
 
