@@ -64,11 +64,16 @@ export const mcpCall: AdapterCall = async (c) => {
   const args = z.record(z.string(), z.unknown()).safeParse(c.args);
   if (!args.success) return { sent: false, error: "a tool call's arguments must be an object" };
   const client = new Client({ name: "aidenhq-kernel", version: "1" });
+  // Opening the session is bounded by the same deadline; it sends no tool call, so a failure here sent nothing.
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await client.connect(new StreamableHTTPClientTransport(new URL(c.url), { requestInit: { headers: { authorization: `Bearer ${c.bearer}` } } }));
+    const expired = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("timed out opening the session")), c.timeoutMs)));
+    await Promise.race([client.connect(new StreamableHTTPClientTransport(new URL(c.url), { requestInit: { headers: { authorization: `Bearer ${c.bearer}` } } })), expired]);
   } catch (err) {
     await client.close().catch(() => undefined);
     return { sent: false, error: `the adapter could not be reached: ${errText(err)}` };
+  } finally {
+    clearTimeout(timer);
   }
   try {
     return { sent: true, result: await client.callTool({ name: c.tool, arguments: args.data, ...(c.meta ? { _meta: c.meta } : {}) }, undefined, { timeout: c.timeoutMs }) };
@@ -95,11 +100,9 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
   const call = o.call ?? mcpCall;
   const now = o.now ?? Date.now;
   const timeoutMs = o.timeoutMs ?? CALL_MS;
-  let signer: KeyObject | undefined;
-
-  // Generated at first use and kept in the vault; the public half is re-derived each time, so it always matches.
+  // Generated at first use and read from the vault on every use, never cached, so every kernel process signs with the
+  // key the vault holds now; the public half is re-derived each time, so it always matches.
   function privateKey(): KeyObject {
-    if (signer) return signer;
     if (o.vault.get(SEND_AUTH_KEY) === undefined) {
       const { privateKey: k } = generateKeyPairSync("ed25519");
       o.vault.put(SEND_AUTH_KEY, k.export({ type: "pkcs8", format: "pem" }).toString());
@@ -108,7 +111,6 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
     if (k.asymmetricKeyType !== "ed25519") throw new Error(`${SEND_AUTH_KEY} is not an Ed25519 private key: delete it and restart to generate one`);
     const pub = createPublicKey(k).export({ type: "spki", format: "pem" }).toString();
     if (o.vault.get(SEND_AUTH_PUB) !== pub.trim()) o.vault.put(SEND_AUTH_PUB, pub);
-    signer = k;
     return k;
   }
   function bearer(service: string): string {
@@ -116,6 +118,47 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
     const name = `adapter_${service}_key`;
     if (o.vault.get(name) === undefined) o.vault.put(name, randomBytes(32).toString("base64url"));
     return z.string().min(32).parse(o.vault.get(name));
+  }
+
+  // Everything before the call: any failure here sent nothing, so it is `failed`, never `unknown`.
+  async function prepare(w: Parameters<Executor["execute"]>[0]): Promise<{ at: AdapterAt; row: z.infer<typeof WriteRow>; token: string; bearer: string } | { error: string }> {
+    const at = o.locate(w.connection);
+    if (!at) return { error: `no adapter serves ${w.connection}: it is not placed on this install` };
+    // The row is the authority: the request sent is the one recorded, unchanged since its digest was taken.
+    const row = await loadWrite(w.writeId);
+    if (!row || row.state !== "sending" || row.connection !== w.connection || row.tool !== w.tool || row.effect_key !== w.effectKey) {
+      return { error: "the write is not the one being sent: nothing was sent" };
+    }
+    // An adapter holds one session; a write naming an account has no session to choose.
+    if (row.account !== null) return { error: `${w.connection} serves one account: a write naming account ${row.account} is not sent` };
+    const digest = createHash("sha256")
+      .update(canonical({ connection: row.connection, tool: row.tool, account: undefined, args: row.args, rendered: row.rendered ?? undefined }))
+      .digest("hex");
+    if (digest !== row.digest) return { error: "the write changed after it was recorded: nothing was sent" };
+    // The signer the write was signed as (writes' `request`), so the adapter checks the signed field independently.
+    const name = row.agent ?? (row.origin?.kind === "module" && row.origin.module ? row.origin.module : SYSTEM_SIGNER);
+    const token = signSendAuth(privateKey(), {
+      workspace: o.ws,
+      writeId: w.writeId,
+      effectKey: row.effect_key,
+      connection: row.connection,
+      tool: row.tool,
+      digest: argsDigest(row.args),
+      exp: now() + SEND_AUTH_TTL_MS,
+      signature: agentSignature(o.signature(o.ws), name),
+    });
+    return { at, row, token, bearer: bearer(at.service) };
+  }
+
+  async function status(w: { connection: string; effectKey: string }): Promise<{ state: "delivered" | "failed" | "unknown"; result?: unknown }> {
+    const at = o.locate(w.connection);
+    if (!at) throw new Error(`no adapter serves ${w.connection}`);
+    const r = await call({ url: at.url, bearer: bearer(at.service), tool: STATUS_TOOL, args: { workspace: o.ws, effectKey: w.effectKey }, timeoutMs });
+    if ("error" in r) throw new Error(`${w.connection}: status unavailable: ${r.error}`);
+    const s = StatusAnswer.safeParse(answerText(r.result));
+    if (!s.success) throw new Error(`${w.connection}: the adapter's status answer could not be read`);
+    if (s.data.state === "in_flight") throw new Error(`${w.connection}: the adapter is still sending ${w.effectKey}`);
+    return { state: s.data.state, ...(s.data.result !== undefined ? { result: s.data.result } : {}) };
   }
 
   async function loadWrite(writeId: string) {
@@ -135,31 +178,17 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
     },
 
     async execute(w) {
-      const at = o.locate(w.connection);
-      if (!at) return { outcome: "failed", error: `no adapter serves ${w.connection}: it is not placed on this install` };
-      // The row is the authority: the request sent is the one recorded, unchanged since its digest was taken.
-      const row = await loadWrite(w.writeId);
-      if (!row || row.state !== "sending" || row.connection !== w.connection || row.tool !== w.tool || row.effect_key !== w.effectKey) {
-        return { outcome: "failed", error: "the write is not the one being sent: nothing was sent" };
-      }
-      const digest = createHash("sha256")
-        .update(canonical({ connection: row.connection, tool: row.tool, account: row.account ?? undefined, args: row.args, rendered: row.rendered ?? undefined }))
-        .digest("hex");
-      if (digest !== row.digest) return { outcome: "failed", error: "the write changed after it was recorded: nothing was sent" };
-      // The signer the write was signed as (writes' `request`), so the adapter checks the signed field independently.
-      const name = row.agent ?? (row.origin?.kind === "module" && row.origin.module ? row.origin.module : SYSTEM_SIGNER);
-      const token = signSendAuth(privateKey(), {
-        writeId: w.writeId,
-        effectKey: row.effect_key,
-        connection: row.connection,
-        tool: row.tool,
-        digest: argsDigest(row.args),
-        exp: now() + SEND_AUTH_TTL_MS,
-        signature: agentSignature(o.signature(o.ws), name),
-      });
-      const r = await call({ url: at.url, bearer: bearer(at.service), tool: row.tool, args: row.args, meta: { [AUTH_META]: token }, timeoutMs });
+      const p = await prepare(w).catch((err: unknown) => ({ error: `the send could not be prepared: ${errText(err)}` }));
+      if ("error" in p) return { outcome: "failed", error: p.error };
+      const r = await call({ url: p.at.url, bearer: p.bearer, tool: p.row.tool, args: p.row.args, meta: { [AUTH_META]: p.token }, timeoutMs });
       if (!r.sent) return { outcome: "failed", error: r.error };
-      if ("error" in r) return { outcome: "unknown", why: `the adapter's answer was lost: ${r.error}` };
+      if ("error" in r) {
+        // The answer was lost, not the effect: the adapter's ledger may already hold the outcome. Asking never resends.
+        const s = await status(w).catch(() => undefined);
+        if (s?.state === "delivered") return { outcome: "delivered", result: s.result ?? null };
+        if (s?.state === "failed") return { outcome: "failed", error: `the adapter's answer was lost, and its ledger records a failure: ${r.error}` };
+        return { outcome: "unknown", why: `the adapter's answer was lost: ${r.error}` };
+      }
       const a = SendAnswer.safeParse(answerText(r.result));
       if (!a.success) return { outcome: "unknown", why: "the adapter's answer could not be read" };
       switch (a.data.outcome) {
@@ -182,15 +211,6 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
 
     // Throws when the adapter can't answer or is still sending, so the caller asks again later instead of recording a
     // delivered write as unknown.
-    async status(w) {
-      const at = o.locate(w.connection);
-      if (!at) throw new Error(`no adapter serves ${w.connection}`);
-      const r = await call({ url: at.url, bearer: bearer(at.service), tool: STATUS_TOOL, args: { effectKey: w.effectKey }, timeoutMs });
-      if ("error" in r) throw new Error(`${w.connection}: status unavailable: ${r.error}`);
-      const s = StatusAnswer.safeParse(answerText(r.result));
-      if (!s.success) throw new Error(`${w.connection}: the adapter's status answer could not be read`);
-      if (s.data.state === "in_flight") throw new Error(`${w.connection}: the adapter is still sending ${w.effectKey}`);
-      return s.data.state;
-    },
+    status: async (w) => (await status(w)).state,
   };
 }

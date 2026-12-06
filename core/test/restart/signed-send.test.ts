@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -57,7 +58,7 @@ async function world() {
     await gw.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 't', $3)", [gw.ws, gw.agent, tool]);
   }
   const auth = (args: unknown, o: Partial<SendAuth> = {}): string =>
-    signSendAuth(String(vault.get("send_auth_key")), { writeId: "w1", effectKey: "k1", connection: "t", tool: "telegram_send", digest: argsDigest(args), exp: Date.now() + 60_000, signature: SIG, ...o });
+    signSendAuth(String(vault.get("send_auth_key")), { workspace: gw.ws, writeId: "w1", effectKey: "k1", connection: "t", tool: "telegram_send", digest: argsDigest(args), exp: Date.now() + 60_000, signature: SIG, ...o });
   const call = async (tool: string, args: unknown, token?: string, key = bearer) => {
     const r = await mcpCall({ url, bearer: key, tool, args, ...(token ? { meta: { "aidenhq/auth": token } } : {}), timeoutMs: 30_000 });
     if (!("result" in r)) return { error: r.error, sent: r.sent };
@@ -76,6 +77,9 @@ test("adapter refuses an unauthorized send", async () => {
   const w = await world();
   expect(await w.send(SIGNED)).toEqual({ outcome: "refused", why: "unsigned" });
   expect(await w.send(SIGNED, "not-a-token")).toEqual({ outcome: "refused", why: "bad_signature" });
+  // Well formed, but signed by a key that is not the kernel's.
+  const forged = signSendAuth(generateKeyPairSync("ed25519").privateKey, { workspace: w.g.ws, writeId: "w1", effectKey: "k1", connection: "t", tool: "telegram_send", digest: argsDigest(SIGNED), exp: Date.now() + 60_000, signature: SIG });
+  expect(await w.send(SIGNED, forged)).toEqual({ outcome: "refused", why: "bad_signature" });
   expect(await w.g.vendorCalls()).toBe(0);
 }, 60_000);
 
@@ -116,7 +120,7 @@ test("a refused tool never dispatches, even when authorized", async () => {
 test("reads need the adapter's bearer", async () => {
   const w = await world();
   expect(await w.call("telegram_read", { chat_id: "42" }, undefined, "wrong-bearer")).toMatchObject({ sent: false });
-  expect(await w.call(STATUS_TOOL, { effectKey: "k1" }, undefined, "")).toMatchObject({ sent: false });
+  expect(await w.call(STATUS_TOOL, { workspace: w.g.ws, effectKey: "k1" }, undefined, "")).toMatchObject({ sent: false });
   expect(await w.call("telegram_read", { chat_id: "42" })).toEqual({ chat: "42", messages: [] });
 }, 60_000);
 
@@ -133,11 +137,12 @@ test("concurrent replay sends once", async () => {
   const w = await world();
   const token = w.auth(SIGNED);
   const release = await w.g.hold("adapter:after-vendor:telegram_send");
-  const both = Promise.all([w.send(SIGNED, token), w.send(SIGNED, token)]);
+  const first = w.send(SIGNED, token);
   await w.g.marker("in:adapter:after-vendor:telegram_send");
+  // The first is past its vendor call and not yet recorded: the duplicate is answered without a send.
+  expect(await w.send(SIGNED, token)).toEqual({ outcome: "in_flight" });
   await release();
-  const answers = (await both).map((a) => a.outcome).sort();
-  expect(answers).toEqual(["delivered", "in_flight"]);
+  expect(await first).toMatchObject({ outcome: "delivered" });
   expect(await w.g.vendorCalls()).toBe(1);
 }, 60_000);
 
@@ -176,7 +181,7 @@ test("adapter killed after dispatch answers unknown", async () => {
   // The same authorization replayed after the restart sends nothing: the ledger claimed it before the vendor call.
   const replay = w.auth(write.args, { writeId: write.id, effectKey: write.effect_key });
   expect(await w.send(write.args, replay)).toMatchObject({ outcome: "unknown" });
-  expect(StatusAnswer.parse(await w.call(STATUS_TOOL, { effectKey: write.effect_key }))).toEqual({ state: "unknown" });
+  expect(StatusAnswer.parse(await w.call(STATUS_TOOL, { workspace: w.g.ws, effectKey: write.effect_key }))).toEqual({ state: "unknown" });
   expect(await w.client.status({ connection: "t", effectKey: write.effect_key })).toBe("unknown");
   expect(await w.g.vendorCalls()).toBe(1);
 }, 90_000);

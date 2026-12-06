@@ -12,7 +12,8 @@ export const AUTH_META = "aidenhq/auth";
 export const STATUS_TOOL = "aidenhq_status";
 /** How long an authorization stays valid, in milliseconds. */
 export const SEND_AUTH_TTL_MS = 300_000;
-const MAX_TOKEN = 8_192;
+// Room for every field at its limit, the signature in 4-byte characters, after base64url.
+const MAX_TOKEN = 16_384;
 
 const text = z.string().min(1).max(512);
 /**
@@ -20,13 +21,14 @@ const text = z.string().min(1).max(512);
  * end with (the template rendered for the write's signer): the template is a live setting the adapter cannot know.
  */
 export const SendAuth = z.strictObject({
+  workspace: text,
   writeId: text,
   effectKey: text,
   connection: text,
   tool: text,
   digest: z.string().regex(/^[0-9a-f]{64}$/),
   exp: z.number().int().positive(),
-  signature: z.string().max(2_048),
+  signature: z.string().max(1_024),
 });
 export type SendAuth = z.infer<typeof SendAuth>;
 
@@ -55,7 +57,7 @@ export function sendAuthKey(pem: KeyObject | string): KeyObject {
 }
 
 export type VerifyRefusal = "unsigned" | "bad_signature" | "altered" | "expired" | "no_agent_signature";
-export type Verified = { ok: true; effectKey: string; writeId: string } | { ok: false; why: VerifyRefusal };
+export type Verified = { ok: true; workspace: string; effectKey: string; writeId: string } | { ok: false; why: VerifyRefusal };
 
 const tokenOf = (meta: unknown): unknown => (meta !== null && typeof meta === "object" ? Object.getOwnPropertyDescriptor(meta, AUTH_META)?.value : undefined);
 function payloadOf(pub: KeyObject, token: string): unknown {
@@ -90,14 +92,14 @@ export function verifySend(pub: KeyObject, call: { tool: string; args: unknown; 
     const signed: unknown = call.args !== null && typeof call.args === "object" ? Object.getOwnPropertyDescriptor(call.args, o.signs)?.value : undefined;
     if (typeof signed !== "string" || !a.signature.trim() || !endsSigned(a.signature, signed)) return { ok: false, why: "no_agent_signature" };
   }
-  return { ok: true, effectKey: a.effectKey, writeId: a.writeId };
+  return { ok: true, workspace: a.workspace, effectKey: a.effectKey, writeId: a.writeId };
 }
 
 /** A vendor call's outcome. `failed` only when the vendor provably did nothing; anything uncertain is `unknown`. */
 export type Outcome = { outcome: "delivered"; result: unknown } | { outcome: "failed"; error: string } | { outcome: "unknown"; why: string };
 export type Delivery = "delivered" | "failed" | "unknown";
 /** A key's state for the status tool: `in_flight` while this process is still sending it, so the caller asks again later. */
-export type EffectState = Delivery | "in_flight";
+export type EffectState = { state: Delivery | "in_flight"; result?: unknown };
 const OutcomeRow = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("delivered"), result: z.unknown() }),
   z.object({ outcome: z.literal("failed"), error: z.string() }),
@@ -158,12 +160,16 @@ export function effectLedger(path: string): EffectLedger {
     status(key) {
       q.close.run(key, JSON.stringify(NEVER_RECEIVED), Date.now());
       const r = row(key);
-      if (r?.state === "sending" && inflight.has(key)) return "in_flight";
-      return !r || r.state === "sending" ? "unknown" : r.state;
+      if (r?.state === "sending" && inflight.has(key)) return { state: "in_flight" };
+      if (!r || r.state === "sending") return { state: "unknown" };
+      const a = answerOf(r.result);
+      return a.outcome === "delivered" ? { state: "delivered", result: a.result } : { state: r.state };
     },
     close: () => db.close(),
   };
 }
+
+const ledgerKey = (workspace: string, effectKey: string) => `${workspace}:${effectKey}`;
 
 /** A write tool's declaration, as its manifest's `sends` entry. */
 export type SendDecl = { signs: string } | { none: string } | { refuse: string };
@@ -176,8 +182,8 @@ export const SendAnswer = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("refused"), why: z.enum(["unsigned", "bad_signature", "altered", "expired", "no_agent_signature", "refused"]), reason: z.string().optional() }),
 ]);
 export type SendAnswer = z.infer<typeof SendAnswer>;
-export const StatusArgs = z.strictObject({ effectKey: text });
-export const StatusAnswer = z.strictObject({ state: z.enum(["delivered", "failed", "unknown", "in_flight"]) });
+export const StatusArgs = z.strictObject({ workspace: text, effectKey: text });
+export const StatusAnswer = z.strictObject({ state: z.enum(["delivered", "failed", "unknown", "in_flight"]), result: z.unknown().optional() });
 
 /** An MCP tool result carrying `answer` as JSON text; anything but a delivery is an error result. */
 export const toolResult = (answer: SendAnswer | z.infer<typeof StatusAnswer>) => ({
@@ -195,17 +201,25 @@ export function adapterGuard(o: { connection: string; publicKey: KeyObject | str
   return {
     async send(tool: string, decl: SendDecl, call: { args: unknown; meta: unknown }, dispatch: (v: { effectKey: string; writeId: string }) => Promise<Outcome>): Promise<SendAnswer> {
       if ("refuse" in decl) return { outcome: "refused", why: "refused", reason: decl.refuse };
-      const v = verifySend(pub, { tool, ...call }, { connection: o.connection, ...("signs" in decl ? { signs: decl.signs } : {}), now: now() });
+      const v = verifySend(pub, { tool, args: call.args, meta: call.meta }, { connection: o.connection, ...("signs" in decl ? { signs: decl.signs } : {}), now: now() });
       if (!v.ok) return { outcome: "refused", why: v.why };
-      const claim = o.ledger.begin(v.effectKey, { writeId: v.writeId, tool });
+      // Effect keys are unique per workspace, so the ledger keys on both.
+      const key = ledgerKey(v.workspace, v.effectKey);
+      const claim = o.ledger.begin(key, { writeId: v.writeId, tool });
       if (claim.kind === "in_flight") return { outcome: "in_flight" };
       if (claim.kind === "recorded") return claim.answer;
-      const out = await dispatch({ effectKey: v.effectKey, writeId: v.writeId }).catch((err: unknown): Outcome => ({ outcome: "unknown", why: err instanceof Error ? err.message : String(err) }));
-      o.ledger.finish(v.effectKey, out);
+      let out: Outcome;
+      try {
+        out = await dispatch({ effectKey: v.effectKey, writeId: v.writeId });
+      } catch (err) {
+        out = { outcome: "unknown", why: err instanceof Error ? err.message : String(err) };
+      }
+      o.ledger.finish(key, out);
       return out;
     },
     status(args: unknown): z.infer<typeof StatusAnswer> {
-      return { state: o.ledger.status(StatusArgs.parse(args).effectKey) };
+      const a = StatusArgs.parse(args);
+      return o.ledger.status(ledgerKey(a.workspace, a.effectKey));
     },
   };
 }
