@@ -24,6 +24,11 @@ function root(mods: Record<string, string>): string {
 }
 const world = (dirs: Partial<ModuleDirs>, o: { seed?: Seed } = {}) => hostWorld({ dirs: { official: root({}), ...dirs }, ...o });
 const mod = (x: HostWorld, name: string): LoadedModule => x.host.registry.modules.get(name) ?? fail(`${name} did not load: ${x.host.registry.refused.get(name) ?? "absent"}`);
+// The clock offset that lands `hours` hourly slots after now, at half past, so a pass crosses exactly that many slots.
+const halfPast = (hours: number) => {
+  const now = Date.now();
+  return Math.floor(now / 3_600_000) * 3_600_000 + (hours - 1) * 3_600_000 + 5_400_000 - now;
+};
 const fail = (why: string): never => {
   throw new Error(why);
 };
@@ -116,7 +121,7 @@ test("needs holds a routine until its connection connects, and after_connect run
   expect(await h.host.publish(revision)).toEqual({ ok: true });
   const tasks = async () => (await h?.q("select title from core.tasks where title = 'Kit daily note'"))?.length ?? 0;
   // A slot passes while kit is not connected: no task, and no after_connect run.
-  h.clock.offsetMs = 61 * 60_000;
+  h.clock.offsetMs = halfPast(1);
   await h.core.pass();
   expect(await tasks()).toBe(0);
   // Connected: its first run follows at once, then the next slot files one.
@@ -125,7 +130,7 @@ test("needs holds a routine until its connection connects, and after_connect run
   expect(await tasks()).toBe(1);
   await h.core.pass();
   expect(await tasks()).toBe(1);
-  h.clock.offsetMs = 122 * 60_000;
+  h.clock.offsetMs = halfPast(2);
   await h.core.pass();
   expect(await tasks()).toBe(2);
   // Disconnected and connected again: after_connect never runs a second time.
@@ -146,7 +151,7 @@ test("after_setup runs once when Get started finishes, and a third-party routine
   // As a third-party module the routine is paused: nothing files until its install resumes it.
   expect(await h.host.publish({ ...m, tier: "third-party", manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, schedules: [{ schedule: "0 * * * *" }] } } } })).toEqual({ ok: true });
   expect((await h.q("select paused from core.schedules where key = 'kit.kit-daily'"))[0]?.paused).toBe(true);
-  h.clock.offsetMs = 61 * 60_000;
+  h.clock.offsetMs = halfPast(1);
   await h.core.pass();
   expect(await h.q("select 1 from core.tasks where title = 'Kit daily note'")).toHaveLength(1);
 }, 60_000);
@@ -181,7 +186,7 @@ test("a recipe run is held to its uses on every route", async () => {
   });
   other = await h.task(peer, { title: "other" });
   await until("the other task's first run", async () => "other1" in results);
-  h.clock.offsetMs = 61 * 60_000;
+  h.clock.offsetMs = halfPast(1);
   await h.core.pass();
   await until("the digest, its child and the poked task ran", async () => "digest" in results && "child" in results && "other2" in results);
   const refused = { kind: "refused", code: "not_granted" };
@@ -199,7 +204,7 @@ test("a paused or unconnected routine files nothing", async () => {
   const m = mod(h, "kit");
   const routine = m.manifest.routines?.["kit-daily"] ?? fail("no routine");
   expect(await h.host.publish({ ...m, manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, status: "paused", schedules: [{ schedule: "0 * * * *" }] } } } })).toEqual({ ok: true });
-  h.clock.offsetMs = 61 * 60_000;
+  h.clock.offsetMs = halfPast(1);
   await h.core.pass();
   expect(await h.q("select 1 from core.tasks")).toHaveLength(0);
 }, 60_000);
@@ -266,6 +271,22 @@ test("the untrusted ceiling holds after expansion", async () => {
   // As a third-party module: writes only on its own connection, reads elsewhere, never the code-host powers.
   expect(await h.host.publish({ ...wide, tier: "third-party" })).toEqual({ ok: true });
   expect(await grantsOf(h, "kit-bot")).toEqual(["code.status", "kit.kit_list", "kit.kit_note", "kit.kit_points", "peer.peer_points", "peer.peer_read"]);
+  // A grant the owner saved, on a tool the peer later makes a write, still stays under the ceiling.
+  const owner = ownerSaves();
+  await h.close();
+  h = await world({ local: root({ kit, peer: join(decl, "peer") }) }, { seed: owner.seed });
+  const bot = await agentId(h, "kit-bot");
+  owner.save({ kind: "grant", agent: bot, connection: "peer" });
+  await h.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'peer', 'peer_read')", [h.ws, bot]);
+  const k = mod(h, "kit");
+  const kb = k.manifest.agents?.["kit-bot"] ?? fail("no agent");
+  expect(await h.host.publish({ ...k, tier: "third-party", manifest: { ...k.manifest, agents: { "kit-bot": { ...kb, connections: { kit: "write", peer: "read" } } } } })).toEqual({ ok: true });
+  expect(await grantsOf(h, "kit-bot")).toContain("peer.peer_read");
+  const p = mod(h, "peer");
+  const pc = p.manifest.connections?.peer ?? fail("no peer connection");
+  const moved = { ...pc, tools: { read: ["peer_points"], write: ["peer_write", "peer_read"], destructive: [] }, sends: { ...pc.sends, peer_read: { none: "a test write with no words for people" } } };
+  expect(await h.host.publish({ ...p, manifest: { ...p.manifest, connections: { peer: moved } } })).toEqual({ ok: true });
+  expect(await grantsOf(h, "kit-bot")).not.toContain("peer.peer_read");
 }, 60_000);
 
 test("a skill naming an unreachable tool refuses its agent", async () => {

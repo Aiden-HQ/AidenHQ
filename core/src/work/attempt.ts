@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { effectKey, handler, isEngineControl, type Handler, type StepCtx } from "../engine/index.ts";
 import { AttemptId, Authority, Input, type Actor, type AgentId, type AttemptRef, type TaskId, type WorkspaceId } from "../kinds/index.ts";
-import { admit, holds, lowest, PolicyRefused, scopeOf, type ModelAttempt, type ModelStep } from "../policy/index.ts";
+import { admit, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolAttempt, ToolStep } from "../writes/index.ts";
 import { requesterOf, tellRequester } from "./requester.ts";
@@ -209,9 +209,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             deps.tool({ ...ref, item: i.item, runId: ctx.runId, origKey: ctx.origKey, agentName: entry.agentName, inputs: snap.inputs, step: ctx.step, waitFor: ctx.waitFor })(name, call),
           comment: async (name, text, on) =>
             void (await local(`comment:${name}`, (w) => comment(w, on ?? i.task, { body: text, by: actor, effect: key(`comment:${name}`) }))),
-          // A task the run creates inherits the run's tools, so a recipe's child work is held to the same list.
           createTask: (name, b) =>
-            local(`createTask:${name}`, async (w) => createTask(w, { ...b, parent: i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`), tools: await scopeOf(w.tx, w.ws, i.item) })),
+            local(`createTask:${name}`, (w) => createTask(w, { ...b, parent: i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`) })),
           assign: async (name, task, to) =>
             void (await local(`assign:${name}`, async (w) => {
               const k = key(`assign:${name}`);

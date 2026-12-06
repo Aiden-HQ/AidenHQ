@@ -122,7 +122,24 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     prepare: (m) => db.provision(m),
   });
   // Each loaded module's skills loaded at its publish, so the whole index builds.
-  const skills = loadSkills([...registry.modules.values()].map((m) => ({ module: m.name, dir: m.dir })));
+  const skillIndex = () => loadSkills([...registry.modules.values()].map((m) => ({ module: m.name, dir: m.dir })));
+  let skills = skillIndex();
+  // Revisions publish one at a time, each against the live revisions, and a published one replaces its predecessor
+  // in the registry and the skill index (a refused one changes nothing). Restarting its worker on the new bundle is
+  // phase 5's `module.changed` handling.
+  let publishing: Promise<unknown> = Promise.resolve();
+  const publish = (m: LoadedModule) => {
+    const run = publishing.then(async () => {
+      const r = await publishModule(store, o.ws, m, { ...decl, all: registry.modules, admitted: registry.modules });
+      if ("ok" in r) {
+        registry.modules.set(m.name, m);
+        skills = skillIndex();
+      }
+      return r;
+    });
+    publishing = run.catch(() => undefined);
+    return run;
+  };
   const fns = new Map<string, HostFn>();
   const ops = opNamespaces();
   const ownerConn = (c: string) => registry.ownerOf(c);
@@ -243,7 +260,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     registry,
     loaded: () => [...registry.modules.keys()].sort(),
     skills: () => skills,
-    publish: (m) => publishModule(store, o.ws, m, { ...decl, all: registry.modules }),
+    publish,
     workers,
     tools,
     review: (inner) => async (r) => {

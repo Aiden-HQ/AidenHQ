@@ -13,7 +13,7 @@ const Key = z.object({ workspace_id: WorkspaceId, agent_id: AgentId, task_id: Ta
 const Orphan = Key.extend({ live_run: AttemptId });
 const RunRow = z.object({ fence: z.number(), authority: Authority });
 const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional() });
-const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()) });
+const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean() });
 const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template });
 
 // One run of a schedule: a task for its agent, carrying the routine's tools (a recipe's `uses`), so the run is held to them.
@@ -36,7 +36,13 @@ async function oneOff(w: W, why: "after_connect" | "after_setup" | "trial", wher
   let filed = 0;
   for (const s of rows.map((r) => OneOff.parse(r))) {
     const marker = `run:${why}:${s.key}`;
-    if ((await w.tx.query("select 1 from core.task_markers where workspace_id = $1 and marker = $2", [w.ws, marker])).rowCount) continue;
+    // Only a task this schedule filed counts as its receipt, never another task carrying the same marker.
+    const filedBefore = await w.tx.query(
+      `select 1 from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
+       where m.workspace_id = $1 and m.marker = $2 and t.created_by->>'kind' = 'schedule' and t.created_by->>'schedule' = $3`,
+      [w.ws, marker, s.id],
+    );
+    if (filedBefore.rowCount) continue;
     await fileRun(w, s, { key: marker, body: { kind: "schedule", run: why } }, [marker]);
     filed++;
   }
@@ -83,22 +89,26 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     }
   };
 
-  // Every missed slot fires once (a paused schedule files nothing): the schedule row is locked, each slot files one task, and the cursor moves with it.
-  // A slot passes without a task while any connection the routine needs is not connected.
+  // Every missed slot fires once: the schedule row is locked, each slot files one task, and the cursor moves with it.
+  // A slot passes without a task while the schedule is paused, its agent is disabled, or any connection the routine
+  // needs is not connected: catch-up covers downtime, never time the routine was turned off.
   const schedules = async () => {
     const now = deps.now();
-    const { rows } = await store.pool.query("select workspace_id, id from core.schedules where next_at <= $1 and not paused", [now]);
+    const { rows } = await store.pool.query("select workspace_id, id from core.schedules where next_at <= $1", [now]);
     for (const r of rows.map((x) => Key.pick({ workspace_id: true }).extend({ id: z.uuid() }).parse(x))) {
       await inWs(r.workspace_id, async (w) => {
-        const locked = await w.tx.query("select * from core.schedules where workspace_id = $1 and id = $2 and next_at <= $3 and not paused for update skip locked", [w.ws, r.id, now]);
+        const locked = await w.tx.query("select * from core.schedules where workspace_id = $1 and id = $2 and next_at <= $3 for update skip locked", [w.ws, r.id, now]);
         if (!locked.rowCount) return;
         const s = Schedule.parse(locked.rows[0]);
         const unmet = await w.tx.query("select 1 from unnest($2::text[]) n where not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = n and c.status = 'connected')", [w.ws, s.needs]);
-        const cron = new Cron(s.cron, { timezone: s.tz });
+        const enabled = await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, s.agent_id]);
+        const files = !s.paused && !unmet.rowCount && Boolean(enabled.rowCount);
+        // Day fields match the way the schedule parser writes them: a day of the month AND a weekday both.
+        const cron = new Cron(s.cron, { timezone: s.tz, domAndDow: true });
         let slot: Date | null = s.last_slot ? cron.nextRun(s.last_slot) : s.next_at;
         let last = s.last_slot;
         while (slot && slot <= now) {
-          if (!unmet.rowCount) await fileRun(w, s, { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } });
+          if (files) await fileRun(w, s, { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } });
           last = slot;
           slot = cron.nextRun(slot);
         }

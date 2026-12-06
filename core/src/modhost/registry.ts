@@ -200,8 +200,8 @@ class Taken extends Error {
   }
 }
 
-/** The loader's options: `all` is every module of this load by name (the registry's, with this revision in it). */
-export type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule> };
+/** The loader's options: `all` is every module read for this load, `admitted` those already admitted (see `Load`). */
+export type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule> };
 
 export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   try {
@@ -255,7 +255,7 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     }
     const stale = await tx.query("delete from core.connections where workspace_id = $1 and module = $2 and not (name = any($3)) returning name", [ws, m.name, names]);
     if (stale.rows.length) await tx.query("delete from core.tools where workspace_id = $1 and connection = any($2)", [ws, stale.rows.map((r) => String(r.name))]);
-    await loadDeclarations({ tx, ws, all: new Map([...o.all, [m.name, m]]) }, m, o);
+    await loadDeclarations({ tx, ws, all: new Map([...o.all, [m.name, m]]), admitted: new Map([...o.admitted, [m.name, m]]) }, m, o);
     return { ok: true };
   });
 }
@@ -346,12 +346,16 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     const name = "refused" in r ? folder : r.name;
     let why = "refused" in r ? r.refused : undefined;
     if (!why && "name" in r && r.name !== folder && f.tier !== "third-party") why = `manifest name ${r.name} differs from its folder ${folder}`;
-    if (!why && (read.has(name) || refused.has(name))) why = `another module is already named ${name}`;
+    // A later folder claiming a name already read is skipped: the first (official before local before third-party) keeps it.
+    if (!why && (read.has(name) || refused.has(name))) {
+      console.error(`modhost: ${f.dir} is not loaded: another module is already named ${name}`);
+      continue;
+    }
     if (why) await refuse(name, f.tier, why, "name" in r ? r.digest : sha256(f.dir));
     else if ("name" in r) read.set(name, r);
   }
   for (const m of publishOrder([...read.values()])) {
-    const pub = await publishModule(store, ws, m, { ...o.decl, all: read });
+    const pub = await publishModule(store, ws, m, { ...o.decl, all: read, admitted: modules });
     const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(m) : { ok: true as const };
     if ("refused" in prep) await refuse(m.name, m.tier, prep.refused, m.digest);
     else modules.set(m.name, m);
@@ -367,18 +371,18 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
   // Grants seeded while a module that later refused was still in the load are retracted here.
   await store.tx(async (tx) => {
     await lockDeclarations(tx, ws);
-    await seedGrants({ tx, ws, all: modules }, o.decl.seed);
+    await seedGrants({ tx, ws, all: modules, admitted: modules }, o.decl.seed);
   });
-  const owners = new Map<string, LoadedModule>();
-  for (const m of modules.values()) for (const c of Object.keys(m.manifest.connections ?? {})) owners.set(c, m);
+  // Read from the live map, so a published revision's connections are served at once.
+  const ownerOf = (c: string) => [...modules.values()].find((m) => m.manifest.connections && Object.hasOwn(m.manifest.connections, c));
   return {
     ws,
     modules,
     refused,
     attests: (c) => {
-      const m = owners.get(c);
+      const m = ownerOf(c);
       return m?.tier === "official" && m.manifest.connections?.[c]?.attests === true;
     },
-    ownerOf: (c) => owners.get(c),
+    ownerOf,
   };
 }

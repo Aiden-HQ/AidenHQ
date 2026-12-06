@@ -268,7 +268,8 @@ export async function createTask(
     input?: { key?: string; body: unknown };
     // Created already waiting on the owner, with no input for its assignee: nothing runs until the wait ends.
     waiting?: WaitOn;
-    // The tools its work is held to (a recipe's run, or a task a scoped run creates); null narrows nothing.
+    // The tools its work is held to (a recipe's run); null narrows nothing. Absent, a task an agent's run creates (a
+    // child, a detached self-task, a settlement) inherits that run's scope.
     tools?: string[] | null;
   },
 ): Promise<TaskId> {
@@ -276,6 +277,7 @@ export async function createTask(
     const c = await claimEffect(w, b.effect.key, b.effect.item, "create_task");
     if (!c.fresh) return TaskId.parse(c.ref);
   }
+  const tools = b.tools !== undefined ? b.tools : await senderScope(w, b.by);
   await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
   const { rows } = await w.tx.query(
     `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools)
@@ -294,7 +296,7 @@ export async function createTask(
       b.authority,
       b.waiting ? "waiting_owner" : "open",
       b.waiting ? JSON.stringify(b.waiting) : null,
-      b.tools ?? null,
+      tools,
     ],
   );
   const id = TaskId.parse(rows[0]?.id);

@@ -240,7 +240,8 @@ export const Manifest = z.strictObject({
   contributes: z.record(ContributionKey, z.array(Entry)).optional(),
   // A recipe: one routine on an existing agent, held to the tools in `uses` (plus the web search when `web_search`).
   kind: z.literal("recipe").optional(),
-  needs: z.array(name).optional(),
+  // Connections, or connection modules, a recipe's slots wait on; `name?` drops while absent.
+  needs: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\??$/, "a connection or module name, with ? when optional")).optional(),
   uses: Grants.optional(),
   web_search: z.literal(true).optional(),
   group: z.string().optional(),
@@ -256,6 +257,17 @@ export const Manifest = z.strictObject({
     for (const k of ["needs", "uses", "web_search", "group", "sample"] as const) if (m[k] !== undefined) fail([k], `${k} is a recipe's (kind: recipe)`);
   }
   for (const [key, a] of Object.entries(m.agents ?? {})) if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
+  const once = (path: string, ids: (string | undefined)[]) => {
+    const seen = new Set<string>();
+    for (const id of ids) {
+      if (id === undefined) continue;
+      if (seen.has(id)) fail([path], `${path} declares ${id} twice`);
+      seen.add(id);
+    }
+  };
+  once("prompts", (m.prompts ?? []).map((p) => p.id));
+  once("labels", (m.labels ?? []).map((l) => l.name));
+  once("default_grants", (m.default_grants ?? []).map((g) => g.id));
 });
 export type Manifest = z.infer<typeof Manifest>;
 
