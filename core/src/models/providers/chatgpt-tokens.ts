@@ -126,9 +126,11 @@ const member = (t: Pick<TokenSet, "user" | "access_token">) => t.user || (str(cl
 /** The same workspace and the same member: a set from anyone else must never carry this login's requests. */
 export const same = (a: TokenSet, b: TokenSet) => a.account_id === b.account_id && member(a) === member(b);
 
+// In-flight refreshes by stale token, for every provider in the process: a sign-in check and an agent's call each build
+// their own provider over the same saved login.
+const running = new Map<string, Promise<TokenSet>>();
 /** One refresh per stale token: refresh tokens are single-use, and a second refresh with the old one revokes the login. */
 export function createRefresher(o: TokenPorts): (stale: string) => Promise<TokenSet> {
-  const running = new Map<string, Promise<TokenSet>>();
   const go = async (stale: string): Promise<TokenSet> => {
     const t = read(o.store);
     if (!usable(t)) throw new RefreshError(true, "not signed in to ChatGPT");

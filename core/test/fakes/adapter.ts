@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { adapterGuard, bearerOk, effectLedger, STATUS_TOOL, StatusArgs, toolResult, type SendDecl } from "@aidenhq/core-sdk/adapter";
+import { ACCOUNT_TOOL, adapterGuard, bearerOk, effectLedger, STATUS_TOOL, StatusArgs, toolResult, type SendDecl } from "@aidenhq/core-sdk/adapter";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import pg from "pg";
@@ -20,12 +20,14 @@ const env = z
     BEARER_FILE: z.string(),
     CONNECTION: z.string().default("t"),
     WORKSPACE: z.string(),
+    // The account this fake is signed in as.
+    ACCOUNT: z.string().optional(),
   })
   .parse(process.env);
 const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 4 });
 mkdirSync(env.DATA_DIR, { recursive: true });
 const ledger = effectLedger(join(env.DATA_DIR, "effects.sqlite"));
-const guard = adapterGuard({ workspace: env.WORKSPACE, connection: env.CONNECTION, publicKey: readFileSync(env.PUBLIC_KEY_FILE, "utf8"), ledger });
+const guard = adapterGuard({ workspace: env.WORKSPACE, connection: env.CONNECTION, publicKey: readFileSync(env.PUBLIC_KEY_FILE, "utf8"), ledger, account: () => env.ACCOUNT });
 const bearer = readFileSync(env.BEARER_FILE, "utf8").trim();
 
 const vendor = async (tool: string, effectKey: string, args: unknown) => {
@@ -45,6 +47,7 @@ function buildServer(): McpServer {
   server.registerTool("telegram_read", { inputSchema: z.strictObject({ chat_id: z.string() }), annotations: { readOnlyHint: true } }, async (args) => ({
     content: [{ type: "text", text: JSON.stringify({ chat: args.chat_id, messages: [] }) }],
   }));
+  server.registerTool(ACCOUNT_TOOL, { inputSchema: z.strictObject({}), annotations: { readOnlyHint: true } }, async () => ({ content: [{ type: "text", text: JSON.stringify({ account: guard.account() ?? null }) }] }));
   server.registerTool(STATUS_TOOL, { inputSchema: StatusArgs, annotations: { readOnlyHint: true } }, async (args) => toolResult(guard.status(args)));
   for (const [tool, w] of Object.entries(writes)) {
     server.registerTool(tool, { inputSchema: w.input }, async (args, extra) =>

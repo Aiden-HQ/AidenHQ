@@ -8,3 +8,7 @@ export { DEVICE_HEADER, SECURITY_HEADERS, serveBoard, type Gate } from "./http.t
 export { boardListen, buildIdOf, mountBoard, type BoardMountDeps } from "./serve.ts";
 export { buildDoc, indexTask, queryVector, search, searchTasks, startSearchIndexer, type Embedded, type SearchPorts, type SearchRow } from "./search.ts";
 export { SearchResult, type WhyHit } from "./contract.ts";
+export { bannerRows, connectionRoutes, connectionStatusPort, connectionView, PROVIDER_CONNECTIONS, type ConnectionDecl, type ConnectionDeps, type ConnectionsPort, type ProviderInfo, type ProviderSignin, type SecretSavePort, type SetupPort, type SigninDecl, type SigninRoute } from "./connections.ts";
+export { CLAUDE_ACCOUNT, providerSignin, type ProviderSigninDeps } from "./provider-signin.ts";
+export { Connections, SigninRoutes } from "./contract.ts";
+export { moduleRoutes, type LibraryPort, type ModulesDeps } from "./modules.ts";

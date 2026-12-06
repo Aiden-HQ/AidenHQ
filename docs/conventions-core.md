@@ -81,7 +81,9 @@ cite them) for any change under `core/`.
   and arguments' digest, unexpired, and for a signed tool the agent signature its signed field must close with. Every
   write handler goes through the SDK's `adapterGuard`, which claims the effect key in the adapter's own ledger before
   the vendor call, so a replay, a duplicate or a restart never calls the vendor twice and a send cut off mid-call stays
-  `unknown`. Adapters hold only the public key and their own session; every call carries the adapter's own bearer.
+  `unknown`. A write approved for one account is refused once the adapter is signed in as another (`SendAuth.account`), and an
+  adapter that sends as the owner's own account paces its actions (`sendPacer`: 30 an hour, one per chat per 10 s). Adapters hold
+  only the public key and their own session; every call carries the adapter's own bearer.
   Enforced by: `core/test/restart/signed-send.test.ts`, and each adapter's `test/signed.test.ts` (over its real server).
 - **[R:core.one-executor]** Every vendor write, whatever its origin, is sent by the module host's one executor. It
   re-reads the write row, recomputes its digest, checks a signing tool's field against the signature recorded at
@@ -122,8 +124,9 @@ cite them) for any change under `core/`.
   tool turn, the history holds the model's own output items, then one `function_call_output` per `call_id`, in the same
   order. Three malformed turns in a row fail the attempt, and the receipt still settles. Enforced by:
   `core/test/flows/loop.test.ts`.
-- **[R:core.no-chat-suspension]** A chat task never waits on a timer, a decision or a delivery. Reminders and checks
-  are self-tasks with `due`, and destructive tools are not offered there. Each send detaches an unknown delivery, or an
+- **[R:core.no-chat-suspension]** A chat task never waits on a timer, a decision or a delivery. A reminder is a timed
+  wake (`core.wakes`) that runs the agent again on its task, and one set in the chat follows the chat across a rollover;
+  checks are self-tasks with `due`, and destructive tools are not offered there. Each send detaches an unknown delivery, or an
   escalated one, to a self-task. The chat waits only on the owner's own reply to `ask` and on a plan-limit pause.
   Enforced by: `core/test/flows/chat.test.ts`.
 - **[R:core.evals-on-recorded-tasks]** A change to a prompt file, a model pick or the loop's render cites an eval
@@ -174,3 +177,7 @@ cite them) for any change under `core/`.
 - **[R:core.evidence-bound]** A coding session is `done` only when every check its repo declares ran at the final head
   on a clean tree and passed; missing evidence never passes, and the caller cannot narrow the declared set. Enforced by:
   `core/test/flows/sandbox-decide.test.ts`.
+- **[R:core.connection-status]** A connection's status lives in one row of `core.connections`, written only by
+  `reportStatus` (which appends `connection.status`), and "what to do" is derived once by the pure `connectionView`. Every
+  surface (Connections, the banner, Get started, the owner MCP) reads that row. Enforced by:
+  `core/test/flows/connection-status.test.ts`.
