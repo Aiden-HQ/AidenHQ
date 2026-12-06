@@ -4,5 +4,6 @@ export { attemptHandler, itemOwner, type AttemptBody, type AttemptCtx, type Atte
 export { pendingStep, spawnKey, taskStep, type PendingEvent, type PendingState, type Requester, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 export { requesterOf } from "./requester.ts";
 export { partitionUpkeep, RECORD_DAYS, runAfterSetup, runNow, runTrial, startScheduler } from "./scheduler.ts";
-export { startConsumer } from "./subscribe.ts";
+export { matches, Selector, type SelectedEvent } from "./selector.ts";
+export { connectionOf, Effect, resync, startConsumer, subscriptionDisposition, resumeRoutineSubscriptions, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription, type ConsumerPorts, type Delivered, type ModuleCall, type SubscriberCalls } from "./subscribe.ts";
 export { applyPending, assign, attach, authorityFor, close, comment, createAgent, createTask, enqueue, grant, recur, remind, REMIND_BODY, reopen, resumeWait, retry, taskWaits, type NewTask, type W, type WorkDeps } from "./tasks.ts";
