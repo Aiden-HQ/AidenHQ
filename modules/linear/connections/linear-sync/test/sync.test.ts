@@ -22,7 +22,7 @@ function fakeStore() {
 }
 
 const me = { id: "u-me", name: "Sam Lee", email: "sam@example.com", displayName: "sam" };
-const issue = (id: string, assignee: string, updatedAt: string, createdAt = "2026-11-01T00:00:00Z") => ({ id, identifier: id.toUpperCase(), title: `T ${id}`, status: "Todo", assignee: "Sam Lee", assigneeId: assignee, creatorId: "u2", team: "ENG", createdAt, updatedAt, url: `https://linear.app/i/${id}` });
+const issue = (id: string, assignee: string, updatedAt: string, createdAt = "2026-11-01T00:00:00Z") => ({ id: id.toUpperCase(), uuid: id, title: `T ${id}`, status: "Todo", assignee: "Sam Lee", assigneeId: assignee, createdById: "u2", team: "ENG", createdAt, updatedAt, url: `https://linear.app/i/${id}` });
 const text = (v: unknown) => ({ content: [{ type: "text", text: `UNTRUSTED CONTENT\n<untrusted-data source="linear">\n${JSON.stringify(v)}\n</untrusted-data>` }] });
 
 test("a poll baselines quietly, then posts an assignment and a new comment once each, through fenced answers", async () => {

@@ -38,7 +38,7 @@ setup: "Press Connect on the board (Settings, Connections) and allow access in L
 connections:
   linear:
     setup: "Press Connect on the board (Settings, Connections) and allow access in Linear."
-    guide: "Linear, the team's issues: `list_issues` (filter by assignee, team, state, project, cycle or text) and `get_issue` give exact fields, status and links, `list_comments` an issue's discussion, `list_projects`, `list_cycles`, `list_milestones` and `list_initiatives` the planning around it, `list_teams`, `list_users`, `list_issue_statuses` and `list_issue_labels` the names to filter by. Search Glean first to find where to look; use this for an issue's exact state."
+    guide: "Linear, the team's issues: `list_issues` (filter by assignee, team, state, project, cycle or text) and `get_issue` give exact fields, status and links, `list_comments` an issue's discussion, `list_projects`, `list_cycles` and `list_milestones` the planning around it, `list_teams`, `list_users`, `list_issue_statuses` and `list_issue_labels` the names to filter by. Search Glean first to find where to look; use this for an issue's exact state."
     upstream:
       url: https://mcp.linear.app/mcp
       auth: oauth
@@ -49,7 +49,7 @@ connections:
     events: { resource: "team key", kinds: [ issue_assigned, comment ], filter: [ kind, author, label, data.identifier ], reads: [ get_issue, list_comments ] }
     tools:
       read: [ list_issues, get_issue, list_comments, list_projects, get_project, list_teams, get_team, list_users, get_user, list_issue_statuses, get_issue_status, list_issue_labels, list_project_labels, list_cycles, list_milestones, get_milestone,
-              list_documents, get_document, list_initiatives, get_initiative, get_status_updates, get_attachment, search_documentation, extract_images, get_notifications ]
+              list_documents, get_document, get_status_updates, get_attachment, search_documentation, extract_images, get_notifications ]
       named: [ get_notifications ]
       write: []
       # An agent's Linear comment ends with its signature (setting agent_signature), appended by the kernel before review.

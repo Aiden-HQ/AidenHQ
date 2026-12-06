@@ -56,9 +56,10 @@ export function parseMe(j: Record<string, unknown>): Person & { email: string } 
 
 export type Issue = { issue_id: string; identifier: string; title: string | null; description: string | null; status: string | null; priority: string | null; assignee_id: string | null; assignee: string | null; creator_id: string | null; team: string | null; project: string | null; labels: string[]; created_at_src: string | null; source_updated_at: string; url: string | null };
 export function issue(tool: string, x: any, i: number): Issue {
-  const id = str(x?.id), identifier = str(x?.identifier);
-  if (!id || !identifier) throw new ShapeError(`${tool}: issue ${i} has no id or identifier`);
-  const a = who(x, "assignee"), cr = who(x, "creator");
+  // list_issues documents `id` as the issue's ID or identifier (ENG-1) and `uuid` as its own field: the row key is the uuid when asked for, else the id.
+  const id = str(x?.uuid) ?? str(x?.id), identifier = str(x?.identifier) ?? str(x?.id);
+  if (!id || !identifier) throw new ShapeError(`${tool}: issue ${i} has no id`);
+  const a = who(x, "assignee"), cr = x?.createdById || x?.createdBy ? who(x, "createdBy") : who(x, "creator");
   return {
     issue_id: id, identifier, title: str(x.title) ?? null, description: str(x.description) ?? null, status: nameOf(x.status ?? x.state) ?? null,
     priority: nameOf(x.priority) ?? (typeof x.priority === "number" ? String(x.priority) : null), assignee_id: a.id, assignee: a.name,

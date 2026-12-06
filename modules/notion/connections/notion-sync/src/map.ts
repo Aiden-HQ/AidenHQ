@@ -60,15 +60,18 @@ export function parseSelf(j: Record<string, unknown>): Self {
 }
 
 export type User = { user_id: string; display_name: string | null; email: string | null; is_bot: boolean };
-/** `notion-get-users`: people with id, name, email (when available) and type (person or bot). */
-export function parseUsers(j: Record<string, unknown>): User[] {
+/** `notion-get-users`: people with id, name, email (when available) and type (person or bot), and `next_cursor` (its `start_cursor`) while more follow (documented in the tool's schema). */
+export function parseUsers(j: Record<string, unknown>): { users: User[]; next?: string } {
   const list = j.results ?? j.users;
   if (!Array.isArray(list)) throw new ShapeError(`notion-get-users: no users list in the answer (keys: ${Object.keys(j).join(", ")})`);
-  return list.map((x: any, i) => {
+  const users = list.map((x: any, i) => {
     const id = str(x?.id);
     if (!id) throw new ShapeError(`notion-get-users: user ${i} has no id`);
     return { user_id: id, display_name: str(x.name) ?? null, email: str(x.email) ?? null, is_bot: x.type === "bot" };
   });
+  const next = str(j.next_cursor);
+  if (j.has_more === true && !next) throw new ShapeError("notion-get-users: more users and no next_cursor");
+  return { users, ...(next ? { next } : {}) };
 }
 
 export type CommentSignal = { hash: string; mentionsMe: boolean; ownerIn: boolean };

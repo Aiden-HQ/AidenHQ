@@ -64,9 +64,13 @@ export async function syncNotion(store: SourceStore, call: Call, post: Post, log
     return r;
   };
 
-  // The owner's people: one page of notion-get-users (its pagination arguments aren't documented, so a longer list is reported, not walked).
-  const users = parseUsers(jsonOf("notion-get-users", await call("notion-get-users", {})));
-  for (const u of users) await store.upsert(USERS, { ...u, handle: null }, { baseline });
+  // The workspace's people, every page of notion-get-users (`start_cursor`, `next_cursor`).
+  for (let cursor: string | undefined, n = 0; n < 100; n++) {
+    const p = parseUsers(jsonOf("notion-get-users", await call("notion-get-users", { page_size: 100, ...(cursor ? { start_cursor: cursor } : {}) })));
+    for (const u of p.users) await store.upsert(USERS, { ...u, handle: null }, { baseline });
+    if (!p.next) break;
+    cursor = p.next;
+  }
 
   const watched = new Map<string, Hit>();
   const edited = parseHits("notion-search", jsonOf("notion-search", await call("notion-search", { query: "", filters: { edited_by_user_ids: ["me"] }, sort: "last_edited", page_size: WATCH })));

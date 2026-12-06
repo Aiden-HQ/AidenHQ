@@ -3,10 +3,10 @@ import { assignedEvent, commentEvent } from "../src/events.js";
 import { comment, issue, jsonOf, page, parseMe, ShapeError, unfence } from "../src/map.js";
 
 const text = (v: unknown) => ({ content: [{ type: "text", text: JSON.stringify(v) }] });
-const raw = { id: "i1", identifier: "ENG-1", title: "Fix it", status: "In Progress", assignee: { id: "u1", name: "Sam" }, creatorId: "u2", team: "ENG", createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-05T10:00:00Z", url: "https://linear.app/x/issue/ENG-1" };
+const raw = { id: "ENG-1", uuid: "i1", title: "Fix it", status: "In Progress", assignee: { id: "u1", name: "Sam" }, createdById: "u2", team: "ENG", createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-05T10:00:00Z", url: "https://linear.app/x/issue/ENG-1" };
 
 test("an answer that is not the expected shape fails loudly", () => {
-  expect(() => issue("list_issues", { id: "i1", updatedAt: "2026-12-05T10:00:00Z" }, 0)).toThrow(ShapeError);
+  expect(() => issue("list_issues", { updatedAt: "2026-12-05T10:00:00Z" }, 0)).toThrow(ShapeError);
   expect(() => issue("list_issues", { ...raw, updatedAt: "soon" }, 0)).toThrow(ShapeError);
   expect(() => page("list_issues", { rows: [] }, "issues", (x) => x)).toThrow(ShapeError);
   expect(() => page("list_issues", { issues: [], hasNextPage: true }, "issues", (x) => x)).toThrow(ShapeError);

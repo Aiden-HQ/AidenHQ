@@ -3,7 +3,7 @@
 ## What it does
 
 Your Linear for your agents: Linear's hosted MCP server, passed through whole as you. Agents list and read issues,
-comments, projects, cycles, milestones, documents and initiatives, and (when granted by name, each call reviewed first)
+comments, projects, cycles, milestones and documents, and (when granted by name, each call reviewed first)
 write. Its connection is declared in YAML (`upstream`) and served by the connector (`modules/connections`); a small sync service feeds the warehouse and Intake.
 
 ## Connect
@@ -17,7 +17,7 @@ sign-in returns to `http://localhost:3121/linear/callback` and its address is pa
 
 The `linear` connection, granted to no agent until one names it.
 
-- Read: issues, comments, projects, teams, users, statuses, labels, cycles, milestones, documents, initiatives, status
+- Read: issues, comments, projects, teams, users, statuses, labels, cyclesand documents, status
   updates. `get_notifications` (your inbox) is `named`.
 - Destructive (reviewed, named grants only): every write (`save_*`, `create_*`, `delete_*`, sharing, notifications). An
   agent's `save_comment` ends with its signature.

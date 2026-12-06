@@ -51,6 +51,8 @@ COMMENT ON TABLE src_linear.users IS 'Linear people by user id: name, handle and
 GRANT SELECT ON src_linear.issues, src_linear.comments, src_linear.projects, src_linear.cycles, src_linear.changes, src_linear.users TO agents_open;`;
 
 const BASELINE_DAYS = 30, LATE_WINDOW_H = 2, PAGE = 50;
+/** The issue fields asked for by name (list_issues' documented `fields`), so the answer's shape never depends on a default. */
+const ISSUE_FIELDS = ["id", "uuid", "title", "description", "url", "createdAt", "updatedAt", "status", "labels", "assignee", "assigneeId", "createdBy", "createdById", "project", "team", "priority"];
 
 async function all<T>(fetch: (cursor?: string) => Promise<Page<T>>): Promise<T[]> {
   const out: T[] = [];
@@ -81,11 +83,12 @@ export async function syncLinear(store: SourceStore, call: Call, post: Post, log
   for (const p of await all(async (cursor) => page("list_projects", jsonOf("list_projects", await call("list_projects", { limit: PAGE, ...(cursor ? { cursor } : {}) })), "projects", (x, i) => project("list_projects", x, i)))) await put(PROJECT, p);
 
   const since = st.cursor ? Date.parse(st.cursor) : now - BASELINE_DAYS * 86_400_000;
-  const window = `-PT${Math.ceil((now - since) / 3_600_000) + LATE_WINDOW_H}H`;
-  const issues = await all(async (cursor) => page("list_issues", jsonOf("list_issues", await call("list_issues", { updatedAt: window, orderBy: "updatedAt", limit: PAGE, ...(cursor ? { cursor } : {}) })), "issues", (x, i) => issue("list_issues", x, i)));
+  // `updatedAt` is "updated after": an absolute time, the overlap behind the last pass.
+  const window = new Date(since - LATE_WINDOW_H * 3_600_000).toISOString();
+  const issues = await all(async (cursor) => page("list_issues", jsonOf("list_issues", await call("list_issues", { updatedAt: window, orderBy: "updatedAt", fields: ISSUE_FIELDS, limit: PAGE, ...(cursor ? { cursor } : {}) })), "issues", (x, i) => issue("list_issues", x, i)));
   const mine: Issue[] = [];
   // The baseline also holds every issue assigned to the owner whatever its age, so a row we lack for an issue assigned to them is a new assignment, not an old one first seen.
-  const owned = baseline ? await all(async (cursor) => page("list_issues", jsonOf("list_issues", await call("list_issues", { assignee: "me", limit: PAGE, ...(cursor ? { cursor } : {}) })), "issues", (x, i) => issue("list_issues", x, i))) : [];
+  const owned = baseline ? await all(async (cursor) => page("list_issues", jsonOf("list_issues", await call("list_issues", { assignee: "me", fields: ISSUE_FIELDS, limit: PAGE, ...(cursor ? { cursor } : {}) })), "issues", (x, i) => issue("list_issues", x, i))) : [];
   const known = new Set(issues.map((i) => i.issue_id));
   issues.push(...owned.filter((i) => !known.has(i.issue_id)));
   // News is only what came after the baseline pass (its time, saved once).
@@ -109,7 +112,7 @@ export async function syncLinear(store: SourceStore, call: Call, post: Post, log
     for (const c of await all(async (cursor) => page("list_comments", jsonOf("list_comments", await call("list_comments", { issueId: i.issue_id, ...(cursor ? { cursor } : {}) })), "comments", (x, n) => comment("list_comments", x, n)))) {
       const known = await store.pool.query(`SELECT 1 FROM src_linear.comment WHERE comment_id = $1`, [c.comment_id]);
       // News is a comment made inside the window: an issue newly assigned to the owner brings its older discussion to the warehouse alone.
-      if (!baseline && !known.rowCount && c.author_id !== me.id && Date.parse(c.created_at) >= fromTime) post(commentEvent(i, c, me));
+      if (!baseline && !known.rowCount && (c.author_id ? c.author_id !== me.id : c.author !== me.name) && Date.parse(c.created_at) >= fromTime) post(commentEvent(i, c, me));
       await put(COMMENT, { comment_id: c.comment_id, issue_id: i.issue_id, identifier: i.identifier, team: i.team, author_id: c.author_id, author: c.author, body: c.body, created_at: c.created_at, url: c.url });
     }
   }
