@@ -1,0 +1,114 @@
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig, type Config } from "../config/index.ts";
+import { WorkspaceId } from "../kinds/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
+import { detectSandbox, fileVault } from "../modhost/index.ts";
+import { createModels, createOpenRouter } from "../models/index.ts";
+import { startCore } from "../runtime/index.ts";
+import { migrate, openStore } from "../store/index.ts";
+import { drain } from "./drain.ts";
+import { createLifecycle, mountLifecycle } from "./open.ts";
+
+type Env = Record<string, string | undefined>;
+const packaged = new URL("../../migrations/", import.meta.url);
+const MIGRATION = /^\d{4}_.+\.sql$/;
+
+/** The packaged migrations, plus (tests only) the files in `AIDENHQ_MIGRATIONS_EXTRA` merged into one directory. */
+export function migrationsDir(env: Env): URL {
+  const extra = env.AIDENHQ_MIGRATIONS_EXTRA;
+  if (!extra) return packaged;
+  const merged = mkdtempSync(join(tmpdir(), "aidenhq-migrations-"));
+  for (const [from, files] of [[packaged.pathname, readdirSync(packaged)], [extra, readdirSync(extra)]] as const) {
+    for (const f of files.filter((n) => MIGRATION.test(n))) copyFileSync(join(from, f), join(merged, f));
+  }
+  return new URL(`file://${merged}/`);
+}
+
+/** `aidenhq migrate`: one transaction under the advisory lock, then the install's one workspace row (idempotent). */
+export async function runMigrate(env: Env): Promise<string[]> {
+  const owner = openStore(loadConfig(env), { role: "owner" });
+  try {
+    const { applied } = await migrate(owner, migrationsDir(env));
+    await owner.pool.query("insert into core.workspaces (id) select gen_random_uuid() where not exists (select 1 from core.workspaces)");
+    return applied;
+  } finally {
+    await owner.close();
+  }
+}
+
+// Migrations are the updater's step (dump, then `aidenhq migrate`), never a held kernel's: one still pending here means the
+// updater skipped it, and applying it now would be a migration with no dump behind it.
+async function assertMigrated(cfg: Config, dir: URL) {
+  const owner = openStore(cfg, { role: "owner" });
+  try {
+    const done = await owner.pool.query("select id from core_meta.migrations").then((r) => new Set(r.rows.map((x: { id: number }) => x.id)), () => new Set<number>());
+    const pending = readdirSync(dir).filter((f) => MIGRATION.test(f) && !done.has(Number(f.slice(0, 4))));
+    if (pending.length) throw new Error(`migrations are pending (${pending.join(", ")}): the updater runs \`aidenhq migrate\` before it starts a kernel`);
+  } finally {
+    await owner.close();
+  }
+}
+
+// The bounds phase 5 binds to settings; until then the install-wide defaults.
+const LIMITS = { dayUsd: 1000, monthUsd: 5000 };
+
+/** `aidenhq kernel`: a held kernel that reports `prepared`, opens when its release has a reopen row, and drains on SIGTERM. */
+export async function runKernel(env: Env): Promise<void> {
+  const release = env.AIDENHQ_RELEASE;
+  if (!release) throw new Error("AIDENHQ_RELEASE names this kernel's release; the updater's compose file sets it");
+  const cfg = loadConfig(env);
+  const dir = migrationsDir(env);
+  await assertMigrated(cfg, dir);
+  const sandbox = detectSandbox();
+  // No worker may run unsandboxed: without a sandbox the kernel never reports prepared.
+  if ("unavailable" in sandbox) throw new Error(sandbox.unavailable);
+  // The development sandbox (macOS) runs official code unsandboxed: the kernel entry accepts only the real one.
+  if (sandbox.sandbox.kind !== "bwrap") throw new Error("the kernel needs the bubblewrap sandbox; the development sandbox is for tests only");
+
+  const vault = fileVault(env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets");
+  const secret = (name: string) => {
+    const v = vault.get(name);
+    if (v === undefined) throw new Error(`the vault has no secret ${name}`);
+    return v;
+  };
+  const lcStore = openStore(cfg);
+  const owner = openStore(cfg, { role: "owner" });
+  const ws = WorkspaceId.parse((await owner.pool.query("select id from core.workspaces order by created_at limit 1")).rows[0]?.id);
+  await owner.close();
+  const lifecycle = createLifecycle(lcStore, release);
+
+  const models = createModels({ providers: [createOpenRouter({ secret: { secret: (n) => vault.get(n) } })], active: () => undefined, log: (m, f) => console.error(m, f ?? "") });
+  await models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
+  const loop = createLoop({
+    models,
+    prompts: loadPrompts(PROMPTS_DIR),
+    skills: () => new Map(),
+    facts: () => ({ ownerName: "Owner", timezone: env.AIDENHQ_TIMEZONE ?? "UTC", timeFormat: "12h", agentsOrgs: [] }),
+    modules: () => [],
+    attests: () => false,
+    now: () => new Date(),
+    log: (m, f) => console.error(m, f ?? ""),
+    heartbeatMs: 5_000,
+  });
+  const runDir = env.AIDENHQ_RUN_DIR ?? join(tmpdir(), "aidenhq-run");
+  mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  const core = await startCore(cfg, {
+    loop: (x) => loop.build(x),
+    secret,
+    limits: () => LIMITS,
+    migrations: dir,
+    reopen: lifecycle,
+    http: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0" },
+    modules: { ws, dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
+  });
+  if (!core.http) throw new Error("kernel: the listener did not start");
+  mountLifecycle(core.http, lifecycle);
+  lifecycle.markPrepared();
+  console.error(`kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
+  process.on("SIGTERM", () => {
+    models.close();
+    void drain(core).then(() => lifecycle.close()).then(() => process.exit(0));
+  });
+}
