@@ -1965,7 +1965,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         // Jobs of completed runs, once per attempt: mostly newest first, with a few of the oldest so a busy repo's backlog still moves.
         const pendingJobs = async (order: "DESC" | "ASC", limit: number) => (await store.pool.query(
           `SELECT run_id, run_attempt, created_at_src, baseline FROM src_github.wf_run WHERE lower(repo) = $1 AND status = 'completed' AND (jobs_attempt IS NULL OR jobs_attempt < run_attempt) AND created_at_src >= $2 AND head_branch = $3
-           ORDER BY created_at_src ${order} LIMIT ${limit}`, [r.full.toLowerCase(), jobsSince, r.branch])).rows as { run_id: string; run_attempt: number; created_at_src: string; baseline: boolean }[];
+           ORDER BY created_at_src ${order} LIMIT ${limit}`, [r.full.toLowerCase(), jobsSince, r.branch])).rows as { run_id: string; run_attempt: number; created_at_src: string; baseline: boolean }[]; // as: the columns selected above
         const pending = [...new Map([...await pendingJobs("DESC", JOBS_PER_REPO - JOBS_OLDEST), ...await pendingJobs("ASC", JOBS_OLDEST)].map((x) => [x.run_id, x])).values()];
         for (const run of pending) {
           if (over()) { cut = true; break; }
