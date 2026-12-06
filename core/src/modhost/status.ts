@@ -51,15 +51,15 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   const lastOk = s.forget ? null : s.status === "connected" ? at : was.last_ok_at;
   if (!changed && same(lastOk, was.last_ok_at)) return { changed: false };
   await tx.query(
-    "update core.connections set status = $3, problem = $4, account = $5, lines = $6, accounts = $7, connected_at = $8, last_ok_at = $9, checked_at = $10 where workspace_id = $1 and name = $2",
-    [ws, connection, next.status, next.problem, next.account, next.lines && JSON.stringify(next.lines), next.accounts && JSON.stringify(next.accounts), connectedAt, lastOk, at],
+    "update core.connections set status = $3, problem = $4, account = $5, lines = $6, accounts = $7, connected_at = $8, last_ok_at = $9 where workspace_id = $1 and name = $2",
+    [ws, connection, next.status, next.problem, next.account, next.lines && JSON.stringify(next.lines), next.accounts && JSON.stringify(next.accounts), connectedAt, lastOk],
   );
   if (changed) await append(tx, ws, { source: "connections", sourceId: `${connection}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection, status: next.status } });
   return { changed };
 }
 
-/** Every connection of one module reports the same status (a refused or hanging module). */
+/** Every connection of one module reports the same status (a refused or hanging module). All its rows are locked before the first event, so a single report racing it never waits on the event head while holding one. */
 export async function reportModuleStatus(tx: Tx, ws: WorkspaceId, module: string, s: StatusReport): Promise<void> {
-  const { rows } = await tx.query("select name from core.connections where workspace_id = $1 and module = $2 order by name", [ws, module]);
+  const { rows } = await tx.query("select name from core.connections where workspace_id = $1 and module = $2 order by name for update", [ws, module]);
   for (const r of rows) await reportStatus(tx, ws, z.string().parse(r.name), s);
 }

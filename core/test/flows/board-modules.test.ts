@@ -171,6 +171,11 @@ test("a pin claims its name before an unpinned folder, and a module turned off k
   expect(off.modules.has("kit")).toBe(false);
   expect(await enabled()).toBe(false);
   expect(await w.tools("kit")).toEqual([]);
+  // On again: the pinned revision's agent and tools come back.
+  expect((await w.call("POST", "/api/modules/:name", { on: true }, { name: "kit" })).status).toBe(200);
+  await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance }) });
+  expect(await enabled()).toBe(true);
+  expect(await w.tools("kit")).toEqual(["items"]);
 });
 
 test("approving one module leaves another on its pin", async () => {

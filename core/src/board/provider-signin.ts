@@ -224,8 +224,12 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     }
   }
 
+  // Moves on with each Claude disconnect, so a check that started before it never saves the login back.
+  let claudeGeneration = 0;
   // The box's login, its plan, and one real call; the account's address is all that is kept.
   async function claudeVerify(ws: WorkspaceId): Promise<Connected | Refusal> {
+    const gen = claudeGeneration;
+    const signedOut = refuse("signin_failed", "Claude was signed out meanwhile. Sign in with Connect Claude.");
     const b = box();
     if (!b) return refuse("not_wired", "the Claude box isn't available on this install");
     const st = await command(["claude", "auth", "status", "--json"]);
@@ -246,6 +250,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     }
     const p = createClaude({ spawn: b.spawn, startBox: b.startBox, log: d.log, now: d.now });
     const r = await probe(p, "sonnet").finally(() => p.close?.());
+    if (gen !== claudeGeneration) return signedOut;
     if (r !== true) {
       const why = /team|enterprise/i.test(s.subscriptionType ?? "") && r.kind === "auth" ? SEAT : r.kind === "quota" ? "Your Claude plan's usage limit is reached. Check again once it resets." : `Claude is signed in, but a test call failed: ${r.message}`;
       await report(ws, "claude", r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: why });
@@ -324,6 +329,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
       } else {
         const b = box();
         if (!b) return refuse("not_wired", "the Claude box isn't available on this install");
+        claudeGeneration++;
         logins.get(ws)?.child.kill("SIGKILL");
         logins.delete(ws);
         await b.startBox().catch(() => undefined);
