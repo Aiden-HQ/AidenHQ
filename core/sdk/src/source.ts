@@ -7,6 +7,9 @@ import type { Json } from "./module.ts";
 
 const Json: z.ZodType<Json> = z.lazy(() => z.union([z.null(), z.boolean(), z.number(), z.string(), z.array(Json), z.record(z.string(), Json)]));
 
+// The one JSON schema modules parse untrusted values with.
+export const JsonSchema = Json;
+
 const iso = z.iso.datetime({ offset: true });
 // Identifiers the kernel puts into generated SQL: lowercase, short, never quoted.
 export const Ident = z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/, "use lowercase letters, digits and _ (at most 63)");

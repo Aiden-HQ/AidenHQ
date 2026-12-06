@@ -11,6 +11,8 @@ http:
     - { host: vendor.test, path: /graphql, graphql: [viewer] }
 secrets:
   hook_key: { header: x-hook-key, hosts: [hooks.test] }
+settings:
+  note: { title: Note, default: hello }
 worker: { entry: src/main.ts }
 calls:
   as: probe-bot

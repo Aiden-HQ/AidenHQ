@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import { netPolicy } from "../../src/modhost/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { fixtures, hostWorld, probe, type HostWorld } from "../modhost-world.ts";
@@ -232,6 +233,24 @@ test("module calls use an independently granted identity", async () => {
   expect(hook).toEqual({ ok: true, value: [{ error: "a hook that runs before review may not call tools" }] });
 }, 30_000);
 
+test("a source reads its own connection's read tools as the module, nothing else", async () => {
+  h = await hostWorld({ net: net() });
+  h.host.registerOpNamespace("source", z.string());
+  const call = (connection: string, tool: string) => ({ fn: "tools.call", args: { connection, tool, args: { n: 1 } } });
+  // `hidden` is a read tool the module never lists in `calls`, and no agent holds a grant: a source still reads it.
+  const r = await results(h.host.workers.invoke("probe", "source:probe.fetch", { steps: [call("probe", "peek"), call("probe", "hidden"), call("probe", "note"), call("thief", "steal"), call("other", "look")] }, 5_000, { bound: { connection: "probe", account: "default" } }));
+  expect(r[0]).toEqual({ ok: { kind: "ok", result: { peeked: { n: 1 } } } });
+  expect(r[1]).toEqual({ ok: { kind: "ok", result: "hidden" } });
+  for (const i of [2, 3, 4]) expect(r[i]).toEqual({ error: expect.stringContaining("a source reads only its own module's connections, and only their read tools") });
+}, 30_000);
+
+test("a module reads only its own declared settings", async () => {
+  h = await hostWorld({ net: net() });
+  const r = await results(probe(h, [{ fn: "settings.get", args: { key: "note" } }, { fn: "settings.get", args: { key: "agent_signature" } }]));
+  expect(r[0]).toEqual({ ok: "hello" });
+  expect(r[1]).toEqual({ error: "setting agent_signature is not declared by module probe" });
+}, 30_000);
+
 test("a connection's grants never pass to its next owner", async () => {
   h = await hostWorld({ net: net() });
   const bot = await h.agent("probe-bot");
@@ -244,7 +263,7 @@ test("a connection's grants never pass to its next owner", async () => {
   expect(await h.host.publish({ ...m, manifest: { ...m.manifest, connections: {} } })).toEqual({ ok: true });
   expect(await grants()).toEqual([{ tool: "peek" }]);
   // Another module publishing the name starts ungranted.
-  expect(await h.host.publish({ ...m, name: "usurper", manifest: { ...m.manifest, name: "usurper" } })).toEqual({ ok: true });
+  expect(await h.host.publish({ ...m, name: "usurper", manifest: { ...m.manifest, name: "usurper", settings: {} } })).toEqual({ ok: true });
   expect(await grants()).toEqual([]);
 }, 30_000);
 

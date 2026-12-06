@@ -8,7 +8,7 @@ import type { Store } from "../store/index.ts";
 import type { Executor, ReviewHook, ToolPorts } from "../writes/index.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
 import { createExecutor } from "./executor.ts";
-import { hostFns, type Credentials } from "./host-api.ts";
+import { hostFns, ownSourceRead, type Credentials } from "./host-api.ts";
 import { createMcp } from "./mcp.ts";
 import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
@@ -206,6 +206,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       const after = await store.tx(async (tx) => authorize(tx, ref, c, await o.limits(tx, ref.ws)));
       return after.kind === "refused" ? after : r;
     }
+    // A source's read of its own connection runs as the module itself (checked by host-api's `ownSourceRead`).
+    if (ownSourceRead(registry, call, c)) return toolHost.readFor(undefined, c, call);
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
     const v = await store.tx(async (tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", await o.limits(tx, o.ws)));
@@ -243,6 +245,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     credentials,
     notify,
     callTool,
+    setting: (module, key) => (o.settings ?? declared).get(module, key),
   })) fns.set(k, f);
   // The entries other modules contribute to one of the calling module's own points.
   fns.set("points.read", {

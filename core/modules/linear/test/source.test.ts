@@ -1,0 +1,36 @@
+import { expect, test } from "bun:test";
+import { portSuite, withWorld, type PortSuite } from "../../../test/fixtures/port-suite.ts";
+import relations from "./tapes/relations.legacy.json" with { type: "json" };
+import golden from "./tapes/scenario.legacy.json" with { type: "json" };
+import { linear } from "../src/source.ts";
+import { linearVendor, T0 } from "./vendor.ts";
+
+const MIN = 60_000;
+const suite: PortSuite<ReturnType<typeof linearVendor>> = {
+  module: "linear",
+  connection: "linear",
+  impl: linear,
+  vendor: () => linearVendor(),
+  at: T0,
+  async play(w, v) {
+    await w.connect();
+    await w.settle();
+    v.changed();
+    await w.advance(60 * MIN);
+    await w.advance(5 * MIN);
+  },
+  golden,
+  relations,
+};
+
+portSuite(suite);
+
+test("with bulk ingest off, only what Intake and the people matching need is kept, and its events still flow", () =>
+  withWorld(suite, async (w, v) => {
+    await suite.play(w, v);
+    expect((await w.rows("issue")).length).toBe(4);
+    expect((await w.rows("users")).length).toBe(2);
+    expect(await w.rows("project")).toEqual([]);
+    expect(await w.rows("cycle")).toEqual([]);
+    expect((await w.events()).map((e) => String(e.source_id)).sort()).toEqual(golden.events);
+  }, { bulk: false }), 120_000);

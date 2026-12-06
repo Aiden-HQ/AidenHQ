@@ -27,4 +27,6 @@ async function run(input: unknown, ctx: HostApi) {
 export default defineModule({
   tools: { probe: { run, peek: (input) => ({ peeked: input }), hidden: () => "hidden", guarded: () => "guarded", forward: () => "forwarded" } },
   hooks: { args: run },
+  // A source invocation: the same host calls, run as the module's own source.
+  ops: { source: (_rest, input, ctx) => run(input, ctx) },
 });
