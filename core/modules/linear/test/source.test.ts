@@ -67,3 +67,24 @@ test("a rejected page token restarts the walk with no gap or duplicate", () => {
     },
   );
 }, 120_000);
+
+test("a page too large for one read is asked again smaller", () => {
+  let refused = 0;
+  return withWorld(
+    suite,
+    async (w, v) => {
+      await suite.play(w, v);
+      expect(refused).toBeGreaterThan(0);
+      expect((await w.rows("issue")).length).toBe(4);
+    },
+    {
+      wrap: (vendor) => (tool, args) => {
+        if (tool === "list_issues" && Number(args.limit) > 25) {
+          refused++;
+          throw new Error("oversized: linear.list_issues answered 2000000 bytes, too many for one read");
+        }
+        return vendor(tool, args);
+      },
+    },
+  );
+}, 120_000);

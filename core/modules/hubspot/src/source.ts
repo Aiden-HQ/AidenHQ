@@ -121,8 +121,13 @@ const isActivity = (kind: string) => ACTIVITY_TYPES.some((t) => t === kind);
 const scopeOf = (kind: string) => (isActivity(kind) ? `activity:${kind}` : kind);
 
 const call = async (ctx: HostApi, tool: string, args: Record<string, unknown>) => toolJson(tool, await readTool(ctx, CONNECTION, tool, args));
-const Packed = z.object({ s: z.number(), a: z.string().optional() });
-const pack = (s: number, a?: string) => JSON.stringify({ s, ...(a === undefined ? {} : { a }) });
+// Where a walk is: the time it reads from, the id it is past inside one time (a bulk edit), the page size, and for an id walk the
+// total its first query counted, how many ids it has read and how many times it started over.
+const Packed = z.object({ s: z.number(), a: z.string().optional(), n: z.number().optional(), t: z.number().optional(), c: z.number().optional(), k: z.number().optional() });
+type Pack = z.infer<typeof Packed>;
+const pack = (p: Pack) => JSON.stringify(p);
+const MIN_LIMIT = 10;
+const TIE_RETRIES = 3;
 
 export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
   const now = o.now ?? (() => new Date());
@@ -130,19 +135,31 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
 
   // A search that lists fewer than a page while its own `total` says more matched is an index still publishing a bulk edit: the page fails, the cursor holds,
   // and the next pass reads the window again (the late-item overlap covers what the index published meanwhile).
-  const whole = (kind: string, s: Search) => {
-    if (s.returned < SEARCH_LIMIT && s.total !== null && s.total > s.returned) throw new Error(`search_crm_objects (${kind}) listed ${s.returned} of ${s.total}: HubSpot's index is behind, will read again`);
+  const whole = (kind: string, s: Search, limit: number) => {
+    if (s.returned < limit && s.total !== null && s.total > s.returned) throw new Error(`search_crm_objects (${kind}) listed ${s.returned} of ${s.total}: HubSpot's index is behind, will read again`);
     return s;
   };
 
   // One page of the records modified since the cursor, oldest first. A page that fills and moves on continues from its last time (rows at that time are read
-  // again, upserts are no-ops); a full page of one time (a bulk edit) is read by id instead, and the time is passed once its ids ran out.
+  // again, upserts are no-ops); a full page of one time (a bulk edit) is read by id instead, and the time is passed once its ids ran out and the count
+  // the index gave for it was read whole (a short count starts that time again). A page too large for one read is asked again at half the size.
   async function records(ctx: HostApi, kind: string, from: FetchFrom, mode: "live" | "history"): Promise<Page> {
     const def = OBJECTS[kind];
     if (!def) throw new Error(`no object type ${kind}`);
-    const packed = "page" in from && from.page !== undefined ? Packed.parse(JSON.parse(from.page)) : undefined;
-    const since = packed?.s ?? ("since" in from ? Date.parse(from.since) : now().getTime());
-    const search = whole(kind, parseSearch(await call(ctx, "search_crm_objects", packed?.a === undefined ? searchArgs(def, since) : tieArgs(def, since, packed.a))));
+    const at = "page" in from && from.page !== undefined ? Packed.parse(JSON.parse(from.page)) : undefined;
+    const since = at?.s ?? ("since" in from ? Date.parse(from.since) : now().getTime());
+    const limit = at?.n ?? SEARCH_LIMIT;
+    const here: Pack = { s: since, ...(at?.a === undefined ? {} : { a: at.a }), ...(at?.n === undefined ? {} : { n: at.n }), ...(at?.t === undefined ? {} : { t: at.t }), ...(at?.c === undefined ? {} : { c: at.c }), ...(at?.k === undefined ? {} : { k: at.k }) };
+    const high = new Date("since" in from ? Date.parse(from.since) + (mode === "live" ? OVERLAP_MS : 0) : now().getTime()).toISOString();
+    const move = (items: Item[], p: Pack): Page => ({ items, done: false, next: { kind: "time", high, page: pack(p) } });
+    const args = { ...(at?.a === undefined ? searchArgs(def, since) : tieArgs(def, since, at.a)), limit };
+    let search: Search;
+    try {
+      search = whole(kind, parseSearch(await call(ctx, "search_crm_objects", args)), limit);
+    } catch (err) {
+      if (!(err instanceof Error && /oversized/i.test(err.message)) || limit <= MIN_LIMIT) throw err;
+      return move([], { ...here, n: Math.max(MIN_LIMIT, Math.floor(limit / 2)) });
+    }
     const until = "until" in from ? Date.parse(from.until) : undefined;
     const table = isActivity(kind) ? "activity" : kind === "contacts" ? "contact" : kind === "companies" ? "company" : "deal";
     const items: Item[] = [];
@@ -150,27 +167,33 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
     let past = false;
     for (const r of search.records) {
       const row = isActivity(kind) ? activityRow(kind, r) : kind === "contacts" ? contactRow(r) : kind === "companies" ? companyRow(r) : dealRow(r);
-      const at = typeof row.source_updated_at === "string" ? Date.parse(row.source_updated_at) : undefined;
+      const when = typeof row.source_updated_at === "string" ? Date.parse(row.source_updated_at) : undefined;
       // A history walk stops where the live feed starts.
-      if (until !== undefined && at !== undefined && at >= until) {
+      if (until !== undefined && when !== undefined && when >= until) {
         past = true;
         continue;
       }
-      items.push({ at: at === undefined ? stamp() : new Date(at).toISOString(), table, row });
-      if (at !== undefined && at > last) last = at;
+      items.push({ at: when === undefined ? stamp() : new Date(when).toISOString(), table, row });
+      if (when !== undefined && when > last) last = when;
     }
-    const next = (page: string): Page => ({ items, done: false, next: { kind: "time", high: new Date("since" in from ? Date.parse(from.since) + (mode === "live" ? OVERLAP_MS : 0) : now().getTime()).toISOString(), page } });
-    const finished: Page = { items, done: true, ...(mode === "live" ? { next: { kind: "time", high: stamp() } } : {}) };
-    if (past) return finished;
+    const carry = at?.n === undefined ? {} : { n: at.n };
+    if (past) return { items, done: true, ...(mode === "live" ? { next: { kind: "time" as const, high: stamp() } } : {}) };
     const lastId = search.records.at(-1)?.id;
-    if (packed?.a !== undefined) {
-      // By id: a full page goes on from its last id; a short one ended this time, and the walk goes on from the next millisecond.
-      if (search.returned >= SEARCH_LIMIT && lastId !== undefined) return next(pack(since, lastId));
-      return next(pack(since + 1));
+    if (at?.a !== undefined) {
+      // By id: a full page goes on from its last id; a short one ended this time.
+      const read = (at.c ?? 0) + search.records.length;
+      if (search.returned >= limit && lastId !== undefined) return move(items, { ...here, a: lastId, ...(at.a === "0" && search.total !== null ? { t: search.total } : {}), c: read });
+      const total = at.a === "0" ? search.total : (at.t ?? null);
+      // The index counted more ids at this time than were served: some are unpublished, so the time is read again from its first id, never passed.
+      if (total !== null && read < total) {
+        if ((at.k ?? 0) >= TIE_RETRIES) throw new Error(`search_crm_objects (${kind}) served ${read} of the ${total} records at one time: HubSpot's index is behind, will read again`);
+        return move(items, { s: since, a: "0", ...carry, k: (at.k ?? 0) + 1 });
+      }
+      return move(items, { s: since + 1, ...carry });
     }
-    if (search.returned < SEARCH_LIMIT) return finished;
+    if (search.returned < limit) return { items, done: true, ...(mode === "live" ? { next: { kind: "time" as const, high: stamp() } } : {}) };
     // A full page of time order goes on from its last time, or by id when that time is the whole page.
-    return last > since ? next(pack(last)) : next(pack(since, "0"));
+    return last > since ? move(items, { s: last, ...carry }) : move(items, { s: since, a: "0", ...carry });
   }
 
   return {
@@ -191,14 +214,14 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
       const done = (items: Item[]): Page => ({ items, done: true, ...(mode === "live" ? { next: { kind: "time" as const, high: stamp() } } : {}) });
       if (scope === "reference" || scope === "owner_emails") {
         if (mode === "history") return done([]);
-        return scope === "reference" ? done(await reference(ctx)) : done(await ownerEmails(ctx));
+        return scope === "reference" ? done(await reference(ctx, kindsOf(await readSetting(ctx, "hubspot_objects")).includes("deals"))) : done(await ownerEmails(ctx));
       }
       return records(ctx, scope.startsWith("activity:") ? scope.slice("activity:".length) : scope, from, mode);
     },
   };
 
-  // Owners (the people records are assigned to) and deal pipelines with their stages. Every owner page is a short call; the scan reads them all.
-  async function reference(ctx: HostApi): Promise<Item[]> {
+  // Owners (the people records are assigned to) and, when deals are ingested, deal pipelines with their stages. Every owner page is a short call; the scan reads them all.
+  async function reference(ctx: HostApi, deals: boolean): Promise<Item[]> {
     const items: Item[] = [];
     const at = stamp();
     let offset: number | undefined;
@@ -207,6 +230,7 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
       for (const owner of page.owners) items.push({ at, table: "users", row: { user_id: owner.id, display_name: owner.name, is_bot: false } });
       offset = page.next;
     } while (offset !== undefined);
+    if (!deals) return items;
     const { pipelines, stages } = parsePipelines(await call(ctx, "discover_hubspot_schema", { query: { _queryType: "GET_PIPELINES", objectType: "DEAL" } }));
     for (const p of pipelines) items.push({ at, table: "pipeline", row: { pipeline_id: p.id, label: p.label, display_order: p.order } });
     for (const s of stages) items.push({ at, table: "deal_stage", row: { stage_id: s.id, label: s.label, pipeline: s.pipeline, display_order: s.order, probability: s.probability, is_closed: s.closed, is_won: s.won } });

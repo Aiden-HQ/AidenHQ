@@ -288,7 +288,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     // A source's read of its own connection runs as the module itself (checked by host-api's `ownSourceRead`).
     // The account is the invocation's own, whatever the worker's arguments name.
     if (ownSourceRead(registry, call, c) && call.bound) {
-      return toolHost.readFor(undefined, { ...c, account: call.bound.account }, call);
+      return toolHost.readFor(undefined, { ...c, account: call.bound.account, uncapped: true }, call);
     }
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };

@@ -25,7 +25,8 @@ const REFRESH_MS = 10 * 60_000;
 const DRIFT = "upstream changed: ";
 
 // `account`: the account the kernel fixed for this call (a source reads the account its invocation is bound to); never taken from a worker.
-type ToolCall = { connection: string; tool: string; args: unknown; account?: string };
+// `uncapped`: a source's own read, which gets the whole answer (or a machine-readable size failure), never the agent-facing cap notice.
+type ToolCall = { connection: string; tool: string; args: unknown; account?: string; uncapped?: true };
 type Prepared = { args: unknown; account?: string };
 type ToolHost = {
   ports: ToolPorts;
@@ -175,12 +176,14 @@ export function createToolHost(d: Deps): ToolHost {
       const named = c.account ?? String(isMap(args) ? args.account : "");
       account = named;
       const credentialed = o.c.transport.kind === "mcp" || o.c.transport.kind === "http";
-      // A named account must be one the kernel holds a credential for; it is never sent through another.
+      // A named account must be one the kernel holds a credential for; it is never sent through another. One the kernel
+      // bound is looked up by its exact name: the name "default" is never the current default.
+      if (credentialed && c.account !== undefined && !(await d.creds.accounts(c.connection).catch(() => [])).some((a) => a.account === named)) return refuse("unknown_account", `${c.connection} has no account ${named}`);
       if (credentialed && !(await d.credentials.headers({ connection: c.connection, account: named }).catch(() => undefined))) return refuse("unknown_account", `${c.connection} has no account ${account}`);
     }
     // The account the write will use is fixed now, so reconnecting as another account while it waits for review cannot
     // redirect it: with none named, it is the connection's default as of this call.
-    if ((account === undefined || account === "default") && (o.c.transport.kind === "mcp" || o.c.transport.kind === "http")) {
+    if (c.account === undefined && (account === undefined || account === "default") && (o.c.transport.kind === "mcp" || o.c.transport.kind === "http")) {
       const mine = (await d.creds.accounts(c.connection).catch(() => [])).find((a) => a.isDefault);
       if (mine) account = mine.account;
     }
@@ -262,7 +265,7 @@ export function createToolHost(d: Deps): ToolHost {
       case "mcp": {
         const r = await d.mcp.request(c.connection, bound.account, "tools/call", { name: c.tool, arguments: p.args }, { write: false, timeoutMs: left(b, c.connection), ...signal });
         if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result) } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
-        else if (r.kind === "too_big") return { kind: "ok", result: oversized(c.connection, c.tool, r.bytes) };
+        else if (r.kind === "too_big") return c.uncapped ? { kind: "failed", error: `oversized: ${c.connection}.${c.tool} answered ${r.bytes} bytes, too many for one read` } : { kind: "ok", result: oversized(c.connection, c.tool, r.bytes) };
         else if (r.kind === "rpc_error") out = { kind: "failed", error: `${c.connection} refused the call (${r.code}): ${r.message}` };
         else if (r.kind === "http") out = { kind: "failed", error: `${c.connection} answered ${r.status}: ${r.body}` };
         else if (r.kind === "session_ended") out = { kind: "failed", error: `${c.connection} ended the session` };
@@ -285,7 +288,7 @@ export function createToolHost(d: Deps): ToolHost {
       if ("ok" in r && isMap(r.value) && "result" in r.value) result = r.value.result;
       else if (!("ok" in r) && r.error !== "no_handler") return { kind: "failed", error: `${c.connection}'s hook:result: ${r.why}` };
     }
-    return { kind: "ok", result: capped(result, c) };
+    return { kind: "ok", result: c.uncapped ? result : capped(result, c) };
   };
 
   // An http connection's write, after phase 1 has signed it: the worker's `plan:` turns the signed logical args into

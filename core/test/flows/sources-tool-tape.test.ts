@@ -49,3 +49,12 @@ test("an unrecorded read fails, naming it", async () => {
   rec.close();
   await expect(withToolTape(vendor().read, openTape({ replay: path }))("linear", "list_projects", {})).rejects.toThrow(/tool linear\.list_projects/);
 });
+
+test("a credential a vendor echoes is masked in the recorded answer", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "ahq-tooltape-")), "t.ndjson");
+  const rec = openTape({ record: path });
+  const echo = async (_c: string, _t: string, args: unknown) => ({ kind: "failed", error: `bad request ${JSON.stringify(args)}` });
+  await withToolTape(echo, rec)("linear", "list_issues", { limit: 1, api_key: SECRET });
+  rec.close();
+  expect(readFileSync(path, "utf8")).not.toContain(SECRET);
+});

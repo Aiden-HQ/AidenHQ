@@ -288,7 +288,8 @@ export function withToolTape(read: ToolRead, tape: Tape): ToolRead {
   return async (connection, tool, args) => {
     const written = scrub(JsonValue.parse(args ?? null));
     const digest = createHash("sha256").update(tape.subst(canonicalJson(written))).digest("hex").slice(0, 16);
-    const answer = await tape.call(`tool ${connection}.${tool} args:${digest}`, { connection, tool, args: written }, async () => JsonValue.parse(await read(connection, tool, args)));
+    // The recorder sees the arguments as sent, so a credential among them is tracked and masked where a vendor echoes it.
+    const answer = await tape.call(`tool ${connection}.${tool} args:${digest}`, { connection, tool, args: JsonValue.parse(args ?? null) }, async () => JsonValue.parse(await read(connection, tool, args)));
     return answer;
   };
 }
