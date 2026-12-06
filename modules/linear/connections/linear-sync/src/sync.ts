@@ -97,7 +97,10 @@ export async function syncLinear(store: SourceStore, call: Call, post: Post, log
   }
 
   // Every owned issue changed in this window is scanned (a cap would let later ones age out of the overlap unread); only the baseline's history is bounded.
-  const fromTime = since - LATE_WINDOW_H * 3_600_000;
+  // News is also only what came after the baseline pass (saved once): an owned issue the baseline's cap skipped keeps its older comments in the warehouse alone.
+  const base = await store.scope("comments_baseline");
+  if (baseline) await store.saveScope("comments_baseline", new Date(now).toISOString(), true);
+  const fromTime = Math.max(since - LATE_WINDOW_H * 3_600_000, base.cursor ? Date.parse(base.cursor) : 0);
   for (const i of baseline ? mine.slice(0, COMMENT_READS) : mine) {
     for (const c of await all(async (cursor) => page("list_comments", jsonOf("list_comments", await call("list_comments", { issueId: i.issue_id, ...(cursor ? { cursor } : {}) })), "comments", (x, n) => comment("list_comments", x, n)))) {
       const known = await store.pool.query(`SELECT 1 FROM src_linear.comment WHERE comment_id = $1`, [c.comment_id]);

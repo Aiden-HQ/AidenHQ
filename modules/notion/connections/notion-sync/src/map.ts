@@ -71,22 +71,13 @@ export function parseUsers(j: Record<string, unknown>): User[] {
   });
 }
 
-export type CommentSignal = { hash: string; mentionsMe: boolean; ownerIn: boolean; fresh: boolean };
+export type CommentSignal = { hash: string; mentionsMe: boolean; ownerIn: boolean };
 /**
- * What a page's comments now mean to the owner, read from the answer's text without parsing its markup. The owner's id appears when they
- * are mentioned (`user://<id>`); `by-you="true"` marks a comment the connected user wrote (documented), so a discussion holding one is theirs.
- * `fresh`: lines the previous snapshot didn't have; a mention counts only in those, so an old mention in one discussion never makes another
- * discussion's new comment a mention. The hash names this state of the comments.
+ * What a page's comments mean to the owner, read from the answer's text without parsing its markup (the markup isn't documented): the owner's
+ * id appears when they are mentioned (`user://<id>`), and `by-you="true"` marks a comment the connected user wrote (documented), so a discussion
+ * holding one is theirs. The hash names this state of the comments: a new comment changes it. The signal is about the page, not one thread:
+ * an event for a page whose older mention is in another thread costs Intake one judgment (it reads the comments), never an owner ping.
  */
-export function commentSignal(text: string, ownerId: string, previous?: string): CommentSignal {
-  const before = new Set((previous ?? "").split("\n"));
-  const added = text.split("\n").filter((l) => !before.has(l)).join("\n");
-  const ownerWrote = /by-you="true"/.test(added);
-  return {
-    hash: createHash("sha256").update(text).digest("hex").slice(0, 16),
-    mentionsMe: Boolean(added) && bare(added).includes(bare(ownerId)),
-    // New words from others in a discussion the owner wrote in; the owner's own new comment is not news to them.
-    ownerIn: Boolean(added) && !ownerWrote && /by-you="true"/.test(text),
-    fresh: Boolean(added),
-  };
+export function commentSignal(text: string, ownerId: string): CommentSignal {
+  return { hash: createHash("sha256").update(text).digest("hex").slice(0, 16), mentionsMe: bare(text).includes(bare(ownerId)), ownerIn: /by-you="true"/.test(text) };
 }
