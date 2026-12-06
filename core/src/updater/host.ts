@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { mergeDaemon } from "./daemon.ts";
 import { type CoreManifest } from "./decide.ts";
-import { HEADER, PROJECT, Paths, renderCompose, type Exposure } from "./compose.ts";
+import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure } from "./compose.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import type { Host } from "./run.ts";
@@ -138,6 +138,12 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     return r.out.split("\n").map((s) => s.trim()).filter(Boolean);
   }
 
+  // The install's one workspace row, read inside the postgres container.
+  async function workspaceId(): Promise<string | undefined> {
+    const r = await inPg(`psql -U ${USER} -d ${DB} -tAc "select id from core.workspaces order by created_at limit 1"`, "reading the workspace id");
+    return r.out.trim() || undefined;
+  }
+
   const poll = async (what: string, timeoutMs: number, probe: () => Promise<boolean>) => {
     const end = now() + timeoutMs;
     for (;;) {
@@ -239,7 +245,16 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
 
     async up(release: CoreManifest) {
       const s = await o.state();
-      writeWhole(composeFile, renderCompose(release, s.exposure, { launcher: s.launcher, ...(s.foreignEnabled ? { foreignEnabled: s.foreignEnabled } : {}) }, paths));
+      const enabled = s.foreignEnabled ?? [];
+      const plan = provisionPlan(release, enabled);
+      // The container-mounted vault files exist before Docker starts anything; an adapter also needs the install's workspace id.
+      if (plan.gate || plan.adapters.length) {
+        const kernelImage = release.images.aidenhq;
+        if (!kernelImage) throw new Error(`${release.release} pins no kernel image`);
+        await ok(["docker", "run", "--rm", "--user", `${UID}:${UID}`, "-e", `AIDENHQ_SECRETS=${paths.secrets}`, "-v", `${paths.secrets}:${paths.secrets}`, kernelImage, "provision", ...(plan.gate ? ["--gate"] : []), ...plan.adapters], "provisioning the vault files");
+      }
+      const workspace = plan.adapters.length ? await workspaceId() : undefined;
+      writeWhole(composeFile, renderCompose(release, s.exposure, { launcher: s.launcher, ...(s.foreignEnabled ? { foreignEnabled: s.foreignEnabled } : {}), ...(workspace ? { workspace } : {}) }, paths));
       await loadProfiles();
       if (s.launcher && o.computerNet) await ok(["bash", o.computerNet], "the computers network");
       await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${release.release}`);

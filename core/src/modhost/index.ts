@@ -25,7 +25,7 @@ import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
-export { adapterClient, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts } from "./adapter-client.ts";
+export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts } from "./adapter-client.ts";
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
 export type { Credential, CredentialStore } from "./credentials.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
@@ -62,7 +62,7 @@ export type ModuleHostOpts = {
   // Delivers an owner notice once it is recorded (Task 11 binds the owner's channels).
   deliver?(ws: WorkspaceId, n: { text: string; urgency: string; task: string }): Promise<void>;
   // The foreign-runtime adapters' client (Task 8); absent, adapter writes fail before anything is sent.
-  adapter?: Executor & { account?(connection: string): Promise<string | undefined> };
+  adapter?: Executor & { account?(connection: string): Promise<string | undefined>; read?(connection: string, tool: string, args: unknown, timeoutMs?: number): Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
   // How the loader writes a manifest value the owner may change; default: the home row (phase 5 binds `seedDefault`).
   seed?: Seed;
   // The instance's own rules per agent key (its `agents/<key>.md`), appended to that agent's handbook.
@@ -412,7 +412,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   });
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
-  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}) });
+  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
   const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
   // A drift found before applies at once; the vendors are asked again in the background, then every 10 minutes.
   await toolHost.refresh({ live: false });

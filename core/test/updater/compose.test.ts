@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HEADER, INTERNAL_NETWORK, Paths, renderCompose, type Exposure } from "../../src/updater/index.ts";
+import { HEADER, INTERNAL_NETWORK, Paths, provisionPlan, renderCompose, type Exposure } from "../../src/updater/index.ts";
 import { h, manifest } from "./world.ts";
 
 const exposures: Record<string, Exposure> = {
@@ -136,4 +136,53 @@ test("docker compose accepts the rendered file", () => {
     const r = Bun.spawnSync(["docker", "compose", "-p", "aidenhq", "-f", file, "config", "-q"], { stdout: "pipe", stderr: "pipe" });
     expect([name, r.exitCode, r.stderr.toString()]).toEqual([name, 0, ""]);
   }
+});
+
+const DIGEST = `sha256:${"d".repeat(64)}`;
+const gateImages = { ...m.images, gate: `ghcr.io/aiden-hq/aidenhq-gate@${DIGEST}` };
+
+test("a release with a gate image gets the apps gate: no privilege, no socket, two single read-only secret files", () => {
+  const withGate = manifest({ images: gateImages });
+  const { services } = parse(renderCompose(withGate, exposures.local!, { launcher: true }, Paths));
+  const gate = services.gate as unknown as { image: string; user: string; depends_on: string[]; environment: Record<string, string>; volumes: string[]; ports?: unknown; networks: string[]; privileged?: unknown; cap_add?: unknown };
+  expect(gate.image).toBe(gateImages.gate);
+  expect(gate.user).toBe("10001:10001");
+  expect(gate.depends_on).toEqual(["kernel"]);
+  expect(gate.environment).toEqual({ GATE_KERNEL_URL: "http://kernel:3000", GATE_POOL: "10.232.0.0/16", GATE_SECRET_FILE: "/run/secrets/gate_secret", GATE_KEY_FILE: "/run/secrets/gate_key" });
+  expect(gate.volumes).toEqual([`${Paths.secrets}/gate/secret:/run/secrets/gate_secret:ro`, `${Paths.secrets}/identity/gate.pem:/run/secrets/gate_key:ro`]);
+  expect([gate.ports, gate.privileged, gate.cap_add]).toEqual([undefined, undefined, undefined]);
+  expect(JSON.stringify(gate)).not.toContain("docker.sock");
+  // A release that ships no gate image has no apps.
+  expect(render(exposures.local!).services.gate).toBeUndefined();
+});
+
+test("the launcher joins the gate and Postgres (not the kernel) to every app's network", () => {
+  const launcher = parse(renderCompose(manifest({ images: gateImages }), exposures.local!, { launcher: true }, Paths)).services.launcher as unknown as { environment: Record<string, string> };
+  expect(launcher.environment.LAUNCHER_APP_MEMBERS).toBe("gate=aidenhq-gate-1,postgres=aidenhq-postgres-1");
+  expect(launcher.environment.LAUNCHER_APP_POOL).toBe("10.232.0.0/16");
+});
+
+test("an adapter module gets its workspace id and only its own secret files, under its transport service's name", () => {
+  const adapterManifest = manifest({
+    images: { ...m.images, "telegram-adapter": `ghcr.io/aiden-hq/aidenhq-telegram@${DIGEST}` },
+    foreign: { telegram: { image: "telegram-adapter", adapter: { service: "telegram-live", secrets: ["telegram_api_id", "telegram_api_hash"] }, service: {} } },
+  });
+  const ws = "11111111-1111-4111-8111-111111111111";
+  const { services } = parse(renderCompose(adapterManifest, exposures.local!, { launcher: false, foreignEnabled: ["telegram"], workspace: ws }, Paths));
+  const t = services.telegram as unknown as { environment: Record<string, string>; volumes: string[]; networks: { internal: { aliases: string[] } } };
+  expect(t.environment).toEqual({ WORKSPACE: ws, SERVICE: "telegram-live", SECRETS_DIR: "/run/secrets", DATA_DIR: "/data" });
+  expect(t.networks).toEqual({ internal: { aliases: ["telegram-live"] } });
+  expect(t.volumes).toEqual([
+    `${Paths.secrets}/adapter_telegram-live_key:/run/secrets/adapter_telegram-live_key:ro`,
+    `${Paths.secrets}/send_auth_key.pub:/run/secrets/send_auth_key.pub:ro`,
+    `${Paths.secrets}/telegram_api_id:/run/secrets/telegram_api_id:ro`,
+    `${Paths.secrets}/telegram_api_hash:/run/secrets/telegram_api_hash:ro`,
+    "telegram-data:/data",
+  ]);
+  // The kernel's vault view is never mounted whole, and the private send key never leaves the kernel.
+  expect(JSON.stringify(t.volumes)).not.toContain(`${Paths.secrets}:`);
+  expect(JSON.stringify(t.volumes)).not.toContain("send_auth_key:");
+  expect(() => renderCompose(adapterManifest, exposures.local!, { launcher: false, foreignEnabled: ["telegram"] }, Paths)).toThrow("workspace id");
+  expect(provisionPlan(adapterManifest, ["telegram"])).toEqual({ gate: false, adapters: ["telegram-live"] });
+  expect(provisionPlan(manifest({ images: gateImages }), [])).toEqual({ gate: true, adapters: [] });
 });

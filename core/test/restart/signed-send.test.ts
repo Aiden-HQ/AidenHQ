@@ -106,6 +106,16 @@ test("adapter refuses an altered send", async () => {
   expect(await w.g.vendorCalls()).toBe(0);
 }, 60_000);
 
+test("a read goes through the adapter client with the adapter's bearer; an unplaced adapter and a wrong bearer fail", async () => {
+  const w = await world();
+  const ok = await w.client.read("t", "telegram_read", { chat_id: "42" });
+  expect(ok).toMatchObject({ ok: true });
+  expect(JSON.stringify(ok)).toContain('chat');
+  expect(await w.client.read("nowhere", "telegram_read", { chat_id: "42" })).toEqual({ ok: false, error: expect.stringContaining("no adapter serves nowhere") });
+  const wrong = await w.call("telegram_read", { chat_id: "42" }, undefined, "not-the-bearer");
+  expect(wrong).toMatchObject({ sent: false });
+}, 60_000);
+
 test("a write approved for one account never goes out from another", async () => {
   const w = await world();
   expect(await w.send(SIGNED, w.auth(SIGNED, { account: "acct-2" }))).toEqual({ outcome: "refused", why: "wrong_account" });

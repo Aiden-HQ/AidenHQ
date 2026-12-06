@@ -34,7 +34,11 @@ const KERNEL_PORT = 3000;
 // The computers network's gateway: where the launcher binds its box listener (core/launcher/computer-net.sh's host-network route).
 const BOX_GATEWAY = "10.231.10.1";
 
-const RESERVED = new Set(["postgres", "kernel", "caddy", "cloudflared", "launcher"]);
+const RESERVED = new Set(["postgres", "kernel", "caddy", "cloudflared", "launcher", "gate"]);
+// The apps gate: its visitor door is Caddy's upstream (3130), its app door (3131) is reached over the app networks.
+const GATE_CONTAINER = `${PROJECT}-gate-1`;
+const POSTGRES_CONTAINER = `${PROJECT}-postgres-1`;
+const APP_POOL = "10.232.0.0/16";
 /** The origin the Board is reached at in this mode: what its cookies, its CSRF check and an https-only sign-in must name. */
 export function originOf(e: Exposure): string {
   switch (e.mode) {
@@ -72,6 +76,9 @@ const log = { driver: "json-file", options: { "max-size": "10m", "max-file": "3"
 // a named volume has no host path a module could redirect with a symlink, unlike a bind mount.
 const Foreign = z.strictObject({
   image: z.string(),
+  // A foreign-runtime adapter (Telegram, WhatsApp): `adapter` is the kernel's transport service name (its bearer file is named after
+  // it) and `secrets` the vault files it reads. The updater, never the fragment, sets its environment and mounts only those files.
+  adapter: z.strictObject({ service: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), secrets: z.array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)).default([]) }).optional(),
   service: z.strictObject({
     command: z.array(z.string()).optional(),
     volumes: z.array(z.string()).optional(),
@@ -79,7 +86,17 @@ const Foreign = z.strictObject({
 });
 const VOLUME = /^([a-z][a-z0-9-]{0,40}):(\/[A-Za-z0-9._/-]*)(:ro)?$/;
 
-function foreignService(m: CoreManifest, name: string): { service: Service; volumes: string[] } {
+/** What `aidenhq provision` must create before `up`: the gate's files (a release with a gate image) and each enabled adapter's service. */
+export function provisionPlan(m: CoreManifest, foreignEnabled: string[]): { gate: boolean; adapters: string[] } {
+  const adapters: string[] = [];
+  for (const name of foreignEnabled) {
+    const f = Foreign.safeParse(m.foreign[name]);
+    if (f.success && f.data.adapter) adapters.push(f.data.adapter.service);
+  }
+  return { gate: Boolean(m.images.gate), adapters: adapters.sort() };
+}
+
+function foreignService(m: CoreManifest, name: string, paths: Paths, workspace: string | undefined): { service: Service; volumes: string[] } {
   const f = Foreign.safeParse(m.foreign[name]);
   if (!f.success) throw new Error(`foreign module ${name} has no valid service in ${m.release}: ${f.error.issues[0]?.message ?? "unknown shape"}`);
   const image = m.images[f.data.image];
@@ -92,7 +109,21 @@ function foreignService(m: CoreManifest, name: string): { service: Service; volu
     named.push(volume);
     return `${volume}:${parsed[2]}${parsed[3] ?? ""}`;
   });
-  return { service: { image, ...f.data.service, ...(volumes.length ? { volumes } : {}), restart: "unless-stopped", networks: ["internal"], logging: log }, volumes: named };
+  const a = f.data.adapter;
+  if (a && !workspace) throw new Error(`adapter module ${name} needs the install's workspace id, which the database does not have yet`);
+  // The adapter's files: its own bearer and the kernel's public send key (made by `aidenhq provision` before `up`), plus the secrets
+  // its manifest names, each a single read-only file; the vault's other files never reach it.
+  const files = a ? [`adapter_${a.service}_key`, "send_auth_key.pub", ...a.secrets] : [];
+  if (a) {
+    for (const f2 of files) volumes.push(`${paths.secrets}/${f2}:/run/secrets/${f2}:ro`);
+    volumes.push(`${name}-data:/data`);
+    named.push(`${name}-data`);
+  }
+  const adapter = a ? { environment: { WORKSPACE: workspace, SERVICE: a.service, SECRETS_DIR: "/run/secrets", DATA_DIR: "/data" } } : {};
+  return {
+    service: { image, ...f.data.service, ...(volumes.length ? { volumes } : {}), ...adapter, restart: "unless-stopped", networks: a ? { internal: { aliases: [a.service] } } : ["internal"], logging: log },
+    volumes: named,
+  };
 }
 
 function caddy(m: CoreManifest, e: Exposure, paths: Paths): Service {
@@ -107,7 +138,7 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths): Service {
 }
 
 /** The compose file for one release and one exposure. `foreignEnabled` is what the kernel's `PUT /config` lists. */
-export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; foreignEnabled?: string[] }, paths: Paths = Paths): string {
+export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; foreignEnabled?: string[]; workspace?: string }, paths: Paths = Paths): string {
   const services: Record<string, Service> = {
     postgres: {
       image: m.images.postgres,
@@ -138,6 +169,20 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
     },
     caddy: caddy(m, e, paths),
   };
+  // The apps gate is its own official container: no privilege, no Docker socket, no volume; its two secrets are single read-only
+  // files from the vault (made by `aidenhq provision` before `up`). A release that ships no gate image has no apps.
+  if (m.images.gate) {
+    services.gate = {
+      image: m.images.gate,
+      restart: "unless-stopped",
+      user: `${UID}:${UID}`,
+      depends_on: ["kernel"],
+      environment: { GATE_KERNEL_URL: `http://kernel:${KERNEL_PORT}`, GATE_POOL: APP_POOL, GATE_SECRET_FILE: "/run/secrets/gate_secret", GATE_KEY_FILE: "/run/secrets/gate_key" },
+      volumes: [`${paths.secrets}/gate/secret:/run/secrets/gate_secret:ro`, `${paths.secrets}/identity/gate.pem:/run/secrets/gate_key:ro`],
+      networks: ["internal"],
+      logging: log,
+    };
+  }
   if (e.mode === "cloudflare") {
     services.cloudflared = {
       image: m.images.cloudflared,
@@ -165,6 +210,9 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
         LAUNCHER_STATE: `${paths.data}/launcher`,
         LAUNCHER_KEY_FILE: `${paths.data}/launcher/key`,
         KERNEL_URL: `http://127.0.0.1:${BOARD_PORT}`,
+        // The apps' networks join the gate and Postgres by container name; the pool is the one the gate also reads.
+        LAUNCHER_APP_MEMBERS: `gate=${GATE_CONTAINER},postgres=${POSTGRES_CONTAINER}`,
+        LAUNCHER_APP_POOL: APP_POOL,
       },
       volumes: ["/var/run/docker.sock:/var/run/docker.sock", `${paths.data}/launcher:${paths.data}/launcher`],
       logging: log,
@@ -173,7 +221,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
   const named: Record<string, Record<string, never>> = {};
   for (const name of [...(o.foreignEnabled ?? [])].sort()) {
     if (name in services || RESERVED.has(name)) throw new Error(`foreign module ${name} would replace the release's own service ${name}`);
-    const f = foreignService(m, name);
+    const f = foreignService(m, name, paths, o.workspace);
     services[name] = f.service;
     for (const v of f.volumes) named[v] = {};
   }

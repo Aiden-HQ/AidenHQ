@@ -36,7 +36,7 @@ type ToolHost = {
   refresh(o?: { live: boolean }): Promise<void>;
   stop(): Promise<void>;
 };
-type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined> };
+type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
@@ -273,8 +273,13 @@ export function createToolHost(d: Deps): ToolHost {
         else out = { kind: "failed", error: `${c.connection}: ${r.why}` };
         break;
       }
-      case "adapter":
-        return refuse("not_wired", `${c.connection} is an adapter connection: its reads go through the adapter client`);
+      case "adapter": {
+        if (!d.adapterRead) return refuse("not_wired", `${c.connection} is an adapter connection: its reads go through the adapter client`);
+        const r = await d.adapterRead(c.connection, c.tool, p.args, left(b, c.connection));
+        if (!r.ok) out = { kind: "failed", error: `${c.connection}: ${r.error}` };
+        else out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result) } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
+        break;
+      }
       default: {
         const never: never = o.c.transport;
         return never;
