@@ -30,6 +30,7 @@ type WorldOpts = {
   loop?: (x: { store: Store; billing: Billing }) => { body: AttemptBody; failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>; review?: ReviewHook };
   leaseSeconds?: number;
   modules?: Omit<ModuleHostOpts, "ws">;
+  http?: { port: number };
 };
 export async function world(o: WorldOpts = {}) {
   const db = await withDb();
@@ -63,6 +64,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.tools ? { tools: o.tools } : {}),
     ...(o.systemTools ? { systemTools: o.systemTools } : {}),
     ...(o.modules ? { modules: { ...o.modules, ws } } : {}),
+    ...(o.http ? { http: o.http } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
     core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(Date.now() + clock.offsetMs), attests: o.attests ?? ((c) => c === "attesting") }));
