@@ -198,7 +198,7 @@ test("choosing an organisation writes its apps' client values, records the choic
   expect((await choose(null)).body).toMatchObject({ ok: true });
   expect(c.saved).toEqual([{ module: "glean", secret: "glean_client_id", value: "" }, { module: "jira", secret: "jira_client_id", value: "" }]);
   expect((await listed_(c)).organisation.chosen).toBeNull();
-  expect((await choose("nobody")).body).toMatchObject({ code: "unknown_organisation" });
+  expect((await choose("nobody")).body).toMatchObject({ code: "not_found" });
   expect((await c.call("POST", "/api/connections/organisation", { input: { id: "acme" }, user: null })).status).toBe(403);
 });
 
@@ -304,6 +304,10 @@ describe("connectionView", () => {
     expect(v("connected", at, { signin: { ...redirect, offer: true } }).action?.label).toBe("Change access");
     expect(v("connected", at).action).toBeUndefined();
     expect(v("connected", at, { builtin: true }).label).toBe("Built in");
+  });
+  test("a lapsed sign-in with optional scope groups still reaches the banner", () => {
+    const g: ConnectionDecl = { name: "gw", module: "gw", title: "Google", kind: "connection", signin: { ...redirect, groups: ["calendar"] } };
+    expect(bannerRows([{ name: "gw", row: { status: "needs_connect", problem: null, account: null, lines: null, accounts: null, connected_at: null, last_ok_at: at }, decl: g }])).toEqual([{ connection: "gw", name: "Google" }]);
   });
   test("connected from the start but never checked is not checked yet, and never a banner", () => {
     expect(v("connected", null)).toEqual({ state: "unchecked", label: "Not checked yet" });

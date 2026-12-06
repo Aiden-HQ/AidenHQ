@@ -42,6 +42,8 @@ export const AddedDef = z.strictObject({
   guide: z.string().max(20_000).optional(),
   // An HTTP API whose every call is reviewed: only `request` is offered.
   reviewAll: z.boolean().optional(),
+  // An HTTP API's path a check GETs, so Test proves it answers.
+  testPath: z.string().regex(/^\/\S{0,500}$/).optional(),
 });
 export type AddedDef = z.infer<typeof AddedDef>;
 export type AddedRow = AddedDef & { name: string; revision: number };
@@ -83,6 +85,7 @@ function connectionOf(name: string, d: AddedDef): unknown {
   return {
     transport: http ? { kind: "http", base: d.url, auth } : { kind: "mcp", url: d.url, auth },
     ...(d.guide ? { guide: d.guide } : {}),
+    ...(http && d.testPath && on.some((t) => t.name === "get") ? { health: { tool: "get", args: { path: d.testPath } } } : {}),
     tools: { read: by("read"), write: by("write"), destructive: by("destructive") },
     sends: Object.fromEntries(on.filter((t) => cls(t) !== "read").map((t) => [t.name, http ? { none: RAW_WHY, verify: { format: "json" } } : { none: WRITE_WHY }])),
   };
@@ -105,7 +108,7 @@ function addedModule(rows: AddedRow[], dir: string): LoadedModule | Refusal {
   return { name: ADDED_MODULE, tier: "local", dir, digest: KERNEL_DIGEST, manifest: p.manifest, later: p.later, graphql: new Map() };
 }
 
-const Stored = z.object({ name: z.string(), revision: z.number(), def: z.unknown() });
+const Stored = z.object({ name: z.string(), revision: z.coerce.number(), def: z.unknown() });
 
 export type Added = {
   list(): Promise<AddedRow[]>;
@@ -131,8 +134,8 @@ type Deps = {
   publish(m: LoadedModule): Promise<{ ok: true } | { refused: string }>;
   /** One connection's tool list asked for again. */
   refreshTools(connection: string): Promise<void>;
-  /** Ends every open MCP session, so none outlives the address or sign-in it was opened for. */
-  resetSessions(): void;
+  /** Ends one connection's open MCP sessions, so none outlives the address or sign-in it was opened for. */
+  resetSessions(connection: string): void;
   /** Why the module's name can't be the kernel's (a module already holds it); then nothing here is served. */
   unavailable?: string;
 };
@@ -148,11 +151,12 @@ export function addedConnections(d: Deps): Added {
       return def.success ? [{ ...def.data, name: r.name, revision: r.revision }] : [];
     });
   };
-  const publishAll = async (): Promise<{ ok: true } | Refusal> => {
+  // `name`: the connection whose address or sign-in may have changed; its open sessions end.
+  const publishAll = async (name?: string): Promise<{ ok: true } | Refusal> => {
     const m = addedModule(await rows(), dir);
     if ("kind" in m) return m;
     const r = await d.publish(m);
-    d.resetSessions();
+    if (name) d.resetSessions(name);
     return "ok" in r ? r : refuse("refused", r.refused);
   };
   // Saves and removals run one at a time, each with its publish and credential writes, so one never stamps another's.
@@ -200,17 +204,17 @@ export function addedConnections(d: Deps): Added {
         if (owner) return refuse("taken", `${name} is already a connection of ${owner}: pick another name`);
         const all = await rows();
         const before = all.find((r) => r.name === name);
-        if (revision === undefined ? before : before?.revision !== revision) return refuse("conflict", before ? `${name} changed since it was read: reload it and save again` : `no connection ${name} to replace`);
+        if (revision === undefined ? before : before?.revision !== revision) return refuse("changed_since", before ? `${name} changed since it was read: reload it and save again` : `no connection ${name} to replace`);
         // Checked as a module before anything is written: a definition the schema refuses changes nothing.
         const next = addedModule([...all.filter((r) => r.name !== name), { ...def, name, revision: (before?.revision ?? 0) + 1 }], dir);
         if ("kind" in next) return next;
         const saved = await d.store.tx(async (tx) => {
           const r = revision === undefined
             ? await tx.query("insert into core.added_connections (workspace_id, name, def) values ($1, $2, $3) on conflict do nothing returning revision", [d.ws, name, JSON.stringify(def)])
-            : await tx.query("update core.added_connections set def = $3, revision = revision + 1, updated_at = now() where workspace_id = $1 and name = $2 and revision = $4 returning revision", [d.ws, name, JSON.stringify(def), revision]);
-          return r.rows[0] ? z.number().parse(r.rows[0].revision) : undefined;
+            : await tx.query("update core.added_connections set def = $3, revision = nextval('core.added_connection_revisions'), updated_at = now() where workspace_id = $1 and name = $2 and revision = $4 returning revision", [d.ws, name, JSON.stringify(def), revision]);
+          return r.rows[0] ? z.coerce.number().parse(r.rows[0].revision) : undefined;
         });
-        if (saved === undefined) return refuse("conflict", `${name} changed since it was read: reload it and save again`);
+        if (saved === undefined) return refuse("changed_since", `${name} changed since it was read: reload it and save again`);
         // A different way in leaves nothing of the old one behind.
         const moved = before !== undefined && JSON.stringify({ k: before.kind, u: before.url, a: before.auth }) !== JSON.stringify({ k: def.kind, u: def.url, a: def.auth });
         if (moved) await forget(name);
@@ -218,7 +222,7 @@ export function addedConnections(d: Deps): Added {
           if (secrets.clientId) d.vault.put(vaultSecret(clientId(name)), secrets.clientId);
           if (secrets.clientSecret) d.vault.put(vaultSecret(clientSecret(name)), secrets.clientSecret);
         }
-        const pub = await publishAll();
+        const pub = await publishAll(name);
         if ("kind" in pub) {
           // The schema or the loader refused the module: the row goes back to what it was.
           await d.store.tx(async (tx) => {
@@ -228,10 +232,11 @@ export function addedConnections(d: Deps): Added {
           if (!before) for (const x of [clientId(name), clientSecret(name)]) d.vault.remove(vaultSecret(x));
           return pub;
         }
+        // Moved to another address or sign-in: it reads as a new connection would, connected when it needs no sign-in,
+        // otherwise waiting on one.
+        if (moved) await d.store.tx((tx) => reportStatus(tx, d.ws, name, def.auth.mode === "none" ? { status: "connected", forget: true } : { status: "needs_connect", forget: true }));
         // A pasted key is the connection's credential, bound to its address like any sign-in.
         if (def.auth.mode === "header" && secrets.value) await d.creds.put(name, "default", { access_token: secrets.value });
-        // Moved to an address that needs no sign-in: it is connected as a new one would be, not waiting on a sign-in.
-        else if (moved && def.auth.mode === "none") await d.store.tx((tx) => reportStatus(tx, d.ws, name, { status: "connected" }));
         // Its tools' descriptions, schemas and drift before anyone uses them.
         await d.refreshTools(name);
         return { revision: saved };
@@ -247,9 +252,9 @@ export function addedConnections(d: Deps): Added {
           await tx.query("delete from core.grant_seeds where workspace_id = $1 and connection = $2", [d.ws, name]);
           return true;
         });
-        if (!gone) return refuse("conflict", `no connection ${name} at revision ${revision}: reload it`);
+        if (!gone) return refuse("changed_since", `no connection ${name} at revision ${revision}: reload it`);
         await forget(name);
-        const pub = await publishAll();
+        const pub = await publishAll(name);
         return "kind" in pub ? pub : { ok: true as const };
       }),
     async test(draft) {

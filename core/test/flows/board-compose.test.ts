@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
+import { netPolicy } from "../../src/modhost/index.ts";
+import { fakeMcp } from "../fakes/mcp-server.ts";
 import { world } from "../fixture.ts";
 import { hostWorld } from "../modhost-world.ts";
 
@@ -74,3 +76,30 @@ test("with the module host, 3a's sign-in routes and the Board answer on the same
   expect(session.status).toBe(401);
   expect(await session.json()).not.toHaveProperty("kind");
 });
+
+test("an owner-added connection saved through the mounted Board shows under Added by you", async () => {
+  const vendor = await fakeMcp({ tools: [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }] });
+  cleanups.push(() => vendor.close());
+  const h = await hostWorld({ withBoard: true, dirs: { official: "/nonexistent" }, net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }) });
+  cleanups.push(() => h.close());
+  const http = h.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  await h.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [h.ownerId]));
+  if (typeof (await h.core.identity.signUpOwner(h.ws, owner)) !== "string") throw new Error("sign-up failed");
+  const enrolled = await h.core.identity.enrollTotp(owner);
+  if (!("uri" in enrolled)) throw new Error(enrolled.why);
+  const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
+  const signed = await fetch(`${http.url}/api/sign-in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp }) });
+  const cookie = signed.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
+  const post = (path: string, body: unknown) => fetch(`${http.url}${path}`, { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: JSON.stringify(body) });
+
+  const tried = await post("/api/connections/added/try", { kind: "mcp", url: vendor.url, auth: { mode: "none" } });
+  expect(await tried.json()).toMatchObject({ ok: true, tools: [{ name: "search", proposed: "read" }] });
+  const saved = await post("/api/connections/added", { name: "notes", label: "Notes", kind: "mcp", url: vendor.url, auth: { mode: "none" }, tools: [{ name: "search", class: "read", on: true }] });
+  expect(saved.status).toBe(200);
+  const list = (await (await fetch(`${http.url}/api/connections`, { headers: { cookie } })).json()) as { added: { name: string; title: string }[]; tiles: { name: string }[] };
+  expect(list.added).toEqual([expect.objectContaining({ name: "notes", title: "Notes" })]);
+  expect(list.tiles.some((t) => t.name === "notes")).toBe(false);
+  // A stale save is a conflict the web can tell apart.
+  expect((await post("/api/connections/added", { name: "notes", kind: "mcp", url: vendor.url, auth: { mode: "none" }, tools: [] })).status).toBe(409);
+}, 60_000);

@@ -525,12 +525,16 @@ export const AddedAuth = z.discriminatedUnion("mode", [
 const ToolClass = z.enum(["read", "write", "destructive"]);
 /** Its tools as the owner set them: each one's class and whether it is offered. An HTTP API's are `get` and `request`. */
 const AddedToolSetting = z.object({ name: z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/), class: ToolClass, on: z.boolean() });
-/** What the owner saved; `revision` is what a save or remove names. `reviewAll`: an HTTP API whose every call is reviewed. */
-const AddedView = z.object({ label: z.string(), kind: z.enum(["mcp", "http"]), url: z.string(), auth: AddedAuth, tools: z.array(AddedToolSetting), guide: z.string().nullable(), reviewAll: z.boolean(), revision: z.number().int() });
+/**
+ * What the owner saved; `revision` is what a save or remove names. `reviewAll`: an HTTP API whose every call is reviewed.
+ * `testPath`: the path an HTTP API's Test GETs.
+ */
+const AddedView = z.object({ label: z.string(), kind: z.enum(["mcp", "http"]), url: z.string(), auth: AddedAuth, tools: z.array(AddedToolSetting), guide: z.string().nullable(), reviewAll: z.boolean(), testPath: z.string().nullable(), revision: z.number().int() });
 /** A tool the vendor offers, with the class its hints propose; `known`: on as saved. */
 const AddedTool = z.object({ name: z.string(), description: z.string(), proposed: ToolClass, known: z.boolean().optional() });
 /** Tries a draft before it is saved. `value`: the header's key, used for this try only. `testPath`: an HTTP API's path to GET. */
-export const AddedTry = z.object({ kind: z.enum(["mcp", "http"]), url: z.string().max(500), auth: AddedAuth, value: z.string().max(4096).optional(), testPath: z.string().regex(/^\/\S{0,500}$/).optional() });
+const TestPath = z.string().regex(/^\/\S{0,500}$/);
+export const AddedTry = z.object({ kind: z.enum(["mcp", "http"]), url: z.string().max(500), auth: AddedAuth, value: z.string().max(4096).optional(), testPath: TestPath.optional() });
 /** `signin`: an OAuth server is tried after its sign-in; `sample`: the start of an HTTP API's answer. */
 export const AddedTried = z.union([
   z.object({ ok: z.literal(true), signin: z.literal(true).optional(), tools: z.array(AddedTool).optional(), sample: z.string().optional() }),
@@ -549,6 +553,7 @@ export const AddedSave = z.object({
   tools: z.array(AddedToolSetting).max(500),
   guide: z.string().max(20_000).optional(),
   reviewAll: z.boolean().optional(),
+  testPath: TestPath.optional(),
   value: z.string().min(1).max(4096).optional(),
   clientId: z.string().min(1).max(200).optional(),
   clientSecret: z.string().min(1).max(4096).optional(),

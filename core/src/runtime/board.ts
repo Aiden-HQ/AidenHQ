@@ -61,7 +61,7 @@ function declsOf(registry: Registry, board: URL | undefined): ConnectionDecl[] {
       const route = resolveRoute({ redirect, ...(s.route.named_host ? { namedHost: true } : {}), ...(board ? { board } : {}), host: board?.host ?? "", signedBefore: false, ...(s.route.also_loopback ? { alsoLoopback: true } : {}) });
       const mode = typeof auth === "object" && "pairing" in auth ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
       const groups = Object.keys(oauth?.scopes.optional ?? {});
-      return { name, module: m.name, title: m.manifest.title, kind: "connection", ...many, why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, ...(groups.length ? { groups, offer: true } : {}), route } };
+      return { name, module: m.name, title: m.manifest.title, kind: "connection", ...many, why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, ...(groups.length ? { groups } : {}), route } };
     }),
   );
 }

@@ -224,7 +224,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
         added: mine.flatMap((j) => {
           const r = defs.get(j.name);
           if (!j.decl?.added || !r) return [];
-          return [{ ...tile(j, users), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, revision: r.revision } }];
+          return [{ ...tile(j, users), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, testPath: r.testPath ?? null, revision: r.revision } }];
         }),
         organisations: orgs.map((o) => ({ id: o.id, name: o.name, connections: [...new Set(o.clients.map((c) => c.module))] })),
         organisation: {
@@ -415,8 +415,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     async handle(ctx) {
       if (!(await owner(ctx))) return noOwner;
       if (!d.added) return notWired("adding connections");
-      const { name, revision, value, clientId, clientSecret, guide, reviewAll, ...rest } = ctx.input;
-      const def = { ...rest, ...(guide ? { guide } : {}), ...(reviewAll ? { reviewAll } : {}) };
+      const { name, revision, value, clientId, clientSecret, guide, reviewAll, testPath, ...rest } = ctx.input;
+      const def = { ...rest, ...(guide ? { guide } : {}), ...(reviewAll ? { reviewAll } : {}), ...(testPath ? { testPath } : {}) };
       return d.added.save(name, def, { ...(value ? { value } : {}), ...(clientId ? { clientId } : {}), ...(clientSecret ? { clientSecret } : {}) }, revision);
     },
   });
@@ -461,7 +461,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const { id } = ctx.input;
       const orgs = d.connections.organisations?.(ctx.ws) ?? [];
       const org = id === null ? undefined : orgs.find((o) => o.id === id);
-      if (id !== null && !org) return refuse("unknown_organisation", `no organisation ${id}`);
+      if (id !== null && !org) return refuse("not_found", `no organisation ${id}`);
       const [cur] = await d.settings.read(ctx.ws, [ORGANISATION]);
       const prev = orgs.find((o) => o.id === cur?.value && o.id !== id);
       const replaced = (c: Organisation["clients"][number]) => (org?.clients ?? []).some((n) => n.module === c.module && n.secret === c.secret);

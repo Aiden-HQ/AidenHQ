@@ -425,18 +425,17 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // since its rows were written serves nothing.
   const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf });
   const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
-  // A drift found before applies at once; the vendors are asked again in the background, then every 10 minutes.
-  await toolHost.refresh({ live: false });
-  void toolHost.refresh();
-
-  const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (only) => toolHost.refresh({ live: true, only }), resetSessions: () => mcp.reset(), ...(addedTaken ? { unavailable: addedTaken } : {}) });
+  const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (only) => toolHost.refresh({ live: true, only }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
   const mine = addedTaken ? undefined : await added.module();
   if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);
   else if (mine) {
     const r = await publish(mine);
     if ("refused" in r) console.error(`modhost: the owner's connections can't be served: ${r.refused}`);
-    else await toolHost.refresh({ live: false });
   }
+
+  // A drift found before applies at once; the vendors are asked again in the background, then every 10 minutes.
+  await toolHost.refresh({ live: false });
+  void toolHost.refresh();
 
   const signin = signins({
     store,

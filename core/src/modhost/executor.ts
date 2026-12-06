@@ -216,8 +216,9 @@ export function createExecutor(d: Deps): Executor {
       if (typeof have === "string") token = have;
       else headers = have;
     }
-    // A vendor's error text may echo the path it was called at.
-    const redact = (t: string) => (token ? t.split(token).join("<redacted>").split(encodeURIComponent(token)).join("<redacted>") : t);
+    // A vendor's answer or error text may echo the path it was called at, or the credential headers it was sent.
+    const secrets = [token, ...Object.values(headers).flatMap((v) => [v, v.split(" ").at(-1) ?? ""])].filter((s): s is string => s !== undefined && s.length >= 8);
+    const redact = (t: string) => secrets.reduce((x, s) => x.split(s).join("<redacted>").split(encodeURIComponent(s)).join("<redacted>"), t);
     const answers: unknown[] = [];
     const sent: number[] = [];
     const refValue = (ref: string): unknown => {
