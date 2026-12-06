@@ -29,9 +29,9 @@ test("a poll baselines quietly, then posts an assignment and a new comment once 
   const now = Date.parse("2026-12-06T12:00:00Z");
   let issues = [issue("eng-1", me.id, "2026-12-05T10:00:00Z")];
   let comments: unknown[] = [];
-  const call = async (tool: string) => text(
+  const call = async (tool: string, args?: Record<string, unknown>) => text(
     tool === "get_user" ? me : tool === "list_users" ? { users: [me] } : tool === "list_teams" ? { teams: [{ id: "t1", key: "ENG" }] } : tool === "list_cycles" ? { cycles: [] }
-    : tool === "list_projects" ? { projects: [] } : tool === "list_issues" ? { issues } : tool === "list_comments" ? { comments } : (() => { throw new Error(`unexpected ${tool}`); })());
+    : tool === "list_projects" ? { projects: [] } : tool === "list_issues" ? { issues: args?.assignee === "me" ? issues.filter((i) => i.assigneeId === me.id) : issues } : tool === "list_comments" ? { comments } : (() => { throw new Error(`unexpected ${tool}`); })());
   const store = fakeStore(), posted: { id: string; kind: string }[] = [];
   const pass = (at: number) => syncLinear(store, call, (e) => posted.push(e), { info: () => undefined }, at);
 
@@ -47,6 +47,6 @@ test("a poll baselines quietly, then posts an assignment and a new comment once 
 });
 
 test("an answer in an unexpected shape fails the pass", async () => {
-  const call = async (tool: string) => text(tool === "get_user" ? me : { nothing: true });
+  const call = async (tool: string, args?: Record<string, unknown>) => text(tool === "get_user" ? me : { nothing: true });
   await expect(syncLinear(fakeStore(), call, () => undefined, { info: () => undefined })).rejects.toThrow(/no users list/);
 });

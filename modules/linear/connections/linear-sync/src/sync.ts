@@ -84,6 +84,10 @@ export async function syncLinear(store: SourceStore, call: Call, post: Post, log
   const window = `-PT${Math.ceil((now - since) / 3_600_000) + LATE_WINDOW_H}H`;
   const issues = await all(async (cursor) => page("list_issues", jsonOf("list_issues", await call("list_issues", { updatedAt: window, orderBy: "updatedAt", limit: PAGE, ...(cursor ? { cursor } : {}) })), "issues", (x, i) => issue("list_issues", x, i)));
   const mine: Issue[] = [];
+  // The baseline also holds every issue assigned to the owner whatever its age, so a row we lack for an issue assigned to them is a new assignment, not an old one first seen.
+  const owned = baseline ? await all(async (cursor) => page("list_issues", jsonOf("list_issues", await call("list_issues", { assignee: "me", limit: PAGE, ...(cursor ? { cursor } : {}) })), "issues", (x, i) => issue("list_issues", x, i))) : [];
+  const known = new Set(issues.map((i) => i.issue_id));
+  issues.push(...owned.filter((i) => !known.has(i.issue_id)));
   // News is only what came after the baseline pass (its time, saved once).
   const base = await store.scope("comments_baseline");
   if (baseline) await store.saveScope("comments_baseline", new Date(now).toISOString(), true);
