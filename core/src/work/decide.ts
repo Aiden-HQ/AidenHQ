@@ -128,7 +128,7 @@ type PendingEffect =
   | { kind: "spawn"; key: string; item: string; origKey: string }
   | { kind: "open_item"; item: Item }
   | { kind: "end_item"; item: string; as: "done" | "abandoned" }
-  | { kind: "event"; event: string };
+  | { kind: "event"; event: string; body?: Record<string, unknown> };
 
 export const spawnKey = (agent: AgentId, task: TaskId, seq: number) => `attempt:${agent}:${task}:${seq}`;
 
@@ -153,7 +153,11 @@ function spawnIfDue(p: PendingState, now: Date, effects: PendingEffect[]): { sta
 // P1's abandon rule: a failed item with nothing running gives way to input that arrived after its snapshot.
 function abandonFailed(p: PendingState, effects: PendingEffect[]): PendingState {
   if (p.failedRev === null || p.liveRun !== null || !p.item || p.revision <= p.failedRev) return p;
-  effects.push({ kind: "end_item", item: p.item.id, as: "abandoned" }, { kind: "event", event: "work.abandoned" });
+  // The range the abandonment drops (E8-7): the soak counts owner inputs inside it.
+  effects.push(
+    { kind: "end_item", item: p.item.id, as: "abandoned" },
+    { kind: "event", event: "work.abandoned", body: { item: p.item.id, from_rev: Number(p.item.fromRev), to_rev: Number(p.item.toRev) } },
+  );
   return { ...p, acked: p.item.toRev, failedRev: null, item: null };
 }
 

@@ -208,6 +208,14 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
            on conflict (workspace_id, task_id) do update set usd = core.task_spend_pruned.usd + excluded.usd`,
           [ws, record],
         );
+        // Imported spend (E8-4) ages out with the ledger; a task's imported total moves to its pruned total like a call's cost.
+        await w.tx.query(
+          `with gone as (delete from core.spend_imported where workspace_id = $1 and day < $2::date returning task_id, usd)
+           insert into core.task_spend_pruned (workspace_id, task_id, usd)
+           select $1, task_id, sum(usd) from gone where task_id is not null group by task_id
+           on conflict (workspace_id, task_id) do update set usd = core.task_spend_pruned.usd + excluded.usd`,
+          [ws, record],
+        );
         await w.tx.query(
           `create temp table gone on commit drop as
              select id, origin_key from core.work_items where workspace_id = $1 and state in ('done', 'abandoned') and ended_at < $2`,

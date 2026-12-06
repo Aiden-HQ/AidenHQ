@@ -26,3 +26,28 @@ export function checkRelease(found: { name: string; sha: string }, expected: { n
     return refuse("wrong_release", `legacy runs ${found.name || "an unnamed release"} at ${found.sha || "an unknown sha"}; this importer reads ${expected.name} at ${expected.sha}`);
   return undefined;
 }
+
+// ---- settings lane (spend, settings, grants, schedules)
+
+/** The days the ledger keeps (retention's window), so older legacy days are not carried (E8-4). */
+const SPEND_DAYS = 62;
+/** The first day of the carried window, as `YYYY-MM-DD`. */
+export const spendCutoff = (now: Date): string => new Date(now.getTime() - SPEND_DAYS * 86_400_000).toISOString().slice(0, 10);
+/** Legacy `spend_day.nano` (whole nano-dollars) as dollars; exact to the nano in a Postgres numeric. */
+export const nanoToUsd = (nano: number): string => (nano / 1e9).toFixed(9);
+
+/** Legacy `spend_day` rows summed over `kind` per (day, agent); an empty agent (a call with no agent) maps to ''. */
+export function dayTotals(rows: { day: string; agent: string; nano: number }[], cutoff: string): { day: string; agent: string; nano: number }[] {
+  const sums = new Map<string, { day: string; agent: string; nano: number }>();
+  for (const r of rows) {
+    if (r.day < cutoff) continue;
+    const k = `${r.day}\u0000${r.agent}`;
+    const cur = sums.get(k) ?? { day: r.day, agent: r.agent, nano: 0 };
+    cur.nano += r.nano;
+    sums.set(k, cur);
+  }
+  return [...sums.values()].sort((a, b) => (a.day + a.agent < b.day + b.agent ? -1 : 1));
+}
+
+/** A legacy `spend_task.subject` of a standing task carries `:<day>` (capped per owner-day); only whole-life subjects carry. */
+export const wholeLifeSubject = (subject: string): boolean => !subject.includes(":");
