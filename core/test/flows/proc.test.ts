@@ -1,0 +1,57 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { supervise, type Supervised } from "../../src/proc/index.ts";
+import { until } from "../until.ts";
+
+const child = new URL("../fixtures/proc/child.ts", import.meta.url).pathname;
+let sup: Supervised | undefined;
+afterEach(async () => {
+  await sup?.stop();
+  sup = undefined;
+});
+const start = (env: Record<string, string>) =>
+  supervise({ name: "t", argv: [process.execPath, child], env: { PATH: process.env.PATH ?? "", ...env }, cwd: process.cwd(), livenessMs: 1000, backoff: { firstMs: 100, maxMs: 1000 }, ipc: "node" });
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test("blocked child is killed and restarted", async () => {
+  const seen: string[] = [];
+  sup = start({ BLOCK_MS: "10000" });
+  sup.on("down", () => seen.push("down"));
+  sup.on("up", () => seen.push("up"));
+  await until("the first child", async () => sup?.pid() !== undefined);
+  const first = sup.pid();
+  const at = Date.now();
+  await until("a new child", async () => sup?.pid() !== undefined && sup.pid() !== first, 5_000);
+  expect(Date.now() - at).toBeLessThan(3_500);
+  expect(seen.slice(-2)).toEqual(["down", "up"]);
+}, 10_000);
+
+test("grandchildren die with the group", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "proc-")), "pid");
+  sup = start({ BLOCK_MS: "10000", GRANDCHILD_PID_FILE: file });
+  await until("the grandchild", async () => { try { return Number(readFileSync(file, "utf8")) > 0; } catch { return false; } });
+  const grandchild = Number(readFileSync(file, "utf8"));
+  expect(alive(grandchild)).toBe(true);
+  const first = sup.pid();
+  await until("the kill", async () => sup?.pid() !== first, 5_000);
+  await until("the grandchild to die", async () => !alive(grandchild), 2_000);
+}, 10_000);
+
+test("stop never restarts", async () => {
+  let ups = 0;
+  sup = start({});
+  sup.on("up", () => ups++);
+  await until("the child", async () => ups === 1);
+  await sup.stop();
+  await Bun.sleep(500);
+  expect([ups, sup.pid()]).toEqual([1, undefined]);
+}, 10_000);

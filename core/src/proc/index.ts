@@ -1,0 +1,137 @@
+import { spawn, type ChildProcess } from "node:child_process";
+
+export type Supervised = {
+  pid(): number | undefined;
+  send(msg: unknown): void;
+  // Marks the child alive: with `ipc: "socket"` the owner of the socket calls it on each answered ping.
+  alive(): void;
+  stop(): Promise<void>;
+  kill(why: string): void;
+  on(ev: "up" | "down", f: (why: string) => void): void;
+};
+type SuperviseSpec = {
+  name: string;
+  argv: string[];
+  env: Record<string, string>;
+  cwd: string;
+  livenessMs: number;
+  backoff: { firstMs: number; maxMs: number };
+  // "node": the child pings over Node IPC (`pingParent`). "socket": the owner pings over its own socket and calls `alive`.
+  ipc: "node" | "socket";
+};
+
+// The `down` reason of a liveness kill.
+export const SILENT = "no answer for two liveness intervals";
+// A child that runs at least this long resets the restart backoff.
+const STEADY_MS = 60_000;
+
+// A synchronously blocked event loop can't report itself, so liveness is judged from outside: silence for two
+// intervals kills the child's whole process group (grandchildren included), and an unexpected exit restarts it.
+export function supervise(spec: SuperviseSpec): Supervised {
+  const listeners = { up: new Set<(why: string) => void>(), down: new Set<(why: string) => void>() };
+  let child: ChildProcess | undefined;
+  let lastSeen = Date.now();
+  let stopped = false;
+  let delay = spec.backoff.firstMs;
+  let restart: ReturnType<typeof setTimeout> | undefined;
+  let reason: string | undefined;
+  const emit = (ev: "up" | "down", why: string) => {
+    for (const f of listeners[ev]) f(why);
+  };
+  const killGroup = (c: ChildProcess) => {
+    if (c.pid === undefined || c.exitCode !== null || c.signalCode !== null) return;
+    try {
+      process.kill(-c.pid, "SIGKILL");
+    } catch {
+      // ignore: the group is gone; kill the leader alone in case it never made one.
+      c.kill("SIGKILL");
+    }
+  };
+  const start = () => {
+    lastSeen = Date.now();
+    const startedAt = Date.now();
+    const c = spawn(spec.argv[0] ?? "", spec.argv.slice(1), {
+      cwd: spec.cwd,
+      env: spec.env,
+      detached: true,
+      stdio: spec.ipc === "node" ? ["ignore", "inherit", "inherit", "ipc"] : ["ignore", "inherit", "inherit"],
+    });
+    child = c;
+    c.on("message", () => {
+      if (child === c) lastSeen = Date.now();
+    });
+    c.on("error", (err) => console.error(`proc ${spec.name}: ${err.message}`));
+    c.on("exit", (code, signal) => {
+      // The group may hold grandchildren after the leader exits.
+      if (c.pid !== undefined) {
+        try {
+          process.kill(-c.pid, "SIGKILL");
+        } catch {
+          // ignore: the group is already gone.
+        }
+      }
+      if (child !== c) return;
+      child = undefined;
+      const why = reason ?? (signal ? `killed by ${signal}` : `exited with ${String(code)}`);
+      reason = undefined;
+      emit("down", why);
+      if (stopped) return;
+      if (Date.now() - startedAt > STEADY_MS) delay = spec.backoff.firstMs;
+      restart = setTimeout(() => {
+        restart = undefined;
+        if (!stopped) start();
+      }, delay);
+      delay = Math.min(delay * 2, spec.backoff.maxMs);
+    });
+    c.once("spawn", () => {
+      if (child === c) emit("up", `started pid ${String(c.pid)}`);
+    });
+  };
+  const kill = (why: string) => {
+    const c = child;
+    if (!c) return;
+    reason ??= why;
+    killGroup(c);
+  };
+  const timer = setInterval(() => {
+    if (child && Date.now() - lastSeen > 2 * spec.livenessMs) {
+      lastSeen = Date.now();
+      kill(SILENT);
+    }
+  }, Math.min(100, spec.livenessMs));
+  start();
+  return {
+    pid: () => child?.pid,
+    send(msg) {
+      if (child?.connected) child.send(JSON.stringify(msg));
+    },
+    alive() {
+      lastSeen = Date.now();
+    },
+    kill,
+    on(ev, f) {
+      listeners[ev].add(f);
+    },
+    async stop() {
+      stopped = true;
+      clearInterval(timer);
+      clearTimeout(restart);
+      const c = child;
+      if (!c || c.exitCode !== null || c.signalCode !== null) return;
+      const exited = new Promise<void>((resolve) => c.once("exit", () => resolve()));
+      reason = "stopped";
+      c.kill("SIGTERM");
+      const hard = setTimeout(() => killGroup(c), 5_000);
+      await exited;
+      clearTimeout(hard);
+    },
+  };
+}
+
+// The child's side of `ipc: "node"`: a ping from its own event loop, so a blocked loop goes silent.
+export function pingParent(ms = 250): () => void {
+  const send = process.send?.bind(process);
+  if (!send) return () => undefined;
+  const t = setInterval(() => send("ping"), ms);
+  return () => clearInterval(t);
+}
