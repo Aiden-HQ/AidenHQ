@@ -84,10 +84,20 @@ function argsError(schema: unknown, args: unknown): string | undefined {
   return r.success ? undefined : r.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ");
 }
 
-// The schema of a signed field's path (`body.value`: the `value` property of `body`'s object schema).
+// The schema of a signed field's path (`body.value`: the `value` property of `body`'s object schema), following a local
+// `$ref` on the way. A path through an `anyOf` reads as drift, which holds the tool off visibly.
 function schemaAt(schema: unknown, field: string): unknown {
+  const deref = (s: unknown): unknown => {
+    if (!isMap(s) || typeof s.$ref !== "string" || !s.$ref.startsWith("#/")) return s;
+    let at: unknown = schema;
+    for (const seg of s.$ref.slice(2).split("/")) at = isMap(at) ? at[seg.replace(/~1/g, "/").replace(/~0/g, "~")] : undefined;
+    return at;
+  };
   let at = schema;
-  for (const key of field.split(".")) at = isMap(at) && isMap(at.properties) ? at.properties[key] : undefined;
+  for (const key of field.split(".")) {
+    const obj = deref(at);
+    at = isMap(obj) && isMap(obj.properties) ? obj.properties[key] : undefined;
+  }
   return at;
 }
 

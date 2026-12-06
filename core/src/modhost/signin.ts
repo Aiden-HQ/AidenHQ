@@ -176,6 +176,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       return begun;
     }
     const { ep, s } = begun;
+    // The destinations consent was asked for: a token never lands for ones that changed while the code was pending.
+    const asked = JSON.stringify(d.creds.binding(connection));
     Object.assign(run, { code: s.userCode, verifyUrl: s.verifyUrl });
     const ends = Date.now() + Math.min(s.expiresIn * 1000, MAX_DEVICE_MS);
     let interval = s.interval;
@@ -188,7 +190,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       if (p.kind === "ended") return end(p.why);
       if (p.kind === "done") {
         // Checked again under the account's lock: a disconnect that landed meanwhile wins.
-        await d.creds.put(connection, account, tokenFor(p.pair, client, ep), async () => !cancelled).then((saved) => (saved ? Object.assign(run, { state: "ok" }) : end("disconnected")), (err: unknown) => end(words(err)));
+        await d.creds.put(connection, account, tokenFor(p.pair, client, ep), async () => !cancelled && JSON.stringify(d.creds.binding(connection)) === asked).then((saved) => (saved ? Object.assign(run, { state: "ok" }) : end("disconnected, or its destination changed: connect again")), (err: unknown) => end(words(err)));
         return;
       }
       if (p.kind === "slow_down") interval += 5;
