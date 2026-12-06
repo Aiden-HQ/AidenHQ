@@ -62,6 +62,8 @@ function stubLauncher() {
       const u = new URL(req.url);
       calls.push(`${req.method} ${u.pathname}${u.search}`);
       if (u.pathname === "/runs") return Response.json([]);
+      // A run that never started has no result.
+      if (u.pathname.endsWith("/result")) return Response.json({ result: null, checkpoint: null });
       // Contexts and stops are taken; a run never starts (the launcher is busy).
       return req.method === "DELETE" || u.pathname.endsWith("/context") ? Response.json({ ok: true }) : new Response("{}", { status: 503 });
     },
@@ -191,6 +193,39 @@ test("continue is authorized before anything is copied", async () => {
   expect(got.map((g) => ("kind" in g ? g.code : g.status))).toEqual(["not_your_session", "not_your_session", "not_your_session", "not_your_session"]);
   expect((await x.q("select id from core.sandboxes where task_id = $1 order by id", [own])).map((r) => r.id)).toEqual(["sbx_agent", "sbx_repo"]);
   expect(launcher.calls.filter((c) => c.startsWith("PUT"))).toEqual([]);
+});
+
+test("a continuation stopped before it started still continues the chain", async () => {
+  const { world: x } = await setup();
+  const a = await x.agent("eng");
+  await x.tx((t) => grant(t, a, "code", "code_session"));
+  const task = await x.task(a, { title: "chain" });
+  await x.settled(task);
+  const spec = (id: string, resumeFrom?: { sandbox: string; checkpoint: number }) => ({
+    sandbox: id, repo: "local/demo", branch: "agent/t/chain", base: "a".repeat(40), also: [], prompt: "p", preamble: "", agent: "A", harness: "codex", model: "m", effort: "high",
+    models: ["m"], skills: [], computer: {}, computerFrom: "a".repeat(40), declared: [], deadlineAt: new Date().toISOString(), kernelUrl: "http://k.invalid", ...(resumeFrom ? { resumeFrom } : {}),
+  });
+  const insert = (id: string, result: object, s: object) =>
+    x.db.owner.tx(async (t) => {
+      const item = `wi-${id}`;
+      await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'done')", [x.ws, item, a, task]);
+      await t.query(`insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, result) values ($1, $2, 'session', $3, $4, $5, 'collected', $6, $7)`, [x.ws, id, item, a, task, JSON.stringify(s), JSON.stringify(result)]);
+    });
+  // A saved checkpoint 3; S continued A and was stopped while queued, saving nothing; E saved nothing and resumed nothing.
+  await insert("sbx_a", { exit: "done", checkpoint: 3 }, spec("sbx_a"));
+  await insert("sbx_s", { exit: "stopped", checkpoint: null }, spec("sbx_s", { sandbox: "sbx_a", checkpoint: 3 }));
+  await insert("sbx_e", { exit: "stopped", checkpoint: null }, spec("sbx_e"));
+  const got = caller(x, a, [
+    { name: "c1", args: { repo: "local/demo", branch: "agent/t/chain", prompt: "p", continue: "sbx_s" } },
+    { name: "c2", args: { repo: "local/demo", branch: "agent/t/chain", prompt: "p", continue: "sbx_e" } },
+  ]);
+  await x.tx((t) => comment(t, task, { body: "go", by: x.owner }));
+  await until("the continuation", async () => (await x.q("select 1 from core.sandboxes where task_id = $1 and state = 'launching'", [task])).length === 1 || undefined);
+  const [row] = await x.q("select spec from core.sandboxes where task_id = $1 and state = 'launching'", [task]);
+  expect(row.spec.resumeFrom).toEqual({ sandbox: "sbx_a", checkpoint: 3 });
+  await exitByHand(x, task);
+  await x.settled(task, 2);
+  expect(got.map((g) => ("kind" in g ? g.code : "ran"))).toEqual(["ran", "nothing_to_continue"]);
 });
 
 // The box never comes: a test ends a launched session by hand, as the reconciler's exit transaction would.

@@ -210,8 +210,12 @@ export function codeSession(d: SessionDeps): CodeSession {
         base = spec.data.base;
         const n = z.object({ checkpoint: z.number().nullable() }).safeParse(prev.result).data?.checkpoint;
         // Checkpoint 0 is none: a session that saved nothing leaves nothing to resume.
-        if (typeof n !== "number" || n === 0) return refuse("nothing_to_continue", "that session saved no work to continue: start a new session on the branch");
-        resumeFrom = { sandbox: prev.id, checkpoint: n };
+        // A continuation stopped before its box saved anything resumes from the checkpoint it was itself to resume.
+        const own = typeof n === "number" && n > 0 ? { sandbox: prev.id, checkpoint: n } : undefined;
+        const chained = spec.data.resumeFrom && spec.data.resumeFrom.sandbox !== prev.id ? spec.data.resumeFrom : undefined;
+        const from = own ?? chained;
+        if (!from) return refuse("nothing_to_continue", "that session saved no work to continue: start a new session on the branch");
+        resumeFrom = from;
       }
       const marked = (await tx.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [a.ws, a.task])).rowCount === 1;
       const untrusted = marked || prevUntrusted || foreign;
@@ -283,7 +287,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       // A box stopped at its deadline timed out, whoever wrote its result.
       const status = row.stop_reason === "deadline" && result.exit === "stopped" ? "timed_out" : codeStatus(result, spec.declared);
       const ids = files.length ? await attachOnce({ tx, ws: a.ws }, a.task, files.map((f) => f.file), { key: a.effectKey(`code:${name}:collect`), item: a.item, by: { kind: "agent", agent: a.agent, attempt: a.attempt } }) : [];
-      const at = (file: string) => ids[files.findIndex((f) => f.file.name === file)] ?? "";
+      const logOf = (name: string) => ids[files.findIndex((f) => f.log === name)] ?? "";
       const done = "commits" in result ? result : undefined;
       const cost = await tx.query(
         "select coalesce(sum(coalesce(cost_usd, reserved_usd)), 0)::float8 as usd from core.spend where workspace_id = $1 and parent_id = $2",
@@ -292,8 +296,8 @@ export function codeSession(d: SessionDeps): CodeSession {
       const code: CodeResult = {
         session: id, status, repo: spec.repo, branch: spec.branch, base: spec.base, head: done?.head ?? null, commits: done?.commits ?? 0,
         diffstat: done?.diffstat ?? { files: 0, added: 0, removed: 0 }, summary: (done?.final || done?.why || ("why" in result ? (result.why ?? "") : "")).slice(0, SUMMARY_MAX),
-        evidence: (done?.evidence ?? []).map((e) => ({ name: e.name, ok: e.exitCode === 0 && e.at === done?.head, ms: e.ms, attachment: at(`evidence-${e.name}.txt`) })),
-        screenshots: files.filter((f) => f.shot).map((f) => at(f.file.name)),
+        evidence: (done?.evidence ?? []).map((e) => ({ name: e.name, ok: e.exitCode === 0 && e.at === done?.head, ms: e.ms, attachment: logOf(e.name) })),
+        screenshots: files.flatMap((f, i) => (f.shot && ids[i] ? [ids[i]] : [])),
         costUsd: Number(cost.rows[0]?.usd ?? 0), relaunches: row.relaunches, steered: done?.steered ?? [], provider: row.provider,
       };
       await tx.query("update core.sandboxes set state = 'collected', status = $3, code_result = $4, updated_at = now() where workspace_id = $1 and id = $2", [a.ws, id, status, JSON.stringify(code)]);
@@ -304,13 +308,15 @@ export function codeSession(d: SessionDeps): CodeSession {
   }
 
   // Each evidence's output as a text file, and the screenshots it names, read from the run's folder.
-  async function evidenceFiles(id: SandboxId, raw: unknown): Promise<{ file: { name: string; mime: string; bytes: Uint8Array }; shot: boolean }[]> {
+  // Each entry keeps which evidence it is (`log`) or whether it is a screenshot, so ids map back by position, never by name.
+  type EvidenceFile = { file: { name: string; mime: string; bytes: Uint8Array }; shot: boolean; log?: string };
+  async function evidenceFiles(id: SandboxId, raw: unknown): Promise<EvidenceFile[]> {
     const r = SessionResult.safeParse(raw);
     if (!r.success) return [];
-    const out: { file: { name: string; mime: string; bytes: Uint8Array }; shot: boolean }[] = [];
+    const out: EvidenceFile[] = [];
     let total = 0;
     for (const e of r.data.evidence) {
-      out.push({ file: { name: `evidence-${e.name}.txt`, mime: "text/plain", bytes: new TextEncoder().encode(`$ ${e.command}\n(exit ${e.exitCode} at ${e.at}, ${e.ms} ms)\n\n${e.output}`) }, shot: false });
+      out.push({ file: { name: `evidence-${e.name}.txt`, mime: "text/plain", bytes: new TextEncoder().encode(`$ ${e.command}\n(exit ${e.exitCode} at ${e.at}, ${e.ms} ms)\n\n${e.output}`) }, shot: false, log: e.name });
       for (const f of e.files) {
         // A launcher that fails throws, so the step retries; only a file that is gone or too large is left out.
         const bytes = total < COLLECT_MAX ? await d.launcher.file(id, f, Math.min(ATTACH_MAX, COLLECT_MAX - total)) : undefined;
