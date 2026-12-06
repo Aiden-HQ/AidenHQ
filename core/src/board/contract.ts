@@ -9,6 +9,11 @@ export { RefusalBody } from "./route.ts";
 
 // --- Tasks: fields, search (Task 5) and the board (Task 7) ---
 
+export const Bucket = z.enum(["triage", "today", "tomorrow", "later", "backlog"]);
+export const Priority = z.enum(["none", "low", "medium", "high", "urgent"]);
+export const SearchHit = z.object({ id: z.string(), identifier: z.string(), title: z.string(), status: z.string() });
+export const SearchResult = z.object({ rows: z.array(SearchHit), semantic: z.boolean() });
+
 // --- Home (Task 7) ---
 
 // --- Agents, decisions, costs, flow, trace (Task 7) ---

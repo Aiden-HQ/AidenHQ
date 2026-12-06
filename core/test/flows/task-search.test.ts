@@ -1,0 +1,164 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { EMBEDDING_MODEL, createModels, createOpenRouter } from "../../src/models/index.ts";
+import { SearchResult, queryVector, search, startSearchIndexer, type SearchPorts } from "../../src/board/index.ts";
+import { close, comment, createTask } from "../../src/work/index.ts";
+import { world, type World } from "../fixture.ts";
+
+let w: World;
+const closers: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
+  for (const c of closers.splice(0)) await c();
+  await w?.close();
+});
+
+// A scripted OpenRouter embeddings endpoint: a text's vector points along the axis of the concept its words name.
+const CONCEPTS = [/invoice|billing|statement|payment/i, /deploy|release|rollout/i];
+const vectorOf = (text: string) => {
+  const v = new Array<number>(3072).fill(0);
+  const i = CONCEPTS.findIndex((c) => c.test(text));
+  v[i < 0 ? 2 : i] = 1;
+  return v;
+};
+function fakeEmbeddings() {
+  const requests: { model: unknown; zdr: unknown; input: string[] }[] = [];
+  const state = { fail: false };
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      if (req.method === "GET") return Response.json({ data: [] });
+      expect(url.pathname).toBe("/embeddings");
+      const body = (await req.json()) as { model: unknown; input: string[]; provider?: { zdr?: unknown } };
+      requests.push({ model: body.model, zdr: body.provider?.zdr, input: body.input });
+      if (state.fail) return new Response(JSON.stringify({ error: { message: "down" } }), { status: 500 });
+      return Response.json({ id: "gen-1", model: body.model, data: body.input.map((t, index) => ({ index, embedding: vectorOf(t) })), usage: { prompt_tokens: 10, cost: 0.00001 } });
+    },
+  });
+  closers.push(() => void server.stop(true));
+  return { url: `http://127.0.0.1:${server.port}`, requests, state };
+}
+
+async function setup(o: { limits?: { dayUsd: number; monthUsd: number }; embeddings?: boolean } = {}) {
+  const fake = fakeEmbeddings();
+  w = await world(o.limits ? { limits: o.limits } : {});
+  const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: fake.url })], active: () => undefined, log: () => undefined });
+  closers.push(() => models.close());
+  const ports: SearchPorts = { model: EMBEDDING_MODEL, billing: w.core.billing, ...(o.embeddings === false ? {} : { embed: (texts, x) => models.embed(texts, x) }) };
+  const indexer = startSearchIndexer(w.core.store, ports, { backstopMs: 3_600_000 });
+  closers.push(() => indexer.close());
+  const task = (title: string, body = "") => w.tx((x) => createTask(x, { title, body, assignee: { user: w.ownerId }, by: w.owner, authority: "owner" }));
+  const find = async (q: string, requestId = crypto.randomUUID()) => {
+    const vector = await queryVector(w.core.store, ports, w.ws, q, requestId);
+    return w.core.store.tx((tx) => search(tx, w.ws, q, { limit: 20, vector, model: EMBEDDING_MODEL }));
+  };
+  return { fake, ports, indexer, task, find };
+}
+
+test("FTS finds a task by a word in a comment", async () => {
+  const s = await setup({ embeddings: false });
+  const t = await s.task("quarterly planning");
+  await s.task("something else");
+  await s.indexer.pass();
+  expect((await s.find("zeppelin")).rows).toEqual([]);
+  await w.tx((x) => comment(x, t, { body: "we should ask about the zeppelin budget", by: w.owner }));
+  await s.indexer.pass();
+  const r = await s.find("zeppelin");
+  expect(r.rows.map((x) => x.id)).toEqual([t]);
+  expect(r.semantic).toBe(false);
+  expect((await s.find("T-1")).rows[0]?.id).toBe(t);
+});
+
+test("meaning finds a task with no shared word", async () => {
+  const s = await setup();
+  const t = await s.task("Invoice reconciliation");
+  await s.task("Release rollout checklist");
+  await s.indexer.pass();
+  const r = await s.find("billing statement");
+  expect(SearchResult.parse({ ...r, rows: r.rows })).toEqual(r);
+  expect(r.semantic).toBe(true);
+  expect(r.rows.map((x) => x.id)).toEqual([t]);
+  expect(s.fake.requests.every((q) => q.model === EMBEDDING_MODEL && q.zdr === true)).toBe(true);
+});
+
+test("a changed path's segment finds its task", async () => {
+  w = await world({ executor: { execute: async () => ({ outcome: "delivered", result: { html_url: "https://github.com/acme/app/pull/7", title: "Faster jobs" } }) }, review: async () => ({ decision: "approve", reason: "fine" }) });
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'git', 'commit', 'write')", [w.ws]);
+  const agent = await w.agent("coder");
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'git', 'commit')", [w.ws, agent]);
+  w.bodies.set(agent, async (a) => {
+    await a.tool("commit", { connection: "git", tool: "commit", args: { path: "kernel/src/jobs.ts", message: "speed up" } });
+    return {};
+  });
+  const t = await w.task(agent, { title: "speed up the queue" });
+  await w.settled(t);
+  const indexer = startSearchIndexer(w.core.store, { model: EMBEDDING_MODEL, billing: w.core.billing }, { backstopMs: 3_600_000 });
+  closers.push(() => indexer.close());
+  await indexer.pass();
+  const find = (q: string) => w.core.store.tx((tx) => search(tx, w.ws, q, { limit: 10, model: EMBEDDING_MODEL }));
+  for (const q of ["jobs.ts", "kernel", "jobs", "kernel/src/jo", "acme/app"]) expect((await find(q)).rows.map((x) => x.id)).toEqual([t]);
+  expect((await find("elsewhere")).rows).toEqual([]);
+});
+
+test("a not-yet-embedded task is found by keyword, marked keyword-only", async () => {
+  const s = await setup();
+  const t = await s.task("Invoice reconciliation");
+  await s.indexer.pass();
+  // Its text changes while the embedding model is down: the row has no vector and the query's own embedding fails too.
+  s.fake.state.fail = true;
+  await w.tx((x) => comment(x, t, { body: "still reconciling the ledger", by: w.owner }));
+  await s.indexer.pass();
+  const r = await s.find("ledger");
+  expect(r.rows.map((x) => x.id)).toEqual([t]);
+  expect(r.semantic).toBe(false);
+  expect((await w.q("select embedding is null as none, embed_hash = content_hash as settled from core.task_search"))[0]).toEqual({ none: true, settled: true });
+});
+
+test("the embedder bills the ledger", async () => {
+  const s = await setup();
+  const t = await s.task("Invoice reconciliation");
+  await s.indexer.pass();
+  const spend = await w.q("select effect_key, component, status, cost_usd::float as cost, attempt_id, model from core.spend");
+  expect(spend).toHaveLength(1);
+  const hash = (await w.q("select content_hash from core.task_search"))[0].content_hash;
+  expect(spend[0]).toEqual({ effect_key: `embed:${t}:${hash}`, component: "search", status: "settled", cost: 0.00001, attempt_id: null, model: EMBEDDING_MODEL });
+  expect((await w.q("select embedding is not null as has, model from core.task_search"))[0]).toEqual({ has: true, model: EMBEDDING_MODEL });
+});
+
+test("the embedder stops at the spend limit and the row stays keyword-only", async () => {
+  const s = await setup({ limits: { dayUsd: 1e-12, monthUsd: 1e-12 } });
+  const t = await s.task("Invoice reconciliation");
+  await s.indexer.pass();
+  expect(s.fake.requests).toHaveLength(0);
+  expect(await w.q("select 1 from core.spend")).toHaveLength(0);
+  expect((await w.q("select embedding is null as none, embed_hash is null as stale from core.task_search"))[0]).toEqual({ none: true, stale: true });
+  const r = await s.find("invoice");
+  expect(r.rows.map((x) => x.id)).toEqual([t]);
+  expect(r.semantic).toBe(false);
+});
+
+test("a retried embed key bills once", async () => {
+  const s = await setup();
+  await s.task("Invoice reconciliation");
+  await s.indexer.pass();
+  expect(s.fake.requests).toHaveLength(1);
+  // The vector is lost (a restored backup): the same key is held, so nothing is bought again.
+  await w.q("update core.task_search set embedding = null, embed_hash = null, model = null");
+  await s.indexer.pass();
+  expect(s.fake.requests).toHaveLength(1);
+  expect(await w.q("select 1 from core.spend")).toHaveLength(1);
+  // A query retried under one request id is embedded and billed once.
+  expect(await queryVector(w.core.store, s.ports, w.ws, "billing", "req-1")).not.toBeNull();
+  expect(await queryVector(w.core.store, s.ports, w.ws, "billing", "req-1")).toBeNull();
+  expect(s.fake.requests).toHaveLength(2);
+  expect((await w.q("select effect_key from core.spend where effect_key like 'embed:q:%'")).map((r) => r.effect_key)).toEqual(["embed:q:req-1"]);
+});
+
+test("an unchanged text keeps its vector, and a status change asks for no new one", async () => {
+  const s = await setup();
+  const t = await s.task("Invoice reconciliation");
+  await s.indexer.pass();
+  await w.tx((x) => close(x, t, "done", w.owner));
+  await s.indexer.pass();
+  expect(s.fake.requests).toHaveLength(1);
+  expect((await s.find("done")).rows.map((x) => x.id)).toEqual([t]);
+});

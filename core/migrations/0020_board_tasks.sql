@@ -11,6 +11,7 @@ alter table core.tasks
   add column schedule_id uuid,
   add column executor jsonb,
   add column merged_into uuid,
+  add column stale_at timestamptz,
   add constraint tasks_bucket_owner check (bucket is null or assignee_user_id is not null),
   add constraint tasks_schedule_fk foreign key (workspace_id, schedule_id) references core.schedules (workspace_id, id),
   add constraint tasks_merged_fk foreign key (workspace_id, merged_into) references core.tasks (workspace_id, id),
@@ -74,4 +75,10 @@ create table core.task_search (
 create index task_search_tsv on core.task_search using gin (tsv);
 create index task_search_stale on core.task_search (workspace_id) where embed_hash is distinct from content_hash;
 
-grant select, insert, update, delete on core.labels, core.task_reads, core.snoozes, core.user_seen, core.task_search to aidenhq_app;
+-- Where the search indexer has read to in the event log, per workspace.
+create table core.task_search_cursor (
+  workspace_id uuid primary key references core.workspaces,
+  position bigint not null default 0
+);
+
+grant select, insert, update, delete on core.labels, core.task_reads, core.snoozes, core.user_seen, core.task_search, core.task_search_cursor to aidenhq_app;
