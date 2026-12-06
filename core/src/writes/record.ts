@@ -517,17 +517,23 @@ export function createWrites(d: WriteDeps) {
   }
 
   // A claim whose run ended without replaying it (killed on its last try, or the task closed) is settled here, so it
-  // never stays `sending`: the executor's status proves the outcome, or the owner sees `unknown`.
+  // never stays `sending`: the executor's status proves the outcome, or the owner sees `unknown`. A superseded run's
+  // process may still be awaiting the vendor, so only a claim untouched for longer than any vendor call is abandoned.
   async function reconcileSends(): Promise<void> {
     const { rows } = await store.pool.query(
       `select w.workspace_id, w.id from core.writes w join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
-       where w.state = 'sending' and a.state <> 'running'`,
+       where w.state = 'sending' and a.state <> 'running' and w.updated_at < now() - interval '15 minutes'`,
     );
     for (const r of rows) {
       const ws = WorkspaceId.parse(r.workspace_id);
-      const w = await store.tx((tx) => loadWrite(tx, ws, z.string().parse(r.id)));
-      const status = d.executor.status ? await d.executor.status({ connection: w.connection, effectKey: w.effect_key }) : "unknown";
-      await store.tx((tx) => move(tx, ws, w, { kind: "lost", status }, { kind: "system" }));
+      try {
+        const w = await store.tx((tx) => loadWrite(tx, ws, z.string().parse(r.id)));
+        const status = d.executor.status ? await d.executor.status({ connection: w.connection, effectKey: w.effect_key }) : "unknown";
+        await store.tx((tx) => move(tx, ws, w, { kind: "lost", status }, { kind: "system" }));
+      } catch (err) {
+        // One vendor's failed status lookup never holds up the other writes; the next pass retries this one.
+        console.error(`writes: reconciling ${String(r.id)} failed`, err);
+      }
     }
   }
 
