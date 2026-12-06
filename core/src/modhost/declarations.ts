@@ -183,6 +183,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   await seedGrants(c, o.seed, m);
   for (const [key, a] of agents) await checkSkillTools(c, key, a, skills);
   await writeRoutines(c, m, o);
+  await refreshRecipes(c, m);
 }
 
 // ---- Routines ----
@@ -237,12 +238,31 @@ async function recipeTools(l: Load, man: Manifest, agent: string): Promise<strin
       if (optional(raw)) continue;
       refuse(`uses names connection ${conn}, but the recipe's agent holds no ${conn} tools (write ${conn}? to use it only while it is available)`);
     }
-    const list = Array.isArray(g) ? g : (tools ?? []).filter((t) => t.access === "read" && mine.has(t.tool)).map((t) => t.tool);
+    const list = Array.isArray(g) ? g : (tools ?? []).filter((t) => t.access === "read" && !t.named && mine.has(t.tool)).map((t) => t.tool);
     for (const t of list) if (!mine.has(t)) refuse(`uses ${conn}.${t}, which the recipe's agent doesn't hold`);
     for (const t of list) out.add(`${conn}.${t}`);
   }
   if (man.web_search) out.add(WEB_SEARCH);
   return [...out].sort();
+}
+
+// Every other recipe's tools resolve again against today's tools and grants, so a tool reclassified or a grant dropped
+// since that recipe published never stays in its runs' scope. One that no longer resolves runs with no tools.
+async function refreshRecipes(c: Load, publishing: LoadedModule) {
+  for (const r of c.admitted.values()) {
+    if (r.name === publishing.name || r.manifest.kind !== "recipe") continue;
+    const { rows } = await c.tx.query("select id, agent_id, task_template from core.schedules where workspace_id = $1 and module = $2", [c.ws, r.name]);
+    for (const row of rows) {
+      let tools: string[] = [];
+      try {
+        tools = (await recipeTools(c, r.manifest, String(row.agent_id))) ?? [];
+      } catch (err) {
+        if (!(err instanceof Refused)) throw err;
+      }
+      const template = Template.parse(row.task_template);
+      await c.tx.query("update core.schedules set task_template = $3 where workspace_id = $1 and id = $2", [c.ws, row.id, JSON.stringify({ ...template, tools })]);
+    }
+  }
 }
 
 async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
@@ -263,8 +283,16 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
       const p = parseSchedule(s.schedule, "24h");
       if (isScheduleRefusal(p)) return refuse(`${at}: ${scheduleRefusalText(p)}`);
       const tz = zoneOf(s.timezone, o, at);
-      for (const cron of p.crons) lines.push({ cron, tz });
+      for (const cron of p.crons) {
+        try {
+          new Cron(cron, { timezone: tz, paused: true, domAndDow: true });
+        } catch (err) {
+          refuse(`${at}: the scheduler can't run ${cron}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        lines.push({ cron, tz });
+      }
     }
+    if (new Set(lines.map((l) => l.tz)).size > 1) refuse(`${at}: its schedules name different time zones; give a routine one zone`);
     // The routine's lines together keep the 15-minute floor, and never two at one instant.
     const crons = lines.map((l) => l.cron).filter((x): x is string => x !== null);
     const gap = crons.length > 1 ? minGapOf(crons) : null;
@@ -335,6 +363,7 @@ const entryProblem = (schema: z.ZodType, entry: unknown): string | undefined => 
 // dropped when written `<module>.<point>?`.
 function contributionsOf(m: LoadedModule, all: ReadonlyMap<string, LoadedModule>): Contribution[] {
   const out: Contribution[] = [];
+  const seen = new Set<string>();
   for (const [raw, entries] of Object.entries(m.manifest.contributes ?? {})) {
     const [ownerName = "", point = ""] = bare(raw).split(".");
     const owner = all.get(ownerName);
@@ -343,10 +372,9 @@ function contributionsOf(m: LoadedModule, all: ReadonlyMap<string, LoadedModule>
       refuse(`contributes to ${bare(raw)}, but module ${ownerName} is not loaded (write ${bare(raw)}? to contribute only while it is on)`);
     }
     const schema = pointSchema(owner ?? refuse("unreachable"), point);
-    const seen = new Set<string>();
     for (const e of entries) {
-      if (seen.has(e.id)) refuse(`module ${m.name} contributes ${e.id} to ${bare(raw)} twice`);
-      seen.add(e.id);
+      if (seen.has(`${bare(raw)}\0${e.id}`)) refuse(`module ${m.name} contributes ${e.id} to ${bare(raw)} twice`);
+      seen.add(`${bare(raw)}\0${e.id}`);
       const bad = entryProblem(schema, e);
       if (bad) refuse(`module ${m.name}'s contribution ${e.id} to ${bare(raw)} is refused: ${bad}`);
       out.push({ point: bare(raw), id: e.id, entry: e });

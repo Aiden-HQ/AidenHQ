@@ -32,7 +32,14 @@ const fileRun = (w: W, s: { id: string; agent_id: AgentId; task_template: z.infe
 // A routine's one-off run (after its connection connects, after Get started, the teammate's trial) files once ever: its
 // marker `run:<why>:<schedule key>` is checked under the schedule row's lock. A paused routine files nothing.
 async function oneOff(w: W, why: "after_connect" | "after_setup" | "trial", where: string, params: unknown[]): Promise<number> {
-  const { rows } = await w.tx.query(`select id, agent_id, key, task_template from core.schedules where workspace_id = $1 and not paused and ${where} for update`, [w.ws, ...params]);
+  // The same eligibility as a slot: not paused, its agent enabled, every connection it needs connected.
+  const { rows } = await w.tx.query(
+    `select id, agent_id, key, task_template from core.schedules s where workspace_id = $1 and not paused and ${where}
+       and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and a.enabled)
+       and not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected'))
+     for update`,
+    [w.ws, ...params],
+  );
   let filed = 0;
   for (const s of rows.map((r) => OneOff.parse(r))) {
     const marker = `run:${why}:${s.key}`;
@@ -121,7 +128,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
        where c.status = 'connected' and not s.paused and not exists (select 1 from core.task_markers m where m.workspace_id = s.workspace_id and m.marker = 'run:after_connect:' || s.key)`,
     );
     for (const r of connected.rows.map((x) => z.object({ workspace_id: WorkspaceId }).parse(x))) {
-      await inWs(r.workspace_id, (w) => oneOff(w, "after_connect", "exists (select 1 from core.connections c where c.workspace_id = core.schedules.workspace_id and c.name = core.schedules.after_connect and c.status = 'connected')", []));
+      await inWs(r.workspace_id, (w) => oneOff(w, "after_connect", "exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = s.after_connect and c.status = 'connected')", []));
     }
   };
 

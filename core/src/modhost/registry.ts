@@ -296,11 +296,14 @@ function publishOrder(mods: LoadedModule[]): LoadedModule[] {
       ...Object.values(man.routines ?? {}).map((r) => owner.get(`agent:${r.agent}`)),
       ...Object.values(man.agents ?? {}).flatMap((a) => [owner.get(`agent:${a.reports_to ?? ""}`), ...Object.keys(a.connections ?? {}).map((c) => owner.get(`connection:${bare(c)}`))]),
       ...Object.keys(man.uses ?? {}).map((c) => owner.get(`connection:${bare(c)}`)),
+      ...(man.needs ?? []).map((n) => owner.get(`connection:${bare(n)}`) ?? bare(n)),
       ...Object.keys(man.contributes ?? {}).map((k) => bare(k).split(".")[0]),
     ];
     return new Set(named.filter((n): n is string => typeof n === "string" && n !== m.name));
   };
-  const left = [...mods].sort((a, b) => a.name.localeCompare(b.name));
+  // Official before local before third-party, so a name two modules claim goes to the more trusted one.
+  const rank: Record<Tier, number> = { official: 0, local: 1, "third-party": 2 };
+  const left = [...mods].sort((a, b) => rank[a.tier] - rank[b.tier] || a.name.localeCompare(b.name));
   const done = new Set<string>();
   const out: LoadedModule[] = [];
   while (left.length) {
@@ -346,8 +349,9 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     const name = "refused" in r ? folder : r.name;
     let why = "refused" in r ? r.refused : undefined;
     if (!why && "name" in r && r.name !== folder && f.tier !== "third-party") why = `manifest name ${r.name} differs from its folder ${folder}`;
-    // A later folder claiming a name already read is skipped: the first (official before local before third-party) keeps it.
-    if (!why && (read.has(name) || refused.has(name))) {
+    // A later folder claiming a name already taken, readable or not, is skipped: the first (official before local before
+    // third-party) keeps it.
+    if (read.has(name) || refused.has(name)) {
       console.error(`modhost: ${f.dir} is not loaded: another module is already named ${name}`);
       continue;
     }
