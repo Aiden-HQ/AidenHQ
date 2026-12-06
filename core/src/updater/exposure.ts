@@ -18,7 +18,7 @@ const KERNEL = "kernel:3000";
 const CLOUDFLARE_PORT = 8080;
 
 // A DNS name: dot-separated labels of 1 to 63 letters, digits and inner hyphens, 253 characters at most.
-export const isHostname = (h: string) => h.length <= 253 && h.split(".").every((l) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l));
+const isHostname = (h: string) => h.length <= 253 && h.split(".").every((l) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l));
 const HOST = { test: isHostname };
 const bad = (what: string, v: string) => new Error(`${what} ${JSON.stringify(v)} is not valid`);
 

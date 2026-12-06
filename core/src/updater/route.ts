@@ -169,14 +169,3 @@ export function hostProbe(run: (argv: string[]) => Promise<{ code: number; out: 
     now: () => Date.now(),
   };
 }
-
-/** This host's LAN address (the source address of its route to the internet), for the LAN variant. */
-export async function lanAddress(run: (argv: string[]) => Promise<{ code: number; out: string }>): Promise<string | null> {
-  const r = await run(["ip", "-4", "-j", "route", "get", "1.1.1.1"]);
-  try {
-    const src: unknown = JSON.parse(r.out)[0]?.prefsrc;
-    return typeof src === "string" ? src : null;
-  } catch {
-    return null;
-  }
-}

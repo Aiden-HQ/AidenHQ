@@ -54,7 +54,7 @@ export type ApplyDeps = {
 
 /** A dead-man URL is a public https address: no other scheme, no credentials, no IP literal in a private or loopback range, no
  * `localhost`/`.internal` name. (Redirects are never followed by the ping; a name that resolves privately is the owner's own doing.) */
-export function deadmanProblem(u: string): string | null {
+function deadmanProblem(u: string): string | null {
   let url: URL;
   try {
     url = new URL(u);
