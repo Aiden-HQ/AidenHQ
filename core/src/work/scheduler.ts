@@ -14,9 +14,10 @@ const Orphan = Key.extend({ live_run: AttemptId });
 const RunRow = z.object({ fence: z.number(), authority: Authority });
 const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: z.object({ title: z.string(), body: z.string().default("") }), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable() });
 
-export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: number; owner?: Store } = {}) {
+export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: number; owner?: Store; reconcileSpend?: () => Promise<void> } = {}) {
   const inWs = <T>(ws: WorkspaceId, fn: (w: W) => Promise<T>) => store.tx((tx) => fn({ ...deps, tx, ws }));
   let lastRetention = 0;
+  let lastReconcile = 0;
 
   const due = async () => {
     const now = deps.now();
@@ -102,6 +103,10 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     async () => {
       await due();
       await schedules();
+      if (o.reconcileSpend && Date.now() - lastReconcile >= 60_000) {
+        lastReconcile = Date.now();
+        await o.reconcileSpend();
+      }
       if (Date.now() - lastRetention >= 3_600_000) {
         lastRetention = Date.now();
         await retention();

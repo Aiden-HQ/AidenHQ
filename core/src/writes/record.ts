@@ -286,7 +286,7 @@ export function createWrites(d: WriteDeps) {
           );
           const decision = z.string().parse(rows[0]?.id);
           await move(tx, a.ws, now, { kind: "escalate" }, agent);
-          await d.taskWaits.wait(tx, a.task, { kind: "decision", run: a.runId, wait: `${a.origKey}:decision:${decision}`, decision });
+          await d.taskWaits.wait(tx, a.ws, a.task, { kind: "decision", run: a.runId, wait: `${a.origKey}:decision:${decision}`, decision });
           await event(tx, a.ws, "decision.opened", decision, agent, a.task, { write: id, reason: verdict.reason });
           return { kind: "decision", id: decision };
         });
@@ -323,7 +323,7 @@ export function createWrites(d: WriteDeps) {
       w = await read();
       if (w.state !== "unknown") return result(w);
       await a.step(`delivery:${id}:escalated`, () =>
-        store.tx((tx) => d.taskWaits.wait(tx, a.task, { kind: "delivery", run: a.runId, wait: `${a.origKey}:delivery:${id}`, write: WriteId.parse(id) })),
+        store.tx((tx) => d.taskWaits.wait(tx, a.ws, a.task, { kind: "delivery", run: a.runId, wait: `${a.origKey}:delivery:${id}`, write: WriteId.parse(id) })),
       );
       await a.waitFor(`${id}:escalated`, { kind: "delivery", schema: Resolved });
       return result(await read());
@@ -392,7 +392,7 @@ export function createWrites(d: WriteDeps) {
     const dec = DecisionRow.parse(rows[0]);
     const system: Actor = { kind: "system" };
     await move(tx, ws, await loadWrite(tx, ws, dec.write_id), { kind: "decided", decision: "expired" }, system);
-    await d.taskWaits.resumed(tx, dec.task_id, "decided");
+    await d.taskWaits.resumed(tx, ws, dec.task_id, "decided", { decision: "expired" });
     await d.engine.signal(tx, `${dec.wait_key}:decision:${dec.id}`, { decision: "expired" });
     await event(tx, ws, "notice.owner", `decision.expired:${dec.id}`, system, dec.task_id, { decision: dec.id, write: dec.write_id });
     return true;
@@ -436,7 +436,7 @@ export function createWrites(d: WriteDeps) {
     const dec = DecisionRow.parse(rows[0]);
     const actor: Actor = { kind: "user", user };
     await move(tx, ws, await loadWrite(tx, ws, dec.write_id), { kind: "decided", decision: b.decision }, actor);
-    await d.taskWaits.resumed(tx, dec.task_id, "decided");
+    await d.taskWaits.resumed(tx, ws, dec.task_id, "decided", { decision: b.decision });
     await d.engine.signal(tx, `${dec.wait_key}:decision:${dec.id}`, { decision: b.decision });
     await event(tx, ws, "decision.made", dec.id, actor, dec.task_id, { decision: b.decision, via: b.via });
     return { id: dec.id, state };
@@ -460,7 +460,7 @@ export function createWrites(d: WriteDeps) {
     await move(tx, ws, { id, state: "unknown", task_id: task }, { kind: "resolved", outcome }, actor);
     // A write with no attempt has no run waiting on it; an attempt's run has two waits naming this write.
     if (task && origKey) {
-      await d.taskWaits.resumed(tx, task, "delivery_resolved");
+      await d.taskWaits.resumed(tx, ws, task, "delivery_resolved", { outcome });
       await d.engine.signal(tx, `${origKey}:delivery:${id}`, { outcome });
       await d.engine.signal(tx, `${origKey}:delivery:${id}:escalated`, { outcome });
     }

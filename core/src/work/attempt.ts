@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { effectKey, handler, isEngineControl, type Handler, type StepCtx } from "../engine/index.ts";
 import { AttemptId, Authority, Input, type Actor, type AgentId, type AttemptRef, type TaskId, type WorkspaceId } from "../kinds/index.ts";
-import { admit, lowest, type ModelStep } from "../policy/index.ts";
+import { admit, lowest, SpendRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import type { ToolStep } from "../writes/index.ts";
+import type { ToolAttempt, ToolStep } from "../writes/index.ts";
 import { tellRequester } from "./requester.ts";
 import { applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, claimEffect, RequesterRow, comment, createTask, emit, recordEffect, waitOn, type NewTask, type W, type WorkDeps } from "./tasks.ts";
 
@@ -26,7 +26,14 @@ export type AttemptCtx = {
   sleepUntil(name: string, at: Date): Promise<void>;
 };
 export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string }>;
-export type AttemptDeps = WorkDeps & { store: Store; mint(attempt: AttemptId, fence: number): string; replyExpiryMs?: number };
+export type AttemptDeps = WorkDeps & {
+  store: Store;
+  mint(attempt: AttemptId, fence: number): string;
+  replyExpiryMs?: number;
+  // The policy's journaled model call and the write record's tool call, built per attempt by the composition root.
+  model(a: ModelAttempt): ModelStep;
+  tool(a: ToolAttempt): ToolStep;
+};
 export type Outcome = { kind: "done" } | { kind: "refused"; code: string; why: string } | { kind: "failed"; why: string };
 
 // Authority lost mid-run (fence moved, reassigned, closed, disabled): the run stops and is refused, never retried.
@@ -37,7 +44,6 @@ const Asked = z.object({ expiresAt: z.string().nullable() });
 const AskRecord = z.object({ requester: z.unknown(), expiresAt: z.string() });
 const SNAPSHOT = `select n.sender, n.authority, n.body, wi.to_rev from core.work_items wi
   join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev`;
-const notWired = (what: string) => () => Promise.reject(new Error(`${what} is not wired in this phase`));
 
 // Every transaction that touches an attempt locks its task first, the order assign and close use, so they never deadlock.
 const lockTask = (tx: Tx, ref: { ws: string; task: string }) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
@@ -117,14 +123,14 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         }
         ref.authority = Authority.parse(up.rows[0]?.authority);
         const { rows } = await w.tx.query(
-          `select t.status, t.assignee_agent_id, g.enabled from core.tasks t, core.agents g
+          `select t.status, t.assignee_agent_id, g.enabled, g.name from core.tasks t, core.agents g
            where t.workspace_id = $1 and t.id = $2 and g.workspace_id = $1 and g.id = $3`,
           [w.ws, i.task, i.agent],
         );
         const verdict = admit({ assignee: rows[0]?.assignee_agent_id ?? null, agent: i.agent, taskStatus: String(rows[0]?.status), enabled: rows[0]?.enabled === true });
         if (verdict.kind === "refused") return { done: await end(w, ref, { state: "refused", why: verdict.code, actor }) };
         if (up.rows[0]?.inserted) await emit(w, "attempt.started", { actor, task: i.task, sourceId: `attempt.started:${ref.attempt}` });
-        return { verdict };
+        return { verdict, agentName: z.string().parse(rows[0]?.name) };
       });
       if ("done" in entry) return entry.done;
 
@@ -160,10 +166,11 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           token: deps.mint(ref.attempt, ref.fence),
           step: (name, fn) => ctx.step(name, fn),
           heartbeat: () => ctx.heartbeat(),
-          model: notWired("model"),
-          tool: notWired("tool"),
+          model: deps.model({ ws: i.ws, attempt: ref.attempt, item: i.item, step: ctx.step, effectKey: (name) => effectKey(i.item, name) }),
+          tool: (name, call) =>
+            deps.tool({ ...ref, item: i.item, runId: ctx.runId, origKey: ctx.origKey, agentName: entry.agentName, inputs: snap.inputs, step: ctx.step, waitFor: ctx.waitFor })(name, call),
           comment: async (name, text, on) =>
-            void (await local(`comment:${name}`, (w) => comment(w, on ?? i.task, { body: text, by: actor, authority: ref.authority, effect: key(`comment:${name}`) }))),
+            void (await local(`comment:${name}`, (w) => comment(w, on ?? i.task, { body: text, by: actor, effect: key(`comment:${name}`) }))),
           createTask: (name, b) =>
             local(`createTask:${name}`, (w) => createTask(w, { ...b, parent: i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`) })),
           assign: async (name, task, to) =>
@@ -199,7 +206,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 const claim = await claimEffect(w, k.key, k.item, "ask");
                 let rec: z.infer<typeof AskRecord>;
                 if (claim.fresh) {
-                  const asked = await comment(w, i.task, { body: question, by: actor, authority: ref.authority });
+                  const asked = await comment(w, i.task, { body: question, by: actor });
                   const body = { kind: "child.needs", child: i.task, question };
                   const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, by: actor, authority: ref.authority, noticeDirectOwner: false });
                   rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
@@ -246,7 +253,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               [w.ws, ref.attempt, ref.fence, w.now()],
             );
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: "stale_authority", actor });
-            if (out.reply) await comment(w, i.task, { body: out.reply, by: actor, authority: ref.authority, effect: key("finish:reply") });
+            if (out.reply) await comment(w, i.task, { body: out.reply, by: actor, effect: key("finish:reply") });
             await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
             await emit(w, "attempt.done", { actor, task: i.task, sourceId: `attempt.done:${ref.attempt}` });
             return { kind: "done" };
@@ -254,6 +261,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         );
       } catch (err) {
         if (isEngineControl(err)) throw err;
+        if (err instanceof SpendRefused) return tx((w) => end(w, ref, { state: "refused", why: "spend_limit", actor }));
         if (err instanceof Stale) return tx(async (w) => ((await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "fenced" } : end(w, ref, { state: "refused", why: "stale_authority", actor })));
         // A6 only after the engine's last retry: nothing retries silently, and a failed item waits for input or retry.
         if (!ctx.final) throw err;

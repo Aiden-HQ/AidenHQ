@@ -1,27 +1,12 @@
 import { z } from "zod";
 import { read } from "../events/index.ts";
-import { AgentId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
-import { authorityOf } from "../policy/index.ts";
+import { AgentId, TaskId, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { serialPass } from "./loop.ts";
-import { enqueue, type W, type WorkDeps } from "./tasks.ts";
+import { authorityFor, enqueue, type W, type WorkDeps } from "./tasks.ts";
 
 const Sub = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_id: TaskId, kinds: z.array(z.string()), sources: z.array(z.string()), position: z.coerce.bigint() });
 const BATCH = 100;
-
-// The sender's authority, loaded fresh: an agent's is that of the attempt that acted.
-export async function authorityFor(w: W, actor: Actor): Promise<Authority> {
-  let role: "owner" | "member" | undefined;
-  let attempt: Authority = "external";
-  if (actor.kind === "user") {
-    const { rows } = await w.tx.query("select role from core.users where workspace_id = $1 and id = $2 and disabled_at is null", [w.ws, actor.user]);
-    role = z.enum(["owner", "member"]).optional().parse(rows[0]?.role);
-  } else if (actor.kind === "agent") {
-    const { rows } = await w.tx.query("select authority from core.attempts where workspace_id = $1 and id = $2", [w.ws, actor.attempt]);
-    attempt = Authority.optional().parse(rows[0]?.authority) ?? "external";
-  }
-  return authorityOf(actor, { userRole: () => role, attests: w.attests, attemptAuthority: () => attempt, scheduleAuthority: "owner" });
-}
 
 // Each subscription turns new log events into owed input on its standing task, keyed by position so each is owed once,
 // and advances its checkpoint in the same transaction.

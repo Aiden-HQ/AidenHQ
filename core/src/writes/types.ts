@@ -1,4 +1,4 @@
-import type { AttemptRef, Authority, Input, Refusal, TaskId, WriteId } from "../kinds/index.ts";
+import type { AttemptRef, Authority, Input, Refusal, TaskId, WorkspaceId, WriteId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 
 export type WriteRecord = {
@@ -18,8 +18,8 @@ export type ToolStep = (name: string, call: ToolCall) => Promise<ToolResult>;
 export type WaitOn = { kind: "decision"; run: string; wait: string; decision: string } | { kind: "delivery"; run: string; wait: string; write: WriteId };
 // Implemented by `work`, which owns the task lifecycle; writes moves task waits only through it.
 export type TaskWaits = {
-  wait(tx: Tx, task: TaskId, on: WaitOn): Promise<void>;
-  resumed(tx: Tx, task: TaskId, kind: "decided" | "delivery_resolved"): Promise<{ run: string; name: string } | undefined>;
+  wait(tx: Tx, ws: WorkspaceId, task: TaskId, on: WaitOn): Promise<void>;
+  resumed(tx: Tx, ws: WorkspaceId, task: TaskId, kind: "decided" | "delivery_resolved", payload: unknown): Promise<void>;
 };
 export type ReviewHook = (r: { write: WriteRecord; authority: Authority; inputs: Input[] }) => Promise<{ decision: "approve" | "escalate" | "reject"; reason: string }>;
 // `unknown` means the vendor may or may not have acted: it is recorded and never retried.
