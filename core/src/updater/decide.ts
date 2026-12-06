@@ -85,7 +85,8 @@ const Run = z.object({
 export const UpdaterState = z.discriminatedUnion("phase", [
   Run.extend({ phase: InFlight }),
   Run.extend({ phase: z.literal("good"), settled: z.boolean() }),
-  Run.extend({ phase: Failure, why: z.string() }),
+  // `last`: the step whose failure settled the run, which repair runs again.
+  Run.extend({ phase: Failure, why: z.string(), last: InFlight }),
 ]);
 export type UpdaterState = z.infer<typeof UpdaterState>;
 
@@ -110,7 +111,7 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
     // A force run's kernel opened from its existing reopen row as soon as it started: there is nothing to roll back to.
     const to = s.force && (s.phase === "started" || s.phase === "prepared") ? "failed" : ON_FAIL[s.phase];
     const why = s.why ? `${s.why}; then ${s.phase} failed: ${r.why}` : `${s.phase}: ${r.why}`;
-    return { ...s, phase: to, why };
+    return to === "rollback" || to === "reverting" ? { ...s, phase: to, why } : { ...s, phase: to, why, last: s.phase };
   }
   if (s.phase === "verified" && r.restart) return { ...s, replaced: true };
   if (s.phase === "preflight") return { ...s, phase: "pulled", dumpDue: r.dumpDue === true };
@@ -118,7 +119,7 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
   if (s.phase === "dumped") return { ...s, phase: "migrated", dumped: true };
   const to = FORWARD[s.phase];
   if (to === "good") return { ...s, phase: "good", settled: false };
-  if (to === "failed") return { ...s, phase: "failed", why: s.why ?? "the update failed" };
+  if (to === "failed") return { ...s, phase: "failed", why: s.why ?? "the update failed", last: s.phase };
   return { ...s, phase: to };
 }
 

@@ -4,7 +4,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Busy, Refused, Restart, archKey, fileStore, replaceBinary, resume, runUpgrade, withLock, type UpdaterState } from "../../src/updater/index.ts";
+import { Busy, Refused, Restart, archKey, fileStore, repair, replaceBinary, resume, runUpgrade, withLock, type UpdaterState } from "../../src/updater/index.ts";
 import { Killed, PREVIOUS, TARGET, fakeHost, h, manifest, memFs, sha256, source, state, world } from "./world.ts";
 
 const DIR = "/var/lib/aidenhq/updater";
@@ -126,11 +126,42 @@ describe("runUpgrade", () => {
     expect(w.hostCalls()).toEqual([]);
   });
 
-  test("after failed_hard only the installer's repair may run", async () => {
-    const w = setup(state("failed_hard", { why: "rollback: restore failed" }));
-    await expect(runUpgrade(w.host, w.store, TARGET, opts)).rejects.toThrow(/run the installer again/);
-    await expect(runUpgrade(w.host, w.store, TARGET, { ...opts, origin: "cli" })).rejects.toBeInstanceOf(Refused);
-    expect(await runUpgrade(w.host, w.store, TARGET, { ...opts, origin: "install" })).toMatchObject({ phase: "good" });
+  test("after failed_hard nothing upgrades until repair; repair re-runs only the step that failed", async () => {
+    const w = setup(state("failed_hard", { why: "rollback: restore failed", last: "rollback", dumped: true }));
+    for (const origin of ["kernel", "cli", "install"] as const) await expect(runUpgrade(w.host, w.store, TARGET, { ...opts, origin })).rejects.toThrow(/run the installer again to repair first/);
+    expect(await repair(w.host, w.store)).toMatchObject({ phase: "failed" });
+    expect(w.hostCalls()).toEqual(["stop", "restoreDump", ...BACK]);
+    // Once the previous release had started, repair only starts it again: it may have sent since the restore.
+    const v = setup(state("failed_hard", { why: "restored: not ready", last: "restored", dumped: true }));
+    expect(await repair(v.host, v.store)).toMatchObject({ phase: "failed" });
+    expect(v.hostCalls()).toEqual(BACK);
+    expect(await runUpgrade(v.host, v.store, TARGET, opts)).toMatchObject({ phase: "good" });
+  });
+
+  test("a migrate whose outcome cannot be read stops at migrated for the next start", async () => {
+    const w = setup();
+    w.host.fail.migrate = "lost the docker connection";
+    w.host.fail.migrationEnded = "docker is not answering";
+    await expect(runUpgrade(w.host, w.store, TARGET, opts)).rejects.toThrow(/outcome is unknown/);
+    expect(await w.store.read()).toMatchObject({ phase: "migrated" });
+    expect(w.hostCalls()).not.toContain(`up ${PREVIOUS.release}`);
+  });
+
+  test("with no migration due a migrate failure is a failure, never read back from the schema", async () => {
+    const w = setup();
+    w.host.fail.migrate = "0007_x.sql was edited after it was applied";
+    expect(await runUpgrade(w.host, w.store, manifest({ release: "core-2026.12.20", schema: 17 }), opts)).toMatchObject({ phase: "failed" });
+    expect(w.hostCalls()).not.toContain("migrationEnded");
+  });
+
+  test("open losing its reply after writing the row: /ready decides, and the release is good", async () => {
+    const w = setup();
+    w.host.fail.open = "lost the reply";
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
+    const v = setup(state("reopening"));
+    v.host.fail.open = "lost the reply";
+    v.host.fail.ready = "not ready";
+    expect(await resume(v.host, v.store)).toMatchObject({ phase: "failed_forward", why: "reopening: lost the reply; /ready: not ready" });
   });
 
   test("a route check that throws still moves to local; a failed switch says so", async () => {
@@ -141,7 +172,11 @@ describe("runUpgrade", () => {
     w.host.fail.exposeLocal = "caddy reload failed";
     expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
     expect(w.hostCalls()).toContain("exposeLocal");
-    expect((await w.store.alerts()).find((a) => a.id.endsWith(":route"))?.text).toMatch(/probe crashed.*switching to local failed too \(caddy reload failed\)/);
+    expect(await w.alertIds()).toEqual([`${TARGET.release}:route`, `${TARGET.release}:local`, `${TARGET.release}:good`]);
+    expect((await w.store.alerts())[0]?.text).toMatch(/probe crashed/);
+    expect((await w.store.alerts())[1]?.text).toMatch(/caddy reload failed/);
+    // The route alert is on disk before the switch.
+    expect(w.log.indexOf("write alerts.json.tmp")).toBeLessThan(w.log.indexOf("exposeLocal"));
   });
 
   test("a finish whose alert cannot be recorded stays unsettled for the next start", async () => {

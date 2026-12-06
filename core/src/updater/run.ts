@@ -48,6 +48,8 @@ export interface Host {
 /** The updater replaced its binary: the process exits with EXIT_RESTART and systemd starts the new one, which resumes. */
 export class Restart extends Error {}
 export const EXIT_RESTART = 75;
+/** A step whose outcome could not be read: the run stops at its recorded phase and the next start (resume) decides. */
+class Uncertain extends Error {}
 const GATE_MS = 180_000;
 
 export const archKey = (): "linux-amd64" | "linux-arm64" => (process.arch === "arm64" ? "linux-arm64" : "linux-amd64");
@@ -65,11 +67,12 @@ async function settle(host: Host, store: StateStore, s: UpdaterState) {
     hop = `the route check failed: ${why(e)}`;
   }
   if (hop) {
+    // Told before the switch, so a kill after it never leaves the owner on local without knowing why.
+    await store.alert(`${r}:route`, `${r} is installed, but its route failed (${hop}): the board moves to local only.`);
     try {
       await host.exposeLocal();
-      await store.alert(`${r}:route`, `${r} is installed, but its route failed (${hop}): the board is now on local only.`);
     } catch (e) {
-      await store.alert(`${r}:route`, `${r} is installed, but its route failed (${hop}) and switching to local failed too (${why(e)}): run the installer again to repair access.`);
+      await store.alert(`${r}:local`, `Switching ${r} to local after its route failed did not work either (${why(e)}): run the installer again to repair access.`);
     }
   }
   try {
@@ -110,9 +113,13 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
         try {
           await host.migrate(s.to.images.aidenhq ?? "");
         } catch (e) {
-          // A lost reply is not a failed migration: once the migrator has ended, the schema says which it was.
-          await host.migrationEnded();
-          if ((await host.installedSchema()) !== s.to.schema) throw e;
+          // With migrations due, a lost reply is not a failed migration: once the migrator has ended, the schema says which
+          // it was. When that cannot be read the state stays `migrated` (Uncertain) and the next start asks again.
+          if (!s.dumpDue) throw e;
+          const installed = await host.migrationEnded().then(() => host.installedSchema()).catch((u: unknown) => {
+            throw new Uncertain(`the migration's outcome is unknown: ${why(u)}`);
+          });
+          if (installed !== s.to.schema) throw e;
         }
         break;
       case "started":
@@ -121,10 +128,14 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
       case "prepared":
         await host.prepared(GATE_MS);
         break;
-      case "reopening":
-        await host.open(s.to.release);
-        await host.ready(GATE_MS);
+      // A lost reply from open may still have written the row: /ready decides.
+      case "reopening": {
+        const opened = await host.open(s.to.release).then(() => null, (e: unknown) => why(e));
+        await host.ready(GATE_MS).catch((e: unknown) => {
+          throw new Error(opened ? `${opened}; /ready: ${why(e)}` : why(e));
+        });
         break;
+      }
       case "good":
         await settle(host, store, s);
         break;
@@ -143,6 +154,7 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
     }
     return { ok: true };
   } catch (e) {
+    if (e instanceof Uncertain) throw e;
     return { ok: false, why: why(e) };
   }
 }
@@ -182,8 +194,8 @@ export type RunOpts = { origin: UpdaterState["origin"]; manifestSha256: string; 
 export async function runUpgrade(host: Host, store: StateStore, target: CoreManifest, o: RunOpts): Promise<UpdaterState> {
   const cur = await store.read();
   if (cur && !settled(cur)) throw new Busy(`the update to ${cur.to.release} is unfinished (${cur.phase}): it resumes first`);
-  // The database may be half restored: only the installer's repair may run, so the one good dump is never overwritten.
-  if (cur?.phase === "failed_hard" && o.origin !== "install") throw new Refused(`the update to ${cur.to.release} failed hard: run the installer again to repair first`);
+  // The database may be half restored: repair first, so the one good dump is never overwritten by a new run's dump.
+  if (cur?.phase === "failed_hard") throw new Refused(`the update to ${cur.to.release} failed hard: run the installer again to repair first`);
   const from = cur ? runningOf(cur) : null;
   const force = o.force === true;
   if (target.upgrade === "manual" && o.origin !== "install") throw new Refused(`${target.release} is a manual upgrade: run the installer to perform it`);
@@ -192,6 +204,14 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   if (!force && from && compareCore(target.release, from.release) <= 0) throw new Refused(`${target.release} is not newer than the running ${from.release}`);
   const start: UpdaterState = { phase: "verified", to: target, from, origin: o.origin, manifestSha256: o.manifestSha256, force, dumpDue: false, dumped: false, replaced: false, why: null, at: "" };
   return drive(host, store, start, o.now ?? (() => new Date()));
+}
+
+/** The installer's repair of a failed_hard run: the step that failed runs again (the restore only if the restore itself
+ * failed; once the previous release has started, it is only started again). */
+export async function repair(host: Host, store: StateStore, now: () => Date = () => new Date()): Promise<UpdaterState | null> {
+  const s = await store.read();
+  if (s?.phase !== "failed_hard") return s;
+  return drive(host, store, { ...s, phase: s.last }, now);
 }
 
 /** At updater start (a reboot, a kill, the restart after a self-update): carry an unfinished run on from its recorded phase. */

@@ -35,6 +35,8 @@ describe("next: the state table", () => {
       ["rollback", "failed_hard"], ["restored", "failed_hard"], ["reverting", "failed_hard"],
     ] as const;
     for (const [from, to] of rows) expect([from, after(state(from), fail)]).toEqual([from, to]);
+    expect(next(state("rollback"), fail)).toMatchObject({ phase: "failed_hard", last: "rollback" });
+    expect(next(state("pulled"), fail)).toMatchObject({ phase: "failed", last: "pulled" });
   });
 
   test("the first failure's reason is kept, and a later one is added to it", () => {
