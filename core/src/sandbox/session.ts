@@ -236,12 +236,13 @@ export function codeSession(d: SessionDeps): CodeSession {
       });
       await tx.query(
         // The repo's newest ready image built on today's computer image, whatever its key: the runner reruns setup when its
-        // cache-key files differ. A repo image of an older base is never chosen (the base may carry a fix).
+        // cache-key files differ. A repo image of an older base is never chosen (the base may carry a fix), nor one for a repo
+        // that no longer declares setup.
         `insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, wait, spec, envelope, untrusted, deadline_at, provider, image)
          values ($1, $2, 'session', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
                  (select image from core.repo_images where workspace_id = $1 and repo = $13 and state = 'ready' and base_image = $14 order by built_at desc limit 1))
          on conflict do nothing`,
-        [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(spec), env.id, untrusted, deadline, h.provider, args.repo, d.baseImage()],
+        [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(spec), env.id, untrusted, deadline, h.provider, computer.setup ? args.repo : null, d.baseImage()],
       );
       await append(tx, a.ws, { source: "core", sourceId: `sandbox.requested:${id}`, kind: "sandbox.requested", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { sandbox: id, repo: args.repo, branch: args.branch, untrusted } });
       await tx.query("select pg_notify('sandbox', $1)", [id]);

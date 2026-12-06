@@ -191,8 +191,9 @@ export function controlServer(cfg: Config, runtime: string) {
     const loaded = /Loaded image(?: ID)?: (\S+)/.exec(l.stdout)?.[1];
     if (l.exitCode !== 0 || !loaded) return { tag: null, why: `the image could not be imported: ${l.stderr.trim() || "docker load named no image"}` };
     if (loaded !== b.tag && (await docker(["tag", loaded, b.tag])).exitCode !== 0) return { tag: null, why: `the image could not be tagged ${b.tag}` };
-    rmSync(join(out, "image.tar"), { force: true });
+    // The marker first: a restart between the two loads the tar again (idempotent), never reports a loaded image as lost.
     writeFileSync(join(out, "loaded"), "");
+    rmSync(join(out, "image.tar"), { force: true });
     rmSync(baseDir(cfg.state, b.id), { recursive: true, force: true });
     return { tag: b.tag };
   }
@@ -205,6 +206,10 @@ export function controlServer(cfg: Config, runtime: string) {
       const same = have.find((b) => b.gen === gen);
       // A container that never started (the launch was cut off) is removed and run again.
       if (same && same.state !== "created") return view(same);
+      // A run's image is in Docker or can be pulled; one that is neither (a removed repo image) is refused, never retried.
+      if ((spec.kind === "session" || spec.kind === "check") && (await docker(["image", "inspect", spec.image])).exitCode !== 0 && (await docker(["pull", spec.image], { timeoutMs: RUN_MS })).exitCode !== 0) {
+        throw new Problem(400, "no_image", `${spec.image} is not in Docker and cannot be pulled`);
+      }
       // A check runs only on the snapshot the kernel sent; without it the run is refused, never started on an empty tree.
       if (spec.kind === "check" && !existsSync(join(inDir(cfg.state, id), "ws"))) throw new Problem(409, "no_context", `run ${id} has no workspace snapshot`);
       if (spec.kind === "build" && spec.base && !existsSync(join(baseDir(cfg.state, id), "index.json"))) {

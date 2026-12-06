@@ -331,7 +331,15 @@ export async function startCore(
               }),
             image: sb.image,
             git,
-            receiptSecret: () => deps.secret("receipt_secret"),
+            // Empty when the vault has none: the check then ends with no receipt, said loudly.
+            receiptSecret: () => {
+              try {
+                return deps.secret("receipt_secret");
+              } catch {
+                // ignore: a missing key is the empty key, which the reconciler reports
+                return "";
+              }
+            },
             computersMax: sb.computersMax ?? ((ws) => computersMaxOf(view.get(ws, "computers_max"))),
             now,
             // Held like the scheduler: no launch, stop or settle until the reopen row exists.

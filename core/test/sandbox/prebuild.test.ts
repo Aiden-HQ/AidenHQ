@@ -212,7 +212,7 @@ test("a failed setup is visible, and sessions keep the previous image", async ()
 test("image retention keeps two and never a used one", async () => {
   const x = await kernel();
   // The setup the previous test broke, mended.
-  writeFileSync(join(work, ".aidenhq", "computer.yaml"), "setup: echo built > .setup-marker\ncache_key: [lock.txt]\n");
+  writeFileSync(join(work, ".aidenhq", "computer.yaml"), "setup: echo built > .setup-marker\ncache_key: [lock.txt]\nevidence:\n  test: test -f .setup-marker\n");
   git(work, "commit", "-q", "-am", "mend setup");
   for (const n of ["a", "b", "c"]) {
     commit("lock.txt", `${n}\n`);
@@ -235,4 +235,13 @@ test("image retention keeps two and never a used one", async () => {
   const left = (await images(x)).filter((r) => r.state === "ready").map((r) => r.image);
   expect(left).toHaveLength(2);
   expect(left).not.toContain(oldest);
+
+  // A repo image Docker lost: the session starts on the computer image, and the stale row goes.
+  for (const i of left) sh("docker", ["rmi", "-f", z.string().parse(i)]);
+  const { agent, got } = await engineer(x, "eng", () => [{ name: "s1", args: { repo: "local/demo", branch: "agent/p3/topic", prompt: script([{ do: "commit", file: "VERSION", content: "v8\n" }]) } }]);
+  const task = await x.task(agent);
+  await settled(x, task);
+  expect(statusOf(got.get("s1"))).toBe("done");
+  expect((await sessionOf(x, task)).image).toBeNull();
+  expect((await images(x)).filter((r) => r.state === "ready")).toHaveLength(1);
 }, 90 * 60_000);

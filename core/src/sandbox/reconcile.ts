@@ -132,7 +132,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const runs = new Map((await d.launcher.runs()).map((v) => [v.id, v]));
     // Running computers per workspace: rows the launcher has a container for, whatever their kind.
     const busy = new Map<string, number>();
-    for (const r of live) if (runs.get(r.id)?.state === "running") busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
+    // A row whose launch the launcher is still staging (images, a base) holds a computer too.
+    for (const r of live) if (runs.get(r.id)?.state === "running" || [...contexted].some((k) => k.startsWith(`${r.id}:`))) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
     for (const r of live) {
       try {
         await one(r, runs.get(r.id), busy);
@@ -186,7 +187,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       if (e.kind === "ensure" || e.kind === "relaunch") {
         // A box waits for a computer, a relaunch too (its last one is gone); it stays launching until one frees.
         if ((busy.get(r.workspace_id) ?? 0) >= d.computersMax(r.workspace_id)) continue;
-        if ((await ensure(r, e.gen)) === true) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
+        const out = await ensure(r, e.gen);
+        if (out === true || (out === false && contexted.has(`${r.id}:${e.gen}`))) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
       }
     }
   }
@@ -206,11 +208,24 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       kind: "session", image, token: d.mint(r.id, gen), limits: SESSION_LIMITS, deadlineAt: spec.deadlineAt, sessionJson: spec,
       ...(r.volume ? { volume: r.volume } : {}),
     };
-    return launch_(r, gen, launch);
+    const out = await d.launcher.put(r.id, { gen, spec: launch });
+    // A repo image Docker no longer has: the session starts on the computer image, and the stale image row goes (the next
+    // prebuild pass builds its key again).
+    if ("refused" in out && out.refused.startsWith("no_image") && image !== d.image()) {
+      await store.tx(async (tx) => {
+        await tx.query("update core.sandboxes set image = null where workspace_id = $1 and id = $2", [r.workspace_id, r.id]);
+        await tx.query("delete from core.repo_images where workspace_id = $1 and image = $2", [r.workspace_id, image]);
+      });
+      return false;
+    }
+    return settleLaunch(r, gen, out);
   }
 
   async function launch_(r: Row, gen: number, launch: LaunchSpec): Promise<boolean | "refused"> {
-    const out = await d.launcher.put(r.id, { gen, spec: launch });
+    return settleLaunch(r, gen, await d.launcher.put(r.id, { gen, spec: launch }));
+  }
+
+  async function settleLaunch(r: Row, gen: number, out: Awaited<ReturnType<LauncherClient["put"]>>): Promise<boolean | "refused"> {
     if ("busy" in out) return false;
     if ("refused" in out) {
       console.error(`sandbox: the launcher refused ${r.id}: ${out.refused}`);
@@ -255,7 +270,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const spec = BuildSpec.parse(r.spec);
     const key = `${r.id}:${gen}`;
     if (!contexted.has(key)) {
-      const bundle = await d.git.bundle(spec.repo, ["HEAD"]);
+      // The recorded head travels under its own ref too, in case the branch moved past it since.
+      const bundle = await d.git.bundle(spec.repo, ["HEAD"], { extra: [spec.head] });
       const root = mkdtempSync(join(tmpdir(), "ahq-bld-"));
       try {
         cpSync(bundle.file, join(root, "repo.bundle"));
@@ -320,7 +336,13 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const spec = CheckSpec.parse(r.spec);
     const v = checkVerdict(done.data, spec.run, spec.recipe.timeoutMs);
     const text = done.data.result;
-    return signReceipt(d.receiptSecret(), {
+    const secret = d.receiptSecret();
+    // An install with no receipt key signs nothing: the check ends with its record and no receipt, said loudly.
+    if (!secret) {
+      console.error(`sandbox: check ${r.id} ended with no receipt: the vault has no receipt_secret`);
+      return undefined;
+    }
+    return signReceipt(secret, {
       check: r.id, repo: spec.repo, head: spec.sha, run: spec.run, judge: spec.judge, policy: spec.policy, hash: spec.recipe.hash,
       verdict: v.verdict, ran: v.ran, summary: Array.from(v.summary).slice(0, 12_000).join(""), at: d.now().toISOString(), ...(text === null ? {} : { result: resultHash(text) }),
     });
