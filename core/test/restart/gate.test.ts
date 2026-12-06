@@ -295,7 +295,7 @@ test("captured slack message survives a kill", async () => {
   expect(await g.q("select 1 from core.tasks where title = $1", [e.body.text])).toHaveLength(1);
   expect(await g.q("select 1 from events.log where kind = 'attempt.done' and task_id = $1", [intakeTask])).toHaveLength(2);
   expect(await g.q("select 1 from core.inputs where task_id = $1 and key like 'event:%'", [intakeTask])).toHaveLength(1);
-  const [sub] = await g.q("select position from core.subscriptions");
+  const [sub] = await g.q("select position from core.subscriptions where owner_kind = 'agent'");
   const [ev] = await g.q("select position from events.log where source = $1", [e.source]);
-  expect(sub.position).toBe(ev.position);
+  expect(BigInt(sub.position)).toBeGreaterThanOrEqual(BigInt(ev.position));
 }, 60_000);

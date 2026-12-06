@@ -18,7 +18,8 @@ const TEXT_CAP = 4096;
 
 export type Guard =
   | { kind: "pass"; run: string; walk: Walk; readCursor: Cursor | null }
-  | { kind: "push"; holder: string }
+  // `alive`: the listen call that pushed is still live, checked under the account lock (a cancelled call commits nothing).
+  | { kind: "push"; holder: string; alive?: () => boolean }
   | { kind: "replay" }
   | { kind: "webhook" };
 
@@ -131,7 +132,7 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
   }
 }
 
-export async function disposition(tx: Tx, ws: WorkspaceId, subject: string, d: Disposition | { outcome: "too_large" | "invalid_item"; why: string; detail: Record<string, Json> }, o: { sourceId?: string; kind?: "source" | "event" } = {}) {
+export async function disposition(tx: Tx, ws: WorkspaceId, subject: string, d: Disposition | { outcome: "too_large" | "invalid_item" | "refused"; why: string; detail: Record<string, Json> }, o: { sourceId?: string; kind?: "source" | "event" } = {}) {
   await tx.query("insert into core.dispositions (workspace_id, subject_kind, subject, source_id, outcome, why, detail) values ($1, $2, $3, $4, $5, $6, $7)", [
     ws, o.kind ?? "source", subject, o.sourceId ?? null, d.outcome, d.why, JSON.stringify(d.detail),
   ]);
@@ -171,7 +172,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     if (!acct.success) return refuse("unknown_account", `no account ${key.account} for source ${key.source}`);
     // Live input is taken only while the account is live and connected; a replay (the shadow week) runs while it is not.
     if (guard.kind !== "replay" && (!acct.data.live || acct.data.disconnected_at)) return refuse("not_live", "the account is not live or was disconnected");
-    if (guard.kind === "push" && (acct.data.lease_holder !== guard.holder || !acct.data.lease_until || acct.data.lease_until <= ctx.now)) return refuse("superseded", "the lease is held elsewhere");
+    if (guard.kind === "push" && (acct.data.lease_holder !== guard.holder || !acct.data.lease_until || acct.data.lease_until <= ctx.now || guard.alive?.() === false)) return refuse("superseded", "the lease is held elsewhere");
     liveSince = acct.data.live_since;
   }
   const silent = page.silent === true || (guard.kind === "pass" && guard.walk === "history" && scope?.resync != null);
@@ -239,12 +240,15 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
           await disposition(tx, ws, subject, { outcome: "invalid_item", why: "connection mismatch", detail: { claimed: e.connection, connection: key.connection } }, { sourceId: e.id, kind: "event" });
           continue;
         }
+        const bare = e.revision === undefined ? e.id : `${e.id}:${e.revision}`;
         const res = await append(tx, ws, {
           source: key.connection,
-          sourceId: e.revision === undefined ? e.id : `${e.id}:${e.revision}`,
+          // Two accounts of one connection may reuse an id: the account is part of the event's identity.
+          sourceId: `${key.account ? `${encodeURIComponent(key.account)}/` : ""}${bare}`,
           kind: e.kind,
           actor: { kind: "connector", connection: key.connection, externalId: e.author ?? "", attestedOwner: e.from_owner === true && ctx.attests },
-          body: { ...e, connection: key.connection },
+          // The account is host-bound like the connection: the summons it opens is settled as that account.
+          body: { ...e, connection: key.connection, account: key.account },
         });
         if ("position" in res) appended++;
       }
@@ -270,6 +274,8 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
   } else if (page.position !== undefined) {
     await tx.query("update core.source_accounts set position = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, key.source, key.account, page.position]);
   }
+  // A listen call cancelled while its page was written commits nothing (the vendor, never acked, delivers it again).
+  if (guard.kind === "push" && guard.alive?.() === false) throw new Error("the listen call ended before its page committed");
   return { rows, events };
 }
 
