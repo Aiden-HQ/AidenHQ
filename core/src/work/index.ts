@@ -6,4 +6,4 @@ export { requesterOf } from "./requester.ts";
 export { partitionUpkeep, RECORD_DAYS, runAfterSetup, runNow, runTrial, startScheduler } from "./scheduler.ts";
 export { matches, Selector, type SelectedEvent } from "./selector.ts";
 export { connectionOf, Effect, resync, startConsumer, subscriptionDisposition, resumeRoutineSubscriptions, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription, type ConsumerPorts, type Delivered, type ModuleCall, type SubscriberCalls } from "./subscribe.ts";
-export { applyPending, assign, attach, authorityFor, close, comment, createAgent, createTask, enqueue, grant, importHistory, recur, remind, REMIND_BODY, reopen, resumeWait, retry, taskWaits, type HistoricalAttachment, type HistoricalComment, type HistoricalTask, type NewTask, type W, type WorkDeps } from "./tasks.ts";
+export { applyPending, assign, attach, authorityFor, close, comment, createAgent, createTask, enqueue, fireWake, grant, importHistory, recur, remind, reopen, resumeWait, retry, taskWaits, wake, type HistoricalAttachment, type HistoricalComment, type HistoricalTask, type NewTask, type W, type WorkDeps } from "./tasks.ts";

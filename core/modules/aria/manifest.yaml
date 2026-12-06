@@ -1,0 +1,134 @@
+# Ported from modules/aria/module.yaml (phase 3b Task 4). The legacy service (its MCP server, state file and validate
+# endpoint) is now worker code on mod_aria; her fast chat lane is her chat task on the one loop (the `chat` model role).
+protocol: 2
+name: aria
+title: Aria, calendar assistant
+description: Your executive assistant for the calendar. She answers quick questions from your calendar, mail and documents, books and moves meetings at a time that is really free, replies to the other person for you, sets reminders and can tidy your week overnight if you turn that on.
+requires:
+  - google
+  - board
+connections:
+  aria:
+    transport: { kind: worker }
+    returns: untrusted
+    guide: "Aria's own settings and the proposal she made from your calendar. Built in: nothing to connect."
+    tools:
+      read: [aria_config]
+      write: [aria_configure, aria_suggest]
+    sends:
+      aria_configure: { none: "changes Aria's own settings; nothing leaves the workspace" }
+      aria_suggest: { none: "keeps Aria's proposal for her page in her own store; nothing leaves the workspace" }
+migrations: true
+worker: { entry: src/worker.ts }
+settings:
+  # The hours Aria books into, one entry per weekday (mon to sun): "09:00-18:00", several ranges split by a comma
+  # ("09:00-12:00,13:00-18:00"), or "off". Times are the owner's own clock (the timezone setting).
+  aria_working_hours:
+    title: Working hours
+    type: object
+    writers: [owner, aria.aria_configure]
+    default:
+      mon: "09:00-18:00"
+      tue: "09:00-18:00"
+      wed: "09:00-18:00"
+      thu: "09:00-18:00"
+      fri: "09:00-18:00"
+      sat: "off"
+      sun: "off"
+  # Hours before and after each working day that Aria may still use, at lower priority, when nothing fits inside the working
+  # hours. 0 for none.
+  aria_stretch_hours:
+    title: Stretch hours
+    default: 2
+    writers: [owner, aria.aria_configure]
+  # The calendars whose events make the owner busy: primary, or a calendar's address.
+  aria_blocking_calendars:
+    title: Blocking calendars
+    type: array
+    default: [primary]
+    writers: [owner, aria.aria_configure]
+  # How the owner likes their calendar, one plain-English line each. Aria follows these unless an ask says otherwise.
+  aria_preferences:
+    title: In your words
+    type: object
+    writers: [owner, aria.aria_configure]
+    default:
+      lines: []
+  # What Aria is asked each night while the nightly tidy-up routine is on, as one paragraph of at most 500 characters.
+  aria_optimizer_prompt:
+    title: Tidy-up prompt
+    writers: [owner, aria.aria_configure]
+    default: "Tighten my next 10 working days: move a meeting to a better window or to close a gap, one occurrence at a time. Move only meetings I organise, never one starting within 24 hours, and only where everyone invited is free; move team-only meetings without asking and leave the rest. Leave alone anything I moved, refused or named a time for. Move at most 3 meetings a night. Note each move and what you left alone on your task."
+    pattern: '^[^$\n\r]{1,500}$'
+agents:
+  aria:
+    name: Aria
+    title: Runs your calendar and books meetings for you.
+    description: "The owner's executive assistant and front door for small, time-sensitive asks: quick sourced answers from the calendar, mail and documents, reminders, and the calendar itself (find a free time, book, move, cancel, answer invites, sort out the back-and-forth with the other person in a chat she is summoned in). Complex projects, research briefs and fleet work go to the chief of staff."
+    reports_to: chief-of-staff
+    teammate:
+      job: Executive assistant
+      sample: Booked Dana for Monday 3:00 PM and sent the invite.
+      face: { hair: bun, accessory: headset, body: notepad, skin: 3, hair_color: 6, palette: 1 }
+      department: leadership
+    skills: [aria.scheduling, aria.optimize-calendar, google.calendar-changes, google.gmail-writes]
+    effort: high
+    # Her own asks are quick; a summoned conversation and the nightly tidy-up each get their own task and run side by side.
+    max_parallel: 3
+    connections:
+      # The calendar reads, then the four reviewed changes (skill google.calendar-changes), and gmail_draft/gmail_send
+      # (reviewed, skill google.gmail-writes) to tell the people on a thread.
+      google_workspace: [calendar_list_events, calendar_search_events, calendar_get_event, calendar_find_occurrence, calendar_find_times, calendar_free_busy, calendar_check_times, drive_list_recent_files, drive_list_meeting_documents, drive_search_files, drive_read_file, gmail_search, gmail_read_thread, docs_read, gmail_draft, gmail_send, calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond]
+      # Outlook reads when Microsoft 365 is connected; her scheduling writes are Google Calendar's.
+      microsoft_365?: [calendar_list_events, calendar_get_event, outlook_search, outlook_read_thread]
+      slack?: read
+      glean?: read
+      aria: [aria_config, aria_configure, aria_suggest]
+routines:
+  # Run once when the owner sets Aria up (the Board's setup runs it; no schedule, no event): she reads the last four weeks
+  # and saves a proposal for the owner's hours.
+  aria-setup:
+    title: Aria first look
+    agent: aria
+    trial: true
+    concurrency: skip_if_active
+    description: |
+      Today is {{date}}. Follow "Setting up" in your skill scheduling: read the owner's last four weeks of meetings and call aria_suggest
+      with them. Then close this task with one line saying how many meetings you read.
+  # A calendar reply in the owner's mail (an iTIP REPLY or COUNTER), read as it arrives, any hour.
+  calendar-replies:
+    title: Aria calendar replies
+    agent: aria
+    wake: live
+    concurrency: skip_if_active
+    description: |
+      Today is {{date}}. Calendar replies arrived in the owner's mail. For each, follow "Declines, double bookings, time away, holds" in
+      your skill scheduling (a counter-proposal first). Then close this task with one line saying what you did.
+    event: { connection: google_workspace, resource: "*", kind: [calendar_reply] }
+  # The nightly tidy-up: paused until the owner resumes it, so nothing runs or is spent while off. Its brief is the owner's
+  # saved prompt, read live with aria_config on each run.
+  optimize-calendar:
+    title: Aria nightly calendar tidy-up
+    agent: aria
+    status: paused
+    concurrency: skip_if_active
+    description: |
+      Today is {{date}}. Follow your skill optimize-calendar: its brief is the owner's tidy-up prompt, aria_config's
+      settings.aria_optimizer_prompt.
+    needs: [google_workspace]
+    schedules:
+      - { schedule: "0 2 * * *", timezone: "${settings.timezone}", label: nightly }
+contributes:
+  # Intake leaves a calendar reply to Aria (she reads them live, routine calendar-replies); `?`: Aria never needs Intake.
+  intake.rules?:
+    - { id: leave-calendar-replies, match: { connection: google_workspace, kind: [calendar_reply] }, action: leave }
+# Aria's page: her settings, edited here alone (the generic settings screens leave them off). Phase 5 frames `page:aria`.
+pages:
+  aria:
+    title: Aria
+    icon: chat
+    order: 20
+    connection: aria
+    view: ui://aria/page
+    tools: [aria_config, aria_configure]
+    settings: [aria_working_hours, aria_stretch_hours, aria_blocking_calendars, aria_preferences, aria_optimizer_prompt]
