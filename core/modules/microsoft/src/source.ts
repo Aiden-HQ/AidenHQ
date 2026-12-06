@@ -1,4 +1,4 @@
-import type { FetchFrom, FetchResult, HttpRequest, HttpResponse, Item, Json, ScopeDecl, SourceDecl, SourceEvent, SourceImpl, StartResult } from "@aidenhq/core-sdk";
+import type { FetchFrom, FetchResult, HostApi, HttpRequest, HttpResponse, Item, Json, ScopeDecl, SourceDecl, SourceEvent, StartResult } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 
 // Microsoft 365 as a source (phase 4, ported from the legacy feed): Outlook mail (Inbox and Sent Items) and OneDrive
@@ -7,7 +7,9 @@ import { createHash } from "node:crypto";
 // issues only GETs; the kernel owns cursors, repair and the one transaction.
 
 export type Http = (req: HttpRequest) => Promise<HttpResponse>;
-export type Deps = { http: Http; now: () => Date };
+export type Deps = { now: () => Date };
+// What a source call uses of its invocation: the credentialed HTTP reads.
+export type Ctx = Pick<HostApi, "http">;
 
 const GRAPH = "https://graph.microsoft.com/v1.0";
 const SELECT = "id,receivedDateTime,sentDateTime,conversationId,subject,from,toRecipients,ccRecipients,isDraft,inferenceClassification,internetMessageHeaders,uniqueBody,webLink";
@@ -74,7 +76,7 @@ const folderOf = (scope: string): Folder => {
   return f;
 };
 
-export function microsoftSource({ http, now }: Deps): SourceImpl {
+function microsoftFns(http: Http, { now }: Deps) {
   async function get<T>(path: string): Promise<T> {
     const url = path.startsWith("https://") ? path : `${GRAPH}${path}`;
     const res = await http({ url, headers: { accept: "application/json", prefer: PREFER }, credential: true });
@@ -163,11 +165,10 @@ export function microsoftSource({ http, now }: Deps): SourceImpl {
   }
 
   return {
-    decl: microsoftDecl,
     async scopes() {
       return scopes;
     },
-    async start(_account, scope, since): Promise<StartResult> {
+    async start(_account: string, scope: string, since: Date | "now"): Promise<StartResult> {
       if (scope === "drive") {
         // `latest` is the feed's position now: a first connect posts no history. A repair lists the whole drive and keeps
         // what changed since; the delta link it ends on is the new position.
@@ -180,7 +181,7 @@ export function microsoftSource({ http, now }: Deps): SourceImpl {
       // Mail asks for messages received from `since` on (now, on a first connect): reading that link ends on a delta link.
       return { kind: "token", token: mailSince(folderOf(scope), (since === "now" ? now() : since).toISOString()) };
     },
-    async fetch(_account, scope, from: FetchFrom, mode, state): Promise<FetchResult> {
+    async fetch(_account: string, scope: string, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>): Promise<FetchResult> {
       try {
         const { email, learned } = await accountOf(state);
         const patch = learned ? { state: { set: { email } } } : {};
@@ -227,5 +228,16 @@ export function microsoftSource({ http, now }: Deps): SourceImpl {
         throw err;
       }
     },
+  };
+}
+
+// The source as the runner's module ops call it: each call reads through its own invocation's credentialed HTTP.
+export function microsoftSource(deps: Deps) {
+  const fns = (ctx: Ctx) => microsoftFns((req) => ctx.http.fetch(req), deps);
+  return {
+    decl: microsoftDecl,
+    scopes: async (_account: string, ctx: Ctx) => fns(ctx).scopes(),
+    start: (k: { account: string; scope: string }, since: Date | "now", ctx: Ctx) => fns(ctx).start(k.account, k.scope, since),
+    fetch: (k: { account: string; scope: string }, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>, ctx: Ctx) => fns(ctx).fetch(k.account, k.scope, from, mode, state),
   };
 }

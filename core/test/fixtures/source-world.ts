@@ -1,4 +1,4 @@
-import type { HttpRequest, HttpResponse, Json, ListenCtx, SourceImpl } from "@aidenhq/core-sdk";
+import type { FetchFrom, FetchResult, HttpRequest, HttpResponse, Json, ListenCtx, ScopeDecl, SourceDecl, StartResult, SourceImpl } from "@aidenhq/core-sdk";
 import { world } from "../fixture.ts";
 import { memVault } from "../sources-fixture.ts";
 import { until } from "../until.ts";
@@ -19,19 +19,29 @@ export function tapedHttp(path: string): (req: HttpRequest) => Promise<HttpRespo
   };
 }
 
+// A source's module code over the invocation context `C` it uses (a real call's HostApi, or the part tests supply).
+export type Impl<C> = {
+  decl: SourceDecl;
+  scopes(account: string, ctx: C): Promise<ScopeDecl[]>;
+  start(k: { account: string; scope: string }, since: Date | "now", ctx: C): Promise<StartResult>;
+  fetch(k: { account: string; scope: string }, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>, ctx: C): Promise<FetchResult>;
+  webhook?: SourceImpl["webhook"];
+  listen?: SourceImpl["listen"];
+};
+
 // `SourceCalls` over ported sources' module code, as the runtime's worker binding would route it by source name.
-export function callsOf(impls: SourceImpl[], listenCtx: (source: string, account: string, o: { signal: AbortSignal }) => ListenCtx): SourceCalls {
+export function callsOf<C>(impls: Impl<C>[], ctx: C, listenCtx: (source: string, account: string, o: { signal: AbortSignal }) => ListenCtx): SourceCalls {
   const of = (name: string) => {
     const impl = impls.find((i) => i.decl.name === name);
     if (!impl) throw new Error(`no source ${name}`);
     return impl;
   };
   return {
-    scopes: (src, account) => of(src.decl.name).scopes(account),
-    start: (src, account, scope, since) => of(src.decl.name).start(account, scope, since),
+    scopes: (src, account) => of(src.decl.name).scopes(account, ctx),
+    start: (src, account, scope, since) => of(src.decl.name).start({ account, scope }, since, ctx),
     fetch: (src, account, scope, from, mode, state) => {
       const json: Record<string, Json> = JSON.parse(JSON.stringify(state));
-      return of(src.decl.name).fetch(account, scope, from, mode, json);
+      return of(src.decl.name).fetch({ account, scope }, from, mode, json, ctx);
     },
     summonCheck: async () => {
       throw new Error("no ported source in these tests summons");
@@ -55,7 +65,7 @@ export type Stream = { req: { url: string; headers?: Record<string, string> | un
 
 // What a held `listen` sees in tests: the streams it opens are recorded, and `sources.push` is the runner's own push for
 // the account the call is bound to, answering after the commit.
-function listenCtx(ref: { w?: Awaited<ReturnType<typeof world>> }, source: string, account: string, signal: AbortSignal, streams: Stream[]): ListenCtx {
+function listenCtx(ref: { w?: Awaited<ReturnType<typeof world>> }, source: string, account: string, signal: AbortSignal, streams: Stream[], settings: Record<string, unknown>): ListenCtx {
   return {
     call: { signal },
     stream: {
@@ -67,6 +77,7 @@ function listenCtx(ref: { w?: Awaited<ReturnType<typeof world>> }, source: strin
       },
     },
     host: async (fn, args) => {
+      if (fn === "settings.read") return Object.fromEntries(Object.entries(settings).map(([k, value]) => [k, { value, rev: 1 }]));
       const api = ref.w?.core.sources;
       if (fn !== "sources.push" || !api || !ref.w) throw new Error(`no host function ${fn}`);
       return api.push(ref.w.ws, { source, account }, args, { via: "listen", holder: api.holder });
@@ -74,18 +85,19 @@ function listenCtx(ref: { w?: Awaited<ReturnType<typeof world>> }, source: strin
   };
 }
 
-export async function sourceWorld(o: { module: string; connection: string; make: (now: () => Date) => SourceImpl[]; features?: string[]; bulk?: boolean; epoch?: number }) {
+export async function sourceWorld<C>(o: { module: string; connection: string; make: (now: () => Date) => Impl<C>[]; ctx: C; features?: string[]; bulk?: boolean; epoch?: number; settings?: Record<string, unknown> }) {
   const ref: { w?: Awaited<ReturnType<typeof world>> } = {};
   const now = () => new Date((o.epoch ?? Date.now()) + (ref.w?.clock.offsetMs ?? 0));
   const impls = o.make(now);
   const streams: Stream[] = [];
+  const settings = o.settings ?? {};
   const needs = { bulk: o.bulk ?? false, features: new Set(o.features ?? ["intake", "aria", "meetings"]) };
   const w = await world({
     ...(o.epoch === undefined ? {} : { epoch: o.epoch }),
     attests: (c) => c === o.connection,
     sources: {
       loaded: impls.map((i) => ({ module: o.module, connection: o.connection, decl: i.decl, listen: i.listen !== undefined, reads: [] })),
-      calls: callsOf(impls, (source, account, o) => listenCtx(ref, source, account, o.signal, streams)),
+      calls: callsOf(impls, o.ctx, (source, account, o) => listenCtx(ref, source, account, o.signal, streams, settings)),
       vault: memVault(),
       needs: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: [...needs.features], appSources: [] }) },
     },

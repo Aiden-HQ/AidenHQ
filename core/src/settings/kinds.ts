@@ -5,7 +5,7 @@ import { AgentModels } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
 import { resumeRoutineSubscriptions } from "../work/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
-import { ModuleValue, validateValue, type Subject } from "./decide.ts";
+import { MarketplaceValue, ModuleValue, validateValue, type Subject } from "./decide.ts";
 
 /** The ports settings reads through: phase 3a's registry and its third-party grant ceiling. */
 export type SettingsPorts = {
@@ -52,6 +52,12 @@ const setting: SubjectKind = {
     if (s.kind !== "setting") return undefined;
     const row = await one(tx, "select value from core.settings where workspace_id = $1 and key = $2", [ws, s.key]);
     return row ? { value: row.value } : { value: ctx.catalog.decl(s.key)?.decl.default ?? null };
+  },
+  // A plan provider that isn't signed in can't run the agents: choosing it is refused.
+  async check(tx, ws, s, after) {
+    if (s.kind !== "setting" || s.key !== "model_provider" || (after !== "chatgpt" && after !== "claude")) return undefined;
+    const row = await one(tx, "select status from core.connections where workspace_id = $1 and name = $2", [ws, after]);
+    return row?.status === "connected" ? undefined : refuse("not_connected", `sign in to ${after === "chatgpt" ? "ChatGPT" : "Claude"} first: it isn't connected`);
   },
   async write(tx, ws, s, v) {
     if (s.kind !== "setting") return;
@@ -156,6 +162,11 @@ const SCHEDULE_SCHEMA = {
   tz: z.string().max(64).refine(validTz, "not a time zone"),
   paused: z.boolean(),
 };
+/** Why a cron or time zone can't be a schedule's (the rules a save of the schedule subject applies), or undefined. */
+export const scheduleProblem = (field: "cron" | "tz", value: string): string | undefined => {
+  const r = SCHEDULE_SCHEMA[field].safeParse(value);
+  return r.success ? undefined : r.error.issues.map((i) => i.message).join("; ");
+};
 const SCHEDULE_COLUMN: Record<keyof typeof SCHEDULE_SCHEMA, string> = { cron: "cron", tz: "tz", paused: "paused" };
 const ScheduleRow = z.object({ cron: z.string(), tz: z.string(), paused: z.boolean() });
 
@@ -186,6 +197,14 @@ const schedule: SubjectKind = {
   },
 };
 
+const Tier = z.enum(["official", "local", "third-party"]);
+/** A module's tier as its `core.modules` row records it (phase 3a's table), for a module the registry hasn't loaded. */
+export async function rowTier(tx: Tx, ws: WorkspaceId, name: string) {
+  if (!(await one(tx, "select to_regclass('core.modules') is not null as ok", []))?.ok) return undefined;
+  const t = Tier.safeParse((await one(tx, "select tier from core.modules where workspace_id = $1 and name = $2", [ws, name]))?.tier);
+  return t.success ? t.data : undefined;
+}
+
 const module: SubjectKind = {
   stored: "home",
   blank: () => ({ value: { on: false } }),
@@ -196,11 +215,12 @@ const module: SubjectKind = {
     return row ? { value: ModuleValue.parse({ on: row.enabled, ...(row.source ? { source: row.source } : {}) }) } : undefined;
   },
   // The source form follows the tier: a marketplace pin for third-party code, an instance-repo pin for a local module.
-  async check(_tx, ws, s, after, ctx) {
+  async check(tx, ws, s, after, ctx) {
     if (s.kind !== "module") return undefined;
     const v = ModuleValue.parse(after);
     if (!v.on && !v.source) return undefined;
-    const tier = ctx.ports.modules(ws).find((m) => m.name === s.module)?.tier;
+    // A module installed but not yet loaded is known only by its row.
+    const tier = ctx.ports.modules(ws).find((m) => m.name === s.module)?.tier ?? (await rowTier(tx, ws, s.module));
     if (!v.source) return tier === "third-party" ? refuse("invalid", `${s.module} is third-party: it runs only at a pinned marketplace source`) : undefined;
     const want = tier === "third-party" ? "marketplace" : tier === "local" ? "repo" : undefined;
     if (!want || !(want in v.source)) return refuse("invalid", `${s.module} is ${tier ?? "unknown"}: its source is ${want === "marketplace" ? "{ marketplace, sha }" : want === "repo" ? "{ repo, path, sha, digest }" : "not pinned"}`);
@@ -210,8 +230,33 @@ const module: SubjectKind = {
     if (s.kind !== "module") return;
     const m = ModuleValue.parse(v);
     await tx.query("update core.modules set enabled = $3, source = $4 where workspace_id = $1 and name = $2", [ws, s.module, m.on, m.source ? JSON.stringify(m.source) : null]);
+    // Switching a module off retires its apps' caller credentials at once; switched on, each app gets a fresh one.
+    if (!m.on) await tx.query("delete from core.app_tokens t using core.apps a where a.workspace_id = $1 and a.module = $2 and t.workspace_id = a.workspace_id and t.app = a.name", [ws, s.module]);
   },
 };
 
-export const KINDS: Record<Subject["kind"], SubjectKind> = { setting, agent, grant, schedule, module };
+const marketplace: SubjectKind = {
+  stored: "home",
+  blank: () => ({ value: null }),
+  schema: () => MarketplaceValue,
+  // A marketplace an enabled module runs from stays saved, so its advisories keep being read.
+  async check(tx, ws, s, after) {
+    if (s.kind !== "marketplace" || after !== null) return undefined;
+    const used = await one(tx, "select name from core.modules where workspace_id = $1 and enabled and source->>'marketplace' = $2 limit 1", [ws, s.name]);
+    return used ? refuse("in_use", `${String(used.name)} runs from ${s.name}: turn it off before removing the marketplace`) : undefined;
+  },
+  async read(tx, ws, s) {
+    if (s.kind !== "marketplace") return undefined;
+    const row = await one(tx, "select url, sha from core.marketplaces where workspace_id = $1 and name = $2", [ws, s.name]);
+    return { value: row ? { url: row.url, sha: row.sha } : null };
+  },
+  async write(tx, ws, s, v) {
+    if (s.kind !== "marketplace") return;
+    const m = MarketplaceValue.parse(v);
+    if (!m) await tx.query("delete from core.marketplaces where workspace_id = $1 and name = $2", [ws, s.name]);
+    else await tx.query("insert into core.marketplaces (workspace_id, name, url, sha) values ($1, $2, $3, $4) on conflict (workspace_id, name) do update set url = excluded.url, sha = excluded.sha", [ws, s.name, m.url, m.sha]);
+  },
+};
+
+export const KINDS: Record<Subject["kind"], SubjectKind> = { setting, agent, grant, schedule, module, marketplace };
 export const kindOf = (s: Subject): SubjectKind => KINDS[s.kind];

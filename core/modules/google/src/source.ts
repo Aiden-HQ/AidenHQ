@@ -1,21 +1,22 @@
-import type { FetchFrom, FetchResult, HttpRequest, HttpResponse, Item, Json, Row, ScopeDecl, SourceDecl, SourceEvent, SourceImpl, StartResult } from "@aidenhq/core-sdk";
+import { z, type FetchFrom, type FetchResult, type HostApi, type Item, type Json, type Row, type ScopeDecl, type SourceDecl, type SourceEvent, type StartResult } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
+import { client, GoogleApiError, GOOGLE, type Api, type Google } from "./client.ts";
 import { parseItip } from "./itip.ts";
-import { addressedTo, agentSend, automated, b64url, calendarPart, category, ccOnly, fromOwner, header, mayUse, ownWords, personOf, reachEvent, type Address, type GmailMessage, type GmailRef } from "./mail.ts";
+import { b64url, GmailMessage, header } from "./mail.ts";
+import { addressedTo, agentSend, automated, calendarPart, category, ccOnly, fromOwner, mayUse, ownWords, personOf, reachEvent, type Address, type GmailRef } from "./mail-map.ts";
 
 // Google's two sources (phase 4, ported from the legacy mail and Drive feeds): Gmail, an event-only stream on the
 // History API, and Drive, the Changes feed written to `src_docs`. Both read through the invoke's host `http.fetch` with
 // the connection's credential, so the module holds none and issues only GETs. The kernel owns cursors, repair, history
 // and the one transaction; this file only maps vendor pages.
 
-export type Http = (req: HttpRequest) => Promise<HttpResponse>;
 // `addresses`: the agent email addresses (the setting `google_agent_addresses`, read by the caller with `settings.read`).
-export type Deps = { http: Http; now: () => Date; listPages?: number; addresses?: () => Promise<Address[]> };
+// What a source call uses of its invocation: the credentialed HTTP reads, and the host (`settings.read`).
+export type Ctx = Pick<HostApi, "http" | "host">;
+export type Deps = { now: () => Date; api?: Api; listPages?: number; addresses?: (ctx: Ctx) => Promise<Address[]> };
 // The agent addresses this mailbox may send as, and when each was first covered (mail from before is never handed to its agent).
 type Reach = { mine: Address[]; starts: Record<string, number> };
 
-const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
-const DRIVE = "https://www.googleapis.com/drive/v3";
 const TEXT_MAX = 2000;
 const LABELS_MAX = 10;
 const FETCH_AT_ONCE = 8;
@@ -30,37 +31,40 @@ const FOLDER = "application/vnd.google-apps.folder";
 const RELIST_EVERY_MS = 15 * 60_000;
 const RELIST_WINDOW_MS = 2 * 3_600_000;
 
-class Vendor extends Error {
-  readonly status: number;
-  readonly retryAfterMs: number | undefined;
-  constructor(status: number, message: string, retryAfterMs?: number) {
-    super(message);
-    this.status = status;
-    this.retryAfterMs = retryAfterMs;
-  }
-}
+const Profile = z.looseObject({ emailAddress: z.string(), historyId: z.string() });
+const Labels = z.looseObject({ labels: z.array(z.looseObject({ id: z.string(), name: z.string(), type: z.string().optional() })).optional() });
+const SendAs = z.looseObject({ sendAs: z.array(z.looseObject({ sendAsEmail: z.string(), isPrimary: z.boolean().optional(), verificationStatus: z.string().optional() })).optional() });
+const Ref = z.looseObject({ id: z.string(), threadId: z.string(), labelIds: z.array(z.string()).optional() });
+const Moved = z.array(z.looseObject({ message: Ref, labelIds: z.array(z.string()).optional() })).optional();
+const History = z.looseObject({
+  history: z.array(z.looseObject({ id: z.string(), messagesAdded: z.array(z.looseObject({ message: Ref })).optional(), labelsAdded: Moved, labelsRemoved: Moved })).optional(),
+  nextPageToken: z.string().optional(),
+  historyId: z.string().optional(),
+});
+const Listed = z.looseObject({ messages: z.array(z.looseObject({ id: z.string() })).optional(), nextPageToken: z.string().optional() });
+const Threads = z.looseObject({ threads: z.array(z.looseObject({ id: z.string() })).optional(), nextPageToken: z.string().optional() });
+const Attachment = z.looseObject({ data: z.string().optional() });
+const About = z.looseObject({ user: z.looseObject({ emailAddress: z.string() }) });
+const StartToken = z.looseObject({ startPageToken: z.string() });
+const DriveFile = z.looseObject({
+  id: z.string(), name: z.string().optional(), mimeType: z.string().optional(), modifiedTime: z.string().optional(), createdTime: z.string().optional(), version: z.string().optional(), webViewLink: z.string().optional(),
+  driveId: z.string().optional(), parents: z.array(z.string()).optional(), trashed: z.boolean().optional(),
+  owners: z.array(z.looseObject({ displayName: z.string().optional(), emailAddress: z.string().optional() })).optional(), lastModifyingUser: z.looseObject({ displayName: z.string().optional(), emailAddress: z.string().optional() }).optional(),
+});
+type DriveFile = z.infer<typeof DriveFile>;
+const Files = z.looseObject({ files: z.array(DriveFile).optional(), nextPageToken: z.string().optional() });
+const Changes = z.looseObject({ changes: z.array(z.looseObject({ file: DriveFile.optional() })).optional(), nextPageToken: z.string().optional(), newStartPageToken: z.string().optional() });
 
-// One GET: JSON on success; a 429, or a 403 that names a quota, is a rate limit; anything else non-2xx throws.
-function getter(http: Http) {
-  return async <T>(url: string, params: Record<string, string | number | boolean | undefined> = {}): Promise<T> => {
-    const u = new URL(url);
-    for (const [k, v] of Object.entries(params)) if (v !== undefined) u.searchParams.set(k, String(v));
-    const res = await http({ url: u.toString(), credential: true });
-    // as: the caller names the vendor's documented shape; the kernel parses every item this produces before using it
-    if (res.status >= 200 && res.status < 300) return JSON.parse(res.body) as T;
-    const retry = Number(res.headers["retry-after"]);
-    if (res.status === 429 || (res.status === 403 && /rateLimitExceeded|quotaExceeded/i.test(res.body))) throw new Vendor(429, "rate limited", Number.isFinite(retry) ? retry * 1000 : undefined);
-    throw new Vendor(res.status, `Google API ${res.status}: ${res.body.slice(0, 300)}`);
-  };
-}
+const gone = (err: unknown, status: number) => err instanceof GoogleApiError && err.status === status;
+const limited = (err: unknown) => err instanceof GoogleApiError && (err.status === 429 || (err.status === 403 && /rateLimitExceeded|quotaExceeded/i.test(err.message)));
 
 // A vendor answer the kernel acts on: a dead cursor, a rate limit; any other failure throws and backs off.
 async function answer(run: () => Promise<FetchResult>, dead: number[]): Promise<FetchResult> {
   try {
     return await run();
   } catch (err) {
-    if (err instanceof Vendor && err.status === 429) return { rateLimited: err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs } };
-    if (err instanceof Vendor && dead.includes(err.status)) return { cursorInvalid: true };
+    if (limited(err)) return { rateLimited: {} };
+    if (err instanceof GoogleApiError && dead.includes(err.status)) return { cursorInvalid: true };
     throw err;
   }
 }
@@ -72,22 +76,17 @@ const gmailScope: ScopeDecl = { scope: "mail", retire: "keep", requiredBy: ["int
 
 const gmailDecl: SourceDecl = { name: "gmail", tables: [], cursor: "token", overlapMs: 120_000, historyDays: 0, everyMs: 20_000 };
 
-type GmailHistory = {
-  history?: { id: string; messagesAdded?: { message: GmailRef }[]; labelsAdded?: { message: GmailRef; labelIds?: string[] }[]; labelsRemoved?: { message: GmailRef; labelIds?: string[] }[] }[];
-  nextPageToken?: string;
-  historyId?: string;
-};
 type Label = { name: string; user: boolean };
 
 // The id every event names the mailbox by is its address, as legacy did (core account names cannot hold an `@`).
-const emailOf = async (get: ReturnType<typeof getter>, state: Record<string, Json>) =>
-  typeof state.email === "string" ? { email: state.email, learned: false } : { email: (await get<{ emailAddress: string }>(`${GMAIL}/profile`)).emailAddress.toLowerCase(), learned: true };
+const emailOf = async (g: Google, GMAIL: string, state: Record<string, Json>) =>
+  typeof state.email === "string" ? { email: state.email, learned: false } : { email: (await g.get(Profile, `${GMAIL}/profile`)).emailAddress.toLowerCase(), learned: true };
 
-export function gmailSource({ http, now, listPages = LIST_PAGES, addresses }: Deps): SourceImpl {
-  const get = getter(http);
+function gmailFns(g: Google, ctx: Ctx, { now, listPages = LIST_PAGES, addresses }: Deps) {
+  const GMAIL = `${g.api.gmail}/gmail/v1/users/me`;
 
   async function labelsOf(): Promise<Map<string, Label>> {
-    const r = await get<{ labels?: { id: string; name: string; type?: string }[] }>(`${GMAIL}/labels`);
+    const r = await g.get(Labels, `${GMAIL}/labels`);
     return new Map((r.labels ?? []).map((l) => [l.id, { name: l.name, user: l.type === "user" }]));
   }
   const namesOf = (known: Map<string, Label>, ids: readonly string[] = []) => {
@@ -98,9 +97,9 @@ export function gmailSource({ http, now, listPages = LIST_PAGES, addresses }: De
   // The agent addresses the mailbox may send as (a lookup that fails fails the page, so mail to an address is never skipped
   // for an owner nobody could tell), each with the time it was first covered.
   async function reachOf(state: Record<string, Json>): Promise<{ reach: Reach | undefined; patch: Record<string, Json> }> {
-    const list = addresses ? await addresses() : [];
+    const list = addresses ? await addresses(ctx) : [];
     if (!list.length) return { reach: undefined, patch: {} };
-    const r = await get<{ sendAs?: { sendAsEmail: string; isPrimary?: boolean; verificationStatus?: string }[] }>(`${GMAIL}/settings/sendAs`);
+    const r = await g.get(SendAs, `${GMAIL}/settings/sendAs`);
     const senders = (r.sendAs ?? []).map((a) => ({ email: a.sendAsEmail.toLowerCase(), primary: a.isPrimary === true, verified: a.isPrimary === true || a.verificationStatus === undefined || a.verificationStatus === "accepted" }));
     const mine = list.filter((a) => mayUse(senders, a.address));
     const saved = typeof state.starts === "object" && state.starts !== null && !Array.isArray(state.starts) ? state.starts : {};
@@ -116,9 +115,9 @@ export function gmailSource({ http, now, listPages = LIST_PAGES, addresses }: De
       await Promise.all(
         ids.slice(i, i + FETCH_AT_ONCE).map(async (id) => {
           try {
-            out.set(id, await get<GmailMessage>(`${GMAIL}/messages/${encodeURIComponent(id)}`, { format: "full" }));
+            out.set(id, await g.get(GmailMessage, `${GMAIL}/messages/${encodeURIComponent(id)}`, { format: "full" }));
           } catch (err) {
-            if (!(err instanceof Vendor && err.status === 404)) throw err;
+            if (!gone(err, 404)) throw err;
           }
         }),
       );
@@ -131,10 +130,10 @@ export function gmailSource({ http, now, listPages = LIST_PAGES, addresses }: De
     if (!part || (part.body?.size ?? 0) > ICS_MAX) return undefined;
     let ics: string;
     try {
-      ics = part.body?.data ? b64url(part.body.data) : b64url((await get<{ data?: string }>(`${GMAIL}/messages/${encodeURIComponent(m.id)}/attachments/${encodeURIComponent(part.body!.attachmentId!)}`)).data ?? "");
+      ics = part.body?.data ? b64url(part.body.data) : b64url((await g.get(Attachment, `${GMAIL}/messages/${encodeURIComponent(m.id)}/attachments/${encodeURIComponent(part.body!.attachmentId!)}`)).data ?? "");
     } catch (err) {
       // A message deleted since it was read has no attachment: it is plain mail, and the history page stays valid.
-      if (err instanceof Vendor && err.status === 404) return undefined;
+      if (gone(err, 404)) return undefined;
       throw err;
     }
     const t = parseItip(ics.slice(0, ICS_MAX));
@@ -192,7 +191,7 @@ export function gmailSource({ http, now, listPages = LIST_PAGES, addresses }: De
   }
 
   async function history(email: string, token: string, page: string | undefined, known: () => Promise<Map<string, Label>>, reach: Reach | undefined): Promise<{ items: Item[]; next?: string; historyId?: string }> {
-    const r = await get<GmailHistory>(`${GMAIL}/history`, { startHistoryId: token, maxResults: 500, pageToken: page });
+    const r = await g.get(History, `${GMAIL}/history`, { startHistoryId: token, maxResults: 500, pageToken: page });
     type Pending = { kind: "message"; ref: GmailRef } | { kind: "labels"; record: string; ref: GmailRef; added: Set<string>; removed: Set<string> };
     const pending: Pending[] = [];
     for (const rec of r.history ?? []) {
@@ -237,7 +236,7 @@ export function gmailSource({ http, now, listPages = LIST_PAGES, addresses }: De
     const ids: string[] = [];
     let pageToken: string | undefined;
     do {
-      const r = await get<{ threads?: { id: string }[]; nextPageToken?: string }>(`${GMAIL}/threads`, { labelIds: aiden[0], maxResults: 500, pageToken });
+      const r = await g.get(Threads, `${GMAIL}/threads`, { labelIds: aiden[0], maxResults: 500, pageToken });
       ids.push(...(r.threads ?? []).map((t) => t.id));
       pageToken = r.nextPageToken;
     } while (pageToken);
@@ -249,7 +248,7 @@ export function gmailSource({ http, now, listPages = LIST_PAGES, addresses }: De
   async function listing(email: string, since: string, page: string | undefined, known: Map<string, Label>, reach: Reach | undefined, until?: string): Promise<{ items: Item[]; next?: string; lost?: { from: string; to: string } }> {
     const [n, token] = page === undefined ? [0, undefined] : [Number(page.split("|")[0]), page.split("|")[1] || undefined];
     const q = `after:${Math.max(0, Math.floor(Date.parse(since) / 1000))}${until === undefined ? "" : ` before:${Math.ceil(Date.parse(until) / 1000)}`} -in:drafts`;
-    const r = await get<{ messages?: { id: string }[]; nextPageToken?: string }>(`${GMAIL}/messages`, { q, maxResults: LIST_PAGE, pageToken: token });
+    const r = await g.get(Listed, `${GMAIL}/messages`, { q, maxResults: LIST_PAGE, pageToken: token });
     const ids = (r.messages ?? []).map((m) => m.id).reverse();
     const got = await messages(ids);
     const items: Item[] = [];
@@ -267,17 +266,16 @@ export function gmailSource({ http, now, listPages = LIST_PAGES, addresses }: De
   }
 
   return {
-    decl: gmailDecl,
     async scopes() {
       return [gmailScope];
     },
-    async start(_account, _scope, since): Promise<StartResult> {
-      const p = await get<{ historyId: string }>(`${GMAIL}/profile`);
+    async start(_account: string, _scope: string, since: Date | "now"): Promise<StartResult> {
+      const p = await g.get(Profile, `${GMAIL}/profile`);
       return since === "now" ? { kind: "token", token: p.historyId } : { kind: "token", token: p.historyId, repair: { since: since.toISOString() } };
     },
-    async fetch(_account, _scope, from: FetchFrom, mode, state): Promise<FetchResult> {
+    async fetch(_account: string, _scope: string, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>): Promise<FetchResult> {
       return answer(async () => {
-        const { email, learned } = await emailOf(get, state);
+        const { email, learned } = await emailOf(g, GMAIL, state);
         if (mode === "history") {
           // The owner's resync of an uncovered range: the mail in it, listed; the kernel writes it silently.
           if (!("until" in from)) throw new Error("a history read names a window");
@@ -311,10 +309,6 @@ export function gmailSource({ http, now, listPages = LIST_PAGES, addresses }: De
 
 // ---------------------------------------------------------------------------------------------------------- Drive
 
-type DriveFile = {
-  id: string; name?: string; mimeType?: string; modifiedTime?: string; createdTime?: string; version?: string; webViewLink?: string; driveId?: string; parents?: string[]; trashed?: boolean;
-  owners?: { displayName?: string; emailAddress?: string }[]; lastModifyingUser?: { displayName?: string; emailAddress?: string };
-};
 const FILE_FIELDS = "id,name,mimeType,modifiedTime,createdTime,version,webViewLink,driveId,parents,trashed,owners(displayName,emailAddress),lastModifyingUser(displayName,emailAddress)";
 
 const DOC_COLS = {
@@ -367,14 +361,14 @@ function driveEvent(account: string, f: DriveFile): SourceEvent {
   };
 }
 
-export function docsSource({ http, now }: Deps): SourceImpl {
-  const get = getter(http);
+function docsFns(g: Google, { now }: Deps) {
+  const DRIVE = `${g.api.www}/drive/v3`;
   const accountOf = async (state: Record<string, Json>) =>
-    typeof state.email === "string" ? { email: state.email, learned: false } : { email: (await get<{ user: { emailAddress: string } }>(`${DRIVE}/about`, { fields: "user(emailAddress)" })).user.emailAddress.toLowerCase(), learned: true };
+    typeof state.email === "string" ? { email: state.email, learned: false } : { email: (await g.get(About, `${DRIVE}/about`, { fields: "user(emailAddress)" })).user.emailAddress.toLowerCase(), learned: true };
 
   // One page of files modified at or after `since` (folders excluded), as rows at their own modified time.
   async function modifiedSince(since: string, page: string | undefined): Promise<{ items: Item[]; next?: string }> {
-    const r = await get<{ files?: DriveFile[]; nextPageToken?: string }>(`${DRIVE}/files`, {
+    const r = await g.get(Files, `${DRIVE}/files`, {
       q: `modifiedTime >= '${new Date(since).toISOString()}' and mimeType != '${FOLDER}'`, pageSize: 100, pageToken: page, fields: `nextPageToken,incompleteSearch,files(${FILE_FIELDS})`,
       supportsAllDrives: true, includeItemsFromAllDrives: true, corpora: "allDrives",
     });
@@ -393,15 +387,14 @@ export function docsSource({ http, now }: Deps): SourceImpl {
   }
 
   return {
-    decl: docsDecl,
-    async scopes() {
+    async scopes(): Promise<ScopeDecl[]> {
       return [{ scope: "drive", retire: "keep", requiredBy: ["meetings"] }];
     },
-    async start(_account, _scope, since): Promise<StartResult> {
-      const t = await get<{ startPageToken: string }>(`${DRIVE}/changes/startPageToken`, { supportsAllDrives: true });
+    async start(_account: string, _scope: string, since: Date | "now"): Promise<StartResult> {
+      const t = await g.get(StartToken, `${DRIVE}/changes/startPageToken`, { supportsAllDrives: true });
       return since === "now" ? { kind: "token", token: t.startPageToken } : { kind: "token", token: t.startPageToken, repair: { since: since.toISOString() } };
     },
-    async fetch(_account, _scope, from: FetchFrom, mode, state): Promise<FetchResult> {
+    async fetch(_account: string, _scope: string, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>): Promise<FetchResult> {
       return answer(async () => {
         if (mode === "history") {
           if (!("since" in from)) throw new Error("a history read names a window");
@@ -420,7 +413,7 @@ export function docsSource({ http, now }: Deps): SourceImpl {
           const next = r.next === undefined ? { kind: "token" as const, token: from.token } : { kind: "token" as const, token: from.token, repair: { since: from.repair.since, page: r.next } };
           return { page: { items: r.items, next, done: r.next === undefined, ...(page === undefined ? { lost: { from: from.repair.since, to: iso(now().getTime()) } } : {}), ...(learned ? { state: { set: patch } } : {}) } };
         }
-        const r = await get<{ changes?: { file?: DriveFile }[]; nextPageToken?: string; newStartPageToken?: string }>(`${DRIVE}/changes`, {
+        const r = await g.get(Changes, `${DRIVE}/changes`, {
           pageToken: from.page ?? from.token, pageSize: 100, includeRemoved: true, supportsAllDrives: true, includeItemsFromAllDrives: true, fields: `nextPageToken,newStartPageToken,changes(fileId,removed,file(${FILE_FIELDS}))`,
         });
         // A change is news when the feed delivers it, whatever the file's own modified time says (a file shared late).
@@ -446,5 +439,28 @@ export function docsSource({ http, now }: Deps): SourceImpl {
         return { page: { items, next, done, ...(Object.keys(patch).length ? { state: { set: patch } } : {}) } };
       }, [400, 404]);
     },
+  };
+}
+
+// The sources as the runner's module ops call them: each call builds its Google client from the invocation's own context.
+type Scoped = { account: string; scope: string };
+export function gmailSource(deps: Deps) {
+  const api = deps.api ?? GOOGLE;
+  const fns = (ctx: Ctx) => gmailFns(client(ctx, api), ctx, deps);
+  return {
+    decl: gmailDecl,
+    scopes: async (_account: string, ctx: Ctx) => fns(ctx).scopes(),
+    start: (k: Scoped, since: Date | "now", ctx: Ctx) => fns(ctx).start(k.account, k.scope, since),
+    fetch: (k: Scoped, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>, ctx: Ctx) => fns(ctx).fetch(k.account, k.scope, from, mode, state),
+  };
+}
+export function docsSource(deps: Deps) {
+  const api = deps.api ?? GOOGLE;
+  const fns = (ctx: Ctx) => docsFns(client(ctx, api), deps);
+  return {
+    decl: docsDecl,
+    scopes: async (_account: string, ctx: Ctx) => fns(ctx).scopes(),
+    start: (k: Scoped, since: Date | "now", ctx: Ctx) => fns(ctx).start(k.account, k.scope, since),
+    fetch: (k: Scoped, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>, ctx: Ctx) => fns(ctx).fetch(k.account, k.scope, from, mode, state),
   };
 }

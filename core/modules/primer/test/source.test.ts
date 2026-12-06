@@ -4,9 +4,10 @@ import { until } from "../../../test/until.ts";
 import { primerSource } from "../src/source.ts";
 
 const BASE = "https://primer.example.test";
+const noCtx = {};
 
 async function primer(fn: (s: Awaited<ReturnType<typeof sourceWorld>>) => Promise<void>) {
-  const s = await sourceWorld({ module: "primer", connection: "primer", make: (now) => [primerSource({ now, base: BASE })] });
+  const s = await sourceWorld({ module: "primer", connection: "primer", ctx: noCtx, settings: { primer_mcp_url: `${BASE}/mcp` }, make: (now) => [primerSource({ now })] });
   try {
     await fn(s);
   } finally {

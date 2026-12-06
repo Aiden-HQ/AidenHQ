@@ -1,19 +1,20 @@
-import type { SourceImpl } from "@aidenhq/core-sdk";
+import type { Impl } from "../../../test/fixtures/source-world.ts";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { compareMappers, portedEvents, readGolden } from "../../../test/fixtures/compare-mappers.ts";
 import { sourceWorld, tapedHttp } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
-import { microsoftSource } from "../src/source.ts";
+import { microsoftSource, type Ctx } from "../src/source.ts";
 
 // The connect time of every synthetic tape: its mail is dated from here, and its recorded requests carry times from here.
 const EPOCH = Date.parse("2030-06-01T00:00:00Z");
 const tape = (name: string) => tapedHttp(join(import.meta.dir, "tapes", `${name}.ndjson`));
-const only = (s: SourceImpl, scopes: string[]): SourceImpl => ({ ...s, scopes: async (a) => (await s.scopes(a)).filter((x) => scopes.includes(x.scope)) });
+const only = <C>(s: Impl<C>, scopes: string[]): Impl<C> => ({ ...s, scopes: async (a, ctx) => (await s.scopes(a, ctx)).filter((x) => scopes.includes(x.scope)) });
+const ctxOf = (fetch: ReturnType<typeof tapedHttp>): Ctx => ({ http: { fetch } });
 
 async function graph(name: string, scopes: string[] | undefined, fn: (s: Awaited<ReturnType<typeof sourceWorld>>) => Promise<void>, bulk = true) {
   const http = tape(name);
-  const s = await sourceWorld({ module: "microsoft", connection: "microsoft_365", epoch: EPOCH, bulk, make: (now) => [scopes ? only(microsoftSource({ http, now }), scopes) : microsoftSource({ http, now })] });
+  const s = await sourceWorld({ module: "microsoft", connection: "microsoft_365", epoch: EPOCH, bulk, ctx: ctxOf(http), make: (now) => [scopes ? only(microsoftSource({ now }), scopes) : microsoftSource({ now })] });
   try {
     await fn(s);
   } finally {
@@ -86,19 +87,20 @@ test("microsoft: same input, same events as legacy, except an agent's own send",
   }), 30_000);
 
 test("microsoft: a resync reads its window as a plain listing, page by page", async () => {
-  const src = microsoftSource({ http: tape("graph-history"), now: () => new Date(EPOCH) });
+  const src = microsoftSource({ now: () => new Date(EPOCH) });
+  const ctx = ctxOf(tape("graph-history"));
   const from = { since: new Date(EPOCH).toISOString(), until: new Date(EPOCH + 600_000).toISOString() };
-  const first = await src.fetch("default", "mail:inbox", from, "history", {});
+  const first = await src.fetch({ account: "default", scope: "mail:inbox" }, from, "history", {}, ctx);
   if (!("page" in first)) throw new Error("expected a page");
   expect(first.page.done).toBe(false);
   expect(first.page.items.map((i) => i.events?.[0]?.id)).toEqual([`msg:${hash(MAIL, "H1")}`]);
-  const second = await src.fetch("default", "mail:inbox", { ...from, page: "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$skiptoken=p2" }, "history", { email: MAIL });
+  const second = await src.fetch({ account: "default", scope: "mail:inbox" }, { ...from, page: "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$skiptoken=p2" }, "history", { email: MAIL }, ctx);
   if (!("page" in second)) throw new Error("expected a page");
   expect(second.page.done).toBe(true);
   expect(second.page.items.map((i) => i.events?.[0]?.id)).toEqual([`msg:${hash(MAIL, "H2")}`]);
 });
 
 test("microsoft: a second replay of the same tape maps to the same page", async () => {
-  const run = async () => JSON.stringify(await microsoftSource({ http: tape("graph-live"), now: () => new Date(EPOCH) }).fetch("default", "mail:inbox", { token: `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$select=id&$filter=${encodeURIComponent(`receivedDateTime ge ${new Date(EPOCH).toISOString()}`)}` }, "live", {}));
+  const run = async () => JSON.stringify(await microsoftSource({ now: () => new Date(EPOCH) }).fetch({ account: "default", scope: "mail:inbox" }, { token: `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$select=id&$filter=${encodeURIComponent(`receivedDateTime ge ${new Date(EPOCH).toISOString()}`)}` }, "live", {}, ctxOf(tape("graph-live"))));
   expect(await run()).toBe(await run());
 });

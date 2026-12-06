@@ -1,5 +1,4 @@
-import type { Envelope, Item, Json, ListenCtx, SourceDecl, SourceEvent, SourceImpl, WebhookResult } from "@aidenhq/core-sdk";
-import { z } from "zod";
+import { z, type Envelope, type Item, type Json, type ListenCtx, type SourceDecl, type SourceEvent, type WebhookResult } from "@aidenhq/core-sdk";
 
 // Primer as a source (phase 4, ported from the legacy comment subscriber): one outbound SSE subscription to Primer's
 // caller-scoped event stream, held by `listen` under the account's lease. Event only: each comment and each automatic
@@ -7,9 +6,9 @@ import { z } from "zod";
 // consumer's, not ingest's. The stream reaches the module through the host's `stream.open`, with the connection's
 // credential, so the module holds none; every frame is pushed through `sources.push`, which answers after the commit.
 
-export type Deps = { now: () => Date; base: string };
+export type Deps = { now: () => Date };
 
-const decl: SourceDecl = { name: "primer", tables: [], cursor: "token", historyDays: 0, everyMs: 0 };
+const primerDecl: SourceDecl = { name: "primer", tables: [], cursor: "token", historyDays: 0, everyMs: 0 };
 const ID = /^[\w:.-]{1,200}$/;
 const id = (v: unknown) => (typeof v === "string" && ID.test(v) ? v : undefined);
 const BACKOFF_MIN_MS = 1000;
@@ -45,12 +44,12 @@ function eventOf(type: string, p: Record<string, unknown>): SourceEvent | undefi
   return undefined;
 }
 
-export function primerSource({ now, base }: Deps): SourceImpl {
+export function primerSource({ now }: Deps) {
   const unpolled = (): never => {
     throw new Error("primer is a pushed source: it has no polling read");
   };
   return {
-    decl,
+    decl: primerDecl,
     async scopes() {
       return [];
     },
@@ -66,8 +65,11 @@ export function primerSource({ now, base }: Deps): SourceImpl {
       const position = id(p.data.frame.id);
       return { account: p.data.account, scope: "events", items, ...(position ? { position } : {}) };
     },
-    async listen({ account, position }, ctx: ListenCtx) {
+    async listen({ account, position }: { account: string; position: string | null }, ctx: ListenCtx) {
       const signal = ctx.call.signal;
+      // The event stream lives at the origin of the connection's own address (the setting `primer_mcp_url`).
+      const set = z.object({ primer_mcp_url: z.object({ value: z.string() }) }).parse(await ctx.host("settings.read", { keys: ["primer_mcp_url"] }));
+      const base = new URL(set.primer_mcp_url.value).origin;
       let pos = position;
       let wait = BACKOFF_MIN_MS;
       const sleep = (ms: number) =>

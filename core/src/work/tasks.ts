@@ -1,8 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { Cron } from "croner";
 import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
 import { append, lockHead } from "../events/index.ts";
-import { AgentId, Authority, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input } from "../kinds/index.ts";
+import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
@@ -36,7 +37,7 @@ const PendingRow = z.object({
 });
 export const RequesterRow = z.discriminatedUnion("kind", [z.object({ kind: z.literal("agent"), agent: AgentId, task: TaskId }), z.object({ kind: z.literal("owner") })]);
 const WaitOnRow = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("reply"), run: z.string(), wait: z.string(), requester: RequesterRow }),
+  z.object({ kind: z.literal("reply"), run: z.string().optional(), wait: z.string(), requester: RequesterRow }),
   z.object({ kind: z.literal("decision"), run: z.string().optional(), wait: z.string(), decision: z.string(), write: WriteId.optional() }),
   z.object({ kind: z.literal("delivery"), run: z.string().optional(), wait: z.string(), write: WriteId }),
 ]);
@@ -114,7 +115,7 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
       const input = { ws: w.ws, agent, task, item: fx.item };
       liveRun = await w.engine.spawn(w.tx, { kind: "attempt", key: fx.key, input, contract: ATTEMPT_CONTRACT, origKey: fx.origKey });
     } else if (fx.kind === "event") {
-      await emit(w, fx.event, { task, body: { agent }, ...(o.actor ? { actor: o.actor } : {}) });
+      await emit(w, fx.event, { task, body: { agent, ...fx.body }, ...(o.actor ? { actor: o.actor } : {}) });
     } else {
       const never: never = fx;
       return never;
@@ -375,27 +376,65 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
 }
 
 /**
- * A reminder self-task: assigned to `agent` under `parent`, due at `due`, with its own pending row so nothing on the
- * parent (owner chat) runs it early. Its run reports the note on the parent and closes itself. Once per `key`. With
- * `check`, it is a stalled-work check on that task (marker `check:<task>`), which closes unrun once the task is closed.
+ * A stalled-work check: a self-task assigned to `agent` under `parent`, due at `due`, with its own pending row so nothing
+ * on the parent (owner chat) runs it early, marked `check:<task>` so it closes unrun once that task is closed. Once per
+ * `key`.
  */
-export const REMIND_BODY =
-  "This is a reminder you set for yourself. Post what it says on the task this is part of with core__report, then close this task with core__task_close and end with exactly NO_REPLY.";
 export function remind(
   w: W,
-  o: { agent: AgentId; parent: TaskId; due: Date; note: string; key: string; item?: string; body?: string; check?: TaskId; by?: Actor; authority?: Authority },
+  o: { agent: AgentId; parent: TaskId; due: Date; note: string; key: string; item?: string; body: string; check: TaskId; by?: Actor; authority?: Authority },
 ): Promise<TaskId> {
   return createTask(w, {
     title: o.note.slice(0, 200),
-    body: o.body ?? `${REMIND_BODY}\n\nThe reminder: ${o.note}`,
+    body: o.body,
     assignee: { agent: o.agent },
     parent: o.parent,
     due: o.due,
-    ...(o.check ? { markers: [`check:${o.check}`] } : {}),
+    markers: [`check:${o.check}`],
     by: o.by ?? { kind: "system" },
     authority: o.authority ?? "owner",
     effect: { key: o.key, item: o.item ?? o.key },
   });
+}
+
+/**
+ * A timed wake (`core__remind_at`): at `due` the agent runs again on `task`, the note its run's input, from the sender
+ * and with the authority that set it. Once per `key`. The scheduler's `fireWakes` delivers it.
+ */
+export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; note: string; key: string; sender: Actor; authority: Authority }): Promise<void> {
+  const tools = await scopeOfActor(w, o.sender);
+  await w.tx.query(
+    `insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note, tools, chat)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, exists (select 1 from core.agents where workspace_id = $1 and id = $3 and chat_task = $4))
+     on conflict (workspace_id, key) do nothing`,
+    [w.ws, o.key, o.agent, o.task, o.due, JSON.stringify(o.sender), o.authority, o.note, tools],
+  );
+}
+
+const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string(), tools: z.array(z.string()).nullable(), chat: z.boolean() });
+
+/**
+ * One wake due by `now`, delivered once: input on its task while the task is open and still its agent's, else dropped.
+ * One wake per transaction, so the task lock is never taken after another task's enqueue holds the event head.
+ */
+export async function fireWake(w: W, key: string, now: Date): Promise<void> {
+  // Claimed without waiting: a second scheduler holding it moves on.
+  const { rows } = await w.tx.query(
+    "delete from core.wakes where workspace_id = $1 and key in (select key from core.wakes where workspace_id = $1 and key = $2 and due_at <= $3 for update skip locked) returning *",
+    [w.ws, key, now],
+  );
+  for (const r of rows.map((x) => WakeRow.parse(x))) {
+    // A wake set on the chat goes to the agent's chat as it is now (a rollover may have replaced the task).
+    const chat = r.chat ? TaskId.nullable().parse((await w.tx.query("select chat_task from core.agents where workspace_id = $1 and id = $2", [w.ws, r.agent_id])).rows[0]?.chat_task ?? null) : null;
+    const task = chat ?? r.task_id;
+    // The task lock first (the order every task transition takes), so a close or reassignment can't slip in between.
+    const open = await w.tx.query("select assignee_agent_id, status from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
+    const t = open.rows[0];
+    if (!t || t.assignee_agent_id !== r.agent_id || t.status === "done" || t.status === "cancelled") continue;
+    const sender = ActorSchema.parse(r.sender);
+    // The wake keeps the scope it was set with; `null` narrows nothing, so it is left out and the sender's scope applies.
+    await enqueue(w, { agent: r.agent_id, task, key: `wake:${r.key}`, ...(r.tools ? { tools: r.tools } : {}), input: { sender, authority: r.authority, body: { kind: "reminder", note: r.note } } });
+  }
 }
 
 async function attemptTask(w: W, attempt: string) {
@@ -408,6 +447,7 @@ async function userRole(w: W, user: UserId) {
   return z.enum(["owner", "member"]).optional().parse(rows[0]?.role);
 }
 
+export const reopen = (w: W, task: TaskId, b: { by: Actor; authority: Authority }) => applyTask(w, task, { kind: "reopen", ...b }, b.by);
 export const assign = (w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority }) => applyTask(w, task, { kind: "assign", ...b }, b.by);
 // Closes a task and supersedes its live run (A7). With `effect`, a rerun of the same step changes nothing.
 export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Actor, effect?: { key: string; item: string }): Promise<void> {
@@ -468,14 +508,119 @@ const Ended = z.object({ outcome: z.enum(["delivered", "failed"]).optional(), de
 export const retry = (w: W, agent: AgentId, task: TaskId, by: Actor) => applyPending(w, { agent, task }, { kind: "retry", now: w.now() }, { actor: by });
 
 // `module`: the module whose agent this is, given only by the kernel installing that module's agents (its `calls.as`).
-export async function createAgent(w: W, b: { key: string; name: string; model: string; reportsTo?: AgentId; settler?: boolean; module?: string }): Promise<AgentId> {
+// `enabled: false` creates an agent that never runs: the importer's retired legacy agent, kept so its history keeps its assignee.
+export async function createAgent(w: Pick<W, "tx" | "ws">, b: { key: string; name: string; model: string; reportsTo?: AgentId; settler?: boolean; module?: string; enabled?: boolean }): Promise<AgentId> {
   const { rows } = await w.tx.query(
-    "insert into core.agents (workspace_id, key, name, model, reports_to, settler, module) values ($1, $2, $3, $4, $5, $6, $7) returning id",
-    [w.ws, b.key, b.name, b.model, b.reportsTo ?? null, b.settler ?? false, b.module ?? null],
+    "insert into core.agents (workspace_id, key, name, model, reports_to, settler, module, enabled) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id",
+    [w.ws, b.key, b.name, b.model, b.reportsTo ?? null, b.settler ?? false, b.module ?? null, b.enabled ?? true],
   );
   return AgentId.parse(rows[0]?.id);
 }
 
 export async function grant(w: W, agent: AgentId, connection: string, tool: string) {
   await w.tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, agent, connection, tool]);
+}
+
+export type HistoricalAttachment = { ref: string; name: string; mime: string; bytes: Uint8Array; sha256: string };
+export type HistoricalComment = { ref: string; body: string; by: Actor; authority: Authority; at: Date; attachments?: HistoricalAttachment[] };
+/** One finished or standing legacy task as history (E8-5). A legacy owner wait arrives as `waiting_owner` with its question. */
+export type HistoricalTask = {
+  number: number;
+  title: string;
+  body: string;
+  parent?: TaskId;
+  project?: string;
+  assignee: Assignee;
+  createdBy: Actor;
+  createdAuthority: Authority;
+  createdAt: Date;
+  updatedAt: Date;
+  comments: HistoricalComment[];
+  attachments?: HistoricalAttachment[];
+} & ({ status: "open" | "done" | "cancelled" } | { status: "waiting_owner"; waitingOn: { kind: "reply"; requester: Actor; question: string; at: Date } });
+
+/**
+ * Inserts a legacy task with its number, status, author, times, thread and attachments, as history: no event, input,
+ * pending row or spawn, and no task transition, so nothing here wakes an agent, reopens a task or supersedes a run. A
+ * legacy owner wait becomes a run-less reply wait on the owner (E8-6) and its question the asker's comment, as a live ask
+ * posts it. Returns the new ids of the task and of every comment and attachment by the caller's `ref`.
+ */
+export async function importHistory(tx: Tx, ws: WorkspaceId, h: HistoricalTask): Promise<{ task: TaskId; refs: Record<string, string> }> {
+  const waiting: WaitOn | null = h.status === "waiting_owner" ? { kind: "reply", wait: `import:reply:${h.number}`, requester: { kind: "owner" } } : null;
+  await tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [ws]);
+  const { rows } = await tx.query(
+    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, created_at, updated_at)
+     values ($1, $2, $3, $4, (select id from core.projects where workspace_id = $1 and name = $5), $6, $7, $8, $9, $10, $11, $12, $13, $14)
+     returning id`,
+    [
+      ws,
+      h.number,
+      h.title,
+      h.body,
+      h.project ?? null,
+      h.parent ?? null,
+      "agent" in h.assignee ? h.assignee.agent : null,
+      "user" in h.assignee ? h.assignee.user : null,
+      JSON.stringify(h.createdBy),
+      h.createdAuthority,
+      h.status,
+      waiting ? JSON.stringify(waiting) : null,
+      h.createdAt,
+      h.updatedAt,
+    ],
+  );
+  const task = TaskId.parse(rows[0]?.id);
+  const refs: Record<string, string> = {};
+  const put = async (a: HistoricalAttachment, comment: string | null) => {
+    const { rows } = await tx.query(
+      "insert into core.attachments (workspace_id, task_id, comment_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, $6, $7) returning id",
+      [ws, task, comment, a.name, a.mime, Buffer.from(a.bytes), a.sha256],
+    );
+    refs[a.ref] = z.string().parse(rows[0]?.id);
+  };
+  for (const a of h.attachments ?? []) await put(a, null);
+  const question: HistoricalComment[] = h.status === "waiting_owner" ? [{ ref: `question:${h.number}`, body: h.waitingOn.question, by: h.waitingOn.requester, authority: "external", at: h.waitingOn.at }] : [];
+  // One insert for the whole thread, ids made here so each comment's attachments can name it.
+  const thread = [...h.comments, ...question].map((c) => ({ ...c, id: randomUUID() }));
+  await tx.query(
+    `insert into core.comments (workspace_id, task_id, id, author, authority, body, at)
+     select $1, $2, * from unnest($3::uuid[], $4::jsonb[], $5::text[], $6::text[], $7::timestamptz[])`,
+    [ws, task, thread.map((c) => c.id), thread.map((c) => JSON.stringify(c.by)), thread.map((c) => c.authority), thread.map((c) => c.body), thread.map((c) => c.at)],
+  );
+  for (const c of thread) {
+    refs[c.ref] = c.id;
+    for (const a of c.attachments ?? []) await put(a, c.id);
+  }
+  return { task, refs };
+}
+
+// A file on a task, kept in Postgres (at most 25 MB, the column's check).
+export async function attach(w: W, task: TaskId, b: { name: string; mime: string; bytes: Buffer; by: Actor }): Promise<string> {
+  const { rows } = await w.tx.query(
+    "insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, $6) returning id",
+    [w.ws, task, b.name, b.mime, b.bytes, createHash("sha256").update(b.bytes).digest("hex")],
+  );
+  const id = z.string().parse(rows[0]?.id);
+  await emit(w, "attachment.added", { actor: b.by, task, body: { attachment: id }, sourceId: `attachment:${id}` });
+  return id;
+}
+
+// A recurring task: the schedule files the task's agent a copy of the template (with the task's tools and the authority it
+// was made with) on its cron, and
+// the task points at it. The first slot is found the way the scheduler finds each next one.
+export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; by: Actor }): Promise<string | Refusal> {
+  const { rows } = await w.tx.query("select title, body, assignee_agent_id, schedule_id, tools, created_authority from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
+  const t = z.object({ title: z.string(), body: z.string(), assignee_agent_id: AgentId.nullable(), schedule_id: z.string().nullable(), tools: z.array(z.string()).nullable(), created_authority: Authority }).parse(rows[0]);
+  if (!t.assignee_agent_id) throw new Error("recur: only an agent's task repeats");
+  if (t.schedule_id) return t.schedule_id;
+  const next = new Cron(b.cron, { timezone: b.tz, domAndDow: true, paused: true }).nextRun(w.now());
+  if (!next) return refuse("invalid", "that schedule never runs");
+  const made = await w.tx.query(
+    "insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, $4, $5, $6) returning id",
+    [w.ws, t.assignee_agent_id, JSON.stringify({ title: t.title, body: t.body, authority: t.created_authority, ...(t.tools ? { tools: t.tools } : {}) }), b.cron, b.tz, next],
+  );
+  const id = z.string().parse(made.rows[0]?.id);
+  await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2", [w.ws, task, id]);
+  await emit(w, "task.recurring", { actor: b.by, task, body: { schedule: id } });
+  return id;
 }

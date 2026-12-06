@@ -179,9 +179,9 @@ export type DeclResult = { decl: SourceDecl; listen?: boolean };
 export type ListenCtx = { call: { signal: AbortSignal }; stream: HostApi["stream"]; host: HostApi["host"] };
 export type SourceImpl = {
   decl: SourceDecl;
-  scopes(account: string): Promise<ScopeDecl[]>;
-  start(account: string, scope: string, since: Date | "now"): Promise<StartResult>;
-  fetch(account: string, scope: string, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>): Promise<FetchResult>;
+  scopes(account: string, ctx: HostApi): Promise<ScopeDecl[]>;
+  start(k: { account: string; scope: string }, since: Date | "now", ctx: HostApi): Promise<StartResult>;
+  fetch(k: { account: string; scope: string }, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>, ctx: HostApi): Promise<FetchResult>;
   webhook?(envelope: Envelope): Promise<WebhookResult>;
   listen?(input: { account: string; position: string | null }, ctx: ListenCtx): Promise<void>;
 };

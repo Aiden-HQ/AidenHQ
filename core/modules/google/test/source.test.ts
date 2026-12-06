@@ -5,8 +5,8 @@ import { compareMappers, isEmpty, portedEvents, readGolden, tableRows, type Outp
 import { sourceWorld, tapedHttp } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
 import { sourcesDb } from "../../../test/sources-fixture.ts";
-import { parseAddresses } from "../src/mail.ts";
-import { docsDecl, docsSource, gmailSource } from "../src/source.ts";
+import { parseAddresses } from "../src/mail-map.ts";
+import { docsDecl, docsSource, gmailSource, type Ctx } from "../src/source.ts";
 
 // The connect time of every synthetic tape: its mail is dated from here, and its recorded requests carry times from here.
 type World = Awaited<ReturnType<typeof sourceWorld>>;
@@ -15,11 +15,13 @@ const MAIL = "owner@example.com";
 // What the legacy feed produced on the same tape (run once from the legacy code; CI never needs it), compared as complete sets.
 const golden = (name: string) => readGolden(join(import.meta.dir, "tapes", `${name}.legacy.json`));
 const ported = async (s: World, tables: { name: string; key: string[] }[] = []): Promise<Output> => ({ tables: await tableRows(s.w.core.store.pool, "src_docs", tables, s.w.ws), events: await portedEvents(s.w.core.store.pool, s.w.ws, "google_workspace") });
+// The part of an invocation the sources use: credentialed reads served from a tape, and a host that answers settings.read.
+const ctxOf = (fetch: ReturnType<typeof tapedHttp>): Ctx => ({ http: { fetch }, host: async () => ({}) });
 const tape = (name: string) => tapedHttp(join(import.meta.dir, "tapes", `${name}.ndjson`));
 
-async function gmail(name: string, fn: (s: World) => Promise<void>, o: { listPages?: number; addresses?: () => Promise<{ agent: string; address: string }[]> } = {}) {
+async function gmail(name: string, fn: (s: World) => Promise<void>, o: { listPages?: number; addresses?: (ctx: Ctx) => Promise<{ agent: string; address: string }[]> } = {}) {
   const http = tape(name);
-  const s = await sourceWorld({ module: "google", connection: "google_workspace", epoch: EPOCH, make: (now) => [gmailSource({ http, now, ...o })] });
+  const s = await sourceWorld({ module: "google", connection: "google_workspace", epoch: EPOCH, ctx: ctxOf(http), make: (now) => [gmailSource({ now, ...o })] });
   try {
     await fn(s);
   } finally {
@@ -95,7 +97,7 @@ test("gmail: a repair listing cut short exposes only the unread range", () =>
 
 async function drive(name: string, fn: (s: World) => Promise<void>, o: { bulk?: boolean } = {}) {
   const http = tape(name);
-  const s = await sourceWorld({ module: "google", connection: "google_workspace", epoch: EPOCH, ...o, make: (now) => [docsSource({ http, now })] });
+  const s = await sourceWorld({ module: "google", connection: "google_workspace", epoch: EPOCH, ...o, ctx: ctxOf(http), make: (now) => [docsSource({ now })] });
   try {
     await fn(s);
   } finally {
@@ -184,10 +186,9 @@ test("docs: the relations match legacy, plus workspace_id on the tables", async 
 
 test("gmail and drive: a second replay of the same tape maps to the same pages", async () => {
   const now = () => new Date(EPOCH);
-  const page = async (make: () => ReturnType<typeof gmailSource>, scope: string, from: Parameters<ReturnType<typeof gmailSource>["fetch"]>[2], mode: "live" | "history" = "live") => JSON.stringify(await make().fetch("default", scope, from, mode, {}));
-  const gmailRun = () => page(() => gmailSource({ http: tape("gmail-live"), now }), "mail", { token: "100" });
+  const gmailRun = async () => JSON.stringify(await gmailSource({ now }).fetch({ account: "default", scope: "mail" }, { token: "100" }, "live", {}, ctxOf(tape("gmail-live"))));
   expect(await gmailRun()).toBe(await gmailRun());
-  const driveRun = () => page(() => docsSource({ http: tape("drive-live"), now }), "drive", { token: "10" });
+  const driveRun = async () => JSON.stringify(await docsSource({ now }).fetch({ account: "default", scope: "drive" }, { token: "10" }, "live", {}, ctxOf(tape("drive-live"))));
   expect(await driveRun()).toBe(await driveRun());
 });
 

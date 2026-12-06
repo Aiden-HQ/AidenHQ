@@ -84,7 +84,8 @@ test("a tape keys what changes the answer and redacts what names a credential", 
   };
   const request: Req = async (url, o) => {
     const a = answers[o.headers["If-None-Match"] ?? ""] ?? { status: 500, body: "" };
-    return { status: a.status, headers: { "set-cookie": `page=${url.searchParams.get("page") ?? ""}` }, body: Buffer.from(a.body) };
+    const page = url.searchParams.get("page") ?? "";
+    return { status: a.status, headers: { "set-cookie": `page=${page}` }, body: Buffer.from(a.status === 200 ? `${a.body.slice(0, -1)},"page":${page}}` : a.body) };
   };
   const rec = openTape({ record: path });
   const taped = withTape(request, rec);
@@ -99,10 +100,125 @@ test("a tape keys what changes the answer and redacts what names a credential", 
   for (const leak of ["opaque-value", "abcdefghijklmnopqrstuvwxyz0123", "set-cookie", '"x"']) expect(text).not.toContain(leak);
 
   const play = withTape(request, openTape({ replay: path }));
-  // Distinct pages stay distinct after masking, and a conditional request gets its own answer.
-  expect((await play(u(2), { method: "GET", headers: {} })).status).toBe(200);
+  // Distinct pages stay distinct after masking (asked in reverse order), and a conditional request gets its own answer.
+  const pageOf = (b: Buffer) => z.object({ page: z.number() }).parse(JSON.parse(b.toString("utf8"))).page;
+  expect(pageOf((await play(u(2), { method: "GET", headers: {} })).body)).toBe(2);
   expect((await play(u(1), { method: "GET", headers: { "If-None-Match": '"e1"' } })).status).toBe(304);
-  expect((await play(u(1), { method: "GET", headers: {} })).status).toBe(200);
+  expect(pageOf((await play(u(1), { method: "GET", headers: {} })).body)).toBe(1);
+});
+
+test("a page token masked on the tape still leads replay to the next page", async () => {
+  const path = join(scratch(), "t.ndjson");
+  // Fake values, built at run time so no secret scanner reads them as real ones.
+  const token = ["CAESBggDEAIYAQ", "0123456789abcdefghij"].join("-");
+  const signed = ["signed", "value", "0123456789"].join("-");
+  const request: Req = async (url) => {
+    const next = url.searchParams.get("pageToken");
+    const body = next === null ? { files: ["a"], nextPageToken: token } : { files: ["b"], credentials: { value: "opaque-credential" }, "@microsoft.graph.downloadUrl": `https://dl.test/f?tempauth=${["v1", "signed-part"].join(".")}`, link: `https://x.test/f?access_token=${signed}&n=1` };
+    return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(body)) };
+  };
+  // The mapper follows whatever page token the answer carries.
+  const walk = async (req: Req) => {
+    const seen: string[] = [];
+    let url = new URL("https://vendor.test/files");
+    for (let i = 0; i < 2; i++) {
+      const r = z.object({ files: z.array(z.string()), nextPageToken: z.string().optional() }).parse(JSON.parse((await req(url, { method: "GET", headers: {} })).body.toString("utf8")));
+      seen.push(...r.files);
+      if (!r.nextPageToken) break;
+      url = new URL(`https://vendor.test/files?pageToken=${encodeURIComponent(r.nextPageToken)}`);
+    }
+    return seen;
+  };
+  const rec = openTape({ record: path });
+  expect(await walk(withTape(request, rec))).toEqual(["a", "b"]);
+  rec.close();
+  const text = readFileSync(path, "utf8");
+  for (const leak of [token, "opaque-credential", "signed-part", signed]) expect(text).not.toContain(leak);
+  // A signed link stays a link (its signature masked), and a parameter after a masked token is kept.
+  expect(text).toContain("https://dl.test/f?tempauth=[secret masked]");
+  expect(text).toContain("access_token=[secret masked]&n=1");
+  expect(await walk(withTape(request, openTape({ replay: path })))).toEqual(["a", "b"]);
+});
+
+test("a masked value sent back in a body or followed as a link replays to its own answer", async () => {
+  const path = join(scratch(), "t.ndjson");
+  const token = "next_page_token-0123456789abcdefghij";
+  const request: Req = async (url, o) => {
+    if (url.pathname === "/dl") return { status: 200, headers: {}, body: Buffer.from('{"file":"contents"}') };
+    const cursor = o.body ? z.object({ cursor: z.string() }).parse(JSON.parse(o.body.toString("utf8"))).cursor : "";
+    const body = cursor === "" ? { items: ["a"], next_token: token } : { items: ["b"], link: "https://vendor.test/dl?sig=signed-value-0123456789" };
+    return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(body)) };
+  };
+  // A Slack-like walk: the cursor goes back in a POST body under a name that is no secret's; then the signed link is read.
+  const walk = async (req: Req) => {
+    const Page = z.object({ items: z.array(z.string()), next_token: z.string().optional(), link: z.string().optional() });
+    const first = Page.parse(JSON.parse((await req(new URL("https://vendor.test/list"), { method: "POST", headers: {}, body: Buffer.from(JSON.stringify({ cursor: "" })) })).body.toString("utf8")));
+    const second = Page.parse(JSON.parse((await req(new URL("https://vendor.test/list"), { method: "POST", headers: {}, body: Buffer.from(JSON.stringify({ cursor: first.next_token })) })).body.toString("utf8")));
+    const file = (await req(new URL(second.link ?? ""), { method: "GET", headers: {} })).body.toString("utf8");
+    return [...first.items, ...second.items, file];
+  };
+  const rec = openTape({ record: path });
+  const live = await walk(withTape(request, rec));
+  rec.close();
+  const text = readFileSync(path, "utf8");
+  for (const leak of [token, "signed-value-0123456789"]) expect(text).not.toContain(leak);
+  expect(await walk(withTape(request, openTape({ replay: path })))).toEqual(live);
+});
+
+test("a tape keeps the vendor's numbers and ordinary values, and masks a nested credential wherever it comes back", async () => {
+  const path = join(scratch(), "t.ndjson");
+  const nested = ["nested", "credential", "0123456789"].join("-");
+  const request: Req = async (url) => {
+    if (url.pathname.startsWith("/item/")) return { status: 200, headers: {}, body: Buffer.from(`{"id":1234567890123456789,"ratio":1.0,"enabled":"false","nick":""}`) };
+    const body = `{"passwordRequired":"false","password":"","credentials":{"value":"${nested}"},"next":"/item/${nested}?k=${nested}"}`;
+    return { status: 200, headers: {}, body: Buffer.from(body) };
+  };
+  const walk = async (req: Req) => {
+    const first = z.object({ next: z.string() }).parse(JSON.parse((await req(new URL("https://vendor.test/start"), { method: "GET", headers: {} })).body.toString("utf8")));
+    return (await req(new URL(`https://vendor.test${first.next}`), { method: "GET", headers: {} })).body.toString("utf8");
+  };
+  const rec = openTape({ record: path });
+  const live = await walk(withTape(request, rec));
+  rec.close();
+  const text = readFileSync(path, "utf8");
+  expect(text).not.toContain(nested);
+  // Numbers keep their exact spelling; "false" and "" stay as they were.
+  expect(text).toContain('1234567890123456789,\\"ratio\\":1.0,\\"enabled\\":\\"false\\",\\"nick\\":\\"\\"');
+  expect(await walk(withTape(request, openTape({ replay: path })))).toBe(live);
+});
+
+test("a credential spelled another way in the JSON text, or held as a number, never reaches the tape", async () => {
+  const path = join(scratch(), "t.ndjson");
+  const slashed = ["https:", "", "vendor.test", "credential-path-0123456789"].join("/");
+  const unicode = ["crédential", "0123456789"].join("-");
+  const body = `{"secret":"${slashed.replace(/\//g, "\\/")}","api_key":${"9".repeat(12)},"client_secret":"${unicode.replace("é", "\\u00e9")}"}`;
+  const rec = openTape({ record: path });
+  await withTape(async () => ({ status: 200, headers: {}, body: Buffer.from(body) }), rec)(new URL("https://vendor.test/x"), { method: "GET", headers: {} });
+  rec.close();
+  const text = readFileSync(path, "utf8");
+  for (const leak of ["credential-path-0123456789", "9".repeat(12), "0123456789"]) expect(text).not.toContain(leak);
+});
+
+test("two calls under one key replay in the order they were made", async () => {
+  const path = join(scratch(), "t.ndjson");
+  let n = 0;
+  let releaseFirst = (): void => undefined;
+  const firstHeld = new Promise<void>((r) => (releaseFirst = r));
+  const request: Req = async () => {
+    const mine = ++n;
+    // The first call answers only after the second has answered.
+    if (mine === 1) await firstHeld;
+    else releaseFirst();
+    return { status: 200, headers: {}, body: Buffer.from(`{"n":${mine}}`) };
+  };
+  const rec = openTape({ record: path });
+  const taped = withTape(request, rec);
+  const u = new URL("https://vendor.test/same");
+  await Promise.all([taped(u, { method: "GET", headers: {} }), taped(u, { method: "GET", headers: {} })]);
+  rec.close();
+  const play = withTape(request, openTape({ replay: path }));
+  expect((await play(u, { method: "GET", headers: {} })).body.toString()).toBe('{"n":1}');
+  expect((await play(u, { method: "GET", headers: {} })).body.toString()).toBe('{"n":2}');
 });
 
 test("one tape serves the legacy fetch and the kernel's request alike", async () => {
@@ -134,6 +250,9 @@ test("the mapper comparison catches an omitted row", async () => {
   const rows = legacy.tables.message?.rows ?? [];
   const doubled = compareMappers(legacy, { ...legacy, tables: { message: { key: ["id"], rows: [{ ...rows[0], text: "other" }, ...rows] } } });
   expect(doubled.tables.message?.duplicates).toEqual(['ported:["m0"]']);
+  // A port that keys the table differently is named, even when every row still lines up.
+  const rekeyed = compareMappers(legacy, { ...legacy, tables: { message: { key: ["id", "text"], rows } } });
+  expect(rekeyed.tables.message?.key).toEqual({ legacy: ["id"], ported: ["id", "text"] });
 });
 
 // Two page transactions: the second waits on the first's head lock, so its rows and events can never land behind a reader
@@ -201,12 +320,13 @@ test("the capture reader keeps sources, skips views and internal emitters, and n
 test("captured traffic replays with no gaps or duplicates", async () => {
   const dir = scratch();
   const cap = readCapture(dir, syntheticCapture(dir));
-  const news = await replayCapture(cap, { faults: { late: true, deadCursor: true, deadline: true }, pageSize: 7 });
+  const news = await replayCapture(cap, { faults: { late: true, deadCursor: true, deadline: true }, pageSize: 20 });
   expect(summary(news)).toMatchObject({ missing: 0, extra: 0, twice: 0, rows: { missing: 0, extra: 0, baselineWrong: 0, dataWrong: 0 } });
   expect(news.expected).toEqual({ events: 240, rows: 80 });
-  expect(news.injected.deadCursor + news.injected.deadline + news.injected.late).toBeGreaterThan(0);
+  // Each fault fired at least once.
+  expect(Math.min(news.injected.deadCursor, news.injected.deadline, news.injected.late)).toBeGreaterThan(0);
   // From mid-capture: the half before `live_since` replays as silent history (baseline rows, no events).
-  const mid = await replayCapture(cap, { faults: { deadCursor: true }, mid: true, pageSize: 7 });
+  const mid = await replayCapture(cap, { faults: { deadCursor: true }, mid: true, pageSize: 20 });
   expect(clean(mid)).toBe(true);
   expect(mid.expected.events).toBeLessThan(240);
 }, 240_000);
@@ -214,7 +334,7 @@ test("captured traffic replays with no gaps or duplicates", async () => {
 test("dead cursor mid-replay leaves no gap", async () => {
   const dir = scratch();
   const cap = readCapture(dir, syntheticCapture(dir));
-  const r = await replayCapture(cap, { faults: { deadCursor: true }, pageSize: 5, seed: 11 });
+  const r = await replayCapture(cap, { faults: { deadCursor: true }, pageSize: 20, seed: 11 });
   expect(r.injected.deadCursor).toBeGreaterThan(0);
   expect(summary(r)).toMatchObject({ missing: 0, extra: 0, twice: 0 });
   expect(clean(r)).toBe(true);

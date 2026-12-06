@@ -12,8 +12,9 @@ import { requestKey, type Tape } from "../../src/sources/index.ts";
 // What one mapper produced: each table's key columns and rows (vendor columns only), and the event keys
 // `<connection>:<id>[:<revision>]`, the phase 0 capture's `source_key` without its release.
 export type Output = { tables: Record<string, { key: string[]; rows: Record<string, Json>[] }>; events: string[] };
-// `duplicates`: a key either side wrote twice (prefixed with the side), so a changed key can't hide a second row.
-export type TableDiff = { missing: string[]; extra: string[]; duplicates: string[]; differing: { key: string; column: string; legacy: Json; ported: Json }[] };
+// `duplicates`: a key either side wrote twice (prefixed with the side), so a changed key can't hide a second row. `key`:
+// the two sides declare different key columns (rows are then compared by the legacy key).
+export type TableDiff = { key?: { legacy: string[]; ported: string[] }; missing: string[]; extra: string[]; duplicates: string[]; differing: { key: string; column: string; legacy: Json; ported: Json }[] };
 export type Diff = { tables: Record<string, TableDiff>; events: { missing: string[]; extra: string[] } };
 
 // The columns the kernel adds: never a vendor column.
@@ -34,7 +35,8 @@ export function compareMappers(legacy: Output, ported: Output): Diff {
       return rows.map((r) => rowKey(key, r)).filter((k) => seen.has(k) || !seen.add(k)).map((k) => `${side}:${k}`);
     };
     const duplicates = [...new Set([...twice("legacy", l?.rows ?? []), ...twice("ported", p?.rows ?? [])])].sort();
-    const d: TableDiff = { missing: [...lm.keys()].filter((k) => !pm.has(k)).sort(), extra: [...pm.keys()].filter((k) => !lm.has(k)).sort(), duplicates, differing: [] };
+    const keyDiff = l && p && JSON.stringify(l.key) !== JSON.stringify(p.key) ? { key: { legacy: l.key, ported: p.key } } : {};
+    const d: TableDiff = { ...keyDiff, missing: [...lm.keys()].filter((k) => !pm.has(k)).sort(), extra: [...pm.keys()].filter((k) => !lm.has(k)).sort(), duplicates, differing: [] };
     for (const [k, lr] of lm) {
       const pr = pm.get(k);
       if (!pr) continue;
@@ -42,7 +44,7 @@ export function compareMappers(legacy: Output, ported: Output): Diff {
         if (!isDeepStrictEqual(lr[c] ?? null, pr[c] ?? null)) d.differing.push({ key: k, column: c, legacy: lr[c] ?? null, ported: pr[c] ?? null });
       }
     }
-    if (d.missing.length || d.extra.length || d.duplicates.length || d.differing.length) tables[name] = d;
+    if (d.key || d.missing.length || d.extra.length || d.duplicates.length || d.differing.length) tables[name] = d;
   }
   const le = new Set(legacy.events);
   const pe = new Set(ported.events);

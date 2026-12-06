@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { loadSkills } from "../../src/loop/index.ts";
 import { forget, note } from "../../src/memory/index.ts";
-import { comment, createTask, enqueue } from "../../src/work/index.ts";
+import { close, comment, createTask, enqueue } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -36,34 +36,71 @@ const say = (l: LoopWorld, task: TaskId, body: string) => {
   return l.tx((x) => comment(x, task, { body, by }));
 };
 
-test("reminder never blocks chat, and the self-task delivers once", async () => {
+test("a reminder never blocks chat, and at its time wakes the task it was set on with its note", async () => {
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w, "aiden");
   const at = new Date(Date.now() + 3_600_000);
   w.replyAs(agent, { events: calls(call("c1", "core__remind_at", { at: at.toISOString(), note: "call the bank" })) }, { events: answer("Reminder set.") });
-  await say(w, chat, "remind me in two seconds to call the bank");
+  await say(w, chat, "remind me in an hour to call the bank");
   await w.settled(chat, 2);
-  const [reminder] = await childrenOf(w, chat);
-  const self = TaskId.parse(reminder?.id);
-  expect(Math.abs(new Date((await w.pending(agent, self))?.due_at).getTime() - at.getTime())).toBeLessThan(1_000);
+  expect(await childrenOf(w, chat)).toEqual([]);
+  expect(await w.q("select task_id, note from core.wakes where workspace_id = $1", [w.ws])).toEqual([{ task_id: chat, note: "call the bank" }]);
 
-  // The owner keeps chatting before the reminder is due: answered at once.
-  w.replyAs(agent, { events: answer("Hi again.") });
+  // The owner keeps chatting before the reminder is due: answered at once, the reminder stays set and is listed as due.
+  w.replyAs(agent, { events: calls(call("l1", "core__task_list", { due: true })) }, { events: answer("Hi again.") });
+  const listed = w.bodies(agent).length;
   await say(w, chat, "hello?");
   await w.settled(chat, 3);
-  expect((await w.attempts(self)).length).toBe(0);
+  expect((await w.q("select 1 from core.wakes where workspace_id = $1", [w.ws])).length).toBe(1);
+  expect(outputs(w.bodies(agent)[listed + 1]).join("\n")).toMatch(new RegExp(`due ${at.toISOString().slice(0, 16)}`));
 
-  // At its time the self-task reports on the chat and closes itself, waking nobody.
-  w.replyAs(agent, { events: calls(call("r1", "core__report", { body: "Reminder: call the bank." }), call("r2", "core__task_close", { status: "done" })) }, { events: answer("NO_REPLY") });
+  // At its time the chat task runs again with the note as its input, once.
+  w.replyAs(agent, { events: answer("Time to call the bank.") });
+  const before = w.bodies(agent).length;
   w.clock.offsetMs = 3_601_000;
   await w.core.pass();
-  await until("the reminder is posted", async () => (await w?.comments(chat))?.some((c) => c.body === "Reminder: call the bank.") || undefined);
-  await w.settled(self);
-  const posted = (await w.comments(chat)).filter((c) => c.body === "Reminder: call the bank.");
-  expect(posted.map((c) => c.kind)).toEqual(["notice"]);
-  expect((await w.q("select status from core.tasks where id = $1", [self]))[0]?.status).toBe("done");
-  expect((await w.attempts(chat)).length).toBe(3);
-  expect((await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.done'", [chat])).length).toBe(0);
+  await w.settled(chat, 4);
+  const seen = w.bodies(agent).slice(before).map((r) => JSON.stringify(inputOf(r)));
+  expect(seen.some((t) => t.includes("call the bank") && t.includes("reminder"))).toBe(true);
+  expect(await w.q("select 1 from core.wakes where workspace_id = $1", [w.ws])).toEqual([]);
+  await w.core.pass();
+  expect((await w.attempts(chat)).length).toBe(4);
+}, 20_000);
+
+test("a reminder set in the chat reaches the chat after a rollover", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w, "aiden");
+  const at = new Date(Date.now() + 3_600_000);
+  w.replyAs(agent, { events: calls(call("c1", "core__remind_at", { at: at.toISOString(), note: "call the bank" })) }, { events: answer("Reminder set.") });
+  await say(w, chat, "remind me in an hour to call the bank");
+  await w.settled(chat, 2);
+  // The chat rolls over: its task closes and a new one is the agent's chat.
+  w.replyAs(agent, { events: answer("NO_REPLY") });
+  const next = await w.task(agent, { title: "chat 2" });
+  await w.settled(next);
+  await w.q("update core.agents set chat_task = $2 where id = $1", [agent, next]);
+  await w.tx((x) => close(x, chat, "done", w?.owner ?? external));
+  w.replyAs(agent, { events: answer("Time to call the bank.") });
+  const before = w.bodies(agent).length;
+  w.clock.offsetMs = 3_601_000;
+  await w.core.pass();
+  await w.settled(next, 2);
+  const seen = w.bodies(agent).slice(before).map((r) => JSON.stringify(inputOf(r)));
+  expect(seen.some((t) => t.includes("call the bank") && t.includes("reminder"))).toBe(true);
+}, 20_000);
+
+test("a reminder on a closed task is dropped", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("aria");
+  const at = new Date(Date.now() + 3_600_000);
+  w.replyAs(agent, { events: calls(call("c1", "core__remind_at", { at: at.toISOString(), note: "nudge Dana" }), call("c2", "core__task_close", { status: "done" })) }, { events: answer("Done.") });
+  const task = await w.task(agent, { title: "book Dana" });
+  await w.settled(task);
+  expect((await w.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("done");
+  w.clock.offsetMs = 3_601_000;
+  await w.core.pass();
+  expect(await w.q("select 1 from core.wakes where workspace_id = $1", [w.ws])).toEqual([]);
+  expect((await w.attempts(task)).length).toBe(1);
 }, 20_000);
 
 test("memory refuses what today refuses", async () => {
