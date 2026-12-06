@@ -17,13 +17,10 @@ import type { Counts, StepCtx } from "./step.ts";
 const EVENTS = "data/kernel/events.db";
 const KERNEL = "data/kernel/kernel.db";
 const CHUNK = 500;
-// A pending claim's settle wait (`REACT_WAIT_MS`, 10 min) counts from `opened_at`. It starts at reopen, not at import, so the
-// hours a rehearsed freeze can take do not release every claim to triage.
-const REOPEN_GRACE_MS = 60 * 60_000;
-
 const Row = z.object({
   seq: z.number(),
   connection: z.string(),
+  resource: z.string(),
   id: z.string(),
   kind: z.string(),
   author: z.string().nullable(),
@@ -33,7 +30,20 @@ const Row = z.object({
   at: legacyTime,
 });
 type LegacyEvent = z.infer<typeof Row>;
-const READ_EVENTS = "select seq, connection, id, kind, author, held, release, body, at from events order by seq";
+const READ_EVENTS = "select seq, connection, resource, id, kind, author, held, release, body, at from events order by seq";
+
+const Scope = z.object({ connection: z.string(), resources: z.string().transform((x) => z.union([z.literal("*"), z.array(z.string())]).parse(JSON.parse(x))), at: legacyTime });
+
+/** `event_scopes`: what the owner approved each source to read (`"*"`: everything). */
+export function eventScopes(root: string): z.infer<typeof Scope>[] {
+  const db = openSqlite(root, KERNEL);
+  if (!db) return [];
+  try {
+    return db.rows(Scope, "select connection, resources, at from event_scopes order by connection");
+  } finally {
+    db.close();
+  }
+}
 
 /** The account each event connection's new source id carries (legacy events have none); a connection it lacks stops the import. */
 function accountOf(ctx: StepCtx, connections: Iterable<string>): (connection: string) => string {
@@ -79,12 +89,16 @@ export async function eventsTail(ctx: StepCtx): Promise<Counts> {
   }
   counts.legacy = rows.length;
   const account = accountOf(ctx, rows.map((r) => r.connection));
+  // Legacy checked the approved scope on every read, so an event from a resource since taken out of it reached no reader.
+  const approved = new Map(eventScopes(ctx.src.root).flatMap((s) => (s.resources === "*" ? [] : [[s.connection, new Set(s.resources.map((r) => r.toLowerCase()))] as const])));
+  const outside = (e: LegacyEvent) => !e.held && approved.get(e.connection)?.has(e.resource.toLowerCase()) === false;
   let last = 0n;
   for (let i = 0; i < rows.length; i += CHUNK) {
     await store.tx(async (tx) => {
       for (const e of rows.slice(i, i + CHUNK)) {
         // Legacy served a backfill row to no reader, and the new core never logs baseline items as news.
         if (e.body.data?.backfill === true) counts.dropped["backfill"] = (counts.dropped["backfill"] ?? 0) + 1;
+        else if (outside(e)) counts.dropped["outside approved scope"] = (counts.dropped["outside approved scope"] ?? 0) + 1;
         else {
           last = await importOne(tx, ws, e, account(e.connection));
           await setRoute(tx, ws, last, routeOfLegacy(e));
@@ -124,6 +138,7 @@ const Summons = z.object({
   state: z.string(),
   task: z.string().nullable(),
   reacted: z.number(),
+  posted: z.number(),
   events: z.string().transform((s) => z.array(z.looseObject({ id: z.string(), revision: z.string().optional() })).parse(JSON.parse(s))),
   at: legacyTime,
   entry: z.string().nullable(),
@@ -153,10 +168,40 @@ async function ensureOriginal(tx: Tx, ws: WorkspaceId, connection: string, accou
   const ev = Payload.parse(payload);
   const have = await positionOf(tx, ws, connection, eventSourceId(account, ev));
   if (have !== undefined) return have;
-  const e: LegacyEvent = { seq: 0, connection, id: ev.id, kind: ev.kind, author: ev.author ?? null, held: true, release: "", body: { ...ev }, at };
+  const e: LegacyEvent = { seq: 0, connection, resource: "", id: ev.id, kind: ev.kind, author: ev.author ?? null, held: true, release: "", body: { ...ev }, at };
   const position = await importOne(tx, ws, e, account);
   await setRoute(tx, ws, position, "held");
   return position;
+}
+
+const HandBack = z.object({ connection: z.string(), body: z.string().transform((x) => z.looseObject({ id: z.string(), revision: z.string().optional(), resource: z.string(), thread: z.string().optional(), entry: z.string().optional() }).parse(JSON.parse(x))) });
+
+/**
+ * A hand-back copy keeps its original's sender only through a release row, which belongs to a claim. A copy no refused
+ * claim lists (legacy hands a follow-up back when no task takes it) is linked to its conversation's newest claim.
+ */
+async function linkHandBacks(tx: Tx, ws: WorkspaceId, ctx: StepCtx, account: (c: string) => string): Promise<void> {
+  const db = openSqlite(ctx.src.root, EVENTS);
+  if (!db) return;
+  let rows: z.infer<typeof HandBack>[];
+  try {
+    rows = db.rows(HandBack, "select connection, body from events where release = 'reoffer' order by seq");
+  } finally {
+    db.close();
+  }
+  for (const r of rows) {
+    const acct = account(r.connection);
+    const id = eventSourceId(acct, r.body);
+    const copy = await positionOf(tx, ws, `release:${r.connection}`, id);
+    const original = await positionOf(tx, ws, r.connection, id);
+    if (copy === undefined || original === undefined) continue;
+    const linked = await tx.query("select 1 from core.summon_releases where workspace_id = $1 and copy_position = $2", [ws, copy.toString()]);
+    if (linked.rowCount) continue;
+    const entry = r.body.entry;
+    const keys = [conversationKey(r.connection, acct, r.body.resource, undefined, entry), conversationKey(r.connection, acct, r.body.resource, r.body.thread, entry)];
+    const claim = await tx.query("select id from core.summon_claims where workspace_id = $1 and connection = $2 and conversation = any($3) order by opened_at desc limit 1", [ws, r.connection, keys]);
+    if (claim.rows[0]) await tx.query("insert into core.summon_releases (workspace_id, claim_id, original_position, copy_position) values ($1, $2, $3, $4) on conflict do nothing", [ws, claim.rows[0].id, original.toString(), copy.toString()]);
+  }
 }
 
 /**
@@ -173,7 +218,7 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
   let summons: z.infer<typeof Summons>[];
   let lines: z.infer<typeof Line>[];
   try {
-    summons = db.rows(Summons, "select id, connection, conv, resource, thread, message, agent, state, task, reacted, events, at, entry, closed_at from summons order by id");
+    summons = db.rows(Summons, "select id, connection, conv, resource, thread, message, agent, state, task, reacted, posted, events, at, entry, closed_at from summons order by id");
     lines = db.rows(Line, "select id, connection, conv, owner, author, text, event, at from summon_lines where state = 'pending' order by id");
   } finally {
     db.close();
@@ -202,8 +247,17 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
       const acct = account(s.connection);
       const conversation = conversationKey(s.connection, acct, s.resource, s.thread ?? undefined, s.entry ? s.entry : undefined);
       const positions: bigint[] = [];
-      for (const e of s.events) positions.push(await ensureOriginal(tx, ws, s.connection, acct, e, s.at));
+      // Outstanding work recovers a line the log lacks; finished history never recreates an event retention removed.
+      for (const e of s.events) {
+        const at = state === "pending" ? await ensureOriginal(tx, ws, s.connection, acct, e, s.at) : await positionOf(tx, ws, s.connection, eventSourceId(acct, Payload.parse(e)));
+        if (at !== undefined) positions.push(at);
+      }
       const agentId = AgentId.parse(agent.rows[0]?.id);
+      // The opening words legacy already posted on the task (its `summon-ask` mark) are not posted again: the claim keeps
+      // only the lines still owed.
+      const landed =
+        state === "pending" && task !== null && (s.posted === 1 || (await tx.query("select 1 from core.comments where workspace_id = $1 and task_id = $2 and author->>'kind' <> 'agent' and body ~ $3", [ws, task, `(^|\n)<!-- summon-ask:${s.id} -->[ \t\r]*(\n|$)`])).rowCount === 1);
+      const owed = landed ? [] : positions;
       const slot = `${s.connection}\u0000${conversation}\u0000${agentId}`;
       const winner = open.get(slot);
       const superseded = (final === "pending" || final === "filed") && winner !== undefined;
@@ -213,8 +267,8 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
           `insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, task_id, reacted_at, react_result, opened_at, released_at)
            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning id`,
           [
-            ws, s.connection, conversation, s.message, agentId, acct, ending, positions.map(String), task, s.reacted ? s.at : null,
-            s.reacted ? JSON.stringify("delivered") : null, ending === "pending" ? new Date(ctx.now().getTime() + REOPEN_GRACE_MS) : s.at, ending === "released" ? (s.closed_at ?? s.at) : null,
+            ws, s.connection, conversation, s.message, agentId, acct, ending, owed.map(String), task, s.reacted ? s.at : null,
+            s.reacted ? JSON.stringify("delivered") : null, ending === "pending" ? ctx.now() : s.at, ending === "released" ? (s.closed_at ?? s.at) : null,
           ],
         );
         return z.uuid().parse(rows[0]?.id);
@@ -222,11 +276,11 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
       byConv.set(s.conv, [...(byConv.get(s.conv) ?? []), { id: made.id, task, state: ending, agent: s.agent, key: String(s.id) }]);
       if (ending === "pending" || ending === "filed") open.set(slot, made.id);
       // A superseded pending claim's unsettled lines go to the claim that replaced it, so none is lost with its settle run.
-      if (superseded && final === "pending" && winner) await tx.query("update core.summon_claims set events = (select array_agg(distinct p order by p) from unnest(events || $3::bigint[]) p) where workspace_id = $1 and id = $2 and state = 'pending'", [ws, winner, positions.map(String)]);
+      if (superseded && final === "pending" && winner) await tx.query("update core.summon_claims set events = (select array_agg(distinct p order by p) from unnest(events || $3::bigint[]) p) where workspace_id = $1 and id = $2 and state = 'pending'", [ws, winner, owed.map(String)]);
       // The conversation's task by the marker a settle run files under: a claim that already made its task reuses it.
       if (task && (final === "pending" || final === "filed")) await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `summon:${s.connection}:${conversation}:${s.agent}`, task]);
       // Routes: a pending claim's lines are the claim's own, a filed claim's are its task's.
-      for (const p of positions) if (final === "pending" || final === "filed") await tx.query("update core.event_routes set route = $3, task_id = $4 where workspace_id = $1 and position = $2", [ws, p.toString(), final === "pending" ? "pending" : "held", final === "filed" ? task : null]);
+      for (const p of positions) if (final === "pending" || final === "filed") await tx.query("update core.event_routes set route = $3, task_id = $4 where workspace_id = $1 and position = $2", [ws, p.toString(), final === "pending" && !landed ? "pending" : "held", final === "filed" || landed ? task : null]);
       if (ending === "released") {
         // Each refused line's hand-back copy is linked to its original, so a reader past the original gets the copy once.
         for (const e of s.events) {
@@ -250,6 +304,15 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
   for (const l of lines) {
     await store.tx(async (tx) => {
       const held = byConv.get(l.conv) ?? [];
+      // A task finished since the summons was filed takes no follow-up (legacy's `forward` closes the row and hands it back).
+      for (const h of held) {
+        if (h.state !== "filed" || !h.task) continue;
+        const open = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and status in ('open', 'waiting_owner')", [ws, h.task]);
+        if (!open.rowCount) {
+          await tx.query("update core.summon_claims set state = 'closed' where workspace_id = $1 and id = $2", [ws, h.id]);
+          h.state = "closed";
+        }
+      }
       const filed = held.filter((h) => h.state === "filed" && h.task);
       const pending = held.filter((h) => h.state === "pending");
       const ev = z.looseObject({ id: z.string(), revision: z.string().optional() }).parse(JSON.parse(l.event));
@@ -282,6 +345,7 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
     });
     counts.imported++;
   }
+  await store.tx((tx) => linkHandBacks(tx, ws, ctx, account));
   // Held originals and copies appended above are decided here: the router does not route them again.
   await store.tx((tx) => moveRouterToHead(tx, ws));
   return counts;

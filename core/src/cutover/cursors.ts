@@ -4,9 +4,9 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import { subscriptionDisposition } from "../work/index.ts";
 import type { Tx } from "../store/index.ts";
 import { translateOffset } from "./decide.ts";
-import { loadSeqMap } from "./events.ts";
+import { eventScopes, loadSeqMap } from "./events.ts";
 import { listed } from "./idmap.ts";
-import { legacyTime, openSqlite } from "./legacy.ts";
+import { openSqlite } from "./legacy.ts";
 import { READER } from "./map.ts";
 import type { Counts, StepCtx } from "./step.ts";
 
@@ -16,7 +16,6 @@ import type { Counts, StepCtx } from "./step.ts";
 // them live only after legacy ingress is stopped (one consumer per source).
 
 const EVENTS = "data/kernel/events.db";
-const KERNEL = "data/kernel/kernel.db";
 const Reader = z.object({ reader: z.string(), acked: z.number() });
 const Meta = z.object({ v: z.coerce.number() });
 const Pruned = z.object({ pruned_through: z.coerce.bigint() });
@@ -104,20 +103,11 @@ export async function importSourceState(tx: Tx, ws: WorkspaceId, s: SourceState,
   }
 }
 
-const Scope = z.object({ connection: z.string(), resources: z.string().transform((x) => z.union([z.literal("*"), z.array(z.string())]).parse(JSON.parse(x))), at: legacyTime });
-
 /** `event_scopes` (what the owner approved each source to read) → its account's approved scopes, with the account not live. */
 export async function sourceScopes(ctx: StepCtx): Promise<Counts> {
   const { store, ws } = ctx;
   const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
-  const db = openSqlite(ctx.src.root, KERNEL);
-  if (!db) return counts;
-  let rows: z.infer<typeof Scope>[];
-  try {
-    rows = db.rows(Scope, "select connection, resources, at from event_scopes order by connection");
-  } finally {
-    db.close();
-  }
+  const rows = eventScopes(ctx.src.root);
   counts.legacy = rows.length;
   const have = ctx.connections ?? {};
   const missing = rows.filter((r) => !have[r.connection]).map((r) => r.connection);

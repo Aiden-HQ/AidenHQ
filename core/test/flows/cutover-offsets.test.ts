@@ -73,9 +73,9 @@ const evt = (s: Setup, e: Ev) =>
     at: Date.now() - 60_000,
   });
 const reader = (s: Setup, acked: number) => s.mini.insert(EVENTS, "readers", { reader: `module:watcher:${CONN}`, sel: "{}", acked, at: Date.now() });
-const summons = (s: Setup, r: { id: number; message: string; state: string; agent?: string; task?: string; events: object[]; thread?: string; reacted?: number }) =>
+const summons = (s: Setup, r: { id: number; message: string; state: string; agent?: string; task?: string; events: object[]; thread?: string; reacted?: number; resource?: string }) =>
   s.mini.insert(KERNEL, "summons", {
-    id: r.id, connection: CONN, resource: "D1", thread: r.thread ?? null, conv: `legacy-${r.id}`, message: r.message, agent: r.agent ?? "ada", text: "t", state: r.state, task: r.task ?? null,
+    id: r.id, connection: CONN, resource: r.resource ?? "D1", thread: r.thread ?? null, conv: `legacy-${r.id}`, message: r.message, agent: r.agent ?? "ada", text: "t", state: r.state, task: r.task ?? null,
     reacted: r.reacted ?? 1, posted: 1, events: JSON.stringify(r.events), at: Date.now() - 60_000, due: Date.now() - 50_000, entry: null, reply_as: "owner", owner: 1, author: "UOWNER", closed_at: null,
   });
 const tail = async (s: Setup) => {
@@ -304,6 +304,49 @@ describe("cutover offsets", () => {
     expect((await s.w.q("select body from core.comments where task_id = $1", [task])).length).toBe(1);
     const [pending] = await s.w.q("select events from core.summon_claims where state = 'pending'");
     expect(pending.events).toContain("3");
+  });
+
+  test("events outside the approved scope are not imported, and finished summons never recreate pruned lines", async () => {
+    const s = await setup();
+    s.mini.insert(KERNEL, "event_scopes", { connection: CONN, resources: JSON.stringify(["D1"]), at: Date.now() });
+    evt(s, { seq: 1, id: "in", resource: "D1" });
+    evt(s, { seq: 2, id: "out", resource: "C9" });
+    summons(s, { id: 1, message: "old", state: "done", events: [{ id: "old", connection: CONN, resource: "D1", kind: "message" }] });
+    const counts = await eventsTail(s.ctx);
+    expect(counts.dropped).toEqual({ "outside approved scope": 1 });
+    await routingTail(s.ctx);
+    expect((await s.w.q("select source_id from events.log order by position")).map((r) => r.source_id)).toEqual([`${ACCT}/in`]);
+  });
+
+  test("an opening ask that already landed is not posted again, and a finished task takes no follow-up", async () => {
+    const s = await setup();
+    const task = await s.w.task(s.ada, { title: "t" });
+    const closed = await s.w.task(s.ada, { title: "done" });
+    await s.w.q("update core.tasks set status = 'done' where id = $1", [closed]);
+    await s.w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'task', 'pc-open', $2), ($1, 'task', 'pc-done', $3)", [s.w.ws, task, closed]);
+    evt(s, { seq: 1, id: "m1", held: true, owner: true });
+    evt(s, { seq: 2, id: "m2", held: true, owner: true, resource: "D2" });
+    summons(s, { id: 1, message: "m1", state: "claimed", task: "pc-open", reacted: 0, events: [{ id: "m1", connection: CONN, resource: "D1", kind: "message" }] });
+    summons(s, { id: 2, message: "m2", state: "filed", task: "pc-done", resource: "D2", events: [{ id: "m2", connection: CONN, resource: "D2", kind: "message" }] });
+    s.mini.exec(KERNEL, "update summons set posted = 1 where id = 1");
+    s.mini.insert(KERNEL, "summon_lines", { id: 1, connection: CONN, conv: "legacy-2", owner: 0, author: "U9", text: "too late", event: JSON.stringify({ id: "m5", connection: CONN, resource: "D2", kind: "message" }), state: "pending", at: Date.now() });
+    await tail(s);
+    expect((await s.w.q("select events from core.summon_claims where state = 'pending'"))[0].events).toEqual([]);
+    expect((await s.w.q("select 1 from core.comments where task_id = $1", [closed])).length).toBe(0);
+    expect((await s.w.q("select route from core.event_routes r join events.log l on l.position = r.position where l.source like 'release:%'")).map((r) => r.route)).toEqual(["released"]);
+  });
+
+  test("a hand-back no refused claim lists keeps its sender through its conversation's claim", async () => {
+    const s = await setup();
+    const task = await s.w.task(s.ada, { title: "t" });
+    await s.w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'task', 'pc-open', $2)", [s.w.ws, task]);
+    evt(s, { seq: 1, id: "m1", held: true, owner: true });
+    evt(s, { seq: 2, id: "m9", held: true, owner: true });
+    evt(s, { seq: 3, id: "m9", release: "reoffer" });
+    summons(s, { id: 1, message: "m1", state: "filed", task: "pc-open", events: [{ id: "m1", connection: CONN, resource: "D1", kind: "message" }] });
+    await tail(s);
+    const [copy] = await s.w.q("select position from events.log where source = $1", [`release:${CONN}`]);
+    expect((await s.w.q("select copy_position from core.summon_releases")).map((r) => r.copy_position)).toEqual([copy.position]);
   });
 
   test("an unrestricted scope carries as an account with no approved list", async () => {
