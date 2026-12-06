@@ -181,6 +181,29 @@ describe("Home", () => {
     expect(post(sent, "/api/tasks/t2/comments")[0]?.body).toEqual({ body: "Last week" });
   });
 
+  it("shows a follow-up question on an answered task again, with its own form", async () => {
+    let asked = base;
+    const { el } = await mount(undefined, () => asked);
+    await act(async () => el.querySelector<HTMLElement>("#need-answer-t2 .ui-digest-open")!.click());
+    await settle();
+    const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
+    const input = drawer.querySelector<HTMLInputElement>("input.q-own")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Last week");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Send answer")!.click());
+    await settle();
+    expect(el.querySelector("#need-answer-t2")?.textContent).toContain("Sent: Last week");
+    // Rhea asks again on the same task: a newer wait.
+    asked = { ...base, needs: { ...base.needs, rows: base.needs.rows.map((r) => (r.kind === "answer" ? { ...r, since: "2026-12-07T08:05:00Z", question: { text: "Which day?", untrusted: true } } : r)) } };
+    await act(async () => void (await load(QUERIES.home.key, QUERIES.home.fetch, QUERIES.home.persist, true)));
+    await settle();
+    const row = el.querySelector("#need-answer-t2")!;
+    expect(row.textContent).not.toContain("Sent: Last week");
+    expect(row.textContent).toContain("Which day?");
+  });
+
   it("marks Home seen once with the position, and refetches keep the visit's window", async () => {
     let calls = 0;
     const { el, sent } = await mount(undefined, () => (++calls === 1 ? base : { ...base, since: { ...base.since, items: [] } }));

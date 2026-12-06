@@ -87,6 +87,15 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
     for (const [k, id] of t) if (!receipts.has(k)) (clearTimeout(id), t.delete(k), setLeaving((s) => new Set([...s].filter((x) => x !== k))), setGone((s) => new Set([...s].filter((x) => x !== k))));
   }, [receipts]);
   useEffect(() => () => timers.current.forEach(clearTimeout), []);
+  // A receipt answers one wait: when the kernel lists the row again from a newer one (a follow-up question on the same task),
+  // the receipt goes, so the new wait shows and can be answered.
+  useEffect(() => {
+    const listed = data?.needs.rows ?? [];
+    setReceipts((m) => {
+      const newer = [...m].filter(([k, r]) => listed.some((n) => needKey(n) === k && n.since > r.row.since));
+      return newer.length ? new Map([...m].filter(([k]) => !newer.some(([x]) => x === k))) : m;
+    });
+  }, [data?.needs.rows]);
   // A row with a receipt stays for the visit after a refetch leaves it out (answered, decided), with its receipt (so its open
   // drawer keeps it); one row per kind and id, newest first.
   const rows = useMemo(() => {
