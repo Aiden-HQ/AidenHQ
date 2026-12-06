@@ -90,6 +90,7 @@ async function setup(o: { frameMs?: number } = {}) {
     writes: x.core.writes,
     ws: x.ws,
     settingOf: (ws, k) => x.core.view.get(ws, k),
+    login: (tx, ws) => x.core.settings.login(tx, ws),
     secret: (n) => `${n}-test-secret-0123456789abcdef0123456789`,
     signin: NO_SIGNIN,
     routes,

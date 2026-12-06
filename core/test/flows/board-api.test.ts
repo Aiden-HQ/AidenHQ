@@ -81,9 +81,10 @@ test("needs you holds asks, cards, people waiting and failed work, newest first,
   expect(home.body).toMatchObject({ waiting: { total: 1 }, greeting: { needs: 4 } });
 
   // A snooze hides one row until its time.
-  await x.q("insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, now() + interval '1 hour')", [x.ws, x.ownerId, `task:${ask}`]);
+  const waitingId = z.object({ id: z.string() }).parse(waitingOn.body).id;
+  for (const ref of [`task:${ask}`, `task:${waitingId}`]) await x.q("insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, now() + interval '1 hour')", [x.ws, x.ownerId, ref]);
   const after = await x.call("GET", "/api/home");
-  expect(after.body).toMatchObject({ needs: { total: 3 } });
+  expect(after.body).toMatchObject({ needs: { total: 3 }, waiting: { total: 0, rows: [] } });
 });
 
 test("since clamps to retention", async () => {
@@ -172,6 +173,27 @@ test("settings: read, undo and history, and a page may touch only its own keys",
   const outside = await x.call("POST", "/api/settings", { input: { page: "costs", changes: [{ subject: { kind: "setting", key: "task_usd" }, value: 5, base: 0 }] } });
   expect(outside).toMatchObject({ status: 422, body: { code: "outside_page" } });
   expect((await x.call("POST", "/api/settings", { input: { page: "nope", changes: [{ subject: { kind: "setting", key: "task_usd" }, value: 5, base: 0 }] } })).body).toMatchObject({ code: "unknown_page" });
+});
+
+test("a conditional setting reads active once its condition holds", async () => {
+  const x = await open();
+  const active = async () => {
+    const r = await x.call("GET", "/api/settings", { input: { scope: "core" } });
+    return z.object({ rows: z.array(z.object({ key: z.string(), active: z.boolean() })) }).parse(r.body).rows.find((row) => row.key === "setting:oidc_issuer")?.active;
+  };
+  expect(await active()).toBe(false);
+  expect((await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "login" }, value: "oidc", base: 0 }] } })).status).toBe(200);
+  expect(await active()).toBe(true);
+});
+
+test("today's cost is the owner's ledger day, compared with the day before", async () => {
+  const x = await open();
+  // Charged an hour ago but stamped on yesterday's ledger day (just before the owner's midnight): not today's.
+  const today = new Date().toISOString().slice(0, 10);
+  await x.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd, at, day) values ($1, 'k1', 's', 'settled', 2, now() - interval '1 hour', $2::date - 1)", [x.ws, today]);
+  await x.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd, day) values ($1, 'k2', 's', 'settled', 0.5, $2::date)", [x.ws, today]);
+  const costs = await x.call("GET", "/api/costs");
+  expect(costs.body).toMatchObject({ overview: { today: { usd: 0.5, calls: 1, prev: 2 } } });
 });
 
 test("Run now is idempotent per click", async () => {
@@ -306,6 +328,24 @@ test("the owner decides a card and resolves an unknown delivery from the Board",
   expect((await x.call("POST", "/api/writes/:id/resolve", { params: { id: write }, input: { outcome: "failed" } })).body).toMatchObject({ code: "not_unknown" });
 });
 
+test("a write the reviewer rejected is explained as refused, with its reason", async () => {
+  const x = await open({ executor: { execute: async () => ({ outcome: "delivered", result: {} }) }, review: async () => ({ decision: "reject", reason: "it deletes the inbox" }) });
+  const agent = await x.agent("mailer");
+  await x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'destructive')", [x.ws]);
+  await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [x.ws, agent]);
+  x.bodies.set(agent, async (a: AttemptCtx) => {
+    await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello" } });
+    return {};
+  });
+  const task = await x.task(agent, { title: "Send the note" });
+  const write = (await until("a refused write", async () => (await x.q("select id from core.writes where task_id = $1 and state = 'refused'", [task]))[0])).id;
+  const r = await x.call("GET", "/api/writes/:id", { params: { id: write } });
+  const e = z.object({ decider: z.object({ kind: z.string() }), path: z.array(z.string()), review: z.object({ note: z.string() }).nullable() }).parse(r.body);
+  expect(e.path.some((p) => /approved/.test(p))).toBe(false);
+  expect(e.decider.kind).toBe("none");
+  expect(e.review?.note).toBe("it deletes the inbox");
+});
+
 test("an unknown delivery is resolved from the Board", async () => {
   const { x, task, decision } = await cardWorld({ execute: async () => ({ outcome: "unknown", why: "timed out after sending" }) });
   await x.call("POST", "/api/decisions/:id/decide", { params: { id: decision.id }, input: { digest: decision.digest, decision: "approve" } });
@@ -418,13 +458,15 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
   const b = await made("Offsite plan");
   const row = async (id: string) => (await x.q("select bucket, priority, labels, merged_into, status from core.tasks where id = $1", [id]))[0];
 
-  // Plan answers what it replaced, and planning with that is Undo.
+  // Plan answers what it replaced, and planning with that is Undo, back to the day it entered its bucket.
+  await x.q("update core.tasks set bucket_since = '2026-12-01' where id = $1", [a]);
   const planned = await x.call("POST", "/api/tasks/:id/plan", { params: { id: a }, input: { bucket: "today", priority: "high", labels: ["ops"] } });
   expect(planned).toMatchObject({ status: 200, body: { undo: { bucket: "triage", priority: "none", labels: [] } } });
   expect(await row(a)).toMatchObject({ bucket: "today", priority: "high", labels: ["ops"] });
-  const undo = z.object({ undo: z.object({ bucket: z.string(), priority: z.string(), labels: z.array(z.string()), planOn: z.string().nullable(), rank: z.number().nullable() }) }).parse(planned.body).undo;
+  const undo = z.object({ undo: z.object({ bucket: z.string(), priority: z.string(), labels: z.array(z.string()), planOn: z.string().nullable(), rank: z.number().nullable(), since: z.string().nullable() }) }).parse(planned.body).undo;
   expect((await x.call("POST", "/api/tasks/:id/plan", { params: { id: a }, input: undo })).status).toBe(200);
   expect(await row(a)).toMatchObject({ bucket: "triage", priority: "none", labels: [] });
+  expect((await x.q("select bucket_since::text as since from core.tasks where id = $1", [a]))[0].since).toBe("2026-12-01");
   expect((await x.call("POST", "/api/tasks/:id/plan", { params: { id: randomUUID() }, input: { bucket: "today" } })).status).toBe(404);
 
   // Merge moves the thread and closes the from task as merged.

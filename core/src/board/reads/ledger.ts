@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { WorkspaceId } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { CostLedger } from "../contract.ts";
-import { Day, iso, Num } from "./common.ts";
+import { Day, dayIn, iso, Num, validZone } from "./common.ts";
 import { spendNow } from "./tasks.ts";
 
 const USD = "case when s.status = 'reserved' then s.reserved_usd else s.cost_usd end";
@@ -13,13 +13,16 @@ const M = z.object({ usd: Num, calls: Num, input: Num, cached: Num, output: Num 
 /** Billed spend by day, model, agent and feature (the spend row's component; agent calls are the `agents` feature). */
 export async function costLedger(tx: Tx, ws: WorkspaceId, o: { now: Date; days: number; limits: { dayUsd: number; monthUsd: number; timezone?: string } | undefined; tz: string }): Promise<CostLedger> {
   const from = new Date(o.now.getTime() - o.days * Day);
+  // Today is the ledger day, stamped in the zone the daily cap resets in, so the total and its cap agree.
+  const zone = validZone(o.limits?.timezone) ? o.limits.timezone : validZone(o.tz) ? o.tz : "UTC";
+  const today = dayIn(zone, o.now);
   const base = "from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id left join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where s.workspace_id = $1 and s.at >= $2 and s.status <> 'reserved'";
   const one = async (sql: string, p: unknown[]) => (await tx.query(sql, p)).rows;
   const totals = M.parse((await one(`select ${METRICS} ${base}`, [ws, from]))[0]);
   const models = await one(`select coalesce(s.model, 'unknown') as model, ${METRICS} ${base} group by 1 order by usd desc`, [ws, from]);
   const agents = await one(
-    `select g.id as agent_id, g.name, g.model, ${METRICS}, coalesce(sum(${USD}) filter (where s.at >= $3), 0) as today ${base} and g.id is not null group by g.id, g.name, g.model order by usd desc`,
-    [ws, from, new Date(o.now.getTime() - Day)],
+    `select g.id as agent_id, g.name, g.model, ${METRICS}, coalesce(sum(${USD}) filter (where s.day = $3::date), 0) as today ${base} and g.id is not null group by g.id, g.name, g.model order by usd desc`,
+    [ws, from, today],
   );
   const features = await one(`select coalesce(s.component, 'agents') as feature, ${METRICS} ${base} group by 1 order by usd desc`, [ws, from]);
   const series = await one(`select to_char(s.day, 'YYYY-MM-DD') as t, coalesce(s.model, 'unknown') as model, coalesce(sum(${USD}), 0) as usd, count(*) as calls ${base} group by 1, 2 order by 1, 2`, [ws, from]);
@@ -29,13 +32,20 @@ export async function costLedger(tx: Tx, ws: WorkspaceId, o: { now: Date; days: 
     const c = z.object({ usd: Num, calls: Num }).parse(cur[0]);
     return { ...c, prev: Num.parse(prev[0]?.usd) };
   };
-  const today = await period(1);
+  const day = async () => {
+    const r = await one(
+      `select coalesce(sum(${USD}) filter (where s.day = $2::date), 0) as usd, count(*) filter (where s.day = $2::date) as calls, coalesce(sum(${USD}) filter (where s.day = $2::date - 1), 0) as prev
+       from core.spend s where s.workspace_id = $1 and s.day >= $2::date - 1 and s.status <> 'reserved'`,
+      [ws, today],
+    );
+    return z.object({ usd: Num, calls: Num, prev: Num }).parse(r[0]);
+  };
   const metrics = (r: unknown) => M.parse(r);
   return {
     from: iso(from),
     to: iso(o.now),
     overview: {
-      today,
+      today: await day(),
       week: await period(7),
       month: await period(30),
       limits: o.limits ? await spendNow(tx, o.limits) : null,

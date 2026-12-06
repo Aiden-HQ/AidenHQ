@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { read } from "../events/index.ts";
+import type { Identity } from "../identity/index.ts";
 import { TaskId, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { type RawRoute } from "./route.ts";
@@ -27,13 +28,16 @@ export function boardEventOf(kind: string, task?: string | null, chatTasks?: Rea
 }
 
 type Sink = { send(chunk: string): void; end(): void };
+// Asked before each ping: false (the session was revoked or expired) ends the stream.
+type Alive = () => Promise<boolean>;
 type Hub = {
-  stream(req: Request, ws: WorkspaceId, lastId?: bigint): Response;
-  taskStream(req: Request, ws: WorkspaceId, task: TaskId, bus: StreamBus): Response;
+  stream(req: Request, ws: WorkspaceId, alive: Alive, lastId?: bigint): Response;
+  taskStream(req: Request, ws: WorkspaceId, task: TaskId, live: { bus: StreamBus; alive: Alive }): Response;
   ready: Promise<void>;
   close(): Promise<void>;
 };
-type Room = { head: bigint | undefined; sinks: Set<Sink>; chain: Promise<void> };
+// `joining`: streams between finding the room and adding their sink, so the last leaver never detaches it under them.
+type Room = { head: bigint | undefined; sinks: Set<Sink>; chain: Promise<void>; joining: number };
 
 const PAGE = 500;
 const enc = new TextEncoder();
@@ -41,7 +45,8 @@ const frame = (event: string, data: unknown, id?: bigint) => `${id === undefined
 const HEADERS = { "content-type": "text/event-stream", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" };
 const Pos = z.coerce.bigint();
 
-function sse(req: Request, open: (sink: Sink) => (() => void) | Promise<() => void>, pingMs: number, track: (s: Sink) => () => void): Response {
+function sse(req: Request, open: (sink: Sink) => (() => void) | Promise<() => void>, o: { pingMs: number; track: (s: Sink) => () => void; alive: Alive }): Response {
+  const { pingMs, track, alive } = o;
   let release: (() => void) | undefined;
   let done = false;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -63,7 +68,14 @@ function sse(req: Request, open: (sink: Sink) => (() => void) | Promise<() => vo
   const body = new ReadableStream<Uint8Array>({
     async start(c) {
       ctl = c;
-      timer = setInterval(() => sink.send(frame("ping", {})), pingMs);
+      let checking = false;
+      timer = setInterval(() => {
+        if (checking) return;
+        checking = true;
+        alive()
+          .then((ok) => (ok ? sink.send(frame("ping", {})) : finish()), finish)
+          .finally(() => (checking = false));
+      }, pingMs);
       const untrack = track(sink);
       req.signal.addEventListener("abort", finish);
       try {
@@ -103,8 +115,12 @@ export function startHub(store: Store, o: { pingMs?: number } = {}): Hub {
     const { rows } = await tx.query("select position from events.heads where workspace_id = $1", [ws]);
     return rows[0] ? Pos.parse(rows[0].position) : 0n;
   });
+  // Only a position's last frame carries its id, so a stream cut mid-position replays the whole position on reconnect.
   const frames = (rows: Awaited<ReturnType<typeof batch>>["rows"], chatTasks: ReadonlySet<string>) =>
-    rows.flatMap((e) => boardEventOf(e.kind, e.taskId, chatTasks).map((n) => frame(n, e.taskId ? { task: e.taskId } : {}, e.position)));
+    rows.flatMap((e) => {
+      const names = boardEventOf(e.kind, e.taskId, chatTasks);
+      return names.map((n, i) => frame(n, e.taskId ? { task: e.taskId } : {}, i === names.length - 1 ? e.position : undefined));
+    });
 
   // Reads past the room's head and fans out; a room is advanced only here, in its own chain.
   const advance = async (ws: WorkspaceId, room: Room): Promise<bigint> => {
@@ -137,40 +153,49 @@ export function startHub(store: Store, o: { pingMs?: number } = {}): Hub {
     await listening;
     let room = rooms.get(ws);
     if (!room) {
-      room = { head: undefined, sinks: new Set(), chain: Promise.resolve() };
+      room = { head: undefined, sinks: new Set(), chain: Promise.resolve(), joining: 0 };
       rooms.set(ws, room);
     }
     const r = room;
-    await serial(r, async () => {
-      const head = await advance(ws, r);
-      if (lastId !== undefined) {
-        if (lastId > head) sink.send(frame("reset", {}));
-        else {
-          let after = lastId;
-          for (;;) {
-            const p = await batch(ws, after);
-            if (p.gap) { sink.send(frame("reset", {})); after = p.prunedThrough; continue; }
-            const rows = p.rows.filter((e) => e.position <= head);
-            const text = frames(rows, p.chatTasks).join("");
-            if (text) sink.send(text);
-            if (p.rows.length < PAGE || rows.length < p.rows.length) break;
-            after = rows.at(-1)?.position ?? after;
+    const leave = () => {
+      if (!r.sinks.size && !r.joining && rooms.get(ws) === r) rooms.delete(ws);
+    };
+    r.joining++;
+    try {
+      await serial(r, async () => {
+        const head = await advance(ws, r);
+        if (lastId !== undefined) {
+          if (lastId > head) sink.send(frame("reset", {}));
+          else {
+            let after = lastId;
+            for (;;) {
+              const p = await batch(ws, after);
+              if (p.gap) { sink.send(frame("reset", {})); after = p.prunedThrough; continue; }
+              const rows = p.rows.filter((e) => e.position <= head);
+              const text = frames(rows, p.chatTasks).join("");
+              if (text) sink.send(text);
+              if (p.rows.length < PAGE || rows.length < p.rows.length) break;
+              after = rows.at(-1)?.position ?? after;
+            }
           }
         }
-      }
-      r.sinks.add(sink);
-    });
+        r.sinks.add(sink);
+      });
+    } finally {
+      r.joining--;
+      leave();
+    }
     return () => {
       r.sinks.delete(sink);
-      if (!r.sinks.size && rooms.get(ws) === r) rooms.delete(ws);
+      leave();
     };
   };
 
   return {
     ready: listening.then(() => undefined),
-    stream: (req, ws, lastId) => sse(req, (sink) => join(ws, sink, lastId), pingMs, track),
-    taskStream: (req, ws, task, bus) =>
-      sse(req, (sink) => bus.subscribe(ws, task, (e) => sink.send("done" in e ? frame("done", { attempt: e.attempt }) : frame("delta", { attempt: e.attempt, delta: e.delta }))), pingMs, track),
+    stream: (req, ws, alive, lastId) => sse(req, (sink) => join(ws, sink, lastId), { pingMs, track, alive }),
+    taskStream: (req, ws, task, { bus, alive }) =>
+      sse(req, (sink) => bus.subscribe(ws, task, (e) => sink.send("done" in e ? frame("done", { attempt: e.attempt }) : frame("delta", { attempt: e.attempt, delta: e.delta }))), { pingMs, track, alive }),
     async close() {
       for (const s of [...all]) s.end();
       rooms.clear();
@@ -185,10 +210,14 @@ const lastEventId = (req: Request): bigint | undefined => {
   return p && p.success ? p.data : undefined;
 };
 
-/** `GET /api/events` and `GET /api/tasks/:id/stream`; the HTTP gate has already checked the session. */
-export function sseRoutes(store: Store, hub: Hub, bus: StreamBus): RawRoute[] {
+/** `GET /api/events` and `GET /api/tasks/:id/stream`: the HTTP gate checks the session at open, each ping after. */
+export function sseRoutes(store: Store, hub: Hub, bus: StreamBus, identity: Pick<Identity, "session">): RawRoute[] {
+  const aliveFor = (req: Request, ws: WorkspaceId): Alive => async () => {
+    const s = await identity.session(req.headers.get("cookie") ?? "");
+    return s?.role === "owner" && s.workspace === ws;
+  };
   return [
-    { method: "GET", path: "/api/events", auth: "session", raw: async (req, ctx) => hub.stream(req, ctx.ws, lastEventId(req)) },
+    { method: "GET", path: "/api/events", auth: "session", raw: async (req, ctx) => hub.stream(req, ctx.ws, aliveFor(req, ctx.ws), lastEventId(req)) },
     {
       method: "GET",
       path: "/api/tasks/:id/stream",
@@ -197,7 +226,7 @@ export function sseRoutes(store: Store, hub: Hub, bus: StreamBus): RawRoute[] {
         const task = TaskId.safeParse(ctx.params.id);
         const found = task.success && (await store.pool.query("select 1 from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, task.data])).rowCount;
         if (!task.success || !found) return Response.json({ code: "not_found", why: "no such task" }, { status: 404 });
-        return hub.taskStream(req, ctx.ws, task.data, bus);
+        return hub.taskStream(req, ctx.ws, task.data, { bus, alive: aliveFor(req, ctx.ws) });
       },
     },
   ];

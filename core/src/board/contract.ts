@@ -9,7 +9,9 @@ export { RefusalBody } from "./route.ts";
 
 export const Login = z.enum(["password", "oidc"]);
 export const SignInOptions = z.object({ login: Login, issuer: z.string().nullable() });
-export const SignInInput = z.object({ email: z.string().max(320), password: z.string().max(1024), totp: z.string().regex(/^\d{6}$/) });
+const Credentials = z.object({ email: z.string().max(320), password: z.string().max(1024) });
+// The second step: the authenticator's code, or one of the owner's single-use backup codes.
+export const SignInInput = z.union([Credentials.extend({ totp: z.string().regex(/^\d{6}$/) }), Credentials.extend({ backupCode: z.string().min(1).max(64) })]);
 export const SessionView = z.object({ user: z.string(), name: z.string(), role: z.enum(["owner", "member"]), ready: z.boolean(), login: Login });
 export const SessionRow = z.object({ id: z.string(), created: z.string(), seen: z.string(), expires: z.string(), agent: z.string().nullable() });
 export const Sessions = z.object({ sessions: z.array(SessionRow) });
@@ -38,9 +40,11 @@ export const TaskPlan = z.object({
   rank: z.number().nullable().optional(),
   labels: z.array(z.string().max(60)).max(20).optional(),
   priority: Priority.optional(),
+  // The day a moved task entered its bucket: only Undo sends it, so a task returned to Today keeps its carried-over count.
+  since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
 });
 // The values `plan` replaced: Undo is one more plan with them.
-export const Planned = z.object({ undo: z.object({ bucket: Bucket.nullable(), planOn: z.string().nullable(), rank: z.number().nullable(), labels: z.array(z.string()), priority: Priority }) });
+export const Planned = z.object({ undo: z.object({ bucket: Bucket.nullable(), planOn: z.string().nullable(), rank: z.number().nullable(), labels: z.array(z.string()), priority: Priority, since: z.string().nullable() }) });
 export const TaskMerge = z.object({ into: z.uuid() });
 
 // --- Home (Task 7) ---

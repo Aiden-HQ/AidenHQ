@@ -222,20 +222,28 @@ export function createModels(o: ModelsOptions): Models {
     },
     async embed(texts, x) {
       const p = o.providers.find((q) => q.embed);
-      if (!p?.embed) throw new ModelError("refused", "no installed provider serves embeddings");
+      if (!p?.embed) throw new ModelError("refused", "no installed provider serves embeddings", undefined, true);
       const signal = AbortSignal.any([AbortSignal.timeout(EMBED_TIMEOUT_MS), ...(x.signal ? [x.signal] : [])]);
       try {
-        const res = await p.embed(EMBEDDING_MODEL, texts, { signal });
+        let res: Response;
+        try {
+          res = await p.embed(EMBEDDING_MODEL, texts, { signal });
+        } catch (e) {
+          // As for a turn: only a refused connection proves nothing reached the vendor.
+          throw new ModelError("transient", `the embedding call failed: ${String(e instanceof Error ? e.message : e).slice(0, 300)}`, undefined, !signal.aborted && unconnected(e));
+        }
         if (!res.ok) {
-          const c = p.classify(res.status, await res.text().catch(() => ""));
-          throw new ModelError(c.kind, c.message, c.resetAt);
+          const text = await res.text().catch(() => "");
+          const c = p.classify(res.status, text);
+          throw new ModelError(c.kind, c.message, c.resetAt, !GENERATION.test(res.headers.get("x-generation-id") ?? "") && !envelopeId(text));
         }
         const body = Embedded.parse(await res.json());
         if (body.data.length !== texts.length) throw new ModelError("refused", "the embedding answer had the wrong number of vectors");
-        const tokens = body.usage?.prompt_tokens ?? 0;
-        const costUsd = body.usage?.cost ?? (tokens * EMBEDDING_USD_PER_M) / 1e6;
+        const tokens = body.usage?.prompt_tokens;
+        // No usage reported means the cost is unknown: the reservation's estimate stands, never a zero.
+        const costUsd = body.usage?.cost ?? (tokens === undefined ? undefined : (tokens * EMBEDDING_USD_PER_M) / 1e6);
         const vectors = [...body.data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0)).map((d) => d.embedding);
-        return { vectors, receipt: { model: body.model ?? EMBEDDING_MODEL, tokens: { input: tokens, cached: 0, output: 0 }, costUsd, ...(body.id ? { generationId: body.id } : {}) } };
+        return { vectors, receipt: { model: body.model ?? EMBEDDING_MODEL, tokens: { input: tokens ?? 0, cached: 0, output: 0 }, ...(costUsd === undefined ? {} : { costUsd }), ...(body.id ? { generationId: body.id } : {}) } };
       } catch (e) {
         o.log("embedding call failed", { effectKey: x.effectKey, err: String(e instanceof Error ? e.message : e).slice(0, 200) });
         if (e instanceof ModelError) throw e;

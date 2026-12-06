@@ -36,7 +36,7 @@ async function setup(o: Setup = {}) {
   const routes = boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work: { engine: w.core.engine, now, attests: () => false }, ...(o.board ? { ports: o.board } : {}) });
   let base = "";
   const mcp = ownerMcp({ store: w.core.store, routes, settings: w.core.settings, origin: () => base, ...(o.ports ? { ports: o.ports } : {}) });
-  const http = boardHttp({ store: w.core.store, identity: w.core.identity, writes: w.core.writes, ws: w.ws, settingOf: (ws, k) => w.core.view.get(ws, k), secret: vault, signin: NO_SIGNIN, routes: [...routes, ...mcp.routes], listen: { port: 0, hostname: "127.0.0.1" } });
+  const http = boardHttp({ store: w.core.store, identity: w.core.identity, writes: w.core.writes, ws: w.ws, settingOf: (ws, k) => w.core.view.get(ws, k), login: (tx, ws) => w.core.settings.login(tx, ws), secret: vault, signin: NO_SIGNIN, routes: [...routes, ...mcp.routes], listen: { port: 0, hostname: "127.0.0.1" } });
   cleanups.push(async () => http.stop());
   base = http.url.origin;
   const at = (path: string, init: RequestInit = {}) => fetch(`${base}${path}`, { redirect: "manual", ...init });

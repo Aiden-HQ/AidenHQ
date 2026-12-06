@@ -34,11 +34,13 @@ const SELECT = `select w.id, w.state, w.connection, w.tool, w.created_at, w.outc
   left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id`;
 
 // Who made the call: code for a write that ran at once, the AI reviewer for a reviewed one, the owner for a decided one.
+// A write refused with no owner decision names no one: the row can't tell the reviewer's rejection from a policy recheck.
 function decider(r: Row): "code" | "reviewer" | "owner" | null {
   if (r.d_state === "approved" || r.d_state === "rejected") return "owner";
-  if (r.d_state) return null;
+  if (r.d_state || r.state === "refused") return null;
   return r.rules?.review === "destructive" ? "reviewer" : "code";
 }
+const PAST_GATE = new Set(["sending", "delivered", "failed", "unknown"]);
 
 function outcomeText(r: Row): string | null {
   switch (r.state) {
@@ -96,7 +98,10 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string): Promise<Expl
   const asked = r.task_id ? await tx.query("select body, created_authority, created_by->>'kind' as by_kind from core.tasks where workspace_id = $1 and id = $2", [ws, r.task_id]) : undefined;
   const path = [`${r.agent_name ?? "An agent"} asked to ${r.tool} on ${r.connection}`];
   if (who === "code") path.push("It ran at once: nothing about it needs a person");
-  if (who === "reviewer") path.push("The AI reviewer read it and approved it");
+  if (who === "reviewer" && PAST_GATE.has(r.state)) path.push("The AI reviewer read it and approved it");
+  if (who === "reviewer" && r.state === "intent") path.push("The AI reviewer is reading it");
+  const refusedWhy = r.state === "refused" && !r.d_state ? z.string().optional().catch(undefined).parse(r.outcome) : undefined;
+  if (r.state === "refused" && !r.d_state) path.push("It was refused before it ran");
   if (r.d_state === "pending") path.push("It waits for you");
   if (r.d_state === "approved" || r.d_state === "rejected") path.push(`You ${r.d_state === "approved" ? "approved" : "rejected"} it${r.d_via ? ` (${r.d_via})` : ""}`);
   if (row.outcome) path.push(row.outcome);
@@ -106,7 +111,7 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string): Promise<Expl
     sentence: `${r.agent_name ?? "An agent"} wants to ${r.tool} on ${r.connection}`,
     decider: { kind: r.d_state === "pending" ? "pending-owner" : (who ?? "none"), words: who === "owner" ? "You" : who === "reviewer" ? "The AI reviewer" : who === "code" ? "Code, with no review" : r.d_state === "pending" ? "You, when you decide" : "No one" },
     path,
-    review: note.success && note.data.reason ? { note: note.data.reason } : null,
+    review: refusedWhy ? { note: refusedWhy } : note.success && note.data.reason ? { note: note.data.reason } : null,
     ownerReason: r.d_reason,
     asked: text.success && text.data.body ? fence(text.data.body.slice(0, 2000), !(text.data.by_kind === "user" && text.data.created_authority === "owner")) : null,
     request: { connection: r.connection, tool: r.tool, args: fence(JSON.stringify(r.args, null, 2)?.slice(0, 4000) ?? "null", r.origin?.kind !== "owner") },

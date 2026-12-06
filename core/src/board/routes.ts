@@ -211,6 +211,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
             ...(i.rank !== undefined ? { rank: i.rank } : {}),
             ...(i.labels ? { labels: i.labels } : {}),
             ...(i.priority ? { priority: i.priority } : {}),
+            ...(i.since !== undefined ? { since: i.since } : {}),
           };
           return plan(w(tx, ctx.ws), t.id, b, o.by);
         }),

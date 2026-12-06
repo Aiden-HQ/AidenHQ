@@ -17,7 +17,8 @@ type OidcDeps = {
   // Read on every start and callback: the settings live, the vault's `oidc_client_secret` and `relay_key`.
   settings(): OidcSettings | undefined;
   secret(name: "oidc_client_secret" | "relay_key"): string;
-  signIn(who: { issuer: string; subject: string }): Promise<{ cookie: string } | Refusal>;
+  // `mfa`: whether the ID token records a second factor, for a recheck against the policy at issue.
+  signIn(who: { issuer: string; subject: string; mfa: boolean }): Promise<{ cookie: string } | Refusal>;
   now?(): number;
   // openid-client request options (tests only: the in-test issuer speaks http).
   execute?: client.DiscoveryRequestOptions["execute"];
@@ -126,8 +127,9 @@ export function createOidc(o: OidcDeps) {
       const claims = Claims.safeParse(raw);
       // openid-client checked the issuer against the provider's metadata; the pair is checked against the settings, exactly.
       if (!claims.success || claims.data.iss !== r.s.issuer || claims.data.sub !== r.s.ownerSubject) return no(403, "forbidden", "this account can't sign in here");
-      if (r.s.requireMfa && !secondFactor(claims.data.amr, claims.data.acr)) return no(403, "forbidden", "sign-in needs a second factor: this provider didn't record one for this session");
-      const made = await o.signIn({ issuer: r.s.issuer, subject: claims.data.sub });
+      const mfa = secondFactor(claims.data.amr, claims.data.acr);
+      if (r.s.requireMfa && !mfa) return no(403, "forbidden", "sign-in needs a second factor: this provider didn't record one for this session");
+      const made = await o.signIn({ issuer: r.s.issuer, subject: claims.data.sub, mfa });
       if ("kind" in made) return no(403, "forbidden", "this account can't sign in here");
       return { cookie: made.cookie, next: attempt.data.next };
     },
@@ -137,8 +139,11 @@ export function createOidc(o: OidcDeps) {
 }
 export type Oidc = ReturnType<typeof createOidc>;
 
-// `amr` values meaning "a password was one of the methods" (RFC 8176 `pwd`); anything beside it is a further method.
+// `amr` values meaning "a password was one of the methods" (RFC 8176 `pwd`).
 const PASSWORD_AMR = new Set(["pwd", "password"]);
+// RFC 8176 methods that are a factor independent of a password (possession or inherence). `rba`, `kba`, `pin`, `geo`,
+// `user`, `wia` and `mca` prove no second factor.
+const FACTOR_AMR = new Set(["otp", "totp", "sms", "tel", "hwk", "swk", "sc", "pop", "fpt", "face", "iris", "retina", "vbm"]);
 // Assurance levels that establish MFA: RFC 8176/OIDC, NIST AAL, Okta's LoA. An unknown value is no proof (Okta's
 // `urn:okta:loa:1fa:*` is one factor).
 const MFA_ACR: RegExp[] = [
@@ -149,12 +154,11 @@ const MFA_ACR: RegExp[] = [
   /^https?:\/\/schemas\.openid\.net\/acr\/mfa$/i,
   /^aal[23]$/i,
 ];
-// Only a positive claim counts: `mfa`, a password plus another method, or a known multi-factor `acr`. A lone
-// passwordless method is one factor.
+// Only a positive claim counts: `mfa`, a password plus an independent factor, or a known multi-factor `acr`.
 function secondFactor(amr: unknown, acr: unknown): boolean {
   const methods = (Array.isArray(amr) ? amr : typeof amr === "string" ? [amr] : []).filter((m): m is string => typeof m === "string").map((m) => m.toLowerCase());
   if (methods.includes("mfa")) return true;
-  if (methods.some((m) => PASSWORD_AMR.has(m)) && methods.some((m) => !PASSWORD_AMR.has(m))) return true;
+  if (methods.some((m) => PASSWORD_AMR.has(m)) && methods.some((m) => FACTOR_AMR.has(m))) return true;
   const levels: unknown[] = Array.isArray(acr) ? acr : acr === undefined || acr === null ? [] : [acr];
   return levels.some((a) => (typeof a === "string" && MFA_ACR.some((re) => re.test(a))) || (typeof a === "number" && a >= 2));
 }

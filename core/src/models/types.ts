@@ -45,11 +45,14 @@ export type ModelErrorKind = z.infer<typeof ModelErrorKind>;
 export class ModelError extends Error {
   readonly kind: ModelErrorKind;
   readonly resetAt: string | undefined;
-  constructor(kind: ModelErrorKind, message: string, resetAt?: string) {
+  // Proven never to have reached the vendor (no provider, a refused connection, a refusal with no generation), so it cost nothing.
+  readonly unsent: boolean;
+  constructor(kind: ModelErrorKind, message: string, resetAt?: string, unsent = false) {
     super(message);
     this.name = "ModelError";
     this.kind = kind;
     this.resetAt = resetAt;
+    this.unsent = unsent;
   }
 }
 
