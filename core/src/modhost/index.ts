@@ -292,7 +292,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         return entries.length ? entries.flatMap((e) => e.reads) : null;
       };
       const { rows } = await store.pool.query(
-        `select a.key, a.name, a.description, a.enabled, coalesce(array_agg(distinct g.connection || '.' || g.tool) filter (where g.tool is not null and t.access = 'read'), '{}') as reads
+        `select a.key, a.name, a.description, a.enabled, coalesce(array_agg(distinct g.connection || '.' || g.tool) filter (where g.tool is not null and t.access = 'read' and t.drift is null), '{}') as reads
          from core.agents a left join core.grants g on g.workspace_id = a.workspace_id and g.agent_id = a.id and g.connection = any($2)
          left join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
          where a.workspace_id = $1 group by a.workspace_id, a.id order by a.key`,

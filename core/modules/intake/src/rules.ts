@@ -166,7 +166,10 @@ export function settle(ev: Ev, ctx: Ctx): Settled {
   if (ev.connection === "intake") return { action: "leave", why: "Intake's own events" };
   const s = decide(ev, ctx);
   // A conversation whose task was closed gets no second task from code: reopening it, or a new task, is a judgment.
-  if (s.action === "route" && ctx.marker(conv(ev, ctx))?.open === false) return { action: "judge", why: `${s.why} Its earlier task is closed.` };
+  const m = s.action === "route" ? ctx.marker(conv(ev, ctx)) : undefined;
+  if (m?.open === false) return { action: "judge", why: `${s.why} Its earlier task is closed.` };
+  // One task per conversation: a rule hit in a conversation whose task is open (the owner may have handed it on) is noted there.
+  if (m?.open) return { action: "note", task: m.task, ...(s.rule ? { rule: s.rule } : {}), judge: fromOwner(ev) || (Boolean(ev.author) && ev.author === m.author), why: `${s.why} Its task is open.` };
   return s;
 }
 

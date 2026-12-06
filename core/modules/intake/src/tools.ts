@@ -55,8 +55,9 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
   return ctx.db.tx(async ({ query: q }) => {
     const { rows } = await q(
       `select i.id, i.seq, i.conv, i.ev, i.hint, (select m.task from markers m where m.conv = i.conv and m.open) as task from items i
-       where i.state = 'queued' and i.seq > $1 and not (${HELD}) order by i.seq limit 100 for update of i skip locked`,
-      [after, claim],
+       where i.state = 'queued' and i.seq > $1 and not (${HELD}) and (i.owner or not $3) order by i.seq limit 100 for update of i skip locked`,
+      // A run with the owner's authority acts only on items that carried it; an external sender's wait for a run with theirs.
+      [after, claim, ctx.call.ref?.authority === "owner"],
     );
     const out: Row[] = [];
     let chars = 0;
@@ -108,7 +109,7 @@ async function candidates(q: Query, keys: string[], now: number, opts: { propose
     const abandoned = p?.state === "proposed" && now - ms(p.after) > PROPOSAL_MS;
     if (p && p.state !== "dropped" && !abandoned && !(opts.proposed && p.state === "proposed")) continue;
     const since = Math.max(now - LEARN_WINDOW_MS, p && (p.state === "dropped" || abandoned) ? ms(p.after) : 0);
-    const { rows } = await q("select outcome from decisions where key = $1 and at > $2 order by at desc limit $3", [key, new Date(since), LEARN_RUN]);
+    const { rows } = await q("select outcome from decisions where key = $1 and at > $2 order by at desc, seq desc limit $3", [key, new Date(since), LEARN_RUN]);
     if (rows.length < LEARN_RUN || new Set(rows.map((r) => r.outcome)).size !== 1) continue;
     const o = String(rows[0]?.outcome);
     const action = o === "nothing" ? "drop" : o === "owner" ? "route:owner" : o.startsWith("agent:") ? `route:${o.slice(6)}` : undefined;
@@ -125,14 +126,14 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
     const keys: string[] = [];
     const now = Date.now();
     for (const d of ds) {
-      const row = (await q(`select conv, ev, state, (${HELD}) as held from items where id = $1 for update`, [d.item, claimOf(ctx)])).rows[0];
+      const row = (await q(`select conv, ev, state, owner, (${HELD}) as held from items where id = $1 for update`, [d.item, claimOf(ctx)])).rows[0];
       const ev = row ? asEv(row.ev) : undefined;
       if (!row || !ev) {
         out.unknown.push(d.item);
         continue;
       }
       // Decided already, or now another run's (this run went quiet and lost it): this run's outcome changes nothing.
-      if (row.state !== "queued" || row.held === true) {
+      if (row.state !== "queued" || row.held === true || (ctx.call.ref?.authority === "owner" && row.owner !== true)) {
         out.already.push(d.item);
         continue;
       }
@@ -158,7 +159,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
         for (const one of convs) {
           await q(
             `insert into markers (conv, task, key, author, account, name) values ($1, $2, $3, $4, $5, $6)
-             on conflict (conv) do update set open = true, account = coalesce(markers.account, excluded.account),
+             on conflict (conv) do update set open = case when markers.task = excluded.task then markers.open else true end, account = coalesce(markers.account, excluded.account),
                task = excluded.task,
                key = case when markers.task = excluded.task then coalesce(markers.key, excluded.key) else excluded.key end,
                author = case when markers.task = excluded.task then coalesce(markers.author, excluded.author) else excluded.author end,
@@ -206,7 +207,7 @@ async function day0(a: Record<string, unknown>, ctx: HostApi) {
       // A conversation with an open task, or an item settled already, is in hand.
       if (done.has(objectOf(ev)) || c.marker(conv(ev, c))?.open) continue;
       const out = settle(ev, c);
-      await settleItem(q, { ev, s: out, c, effects: false });
+      await settleItem(q, { ev, s: out, c, effects: false, owner: false });
       if (out.action === "judge" || out.action === "route") queued++;
     }
     const more = Math.max(0, found - newest.length);

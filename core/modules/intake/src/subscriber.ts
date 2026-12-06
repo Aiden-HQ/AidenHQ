@@ -17,7 +17,7 @@ export const ROUTINE = "intake.intake-work";
 const CANCEL_WINDOW_MS = 48 * 3_600_000;
 const AIDEN = "Aiden";
 
-export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown; taskId?: string; route?: "held" | "pending" };
+export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown; at?: string; taskId?: string; route?: "held" | "pending" };
 type Out =
   | { kind: "enqueue"; agent: string; routine: string; body: Record<string, unknown> }
   | { kind: "create_task"; agent: string; title: string; body: string; markers: string[] }
@@ -37,6 +37,8 @@ export function itemOf(e: Delivered): Ev | undefined {
   // The kernel's connection and kind win over anything the body carries.
   const ev = asEv({ ...e.body, connection: e.connection ?? e.source, kind: e.kind });
   if (!ev) return undefined;
+  // When the source gives no time of its own, the log's is the message's (answered asks compare them).
+  if (ev.at === undefined && typeof e.at === "string") ev.at = e.at;
   const actor = isMap(e.actor) ? e.actor : {};
   if (actor.attestedOwner === true || actor.kind === "owner") ev.from_owner = true;
   // A summons held or pending for a teammate is never a candidate for the owner's rules.
@@ -58,11 +60,11 @@ async function taskId(q: Query, number: string): Promise<string | undefined> {
 
 // An item already queued or decided stays as it is; one dropped (a label removed before its task was filed) is queued
 // again when the label comes back.
-async function queueItem(q: Query, it: { id: string; ev: Ev; c: Ctx; hint: Record<string, unknown> | null }): Promise<void> {
+async function queueItem(q: Query, it: { id: string; ev: Ev; c: Ctx; hint: Record<string, unknown> | null; owner: boolean }): Promise<void> {
   await q(
-    `insert into items (id, conv, ev, hint, low) values ($1, $2, $3, $4, $5)
-     on conflict (id) do update set ev = excluded.ev, hint = excluded.hint, state = 'queued', claim = null, claim_at = null, at = now() where items.state = 'dropped'`,
-    [it.id, conv(it.ev, it.c), JSON.stringify(it.ev), it.hint ? JSON.stringify(it.hint) : null, lowValue(it.ev)],
+    `insert into items (id, conv, ev, hint, low, owner) values ($1, $2, $3, $4, $5, $6)
+     on conflict (id) do update set ev = excluded.ev, hint = excluded.hint, owner = excluded.owner, state = 'queued', claim = null, claim_at = null, at = now() where items.state = 'dropped'`,
+    [it.id, conv(it.ev, it.c), JSON.stringify(it.ev), it.hint ? JSON.stringify(it.hint) : null, lowValue(it.ev), it.owner],
   );
 }
 
@@ -70,8 +72,8 @@ async function queueItem(q: Query, it: { id: string; ev: Ev; c: Ctx; hint: Recor
  * Writes one settled item's rows and returns what it owes outside Intake; `queued` says the agent has something to act
  * on. With `effects` false (inside a tool call, which returns no effects) a teammate route is handed to the agent too.
  */
-export async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; effects: boolean }): Promise<{ out: Out[]; queued: boolean }> {
-  const { ev, s, c } = it;
+export async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; effects: boolean; owner: boolean }): Promise<{ out: Out[]; queued: boolean }> {
+  const { ev, s, c, owner } = it;
   const out: Out[] = [];
   let queued = false;
   const cv = conv(ev, c);
@@ -93,7 +95,7 @@ export async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; eff
     // Code decided the owner takes it: the agent files the task as given and records it with intake_decide.
     const pin = ev.kind.startsWith("reaction_");
     const convs = ev.connection === "slack" && ev.kind === "reaction_added" ? [cv, pinnedThread(ev)] : [cv];
-    await queueItem(q, { id: `route:${s.source ?? cv}`, ev, c, hint: { action: "route", target: s.target ?? "owner", marker: `source:${s.source ?? cv}`, convs, ...(s.labels ? { labels: s.labels } : {}), ...taskText(ev, s, c), author: pin ? null : (ev.author ?? null) } });
+    await queueItem(q, { id: `route:${s.source ?? cv}`, ev, c, hint: { action: "route", target: s.target ?? "owner", marker: `source:${s.source ?? cv}`, convs, ...(s.labels ? { labels: s.labels } : {}), ...taskText(ev, s, c), author: pin ? null : (ev.author ?? null) }, owner });
     queued = true;
   }
   if (s.action === "note" && s.task) {
@@ -106,14 +108,14 @@ export async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; eff
   // Labelled again while its close waits for judgment: the label back supersedes the close.
   if (s.action === "leave" && s.task) await q("update items set state = 'dropped' where state = 'queued' and hint->>'action' = 'close' and hint->>'task' = $1", [s.task]);
   if (s.action === "close" && s.task) {
-    await queueItem(q, { id: `${ev.connection}:${ev.id}`, ev, c, hint: { action: "close", task: s.task, why: s.why } });
+    await queueItem(q, { id: `${ev.connection}:${ev.id}`, ev, c, hint: { action: "close", task: s.task, why: s.why }, owner });
     queued = true;
   } else if (s.action === "close" && s.source) {
     // Labelled and unlabelled before its task was filed: the filing still waiting is dropped.
     await q("update items set state = 'dropped' where id = $1 and state = 'queued'", [`route:${s.source}`]);
   }
   if (judge) {
-    await queueItem(q, { id: `${ev.connection}:${ev.id}`, ev, c, hint: s.missed ? { action: "judge", rule: s.rule ?? null, missed: s.missed } : null });
+    await queueItem(q, { id: `${ev.connection}:${ev.id}`, ev, c, hint: s.missed ? { action: "judge", rule: s.rule ?? null, missed: s.missed } : null, owner });
     queued = true;
   }
   return { out, queued };
@@ -124,10 +126,17 @@ async function onItem(q: Query, b: Base, e: Delivered): Promise<Out[]> {
   if (!ev || ev.connection === "intake") return [];
   if ((await q("select 1 from processed where object = $1", [objectOf(ev)])).rowCount) return [];
   const out: Out[] = [];
-  const first = await q("insert into day0 (connection, first) values ($1, now()) on conflict do nothing returning connection", [ev.connection]);
+  // Asked for on the source's first event, and again on a later one while it is not taken (the first ask may have been
+  // refused, say while the routine was paused), at most hourly.
+  const first = await q(
+    "insert into day0 (connection, first) values ($1, now()) on conflict (connection) do update set asked = now() where day0.done is null and day0.asked < now() - interval '1 hour' returning connection",
+    [ev.connection],
+  );
   if (first.rowCount) out.push({ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: { kind: "intake.day0", connection: ev.connection, text: `Follow your skill day0 for ${ev.connection}, then finish with a count line.` } });
   const c = await contextFor(q, b, ev);
-  const r = await settleItem(q, { ev, s: settle(ev, c), c, effects: true });
+  // The kernel gives an event the owner's authority only when it attests its sender as the owner.
+  const owner = isMap(e.actor) && e.actor.attestedOwner === true;
+  const r = await settleItem(q, { ev, s: settle(ev, c), c, effects: true, owner });
   out.push(...r.out);
   if (r.queued) out.push({ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: JUDGE });
   return out;

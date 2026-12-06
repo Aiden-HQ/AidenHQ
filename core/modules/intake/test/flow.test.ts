@@ -132,6 +132,9 @@ test("the owner's reassignment of an Intake-filed task becomes a sender rule; th
   await x.tx((w) => assign(w, id, { to: { agent: engineer }, by: { kind: "user", user: x.ownerId }, authority: "owner" }));
   await settledOn(x, "the reassignment becomes a rule", async () => (await rows(x, "select 1 from intake.rules where action = 'route:engineer'")).length === 1);
   expect(await rows(x, "select origin, key from intake.rules")).toEqual([{ origin: "owner", key: "slack|author|U7" }]);
+  // Una's reply in the same thread lands on the task the engineer now holds, never on a second one.
+  await post(x, "slack", "message", { resource: "C3", id: "C3:1765000000.000200", thread: "1765000000.000100", author: "U7", author_name: "Una", text: "any news?" });
+  await settledOn(x, "the reply is noted on the task", async () => (await x.q("select 1 from core.comments where task_id = $1 and body like '%wrote%'", [id])).length === 1);
   // Una's next message, in another thread, is filed for the engineer by the rule, through the kernel's task writer.
   await post(x, "slack", "message", { resource: "C4", id: "C4:1765000001.000100", author: "U7", author_name: "Una", text: "still red" });
   await settledOn(x, "the rule files the teammate's task", async () => (await x.q("select 1 from core.task_markers where marker = 'source:slack:C4:1765000001.000100'")).length === 1);

@@ -35,6 +35,8 @@ create table items (
   ev jsonb not null,
   hint jsonb,
   low boolean not null default false,
+  -- The event carried the owner's authority (the kernel attested its sender): only then may an owner-authority run act on it.
+  owner boolean not null default false,
   state text not null default 'queued' check (state in ('queued', 'decided', 'dropped')),
   outcome text,
   -- The run reading an item holds it for 30 minutes, so two parallel runs never file the same one.
@@ -61,11 +63,11 @@ create table replies (id text primary key, conv text not null, ev jsonb not null
 create index replies_conv on replies (conv);
 
 -- The agent's outcomes per narrow key (a sender or a channel), for learned rules.
-create table decisions (item text not null, key text not null, outcome text not null, at timestamptz not null default now(), primary key (item, key));
+create table decisions (item text not null, key text not null, outcome text not null, at timestamptz not null default now(), seq bigserial not null, primary key (item, key));
 create index decisions_key on decisions (key, at);
 
--- Each source's day 0: its first event, and when the agent took it.
-create table day0 (connection text primary key, first timestamptz not null, done timestamptz);
+-- Each source's day 0: its first event, when its run was last asked for, and when the agent took it.
+create table day0 (connection text primary key, first timestamptz not null, asked timestamptz not null default now(), done timestamptz);
 
 -- A learned-rule proposal per key; an undone or refused one is proposed again only from decisions after `after`.
 create table proposals (key text primary key, state text not null check (state in ('proposed', 'active', 'dropped')), after timestamptz not null default now());

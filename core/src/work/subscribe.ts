@@ -11,7 +11,7 @@ import { applyPending, authorityFor, comment, createTask, emit, enqueue, type W,
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
 // pending event (a summoned conversation's) is flagged for module subscribers, which still see it.
 // A module selector naming connection `core` reads the kernel's own events (`task.done`, `task.cancelled`, …).
-export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: Actor; body: unknown; taskId?: string; route?: "held" | "pending" };
+export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: Actor; body: unknown; at: string; taskId?: string; route?: "held" | "pending" };
 
 // The ports runtime binds: module subscriber code in workers, a module's own write as its `calls.as` agent, the module's
 // `calls` list, and each source connection's designated read tools (absent: not a source connection).
@@ -312,6 +312,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         kind: e.kind,
         actor: e.actor,
         body: kernel ? e.body : strip(e.body, source !== undefined && deps.attests(source)),
+        at: e.at.toISOString(),
         ...(e.taskId ? { taskId: e.taskId } : {}),
         ...(route === "held" || route === "pending" ? { route } : {}),
       });
