@@ -3,8 +3,16 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { toolUnavailable } from "../../src/kinds/index.ts";
 import { loadPrompts, PROMPT_IDS, PROMPTS_DIR } from "../../src/loop/index.ts";
 import { withDb } from "../harness.ts";
+
+test("a catalog tool a model can't call says why", () => {
+  expect(toolUnavailable("mail", "send", { type: "object", properties: { to: { type: "string" } } })).toBeUndefined();
+  expect(toolUnavailable("mail", "send", undefined)).toBeUndefined();
+  expect(toolUnavailable("m".repeat(40), "t".repeat(30), undefined)).toContain("is not 1-64 of a-z");
+  expect(toolUnavailable("mail", "send", { type: "frobnicate" })).toContain("its input schema cannot be read");
+});
 
 test("prompt rev changes with content", () => {
   const shipped = loadPrompts(PROMPTS_DIR);
