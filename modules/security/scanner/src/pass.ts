@@ -3,13 +3,13 @@
 import { PassFailure, passMeta, scanPass, type PassDeps } from "./scan.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
-export interface SecurityPassDeps {
+interface SecurityPassDeps {
   scan: PassDeps;
   auditor: () => Promise<number>; // its own ingest_run rows; the caller catches an outage so it never fails the CVE pass
   zerowire: () => Promise<number>; // likewise
 }
 
-export interface SecurityPassOutcome {
+interface SecurityPassOutcome {
   written: number;
   failure?: unknown; // the CVE pass's error, after every pass that follows it ran
 }
