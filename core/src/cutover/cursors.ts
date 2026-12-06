@@ -5,7 +5,7 @@ import { subscriptionDisposition } from "../work/index.ts";
 import type { Tx } from "../store/index.ts";
 import { translateOffset } from "./decide.ts";
 import { eventScopes, loadSeqMap } from "./events.ts";
-import { listed } from "./idmap.ts";
+import { listed, upsertMapped } from "./idmap.ts";
 import { openSqlite } from "./legacy.ts";
 import { READER } from "./map.ts";
 import type { Counts, StepCtx } from "./step.ts";
@@ -59,7 +59,12 @@ export async function readerPositions(ctx: StepCtx): Promise<Counts> {
       const newPruned = Pruned.parse((await tx.query("select coalesce((select pruned_through from events.heads where workspace_id = $1), 0) as pruned_through", [ws])).rows[0]).pruned_through;
       const sub = await subscriptionOf(tx, ws, r.reader);
       const t = translateOffset(seqmap, r.acked, pruned + 1, newPruned);
-      await tx.query("update core.subscriptions set position = $3, tries = 0, state = 'active' where workspace_id = $1 and id = $2", [ws, sub, t.position.toString()]);
+      // Once: a re-run after the core opened finds the reader moved and leaves its live position alone.
+      const first = await upsertMapped(tx, ws, "reader", r.reader, async () => {
+        await tx.query("update core.subscriptions set position = $3, tries = 0, state = 'active' where workspace_id = $1 and id = $2", [ws, sub, t.position.toString()]);
+        return sub;
+      });
+      if (!first.fresh) return;
       if (t.gap) {
         // Retention had removed events this reader never read: visible, and nothing for the owner to resync.
         // Once: a re-run of the step finds its gap recorded.
@@ -90,7 +95,7 @@ export async function importSourceState(tx: Tx, ws: WorkspaceId, s: SourceState,
   if (!held.rowCount) throw new Error(`source ${s.source} has no schema in this workspace: its module is not loaded`);
   await tx.query(
     `insert into core.source_accounts (workspace_id, source, account, live, live_since, approved) values ($1, $2, $3, false, $4, $5)
-     on conflict (workspace_id, source, account) do update set live = false, live_since = least(core.source_accounts.live_since, excluded.live_since), approved = coalesce(excluded.approved, core.source_accounts.approved)`,
+     on conflict (workspace_id, source, account) do update set live_since = least(core.source_accounts.live_since, excluded.live_since), approved = coalesce(excluded.approved, core.source_accounts.approved)`,
     [ws, s.source, s.account, s.liveSince, s.approved ?? null],
   );
   for (const sc of s.scopes ?? []) {

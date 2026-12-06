@@ -352,6 +352,34 @@ describe("cutover offsets", () => {
     expect((await s.w.q("select copy_position from core.summon_releases")).map((r) => r.copy_position)).toEqual([copy.position]);
   });
 
+  test("a re-run after the core opened leaves live accounts and reader positions alone", async () => {
+    const s = await setup();
+    for (let i = 0; i < 4; i++) evt(s, { seq: 1 + i, id: `m${i}` });
+    reader(s, 2);
+    s.mini.insert(KERNEL, "event_scopes", { connection: CONN, resources: JSON.stringify(["D1"]), at: Date.now() });
+    await s.w.q("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'test', 'watcher', 'src_test', now()) on conflict do nothing", [s.w.ws]);
+    await tail(s);
+    await sourceScopes(s.ctx);
+    await s.w.q("update core.source_accounts set live = true");
+    await s.w.q("update core.subscriptions set position = 4 where owner_kind = 'module'");
+    await readerPositions(s.ctx);
+    await sourceScopes(s.ctx);
+    expect((await s.w.q("select position from core.subscriptions where owner_kind = 'module'"))[0].position).toBe("4");
+    expect((await s.w.q("select live from core.source_accounts where source = 'test'"))[0].live).toBe(true);
+  });
+
+  test("lines of a superseded pending claim reach the filed task that replaced it", async () => {
+    const s = await setup();
+    const task = await s.w.task(s.ada, { title: "t" });
+    await s.w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'task', 'pc-open', $2)", [s.w.ws, task]);
+    evt(s, { seq: 1, id: "m1", held: true, owner: true, text: "older ask" });
+    evt(s, { seq: 2, id: "m2", held: true, owner: true });
+    summons(s, { id: 1, message: "m1", state: "claimed", reacted: 0, events: [{ id: "m1", connection: CONN, resource: "D1", kind: "message", text: "older ask", from_owner: true, author: "UOWNER" }] });
+    summons(s, { id: 2, message: "m2", state: "filed", task: "pc-open", events: [{ id: "m2", connection: CONN, resource: "D1", kind: "message" }] });
+    await tail(s);
+    expect((await s.w.q("select body from core.comments where task_id = $1", [task])).map((c) => c.body)).toEqual(["older ask"]);
+  });
+
   test("an unrestricted scope carries as an account with no approved list", async () => {
     const s = await setup();
     s.mini.insert(KERNEL, "event_scopes", { connection: CONN, resources: JSON.stringify("*"), at: Date.now() });

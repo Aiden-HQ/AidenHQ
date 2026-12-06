@@ -63,11 +63,12 @@ export const STORES: Record<string, Record<string, Fate>> = {
     facts: imp("tasks"),
     fleet_pauses: imp("settings"),
     event_scopes: imp("cursors"),
-    ...allOf(["summons", "summon_events", "summon_lines"], imp("routing")),
+    ...allOf(["summons", "summon_lines"], imp("routing")),
+    summon_events: drop("which events a summons consumed: its claim carries the positions it holds"),
     ...allOf(["records", "write_objects"], imp("writes")),
     ...allOf(["wakes", "jobs", "wait_parks", "wait_holds", "owner_notify"], imp("obligations")),
   },
-  "data/kernel/events.db": { events: imp("events"), meta: imp("events"), readers: imp("cursors"), ranges: imp("cursors"), dispatches: HISTORY, seen: CACHE },
+  "data/kernel/events.db": { events: imp("events"), meta: imp("events"), readers: imp("cursors"), ranges: drop("a reader redelivers from its acked position; a range only says how far a run had read"), dispatches: HISTORY, seen: CACHE },
   "data/kernel/auth/auth.db": {
     ...allOf(["user", "account", "twoFactor"], imp("identity")),
     // No legacy session reaches the new core (Review Focus 8): the owner signs in once with the same password and TOTP.
