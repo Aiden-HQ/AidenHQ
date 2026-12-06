@@ -7,7 +7,7 @@ import { TaskId, WorkspaceId, type Refusal } from "../kinds/index.ts";
 import type { KeyedStatus } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { serialPass } from "../work/index.ts";
-import type { Receipt } from "../models/index.ts";
+import { ModelError, type Receipt } from "../models/index.ts";
 
 export type DocInput = {
   identifier: string;
@@ -182,8 +182,23 @@ const zero = (model: string): Receipt => ({ model, tokens: { input: 0, cached: 0
 
 const Stale = z.object({ task_id: TaskId, content_hash: z.string(), doc: z.string() });
 
+type Tried = { out: Embedded | undefined; unsent: boolean };
+async function embedOnce(embed: NonNullable<SearchPorts["embed"]>, text: string, key: string): Promise<Tried> {
+  try {
+    return { out: await embed([text], { effectKey: key }), unsent: false };
+  } catch (e) {
+    console.error("search: embedding failed", String(e instanceof Error ? e.message : e).slice(0, 200));
+    return { out: undefined, unsent: e instanceof ModelError && e.unsent };
+  }
+}
+// A call that may have reached the vendor and failed keeps its reservation: the reconciler settles it at the estimate.
+async function settle(tx: Tx, p: SearchPorts, ws: WorkspaceId, key: string, r: Tried): Promise<void> {
+  if (r.out) await p.billing.settleKeyed(tx, ws, key, r.out.receipt);
+  else if (r.unsent) await p.billing.settleKeyed(tx, ws, key, zero(p.model));
+}
+
 // Embeds rows whose text changed. The reservation commits before the provider is called and the vector lands with the
-// settlement. A key already held (a retry) or a failed call leaves the row keyword-only until its text changes; a spend
+// settlement. A key already spent (a retry) or a failed call leaves the row keyword-only until its text changes; a spend
 // refusal leaves it stale, and the pass tries again after a cooldown.
 async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId): Promise<"refused" | undefined> {
   const embed = p.embed;
@@ -197,33 +212,34 @@ async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId): Promise
     const text = embedText(row.doc);
     const held = await store.tx((tx) => p.billing.reserveKeyed(tx, ws, { key, component: "search", estimateUsd: estimateUsd(text) }));
     if (refused(held)) return "refused";
+    // Never over a row another pass already embedded for this text.
     const mark = (tx: Tx, v: number[] | null) =>
       tx.query(
-        "update core.task_search set embedding = $4::vector, embed_hash = content_hash, model = case when $4::vector is null then model else $5 end where workspace_id = $1 and task_id = $2 and content_hash = $3",
+        `update core.task_search set embedding = $4::vector, embed_hash = content_hash, model = case when $4::vector is null then model else $5 end
+         where workspace_id = $1 and task_id = $2 and content_hash = $3 and embed_hash is distinct from content_hash`,
         [ws, row.task_id, row.content_hash, vec(v), p.model],
       );
     if (!held.fresh) {
-      await store.tx((tx) => mark(tx, null));
+      // A key still reserved is another pass's call, which stores its own vector.
+      if (held.status !== "reserved") await store.tx((tx) => mark(tx, null));
       continue;
     }
-    let out: Embedded | undefined;
-    try {
-      out = await embed([text], { effectKey: key });
-    } catch (e) {
-      console.error("search: embedding failed", String(e instanceof Error ? e.message : e).slice(0, 200));
-    }
-    const v = out?.vectors[0];
+    const r = await embedOnce(embed, text, key);
+    const v = r.out?.vectors[0];
     await store.tx(async (tx) => {
-      await p.billing.settleKeyed(tx, ws, key, out?.receipt ?? zero(p.model));
+      await settle(tx, p, ws, key, r);
       await mark(tx, v?.length === DIMENSIONS ? v : null);
     });
   }
 }
 
 const Cursor = z.coerce.bigint();
+const Changed = z.object({ subjects: z.array(z.string()) });
+const AGENT_NAME = /^agent:([0-9a-f-]{36}):name$/;
 
 // Follows the event log from its own position row: every task an event names (`task.*`, `comment.*`, `write.*`,
-// `attempt.*`) is rebuilt from its current state in the pass's transaction, then the embedder runs.
+// `attempt.*`), and every task of an agent a `settings.changed` renamed, is rebuilt from its current state in the pass's
+// transaction, then the embedder runs.
 export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs?: number } = {}) {
   let coolUntil = 0;
   const indexWorkspace = async (ws: WorkspaceId) => {
@@ -239,6 +255,9 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
         const tasks = new Set<TaskId>();
         if (gap) for (const r of (await tx.query("select id from core.tasks where workspace_id = $1", [ws])).rows) tasks.add(TaskId.parse(r.id));
         for (const e of rows) if (e.taskId && /^(task|comment|write|attempt)\./.test(e.kind)) tasks.add(e.taskId);
+        // A renamed agent: every task it holds carries the new name.
+        const renamed = rows.filter((e) => e.kind === "settings.changed").flatMap((e) => Changed.safeParse(e.body).data?.subjects ?? []).flatMap((k) => AGENT_NAME.exec(k)?.[1] ?? []);
+        if (renamed.length) for (const r of (await tx.query("select id from core.tasks where workspace_id = $1 and assignee_agent_id = any($2::uuid[])", [ws, renamed])).rows) tasks.add(TaskId.parse(r.id));
         for (const t of tasks) await indexTask(tx, ws, t, p.model);
         const last = rows.at(-1)?.position;
         const to = last !== undefined && last > prunedThrough ? last : gap ? prunedThrough : last;
@@ -315,14 +334,9 @@ export async function queryVector(store: Store, p: SearchPorts, ws: WorkspaceId,
   const key = `embed:q:${requestId}`;
   const held = await store.tx((tx) => p.billing.reserveKeyed(tx, ws, { key, component: "search", estimateUsd: estimateUsd(text) }));
   if (refused(held) || !held.fresh) return null;
-  let out: Embedded | undefined;
-  try {
-    out = await p.embed([text], { effectKey: key });
-  } catch {
-    out = undefined;
-  }
-  await store.tx((tx) => p.billing.settleKeyed(tx, ws, key, out?.receipt ?? zero(p.model)));
-  const v = out?.vectors[0];
+  const r = await embedOnce(p.embed, text, key);
+  await store.tx((tx) => settle(tx, p, ws, key, r));
+  const v = r.out?.vectors[0];
   return v?.length === DIMENSIONS ? v : null;
 }
 

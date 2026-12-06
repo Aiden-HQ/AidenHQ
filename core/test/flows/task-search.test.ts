@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { EMBEDDING_MODEL, createModels, createOpenRouter } from "../../src/models/index.ts";
 import { SearchResult, queryVector, search, startSearchIndexer, type SearchPorts } from "../../src/board/index.ts";
-import { close, comment, createTask } from "../../src/work/index.ts";
+import { close, comment, createAgent, createTask } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 
 let w: World;
@@ -21,7 +21,8 @@ const vectorOf = (text: string) => {
 };
 function fakeEmbeddings() {
   const requests: { model: unknown; zdr: unknown; input: string[] }[] = [];
-  const state = { fail: false };
+  // `charged`: the vendor failed after starting (a generation id on its error); `bare`: an answer with no usage.
+  const state = { fail: false, charged: false, bare: false };
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
@@ -31,7 +32,10 @@ function fakeEmbeddings() {
       const body = (await req.json()) as { model: unknown; input: string[]; provider?: { zdr?: unknown } };
       requests.push({ model: body.model, zdr: body.provider?.zdr, input: body.input });
       if (state.fail) return new Response(JSON.stringify({ error: { message: "down" } }), { status: 500 });
-      return Response.json({ id: "gen-1", model: body.model, data: body.input.map((t, index) => ({ index, embedding: vectorOf(t) })), usage: { prompt_tokens: 10, cost: 0.00001 } });
+      if (state.charged) return new Response(JSON.stringify({ error: { message: "lost" } }), { status: 502, headers: { "x-generation-id": "gen-lost" } });
+      const data = body.input.map((t, index) => ({ index, embedding: vectorOf(t) }));
+      if (state.bare) return Response.json({ model: body.model, data });
+      return Response.json({ id: "gen-1", model: body.model, data, usage: { prompt_tokens: 10, cost: 0.00001 } });
     },
   });
   closers.push(() => void server.stop(true));
@@ -161,4 +165,64 @@ test("an unchanged text keeps its vector, and a status change asks for no new on
   await s.indexer.pass();
   expect(s.fake.requests).toHaveLength(1);
   expect((await s.find("done")).rows.map((x) => x.id)).toEqual([t]);
+});
+
+test("an embedding whose cost is unknown keeps its estimate; one never sent costs nothing", async () => {
+  const s = await setup();
+  const spend = async (like: string) => (await w.q("select status, cost_usd::float as cost, reserved_usd::float as reserved from core.spend where effect_key like $1", [like]))[0];
+  s.fake.state.fail = true;
+  expect(await queryVector(w.core.store, s.ports, w.ws, "invoice", "unsent")).toBeNull();
+  expect(await spend("embed:q:unsent")).toMatchObject({ status: "settled", cost: 0 });
+  s.fake.state.fail = false;
+  s.fake.state.charged = true;
+  expect(await queryVector(w.core.store, s.ports, w.ws, "invoice", "charged")).toBeNull();
+  expect(await spend("embed:q:charged")).toMatchObject({ status: "reserved", cost: null });
+  s.fake.state.charged = false;
+  s.fake.state.bare = true;
+  await s.task("Invoice reconciliation");
+  await s.indexer.pass();
+  const bare = await spend("embed:%-%:%");
+  expect(bare?.status).toBe("settled");
+  expect(bare?.cost).toBe(bare?.reserved);
+  expect(bare?.cost).toBeGreaterThan(0);
+});
+
+test("a second indexer never erases the vector the first one stored", async () => {
+  const s = await setup();
+  await s.task("Invoice reconciliation");
+  const entered = Promise.withResolvers<void>();
+  const go = Promise.withResolvers<void>();
+  const slow: SearchPorts = {
+    ...s.ports,
+    billing: {
+      ...w.core.billing,
+      reserveKeyed: async (tx, ws, o) => {
+        entered.resolve();
+        await go.promise;
+        return w.core.billing.reserveKeyed(tx, ws, o);
+      },
+    },
+  };
+  const other = startSearchIndexer(w.core.store, slow, { backstopMs: 3_600_000 });
+  closers.push(() => other.close());
+  const behind = other.pass();
+  await entered.promise;
+  await s.indexer.pass();
+  expect((await w.q("select embedding is not null as has from core.task_search"))[0]).toEqual({ has: true });
+  go.resolve();
+  await behind;
+  expect((await w.q("select embedding is not null as has from core.task_search"))[0]).toEqual({ has: true });
+  expect(s.fake.requests).toHaveLength(1);
+});
+
+test("a renamed agent's tasks are found by the new name", async () => {
+  const s = await setup({ embeddings: false });
+  const agent = await w.tx((x) => createAgent(x, { key: "scout", name: "Scout", model: "test" }));
+  const t = await w.tx((x) => createTask(x, { title: "Quarterly numbers", assignee: { agent }, by: w.owner, authority: "owner" }));
+  await s.indexer.pass();
+  const saved = await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "agent", agent, field: "name" }, value: "Ranger", base: 0 }], "board");
+  expect(saved).not.toHaveProperty("kind");
+  await s.indexer.pass();
+  expect((await s.find("Ranger")).rows.map((x) => x.id)).toEqual([t]);
+  expect((await s.find("Scout")).rows).toEqual([]);
 });
