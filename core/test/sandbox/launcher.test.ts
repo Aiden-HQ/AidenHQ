@@ -6,6 +6,7 @@ import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { loadConfig } from "../../launcher/config.ts";
 import { Hint, LAUNCHER_HEADER, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
 import { until } from "../until.ts";
 
@@ -19,7 +20,12 @@ const RUN = `t${Math.random().toString(36).slice(2, 8)}`;
 const KEY = "launcher-key-0123456789-0123456789";
 const IMAGE = `aidenhq-sandbox-fake:${RUN}`;
 const NETWORK = linux ? "aidenhq-computers" : `ahq-test-${RUN}`;
-const GATEWAY = "10.231.2.1";
+// A Docker VM has no computer-net.sh network: make one of the same shape on a subnet of its own.
+const octet = 150 + Math.floor(Math.random() * 100);
+const NET = linux
+  ? { bridge: "ahq-computers", subnet: "10.231.2.0/24", gateway: "10.231.2.1" }
+  : { bridge: `ahqt${RUN.slice(1, 7)}`, subnet: `10.231.${octet}.0/24`, gateway: `10.231.${octet}.1` };
+const GATEWAY = NET.gateway;
 
 const boundPort = (a: string | AddressInfo | null) => (a && typeof a === "object" ? a.port : 0);
 const freePort = () =>
@@ -69,6 +75,9 @@ const env = () => ({
   KERNEL_URL: `http://127.0.0.1:${kernelPort}`,
   LAUNCHER_LISTEN: `127.0.0.1:${controlPort}`,
   LAUNCHER_NETWORK: NETWORK,
+  LAUNCHER_NET_BRIDGE: NET.bridge,
+  LAUNCHER_NET_SUBNET: NET.subnet,
+  LAUNCHER_NET_GATEWAY: NET.gateway,
   SANDBOX_RUNTIME: "runc",
   ...(linux ? {} : { LAUNCHER_BOX_LISTEN: `0.0.0.0:${boxPort}`, LAUNCHER_BOX_URL: `http://${hostIp}:${boxPort}` }),
 });
@@ -95,14 +104,14 @@ function killHard() {
 }
 
 const iso = () => new Date(Date.now() + 3_600_000).toISOString();
-const session = (id: string, prompt: string, gen = 1) =>
+const session = (id: string, prompt: string, gen = 1, resumeFrom?: { sandbox: string; checkpoint: number }) =>
   PutRun.parse({
     gen,
     spec: {
       kind: "session", image: IMAGE, token: `token-${id}`, limits: { memoryMb: 256, cpus: 1, pids: 256 }, deadlineAt: iso(),
       sessionJson: {
         sandbox: id, repo: "o/r", branch: "b", base: "a".repeat(40), also: [], prompt, preamble: "", agent: "Engineer", harness: "codex", model: "m", effort: "high",
-        models: ["m"], skills: [], computer: {}, computerFrom: "b".repeat(40), declared: [], deadlineAt: iso(), kernelUrl: "http://kernel.invalid",
+        models: ["m"], skills: [], computer: {}, computerFrom: "b".repeat(40), declared: [], deadlineAt: iso(), kernelUrl: "http://kernel.invalid", ...(resumeFrom ? { resumeFrom } : {}),
       },
     },
   });
@@ -121,7 +130,7 @@ beforeAll(async () => {
   [kernelPort, controlPort, boxPort] = [await freePort(), await freePort(), await freePort()];
   writeFileSync(join(state, "key"), KEY);
   if (linux) sh("sudo", ["-n", "bash", join(core, "launcher/computer-net.sh")]);
-  else sh("docker", ["network", "create", "-o", "com.docker.network.bridge.enable_icc=false", NETWORK]);
+  else sh("docker", ["network", "create", "--subnet", NET.subnet, "--gateway", NET.gateway, "-o", `com.docker.network.bridge.name=${NET.bridge}`, "-o", "com.docker.network.bridge.enable_icc=false", NETWORK]);
   sh("docker", ["build", "-q", "-t", IMAGE, join(core, "test/sandbox/fake")]);
   // Boxes resolve through public resolvers, so the VM's host name is dialled by address.
   if (!linux) hostIp = sh("docker", ["run", "--rm", "--entrypoint", "getent", IMAGE, "hosts", "host.docker.internal"]).split(/\s+/)[0] ?? "";
@@ -149,8 +158,15 @@ test("put is idempotent per generation", async () => {
   const stale = await put(a, session(a, "sleep=60", 1));
   expect(stale.status).toBe(409);
   expect(await stale.json()).toMatchObject({ error: "stale_gen" });
+  // Stop keeps the container and its folder; purge takes them away.
+  expect((await api(`/runs/${a}?gen=2`, { method: "DELETE" })).status).toBe(200);
+  expect(names()).toEqual([`aidenhq-sbx-${a}-g2`]);
+  expect(await view(a)).toMatchObject({ gen: 2, state: "exited" });
+  expect((await api(`/runs/${a}/result`)).status).toBe(200);
+  expect((await api(`/runs/${a}`, { method: "DELETE" })).status).toBe(400);
   await api(`/runs/${a}?gen=2&purge=1`, { method: "DELETE" });
   expect(names()).toEqual([]);
+  expect((await api(`/runs/${a}/result`)).status).toBe(404);
 });
 
 test("launcher restart forgets nothing it needs", async () => {
@@ -165,7 +181,10 @@ test("launcher restart forgets nothing it needs", async () => {
   expect(r.result).toMatchObject({ exit: "done" });
   expect(r.checkpoint).toMatchObject({ n: 1 });
   const progress = z.object({ lines: z.array(z.string()), next: z.number() }).parse(await (await api(`/runs/${id}/progress?after=0`)).json());
-  expect(progress).toMatchObject({ next: 1 });
+  expect(progress.lines).toHaveLength(1);
+  expect(progress.next).toBeGreaterThan(10);
+  // The cursor is a byte offset: from the end there is nothing more.
+  expect(await (await api(`/runs/${id}/progress?after=${progress.next}`)).json()).toEqual({ lines: [], next: progress.next });
 });
 
 test("exit is hinted and listed", async () => {
@@ -196,8 +215,13 @@ test("forwarder holds through a kernel restart", async () => {
 
 test("files never escape the run folder", async () => {
   const id = `${RUN}f`;
-  await put(id, session(id, "progress;symlink;result"));
+  // A result.json that is a link to a valid result on the host is no result, and no checkpoint or progress is read through a link.
+  const hostResult = join(state, "host-result.json");
+  writeFileSync(hostResult, JSON.stringify({ exit: "done" }));
+  await put(id, session(id, `progress;symlink;linkresult=${hostResult}`));
   await exited(id);
+  expect(await view(id)).toMatchObject({ hasResult: false });
+  expect((await resultOf(id)).result).toBeNull();
   writeFileSync(join(state, "runs", id, "secret.txt"), "secret");
   expect((await file(id, "progress.jsonl")).status).toBe(200);
   expect((await file(id, "escape-file")).status).toBe(404);
@@ -207,6 +231,41 @@ test("files never escape the run folder", async () => {
     const status = await new Promise<number>((resolve) => http.get({ host: "127.0.0.1", port: controlPort, path: `/runs/${id}/files/${path}`, headers: { authorization: `Bearer ${KEY}` } }, (r) => (r.resume(), resolve(r.statusCode ?? 0))));
     expect(status).toBe(404);
   }
+});
+
+test("a relaunch resumes the checkpoint of its own earlier generation, and no result carries over", async () => {
+  const id = `${RUN}r`;
+  await put(id, session(id, "checkpoint;result"));
+  await exited(id);
+  await put(id, session(id, "resumed;sleep=30", 2, { sandbox: id, checkpoint: 1 }));
+  await until("the resumed manifest", async () => (await file(id, "resumed.json")).status === 200 || undefined);
+  expect(await (await file(id, "resumed.json")).json()).toMatchObject({ n: 1 });
+  // Generation 2 starts with none of generation 1's files.
+  expect(await view(id)).toMatchObject({ gen: 2, hasResult: false });
+  expect((await resultOf(id)).checkpoint).toBeNull();
+  const none = await put(id, session(id, "result", 3, { sandbox: id, checkpoint: 9 }));
+  expect(none.status).toBe(409);
+});
+
+test("a ttyd credential comes from term.json and the control key never reaches the box", async () => {
+  const id = `${RUN}t`;
+  await put(id, session(id, "term;sleep=30"));
+  await until("term.json", async () => (await file(id, "term.json")).status === 200 || undefined);
+  // The Docker VM's boxes are not routable from this host.
+  if (!linux) return;
+  const r = await api(`/runs/${id}/term/`);
+  expect([r.status, await r.text()]).toEqual([200, "terminal"]);
+});
+
+test("the launcher refuses a network that is not the one computer-net.sh makes, and a kernel address with a path", async () => {
+  proc?.kill();
+  proc = undefined;
+  const bad = Bun.spawn(["bun", "launcher/main.ts"], { cwd: core, env: { ...env(), LAUNCHER_NET_SUBNET: "10.99.0.0/24" }, stdout: "ignore", stderr: "pipe" });
+  expect(await bad.exited).not.toBe(0);
+  expect(await new Response(bad.stderr).text()).toContain("computer-net.sh");
+  expect(() => loadConfig({ ...env(), KERNEL_URL: "http://127.0.0.1:1/sandbox" })).toThrow();
+  expect(() => loadConfig({ ...env(), KERNEL_URL: "https://127.0.0.1:1" })).toThrow();
+  await startLauncher();
 });
 
 test("only the launcher speaks for boxes", async () => {

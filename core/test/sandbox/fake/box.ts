@@ -1,7 +1,8 @@
 // A scriptable fake box for the launcher tests. It reads /aidenhq-out/session.json and runs the `;`-separated steps of its
-// `prompt`: progress, checkpoint, model, connect=host:port,.., listen=port, symlink, sleep=seconds, result. Steps run in order;
+// `prompt`: progress, checkpoint, model, connect=host:port,.., listen=port, symlink, linkresult=path, resumed, term, sleep=seconds, result. Steps run in order;
 // a prompt without `result` exits without one. The default is `progress;checkpoint;result`.
 import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer as httpServer } from "node:http";
 import { connect, createServer } from "node:net";
 
 const out = "/aidenhq-out";
@@ -40,6 +41,15 @@ const steps: Record<string, (arg: string) => Promise<void> | void> = {
   symlink: () => {
     symlinkSync("/etc/hostname", `${out}/escape-file`);
     symlinkSync("/etc", `${out}/escape-dir`);
+  },
+  // result.json as a link to a file on the host: a launcher that follows it would read the host's file.
+  linkresult: (arg) => symlinkSync(arg, `${out}/result.json`),
+  resumed: () => writeFileSync(`${out}/resumed.json`, readFileSync("/aidenhq-in/checkpoint/manifest.json", "utf8")),
+  // A ttyd stand-in: answers only to its own Basic credential, which it publishes in term.json as the runner does.
+  term: () => {
+    writeFileSync(`${out}/term.json`, JSON.stringify({ address: "0.0.0.0", port: 7681, username: "aidenhq", credential: "s3cret" }));
+    const want = `Basic ${Buffer.from("aidenhq:s3cret").toString("base64")}`;
+    httpServer((req, res) => (req.headers.authorization === want ? res.writeHead(200).end("terminal") : res.writeHead(401).end("no"))).listen(7681, "0.0.0.0");
   },
   sleep: (arg) => new Promise((r) => setTimeout(r, Number(arg) * 1000)),
   result: () =>

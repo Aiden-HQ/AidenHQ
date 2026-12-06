@@ -18,11 +18,24 @@ async function runtimeOf(cfg: Config) {
   return "runsc" in z.record(z.string(), z.unknown()).parse(JSON.parse(r.stdout)) ? "runsc" : "runc";
 }
 
-// Boxes sit on the network computer-net.sh makes (no box-to-box traffic); without it nothing is safe to start.
+// Boxes sit on the network computer-net.sh makes: its bridge, subnet, gateway and no box-to-box traffic. Anything else is refused.
+const NetInfo = z.array(
+  z.object({
+    Options: z.record(z.string(), z.string()).nullable(),
+    IPAM: z.object({ Config: z.array(z.object({ Subnet: z.string().optional(), Gateway: z.string().optional() })).nullable() }),
+  }),
+);
 async function checkNetwork(cfg: Config) {
-  const r = await docker(["network", "inspect", cfg.network, "-f", "{{json .Options}}"]);
-  const icc = r.exitCode === 0 ? z.record(z.string(), z.string()).parse(JSON.parse(r.stdout))["com.docker.network.bridge.enable_icc"] : undefined;
-  if (icc !== "false") throw new Error(`network ${cfg.network} is missing or has other settings than core/launcher/computer-net.sh makes: run that script`);
+  const want = cfg.network;
+  const r = await docker(["network", "inspect", want.name]);
+  const net = r.exitCode === 0 ? NetInfo.parse(JSON.parse(r.stdout))[0] : undefined;
+  const ipam = net?.IPAM.Config?.[0];
+  const ok =
+    net?.Options?.["com.docker.network.bridge.name"] === want.bridge &&
+    net.Options["com.docker.network.bridge.enable_icc"] === "false" &&
+    ipam?.Subnet === want.subnet &&
+    ipam.Gateway === want.gateway;
+  if (!ok) throw new Error(`network ${want.name} is missing or is not bridge ${want.bridge}, ${want.subnet} via ${want.gateway} with no box-to-box traffic: run core/launcher/computer-net.sh`);
 }
 
 // A dying box is a hint to the kernel to look now; a failed POST is dropped, the reconciler's backstop finds the exit.

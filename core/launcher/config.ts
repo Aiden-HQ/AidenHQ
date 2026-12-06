@@ -11,9 +11,16 @@ const Env = z.object({
   // The same absolute path in the launcher and on the Docker host: the daemon resolves bind sources on the host.
   LAUNCHER_STATE: z.string().refine(isAbsolute, "an absolute path"),
   LAUNCHER_KEY_FILE: z.string().min(1),
-  KERNEL_URL: z.url(),
+  KERNEL_URL: z.url().refine((u) => {
+    const x = new URL(u);
+    return x.protocol === "http:" && x.pathname === "/" && !x.search && !x.hash && !x.username;
+  }, "an http://host:port address with no path"),
   SANDBOX_RUNTIME: z.enum(["runc", "runsc"]).optional(),
   LAUNCHER_NETWORK: z.string().min(1).default("aidenhq-computers"),
+  // What computer-net.sh makes (its NET, BRIDGE, SUBNET, GATEWAY); the launcher refuses a network that differs.
+  LAUNCHER_NET_BRIDGE: z.string().min(1).default("ahq-computers"),
+  LAUNCHER_NET_SUBNET: z.string().min(1).default("10.231.2.0/24"),
+  LAUNCHER_NET_GATEWAY: z.string().min(1).default("10.231.2.1"),
 });
 
 const addr = (v: string) => {
@@ -37,6 +44,6 @@ export function loadConfig(env: Record<string, string | undefined>) {
     key,
     kernelUrl: e.KERNEL_URL.replace(/\/$/, ""),
     runtime: e.SANDBOX_RUNTIME,
-    network: e.LAUNCHER_NETWORK,
+    network: { name: e.LAUNCHER_NETWORK, bridge: e.LAUNCHER_NET_BRIDGE, subnet: e.LAUNCHER_NET_SUBNET, gateway: e.LAUNCHER_NET_GATEWAY },
   };
 }

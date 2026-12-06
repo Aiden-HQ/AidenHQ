@@ -5,7 +5,9 @@ import { containerName, LABEL, type LaunchSpec, type Limits } from "./protocol.t
 export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string };
 
 export const runDir = (state: string, id: string) => join(state, "runs", id);
-export const outDir = (state: string, id: string) => join(runDir(state, id), "out");
+// One out folder per generation, made fresh by the launcher: a later generation never sees an earlier one's files.
+export const outRoot = (state: string, id: string) => join(runDir(state, id), "out");
+export const outDir = (state: string, id: string, gen: number) => join(outRoot(state, id), `g${gen}`);
 export const inDir = (state: string, id: string) => join(runDir(state, id), "in");
 export const loginDir = (state: string) => join(state, "claude-login");
 
@@ -17,8 +19,6 @@ const BUILDER = /@sha256:[0-9a-f]{64}$/;
 // No comma: the tag is one `--output` option of buildctl.
 const TAG = /^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_.-]+)?$/;
 
-export const CACHES = ["npm", "bun", "pnpm"] as const;
-
 export class Refused extends Error {}
 
 const limits = (l: Limits) => ["--memory", `${l.memoryMb}m`, "--memory-swap", `${l.memoryMb}m`, "--cpus", String(l.cpus), "--pids-limit", String(l.pids)];
@@ -28,7 +28,7 @@ export const sessionSecrets = (token: string): Record<string, string> => ({ AIDE
 
 // The `docker run` line for one run, ported from legacy dockerRunArgs, jobMounts, checkMounts, buildRunArgs and claudeBoxArgs.
 export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): string[] {
-  const out = outDir(c.state, id), inn = inDir(c.state, id), resolv = `${join(c.state, "resolv.conf")}:/etc/resolv.conf:ro`;
+  const out = outDir(c.state, id, gen), inn = inDir(c.state, id), resolv = `${join(c.state, "resolv.conf")}:/etc/resolv.conf:ro`;
   const labels = (extra: Record<string, string> = {}) =>
     Object.entries({ [LABEL.sandbox]: id, [LABEL.gen]: String(gen), [LABEL.kind]: spec.kind, ...extra }).flatMap(([k, v]) => ["--label", `${k}=${v}`]);
   const head = (l: Limits, o: { user?: string; shm?: boolean; hardened?: boolean; extra?: Record<string, string> } = {}) => [
@@ -40,14 +40,12 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
   const v = (...m: string[]) => m.flatMap((x) => ["-v", x]);
 
   if (spec.kind === "session") {
-    const cache = (n: string) => `${join(c.state, "cache", n)}:/opt/aidenhq/cache/${n}`;
     const env = {
       AIDENHQ_GATEWAY_URL: c.boxUrl, OPENROUTER_BASE_URL: `${c.boxUrl}/api/v1`, HOME: "/workspace/.aidenhq/home", GIT_TERMINAL_PROMPT: "0",
-      npm_config_cache: "/opt/aidenhq/cache/npm", BUN_INSTALL_CACHE_DIR: "/opt/aidenhq/cache/bun", npm_config_store_dir: "/opt/aidenhq/cache/pnpm",
     };
     return [
       ...head(spec.limits), ...(c.envFile ? ["--env-file", c.envFile] : []), ...Object.entries(env).flatMap(([k, x]) => ["-e", `${k}=${x}`]), "-w", "/workspace",
-      ...v(resolv, `${out}:/aidenhq-out`, `${inn}:/aidenhq-in:ro`, ...CACHES.map(cache), ...(spec.volume ? [`${spec.volume}:/workspace`] : [])),
+      ...v(resolv, `${out}:/aidenhq-out`, `${inn}:/aidenhq-in:ro`, ...(spec.volume ? [`${spec.volume}:/workspace`] : [])),
       spec.image,
     ];
   }
