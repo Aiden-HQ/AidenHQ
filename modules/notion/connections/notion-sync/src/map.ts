@@ -47,7 +47,7 @@ export function idOfUrl(url: string | undefined): string | undefined {
 export type Hit = { id: string; type: string; title: string | null; url: string | null; edited_at: string | null };
 
 /** `notion-search` / `notion-list-recent-pages`: a list under `results` (or `pages`), each with an id; `notices` (a plan that dropped an option) are returned for the caller to report. */
-export function parseHits(tool: string, j: Record<string, unknown>): { hits: Hit[]; notices: string[] } {
+export function parseHits(tool: string, j: Record<string, unknown>): { hits: Hit[]; notices: string[]; next?: string } {
   const list = j.results ?? j.pages;
   if (!Array.isArray(list)) throw new ShapeError(`${tool}: no results list in the answer (keys: ${Object.keys(j).join(", ")})`);
   const hits = list.map((x: any, i) => {
@@ -57,7 +57,8 @@ export function parseHits(tool: string, j: Record<string, unknown>): { hits: Hit
     return { id, type: str(x.type) ?? "page", title: str(x.title) ?? null, url: str(x.url) ?? null, edited_at: str(x.last_edited_time) ?? str(x.page_last_edited_at) ?? str(x.timestamp) ?? null };
   });
   const notices = Array.isArray(j.notices) ? j.notices.map((n: any) => String(typeof n === "string" ? n : n?.message ?? JSON.stringify(n)).slice(0, 300)) : [];
-  return { hits, notices };
+  const next = str(j.nextCursor) ?? str(j.next_cursor);
+  return { hits, notices, ...(next ? { next } : {}) };
 }
 
 export type Self = { workspaceId: string; workspaceName: string | null; userId: string; email: string | null };

@@ -80,7 +80,13 @@ export async function syncNotion(store: SourceStore, call: Call, post: Post, log
   // watched, and the pass record says what is missing. Any other failure, a timeout included, fails the pass, so a baseline never completes without it.
   let recent: Hit[] = [];
   try {
-    recent = parseHits("notion-list-recent-pages", jsonOf("notion-list-recent-pages", await call("notion-list-recent-pages", { limit: WATCH }))).hits;
+    // Every page of the list the server gives (`nextCursor`), so the watched set is the whole of it (the server ranks the user's 1,000 top pages).
+    for (let cursor: string | undefined, n = 0; n < 20; n++) {
+      const p = parseHits("notion-list-recent-pages", jsonOf("notion-list-recent-pages", await call("notion-list-recent-pages", { limit: WATCH, ...(cursor ? { cursor } : {}) })));
+      recent.push(...p.hits);
+      if (!p.next) break;
+      cursor = p.next;
+    }
   } catch (e) {
     if (e instanceof ShapeError || !UNAVAILABLE.test(String((e as Error).message))) throw e;
     await store.gap("notion", "pages", `notion-list-recent-pages unavailable: ${String((e as Error).message).slice(0, 200)}`);
