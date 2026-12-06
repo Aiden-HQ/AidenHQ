@@ -50,13 +50,3 @@ export function writeStep(state: WriteState, e: WriteEvent): { kind: "move"; fro
   const event = to === "sending" || to === "intent" || to === "awaiting_decision" ? undefined : `write.${to}`;
   return { kind: "move", from: state, state: to, ...(event ? { event } : {}) };
 }
-
-/** JSON with sorted keys and undefined dropped: the input of a write's digest. */
-export function canonical(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
-  if (v !== null && typeof v === "object") {
-    const entries = Object.entries(v).filter(([, x]) => x !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return `{${entries.map(([k, x]) => `${JSON.stringify(k)}:${canonical(x)}`).join(",")}}`;
-  }
-  return JSON.stringify(v) ?? "null";
-}

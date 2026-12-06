@@ -42,6 +42,12 @@ describe("manifest", () => {
     if (r.ok) expect(Object.keys(r.later).sort()).toEqual(["pages", "summon"]);
   });
 
+  test("MCP header names differ in more than case", () => {
+    const mcp = (headers: Record<string, string>) => base({ connections: { demo: conn({ transport: { kind: "mcp", url: "https://mcp.example.com/mcp", auth: "none", headers } }) } });
+    expect(errorsOf(mcp({ "X-Tenant": "a" }))).toEqual([]);
+    expect(errorsOf(mcp({ "X-Tenant": "a", "x-tenant": "b" })).join("\n")).toContain("header names must differ in more than case");
+  });
+
   test("a write tool without a send declaration fails", () => {
     const errors = errorsOf(base({ connections: { demo: conn({ sends: {} }) } }));
     expect(errors.join("\n")).toContain("sends.post: add sends.post: { signs: <field> } or { none: <why> }");

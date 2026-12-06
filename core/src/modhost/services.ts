@@ -1,0 +1,121 @@
+import { z } from "zod";
+import { ModuleServiceSpec, serviceName, type WorkspaceId } from "../kinds/index.ts";
+import type { Tx } from "../store/index.ts";
+import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
+
+// A module's own foreign-runtime containers (phase 3b Task 10; decisions.md 2026-12-06). The kernel only derives what
+// to place and forwards a module's calls to its own service; the updater places them (phase 7).
+
+const Declared = z.record(z.string(), z.object({ image: z.string(), port: z.number(), command: z.array(z.string()).optional(), env: z.record(z.string(), z.string()).optional(), volume: z.boolean().optional(), limits: z.object({ memory: z.string(), cpus: z.number(), pids: z.number().optional() }) }));
+const Row = z.object({ name: z.string(), tier: z.enum(["local", "third-party"]), services: Declared });
+const DEFAULT_PIDS = 512;
+
+const megabytes = (memory: string) => Number(memory.slice(0, -1)) * (memory.endsWith("g") ? 1024 : 1);
+// A setting's value as the environment carries it: a string as is, anything else as JSON.
+const asEnv = (v: unknown) => (typeof v === "string" ? v : v === undefined || v === null ? "" : JSON.stringify(v));
+
+/**
+ * The host-apply body's `module_services`: every service of the named local and third-party modules that are loaded,
+ * with each `${settings.<key>}` in its environment resolved through `setting` (the module's own setting, or nothing). An official module's services are never
+ * here: they are the release's foreign runtimes, switched by `foreign_enabled`.
+ */
+export async function moduleServices(tx: Tx, ws: WorkspaceId, modules: string[], setting: (module: string, key: string) => Promise<unknown>): Promise<ModuleServiceSpec[]> {
+  const { rows } = await tx.query("select name, tier, services from core.modules where workspace_id = $1 and name = any($2) and state = 'loaded' and tier <> 'official' order by name", [ws, modules]);
+  const out: ModuleServiceSpec[] = [];
+  for (const r of rows.map((x) => Row.parse(x))) {
+    for (const [service, s] of Object.entries(r.services).sort(([a], [b]) => a.localeCompare(b))) {
+      // Every referenced value first, then one substitution over the template: a value's text is never read as a pattern.
+      const refs = /\$\{settings\.([A-Za-z0-9_.-]+)\}/g;
+      const values = new Map<string, string>();
+      for (const v of Object.values(s.env ?? {})) for (const [, key = ""] of v.matchAll(refs)) if (!values.has(key)) values.set(key, asEnv(await setting(r.name, key)));
+      const env = Object.fromEntries(Object.entries(s.env ?? {}).map(([k, v]) => [k, v.replace(refs, (_m, key: string) => values.get(key) ?? "")]));
+      out.push(
+        ModuleServiceSpec.parse({
+          module: r.name,
+          service,
+          tier: r.tier,
+          image: s.image,
+          port: s.port,
+          ...(s.command ? { command: s.command } : {}),
+          env,
+          volume: s.volume === true,
+          limits: { memoryMb: megabytes(s.limits.memory), cpus: s.limits.cpus, pids: s.limits.pids ?? DEFAULT_PIDS },
+        }),
+      );
+    }
+  }
+  return out;
+}
+
+// A response fits one protocol frame with room for JSON escaping, as http.fetch's does.
+const MAX_BODY = 6 * 1024 * 1024;
+// Headers the kernel or the transport owns; a service holds no credential, so none is ever forwarded to it.
+const FORBIDDEN = new Set(["authorization", "proxy-authorization", "cookie", "host", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer", "keep-alive"]);
+const Call = z.strictObject({
+  service: z.string(),
+  method: z.string().regex(/^[A-Z]+$/).optional(),
+  // A path on the service, never a URL: it starts with one / and stays on the service's own address.
+  path: z.string().regex(/^\/(?!\/)[^\s\\]*$/, "a path on the service, like /asr?output=json"),
+  headers: z.record(z.string(), z.string()).optional(),
+  body: z.string().optional(),
+  body_base64: z.string().optional(),
+});
+
+async function readCapped(res: Response, max: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  const reader = res.body?.getReader();
+  if (!reader) return Buffer.alloc(0);
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      throw new HostRefused(`the service's answer is over ${max} bytes`);
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * `services.call`: a module's worker reaches one of its own declared services, at the address the kernel derives from
+ * the calling module and the service name alone. Nothing of the kernel's (token, credential, cookie) rides on it, it
+ * follows no redirect, and it ends with its call.
+ */
+export function serviceFns(o: { urlOf(module: string, service: string, port: number): string }): Map<string, HostFn> {
+  const run = async (call: LiveCall, raw: unknown): Promise<unknown> => {
+    if (call.preReview) throw new HostRefused("a hook that runs before review may not call a service");
+    const a = Call.parse(raw);
+    const decl = call.module.manifest.services && Object.hasOwn(call.module.manifest.services, a.service) ? call.module.manifest.services[a.service] : undefined;
+    if (!decl) throw new HostRefused(`service ${a.service} is not declared by module ${call.module.name}: a module reaches only its own services`);
+    if (a.body !== undefined && a.body_base64 !== undefined) throw new HostRefused("send body or body_base64, not both");
+    for (const k of Object.keys(a.headers ?? {})) if (FORBIDDEN.has(k.toLowerCase()) || k.toLowerCase().startsWith("proxy-")) throw new HostRefused(`header ${k} is not sent to a service`);
+    const base = new URL(o.urlOf(call.module.name, a.service, decl.port));
+    const url = new URL(a.path, base);
+    if (url.origin !== base.origin) throw new HostRefused("the path leaves the service's address");
+    if (call.ended || Date.now() >= call.deadline) throw new HostRefused("the call ended");
+    const ctrl = new AbortController();
+    const hook = () => ctrl.abort();
+    call.cleanup.push(hook);
+    const timer = setTimeout(() => ctrl.abort(), Math.max(1, call.deadline - Date.now()));
+    try {
+      const body = a.body_base64 !== undefined ? Buffer.from(a.body_base64, "base64") : a.body !== undefined ? Buffer.from(a.body) : undefined;
+      const res = await fetch(url, { method: a.method ?? (body ? "POST" : "GET"), headers: a.headers ?? {}, redirect: "manual", signal: ctrl.signal, ...(body ? { body } : {}) });
+      const bytes = await readCapped(res, MAX_BODY);
+      return { status: res.status, headers: Object.fromEntries(res.headers), body: bytes.toString("utf8") };
+    } catch (err) {
+      if (err instanceof HostRefused) throw err;
+      throw new HostRefused(`service ${a.service} did not answer: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      clearTimeout(timer);
+      const i = call.cleanup.indexOf(hook);
+      if (i >= 0) call.cleanup.splice(i, 1);
+    }
+  };
+  return new Map([["services.call", { args: Call, declared: (m) => Object.keys(m.manifest.services ?? {}).length > 0, run }]]);
+}
+
+/** The kernel's address for a module's service: its container on the module's network, which the kernel joins. */
+export const defaultServiceUrl = (module: string, service: string, port: number) => `http://${serviceName(module, service)}:${port}`;
