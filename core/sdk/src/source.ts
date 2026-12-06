@@ -1,0 +1,151 @@
+import { z } from "zod";
+import type { Json } from "./module.ts";
+
+// The source contract (phase 4): a source module declares its tables and maps vendor pages; the kernel owns the
+// store, cursors, history and events. Everything a module returns is untrusted and parsed with these schemas before
+// the kernel acts on it. This file is types and Zod only.
+
+const Json: z.ZodType<Json> = z.lazy(() => z.union([z.null(), z.boolean(), z.number(), z.string(), z.array(Json), z.record(z.string(), Json)]));
+
+const iso = z.iso.datetime({ offset: true });
+// Identifiers the kernel puts into generated SQL: lowercase, short, never quoted.
+export const Ident = z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/, "use lowercase letters, digits and _ (at most 63)");
+
+// Every column type a source table may use: the types today's source tables use, nothing that can carry a default,
+// a constraint or a second statement.
+export const COLUMN_TYPES = ["text", "boolean", "integer", "bigint", "numeric", "real", "double precision", "date", "timestamptz", "jsonb", "text[]", "integer[]"] as const;
+
+// The columns the kernel adds to every table (and the two tables it adds to every schema): a module may not declare them.
+export const HOST_COLUMNS = ["workspace_id", "baseline", "first_seen_at", "ingested_at", "seq", "tsv"] as const;
+export const HOST_TABLES = ["scope", "change"] as const;
+
+export const Table = z.strictObject({
+  name: Ident,
+  key: z.array(Ident).min(1),
+  // Each written column and its type, keys included; the type is checked against COLUMN_TYPES by the kernel, which
+  // names the table and column it refuses.
+  cols: z.record(z.string(), z.string()),
+  // Columns whose changes on an existing row go to `<schema>.change`.
+  tracked: z.array(Ident).default([]),
+  scope: Ident.optional(),
+  url: Ident.optional(),
+  search: z.array(Ident).optional(),
+  // One derived event per news row: `kind`, and the column whose value names the event's resource.
+  announce: z.strictObject({ kind: z.string().min(1), resource: Ident }).optional(),
+  // The feature modules whose enablement needs this table written even with bulk ingest off.
+  requiredBy: z.array(z.string().min(1)).optional(),
+  // A history write never revives a row whose `deleted` column is true, nor overwrites one whose `edited` time is newer.
+  deleted: Ident.optional(),
+  edited: Ident.optional(),
+});
+export type Table = z.infer<typeof Table>;
+
+export const ViewDecl = z.strictObject({ name: Ident, select: z.string().min(1), comment: z.string().optional() });
+export type ViewDecl = z.infer<typeof ViewDecl>;
+
+// The static half of a source, fixed at load: what the kernel creates and how it schedules passes.
+export const SourceDecl = z.strictObject({
+  name: Ident,
+  tables: z.array(Table),
+  views: z.array(ViewDecl).default([]),
+  // Named read-only SQL over the source's own schema, run by `sources.read`.
+  reads: z.record(Ident, z.string().min(1)).default({}),
+  cursor: z.enum(["time", "token"]),
+  overlapMs: z.number().int().min(0).default(0),
+  historyDays: z.number().int().min(0),
+  everyMs: z.number().int().min(0),
+});
+export type SourceDecl = z.input<typeof SourceDecl>;
+export type ParsedSourceDecl = z.infer<typeof SourceDecl>;
+
+export const Cursor = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("time"), high: iso, page: z.string().optional() }),
+  z.strictObject({
+    kind: z.literal("token"),
+    token: z.string(),
+    page: z.string().optional(),
+    // A repair listing since `since` runs before `token` is read (S4).
+    repair: z.strictObject({ since: iso, page: z.string().optional() }).optional(),
+  }),
+]);
+export type Cursor = z.infer<typeof Cursor>;
+
+export const WindowExpired = z.strictObject({ windowExpired: z.strictObject({ earliest: iso }) });
+export type WindowExpired = z.infer<typeof WindowExpired>;
+
+export const ScopeDecl = z.strictObject({
+  scope: z.string().min(1).max(500),
+  retire: z.enum(["keep", "purge"]),
+  historyDays: z.number().int().min(0).optional(),
+  everyMs: z.number().int().min(0).optional(),
+  requiredBy: z.array(z.string().min(1)).optional(),
+});
+export type ScopeDecl = z.infer<typeof ScopeDecl>;
+
+export const SourceEvent = z.strictObject({
+  connection: z.string().optional(),
+  resource: z.string().optional(),
+  id: z.string().min(1),
+  kind: z.string().min(1),
+  object: z.string().optional(),
+  revision: z.string().optional(),
+  deleted: z.boolean().optional(),
+  author: z.string().optional(),
+  author_name: z.string().optional(),
+  text: z.string().optional(),
+  labels: z.array(z.string()).optional(),
+  bot: z.boolean().optional(),
+  url: z.string().optional(),
+  thread: z.string().optional(),
+  truncated: z.boolean().optional(),
+  data: z.record(z.string(), Json).optional(),
+  from_owner: z.boolean().optional(),
+  to_agent: z.string().optional(),
+  entry: z.string().optional(),
+});
+export type SourceEvent = z.infer<typeof SourceEvent>;
+
+export type Row = Record<string, Json>;
+const RowSchema = z.record(z.string(), Json);
+
+export const Item = z.strictObject({
+  at: iso,
+  table: Ident.optional(),
+  row: RowSchema.optional(),
+  // Blank text, keep no copy: earlier text revisions in the change log are blanked too.
+  tombstone: z.literal(true).optional(),
+  events: z.array(SourceEvent).optional(),
+  // After a complete refresh: delete rows of `table` matching `where` whose key is not in `keys`.
+  replace: z.strictObject({ table: Ident, where: RowSchema, keys: z.array(RowSchema) }).optional(),
+});
+export type Item = z.infer<typeof Item>;
+
+export const Page = z.strictObject({
+  // Items are parsed one by one by the kernel, so one malformed item never fails its page.
+  items: z.array(z.unknown()),
+  next: Cursor.optional(),
+  done: z.boolean(),
+  retryAfterMs: z.number().int().min(0).optional(),
+  state: z.strictObject({ set: z.record(z.string(), Json).optional(), del: z.array(z.string()).optional() }).optional(),
+  lost: z.strictObject({ from: iso, to: iso }).optional(),
+  measured: z.strictObject({ total: z.number().int().min(0).optional(), fetched: z.number().int().min(0).optional() }).optional(),
+});
+export type Page = Omit<z.infer<typeof Page>, "items"> & { items: Item[] };
+
+// Where the kernel asks a fetch to read from (decided in the kernel, never by the module).
+export type FetchFrom =
+  | { since: string; page?: string }
+  | { token: string; page?: string }
+  | { token: string; repair: { since: string; page?: string } }
+  | { since: string; until: string; page?: string };
+
+// What a fetch answers across the worker boundary: a page, or one of the two signals the kernel acts on.
+export const FetchResult = z.union([
+  z.strictObject({ page: Page }),
+  z.strictObject({ cursorInvalid: z.literal(true) }),
+  z.strictObject({ rateLimited: z.strictObject({ retryAfterMs: z.number().int().min(0).optional() }) }),
+]);
+export type FetchResult = { page: Page } | { cursorInvalid: true } | { rateLimited: { retryAfterMs?: number } };
+
+export const StartResult = z.union([Cursor, WindowExpired]);
+export type StartResult = Cursor | WindowExpired;

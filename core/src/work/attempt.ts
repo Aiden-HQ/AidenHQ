@@ -18,6 +18,7 @@ import {
   emit,
   enqueue,
   lockQuestions,
+  remind,
   notice,
   recordEffect,
   RequesterRow,
@@ -32,6 +33,11 @@ export type AttemptCtx = {
   agent: AgentId;
   task: TaskId;
   attempt: AttemptId;
+  // The run's fence and its work item: a paid call made inside a step of its own (fan-out, the advisor) bills this
+  // attempt through policy's `billedCall`, and a local write claims `effectKey(name)`.
+  fence: number;
+  item: string;
+  effectKey(name: string): string;
   authority: Authority;
   inputs: Input[];
   token: string;
@@ -45,6 +51,8 @@ export type AttemptCtx = {
   // Closes another task (its own closes through the body's `close`, at finish).
   close(name: string, task: TaskId, status: "done" | "cancelled"): Promise<void>;
   createTask(name: string, b: Omit<NewTask, "parent">): Promise<TaskId>;
+  // A self-task under `on` (default this task), due at `due`, that reports the note there and closes itself.
+  remind(name: string, b: { due: Date; note: string; body?: string; on?: TaskId; check?: TaskId }): Promise<TaskId>;
   assign(name: string, task: TaskId, to: AgentId): Promise<void>;
   ask(name: string, question: string): Promise<{ reply: string } | "expired">;
   sleepUntil(name: string, at: Date): Promise<void>;
@@ -205,6 +213,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           agent: i.agent,
           task: i.task,
           attempt: ref.attempt,
+          fence: ref.fence,
+          item: i.item,
+          effectKey: (name) => effectKey(i.item, name),
           authority: ref.authority,
           inputs: snap.inputs,
           token: deps.mint(ref.attempt, ref.fence),
@@ -217,6 +228,10 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             void (await local(`comment:${name}`, (w) => comment(w, on ?? i.task, { body: text, by: actor, effect: key(`comment:${name}`) }))),
           createTask: (name, b) =>
             local(`createTask:${name}`, (w) => createTask(w, { ...b, parent: i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`) })),
+          remind: (name, b) =>
+            local(`remind:${name}`, (w) =>
+              remind(w, { agent: i.agent, parent: b.on ?? i.task, due: b.due, note: b.note, ...(b.body ? { body: b.body } : {}), ...(b.check ? { check: b.check } : {}), by: actor, authority: ref.authority, key: effectKey(i.item, `remind:${name}`), item: i.item }),
+            ),
           assign: async (name, task, to) =>
             void (await local(`assign:${name}`, async (w) => {
               const k = key(`assign:${name}`);

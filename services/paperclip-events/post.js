@@ -84,6 +84,12 @@ function invalid(p) {
 }
 
 const seen = new Map();
+/** A write Paperclip failed: its own message reaches the kernel's 502 and this worker's log, as a retryable failure (never a refusal). */
+function failed(what, e, ctx) {
+  const why = String(e?.message ?? e).slice(0, 200);
+  ctx?.logger?.warn(`post: ${what} failed: ${why}`);
+  return Object.assign(new Error(`${what} failed: ${why}`, { cause: e }), { code: e?.code });
+}
 
 export async function post(ctx, params, context, postKey, now = Date.now()) {
   const actor = context?.actor;
@@ -131,7 +137,7 @@ export async function post(ctx, params, context, postKey, now = Date.now()) {
     } catch (e) {
       // Paperclip's refusal of the blockers is the caller's to resolve, never "unknown": only the message crosses; a retry would get the same answer.
       if (BLOCKER_REFUSAL.test(String(e?.message ?? ""))) return { refused: String(e.message) };
-      throw e;
+      throw failed("updating the task", e, ctx);
     }
   }
   if (p.child !== undefined) {
@@ -139,12 +145,17 @@ export async function post(ctx, params, context, postKey, now = Date.now()) {
     const had = p.again ? (await ctx.issues.list({ companyId, originId: origin })).find((i) => i.originKind === ORIGIN && i.originId === origin && i.createdByAgentId === agent) : undefined;
     const c = p.child;
     out.found = Boolean(had);
-    const kid = had ?? await ctx.issues.create({
-      companyId, title: text(c.title, 200), originKind: ORIGIN, originId: origin, actor: as,
-      ...(p.issueId ? { parentId: p.issueId } : {}),
-      ...(c.description !== undefined ? { description: text(c.description, MAX) } : {}),
-      ...Object.fromEntries(["priority", "status", "assigneeAgentId", "assigneeUserId", "labelIds", "projectId"].filter((k) => c[k] !== undefined).map((k) => [k, c[k]])),
-    });
+    let kid = had;
+    if (!kid) {
+      try {
+        kid = await ctx.issues.create({
+          companyId, title: text(c.title, 200), originKind: ORIGIN, originId: origin, actor: as,
+          ...(p.issueId ? { parentId: p.issueId } : {}),
+          ...(c.description !== undefined ? { description: text(c.description, MAX) } : {}),
+          ...Object.fromEntries(["priority", "status", "assigneeAgentId", "assigneeUserId", "labelIds", "projectId"].filter((k) => c[k] !== undefined).map((k) => [k, c[k]])),
+        });
+      } catch (e) { throw failed("creating the task", e, ctx); }
+    }
     out.child = kid.id;
     // Paperclip caps agent-created trees at parent -> child: a grandchild lands beside its requester. The requested parent still routes its delegator and notices, so it is recorded first in the description (a list cuts long briefs at 1200 chars).
     // A retry (`again`) has no create answer: a task whose placed parent differs from `p.issueId` was adjusted; the marker is written only when missing.
@@ -154,12 +165,12 @@ export async function post(ctx, params, context, postKey, now = Date.now()) {
       // A retry reads the description as it stands, never the original text (an edit may have landed); marker first, text quoted.
       const current = had ? String((await ctx.issues.get(kid.id, companyId))?.description ?? "") : text(c.description ?? "", MAX);
       const base = current.replace(RECORDED_G, "").replace(/<!--\s*aidenhq:/gi, "<!-- (quoted) aidenhq:").trim();
-      await ctx.issues.update(kid.id, { description: `${mark}\n\n${base}`.trimEnd() }, companyId, as);
+      await ctx.issues.update(kid.id, { description: `${mark}\n\n${base}`.trimEnd() }, companyId, as).catch((e) => { throw failed("recording the parent", e, ctx); });
     }
   }
   if (p.body !== undefined) {
     const had = p.again ? (await ctx.issues.listComments(p.issueId, companyId)).find((c) => c.authorAgentId === agent && String(c.body).endsWith(`\n\n${p.tag}`)) : undefined;
-    out.comment = (had ?? await ctx.issues.createComment(p.issueId, `${text(p.body, MAX)}\n\n${p.tag}`, companyId, { authorAgentId: agent })).id;
+    out.comment = (had ?? await ctx.issues.createComment(p.issueId, `${text(p.body, MAX)}\n\n${p.tag}`, companyId, { authorAgentId: agent }).catch((e) => { throw failed("commenting", e, ctx); })).id;
   }
   return out;
 }

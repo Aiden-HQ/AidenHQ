@@ -37,6 +37,13 @@ describe("manifest", () => {
     expect(inherited.join("\n")).toContain("add sends.toString");
   });
 
+  test("a source names its own connection and that connection's read tools", () => {
+    expect(errorsOf(base({ sources: { demo: { connection: "demo", reads: ["list"] } } }))).toEqual([]);
+    expect(errorsOf(base({ sources: { demo: { connection: "other" } } })).join("\n")).toContain("names connection other, which this module does not declare");
+    expect(errorsOf(base({ sources: { demo: { connection: "demo", reads: ["post"] } } })).join("\n")).toContain("post is not a read tool");
+    expect(errorsOf(base({ sources: { "bad-name": { connection: "demo" } } })).join("\n")).toContain("src_<name> schema");
+  });
+
   test("an unfinished port step is refused naming the key and the fix", () => {
     const raw = base({ settings: { s: { writers: ["TODO(port): name the write tool that saves s"] } }, worker: { entry: "TODO(port): write src/worker.ts" } });
     expect(errorsOf(raw)).toEqual([

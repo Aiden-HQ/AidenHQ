@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
 import { append, lockHead } from "../events/index.ts";
 import { AgentId, Authority, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input } from "../kinds/index.ts";
-import { authorityOf, isOwnerPrincipal } from "../policy/index.ts";
+import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
 import { pendingStep, taskStep, type Assignee, type PendingEvent, type PendingState, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
@@ -143,10 +143,12 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
 // P1: records independent input (owed once per key) and spawns the attempt in this transaction when the row is eligible.
 export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Date; key?: string; input: Input; comment?: string }): Promise<{ revision: bigint; spawn?: string }> {
   const p = await loadPending(w, b.agent, b.task);
+  // Work a scoped run starts (a comment, `child.done`, a question, an assignment) wakes its reader inside the same scope.
+  const tools = await scopeOfActor(w, b.input.sender);
   const ins = await w.tx.query(
-    `insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, comment_id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    `insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, comment_id, tools) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      on conflict (workspace_id, agent_id, task_id, key) do nothing`,
-    [w.ws, b.agent, b.task, (p.revision + 1n).toString(), b.key ?? null, JSON.stringify(b.input.sender), b.input.authority, JSON.stringify(b.input.body ?? null), b.comment ?? null],
+    [w.ws, b.agent, b.task, (p.revision + 1n).toString(), b.key ?? null, JSON.stringify(b.input.sender), b.input.authority, JSON.stringify(b.input.body ?? null), b.comment ?? null, tools],
   );
   if (!ins.rowCount) return { revision: p.revision };
   const now = w.now();
@@ -250,8 +252,17 @@ async function supersede(w: W, run: string) {
   await w.tx.query("update core.writes set state = 'cancelled', updated_at = now() where workspace_id = $1 and attempt_id = $2 and state = 'awaiting_decision' and wait_task is null", [w.ws, run]);
 }
 
-// `due` delays the assignee's first input (a reminder); `markers` let a source conversation find the task later.
-export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[] };
+// `due` delays the assignee's first input (a reminder); `markers` let a source conversation find the task later; `tools`
+// is a recipe scope (`<connection>.<tool>`), inherited from a scoped agent run when absent.
+export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[]; tools?: string[] };
+
+// The recipe scope of the run an agent acts in: work it starts (a task, a comment's input) is narrowed the same way.
+async function scopeOfActor(w: W, by: Actor): Promise<string[] | null> {
+  if (by.kind !== "agent") return null;
+  const { rows } = await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, by.attempt]);
+  const item = z.string().optional().parse(rows[0]?.work_item);
+  return item ? scopeOf(w.tx, w.ws, item) : null;
+}
 
 export async function createTask(
   w: W,
@@ -268,11 +279,12 @@ export async function createTask(
     const c = await claimEffect(w, b.effect.key, b.effect.item, "create_task");
     if (!c.fresh) return TaskId.parse(c.ref);
   }
+  const tools = b.tools ?? (await scopeOfActor(w, b.by));
   await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
   const { rows } = await w.tx.query(
-    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on)
+    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools)
      values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), $2, $3,
-             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11)
+             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12)
      returning id`,
     [
       w.ws,
@@ -286,6 +298,7 @@ export async function createTask(
       b.authority,
       b.waiting ? "waiting_owner" : "open",
       b.waiting ? JSON.stringify(b.waiting) : null,
+      tools,
     ],
   );
   const id = TaskId.parse(rows[0]?.id);
@@ -335,6 +348,30 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), authority, ownerPrincipal, body: b.body }, b.by);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
+}
+
+/**
+ * A reminder self-task: assigned to `agent` under `parent`, due at `due`, with its own pending row so nothing on the
+ * parent (owner chat) runs it early. Its run reports the note on the parent and closes itself. Once per `key`. With
+ * `check`, it is a stalled-work check on that task (marker `check:<task>`), which closes unrun once the task is closed.
+ */
+export const REMIND_BODY =
+  "This is a reminder you set for yourself. Post what it says on the task this is part of with core__report, then close this task with core__task_close and end with exactly NO_REPLY.";
+export function remind(
+  w: W,
+  o: { agent: AgentId; parent: TaskId; due: Date; note: string; key: string; item?: string; body?: string; check?: TaskId; by?: Actor; authority?: Authority },
+): Promise<TaskId> {
+  return createTask(w, {
+    title: o.note.slice(0, 200),
+    body: o.body ?? `${REMIND_BODY}\n\nThe reminder: ${o.note}`,
+    assignee: { agent: o.agent },
+    parent: o.parent,
+    due: o.due,
+    ...(o.check ? { markers: [`check:${o.check}`] } : {}),
+    by: o.by ?? { kind: "system" },
+    authority: o.authority ?? "owner",
+    effect: { key: o.key, item: o.item ?? o.key },
+  });
 }
 
 async function attemptTask(w: W, attempt: string) {
