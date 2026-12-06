@@ -9,8 +9,10 @@ const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const REF = /^[a-z0-9.-]+(:\d+)?(\/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$/;
 const IMAGE_REPO = "ghcr.io/aiden-hq/aidenhq";
 const OFFICIAL_IMAGES = "ghcr.io/aiden-hq/";
-/** Upstream images a release pins by digest; every other image must come from the official registry namespace. */
-const UPSTREAM_PINS = ["postgres", "caddy", "cloudflared"];
+/** Upstream images a release pins by digest, each bound to its one repository; every other image must come from the official
+ * registry namespace. */
+const UPSTREAM: Record<string, string> = { postgres: "docker.io/library/postgres@", caddy: "docker.io/library/caddy@", cloudflared: "docker.io/cloudflare/cloudflared@" };
+const UPSTREAM_PINS = Object.keys(UPSTREAM);
 /** The manifest format this updater reads. A higher one is read by a newer updater: self-update first. */
 export const FORMAT = 1;
 
@@ -51,9 +53,9 @@ export const CoreManifest = z
   });
 export type CoreManifest = z.infer<typeof CoreManifest>;
 
-/** The first image a release names outside the official namespace that is not one of its pinned upstream images. */
+/** The first image a release names outside the official namespace that is not its key's pinned upstream repository. */
 export function untrustedImage(m: CoreManifest): string | null {
-  for (const [k, v] of Object.entries(m.images)) if (!v.startsWith(OFFICIAL_IMAGES) && !UPSTREAM_PINS.includes(k)) return `images.${k}`;
+  for (const [k, v] of Object.entries(m.images)) if (!v.startsWith(OFFICIAL_IMAGES) && !(UPSTREAM[k] && v.startsWith(UPSTREAM[k]))) return `images.${k}`;
   return null;
 }
 
@@ -101,7 +103,8 @@ const ON_FAIL = { verified: "failed", preflight: "failed", pulled: "failed", sto
 
 /** The state after the current phase's step returned `r`. */
 export function next(s: UpdaterState, r: StepResult): UpdaterState {
-  if (s.phase === "good") return { ...s, settled: true };
+  // A failed finish (its alert could not be recorded) stays unsettled for the next start to finish.
+  if (s.phase === "good") return r.ok ? { ...s, settled: true } : s;
   if (s.phase === "failed" || s.phase === "failed_forward" || s.phase === "failed_hard") return s;
   if (!r.ok) {
     // A force run's kernel opened from its existing reopen row as soon as it started: there is nothing to roll back to.
@@ -119,7 +122,8 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
   return { ...s, phase: to };
 }
 
-/** The phase to run after a restart (a reboot or a kill), from the recorded phase only. `installed` matters only at `migrated`. */
+/** The phase to run after a restart (a reboot or a kill), from the recorded phase only. `installed` matters only at `migrated`,
+ * read once the migrator has ended. */
 export function resumeAction(s: UpdaterState, installed: number): Phase {
   switch (s.phase) {
     case "stopped":
@@ -128,6 +132,9 @@ export function resumeAction(s: UpdaterState, installed: number): Phase {
     // The migration is one transaction: every file applied, or none.
     case "migrated":
       return installed === s.to.schema ? "started" : "reverting";
+    // Recover forward: open again and wait for /ready before the route is judged (the kernel may still be starting).
+    case "good":
+      return "reopening";
     default:
       return s.phase;
   }

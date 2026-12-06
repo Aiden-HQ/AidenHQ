@@ -85,6 +85,7 @@ export function fakeHost(log: string[], o: { installed?: number; digest?: string
     dump: async () => rec("dump"),
     restoreDump: async () => rec("restoreDump"),
     migrate: async () => rec("migrate"),
+    migrationEnded: async () => rec("migrationEnded"),
     installedSchema: async () => (rec("installedSchema"), host.installed),
     up: async (m) => rec("up", m.release),
     prepared: async () => rec("prepared"),

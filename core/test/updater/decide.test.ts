@@ -59,13 +59,15 @@ describe("next: the state table", () => {
       expect(next(state(p), ok)).toEqual(state(p));
     }
     expect(settled(state("good"))).toBe(false);
+    expect(next(state("good"), fail)).toEqual(state("good"));
     expect(settled(next(state("good"), ok))).toBe(true);
   });
 });
 
 describe("resumeAction: from the recorded phase only", () => {
   test("the resume table", () => {
-    for (const p of ["verified", "preflight", "pulled", "started", "prepared", "reopening", "good", "rollback", "restored", "reverting"] as const) expect(resumeAction(state(p), 0)).toBe(p);
+    for (const p of ["verified", "preflight", "pulled", "started", "prepared", "reopening", "rollback", "restored", "reverting"] as const) expect(resumeAction(state(p), 0)).toBe(p);
+    expect(resumeAction(state("good"), 19)).toBe("reopening");
     expect(resumeAction(state("stopped"), 19)).toBe("reverting");
     expect(resumeAction(state("dumped"), 19)).toBe("reverting");
     expect(resumeAction(state("migrated"), 19)).toBe("started");

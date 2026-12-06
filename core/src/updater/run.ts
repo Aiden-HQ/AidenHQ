@@ -2,7 +2,7 @@
 // it, and feeds the result to the reducer. The rollback rule: before `reopening` a failure goes back to the previous release;
 // from `reopening` on it only recovers forward. Callers hold the updater lock (withLock) around runUpgrade and resume.
 import { createHash } from "node:crypto";
-import { copyFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { type CoreManifest, type Phase, type StepResult, type UpdaterState, compareCore, dumpDue, next, preflight, resumeAction, runningOf, settled } from "./decide.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
@@ -19,6 +19,8 @@ export interface Host {
   restoreDump(): Promise<void>;
   /** The target image's `migrate`, run beside the stopped kernel. */
   migrate(image: string): Promise<void>;
+  /** Returns once no migrator this updater started is still running (it outlives a killed updater or a lost reply). */
+  migrationEnded(): Promise<void>;
   /** The highest id in core_meta.migrations (0 when the table is absent). */
   installedSchema(): Promise<number>;
   /** Render compose with this release's digests and start it. */
@@ -52,15 +54,23 @@ export const archKey = (): "linux-amd64" | "linux-arm64" => (process.arch === "a
 const images = (m: CoreManifest) => Object.values(m.images);
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+// After mark-good: check the route (a failure moves to local, loudly, and never touches the data), prune, tell the owner.
 async function settle(host: Host, store: StateStore, s: UpdaterState) {
+  const r = s.to.release;
+  let hop: string | null = null;
   try {
     const route = await host.verifyRoute();
-    if (!route.ok) {
-      await host.exposeLocal();
-      await store.alert(`${s.to.release}:route`, `${s.to.release} is installed, but its route failed (${route.hop}): the board is now on local only.`);
-    }
+    if (!route.ok) hop = route.hop;
   } catch (e) {
-    await store.alert(`${s.to.release}:route`, `${s.to.release} is installed, but its route could not be checked: ${why(e)}`);
+    hop = `the route check failed: ${why(e)}`;
+  }
+  if (hop) {
+    try {
+      await host.exposeLocal();
+      await store.alert(`${r}:route`, `${r} is installed, but its route failed (${hop}): the board is now on local only.`);
+    } catch (e) {
+      await store.alert(`${r}:route`, `${r} is installed, but its route failed (${hop}) and switching to local failed too (${why(e)}): run the installer again to repair access.`);
+    }
   }
   try {
     await host.prune(s.from ? [s.to, s.from] : [s.to]);
@@ -97,7 +107,13 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
         await host.dump();
         break;
       case "migrated":
-        await host.migrate(s.to.images.aidenhq ?? "");
+        try {
+          await host.migrate(s.to.images.aidenhq ?? "");
+        } catch (e) {
+          // A lost reply is not a failed migration: once the migrator has ended, the schema says which it was.
+          await host.migrationEnded();
+          if ((await host.installedSchema()) !== s.to.schema) throw e;
+        }
         break;
       case "started":
         await host.up(s.to);
@@ -133,6 +149,7 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
 
 function tell(store: StateStore, s: UpdaterState) {
   const running = s.from?.release ?? "nothing";
+  if (s.phase === "failed" && s.force) return store.alert(`${s.to.release}:failed`, `Re-running ${s.to.release} failed (${s.why}). It stays installed but may not be serving: run the installer again to repair.`);
   if (s.phase === "failed") return store.alert(`${s.to.release}:failed`, `The update to ${s.to.release} failed and will not be retried automatically (${s.why}). ${running} keeps running.`);
   if (s.phase === "failed_forward") return store.alert(`${s.to.release}:failed_forward`, `${s.to.release} is installed but did not become ready (${s.why}). It stays installed: the fix goes forward.`);
   if (s.phase === "failed_hard") return store.alert(`${s.to.release}:failed_hard`, `The update to ${s.to.release} failed and ${running} could not be started again (${s.why}). Run the installer again to repair.`);
@@ -149,6 +166,8 @@ async function drive(host: Host, store: StateStore, from: UpdaterState, now: () 
       return s;
     }
     const r = await step(host, store, s);
+    // A finish that could not record its alert is left unsettled for the next start, never retried in a loop.
+    if (s.phase === "good" && !r.ok) throw new Error(`finishing ${s.to.release} failed: ${r.why}`);
     s = next(s, r);
     if (r.ok && r.restart) {
       await store.write(s);
@@ -163,9 +182,12 @@ export type RunOpts = { origin: UpdaterState["origin"]; manifestSha256: string; 
 export async function runUpgrade(host: Host, store: StateStore, target: CoreManifest, o: RunOpts): Promise<UpdaterState> {
   const cur = await store.read();
   if (cur && !settled(cur)) throw new Busy(`the update to ${cur.to.release} is unfinished (${cur.phase}): it resumes first`);
+  // The database may be half restored: only the installer's repair may run, so the one good dump is never overwritten.
+  if (cur?.phase === "failed_hard" && o.origin !== "install") throw new Refused(`the update to ${cur.to.release} failed hard: run the installer again to repair first`);
   const from = cur ? runningOf(cur) : null;
   const force = o.force === true;
   if (target.upgrade === "manual" && o.origin !== "install") throw new Refused(`${target.release} is a manual upgrade: run the installer to perform it`);
+  if (from && target.min_from && compareCore(from.release, target.min_from) < 0) throw new Refused(`${target.release} needs ${target.min_from} installed first`);
   if (force && from?.release !== target.release) throw new Refused(`force re-runs only the running release, not ${target.release}`);
   if (!force && from && compareCore(target.release, from.release) <= 0) throw new Refused(`${target.release} is not newer than the running ${from.release}`);
   const start: UpdaterState = { phase: "verified", to: target, from, origin: o.origin, manifestSha256: o.manifestSha256, force, dumpDue: false, dumped: false, replaced: false, why: null, at: "" };
@@ -175,12 +197,25 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
 /** At updater start (a reboot, a kill, the restart after a self-update): carry an unfinished run on from its recorded phase. */
 export async function resume(host: Host, store: StateStore, now: () => Date = () => new Date()): Promise<UpdaterState | null> {
   const s = await store.read();
-  if (!s || settled(s)) return s;
-  if (s.phase === "good") return drive(host, store, s, now);
+  if (!s) return s;
+  // A failure's alert may not have been recorded before the kill: its id makes telling again a no-op.
+  if (settled(s)) return (await tell(store, s), s);
+  if (s.phase === "migrated") await host.migrationEnded();
   const p: Phase = resumeAction(s, s.phase === "migrated" ? await host.installedSchema() : 0);
-  // resumeAction maps an in-flight phase to an in-flight phase; the guard only narrows the type.
+  // resumeAction maps an unsettled phase to an in-flight one; the guard only narrows the type.
   if (p === "good" || p === "failed" || p === "failed_forward" || p === "failed_hard") return s;
   return drive(host, store, { ...s, phase: p }, now);
+}
+
+/** An executable written whole and fsynced, so a power loss never leaves a half binary behind a later rename. */
+function durable(path: string, bytes: Uint8Array) {
+  const fd = openSync(path, "w", 0o755);
+  try {
+    writeFileSync(fd, bytes);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** The self-update: download the release's updater binary, check its sha256, run its selftest, keep the old one as .prev and
@@ -190,13 +225,13 @@ export async function replaceBinary(o: { source: ReleaseSource; release: string;
   const got = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
   if (got !== o.sha256) throw new Error(`the downloaded updater is ${got}, not ${o.sha256}`);
   const fresh = `${o.bin}.new`;
-  writeFileSync(fresh, bytes, { mode: 0o755 });
+  durable(fresh, bytes);
   const test = Bun.spawnSync([fresh, "selftest", "--dir", o.stateDir], { timeout: 30_000, stdout: "pipe", stderr: "pipe" });
   if (test.exitCode !== 0) {
     rmSync(fresh, { force: true });
     throw new Error(`the new updater failed its selftest: ${test.stderr.toString().trim().slice(0, 300)}`);
   }
-  copyFileSync(o.bin, `${o.bin}.prev`);
+  durable(`${o.bin}.prev`, readFileSync(o.bin));
   nodeFs.rename(fresh, o.bin);
   nodeFs.fsyncDir(dirname(o.bin));
 }

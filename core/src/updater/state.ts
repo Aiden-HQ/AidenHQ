@@ -1,7 +1,7 @@
 // The updater's durable files in /var/lib/aidenhq/updater: state.json (the truth of the upgrade run), alerts.json (what the
 // owner is told, once per id) and the lock every entry holds. Each write is atomic and survives a power loss.
 import { dlopen, FFIType } from "bun:ffi";
-import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { UpdaterState } from "./decide.ts";
@@ -29,7 +29,8 @@ export const nodeFs: Fs = {
   write(path, text) {
     const fd = openSync(path, "w", 0o600);
     try {
-      writeSync(fd, text);
+      // writeFileSync on a descriptor writes every byte (a short write is retried) before the fsync.
+      writeFileSync(fd, text);
       fsyncSync(fd);
     } finally {
       closeSync(fd);

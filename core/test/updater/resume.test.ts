@@ -105,6 +105,65 @@ describe("runUpgrade", () => {
     expect(w.hostCalls()).toEqual([]);
   });
 
+  test("a migrate whose reply was lost: the migrator is waited for, and the schema decides", async () => {
+    const w = setup();
+    w.host.migrate = async () => {
+      w.log.push("migrate");
+      w.host.installed = 19;
+      throw new Error("lost the docker connection");
+    };
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good" });
+    expect(w.hostCalls().slice(8, 11)).toEqual(["migrate", "migrationEnded", "installedSchema"]);
+    const v = setup();
+    v.host.fail.migrate = "migration 0019 failed";
+    expect(await runUpgrade(v.host, v.store, TARGET, opts)).toMatchObject({ phase: "failed", why: "migrated: migration 0019 failed" });
+    expect(v.hostCalls().slice(-4)).toEqual(["migrationEnded", "installedSchema", ...BACK]);
+  });
+
+  test("an explicit target refuses a checkpoint the host has not reached", async () => {
+    const w = setup();
+    await expect(runUpgrade(w.host, w.store, manifest({ release: "core-2026.12.27", min_from: "core-2026.12.20" }), opts)).rejects.toThrow(/needs core-2026.12.20 installed first/);
+    expect(w.hostCalls()).toEqual([]);
+  });
+
+  test("after failed_hard only the installer's repair may run", async () => {
+    const w = setup(state("failed_hard", { why: "rollback: restore failed" }));
+    await expect(runUpgrade(w.host, w.store, TARGET, opts)).rejects.toThrow(/run the installer again/);
+    await expect(runUpgrade(w.host, w.store, TARGET, { ...opts, origin: "cli" })).rejects.toBeInstanceOf(Refused);
+    expect(await runUpgrade(w.host, w.store, TARGET, { ...opts, origin: "install" })).toMatchObject({ phase: "good" });
+  });
+
+  test("a route check that throws still moves to local; a failed switch says so", async () => {
+    const w = setup();
+    w.host.verifyRoute = async () => {
+      throw new Error("probe crashed");
+    };
+    w.host.fail.exposeLocal = "caddy reload failed";
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
+    expect(w.hostCalls()).toContain("exposeLocal");
+    expect((await w.store.alerts()).find((a) => a.id.endsWith(":route"))?.text).toMatch(/probe crashed.*switching to local failed too \(caddy reload failed\)/);
+  });
+
+  test("a finish whose alert cannot be recorded stays unsettled for the next start", async () => {
+    const w = setup();
+    const alert = w.store.alert;
+    w.store.alert = async (id, text) => {
+      if (id.endsWith(":good")) throw new Error("disk full");
+      return alert(id, text);
+    };
+    await expect(runUpgrade(w.host, w.store, TARGET, opts)).rejects.toThrow(/disk full/);
+    expect(await w.store.read()).toMatchObject({ phase: "good", settled: false });
+    w.store.alert = alert;
+    expect(await resume(w.host, w.store)).toMatchObject({ phase: "good", settled: true });
+  });
+
+  test("a failed force run does not claim the release is serving", async () => {
+    const w = setup();
+    w.host.fail.prepared = "not prepared";
+    await runUpgrade(w.host, w.store, PREVIOUS, { ...opts, origin: "cli", force: true });
+    expect((await w.store.alerts())[0]?.text).toMatch(/stays installed but may not be serving/);
+  });
+
   test("a failed release can be retried by hand: the previous release is still the one running", async () => {
     const w = setup({ ...state("failed"), why: "prepared: x" });
     const s = await runUpgrade(w.host, w.store, TARGET, opts);
@@ -137,11 +196,11 @@ describe("resume", () => {
     [state("pulled", { dumpDue: true }), "good", UPGRADE.slice(5)],
     [state("stopped", { dumpDue: true }), "failed", BACK],
     [state("dumped", { dumpDue: true }), "failed", BACK],
-    [state("migrated", { dumpDue: true, dumped: true }), "good", ["installedSchema", ...UPGRADE.slice(9)]],
+    [state("migrated", { dumpDue: true, dumped: true }), "good", ["migrationEnded", "installedSchema", ...UPGRADE.slice(9)]],
     [state("started", { dumped: true }), "good", UPGRADE.slice(9)],
     [state("prepared", { dumped: true }), "good", UPGRADE.slice(10)],
     [state("reopening", { dumped: true }), "good", UPGRADE.slice(11)],
-    [state("good", { dumped: true }), "good", ["verifyRoute", "prune"]],
+    [state("good", { dumped: true }), "good", UPGRADE.slice(11)],
     [state("rollback", { dumped: true, why: "prepared: x" }), "failed", ["stop", "restoreDump", ...BACK]],
     [state("restored", { dumped: true, why: "prepared: x" }), "failed", BACK],
     [state("reverting", { why: "stopped: x" }), "failed", BACK],
@@ -159,7 +218,7 @@ describe("resume", () => {
   test("migrated with the schema still at 17: the migration did not apply, so the old release restarts", async () => {
     const w = setup(state("migrated", { dumpDue: true, dumped: true }), { installed: 17 });
     expect((await resume(w.host, w.store))?.phase).toBe("failed");
-    expect(w.hostCalls()).toEqual(["installedSchema", ...BACK]);
+    expect(w.hostCalls()).toEqual(["migrationEnded", "installedSchema", ...BACK]);
   });
 
   test("killed at migrated after the migration applied: resumes to started, migrate ran once", async () => {
@@ -202,6 +261,14 @@ describe("resume", () => {
     await w.store.alert("core-2026.12.20:failed", "first");
     await w.store.alert("core-2026.12.20:failed", "second");
     expect((await w.store.alerts()).map((a) => a.text)).toEqual(["first"]);
+  });
+
+  test("a settled failure whose alert was lost before the kill is told on the next start, once", async () => {
+    const w = setup(state("failed_hard", { why: "rollback: restore failed" }));
+    await resume(w.host, w.store);
+    await resume(w.host, w.store);
+    expect(await w.alertIds()).toEqual([`${TARGET.release}:failed_hard`]);
+    expect(w.hostCalls()).toEqual([]);
   });
 
   test("no state, or a settled one, resumes to nothing", async () => {

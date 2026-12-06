@@ -47,10 +47,10 @@ describe("verifyManifest", () => {
 
   test("the tested stamp must be the tag's own successful run on the tag's commit", async () => {
     const base = world();
-    for (const run of [{ ...base.run, head_sha: h("4", 40) }, { ...base.run, conclusion: "failure" }, { ...base.run, event: "workflow_dispatch", head_branch: "main" }]) {
+    for (const run of [{ ...base.run, head_sha: h("4", 40) }, { ...base.run, conclusion: "failure" }, { ...base.run, event: "workflow_dispatch", head_branch: "main" }, { ...base.run, event: "push", head_branch: "core-2026.12.13" }, { ...base.run, event: "schedule" }]) {
       expect(await refusal(world({ run }))).toMatch(/does not name a successful release-core run/);
     }
-    expect(await verifyManifest(base.asset, ctx(world({ run: { ...base.run, event: "push", head_branch: null } })))).toMatchObject({ release: "core-2026.12.20" });
+    expect(await verifyManifest(base.asset, ctx(world({ run: { ...base.run, event: "push" } })))).toMatchObject({ release: "core-2026.12.20" });
   });
 
   test("a run still going is a plain error, retried later, not a refusal", async () => {
@@ -77,6 +77,20 @@ describe("verifyManifest", () => {
     expect(await verifyManifest(w.asset, ctx(w))).toEqual({ needsSelfUpdate: true, release: "core-2026.12.20", updater: manifest().updater });
     expect(await refusal(world({ file, asset: { ...file, tested: RUN_URL }, tagOnMain: false }))).toMatch(/not on Aiden-HQ\/aidenhq-distro main/);
     expect(await refusal(world({ file, asset: { ...file, tested: RUN_URL } }), { origin: "kernel" })).toMatch(/no update review/);
+    // The kernel is proven before a newer binary from the release may run.
+    expect(await refusal(world({ file, asset: { ...file, tested: RUN_URL }, kernelOnMain: false }))).toMatch(/kernel 222222222222 is not on/);
+    expect(await refusal(world({ file, asset: { ...file, tested: RUN_URL }, descends: false }))).toMatch(/does not descend/);
+  });
+
+  test("an upstream image is accepted only from its key's own repository", async () => {
+    const withImages = (images: Record<string, string>) => {
+      const { tested: _t, ...file } = manifest({ images });
+      return world({ file, asset: { ...file, tested: RUN_URL } });
+    };
+    expect(await refusal(withImages({ ...manifest().images, postgres: `docker.io/someone/postgres@sha256:${h("b")}` }))).toMatch(/images\.postgres is outside/);
+    expect(await refusal(withImages({ ...manifest().images, caddy: `docker.io/library/postgres@sha256:${h("c")}` }))).toMatch(/images\.caddy is outside/);
+    const fine = withImages({ ...manifest().images, "voice-whisper": `ghcr.io/aiden-hq/voice-whisper@sha256:${h("7")}` });
+    expect(await verifyManifest(fine.asset, ctx(fine))).toMatchObject({ release: "core-2026.12.20" });
   });
 
   test("a tampered key is caught even when the manifest schema would drop it", async () => {
@@ -119,12 +133,21 @@ describe("github() and fetchPublished", () => {
     [`${P}/compare/${RUNNING_KERNEL}...${KERNEL}`]: { status: "identical" },
     [`${D}/releases/tags/core-2026.12.20`]: { draft: false, prerelease: true },
     [`${D}/actions/runs/42`]: { path: ".github/workflows/release-core.yml", head_sha: TAG_COMMIT, head_branch: "core-2026.12.20", event: "workflow_dispatch", status: "completed", conclusion: "success" },
-    [`${P}/commits/${KERNEL}/check-runs?check_name=ci-required&per_page=20`]: { check_runs: [{ status: "completed", conclusion: "failure", started_at: "2026-12-05T00:00:00Z" }, { status: "completed", conclusion: "success", started_at: "2026-12-06T00:00:00Z" }] },
+    [`${P}/commits/${KERNEL}/check-runs?check_name=ci-required&per_page=20`]: { check_runs: [
+      { app: { slug: "github-actions" }, status: "completed", conclusion: "failure", started_at: "2026-12-05T00:00:00Z" },
+      { app: { slug: "github-actions" }, status: "completed", conclusion: "success", started_at: "2026-12-06T00:00:00Z" },
+    ] },
+    // A newer green check of the same name from another app does not count.
+    [`${P}/commits/${RUNNING_KERNEL}/check-runs?check_name=ci-required&per_page=20`]: { check_runs: [
+      { app: { slug: "github-actions" }, status: "completed", conclusion: "failure", started_at: "2026-12-05T00:00:00Z" },
+      { app: { slug: "some-other-app" }, status: "completed", conclusion: "success", started_at: "2026-12-06T00:00:00Z" },
+    ] },
   };
   const get: typeof fetch = Object.assign(async (input: string | URL | Request) => {
     const url = String(input);
     if (url === `${D}/contents/core/releases/core-2026.12.20.json?ref=${TAG_COMMIT}`) return new Response('{"release":"core-2026.12.20"}');
     if (url === "https://github.com/Aiden-HQ/aidenhq-distro/releases/download/core-2026.12.20/core-2026.12.20.json") return new Response('{"release":"core-2026.12.20"}');
+    if (url === "https://github.com/Aiden-HQ/aidenhq-distro/releases/download/core-2026.12.21/core-2026.12.21.json") return new Response('{"release":"core-2026.12.20"}');
     if (url === `${D}/actions/runs/500`) return new Response("busy", { status: 500 });
     return url in routes ? Response.json(routes[url]) : new Response("not found", { status: 404 });
   }, { preconnect: () => {} });
@@ -141,6 +164,7 @@ describe("github() and fetchPublished", () => {
     expect(await gh.release("core-2026.12.20")).toEqual({ draft: false, prerelease: true });
     expect(await gh.run("42")).toMatchObject({ head_sha: TAG_COMMIT, conclusion: "success" });
     expect(await gh.ciGreen(KERNEL)).toBe(true);
+    expect(await gh.ciGreen(RUNNING_KERNEL)).toBe(false);
     await expect(gh.run("500")).rejects.toThrow(/500/);
     await expect(gh.release("core-2026.12.21")).rejects.toThrow(/404/);
   });
@@ -149,5 +173,6 @@ describe("github() and fetchPublished", () => {
     const got = await fetchPublished(github(get), "core-2026.12.20");
     expect(got).toEqual({ raw: { release: "core-2026.12.20" }, sha256: sha256('{"release":"core-2026.12.20"}') });
     await expect(fetchPublished(github(get), "../../evil")).rejects.toBeInstanceOf(Refused);
+    await expect(fetchPublished(github(get), "core-2026.12.21")).rejects.toThrow(/names another release/);
   });
 });

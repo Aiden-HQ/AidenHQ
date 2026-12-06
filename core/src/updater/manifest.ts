@@ -51,7 +51,8 @@ export type VerifyCtx = {
 
 /** A release in a format newer than this binary reads: the updater replaces itself from it first, then verifies it again. */
 export type NeedsSelfUpdate = { needsSelfUpdate: true; release: string; updater: CoreManifest["updater"] };
-const SelfUpdatePart = z.object({ updater: UpdaterDigests });
+// The fields every format keeps: what a self-update needs proven before a newer binary runs.
+const Stable = z.object({ kernel: z.string().regex(/^[0-9a-f]{40}$/), updater: UpdaterDigests });
 
 /** The published manifest asset of `release`: parsed, and the sha256 of its bytes (what the update review names). */
 export async function fetchPublished(source: ReleaseSource, release: string): Promise<{ raw: unknown; sha256: string }> {
@@ -63,6 +64,7 @@ export async function fetchPublished(source: ReleaseSource, release: string): Pr
   } catch {
     throw new Refused(`${release}'s published manifest is not JSON`);
   }
+  if (!isRecord(raw) || raw.release !== release) throw new Refused(`the manifest published as ${release} names another release`);
   return { raw, sha256: createHash("sha256").update(bytes).digest("hex") };
 }
 
@@ -95,24 +97,24 @@ export async function verifyManifest(raw: unknown, ctx: VerifyCtx): Promise<Core
   const run = await src.run(runId);
   // The tag run stamps the asset while it is still going: checked again next time.
   if (run.status !== "completed") throw new Error(`${name}'s release run is still running`);
-  const onTag = run.event === "push" || (run.event === "workflow_dispatch" && run.head_branch === name);
+  const onTag = (run.event === "push" || run.event === "workflow_dispatch") && run.head_branch === name;
   if (run.path !== WORKFLOW || run.head_sha !== commit || !onTag || run.conclusion !== "success") throw new Refused(`${name}'s tested stamp does not name a successful release-core run on its tag`);
   const rel = await src.release(name);
   if (rel.draft) throw new Refused(`${name} is not a published release`);
   if (rel.prerelease && !ctx.explicit) throw new Refused(`${name} is a pre-release: it has not graduated`);
-  if (typeof raw.format === "number" && Number.isInteger(raw.format) && raw.format > FORMAT) {
-    const part = SelfUpdatePart.safeParse(raw);
-    if (!part.success) throw new Refused(`${name} is format ${raw.format} and names no updater binaries`);
-    return { needsSelfUpdate: true, release: name, updater: part.data.updater };
-  }
+  const stable = Stable.safeParse(raw);
+  if (!stable.success) throw new Refused(`${name}'s manifest names no kernel or updater binaries`);
+  const { kernel, updater } = stable.data;
+  if (!(await src.onMain("product", kernel))) throw new Refused(`${name}'s kernel ${short(kernel)} is not on ${PRODUCT} main`);
+  if (!(await src.ciGreen(kernel))) throw new Refused(`ci-required on ${name}'s kernel ${short(kernel)} is not green`);
+  if (ctx.runningKernel && !(await src.descends(ctx.runningKernel, kernel))) throw new Refused(`${name}'s kernel ${short(kernel)} does not descend from the running kernel ${short(ctx.runningKernel)}: downgrades are refused`);
+  // Only now, with the release and its kernel proven, may a newer binary from it run.
+  if (typeof raw.format === "number" && Number.isInteger(raw.format) && raw.format > FORMAT) return { needsSelfUpdate: true, release: name, updater };
   const parsed = CoreManifest.safeParse(raw);
   if (!parsed.success) throw new Refused(`${name}'s manifest is invalid: ${parsed.error.issues[0]?.message ?? "unknown shape"}`);
   const m = parsed.data;
   const outside = untrustedImage(m);
-  if (outside) throw new Refused(`${name}'s ${outside} is outside ghcr.io/aiden-hq/ and is not a pinned upstream image`);
-  if (!(await src.onMain("product", m.kernel))) throw new Refused(`${name}'s kernel ${short(m.kernel)} is not on ${PRODUCT} main`);
-  if (!(await src.ciGreen(m.kernel))) throw new Refused(`ci-required on ${name}'s kernel ${short(m.kernel)} is not green`);
-  if (ctx.runningKernel && !(await src.descends(ctx.runningKernel, m.kernel))) throw new Refused(`${name}'s kernel ${short(m.kernel)} does not descend from the running kernel ${short(ctx.runningKernel)}: downgrades are refused`);
+  if (outside) throw new Refused(`${name}'s ${outside} is outside ghcr.io/aiden-hq/ and is not its pinned upstream repository`);
   return m;
 }
 
@@ -166,7 +168,8 @@ export function github(get: typeof fetch = fetch): ReleaseSource {
     },
     async ciGreen(sha) {
       const r = await found(`repos/${PRODUCT}/commits/${sha}/check-runs?check_name=ci-required&per_page=20`);
-      const runs = (Array.isArray(r.check_runs) ? r.check_runs : []).filter(isRecord);
+      // Only GitHub Actions' own run counts: another app may post a check with the same name.
+      const runs = (Array.isArray(r.check_runs) ? r.check_runs : []).filter(isRecord).filter((c) => isRecord(c.app) && c.app.slug === "github-actions");
       const latest = runs.sort((a, b) => str(b.started_at).localeCompare(str(a.started_at)))[0];
       return latest?.status === "completed" && latest.conclusion === "success";
     },
