@@ -10,9 +10,10 @@ import { fileURLToPath } from "node:url";
 
 const real = fileURLToPath(new URL("../..", import.meta.url));
 let dir = "";
-const run = (cmd: string, args: string[], env = {}) => { const r = spawnSync(cmd, args, { cwd: dir, encoding: "utf8", env: { ...process.env, ...env } }); return { ok: r.status === 0, out: r.stdout + r.stderr }; };
+const OLD = "export const old = 1 as number\nexport const oldAny: any = 1\nexport const multi = [\n  1,\n]\n";
+const run = (cmd: string, args: string[], env = {}) => { const r = spawnSync(cmd === "bun" ? process.execPath : cmd, args, { cwd: dir, encoding: "utf8", env: { ...process.env, ...env } }); return { ok: r.status === 0, out: r.stdout + r.stderr }; };
 const put = (file: string, text: string) => { mkdirSync(dirname(join(dir, file)), { recursive: true }); writeFileSync(join(dir, file), text); };
-const git = (...a: string[]) => run("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a]);
+const git = (...a: string[]) => run("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a]);
 const fails = (r: { ok: boolean; out: string }, message: RegExp) => { assert.equal(r.ok, false, r.out); assert.match(r.out, message); };
 
 before(() => {
@@ -20,13 +21,14 @@ before(() => {
   for (const f of ["lint", ".oxlintrc.json", ".dependency-cruiser.mjs", ".githooks", "package.json", "bun.lock", "bunfig.toml", "scripts/lint/lib.ts", "scripts/lint/new-code-bans.ts"]) cpSync(join(real, f), join(dir, f), { recursive: true });
   assert.ok(run("bun", ["install", "--frozen-lockfile", "--ignore-scripts", "--silent"]).ok, "the pinned dependencies install");
   put(".gitignore", "node_modules\nmodules.away\n");
-  put("kernel/src/old.ts", "export const old = 1 as number\nexport const oldAny: any = 1\n");
-  git("init", "-q"); git("add", "-A"); git("commit", "-q", "-m", "base", "--no-verify");
+  put("kernel/src/old.ts", OLD);
+  git("init", "-q"); git("add", "-A");
+  assert.ok(git("commit", "-q", "-m", "base", "--no-verify").ok, "the fixture commits");
 });
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 // The pre-commit hook's own call: judges the staged lines of an old file that already holds `any` and `as`.
-const staged = (line: string) => { put("kernel/src/old.ts", `export const old = 1 as number\nexport const oldAny: any = 1\n${line}\n`); git("add", "kernel/src/old.ts"); return run("bun", ["scripts/lint/new-code-bans.ts", "--staged"]); };
+const staged = (line: string) => { put("kernel/src/old.ts", `${OLD}${line}\n`); git("add", "kernel/src/old.ts"); return run("bun", ["scripts/lint/new-code-bans.ts", "--staged"]); };
 const reset = () => { git("reset", "-q", "--hard"); git("clean", "-fdq"); };
 
 test("new code is judged on its added lines: any, an unmarked as, a ts directive and a suppression fail; old lines and marked casts pass", () => {
@@ -34,6 +36,8 @@ test("new code is judged on its added lines: any, an unmarked as, a ts directive
   fails(staged("export const a = 1 as number"), /\[R:code\.as-at-boundaries\]/);
   fails(staged("// @ts-ignore\nexport const a: number = 'x'"), /ts-ignore/);
   fails(staged("/* oxlint-disable */"), /\[R:code\.no-suppressions\]/);
+  put("kernel/src/old.ts", OLD.replace("\n]\n", "\n] as number[]\n")); git("add", "kernel/src/old.ts");
+  fails(run("bun", ["scripts/lint/new-code-bans.ts", "--staged"]), /as-at-boundaries/);
   const ok = staged("// as: parsed by the schema above\nexport const a = 1 as number");
   assert.ok(ok.ok, ok.out);
   reset();
@@ -43,7 +47,12 @@ test("core/ is judged whole by the root lint, and a staged commit is refused by 
   put("core/src/a/index.ts", "export const a: any = 1\n");
   fails(run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core"]), /Unexpected `any`/);
   git("add", "-A");
-  fails(run("git", ["-c", "core.hooksPath=.githooks", "commit", "-m", "x"]), /Unexpected `any`/);
+  fails(git("-c", "core.hooksPath=.githooks", "commit", "-m", "x"), /Unexpected `any`/);
+  reset();
+  put("core/src/b/index.ts", "export const b = 1\n"); put("core/src/b/internal.ts", "export const x = 1\n");
+  put("core/src/a/index.ts", "import { x } from '../b/internal.ts'\nexport const a = x\n"); git("add", "-A");
+  put("core/src/a/index.ts", "export const a = 1\n"); // the fix is not staged: the staged tree is what is judged
+  fails(run("sh", [".githooks/pre-commit"]), /entry-only/);
   reset();
 });
 

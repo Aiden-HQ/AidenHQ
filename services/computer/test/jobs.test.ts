@@ -103,7 +103,7 @@ test("a job box's commit runs the repository's own .githooks/pre-commit, and a r
   const dir = mkdtempSync(join(tmpdir(), "aidenhq-hooks-"));
   try {
     jobMounts({ resolvConf: "/etc/resolv.conf", workspace: dir, outDir: dir, codexHome: dir, runnerWork: dir, repo: dir, engineDir: dir });
-    const git = (cwd: string, ...args: string[]) => spawnSync("git", ["-c", `core.hooksPath=${join(dir, ".guard-hooks")}`, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, encoding: "utf8" });
+    const git = (cwd: string, ...args: string[]) => spawnSync("git", ["-c", `core.hooksPath=${join(dir, ".guard-hooks")}`, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
     const repo = (name: string, hook?: string) => {
       const r = join(dir, name);
       mkdirSync(join(r, ".githooks"), { recursive: true });

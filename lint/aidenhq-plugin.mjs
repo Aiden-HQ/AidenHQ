@@ -82,7 +82,8 @@ const rules = {
         TSAsExpression(node) {
           const t = node.typeAnnotation
           if (t.type === "TSUnknownKeyword" || (t.type === "TSTypeReference" && t.typeName?.name === "const")) return
-          if (!marked(node.loc.start.line) && !marked(node.loc.end.line)) context.report({ node, message })
+          // The `as` sits just before its type: that line is the one a diff adds when the assertion is new.
+          if (!marked(t.loc.start.line)) context.report({ loc: t.loc, message })
         },
       }
     },

@@ -64,6 +64,8 @@ async function main() {
   const env = {
     ...process.env,
     PATH: `${shim}:${process.env.PATH}`,
+    // The lint suite judges the lines added since this base (scripts/lint/new-code-bans.ts), the one the selection used.
+    AIDENHQ_BASE: mergeBase,
     // CI's global git identity (the tests make commits), as config so a test's own author still wins.
     GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "user.name", GIT_CONFIG_VALUE_0: "ci", GIT_CONFIG_KEY_1: "user.email", GIT_CONFIG_VALUE_1: "ci@example.com",
   };

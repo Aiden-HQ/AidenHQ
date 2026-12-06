@@ -2,21 +2,25 @@
 // [R:code.no-any], [R:code.as-at-boundaries], [R:code.no-suppressions]). Today's tree is untouched: only diagnostics on lines the
 // diff adds count, so there is no baseline file. `core/` is judged whole by `bun run lint` itself (.oxlintrc.json).
 // Base: --staged (the pre-commit hook: the index, each file's staged content), else AIDENHQ_BASE, else the CI pull request's first
-// parent, else the merge-base with origin/main. A push to main has no base: its pull request was judged.
+// parent, else the merge-base with origin/main. A push to main or a merge train has no base: its pull requests were judged.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { check, failures, root } from "./lib.ts";
 
-const cwd = root.pathname;
+const cwd = fileURLToPath(root);
 const staged = process.argv.includes("--staged");
 const git = (...args: string[]) => {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 1 << 28 });
+  const r = spawnSync("git", ["-c", "core.quotePath=false", ...args], { cwd, encoding: "utf8", maxBuffer: 1 << 28 });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.trim()}`);
   return r.stdout;
 };
-const judged = (f: string) => /\.tsx?$/.test(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures|node_modules|vendor|dist)\/)/.test(f);
+// oxlint's own rules carry no id in their text.
+const RULE_OF: Record<string, string> = { "typescript(no-explicit-any)": "code.no-any", "typescript(ban-ts-comment)": "code.no-suppressions" };
+const source = (f: string) => /\.tsx?$/.test(f) && !/(^|\/)(node_modules|vendor|dist)\//.test(f);
+const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f);
 
 // file -> the line numbers the diff adds, or "all" for an untracked file
 type Added = Map<string, Set<number> | "all">;
@@ -41,7 +45,7 @@ function addedLines(): Added | null {
   for (const line of diff.split("\n")) {
     if (line.startsWith("+++ ")) {
       lines = line.startsWith("+++ b/") ? new Set() : undefined;
-      if (lines) out.set(line.slice(6), lines);
+      if (lines) out.set(line.slice(6).replace(/\t$/, ""), lines);
     }
     const hunk = /^@@ -\S+ \+(\d+)(?:,(\d+))? @@/.exec(line);
     if (hunk && lines) for (let n = +hunk[1]; n < +hunk[1] + (hunk[2] === undefined ? 1 : +hunk[2]); n++) lines.add(n);
@@ -54,8 +58,9 @@ const isAdded = (added: Added, f: string, line: number) => { const l = added.get
 check("new code adds no any, unmarked as, ts directive or lint suppression", () => {
   const added = addedLines();
   if (!added) return;
-  const files = [...added.keys()].filter(judged);
-  if (!files.length) return;
+  const sources = [...added.keys()].filter(source);
+  const files = sources.filter(judged);
+  if (!sources.length) return;
   const tmp = staged ? mkdtempSync(join(tmpdir(), "bans-")) : "";
   try {
     const content = (f: string) => (staged ? git("show", `:${f}`) : readFileSync(join(cwd, f), "utf8"));
@@ -67,19 +72,20 @@ check("new code adds no any, unmarked as, ts directive or lint suppression", () 
       writeFileSync(copy, content(f));
       copies.set(copy, f);
     }
-    const oxlint = join(cwd, "node_modules/.bin/oxlint");
-    const run = spawnSync(oxlint, ["--disable-nested-config", "-c", join(cwd, "lint/new-code.oxlintrc.json"), "-f", "json", ...copies.keys()], { cwd, encoding: "utf8", maxBuffer: 1 << 28 });
-    if (!run.stdout) throw new Error(`oxlint did not run (${run.stderr.trim() || run.error?.message}): run bun install at the repo root`);
     const found: string[] = [];
-    for (const d of JSON.parse(run.stdout).diagnostics) {
-      const f = copies.get(d.filename.startsWith("/") ? d.filename : join(cwd, d.filename));
-      const line = d.labels[0].span.line;
-      if (f && isAdded(added, f, line)) found.push(`${f}:${line}: ${d.message}`);
+    if (copies.size) {
+      const run = spawnSync(join(cwd, "node_modules/.bin/oxlint"), ["--disable-nested-config", "-c", join(cwd, "lint/new-code.oxlintrc.json"), "-f", "json", ...copies.keys()], { cwd, encoding: "utf8", maxBuffer: 1 << 28 });
+      if (!run.stdout) throw new Error(`oxlint did not run (${run.stderr.trim() || run.error?.message}): run bun install at the repo root`);
+      for (const d of JSON.parse(run.stdout).diagnostics) {
+        const f = copies.get(d.filename.startsWith("/") ? d.filename : join(cwd, d.filename));
+        const line = d.labels[0].span.line;
+        if (f && isAdded(added, f, line)) found.push(`${f}:${line}: ${d.message}${RULE_OF[d.code] ? ` [R:${RULE_OF[d.code]}]` : ""}`);
+      }
     }
     // A file-level disable directive silences the rules above, so the directive itself is read from the added lines.
-    for (const f of files) {
+    for (const f of sources) {
       content(f).split("\n").forEach((text, i) => {
-        if (/(oxlint|eslint)-(disable|enable)/.test(text) && isAdded(added, f, i + 1)) found.push(`${f}:${i + 1}: Fix the code the rule flags instead of switching the rule off: the message names the fix. [R:code.no-suppressions]`);
+        if (/(\/\/|\/\*|^\s*\*)\s*(oxlint|eslint)-(disable|enable)/.test(text) && isAdded(added, f, i + 1)) found.push(`${f}:${i + 1}: Fix the code the rule flags instead of switching the rule off: the message names the fix. [R:code.no-suppressions]`);
       });
     }
     if (found.length) throw new Error(found.join("\n"));
