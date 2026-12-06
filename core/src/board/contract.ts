@@ -458,7 +458,7 @@ export const Ok = z.object({ ok: z.literal(true) });
 
 const ModuleName = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
 const ModuleSource = z.union([
-  z.object({ marketplace: z.string(), sha: z.string() }),
+  z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() }),
   z.object({ repo: z.string(), path: z.string(), sha: z.string(), digest: z.string() }),
 ]);
 /** One module as Agents › Modules shows it: on/off is the `module` setting (`rev` is its base), `running` whether the host loaded it now. */

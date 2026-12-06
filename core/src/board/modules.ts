@@ -103,7 +103,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         if ("refused" in got) return refuse("fetch_refused", got.refused);
         const cur = await current(ctx.ws, ctx.input.name);
         if (!cur) return refuse("unknown_module", `there is no module ${ctx.input.name}`);
-        return save(ctx.ws, ctx.user, ctx.input.name, { on: true, source: { marketplace: ctx.input.marketplace, sha: got.sha } }, cur.rev, ctx.via);
+        return save(ctx.ws, ctx.user, ctx.input.name, { on: true, source: { marketplace: ctx.input.marketplace, url: got.url, path: got.path, sha: got.sha } }, cur.rev, ctx.via);
       },
     }),
   ];

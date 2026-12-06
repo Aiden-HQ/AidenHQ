@@ -202,7 +202,9 @@ export function subjectKey(s: Subject): string {
   }
 }
 
-const Marketplace = z.strictObject({ marketplace: z.string().min(1).max(200), sha: z.string().regex(/^[0-9a-f]{40}$/) });
+// A third-party module's pin: the repository and folder its marketplace resolved at install, approved with the sha, so
+// a later fetch never asks the marketplace again.
+const Marketplace = z.strictObject({ marketplace: z.string().min(1).max(200), url: z.string().min(1).max(300), path: z.string().max(300), sha: z.string().regex(/^[0-9a-f]{40}$/) });
 const LocalPin = z.strictObject({
   repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
   path: z.string().regex(/^modules\/[a-z0-9][a-z0-9_-]{0,62}$/),
@@ -274,8 +276,8 @@ export function classify(c: ClassifyInput, actor: { owner: boolean }): Rating | 
       if (!b.on && a.on) r = higher(r, c.tier === "third-party" ? "owner_only" : "authority");
       if (b.on && !a.on && c.dropsSafeguard) r = higher(r, "owner_only");
       if (!sameJson(b.source, a.source)) {
-        const thirdPartyNewSha = c.tier === "third-party" && b.source?.sha !== a.source?.sha;
-        r = higher(r, thirdPartyNewSha ? "owner_only" : "authority");
+        // Third-party code at any other repository, folder or commit is new code: the owner's.
+        r = higher(r, c.tier === "third-party" ? "owner_only" : "authority");
       }
       return r;
     }
