@@ -1,5 +1,7 @@
-// One secret detector for every place external text becomes task or model content (summon.ts today). High-signal patterns
-// only, gitleaks-style, so ordinary text, hashes and ids pass untouched. A match becomes MASK; the source keeps the original.
+// One secret detector for every place external or owner-typed text becomes task or model content (summon.ts, the chat lane,
+// channel owner messages, the board's owner-typed routes). High-signal patterns only, gitleaks-style, so ordinary text, hashes
+// and ids pass untouched. A match becomes MASK in the returned copy. On Telegram and Slack the raw key is already stored by the
+// service once sent: masking keeps it out of our tasks and the model only.
 export const MASK = "[secret masked]";
 
 const PATTERNS: RegExp[] = [

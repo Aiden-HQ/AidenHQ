@@ -14,8 +14,8 @@ import { fakeStates, row } from "./fake-states.js";
 
 // Teammates come from the compiled config, keyed by the grants table: Aiden is one, the Fleet Engineer works behind him.
 const cfg = mkdtempSync(join(tmpdir(), "chat-routes-"));
-writeFileSync(join(cfg, "paperclip.yaml"), "agents:\n  chief-of-staff: { name: Aiden, teammate: { job: Chief of staff, sample: Ask me, staff: [engineer-fleet], controls: [], face: null } }\n  engineer-fleet: { name: Fleet Engineer }\n");
-writeFileSync(join(cfg, "grants.json"), JSON.stringify({ agents: { cos: { key: "chief-of-staff" }, fe: { key: "engineer-fleet" } } }));
+writeFileSync(join(cfg, "paperclip.yaml"), "agents:\n  chief-of-staff: { name: Aiden, teammate: { job: Chief of staff, sample: Ask me, staff: [engineer-fleet], controls: [], face: null } }\n  engineer-fleet: { name: Fleet Engineer }\n  aria: { name: Aria, teammate: { job: Researcher, sample: Ask me, staff: [], controls: [], face: null } }\n");
+writeFileSync(join(cfg, "grants.json"), JSON.stringify({ agents: { cos: { key: "chief-of-staff" }, fe: { key: "engineer-fleet" }, ar: { key: "aria" } } }));
 process.env.BOARD_PAPERCLIP_CONFIG = join(cfg, "paperclip.yaml");
 process.env.AIDENHQ_GRANTS_FILE = join(cfg, "grants.json");
 
@@ -33,6 +33,7 @@ const comments: Record<string, Comment[]> = {
 const agents = [
   { id: "cos", name: "Aiden", status: "idle", metadata: { engine: "codex", setupKey: "aidenhq:chief-of-staff" } },
   { id: "fe", name: "Fleet Engineer", status: "idle", metadata: { engine: "codex", setupKey: "aidenhq:engineer-fleet", runnerEngine: true } },
+  { id: "ar", name: "Aria", status: "idle", metadata: { engine: "codex", setupKey: "aidenhq:aria" } },
 ];
 const pc = {
   me: async () => "me-1",
@@ -151,6 +152,33 @@ describe("chat routes", () => {
     }
   });
 
+  it("a new chat masks a key in its description and in the title built from the first line; the title never splits a marker", async () => {
+    const created: { title?: string; description?: string }[] = [];
+    const mine: Issue = { ...base, id: "99999999-9999-9999-9999-999999999999", identifier: "WOR-30", title: "My task", description: "", status: "todo", assigneeAgentId: null, assigneeUserId: "me-1" };
+    const tpc = { ...pc, createIssue: async (b: { title?: string; description?: string }) => (created.push(b), { ...chat, id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", identifier: "WOR-31" }), issue: async (ref: string) => [chat, child, mine].find((i) => i.id === ref || i.identifier === ref) ?? Promise.reject(new Error("404")), children: async () => [], addComment: async () => ({ id: "c9" }) } as unknown as Paperclip;
+    const a = createApp({ taskStates: states, paperclip: tpc, store: new Store(":memory:"), records, log: pino({ level: "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "UTC", session: () => ({ accountId: "owner", role: "admin" as const }) });
+    await new Promise<void>((r) => a.listen(0, "127.0.0.1", r));
+    const p = (a.address() as AddressInfo).port;
+    const post = (path: string, body: unknown) =>
+      new Promise<{ status: number }>((resolve, reject) => {
+        const req = request({ host: "127.0.0.1", port: p, method: "POST", path, headers: { host: "localhost:3120", "content-type": "application/json", "x-aidenhq-board": "1", origin: "http://localhost:3120" } }, (res) => {
+          res.resume();
+          res.on("end", () => resolve({ status: res.statusCode! }));
+        });
+        req.on("error", reject);
+        req.end(JSON.stringify(body));
+      });
+    try {
+      const token = ["gh", "p_abcdefghijklmnopqrstuvwxyz0123456789"].join("");
+      expect((await post("/api/chats", { text: `${token} is my key`, agent: "chief-of-staff" })).status).toBe(200);
+      expect(created[0]!.title).toBe("[secret masked] is my key");
+      expect(created[0]!.description).toContain("[secret masked] is my key");
+      expect(created[0]!.description).not.toContain(token);
+    } finally {
+      a.close();
+    }
+  });
+
   describe("chat sends: one write per send_id", () => {
     const base2 = { ...base };
     const mine: Issue = { ...base2, id: "66666666-6666-6666-6666-666666666666", identifier: "WOR-20", title: "Mine", description: "", status: "todo", assigneeAgentId: null, assigneeUserId: "me-1" };
@@ -179,6 +207,37 @@ describe("chat routes", () => {
         req.on("error", reject);
         req.end(JSON.stringify(body));
       });
+
+    it("a key the owner types is masked before it is posted, on its @-mentioned part too", async () => {
+      const token = ["gh", "p_abcdefghijklmnopqrstuvwxyz0123456789"].join("");
+      const { a, posts } = app2({});
+      await new Promise<void>((r) => a.listen(0, "127.0.0.1", r));
+      const p = (a.address() as AddressInfo).port;
+      try {
+        expect((await postTo(p, "/api/issues/WOR-20/comments", { body: `here ${token}`, brief: true })).status).toBe(200);
+        expect(posts).toEqual(["here [secret masked]"]);
+        expect(posts[0]).not.toContain(token);
+      } finally {
+        a.close();
+      }
+    });
+
+    it("a key in an @-mentioned message is masked on the agent's part as well as on the chat", async () => {
+      const token = ["gh", "p_abcdefghijklmnopqrstuvwxyz0123456789"].join("");
+      const opened: { title?: string; description?: string }[] = [];
+      const tpc = { ...pc, issue: async (ref: string) => [mine].find((i) => i.id === ref || i.identifier === ref) ?? Promise.reject(new Error("404")), children: async () => [], comments: async () => [], addComment: async () => ({ id: "c1" }), createIssue: async (b: { title?: string; description?: string }) => (opened.push(b), { ...mine, id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", identifier: "WOR-32" }) } as unknown as Paperclip;
+      const a = createApp({ taskStates: states, paperclip: tpc, store: new Store(":memory:"), records, log: pino({ level: "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "UTC", session: () => ({ accountId: "owner", role: "admin" as const }) });
+      await new Promise<void>((r) => a.listen(0, "127.0.0.1", r));
+      const p = (a.address() as AddressInfo).port;
+      try {
+        expect((await postTo(p, "/api/issues/WOR-20/comments", { body: `@Aria set ${token}`, brief: true })).status).toBe(200);
+        expect(opened).toHaveLength(1); // Aria's part carries the same masked words
+        expect(opened[0]!.description).toContain("set [secret masked]");
+        expect(opened[0]!.description).not.toContain(token);
+      } finally {
+        a.close();
+      }
+    });
 
     it("two concurrent retries of one send_id post one comment and reopen once", async () => {
       const { a, posts, updates } = app2({});

@@ -67,3 +67,16 @@ test("a lane reply's tool-call markup is sanitised before it is posted: the pros
   assert.deepEqual(notice.json, { task: "i-chat", agent: "ac-4" });
   assert.equal(k.agentPosts[3].body, "Here's what I found\n\nInterrupted: the answer was cut off.");
 });
+
+test("a token the owner types into the lane is stored masked, and ordinary words are stored unchanged", async (t) => {
+  const { k, exchange } = await setup(t);
+  const token = ["gh", "p_abcdefghijklmnopqrstuvwxyz0123456789"].join("");
+  const r = await exchange({ agent: "ag-aria", turn: "tg-aria-12", owner_text: `use ${token} please`, via: "telegram" });
+  assert.deepEqual(r.json, { task: "i-chat", owner: "oc-1" });
+  const body = JSON.parse(k.control.find((c) => c.method === "POST").body).body;
+  assert.equal(body, "[telegram] use [secret masked] please\n\n<!-- aidenhq:job=lane-tg-aria-12 kind=owner -->");
+  assert.ok(!body.includes(token));
+  // Ordinary text, hashes and ids pass untouched: the detector is high-signal only.
+  await exchange({ agent: "ag-aria", turn: "tg-aria-13", owner_text: "ship fe43b919 on Monday" });
+  assert.equal(JSON.parse(k.control.filter((c) => c.method === "POST").at(-1).body).body, "[chat] ship fe43b919 on Monday\n\n<!-- aidenhq:job=lane-tg-aria-13 kind=owner -->");
+});
