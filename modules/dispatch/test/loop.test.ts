@@ -765,6 +765,20 @@ test("a session's own waits survive its jobs, so its run is never told to re-arm
   assert.doesNotMatch(k.started[0].prompt, /Your armed wait ended when this job started/);
 });
 
+test("a Steward's hold release keeps its reason and resumes the task even beside a fresh owner comment", async () => {
+  // The hold was lifted for a reason of its own. A comment left while it was held is the task's words, never a replacement for
+  // why the Steward resumed it: without it the run would be told nothing about the release.
+  const comments = [{ id: "c1", authorType: "user", body: "Any progress?", createdAt: "2026-11-18T10:00:00Z" }];
+  const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Retest the deploy", description: "Do it.", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" }, comments });
+  k.jobs.set("j0", { id: "j0", task: "t1", agent: "eng", state: "done", exit: 0, final: "Deployed.", session: null, timedOut: false, at: 0, ended: 0, acked: true });
+  k.inbox.push(wake("hold:t1:9", "hold: PR merged, redeploy", { at: 5 }));
+  await k.dispatch.tick();
+  assert.equal(k.started.length, 1, "the release starts the promised run");
+  assert.match(k.started[0].prompt, /## A Fleet Steward's hold on this task was released/);
+  assert.match(k.started[0].prompt, /<<<HOLD\nPR merged, redeploy\nHOLD>>>/, "the Steward's reason is shown fenced as data");
+  assert.match(k.started[0].prompt, /Any progress\?/, "the fresh comment comes with it");
+});
+
 test("a task parked in backlog with work outstanding is told it is quiet and must re-arm", async () => {
   const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Ship the fix", description: "Fix it.", status: "backlog", assigneeAgentId: "eng", createdByUserId: "u1" } });
   k.inbox.push(wake("issue:t1:1", "assigned"));

@@ -514,8 +514,9 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
     // session's run: its own waits survive its jobs (kernel admission's `keep`), so a backlog beside one is no lost wait.
     if (String(task.status) === "backlog" && dir[w.agent]?.profile !== "session") words.backlog = true;
     // A hold's release is not the assignee's own due wait (which says "Your wait is over"): it resumes an already-run task with the
-    // Steward's reason fenced as data (prompt.ts), and nothing about it asks the run to re-arm a wait it never held.
-    if (held !== undefined && !first && !fresh.length) { words.hold = held; words.task = "resume"; }
+    // Steward's reason fenced as data (prompt.ts), and nothing about it asks the run to re-arm a wait it never held. Said beside
+    // any fresh comments: those are the task's words, never a replacement for why the hold was lifted.
+    if (held !== undefined && !first) { words.hold = held; words.task = "resume"; }
     // This job's start ends an armed wait the kernel recorded, unless the run is the wait's own due wake (`wait:`) — which already
     // says "Your wait is over" — or a session, whose own waits survive its jobs (kernel admission's `keep`). The kernel decides it
     // at the start, inside the transaction that writes `job.started` (`jobs.runAdmitted`), by task state's one rule; dispatch builds
