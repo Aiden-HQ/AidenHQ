@@ -1,10 +1,11 @@
 name: tasks
+title: "Tasks"
 requires: [ grading ] # task_delegate files rubrics with it (its network)
 roles:
   # wake: task_wait/task_handoff wait records (kernel idle.ts); flow-read: each task's state; memory: the agent's own memory; events: routine_events
   # reads and acks the run's range; settings: self_change files the agent's change to itself, change_settings the chief of staff's settings change (kernel settings-change.ts).
   requests: [ kernel.wake, kernel.flow-read, kernel.memory, kernel.events, kernel.settings ]
-description: "Task tools for every agent: read, create, delegate, comment on and close Paperclip tasks, as the calling agent."
+description: "Every agent can read, create, hand on, comment on and close tasks."
 # A piece of work's journey (docs/design/flow-insights.md §2): one row per root task with its subtasks and every PR, from issue to deploy; done when the
 # root is done or cancelled and every merged PR of a deploying repo is deployed. A phase no enabled module records is absent.
 journeys:

@@ -39,7 +39,7 @@ const MODEL_CATALOG = ([
   ["z-ai/glm-5.3", "Z.ai: GLM 5.3", 25, 202752, 0.4, 1.5, 1, 1], ["z-ai/glm-5.2", "Z.ai: GLM 5.2", 80, 202752, 0.4, 1.5, 1, 1], ["moonshotai/kimi-k3.1-pro", "MoonshotAI: Kimi K3.1 Pro", 30, 262144, 0.6, 2.5, 1, 1], ["moonshotai/kimi-k3", "MoonshotAI: Kimi K3", 120, 262144, 0.6, 2.5, 1, 1],
   ["meta-llama/llama-4.5-70b-instruct", "Meta: Llama 4.5 70B Instruct", 100, 131072, 0.15, 0.4, 1, 0], ["meta-llama/llama-4.5-8b-instruct", "Meta: Llama 4.5 8B Instruct", 100, 131072, 0.03, 0.06, 0, 0], ["qwen/qwen3.6-coder", "Qwen: Qwen3.6 Coder", 50, 262144, 0.2, 0.9, 1, 0], ["mistralai/mistral-large-3", "Mistral: Mistral Large 3", 110, 131072, 2, 6, 1, 0], ["x-ai/grok-5", "xAI: Grok 5", 45, 256000, 3, 15, 1, 1], ["minimax/minimax-m3", "MiniMax: M3", 35, 1000000, 0.3, 1.2, 1, 1],
 ] as [string, string, number, number, number, number, number, number][]).map(([id, name, d, context, i, o, tools, reasoning]) => ({ id, name, provider: id.replace(/^~/, "").split("/")[0], created: Math.floor(now / 1000) - d * 86400, context, in: i, cached_in: null, out: o, tools: !!tools, reasoning: !!reasoning }));
-const mock = { builds: "design", hires: "plan", provider: "ready", slowSessions: 0, sessions: "full", term: "up", welcome: false, gs: "off", empty: false, slow: 0, search: "ok", email: "alex@example.com", org: false, slack: "none", reach: "full", connected: false, qr: "missing", qrStep: 0, lapsed: "one" };
+const mock = { google: false, builds: "design", hires: "plan", provider: "ready", slowSessions: 0, sessions: "full", term: "up", welcome: false, gs: "off", empty: false, slow: 0, search: "ok", email: "alex@example.com", org: false, slack: "none", reach: "full", connected: false, qr: "missing", qrStep: 0, lapsed: "one" };
 
 // The kernel's task state (src/task-state.ts) as the board reads it: one row per task, every reason somewhere below.
 const A = (who: string, why: string, ref = "x") => ({ who, why, ref });
@@ -377,7 +377,8 @@ const apps = () => mock.empty ? [] : [
   { name: "hiring", title: "Hiring pipeline", does: "Candidates by stage, fed by recruiter emails.", healthy: false, state: "unhealthy", sha: "c09e1aa", deployed_at: now - 7_200_000, deployed_by: "Engineer", repo: "acme-agents/hiring", incident: { opened_at: ago(30), kind: "crash", detail: "Exited with code 1 three times in five minutes" } },
 ];
 
-const moduleRow = (name: string, description: string, state: string, over = {}) => ({ name, id: name, browse: false, description, agents: [], requires: [], marketplace: "aidenhq", tier: "official", state, neededBy: [], connections: [], routines: [], apps: [], settings: {}, revision: "a1b2c3d", pinned: null, source: null, setup: null, ...over });
+const MODULE_TITLE: Record<string, string> = { core: "Aiden and the core", "apps-platform": "Apps platform", google: "Google Workspace", ci: "Build runners", hubspot: "HubSpot", github: "GitHub", "owner-channel": "Notifications", "channel-push": "Phone notifications", "channel-telegram": "Chat with Aiden on Telegram", slack: "Slack", glean: "Glean", jira: "Jira and Confluence", telegram: "Your Telegram account", engineering: "Engineer" };
+const moduleRow = (name: string, description: string, state: string, over = {}) => ({ name, id: name, title: MODULE_TITLE[name] ?? name.replace(/^./, (c) => c.toUpperCase()).replace(/-/g, " "), browse: false, description, agents: [], requires: [], marketplace: "aidenhq", tier: "official", state, neededBy: [], connections: [], routines: [], apps: [], settings: {}, revision: "a1b2c3d", pinned: null, source: null, setup: null, ...over });
 /** Settings › Model provider: OpenRouter with the three picks (PUT /api/model-provider/picks changes them in memory). */
 const picks = { default: "~deepseek/deepseek-flash-latest", checker: "~openai/gpt-luna-latest", advisor: "~openai/gpt-sol-latest" };
 const providerView = () => ({ provider: "openrouter", label: "OpenRouter", account: null, picks: Object.fromEntries(Object.entries(picks).map(([k, model]) => [k, { model, effort: "high" }])), suggested: { default: "~deepseek/deepseek-flash-latest", checker: "~openai/gpt-luna-latest", advisor: "~openai/gpt-sol-latest" }, embeddings: true, state: mock.provider, switch: { state: mock.provider === "switching" ? "draining" : "idle", to: "claude" }, others: [{ id: "chatgpt", label: "ChatGPT" }, { id: "claude", label: "Claude" }] });
@@ -408,7 +409,9 @@ const HIRE = [
 type Hire = (typeof HIRE)[number];
 const filedAt = (h: Hire) => hireMock.filed.get(h.id)?.at ?? 0;
 const hired = (h: Hire) => (mock.welcome ? h.key === "chief-of-staff" : h.team) || (filedAt(h) > 0 && Date.now() - filedAt(h) > 5_000);
-const hireRow = (h: Hire) => { const { first: _f, team: _t, ...row } = h; const on = hired(h); return { ...row, onTeam: on, connections: on ? row.connections.filter((m) => !flows().flows.some((f) => f.module === m && f.done)) : row.connections }; };
+/** A source is connected: every flow with ?connected=1, only Google with ?google=1. */
+const sourceDone = (m: string) => mock.connected || (mock.google && m === "google") || flows().flows.some((f) => f.module === m && f.done);
+const hireRow = (h: Hire) => { const { first: _f, team: _t, ...row } = h; const on = hired(h); return { ...row, onTeam: on, ready: row.connections.length > 0 && row.connections.every(sourceDone), connections: row.connections.filter((m) => !sourceDone(m)) }; };
 const teammates = () => {
   const rows = HIRE.map(hireRow);
   const avail = HIRE.filter((h) => !hired(h));
@@ -429,14 +432,16 @@ const gsMock = { skipped: new Set<string>(), dismissed: false, wanted: "", tipsH
 const gsView = () => {
   const g = mock.gs;
   const model = g !== "fresh" && g !== "wait";
-  const row = hireRow(HIRE.find((h) => h.first === 1)!);
-  const started = g === "done" || g === "look" || (hireMock.trials.has(row.ref) && g !== "wait");
+  // As src/teammates.ts `recommended`: the lowest `first` among teammates that read something and have every source connected.
+  const ready = HIRE.filter((h) => !h.browse).map(hireRow).filter((r) => r.ready).sort((a, b) => (HIRE.find((h) => h.ref === a.ref)!.first ?? 1e9) - (HIRE.find((h) => h.ref === b.ref)!.first ?? 1e9) || a.job.localeCompare(b.job));
+  const row = ready[0];
+  const started = !!row && (g === "done" || g === "look" || (hireMock.trials.has(row.ref) && g !== "wait"));
   const state = (id: string, done: boolean) => ({ id, state: done ? "done" : gsMock.skipped.has(id) ? "skipped" : "todo" });
   const steps = [state("model", model), state("teammate", started), state("reach", g === "done" || gsMock.picked)];
   const phase = gsMock.dismissed ? "hidden" : steps.some((x) => x.state === "todo") ? "open" : "done";
   return {
     phase, steps, model: { ready: model, state: "ready" },
-    teammate: { row: { ...row, onTeam: true, connections: ["slack"] }, wanted: (gsMock.wanted === row.ref || g === "wait") && !started, started, look: g === "look" ? "running" : started ? trial(row.ref).state : "none" },
+    teammate: row ? { row: { ...row, onTeam: true }, wanted: (gsMock.wanted === row.ref || g === "wait") && !started, started, look: g === "look" ? "running" : started ? trial(row.ref).state : "none" } : null,
     reach: { set: g === "done" || gsMock.picked, transports: g === "done" ? ["channel-telegram"] : ["slack"] },
     tips: { hidden: gsMock.tipsHidden, dismissed: [...gsMock.tips] },
   };
@@ -465,7 +470,11 @@ const modules = () => [
   moduleRow("ci", "Self-hosted CI runners and a code review job for your repos.", "on"),
   moduleRow("hubspot", "Your HubSpot CRM, live and in the warehouse.", "on"),
   moduleRow("github", "Your GitHub orgs and repos, for agents and the code host.", "on", { connections: ["github"] }),
-  moduleRow("owner-channel", "How the fleet reaches you.", "on"),
+  moduleRow("owner-channel", "How messages reach you: each lands once on the board and once on the first channel that delivers it.", "on"),
+  moduleRow("channel-push", "Notifications on your phone and desktop, with one-tap Approve and Reject on approval cards. Stays off until you turn notifications on in Settings.", "on", { setup: "channel-push" }),
+  moduleRow("channel-telegram", "Chat with Aiden in Telegram through a bot you make with BotFather: type, send photos and files, and decide approvals with one tap. Telegram itself is optional.", "on", { setup: "channel-telegram" }),
+  moduleRow("slack", "Agents read Slack as you (search, read, drafts, reviewed sends) in every workspace you connect.", "on", { connections: ["slack"], setup: "slack" }),
+  moduleRow("glean", "Lets your agents search your organisation's Glean: documents, people and meetings. Changes are reviewed first.", "on", { connections: ["glean"] }),
   // Hiring's modules (below): off until a module change for them goes live; a third-party listing is a browse row.
   ...HIRE.filter((h) => h.module !== "core").map((h) => ({ ...moduleRow(h.module, h.description, hired(h) ? "on" : "off", { agents: [h.key], requires: h.requires }), id: h.id, marketplace: h.marketplace, tier: h.browse ? "unlisted" : "official", browse: h.browse && !hired(h) })),
 ];
@@ -1088,7 +1097,7 @@ createServer((req, res) => {
   if (url.pathname === "/__mock") {
     if (url.searchParams.has("slowSessions")) mock.slowSessions = Number(url.searchParams.get("slowSessions"));
     for (const k of ["sessions", "term", "provider", "gs", "lapsed", "builds", "hires"] as const) if (url.searchParams.has(k)) mock[k] = url.searchParams.get(k) ?? mock[k];
-    for (const k of ["welcome", "empty", "org", "connected"] as const) if (url.searchParams.has(k)) mock[k] = url.searchParams.get(k) === "1";
+    for (const k of ["welcome", "empty", "org", "connected", "google"] as const) if (url.searchParams.has(k)) mock[k] = url.searchParams.get(k) === "1";
     // A fresh install starts over: nothing filed, tried, skipped or dismissed.
     if (url.searchParams.get("welcome") === "1" || url.searchParams.has("gs")) {
       Object.assign(hireMock, { filed: new Map(), dismissed: new Set(), trials: new Map(), chats: new Map() });

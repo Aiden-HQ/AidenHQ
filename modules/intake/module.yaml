@@ -1,5 +1,6 @@
 name: intake
-description: "Intake: turns what needs you in your inbox, Slack, Telegram, WhatsApp and Primer comments into deduplicated tasks."
+title: "Intake"
+description: "Turns what needs you in your inbox, Slack, Telegram, WhatsApp and Primer comments into tasks, without duplicates."
 # Design: docs/superpowers/specs/2026-11-30-intake-events-design.md §3. The service reads every item of the kernel's event log (subscribes "*") and settles most in code by one ordered list of rules (owner, signals, module, learned, builtin); what needs judgment waits in a durable queue, announced to the live intake-judgment routine by small wake events on its own `intake` connection. Its writes go through the kernel's module task API (POST /v1/tasks), never the owner's key.
 requires:
   - slack

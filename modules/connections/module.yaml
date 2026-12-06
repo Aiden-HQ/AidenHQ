@@ -1,5 +1,6 @@
 name: connections
-description: "The one connector service behind every remote MCP connection: Glean, Lightdash, any module's `upstream:` and the connections you add from Settings. It holds each connection's sign-in and key, and agents reach it only through the kernel's grants. In the default bundle."
+title: "Connections"
+description: "The one place every outside service connects from: Glean, Lightdash and the connections you add in Settings. It keeps each sign-in and key, and agents use only what you allow. On by default."
 requires: [ board ] # a connection's sign-in returns to the board (BOARD_URL)
 # The product's services/remote-mcp, built by compile (`connector: true` is this module's alone). It pulls the definitions it serves from the kernel (`GET /v1/connections/served`, bearer connections_token) and answers /c/<connection>/mcp for the kernel's proxy (connections_service_key) and /c/<connection>/auth/* for sign-in (connections_auth_token).
 services:

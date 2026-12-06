@@ -1,4 +1,5 @@
 name: slack-catchup
+title: "Slack catch-up"
 kind: recipe
 description: "Every weekday at noon, the Slack threads and direct messages you have not answered yet, most important first."
 requires: [ chief-of-staff ]

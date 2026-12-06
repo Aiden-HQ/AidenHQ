@@ -1,5 +1,6 @@
 name: engine-claude
-description: Claude Code as the engine for agent jobs on the owner's Claude plan (the unmodified `claude` binary, signed in with their own login), in an agent computer.
+title: "Claude Code engine"
+description: "Runs agent work with Claude Code on your own Claude plan, signed in with your login."
 license: MIT
 kernel: { engine: 1 }
 provides: [ engine ]

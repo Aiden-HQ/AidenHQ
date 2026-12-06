@@ -38,7 +38,7 @@ const json = (body: unknown) => ({ ok: true, status: 200, text: async () => JSON
 
 const since = "2026-12-03T00:00:00.000Z";
 const mod: ModuleRow = {
-  name: "lightdash", id: "lightdash", browse: false, description: "Dashboards and metrics.", agents: [], requires: [], marketplace: "official", tier: "official", state: "on",
+  name: "lightdash", id: "lightdash", title: "Lightdash", browse: false, description: "Dashboards and metrics.", agents: [], requires: [], marketplace: "official", tier: "official", state: "on",
   neededBy: [], connections: ["lightdash"], routines: [], apps: [], settings: {}, revision: null, pinned: null, builds: [], rebuilt: null, source: null, setup: null,
 };
 // A connected module sign-in still answering its health check (an `ok` sign-in, its probe ok): what Settings shows connected.
@@ -93,7 +93,7 @@ describe("a connected module's Reconnect", () => {
   it("shows Reconnect on the module page's header action while its status stays On", async () => {
     const el = await mount(connections(), "module");
     expect(buttons(el)).toContain("Reconnect");
-    expect(el.querySelector("h1")?.textContent).toBe("lightdash");
+    expect(el.querySelector("h1")?.textContent).toBe("Lightdash");
     expect(el.textContent).toContain("On");
     expect(el.textContent).not.toContain("Not connected");
   });

@@ -1,5 +1,6 @@
 name: github
-description: "One GitHub sign-in (a code typed at github.com). Agents read and write GitHub as you, labelled as AidenHQ: issues, pull requests, reviews, checks, Projects boards and code (GitHub's own MCP server, read-only, and AidenHQ's GitHub tools). The code host runs on your account too: task workspaces and cache clones, push, PR, merge at the reviewed head once green, create_repo, land, and the git rules that tier those writes."
+title: "GitHub"
+description: "One GitHub sign-in (a code typed at github.com). Agents read and work in GitHub as you, labelled as AidenHQ: issues, pull requests, reviews, checks and code. Pushes and merges go through approval."
 license: MIT
 # It absorbed the codehost-github module (connections-simple §1): an instance listing codehost-github runs this one. `runner` is the
 # code host's name before modules existed: records filed as runner.<action> read as github.<action> (kernel/src/kind-rename.ts).

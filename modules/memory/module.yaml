@@ -1,5 +1,6 @@
 name: memory
-description: "Agent memory: each crew agent keeps its own facts and lessons (memory_note, memory_forget, memory_rewrite), stored by the kernel and read into its handbook at every job and its fast chat lane each turn."
+title: "Agent memory"
+description: "Each agent keeps its own facts and lessons and reads them again at its next job."
 prompts:
   # {{memory}}: the agent's memory, filled by the kernel when a job starts and by the chat lane each turn (kernel memory.ts), fenced as data.
   - { id: memory, file: prompts/learned.md, order: last, when: { fields: { profile: crew } }, lane: true }

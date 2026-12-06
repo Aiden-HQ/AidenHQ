@@ -1,5 +1,6 @@
 name: platform
-description: "The product's own gate: the platform check on every push, PR and merge (the owner-approval records change alone), the fork switch-back routine and the improving prompts."
+title: "Platform checks"
+description: "The checks AidenHQ runs on its own changes, and the routine that keeps your fork in step with the product."
 requires: [ engineering ] # the Engineer holds the kernel.platform-engineer role
 license: MIT
 # Check at write.filed on the code hosts' pushes, PRs and merges (src/check.ts, run in process by the kernel): a hard gate that raises or denies, never lowers.

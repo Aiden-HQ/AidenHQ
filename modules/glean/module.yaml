@@ -1,5 +1,6 @@
 name: glean
-description: "The organization's Glean, passed through whole as the owner: search, documents, people and meetings, and its writes (memory, artifacts, images) by name and reviewed."
+title: "Glean"
+description: "Lets your agents search your organisation's Glean: documents, people and meetings. Changes are reviewed first."
 requires:
   - board
   - connections

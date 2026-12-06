@@ -1,5 +1,6 @@
 name: warehouse
-description: The shared Postgres warehouse (an app) every source ingests into, and the warehouse.sources point each source module contributes its schema and views to.
+title: "Data warehouse"
+description: "The shared database every source writes into, so agents can ask questions across all your data."
 points:
   sources: { schema: schemas/sources.json }
 # Task search's index (src_tasks): written by warehouse-search, read by the board alone (no views: agents can't read it), with pgvector's types from schema public.

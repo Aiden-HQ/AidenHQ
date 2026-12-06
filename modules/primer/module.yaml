@@ -1,5 +1,6 @@
 name: primer
-description: "Primer: read, and publish documents when asked."
+title: "Primer"
+description: "Read, and publish documents when asked."
 requires:
   - board
 # Its sign-in on the board (the board's point, modules/board/schemas/signins.json).

@@ -1,5 +1,6 @@
 name: lightdash
-description: "Lightdash's semantic layer through its hosted MCP server, passed through as the owner: projects, explores, governed metrics, saved charts and dashboards, and SQL."
+title: "Lightdash"
+description: "Lets your agents explore your Lightdash projects, metrics, charts and dashboards, and run SQL."
 requires:
   - board
   - connections

@@ -1,5 +1,6 @@
 name: models-claude
-description: "Claude as the model provider, on your own Claude plan: Claude Code (the unmodified, pinned `claude` binary) signed in with your Claude login on your server, in its own box. No API key."
+title: "Claude models"
+description: "Run your fleet on your own Claude plan: sign in with your Claude login on your server. No API key."
 license: MIT
 # The gateway's provider (config/providers.json): its adapter runs every model call as a `claude` process in the claude box (services/computer/standing.ts ClaudeBox); sign-in is the model step's "Continue with Claude". The vault keeps only the account's address (claude_account); Claude Code keeps the login in the launcher's state (~/.local/state/aidenhq-computers/claude-login), outside the data dir and its backups.
 providers:

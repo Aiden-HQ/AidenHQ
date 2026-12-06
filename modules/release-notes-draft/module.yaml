@@ -1,4 +1,5 @@
 name: release-notes-draft
+title: "Release notes draft"
 kind: recipe
 description: "Every Friday afternoon, release notes drafted from the pull requests merged since your last release."
 requires: [ chief-of-staff ]

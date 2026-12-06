@@ -1,5 +1,6 @@
 name: linear
-description: "Linear's hosted MCP server, passed through as the owner: issues, projects, cycles, comments, documents and initiatives, and its writes by name and reviewed."
+title: "Linear"
+description: "Lets your agents work in Linear: issues, projects, cycles and documents. Changes are reviewed first."
 requires:
   - board
   - connections
