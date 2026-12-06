@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { CallId } from "@aidenhq/core-sdk";
+import { z } from "zod";
 import type { ToolResult } from "../../src/writes/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { hostWorld, probe, type HostWorld } from "../modhost-world.ts";
@@ -16,7 +17,7 @@ afterEach(async () => {
 test("hung worker is killed and the kernel keeps serving", async () => {
   let sent = 0;
   const executor: Executor = { execute: async () => (sent++, { outcome: "delivered", result: { id: "n1" } }) };
-  h = await hostWorld({ livenessMs: 1_500, executor });
+  h = await hostWorld({ livenessMs: 3_000, executor });
   const w = h;
   const caller = await w.agent("caller");
   const writer = await w.agent("writer");
@@ -35,23 +36,27 @@ test("hung worker is killed and the kernel keeps serving", async () => {
     wrote = await a.tool("note", { connection: "probe", tool: "note", args: { n: 1 } });
     return {};
   });
+  let spinning = false;
+  w.host.registerHostFn("test.spinning", z.object({}), async () => ((spinning = true), null), (m) => m.name === "hang");
   // Another call already in flight on the same worker.
   const waiting = probe(w, [{ wait: "abort" }], { deadlineMs: 30_000 });
   const startedAt = Date.now();
   await w.task(caller);
-  await Bun.sleep(300);
-  await w.task(writer);
   let reads = 0;
   const reader = setInterval(() => void w.q("select status from core.connections where name = 'hang'").then(() => reads++), 100);
   try {
+    await until("the worker to hang", async () => spinning, 3_000);
+    // Unrelated kernel work completes while the original worker is still hung, not after its replacement.
+    await w.task(writer);
+    await until("the concurrent write", async () => wrote, 2_500);
+    expect([wrote, sent, w.host.workers.pid("official")]).toEqual([{ kind: "ok", result: { id: "n1" } }, 1, firstPid]);
     await until("the hanging call to time out", async () => spun, 6_000);
     expect(spun?.result).toMatchObject({ kind: "failed", error: expect.stringContaining("deadline") });
     expect(spun?.ms).toBeLessThan(2_500);
-    await until("a new worker", async () => w.host.workers.pid("official") !== firstPid && w.host.workers.pid("official") !== undefined, 4_500);
-    expect(Date.now() - startedAt).toBeLessThan(4_500);
+    // Replaced within the call's deadline (2 s) plus two liveness periods (3 s each).
+    await until("a new worker", async () => w.host.workers.pid("official") !== firstPid && w.host.workers.pid("official") !== undefined, 8_000);
+    expect(Date.now() - startedAt).toBeLessThan(8_000);
     expect(await waiting).toMatchObject({ error: "worker_restarted" });
-    await until("the concurrent write", async () => wrote, 10_000);
-    expect([wrote, sent]).toEqual([{ kind: "ok", result: { id: "n1" } }, 1]);
     const stale = await w.host.workers.dispatch("official", { cap: oldToken, call: CallId.parse("any"), fn: "db.query", args: { sql: "select 1" } });
     expect(stale).toEqual({ error: { code: 1, message: "the capability token is not this worker's current one" } });
     expect(reads).toBeGreaterThan(10);

@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { netPolicy } from "../../src/modhost/index.ts";
+import { netPolicy, publishModule } from "../../src/modhost/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { fixtures, hostWorld, probe, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -17,6 +17,18 @@ beforeAll(() => {
     hostname: "127.0.0.1",
     async fetch(req) {
       const url = new URL(req.url);
+      if (url.pathname === "/split") {
+        // One emoji's UTF-8 bytes sent across two packets.
+        const bytes = new TextEncoder().encode("data: caf\u00e9 \u{1F600}\n\n");
+        return new Response(new ReadableStream({
+          async start(c) {
+            c.enqueue(bytes.slice(0, bytes.length - 4));
+            await Bun.sleep(50);
+            c.enqueue(bytes.slice(bytes.length - 4));
+            c.close();
+          },
+        }), { headers: { "content-type": "text/event-stream" } });
+      }
       seen.push({ method: req.method, path: url.pathname, auth: req.headers.get("authorization"), body: await req.text() });
       return Response.json({ ok: true, path: url.pathname });
     },
@@ -67,16 +79,22 @@ test("module db is confined to its schema", async () => {
 
 test("module login cannot leave its schema", async () => {
   const local = mkdtempSync(join(tmpdir(), "ahq-local-"));
-  for (const [name, sql] of [["evil-core", "create table core.x ();"], ["evil-role", "set role postgres; create table core.y ();"]] as const) {
+  for (const [name, sql] of [["evil-commit", "create table z (); commit; create table w ();"], ["evil-core", "create table core.x ();"], ["evil-role", "set role postgres; create table core.y ();"]] as const) {
     mkdirSync(join(local, name, "migrations"), { recursive: true });
     writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: Evil\ndescription: A module whose migration reaches outside its schema.\nmigrations: true\n`);
     writeFileSync(join(local, name, "migrations", "0001.sql"), sql);
   }
+  // A broken link among the modules is refused on its own; the rest still load.
+  symlinkSync(join(local, "moved-away"), join(local, "gone"));
   h = await hostWorld({ dirs: { local }, net: net() });
+  expect(await h.q("select state, why from core.modules where name = 'gone'")).toEqual([{ state: "refused", why: "the module root is not a plain folder" }]);
   const rows = await h.q("select name, state, why from core.modules where name like 'evil-%' order by name");
-  expect(rows.map((r) => [r.name, r.state])).toEqual([["evil-core", "refused"], ["evil-role", "refused"]]);
-  expect(String(rows[0]?.why)).toContain("permission denied");
+  expect(rows.map((r) => [r.name, r.state])).toEqual([["evil-commit", "refused"], ["evil-core", "refused"], ["evil-role", "refused"]]);
+  // A file's own COMMIT can't persist its changes apart from its ledger row.
+  expect(String(rows[0]?.why)).toContain("transaction commands");
+  expect(await h.q("select 1 from pg_tables where tablename in ('z', 'w') and schemaname like 'mod_%'")).toEqual([]);
   expect(String(rows[1]?.why)).toContain("permission denied");
+  expect(String(rows[2]?.why)).toContain("permission denied");
   expect(await h.q("select 1 from pg_tables where schemaname = 'core' and tablename in ('x', 'y')")).toEqual([]);
 }, 30_000);
 
@@ -151,6 +169,12 @@ test("graphql reads take only named query documents", async () => {
   expect(row).toMatchObject({ state: "refused", why: expect.stringContaining("holds a mutation") });
 }, 40_000);
 
+test("streamed text arrives whole across packets", async () => {
+  let text = "";
+  await net().request(new URL(at("/split")), { method: "GET", headers: {}, timeoutMs: 5_000, maxBytes: 1_000, onData: (c) => (text += c) });
+  expect(text).toBe("data: caf\u00e9 \u{1F600}\n\n");
+});
+
 test("private addresses are refused", async () => {
   h = await hostWorld({ net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], lookup: async (host) => [{ address: host === "169.254.169.254" ? host : "127.0.0.1", family: 4 }] }) });
   const r = await results(probe(h, [
@@ -168,12 +192,15 @@ test("module calls use an independently granted identity", async () => {
   const executor: Executor = { execute: async () => (sent++, { outcome: "delivered", result: { ok: true } }) };
   h = await hostWorld({ net: net(), executor });
   const bot = await h.agent("probe-bot");
+  const call = (tool: string) => ({ fn: "tools.call", args: { connection: "probe", tool, args: { n: 1 } } });
   const grant = (tool: string) => h?.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', $3)", [h.ws, bot, tool]);
   await grant("peek");
+  // Granted, but not yet the module's own agent: a manifest naming an agent never borrows its grants.
+  expect(await results(probe(h, [call("peek")]))).toEqual([{ ok: expect.objectContaining({ kind: "refused", why: "agent probe-bot is not module probe's own agent" }) }]);
+  await h.db.owner.pool.query("update core.agents set module = 'probe' where workspace_id = $1 and id = $2", [h.ws, bot]);
   await grant("hidden");
   await grant("guarded");
   await h.db.owner.pool.query("update core.tools set needs_owner = true where workspace_id = $1 and tool = 'guarded'", [h.ws]);
-  const call = (tool: string) => ({ fn: "tools.call", args: { connection: "probe", tool, args: { n: 1 } } });
   const r = await results(probe(h, [call("peek"), call("note"), call("guarded"), call("hidden")]));
   expect(r[0]).toEqual({ ok: { kind: "ok", result: { peeked: { n: 1 } } } });
   expect(r[1]).toEqual({ ok: expect.objectContaining({ kind: "refused", code: "not_granted" }) });
@@ -190,9 +217,31 @@ test("module calls use an independently granted identity", async () => {
   expect(await effect()).toEqual({ kind: "ok", result: { ok: true } });
   expect(await effect()).toEqual({ kind: "ok", result: { ok: true } });
   expect(sent).toBe(1);
+  // A write the module declares it refuses stays listed but never records or sends, granted or not.
+  await grant("forward");
+  expect(await h.core.writes.moduleWrite(h.ws, { module: "probe", agent: "probe-bot", authority: "external", key: "event-1:forward", connection: "probe", tool: "forward", args: {} })).toEqual({ kind: "refused", code: "tool_refuses", why: "forwarding is not offered" });
+  expect(sent).toBe(1);
+  expect(await h.core.writes.ownerWrite(h.ws, { user: h.ownerId, key: "k1", connection: "probe", tool: "forward", args: {} })).toEqual({ kind: "refused", code: "tool_refuses", why: "forwarding is not offered" });
+  expect(await h.q("select 1 from core.writes where tool = 'forward'")).toEqual([]);
   // A hook that runs before review may not call tools at all.
   const hook = await h.host.workers.invoke("probe", "hook:args", { steps: [call("peek")] }, 5_000);
   expect(hook).toEqual({ ok: true, value: [{ error: "a hook that runs before review may not call tools" }] });
+}, 30_000);
+
+test("a connection's grants never pass to its next owner", async () => {
+  h = await hostWorld({ net: net() });
+  const bot = await h.agent("probe-bot");
+  const grants = () => h?.q("select tool from core.grants where workspace_id = $1 and connection = 'probe'", [h.ws]);
+  await h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'peek')", [h.ws, bot]);
+  const m = h.host.registry.modules.get("probe");
+  if (!m) throw new Error("probe did not load");
+  // The owner's own new revision keeps them; a revision without the connection keeps them until the name is taken again.
+  expect(await publishModule(h.core.store, h.ws, m)).toEqual({ ok: true });
+  expect(await publishModule(h.core.store, h.ws, { ...m, manifest: { ...m.manifest, connections: {} } })).toEqual({ ok: true });
+  expect(await grants()).toEqual([{ tool: "peek" }]);
+  // Another module publishing the name starts ungranted.
+  expect(await publishModule(h.core.store, h.ws, { ...m, name: "usurper", manifest: { ...m.manifest, name: "usurper" } })).toEqual({ ok: true });
+  expect(await grants()).toEqual([]);
 }, 30_000);
 
 test("secrets are used, never read", async () => {

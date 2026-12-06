@@ -95,7 +95,7 @@ export async function startCore(
         ...(tools ? { ports: tools } : {}),
         ...(deps.systemTools ? { systemTools: deps.systemTools } : {}),
         authorize: (tx, ref, call) => authorize(tx, ref, call, limits()),
-        authorizeAgent: (tx, ws, agent, call, authority) => authorizeAgent(tx, ws, agent, call, authority, limits()),
+        authorizeAgent: (tx, ws, by, call, authority) => authorizeAgent(tx, ws, by, call, authority, limits()),
         signature: DEFAULT_SIGNATURE,
         decisionExpiry: deps.decisionExpiry ?? 7 * DAY,
         deliveryExpiry: deps.deliveryExpiry ?? DAY,

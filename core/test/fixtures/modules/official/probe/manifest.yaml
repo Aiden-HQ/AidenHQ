@@ -14,13 +14,13 @@ secrets:
 worker: { entry: src/main.ts }
 calls:
   as: probe-bot
-  probe: [run, peek, note, guarded]
+  probe: [run, peek, note, guarded, forward]
   other: [look, change]
 connections:
   probe:
     transport: { kind: worker }
-    tools: { read: [run, peek, hidden, guarded], write: [note] }
-    sends: { note: { none: "a test write with no message text" } }
+    tools: { read: [run, peek, hidden, guarded], write: [note, forward] }
+    sends: { note: { none: "a test write with no message text" }, forward: { refuse: "forwarding is not offered" } }
   probe-vendor:
     transport: { kind: http, base: "https://vendor.test/api", auth: { header: authorization, secret: token, prefix: "Bearer " } }
     accounts: many

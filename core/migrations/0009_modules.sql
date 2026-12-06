@@ -45,6 +45,10 @@ alter table core.tools
   add column sends jsonb,
   add column if not exists input_schema jsonb not null default '{"type":"object"}';
 
+-- The module an agent belongs to, set only by the kernel when it installs the module's agents: a module's calls made
+-- outside an attempt run as its `calls.as` agent only when that agent is its own.
+alter table core.agents add column module text;
+
 -- A module's own write outside an attempt (E8) has no attempt, task or agent row, like a system or owner write.
 alter table core.writes drop constraint writes_origin, add constraint writes_origin check (coalesce(
   (origin is null and attempt_id is not null and task_id is not null and agent_id is not null)

@@ -295,6 +295,8 @@ export function startWorkers(d: WorkersDeps): Workers {
       const bad = parseOp(m, op);
       if (bad) return Promise.resolve({ error: "refused", why: bad });
       if (o.bound && !m.manifest.connections?.[o.bound.connection]) return Promise.resolve({ error: "refused", why: `connection ${o.bound.connection} is not module ${module}'s` });
+      // A caller that has already ended never starts a call: no frame is sent and no timer is left behind.
+      if (o.signal?.aborted) return Promise.resolve({ error: "cancelled", why: "its caller ended" });
       const id = CallId.parse(randomUUID());
       const deadline = Date.now() + deadlineMs;
       return new Promise<InvokeResult>((resolve) => {
@@ -329,8 +331,7 @@ export function startWorkers(d: WorkersDeps): Workers {
             write(w, { jsonrpc: "2.0", method: "cancel", params: { call: id } });
             end(id, { error: "cancelled", why: "its caller ended" });
           };
-          if (o.signal.aborted) cancel();
-          else o.signal.addEventListener("abort", cancel, { once: true });
+          o.signal.addEventListener("abort", cancel, { once: true });
         }
         if (o.renew) {
           const r = o.renew;

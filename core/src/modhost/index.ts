@@ -146,12 +146,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     }
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
-    const v = await store.tx((tx) => authorizeAgent(tx, o.ws, as, c, "external", o.limits()));
+    const v = await store.tx((tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", o.limits()));
     if (v.kind === "refused") return v;
     if (v.access !== "read") return { kind: "refused", code: "returned_effect", why: "outside an attempt a module files writes as returned call effects, never inline" };
     const r = await readTool(undefined, c, call);
     // A grant revoked or an agent disabled while the read ran withholds its data.
-    const after = await store.tx((tx) => authorizeAgent(tx, o.ws, as, c, "external", o.limits()));
+    const after = await store.tx((tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", o.limits()));
     return after.kind === "refused" ? after : r;
   };
 

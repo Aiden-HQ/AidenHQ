@@ -237,7 +237,11 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
         await c.query(`set local search_path = ${ident(schema)}`);
         await c.query(`set local statement_timeout = ${MIGRATION_MS}`);
         await c.query(`set local lock_timeout = ${MIGRATION_MS}`);
-        await c.query(sql);
+        // Run through plpgsql EXECUTE, which refuses BEGIN, COMMIT and ROLLBACK: a file can't commit its changes apart
+        // from its ledger row. The random quote tags can't occur in the file, so nothing in it ends the quoting.
+        const q = () => `$m${randomBytes(12).toString("hex")}$`;
+        const [outer, inner] = [q(), q()];
+        await c.query(`do ${outer} begin execute ${inner}${sql}${inner}; end ${outer}`);
         await c.query(`insert into ${ident(schema)}.${LEDGER} (file, sha256) values ($1, $2)`, [file, sha]);
         await c.query("commit");
       } catch (err) {

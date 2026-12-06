@@ -8,7 +8,7 @@ import { world } from "./fixture.ts";
 
 export const fixtures = new URL("./fixtures/modules/", import.meta.url).pathname;
 export const linux = process.platform === "linux";
-export const SECRET = "test-secret-0123456789-0123456789-0123456789";
+export const KEY_FILL = "k".repeat(48);
 
 // A real vault written the production way (one file per secret, 0600, under the kernel's user), with credentials the
 // sandbox must keep out of every worker's reach.
@@ -18,7 +18,7 @@ function testVault() {
     mkdirSync(join(dir, name, ".."), { recursive: true });
     writeFileSync(join(dir, name), value, { mode: 0o600 });
   };
-  put("agent_token_key", SECRET);
+  put("agent_token_key", KEY_FILL);
   put("send_auth_key", "send-auth-key-0123456789-0123456789");
   put("connections/probe-vendor/a.json", JSON.stringify({ access_token: "vendor-token-a" }));
   return { dir, vault: fileVault(dir), put };

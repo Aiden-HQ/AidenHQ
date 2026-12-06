@@ -1,7 +1,7 @@
 import { parseManifest, toolsOf, type Manifest, type Tier } from "@aidenhq/core-sdk";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
@@ -180,7 +180,11 @@ async function readModule(dir: string, tier: Tier, b: Bundles, sandbox: Sandbox 
 }
 
 function folders(dirs: ModuleDirs): { dir: string; tier: Tier }[] {
-  const children = (root: string | undefined) => (root && existsSync(root) ? readdirSync(root).sort().map((n) => join(root, n)).filter((p) => statSync(p).isDirectory()) : []);
+  // Entries are read without following links: a link (even a broken one) is refused on its own, never aborting the rest.
+  const children = (root: string | undefined) =>
+    root && existsSync(root)
+      ? readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory() || e.isSymbolicLink()).map((e) => join(root, e.name)).sort()
+      : [];
   return [
     ...children(dirs.official).map((dir) => ({ dir, tier: "official" as const })),
     ...children(dirs.local).map((dir) => ({ dir, tier: "local" as const })),
@@ -227,10 +231,13 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule): Promise<{ ok
          on conflict (workspace_id, name) do update set transport = excluded.transport,
            status = case when core.connections.status = 'problem' then excluded.status else core.connections.status end,
            problem = case when core.connections.status = 'problem' then null else core.connections.problem end
-         where core.connections.module = excluded.module`,
+         where core.connections.module = excluded.module
+         returning (xmax = 0) as created`,
         [ws, name, m.name, JSON.stringify(c.transport), transportStatus(c)],
       );
       if (!up.rowCount) throw new Taken(name);
+      // A connection (re)created here starts ungranted: grants left from a module that gave the name up never carry over.
+      if (up.rows[0]?.created === true) await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [ws, name]);
       const tools = toolsOf(c);
       for (const t of tools) {
         // A `${settings.x}` review resolves through live settings (phase 5); until then it is the strictest, never weaker.

@@ -81,8 +81,10 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
             const parts: Buffer[] = [];
             let size = 0;
             r.onResponse?.(res.statusCode ?? 0);
+            // Streamed text is decoded across chunks, so a character split between two packets arrives whole.
+            const text = new TextDecoder("utf-8");
             res.on("data", (c: Buffer) => {
-              if (r.onData) return r.onData(c.toString("utf8"));
+              if (r.onData) return r.onData(text.decode(c, { stream: true }));
               size += c.length;
               if (size > r.maxBytes) {
                 req.destroy(new Error(`the response is over ${r.maxBytes} bytes`));
@@ -91,6 +93,8 @@ export function netPolicy(o: { allow?: string[]; lookup?(host: string): Promise<
               parts.push(c);
             });
             res.on("end", () => {
+              const rest = r.onData ? text.decode() : "";
+              if (rest) r.onData?.(rest);
               const headers: Record<string, string> = {};
               for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) headers[k] = Array.isArray(v) ? v.join(", ") : v;
               done({ status: res.statusCode ?? 0, headers, body: Buffer.concat(parts) });
