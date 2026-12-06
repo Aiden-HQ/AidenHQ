@@ -49,11 +49,23 @@ function decode(v: unknown, tool: string, path: RegExp): Cursor | undefined {
 const MAIL_READ = [["Mail.ReadWrite", "Mail.Read"]], MAIL_WRITE = [["Mail.ReadWrite"]], MAIL_SEND = [["Mail.ReadWrite"], ["Mail.Send"]];
 const CAL_READ = [["Calendars.ReadWrite", "Calendars.Read"]], CAL_WRITE = [["Calendars.ReadWrite"]], FILES = [["Files.Read", "Files.Read.All", "Files.ReadWrite"]];
 
+const address = (a: any) => String(a?.emailAddress?.address ?? "").toLowerCase();
+function invitees(list: any[]) {
+  // A room (type resource) stays in attendees, so an update that copies the lists keeps it booked.
+  const people = list.filter((a) => address(a));
+  return {
+    attendees: people.filter((a) => a.type !== "optional").map(address),
+    optional_attendees: people.filter((a) => a.type === "optional").map(address),
+    responses: people.map((a) => ({ who: who(a), response: a.status?.response })),
+  };
+}
 function event(e: any, full = false) {
   return {
     id: e.id, subject: e.subject ?? "", start: utc(e.start), end: utc(e.end), all_day: Boolean(e.isAllDay), cancelled: Boolean(e.isCancelled),
     location: e.location?.displayName || undefined, organizer: who(e.organizer), is_organizer: Boolean(e.isOrganizer), my_response: e.responseStatus?.response,
-    show_as: e.showAs, online_join_url: e.onlineMeeting?.joinUrl ?? undefined, attendees: (e.attendees ?? []).map((a: any) => ({ who: who(a), type: a.type, response: a.status?.response })),
+    show_as: e.showAs, online_join_url: e.onlineMeeting?.joinUrl ?? undefined,
+    // The invitees as calendar_update_event takes them (two address lists), and each one's answer.
+    ...invitees(e.attendees ?? []),
     etag: e["@odata.etag"], link: e.webLink, ...(full ? { description: String(e.body?.content ?? "").slice(0, 4000) } : { preview: String(e.bodyPreview ?? "").slice(0, 200) }),
   };
 }

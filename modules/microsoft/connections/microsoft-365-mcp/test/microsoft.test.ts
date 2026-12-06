@@ -141,7 +141,7 @@ it("drive feed: starts at the latest token, then a changed file is a drive_file 
 it("outlook_send stamps a recorded token on the message and sends it; a reply goes through a reply draft to the given recipients", async () => {
   const s = await signedIn({
     "GET /me": () => ({ mail: OWNER }),
-    "GET /me/calendarView": () => ({ value: [{ id: "e1", subject: "Standup" }], "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/calendarView?$skiptoken=x" }),
+    "GET /me/calendarView": () => ({ value: [{ id: "e1", subject: "Standup", attendees: [{ type: "required", emailAddress: { address: "A@acme.com" } }, { type: "optional", emailAddress: { address: "b@acme.com" } }] }], "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/calendarView?$skiptoken=x" }),
     "POST /me/messages": () => ({ id: "d1" }),
     "POST /me/messages/m9/createReplyAll": () => ({ id: "d2" }),
     "POST /me/messages/d1/send": () => undefined,
@@ -163,7 +163,9 @@ it("outlook_send stamps a recorded token on the message and sends it; a reply go
   // A one-sided invitee change would drop the other list: refused before any call.
   await expect(all.find((t) => t.name === "calendar_update_event")!.run({ account: OWNER, id: "e1", optional_attendees: ["c@acme.com"] }, caller)).rejects.toThrow(/pass both/);
   // A list's cursor is followed only by the tool that issued it.
-  const page = (await all.find((t) => t.name === "calendar_list_events")!.run({ start: "2026-12-07T00:00:00Z", end: "2026-12-08T00:00:00Z" }, caller)) as { account: string; next_cursor: string };
+  const page = (await all.find((t) => t.name === "calendar_list_events")!.run({ start: "2026-12-07T00:00:00Z", end: "2026-12-08T00:00:00Z" }, caller)) as { account: string; next_cursor: string; items: { attendees: string[]; optional_attendees: string[] }[] };
   expect(page.account).toBe(OWNER);
+  // Invitees come back as the two lists calendar_update_event takes.
+  expect(page.items[0]).toMatchObject({ attendees: ["a@acme.com"], optional_attendees: ["b@acme.com"] });
   await expect(all.find((t) => t.name === "outlook_search")!.run({ cursor: page.next_cursor }, caller)).rejects.toThrow(/cursor/);
 });
