@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
 import { append } from "../events/index.ts";
-import { AgentId, TaskId, UserId, WorkspaceId, type Actor, type Authority, type Input } from "../kinds/index.ts";
+import { AgentId, TaskId, UserId, WorkspaceId, WriteId, type Actor, type Authority, type Input } from "../kinds/index.ts";
 import { isOwnerPrincipal } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import { pendingStep, taskStep, type Assignee, type PendingEvent, type PendingState, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
@@ -30,7 +30,7 @@ export const RequesterRow = z.discriminatedUnion("kind", [z.object({ kind: z.lit
 export const WaitOnRow = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("reply"), run: z.string(), wait: z.string(), requester: RequesterRow }),
   z.object({ kind: z.literal("decision"), run: z.string(), wait: z.string(), decision: z.string() }),
-  z.object({ kind: z.literal("delivery"), run: z.string(), wait: z.string(), write: z.uuid().brand<"WriteId">() }),
+  z.object({ kind: z.literal("delivery"), run: z.string(), wait: z.string(), write: WriteId }),
 ]);
 const TaskRow = z.object({
   status: z.enum(["open", "waiting_owner", "done", "cancelled"]),
