@@ -304,7 +304,7 @@ test("a module reads task ends by number and enqueues to an agent's standing tas
     await drained(s, sub);
     const seen = s.handled.flat();
     expect(seen.map((e) => [e.kind, e.taskId])).toEqual([["task.done", t]]);
-    const number = (await s.w.q("select number from core.tasks where id = $1", [t]))[0].number;
+    const number = Number((await s.w.q("select number from core.tasks where id = $1", [t]))[0].number);
     expect(seen[0]?.body).toEqual({ number });
     const created = await s.w.q("select body from events.log where kind = 'task.created' and task_id = $1", [t]);
     expect(created.map((e) => e.body)).toEqual([{ number, markers: [] }]);

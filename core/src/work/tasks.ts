@@ -235,7 +235,7 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
     case "event": {
       // A task's end names its number too, for subscribers that track tasks by the number people see.
       const end = fx.event === "task.done" || fx.event === "task.cancelled";
-      const number = end ? (await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number : undefined;
+      const number = end ? z.coerce.number().parse((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number) : undefined;
       await emit(w, fx.event, { task, ...(actor ? { actor } : {}), ...(number === undefined ? {} : { body: { number } }) });
       return;
     }
@@ -312,7 +312,7 @@ export async function createTask(
   const id = TaskId.parse(rows[0]?.id);
   for (const m of new Set(b.markers ?? [])) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, m, id]);
   // The number people see and the markers a source conversation finds the task by, for subscribers that map them.
-  await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.number().parse(rows[0]?.number), markers: [...new Set(b.markers ?? [])] } });
+  await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers: [...new Set(b.markers ?? [])] } });
   if (b.waiting) await emit(w, "task.waiting_owner", { actor: b.by, task: id });
   else if ("agent" in b.assignee) {
     const input = { sender: b.by, authority: b.authority, body: b.input?.body ?? { kind: "assigned" } };
