@@ -38,7 +38,7 @@ async function world() {
   let proc: ReturnType<typeof Bun.spawn> | undefined;
   const start = async () => {
     const p = Bun.spawn(["bun", fakeAdapter], {
-      env: { ...process.env, DATABASE_URL: gw.db.url, DATA_DIR: dataDir, PUBLIC_KEY_FILE: join(vaultDir, "send_auth_key.pub"), BEARER_FILE: join(vaultDir, "adapter_fake_key"), WORKSPACE: gw.ws },
+      env: { ...process.env, DATABASE_URL: gw.db.url, DATA_DIR: dataDir, PUBLIC_KEY_FILE: join(vaultDir, "send_auth_key.pub"), BEARER_FILE: join(vaultDir, "adapter_fake_key"), WORKSPACE: gw.ws, ACCOUNT: "acct-1" },
       stdout: "pipe",
       stderr: "inherit",
     });
@@ -69,14 +69,14 @@ async function world() {
   // The worker's core sends to the adapter through the kernel's adapter client.
   const kernel = () => gw.start({ ADAPTER_URL: url, VAULT_DIR: vaultDir, WS: gw.ws });
   // An owner's own action recorded as writes' `unattended` records it, already sending: the adapter client sends it.
-  const ownerWrite = async (args: unknown) => {
+  const ownerWrite = async (args: unknown, account?: string) => {
     const id = randomUUID();
     const effectKey = `owner:${id}`;
-    const digest = createHash("sha256").update(canonicalJson({ connection: "t", tool: "telegram_send", account: undefined, args, rendered: undefined })).digest("hex");
+    const digest = createHash("sha256").update(canonicalJson({ connection: "t", tool: "telegram_send", account, args, rendered: undefined })).digest("hex");
     await gw.db.owner.pool.query(
-      `insert into core.writes (workspace_id, id, origin, connection, tool, args, digest, effect_key, authority, state)
-       values ($1, $2, $3, 't', 'telegram_send', $4, $5, $6, 'owner', 'sending')`,
-      [gw.ws, id, JSON.stringify({ kind: "owner", user: randomUUID() }), JSON.stringify(args), digest, effectKey],
+      `insert into core.writes (workspace_id, id, origin, connection, tool, account, args, digest, effect_key, authority, state)
+       values ($1, $2, $3, 't', 'telegram_send', $7, $4, $5, $6, 'owner', 'sending')`,
+      [gw.ws, id, JSON.stringify({ kind: "owner", user: randomUUID() }), JSON.stringify(args), digest, effectKey, account ?? null],
     );
     return client.execute({ writeId: WriteId.parse(id), connection: "t", tool: "telegram_send", effectKey, args });
   };
@@ -104,6 +104,18 @@ test("adapter refuses an altered send", async () => {
   expect(await w.send(SIGNED, w.auth(SIGNED, { connection: "whatsapp" }))).toEqual({ outcome: "refused", why: "altered" });
   expect(await w.send(SIGNED, w.auth(SIGNED, { workspace: "another-workspace" }))).toEqual({ outcome: "refused", why: "altered" });
   expect(await w.g.vendorCalls()).toBe(0);
+}, 60_000);
+
+test("a write approved for one account never goes out from another", async () => {
+  const w = await world();
+  expect(await w.send(SIGNED, w.auth(SIGNED, { account: "acct-2" }))).toEqual({ outcome: "refused", why: "wrong_account" });
+  expect(await w.g.vendorCalls()).toBe(0);
+  expect((await w.send(SIGNED, w.auth(SIGNED, { account: "acct-1" }))).outcome).toBe("delivered");
+  // Through the kernel: the account is fixed at intent (the write row), so a relink while it waited is refused, not sent.
+  const words = { chat_id: "42", text: "hello from the owner" };
+  expect(await w.ownerWrite(words, "acct-2")).toMatchObject({ outcome: "failed", error: expect.stringContaining("wrong_account") });
+  expect((await w.ownerWrite({ ...words, text: "again" }, "acct-1")).outcome).toBe("delivered");
+  expect(await w.g.vendorCalls()).toBe(2);
 }, 60_000);
 
 test("adapter refuses an expired send", async () => {

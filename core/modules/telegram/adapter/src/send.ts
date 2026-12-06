@@ -69,7 +69,7 @@ const draftText = (m: Td.draftMessage): string | undefined => (m.content._ === "
 /** The last draft text an agent saved in each chat: only a draft still holding exactly that is the agent's to revise. */
 export type Drafts = { get(chatId: number): string | undefined; set(chatId: number, text: string): void };
 
-export function sender(d: { td: () => TdClient | undefined; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; confirmations: Confirmations; drafts?: Drafts; timeoutMs?: number }) {
+export function sender(d: { td: () => TdClient | undefined; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; confirmations: Confirmations; drafts?: Drafts; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string): string | undefined }; timeoutMs?: number }) {
   const saved = new Map<number, string>();
   const drafts: Drafts = d.drafts ?? { get: (c) => saved.get(c), set: (c, t) => void saved.set(c, t) };
   return {
@@ -101,6 +101,11 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
         if (action === "reply") await td.invoke({ _: "getMessage", chat_id: chatId, message_id: Number(a.reply_to_message_id) });
       } catch (e) {
         return failed(`Telegram refused: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      // The one place an action is counted against the account's pace: after every check, right before Telegram is called. A draft sends nothing.
+      if (action !== "draft") {
+        const slow = d.pacer?.take(a.chat_id);
+        if (slow) return failed(slow);
       }
       try {
         switch (action) {

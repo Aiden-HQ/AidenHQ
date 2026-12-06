@@ -29,9 +29,13 @@ export interface Auth {
   close(): Promise<void>;
   td(): TdClient | undefined;
   me(): Me | undefined;
+  notices(): Notice[];
   onReady(fn: (td: TdClient) => void): void;
 }
 
+const NOTICE = "Telegram signed AidenHQ out (the session was ended in Telegram, or the account was deactivated). Reconnect it on the board: Connections, Telegram.";
+/** What the owner is to be told, under a key that names this very sign-out: the module's worker hands it to the host's `notify`, so a retry tells them once. */
+export type Notice = { key: string; kind: "alert"; text: string };
 const REVOKED = /AUTH_KEY_UNREGISTERED|SESSION_REVOKED|USER_DEACTIVATED|AUTH_KEY_DUPLICATED/;
 const ATTEMPT_MS = 300_000;
 
@@ -67,6 +71,7 @@ export function createAuth(o: {
   function revoked(why: string): void {
     if (ours || revokedReason()) return;
     store.setKv("revoked", why);
+    store.setKv("revoked_at", new Date(now()).toISOString());
     since = new Date(now()).toISOString();
     log.warn({ why }, "telegram session revoked");
   }
@@ -241,6 +246,7 @@ export function createAuth(o: {
       if (client) await client.close();
     },
 
+    notices: () => (revokedReason() ? [{ key: `telegram:session:${store.getKv("revoked_at")}`, kind: "alert", text: NOTICE }] : []),
     td: () => (state === READY && client ? wrapped : undefined),
     me: () => me,
     onReady(fn) {

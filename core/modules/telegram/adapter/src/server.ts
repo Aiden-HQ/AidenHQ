@@ -37,6 +37,8 @@ export function buildServer(d: ServerDeps): McpServer {
   );
   registerReads(server, { td: d.auth.td, me: () => (d.auth.status().state === "ok" ? d.auth.me() : undefined) });
   registerSignin(server, d.auth);
+  // Read by the module's worker, which hands each notice to the host's `notify(text, { key, kind })`; answers even while signed out.
+  server.registerTool("telegram_notices", { description: "What the owner is to be told about the account's session: a sign-out Telegram made, under a stable key.", inputSchema: z.strictObject({}), annotations: { readOnlyHint: true } }, async () => json({ notices: d.auth.notices() }));
   server.registerTool(STATUS_TOOL, { description: "The state of a write by its effect key.", inputSchema: StatusArgs, annotations: { readOnlyHint: true } }, async (args) => toolResult(d.guard.status(args)));
   for (const [name, w] of Object.entries(WRITES)) {
     const action: Action | undefined = Object.entries(ACTIONS).find(([tool]) => tool === name)?.[1];

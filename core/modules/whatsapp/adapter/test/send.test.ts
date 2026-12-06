@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
+import { sendPacer } from "@aidenhq/core-sdk/adapter";
 import { sender } from "../src/send.js";
 import { WaError } from "../src/wa.js";
-import { message, ME, scriptedWa, setup } from "./helpers.js";
+import { message, ME, scriptedWa, setup, tmp } from "./helpers.js";
 
 const CHAT = "5551@s.whatsapp.net";
 const GROUP = "120363-1@g.us";
@@ -99,4 +100,20 @@ test("a notice goes to the Aiden chat, a group created once that holds only the 
   w.wa.calls.length = 0;
   expect((await w.send.dispatch("notice", { text: "secret" })).outcome).toBe("failed");
   expect(w.wa.calls.some((c) => c.call === "send")).toBe(false);
+});
+
+test("an account's actions keep their pace: 30 an hour and one per chat per 10 s; a notice to the owner is not paced", async () => {
+  let t = 1_800_000_000_000;
+  const w = world();
+  const pacer = sendPacer(tmp("pacing.sqlite"), { capPerHour: 30, gapMs: 10_000, now: () => t });
+  const s = sender({ wa: () => w.wa.client, store: w.store, aliases: w.names, excluded: w.excluded, me: () => ME, pacer });
+  expect((await s.dispatch("send", { chat_id: CHAT, text: "one" })).outcome).toBe("delivered");
+  expect(await s.dispatch("send", { chat_id: CHAT, text: "two" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("one action per chat every 10 s") });
+  expect(w.wa.calls.filter((c) => c.call === "send")).toHaveLength(1); // the refused one never reached wa
+  for (let i = 0; i < 29; i++) {
+    t += 11_000;
+    expect((await s.dispatch("send", { chat_id: `${1000 + i}@s.whatsapp.net`, text: "x" })).outcome, `action ${i}`).toBe("delivered");
+  }
+  t += 11_000;
+  expect(await s.dispatch("send", { chat_id: "9999@s.whatsapp.net", text: "x" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("30 an hour") });
 });

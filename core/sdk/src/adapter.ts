@@ -23,6 +23,7 @@ const text = z.string().min(1).max(512);
  * What the kernel authorizes. `exp` is epoch milliseconds. `signature` is the exact text the tool's signed field must
  * end with (the template rendered for the write's signer): the template is a live setting the adapter cannot know.
  * `owner` marks the owner's own action (a setup button), whose signed field carries the owner's words unsigned.
+ * `account` is the adapter session the write was approved for: the adapter refuses it once it is signed in as another account.
  */
 export const SendAuth = z.strictObject({
   workspace: text,
@@ -34,6 +35,7 @@ export const SendAuth = z.strictObject({
   exp: z.number().int().positive(),
   signature: z.string().max(1_024),
   owner: z.literal(true).optional(),
+  account: text.optional(),
 });
 export type SendAuth = z.infer<typeof SendAuth>;
 
@@ -52,7 +54,7 @@ export function sendAuthKey(pem: KeyObject | string): KeyObject {
   return key;
 }
 
-export type VerifyRefusal = "unsigned" | "bad_signature" | "altered" | "expired" | "no_agent_signature";
+export type VerifyRefusal = "unsigned" | "bad_signature" | "altered" | "expired" | "no_agent_signature" | "wrong_account";
 export type Verified = { ok: true; workspace: string; effectKey: string; writeId: string } | { ok: false; why: VerifyRefusal };
 
 const tokenOf = (meta: unknown): unknown => (meta !== null && typeof meta === "object" ? Object.getOwnPropertyDescriptor(meta, AUTH_META)?.value : undefined);
@@ -74,7 +76,7 @@ function payloadOf(pub: KeyObject, token: string): unknown {
  * `now` is epoch milliseconds. The arguments are hashed as received: a write tool's schema must not add defaults or
  * transform values, or every send reads as `altered`.
  */
-export function verifySend(pub: KeyObject, call: { tool: string; args: unknown; meta: unknown }, o: { workspace: string; connection: string; signs?: string; now: number }): Verified {
+export function verifySend(pub: KeyObject, call: { tool: string; args: unknown; meta: unknown }, o: { workspace: string; connection: string; signs?: string; account?: string | undefined; now: number }): Verified {
   const token = tokenOf(call.meta);
   if (typeof token !== "string" || !token) return { ok: false, why: "unsigned" };
   if (token.length > MAX_TOKEN) return { ok: false, why: "bad_signature" };
@@ -83,6 +85,8 @@ export function verifySend(pub: KeyObject, call: { tool: string; args: unknown; 
   const a = auth.data;
   if (a.workspace !== o.workspace || a.connection !== o.connection || a.tool !== call.tool) return { ok: false, why: "altered" };
   if (o.now >= a.exp) return { ok: false, why: "expired" };
+  // A write approved for one account never goes out from another (the owner relinked while it waited for review).
+  if (a.account !== undefined && a.account !== o.account) return { ok: false, why: "wrong_account" };
   // Arguments with no canonical form (a lone surrogate) can't match any digest the kernel signed.
   const digest = (() => {
     try {
@@ -183,7 +187,7 @@ export const SendAnswer = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("failed"), error: z.string() }),
   z.object({ outcome: z.literal("unknown"), why: z.string() }),
   z.object({ outcome: z.literal("in_flight") }),
-  z.object({ outcome: z.literal("refused"), why: z.enum(["unsigned", "bad_signature", "altered", "expired", "no_agent_signature", "refused"]), reason: z.string().optional() }),
+  z.object({ outcome: z.literal("refused"), why: z.enum(["unsigned", "bad_signature", "altered", "expired", "no_agent_signature", "wrong_account", "refused"]), reason: z.string().optional() }),
 ]);
 export type SendAnswer = z.infer<typeof SendAnswer>;
 export const StatusArgs = z.strictObject({ workspace: text, effectKey: text });
@@ -199,13 +203,13 @@ export const toolResult = (answer: SendAnswer | z.infer<typeof StatusAnswer>) =>
  * The one wrapper around an adapter's write and destructive handlers: refuse, verify, claim, dispatch, record. `dispatch`
  * makes the vendor call and returns `failed` only for a documented no-effect rejection; a throw after it started is `unknown`.
  */
-export function adapterGuard(o: { workspace: string; connection: string; publicKey: KeyObject | string; ledger: EffectLedger; now?: () => number }) {
+export function adapterGuard(o: { workspace: string; connection: string; publicKey: KeyObject | string; ledger: EffectLedger; /** The account the adapter is signed in as now, when it knows. */ account?: () => string | undefined; now?: () => number }) {
   const pub = sendAuthKey(o.publicKey);
   const now = o.now ?? Date.now;
   return {
     async send(tool: string, decl: SendDecl, call: { args: unknown; meta: unknown }, dispatch: (v: { effectKey: string; writeId: string }) => Promise<Outcome>): Promise<SendAnswer> {
       if ("refuse" in decl) return { outcome: "refused", why: "refused", reason: decl.refuse };
-      const v = verifySend(pub, { tool, args: call.args, meta: call.meta }, { workspace: o.workspace, connection: o.connection, ...("signs" in decl ? { signs: decl.signs } : {}), now: now() });
+      const v = verifySend(pub, { tool, args: call.args, meta: call.meta }, { workspace: o.workspace, connection: o.connection, ...("signs" in decl ? { signs: decl.signs } : {}), account: o.account?.(), now: now() });
       if (!v.ok) return { outcome: "refused", why: v.why };
       // Effect keys are unique per workspace, so the ledger keys on both.
       const key = ledgerKey(v.workspace, v.effectKey);
@@ -225,6 +229,37 @@ export function adapterGuard(o: { workspace: string; connection: string; publicK
       const a = StatusArgs.parse(args);
       return o.ledger.status(ledgerKey(a.workspace, a.effectKey));
     },
+  };
+}
+
+/**
+ * The adapter's pacing of its writes as the owner's own account (a chat service limits an account that sends too fast): at most
+ * `capPerHour` actions an hour in all and one per chat every `gapMs`, kept in a SQLite file so a restart does not forget them.
+ * `take` is synchronous: call it right before the vendor call. It answers the refusal's words, or undefined and the action is counted.
+ */
+export function sendPacer(path: string, o: { capPerHour: number; gapMs: number; now?: () => number }) {
+  const db = new DatabaseSync(path);
+  db.exec("pragma journal_mode = wal; create table if not exists sends (at integer not null, chat text not null)");
+  const now = o.now ?? Date.now;
+  const q = {
+    prune: db.prepare("delete from sends where at <= ?"),
+    recent: db.prepare("select at from sends order by at"),
+    last: db.prepare("select max(at) as at from sends where chat = ?"),
+    add: db.prepare("insert into sends (at, chat) values (?, ?)"),
+  };
+  const when = (t: number) => new Date(t).toISOString();
+  return {
+    take(chat: string): string | undefined {
+      const t = now();
+      q.prune.run(t - 3_600_000);
+      const recent = z.array(z.object({ at: z.number() })).parse(q.recent.all());
+      if (recent.length >= o.capPerHour) return `Send cap reached (${o.capPerHour} an hour): try again after ${when(recent[0]!.at + 3_600_000)}.`;
+      const last = z.object({ at: z.number().nullable() }).parse(q.last.get(chat)).at;
+      if (last !== null && t - last < o.gapMs) return `Send cap reached (one action per chat every ${o.gapMs / 1000} s): try again after ${when(last + o.gapMs)}.`;
+      q.add.run(t, chat);
+      return undefined;
+    },
+    close: () => db.close(),
   };
 }
 

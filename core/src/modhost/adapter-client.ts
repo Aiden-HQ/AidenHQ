@@ -130,12 +130,10 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
     if (!row || row.state !== "sending" || row.connection !== w.connection || row.tool !== w.tool || row.effect_key !== w.effectKey) {
       return { error: "the write is not the one being sent: nothing was sent" };
     }
-    // An adapter holds one session; a write naming an account has no session to choose.
-    if (row.account !== null) return { error: `${w.connection} serves one account: a write naming account ${row.account} is not sent` };
     // The adapter runs the logical args itself; a write approved as a rendered request would run something else.
     if (row.rendered !== null) return { error: `${w.connection} sends the signed args, not a rendered request: nothing was sent` };
     const digest = createHash("sha256")
-      .update(canonicalJson({ connection: row.connection, tool: row.tool, account: undefined, args: row.args, rendered: undefined }))
+      .update(canonicalJson({ connection: row.connection, tool: row.tool, account: row.account ?? undefined, args: row.args, rendered: undefined }))
       .digest("hex");
     if (digest !== row.digest) return { error: "the write changed after it was recorded: nothing was sent" };
     // The signer the write was signed as (writes' `request`), so the adapter checks the signed field independently; an
@@ -150,6 +148,8 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
       tool: row.tool,
       digest: argsDigest(row.args),
       exp: now() + SEND_AUTH_TTL_MS,
+      // The account the write was approved for (fixed at intent): the adapter refuses it once it is signed in as another.
+      ...(row.account !== null ? { account: row.account } : {}),
       signature: agentSignature(o.signature(o.ws), name),
       ...(owner ? { owner: true } : {}),
     });

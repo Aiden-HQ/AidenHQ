@@ -26,6 +26,9 @@ const HALTS: Record<string, string> = {
   logged_out: UNLINKED,
 };
 
+/** What the owner is to be told, under a key that names this very halt: the module's worker hands it to the host's `notify`, so a retry tells them once. */
+export type Notice = { key: string; kind: "alert"; text: string };
+
 export interface Auth {
   status(): AuthStatus;
   deviceStart(): Promise<{ qr: string; expires_in: number; interval: number }>;
@@ -38,6 +41,7 @@ export interface Auth {
   close(): Promise<void>;
   wa(): WaClient | undefined;
   me(): Me | undefined;
+  notices(): Notice[];
   /** Starts wa again after a restart when a session exists and nothing halted it. */
   resume(): Promise<void>;
 }
@@ -79,6 +83,7 @@ export function createAuth(o: {
   /** Stops everything and remembers why. A logged-out link is dead (a fresh Connect pairs again); a ban or outdated client is never retried. */
   async function halt(reason: string): Promise<void> {
     store.setKv("halt", reason);
+    store.setKv("halt_at", new Date(now()).toISOString());
     log.warn({ reason }, "whatsapp halted");
     const old = client;
     client = undefined;
@@ -258,6 +263,10 @@ export function createAuth(o: {
 
     wa: () => (state === "connected" && client && !ours ? client : undefined),
     me: () => me,
+    notices: () => {
+      const why = haltReason();
+      return why ? [{ key: `whatsapp:halt:${why}:${store.getKv("halt_at")}`, kind: "alert", text: HALTS[why] ?? UNLINKED }] : [];
+    },
     async resume() {
       if (client) return;
       if (haltReason() || !o.hasSession()) return;

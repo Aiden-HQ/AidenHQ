@@ -33,7 +33,7 @@ type Stored = { sender: string | null; from_me: number; deleted: number };
 
 const now = () => Math.floor(Date.now() / 1000);
 
-export function sender(d: { wa: () => WaClient | undefined; store: Store; aliases: Aliases; excluded: Excluded; me: () => Me | undefined; id?: () => string }) {
+export function sender(d: { wa: () => WaClient | undefined; store: Store; aliases: Aliases; excluded: Excluded; me: () => Me | undefined; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string): string | undefined }; id?: () => string }) {
   const { canon } = d.aliases;
   const id = d.id ?? newId;
   const msg = d.store.db.prepare(`SELECT sender, from_me, deleted FROM message WHERE chat = ? AND id = ?`);
@@ -100,6 +100,9 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
       // The checks only read the store: nothing was sent if they refuse.
       const target = a.message_id ? stored(chat, a.message_id) : undefined;
       if ((action === "edit" || action === "delete") && (target?.from_me !== 1 || target.deleted === 1)) return failed("only your own messages can be edited or deleted");
+      // The one place an action is counted against the account's pace: after every check, right before WhatsApp is called.
+      const slow = d.pacer?.take(chat);
+      if (slow) return failed(slow);
       try {
         switch (action) {
           case "react":
