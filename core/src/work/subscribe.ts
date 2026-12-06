@@ -55,6 +55,7 @@ const AgentSub = z.object({
   task_id: TaskId.nullable(),
   routine: z.string().nullable(),
   schedule_id: z.string().nullable(),
+  history: z.boolean(),
   kinds: z.array(z.string()),
   sources: z.array(z.string()),
   position: z.coerce.bigint(),
@@ -88,7 +89,7 @@ const ROUTINE_DUE = `(select min(x.next_at) from core.schedules sc join core.sch
 // A recipe routine's scope is its schedule's resolved tools, read live, so a refresh that narrows them narrows delivery.
 const ROUTINE_TOOLS = `(select case when sc.task_template ? 'tools' then array(select jsonb_array_elements_text(sc.task_template->'tools')) end
   from core.schedules sc where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id)`;
-const AGENT_COLS = `s.workspace_id, s.id, s.agent_id, s.task_id, s.routine, s.schedule_id, s.kinds, s.sources, s.position, s.filter, s.state, ${ROUTINE_TOOLS} as tools, ${ROUTINE_DUE} as due_at, ${ROUTINE_HELD} as held`;
+const AGENT_COLS = `s.workspace_id, s.id, s.agent_id, s.task_id, s.routine, s.schedule_id, s.history, s.kinds, s.sources, s.position, s.filter, s.state, ${ROUTINE_TOOLS} as tools, ${ROUTINE_DUE} as due_at, ${ROUTINE_HELD} as held`;
 
 const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional() });
 
@@ -220,8 +221,9 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       const through = await ceiling(tx, s.workspace_id);
       if (through === undefined || through <= after) return;
       const advance = (to: bigint) => tx.query("update core.subscriptions set position = $3 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, to.toString()]);
-      // A routine that may not run passes its events unread, so a resumed or installed routine starts with news.
-      if (s.held) return void (await advance(through));
+      // A routine that may not run passes its events unread, so a resumed or installed routine starts with news; one
+      // that opted into history keeps the retained backlog until it first runs.
+      if (s.held) return void (s.history && s.task_id === null ? undefined : await advance(through));
       const sources = s.sources.length ? [...s.sources, ...s.sources.map((x) => `${RELEASE}${x}`)] : undefined;
       const { rows, gap, prunedThrough } = await read(tx, s.workspace_id, after, { ...(s.kinds.length ? { kinds: s.kinds } : {}), ...(sources ? { sources } : {}), limit: BATCH, through });
       if (gap) return void (await behind(tx, s.workspace_id, s.id, after, prunedThrough));
@@ -665,12 +667,22 @@ export async function syncRoutineSubscription(
 ): Promise<void> {
   const start = `coalesce((select ${r.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0)`;
   await tx.query(
-    `insert into core.subscriptions (workspace_id, owner_kind, agent_id, routine, filter, schedule_id, position)
-     values ($1, 'agent', $2, $3, $4, $5, ${start})
+    `insert into core.subscriptions (workspace_id, owner_kind, agent_id, routine, filter, schedule_id, history, position)
+     values ($1, 'agent', $2, $3, $4, $5, $6, ${start})
      on conflict (workspace_id, routine) where routine is not null do update set agent_id = excluded.agent_id,
        task_id = case when core.subscriptions.agent_id = excluded.agent_id then core.subscriptions.task_id end,
-       filter = excluded.filter, schedule_id = excluded.schedule_id`,
-    [ws, r.agent, r.routine, JSON.stringify(Selector.parse(r.filter)), r.schedule],
+       filter = excluded.filter, schedule_id = excluded.schedule_id, history = excluded.history`,
+    [ws, r.agent, r.routine, JSON.stringify(Selector.parse(r.filter)), r.schedule, r.history === true],
+  );
+}
+
+// A resumed routine starts with news: its checkpoint moves to the head in the resume's own transaction, so no event
+// logged while it was paused is delivered (one that opted into history and never ran keeps its backlog).
+export async function resumeRoutineSubscriptions(tx: Tx, ws: WorkspaceId, schedule: string): Promise<void> {
+  await tx.query(
+    `update core.subscriptions set position = greatest(position, coalesce((select position from events.heads where workspace_id = $1), 0))
+     where workspace_id = $1 and schedule_id = $2 and not (history and task_id is null)`,
+    [ws, schedule],
   );
 }
 

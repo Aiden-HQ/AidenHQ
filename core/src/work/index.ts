@@ -3,5 +3,5 @@ export { pendingStep, spawnKey, taskStep, type PendingEvent, type PendingState, 
 export { requesterOf } from "./requester.ts";
 export { partitionUpkeep, runAfterSetup, runTrial, startScheduler } from "./scheduler.ts";
 export { matches, Selector, type SelectedEvent } from "./selector.ts";
-export { connectionOf, Effect, resync, startConsumer, subscriptionDisposition, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription, type ConsumerPorts, type Delivered, type ModuleCall, type SubscriberCalls } from "./subscribe.ts";
+export { connectionOf, Effect, resync, startConsumer, subscriptionDisposition, resumeRoutineSubscriptions, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription, type ConsumerPorts, type Delivered, type ModuleCall, type SubscriberCalls } from "./subscribe.ts";
 export { applyPending, assign, authorityFor, close, comment, createAgent, createTask, enqueue, grant, remind, REMIND_BODY, resumeWait, retry, taskWaits, type NewTask, type W, type WorkDeps } from "./tasks.ts";

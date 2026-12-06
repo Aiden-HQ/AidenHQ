@@ -226,14 +226,14 @@ test("whyNot finds a held, a refused and a poisoned item by text", () =>
 const filter = Selector.parse({ connection: CONN, kind: ["message"], contains: ["invoice"] });
 // An event routine as a publish leaves it: its schedule row (the one authority on whether and when it runs) and its
 // subscription. Its standing task is filed at its first event.
-const routine = async (s: S, key: string, routineKey: string, o: { cron?: string; slot?: Date; paused?: boolean; tools?: string[]; filter?: Selector } = {}) => {
+const routine = async (s: S, key: string, routineKey: string, o: { cron?: string; slot?: Date; paused?: boolean; tools?: string[]; filter?: Selector; history?: boolean } = {}) => {
   const agent = await s.w.agent(key);
   await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'history')", [s.w.ws, agent, CONN]);
   const template = JSON.stringify({ title: `routine ${key}`, ...(o.tools ? { tools: o.tools } : {}) });
   const sched = z.string().parse(
     (await s.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, paused) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id", [s.w.ws, agent, template, o.cron ?? null, o.cron ? "UTC" : null, o.slot ?? new Date(8.64e15), routineKey.split(".")[0], routineKey, o.paused ?? false]))[0]?.id,
   );
-  await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: routineKey, agent, filter: o.filter ?? filter, schedule: sched, ...(o.tools ? { tools: o.tools } : {}) }));
+  await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: routineKey, agent, filter: o.filter ?? filter, schedule: sched, ...(o.history ? { history: true } : {}) }));
   const task = async () => TaskId.nullable().parse((await s.w.q("select task_id from core.subscriptions where routine = $1", [routineKey]))[0]?.task_id ?? null);
   return { agent, sched, task };
 };
@@ -270,12 +270,17 @@ test("a paused third-party event routine delivers nothing", () =>
   run(async (s) => {
     const recipe = [`${CONN}.history`];
     const r = await routine(s, "vendor-bot", "vendor.watch", { paused: true, tools: recipe });
+    // A routine that opted into history keeps the retained backlog through its pause.
+    const old = await routine(s, "historian", "vendor.history", { paused: true, history: true });
     await s.post({ id: "v1", text: "invoice while paused" });
     await s.w.core.pass();
     expect(await r.task()).toBeNull();
-    // Its install resumes the schedule row through settings; the routine starts with news.
-    const resumed = await s.w.core.settings.ownerSave(s.w.ws, s.w.ownerId, [{ subject: { kind: "schedule", schedule: r.sched, field: "paused" }, value: false, base: 0 }], "board");
-    expect(resumed).toMatchObject({ rev: { [`schedule:${r.sched}:paused`]: 1 } });
+    // Its install resumes the schedule row through settings; the routine starts with news, whether or not a pass saw
+    // it paused.
+    await s.post({ id: "v1b", text: "invoice just before install" });
+    const resume = (sched: string) => s.w.core.settings.ownerSave(s.w.ws, s.w.ownerId, [{ subject: { kind: "schedule", schedule: sched, field: "paused" }, value: false, base: 0 }], "board");
+    expect(await resume(r.sched)).toMatchObject({ rev: { [`schedule:${r.sched}:paused`]: 1 } });
+    await resume(old.sched);
     await s.post({ id: "v2", text: "invoice after install" });
     await s.w.core.pass();
     const task = await r.task();
@@ -283,6 +288,7 @@ test("a paused third-party event routine delivers nothing", () =>
     // The recipe's event input carries its tools, and its standing task holds them too.
     expect((await inputsOf(s, TaskId.parse(task)))[0]?.tools).toEqual(recipe);
     expect((await s.w.q("select tools from core.tasks where id = $1", [task]))[0]?.tools).toEqual(recipe);
+    expect(await routineIds(s, await old.task())).toEqual(["v1", "v1b", "v2"]);
   }));
 
 test("only a designated read tool exposes a connection's events", () =>
