@@ -351,7 +351,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
   // A one-time code the owner sends from their own account, so the connection's module learns which identity is theirs.
   const pair = route({
     method: "POST",
-    path: "/api/connections/:id/pair",
+    path: "/api/connections/:id/owner-pairing",
     auth: "session",
     input: NoInput,
     output: PairCode,
