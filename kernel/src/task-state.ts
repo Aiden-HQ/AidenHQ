@@ -64,6 +64,25 @@ const byTime = (a: FactRow, b: FactRow) => a.at.localeCompare(b.at) || a.seq - b
 /** An agent's own wait (`work.waiting` on `wait:<task>`) ends at the task's next `job.started`. The one rule, read here and at
  *  admission (admission.ts `waitEnded`), so a run the start tells about its ended wait and the state a read shows always agree. */
 export const endsWaitAtJobStart = (wait: FactRow, started: Pick<FactRow, "at">) => wait.data.reason === "agent_wait" && ms(started.at) >= ms(wait.at);
+
+/**
+ * The task's newest agent wait still standing at `at`: a `work.waiting` on `wait:<task>` with `reason: agent_wait`, with no
+ * `job.started` on the task or `work.resumed` on the wait after it (the ending `taskState` reads above). Read from the task's
+ * own facts — a start's fact is subject `job:<id>` with the task as its `task` — so the ending is derived, never written.
+ */
+export function agentWaitArmed(task: string, facts: FactRow[], at: string): FactRow | undefined {
+  const self = `task:${task}`;
+  const mine = facts.filter((f) => f.subject === self || f.task === task).sort(byTime);
+  // The open stretch: what a reopen (a status leaving done or cancelled) began is the only part that counts.
+  const statuses = mine.filter((f) => f.subject === self && f.type === "task.status_changed");
+  let reopen: FactRow | undefined;
+  for (let i = 1; i < statuses.length; i++) if (CLOSED.has(String(statuses[i - 1]!.data.to)) && !CLOSED.has(String(statuses[i]!.data.to))) reopen = statuses[i];
+  const inStretch = (f: FactRow) => (!reopen || byTime(f, reopen) > 0) && ms(f.at) <= ms(at);
+  const wait = mine.filter((f) => f.type === "work.waiting" && f.subject === `wait:${task}` && inStretch(f)).at(-1);
+  if (!wait || !endsWaitAtJobStart(wait, { at })) return undefined;
+  const ends = mine.some((f) => inStretch(f) && byTime(f, wait) > 0 && (f.type === "job.started" || (f.type === "work.resumed" && f.subject === `wait:${task}`)));
+  return ends ? undefined : wait;
+}
 /** A module's fact: its version carries the module (POST /v1/facts). Hints only; never ends or starts anything here. */
 const moduleFact = (f: FactRow) => /^[a-z][a-z0-9-]*\//.test(f.version);
 

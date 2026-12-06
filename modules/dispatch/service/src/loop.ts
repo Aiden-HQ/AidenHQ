@@ -501,15 +501,17 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
     else if (first && moduleMade(task)) words.task = "module";
     else if (!first && !fresh.length && RESUME[w.cause]) { words.task = "resume"; words.resume = RESUME[w.cause]; }
     else if (scheduled && !fresh.length) words.task = "scheduled";
-    // The kernel's idle sweep, or the agent's own wait coming due (kernel idle.ts): a run with its fixed words.
+    // The kernel's idle sweep, or the agent's own wait coming due (kernel idle.ts): a run with its fixed words. A Fleet Steward
+    // hold's release (`hold:`) is not an armed wait and keeps its own: a release starts a run only when the task has words to act on.
     else if (w.cause === "idle" && !fresh.length) words.task = "idle";
     else if (/^wait(:|$)/.test(w.cause) && !fresh.length) Object.assign(words, { task: "wait", waited: w.cause.replace(/^wait:\s*/, "") });
     // A task parked in the backlog is quiet and nothing wakes it: whatever it waits on must be re-armed by this run.
     if (String(task.status) === "backlog") words.backlog = true;
-    // This job's start ends an armed wait the kernel recorded. Only the wait's own due wake says "Your wait is over": a run any
-    // other wake started (a related task's notice, an agent's comment) is told the hold is gone and must re-arm. A failed read
-    // reads as none: the kernel's start answer still carries `wait_ended`, below.
-    const armed = /^wait(:|$)/.test(w.cause) ? false : await kernel.armedWait(task.id).catch(() => false);
+    // This job's start ends an armed wait the kernel recorded, unless the run is the wait's own due wake (`wait:`) — which already
+    // says "Your wait is over" — or a session, whose own waits survive its jobs (kernel admission's `keep`). A run any other wake
+    // started (a related task's notice, an agent's comment) is told the hold is gone and must re-arm. A failed read reads as none:
+    // the kernel's start answer still carries `wait_ended`.
+    const armed = /^wait(:|$)/.test(w.cause) || dir[w.agent]?.profile === "session" ? false : await kernel.armedWait(task.id).catch(() => false);
     if (armed) words.waitEnded = true;
 
     if (!words.task && !fresh.length) {

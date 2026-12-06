@@ -20,7 +20,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Api } from "./channels.ts";
 import { inTx, iso, strictFact } from "./factlog.ts";
 import type { FactRow, Facts } from "./facts.ts";
-import { endsWaitAtJobStart } from "./task-state.ts";
+import { agentWaitArmed } from "./task-state.ts";
 import type { Outcomes } from "./outcomes.ts";
 import { mentionedRepos } from "./boxes.ts";
 import { agentPaused } from "../sdk/src/agent-paused.ts";
@@ -1353,13 +1353,7 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
      *  task state's rule (task-state.ts `endsWaitAtJobStart`): read from the fact log, the ending never written as a fact. */
     armed(task: string): boolean {
       if (!facts) return false;
-      try {
-        const newest = facts.latest(`wait:${task}`, ["work.waiting", "job.started", "work.resumed"]);
-        const wait = newest.get("work.waiting"), started = newest.get("job.started"), resumed = newest.get("work.resumed");
-        if (!wait || !endsWaitAtJobStart(wait, { at: new Date(now()).toISOString() })) return false;
-        const later = (f?: FactRow) => Boolean(f && (f.at > wait.at || (f.at === wait.at && f.seq > wait.seq)));
-        return !later(started) && !later(resumed);
-      } catch { return false; }
+      try { return Boolean(agentWaitArmed(task, facts.forTask(task), new Date(now()).toISOString())); } catch { return false; }
     },
     /**
      * A dispatcher's cancel of a routine run's task, posted as the task's agent (once per task and reason): folded into an

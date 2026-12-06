@@ -752,6 +752,16 @@ test("the wait's own due wake says it is over, never that it must re-arm", async
   assert.doesNotMatch(k.started[0].prompt, /Your armed wait ended when this job started/, "this run is the wait coming due");
 });
 
+test("a session's own waits survive its jobs, so its run is never told to re-arm", async () => {
+  const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Watch acme/widgets#1", description: "When it merges, merge #2.", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" }, directory: { eng: { profile: "session" } } });
+  // The kernel's read would say the wait stands; a session's jobs keep it (admission `endWaits` keep), so dispatch ignores it.
+  k.armed.add("t1");
+  k.inbox.push(wake("notice:related:1", "scheduled: a related task has finished a run"));
+  await k.dispatch.tick();
+  assert.equal(k.started.length, 1);
+  assert.doesNotMatch(k.started[0].prompt, /Your armed wait ended when this job started/);
+});
+
 test("a task parked in backlog with work outstanding is told it is quiet and must re-arm", async () => {
   const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Ship the fix", description: "Fix it.", status: "backlog", assigneeAgentId: "eng", createdByUserId: "u1" } });
   k.inbox.push(wake("issue:t1:1", "assigned"));
