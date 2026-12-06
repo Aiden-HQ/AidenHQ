@@ -92,7 +92,7 @@ aidenhq_prune_docker() {
     || { echo "prune-docker: neither builder prune form capped the build cache" >&2; rc=1; }
   # An exit 0 is not a cap: `--max-used-space` budgets only unshared records, so a prune can leave the cache over its target.
   # 10 GB of headroom above the target is that overshoot. Over it with reclaimable bytes left and nothing freed means the prune did
-  # nothing; one that shrank the cache after a heavy build day passed, and the next run carries on (AidenHQ#2911).
+  # nothing; a prune that shrank the cache made progress, and the next run carries on.
   read -r size reclaimable <<< "$(aidenhq_cache_bytes)"
   if [ -n "$size" ] && [ "$size" -gt $(( (cache_gb + 10) * 1000000000 )) ] && [ "${reclaimable:-0}" -gt 0 ] \
     && { [ -z "$before" ] || [ "$size" -ge "$before" ]; }; then
