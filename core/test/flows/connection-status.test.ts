@@ -35,6 +35,10 @@ afterEach(async () => {
 });
 
 const SECRET = "planted value NEVER RETURNED";
+const orgs = [
+  { id: "acme", name: "Acme", domains: ["acme.test"], clients: [{ module: "glean", secret: "glean_client_id", value: "acme-glean-public-id" }, { module: "jira", secret: "jira_client_id", value: "acme-jira-public-id" }] },
+  { id: "broken", name: "Broken", domains: [], clients: [{ module: "glean", secret: "glean_client_id", value: "fine" }, { module: "jira", secret: "jira_client_id", value: "refused" }] },
+];
 const glean: ConnectionDecl = {
   name: "glean",
   module: "glean",
@@ -57,9 +61,9 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
   });
   const routes = connectionRoutes({
     store: w.core.store,
-    settings: { read: (ws, s) => w.core.settings.read(ws, s), checkSecret: async () => undefined },
+    settings: { read: (ws, s) => w.core.settings.read(ws, s), checkSecret: async (_ws, s) => (s.value === "refused" ? { kind: "refused", code: "invalid", why: `${s.name} is not a client id` } : undefined), ownerSave: (...a) => w.core.settings.ownerSave(...a) },
     signin: signin.port,
-    connections: { decls: () => decls, organisations: () => [{ id: "acme", name: "Acme" }] },
+    connections: { decls: () => decls, organisations: () => orgs },
     providers: [
       { id: "openrouter", label: "OpenRouter", terms: "Zero data retention applies.", key: true },
       { id: "chatgpt", label: "ChatGPT", terms: "Runs under your own plan's terms." },
@@ -170,6 +174,29 @@ test("Connect passes the chosen scope groups, another account and the paste way;
   expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "glean" }, input: { account: "work" } })).body).toEqual({ ok: true });
   expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "glean" }, input: {} })).body).toEqual({ ok: true });
   expect(c.signin.calls.slice(-2)).toEqual(["disconnect:glean:work", "disconnect:glean:default"]);
+});
+
+test("choosing an organisation writes its apps' client values, records the choice, and can return to your own apps", async () => {
+  const c = await setup();
+  const { w } = c;
+  await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "setting", key: "owner_email" }, value: "me@eng.acme.test", base: 0 }], "board");
+  expect((await listed_(c)).organisation).toEqual({ chosen: null, suggested: "acme" });
+
+  const choose = (id: string | null) => c.call("POST", "/api/connections/organisation", { input: { id } });
+  // One refused value writes nothing and changes no choice.
+  const broken = await choose("broken");
+  expect(broken.body).toMatchObject({ ok: false, results: [{ module: "glean", ok: false }, { module: "jira", ok: false, why: "jira_client_id is not a client id" }] });
+  expect(c.saved).toEqual([]);
+  expect((await listed_(c)).organisation.chosen).toBeNull();
+
+  expect((await choose("acme")).body).toEqual({ ok: true, results: [{ module: "glean", secret: "glean_client_id", ok: true }, { module: "jira", secret: "jira_client_id", ok: true }] });
+  expect(c.saved).toEqual([{ module: "glean", secret: "glean_client_id", value: "acme-glean-public-id" }, { module: "jira", secret: "jira_client_id", value: "acme-jira-public-id" }]);
+  expect((await listed_(c)).organisation.chosen).toBe("acme");
+
+  expect((await choose(null)).body).toEqual({ ok: true, results: [] });
+  expect((await listed_(c)).organisation.chosen).toBeNull();
+  expect((await choose("nobody")).body).toMatchObject({ code: "unknown_organisation" });
+  expect((await c.call("POST", "/api/connections/organisation", { input: { id: "acme" }, user: null })).status).toBe(403);
 });
 
 test("status change reaches every surface", async () => {
@@ -341,7 +368,10 @@ test("connect, ingest and setup are the owner's", async () => {
   expect(await events()).toBe(before + 1);
   const list = await listed_(c);
   expect(list.tiles.find((t) => t.name === "glean")?.bulkIngest).toBe(true);
-  expect(list.organisations).toEqual([{ id: "acme", name: "Acme" }]);
+  expect(list.organisations).toEqual([
+    { id: "acme", name: "Acme", connections: ["glean", "jira"] },
+    { id: "broken", name: "Broken", connections: ["glean", "jira"] },
+  ]);
   expect(list.model.providers.map((p) => p.id)).toEqual(["openrouter", "chatgpt", "claude"]);
   expect(list.model.providers[1]?.terms).toMatch(/own plan/);
   expect(list.tiles.some((t) => t.name === "chatgpt")).toBe(false);

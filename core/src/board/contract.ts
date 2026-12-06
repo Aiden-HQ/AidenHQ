@@ -518,7 +518,10 @@ export const Connections = z.object({
   tiles: z.array(ConnectionTile),
   /** Connections the owner added themself. */
   added: z.array(ConnectionTile),
-  organisations: z.array(z.object({ id: z.string(), name: z.string() })),
+  /** Organisations that run shared sign-in apps, with the modules each one's apps serve. */
+  organisations: z.array(z.object({ id: z.string(), name: z.string(), connections: z.array(z.string()) })),
+  /** The one whose apps are in use (null: the owner's own), and the one the owner's email suggests. */
+  organisation: z.object({ chosen: z.string().nullable(), suggested: z.string().nullable() }),
   model: z.object({ active: z.string(), providers: z.array(ProviderTile) }),
 });
 /** `groups`: the optional scope groups to ask for; `paste`: the owner will paste the address the sign-in ends on. */
@@ -540,6 +543,9 @@ export const ConnectionSetupFlows = z.object({
 });
 export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}) });
 export const ConnectionSetupDone = z.object({ result: z.unknown() });
+/** `id: null` returns to the owner's own apps. */
+export const OrganisationChoice = z.object({ id: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/).nullable() });
+export const OrganisationApplied = z.object({ ok: z.boolean(), results: z.array(z.object({ module: z.string(), secret: z.string(), ok: z.boolean(), why: z.string().optional() })) });
 export const ProviderKeyInput = z.object({ key: z.string().trim().min(1).max(4096) });
 export const SecretSave = z.object({ module: z.string().max(80), secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/), value: z.string().min(1).max(65536) });
 export const ReconnectBanner = z.object({ rows: z.array(z.object({ connection: z.string(), name: z.string() })) });

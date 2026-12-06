@@ -9,7 +9,7 @@ import type { ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
-import { Connections, ConnectInput, ConnectStarted, DisconnectInput, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTestInput, ConnectionTested, IngestInput, Ok, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
+import { Connections, ConnectInput, ConnectStarted, DisconnectInput, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTestInput, ConnectionTested, IngestInput, Ok, OrganisationApplied, OrganisationChoice, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
 import type { StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, route, type Ctx, type Route } from "./route.ts";
 
@@ -37,8 +37,10 @@ export type ConnectionDecl = {
   signin?: SigninDecl;
   setup?: { flow: string; done: boolean };
 };
-/** Phase 3a's registry as the Connections door reads it: each connection's declaration, and the organisation's own apps. */
-export type ConnectionsPort = { decls(ws: WorkspaceId): ConnectionDecl[]; organisations?(ws: WorkspaceId): { id: string; name: string }[] };
+/** An organisation that runs shared sign-in apps (a marketplace's `organisations`): each client is a module secret's public value. */
+export type Organisation = { id: string; name: string; domains: string[]; clients: { module: string; secret: string; value: string }[] };
+/** Phase 3a's registry as the Connections door reads it: each connection's declaration, and the organisations' shared apps. */
+export type ConnectionsPort = { decls(ws: WorkspaceId): ConnectionDecl[]; organisations?(ws: WorkspaceId): Organisation[] };
 /** Setup flows through 3a's `Workers.invoke(setup:<flow>.<step>)`. */
 export type SetupPort = {
   flows(ws: WorkspaceId, module: string): z.infer<typeof ConnectionSetupFlows>["flows"] | undefined;
@@ -130,7 +132,7 @@ export function connectionStatusPort(store: Store, o: { reach?: (ws: WorkspaceId
 
 export type ConnectionDeps = {
   store: Store;
-  settings: Pick<Settings, "read" | "checkSecret">;
+  settings: Pick<Settings, "read" | "checkSecret" | "ownerSave">;
   /** 3a's sign-in for the module host's workspace; absent (no module host), a module connection refuses `not_wired`. */
   signin?: Pick<Signin, "start" | "callback" | "check" | "disconnect">;
   connections: ConnectionsPort;
@@ -142,6 +144,7 @@ export type ConnectionDeps = {
   secrets?: SecretSavePort;
 };
 
+const ORGANISATION = { kind: "setting" as const, key: "organisation" };
 const noOwner = refuse("not_owner", "sign in as the owner");
 const notWired = (what: string) => refuse("not_wired", `${what} isn't available on this install`);
 
@@ -207,11 +210,20 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
       const users = await usedBy(ctx.ws);
       const mine = rows.filter((j) => !isProvider(j.name));
-      const active = z.string().catch("openrouter").parse((await d.settings.read(ctx.ws, [{ kind: "setting", key: "model_provider" }]))[0]?.value);
+      const [provider, chosen, email] = await d.settings.read(ctx.ws, [{ kind: "setting", key: "model_provider" }, ORGANISATION, { kind: "setting", key: "owner_email" }]);
+      const active = z.string().catch("openrouter").parse(provider?.value);
+      const orgs = d.connections.organisations?.(ctx.ws) ?? [];
+      const picked = z.string().catch("").parse(chosen?.value);
+      const domain = z.string().catch("").parse(email?.value).split("@")[1]?.toLowerCase() ?? "";
       return {
         tiles: mine.filter((j) => !j.decl?.added).map((j) => tile(j, users)),
         added: mine.filter((j) => j.decl?.added).map((j) => tile(j, users)),
-        organisations: d.connections.organisations?.(ctx.ws) ?? [],
+        organisations: orgs.map((o) => ({ id: o.id, name: o.name, connections: [...new Set(o.clients.map((c) => c.module))] })),
+        organisation: {
+          chosen: orgs.some((o) => o.id === picked) ? picked : null,
+          // The one the owner's sign-in email is at (a subdomain counts), offered first.
+          suggested: (domain && orgs.find((o) => o.domains.some((x) => domain === x || domain.endsWith(`.${x}`)))?.id) || null,
+        },
         model: {
           active,
           providers: d.providers.map((p) => {
@@ -371,6 +383,46 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
+  // Choosing an organisation writes its shared apps' public client values through the module-secret writer, each checked
+  // as any owner's secret save, and records the choice; `null` returns to the owner's own apps (pasted on a setup page).
+  // Only the catalog's values reach the vault, never anything from the request but the organisation's id.
+  const organisation = route({
+    method: "POST",
+    path: "/api/connections/organisation",
+    auth: "session",
+    input: OrganisationChoice,
+    output: OrganisationApplied,
+    async handle(ctx) {
+      if (!(await owner(ctx)) || !ctx.user) return noOwner;
+      const { id } = ctx.input;
+      const org = id === null ? undefined : d.connections.organisations?.(ctx.ws).find((o) => o.id === id);
+      if (id !== null && !org) return refuse("unknown_organisation", `no organisation ${id}`);
+      const clients = org?.clients ?? [];
+      const secrets = d.secrets;
+      if (clients.length && !secrets) return notWired("secret storage");
+      // Every value is checked before any is written, so a refused one leaves the owner's apps as they were.
+      const checked = await Promise.all(clients.map(async (c) => ({ c, bad: await d.settings.checkSecret(ctx.ws, { module: c.module, name: c.secret, op: "set", value: c.value }) })));
+      const refused = checked.filter((x) => x.bad);
+      const results: { module: string; secret: string; ok: boolean; why?: string }[] = refused.length
+        ? checked.map(({ c, bad }) => ({ module: c.module, secret: c.secret, ok: false, why: bad?.why ?? "not written: another of its values was refused" }))
+        : [];
+      if (!refused.length && secrets) {
+        for (const c of clients) {
+          const r = await secrets.save(ctx.ws, c.module, c.secret, c.value);
+          results.push({ module: c.module, secret: c.secret, ok: !("kind" in r), ...("kind" in r ? { why: r.why } : {}) });
+        }
+      }
+      const ok = results.every((r) => r.ok);
+      // A partly written organisation is not the one in use.
+      if (ok) {
+        const [cur] = await d.settings.read(ctx.ws, [ORGANISATION]);
+        const saved = await d.settings.ownerSave(ctx.ws, ctx.user, [{ subject: ORGANISATION, value: id ?? "", base: cur?.rev ?? 0 }], "board");
+        if ("kind" in saved) return saved;
+      }
+      return { ok, results };
+    },
+  });
+
   // A model provider's pasted key: written to the vault secret that provider declares, checked, and never echoed.
   const providerKey = route({
     method: "POST",
@@ -400,5 +452,5 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  return [list, banner, flows, step, secret, providerKey, signins, connect, disconnect, test, ingest];
+  return [list, banner, flows, step, secret, organisation, providerKey, signins, connect, disconnect, test, ingest];
 }
