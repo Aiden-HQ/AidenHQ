@@ -33,6 +33,10 @@ export class DriveFeed {
   private running = false;
   /** An account's first Drive position, taken while its baseline has not landed: the retry saves this one, not a later token. */
   private readonly pendingToken = new Map<string, string>();
+  /** An account's in-memory read position on the cursor-unknown path: it advances per poll so a warehouse that stays unreachable
+   * does not re-read (and re-post) the whole changes window every minute. Discarded once the warehouse answers; the held baseline
+   * start (`pendingToken`) stays put, so nothing is lost: Drive's changes before the next read reach a later baseline. */
+  private readonly readToken = new Map<string, string>();
   constructor(private readonly o: { drive: () => Drive | undefined; state: ReachState; post: (events: FeedEvent[]) => Promise<void>; gap: (source: string, account: string, why: string) => Promise<void>; pass: (source: string, account: string) => Promise<void>; log: Log;
     /** The warehouse writer for an account that feeds it (the primary), else undefined: the files a poll's changes carry (trashed and folders included), and whether the account was just (re)baselined. */
     /** Whether the kernel's accepted scope covers the account (the mail feed states it): a reader scans past an event outside it for good, so nothing is posted before. */
@@ -105,13 +109,15 @@ export class DriveFeed {
       const start = this.pendingToken.get(account) ?? (await ws.startPageToken(account));
       this.pendingToken.set(account, start);
       if (cursorUnknown) {
-        // Primary Drive events do not wait for the warehouse: read and post from the held position (a re-read is the same event
-        // ids, which the outbox and the kernel deduplicate), but write neither the position nor a baseline, so a legacy cursor
-        // still wins once the warehouse answers and the changes it covers are not folded into a baseline. Nothing was baselined
-        // yet, so a long outage re-reads only this window and the eventual baseline covers it.
-        const got = await this.changes(ws, account, start);
-        if ("rejected" in got) { this.pendingToken.delete(account); return; } // a position Drive rejects is taken anew next poll; the baseline covers what it skipped
+        // Primary Drive events do not wait for the warehouse: read and post from an in-memory position that advances per poll, so
+        // a long outage does not re-read the whole window each minute (the kernel dedupes replays, but the API load grows), and
+        // write neither the saved token nor a baseline, so a legacy cursor still wins once the warehouse answers. A position Drive
+        // rejects is taken anew: the baseline that follows covers whatever it skipped.
+        const from = this.readToken.get(account) ?? start;
+        const got = await this.changes(ws, account, from);
+        if ("rejected" in got) { this.readToken.delete(account); this.pendingToken.delete(account); return; }
         if (got.events.length && !(this.o.inScope && !this.o.inScope(account))) await this.o.post(got.events);
+        if (got.next) this.readToken.set(account, got.next);
         return;
       }
       if ((await docs?.sync([], true)) === false) return;
@@ -127,7 +133,9 @@ export class DriveFeed {
     // the next poll reads the same page again (the events are the same ids, which the outbox and the kernel deduplicate).
     if ((await docs?.sync(files, false)) === false) return;
     if (next) this.o.state.setDriveToken(account, next);
-    this.pendingToken.delete(account); // a landed page needs no held position
+    // A page that landed needs no held position; the warehouse answers now, so the cursor-unknown read position is spent too.
+    this.pendingToken.delete(account);
+    this.readToken.delete(account);
     // A normal pass row per successful poll (after the events, the warehouse and the token all landed): the source's health stays
     // fresh, and any gap marker (a rejected token) is cleared by the first pass after it.
     await this.o.pass("drive_feed", account);
