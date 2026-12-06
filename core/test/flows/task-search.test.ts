@@ -281,7 +281,7 @@ test("a row still waiting to embed takes the new model's hash before it is bille
   await s.indexer.pass();
   await s.indexer.close();
   s.fake.state.fail = false;
-  await w.q("update core.task_search set embed_after = now() - interval '1 second'");
+  // Still inside the old embedder's backoff: the switch clears it.
   const old = (await w.q("select content_hash from core.task_search where task_id = $1", [t]))[0].content_hash;
   const next = startSearchIndexer(w.core.store, { ...s.ports, model: "next/embedder" }, { backstopMs: 3_600_000 });
   closers.push(() => next.close());

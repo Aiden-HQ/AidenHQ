@@ -276,7 +276,8 @@ async function supersede(w: W, run: string, why = "reassigned or closed") {
 
 /**
  * The owner stops the task's live run: it ends as superseded (A7, with its open decisions and parked writes), its wait on
- * the owner goes with it, and its owed input is acked, so nothing runs again until new input (the owner's next word).
+ * the owner goes with it, and the input it was handling is acked. Input that arrived during the run stays owed and runs
+ * next; with none, nothing runs until new input (the owner's next word).
  * Its in-flight spend settles the way every superseded run's does. False when nothing was running; refused while the
  * run waits on a delivery.
  */
@@ -301,7 +302,7 @@ export async function stop(w: W, task: TaskId, by: Actor): Promise<boolean | Ref
        and (waiting_on->>'run' = $3 or not exists (select 1 from core.attempts a where a.workspace_id = $1 and a.id = waiting_on->>'run' and a.state = 'running'))`,
     [w.ws, task, run],
   );
-  await applyPending(w, { agent, task }, { kind: "retire" });
+  await applyPending(w, { agent, task }, { kind: "stopped", run, now: w.now() });
   await emit(w, "attempt.stopped", { actor: by, task, body: { agent }, sourceId: `attempt.stopped:${run}` });
   return true;
 }

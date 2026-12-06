@@ -194,18 +194,25 @@ async function settle(tx: Tx, p: SearchPorts, at: { ws: WorkspaceId; key: string
 // Embeds rows whose text changed. The reservation commits before the provider is called and the vector lands with the
 // settlement. A failed call leaves the row keyword-only and retries after a backoff (a minute, doubling, to an hour), each
 // retry under its own spend key; a spend refusal leaves it stale, and the pass tries again after a cooldown.
-// An embedded row of another model is marked unembedded, hashed for this one, so the stale pass re-embeds it. The model
-// is fixed for the process, so each workspace is swept once, a batch per pass in task order, until none is left.
+// Once per process (the model is fixed for it), each workspace's rows are hashed for this model, a batch per pass in task
+// order: an embedded row of another model is marked unembedded, and a row backing off under another model's hash takes
+// this model's and loses that backoff, so the stale pass embeds both now. Queued rows that are due take it there.
 async function rehashPass(store: Store, p: SearchPorts, ws: WorkspaceId, swept: Map<WorkspaceId, string | null>): Promise<void> {
   const after = swept.get(ws);
   if (after === null) return;
   const old = await store.pool.query(
-    "select task_id, content_hash, doc from core.task_search where workspace_id = $1 and embed_hash = content_hash and model is distinct from $2 and task_id > $3 order by task_id limit $4",
+    `select task_id, content_hash, doc from core.task_search where workspace_id = $1 and task_id > $3
+       and ((embed_hash = content_hash and model is distinct from $2) or (embed_hash is distinct from content_hash and embed_after > now()))
+     order by task_id limit $4`,
     [ws, p.model, after ?? "00000000-0000-0000-0000-000000000000", EMBED_BATCH],
   );
   const rows = old.rows.map((x) => Stale.pick({ task_id: true, content_hash: true, doc: true }).parse(x));
   for (const r of rows) {
-    await store.pool.query("update core.task_search set content_hash = $4, embed_hash = null, embed_tries = 0, embed_after = null where workspace_id = $1 and task_id = $2 and content_hash = $3", [ws, r.task_id, r.content_hash, contentHash(r.doc, p.model)]);
+    await store.pool.query(
+      `update core.task_search set content_hash = $4, embed_hash = case when embed_hash = content_hash then null else embed_hash end, embed_tries = 0, embed_after = null
+       where workspace_id = $1 and task_id = $2 and content_hash = $3 and (content_hash <> $4 or embed_hash = content_hash)`,
+      [ws, r.task_id, r.content_hash, contentHash(r.doc, p.model)],
+    );
   }
   swept.set(ws, rows.length < EMBED_BATCH ? null : (rows.at(-1)?.task_id ?? null));
 }

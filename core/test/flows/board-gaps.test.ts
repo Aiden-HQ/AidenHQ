@@ -152,12 +152,30 @@ test("Stop ends a running run and a run parked on an ask, and nothing reruns unt
   expect(runs).toBe(2);
   expect((await x.call("POST", "/api/tasks/:id/stop", { params: { id: randomUUID() } })).status).toBe(404);
 
+  // Input that arrives during a run stays owed when the run is stopped: the next run takes it.
+  const slow = Promise.withResolvers<void>();
+  gates.push(slow.resolve);
+  const seen: string[] = [];
+  x.bodies.set(agent, async (a: AttemptCtx) => {
+    seen.push(...a.inputs.map((n) => JSON.stringify(n.body)));
+    if (seen.length === 1) await slow.promise;
+    return {};
+  });
+  await x.call("POST", "/api/tasks/:id/comments", { params: { id: task }, input: { body: "first" } });
+  await until("the first runs", async () => seen.length === 1);
+  await x.call("POST", "/api/tasks/:id/comments", { params: { id: task }, input: { body: "second" } });
+  expect((await x.call("POST", "/api/tasks/:id/stop", { params: { id: task } })).body).toEqual({ stopped: true });
+  await until("the second runs", async () => seen.length === 2);
+  expect(seen[1]).toContain("second");
+  slow.resolve();
+  await until("settled", async () => (await x.pending(agent, task))?.live_run === null);
+
   // A run waiting on a delivery is not stopped: the owner resolves the delivery first.
   const held = Promise.withResolvers<void>();
   gates.push(held.resolve);
   x.bodies.set(agent, async () => (await held.promise, {}));
   await x.call("POST", "/api/tasks/:id/comments", { params: { id: task }, input: { body: "once more" } });
-  await until("running again", async () => (await x.attempts(task)).length === 3);
+  await until("running again", async () => (await x.attempts(task)).length === 5);
   await x.q(`update core.tasks set status = 'waiting_owner', waiting_on = jsonb_build_object('kind', 'delivery', 'wait', 'w:delivery', 'write', $2::text, 'run', 'r') where id = $1`, [task, randomUUID()]);
   expect((await x.call("POST", "/api/tasks/:id/stop", { params: { id: task } })).body).toMatchObject({ code: "delivery_pending" });
 });
@@ -203,8 +221,11 @@ test("a host setting's failure says why, and a pending one waits on the updater 
   expect(await row()).toMatchObject({ host: "waiting_updater" });
   await x.q("update core.revisions set host_state = 'failed', host_detail = 'the updater could not write the zone' where id = $1", [revision]);
   expect(await row()).toMatchObject({ host: "failed", hostDetail: "the updater could not write the zone" });
+  // The failed apply's automatic undo is newer, and the failure still shows with its reason.
+  expect((await x.call("POST", "/api/settings/undo", { input: { revision } })).status).toBe(200);
+  expect(await row()).toMatchObject({ host: "failed", hostDetail: "the updater could not write the zone" });
   // Once an updater has settled one revision, a newer pending one is simply pending.
-  await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "timezone" }, value: "UTC", base: 1 }] } });
+  await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "timezone" }, value: "UTC", base: 2 }] } });
   const r = await row();
   expect(r?.host).toBe("pending");
   expect(r?.hostDetail).toBeUndefined();
