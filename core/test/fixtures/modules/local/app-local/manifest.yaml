@@ -1,0 +1,35 @@
+protocol: 2
+name: app-local
+description: A local app module shaped like a dashboard app with its own agent, sources and actions (synthetic).
+title: App local
+connections:
+  tracker:
+    transport: { kind: worker }
+    tools: { read: [tracker_read], write: [], destructive: [] }
+sources:
+  test: { connection: tracker }
+agents:
+  tracker-analyst:
+    name: Tracker analyst
+    description: Owns the tracker app's domain and answers questions asked in it.
+    skills: [app-local.score]
+    connections:
+      tracker: read
+apps:
+  - name: tracker
+    title: Tracker
+    description: A tracker read from shared sources, owned by its analyst.
+    own_repo: example-org/tracker
+    branch: main
+    owner: tracker-analyst
+    port: 8081
+    health: { url: "http://app:8080/api/health" }
+    database: warehouse
+    sources: [test]
+    actions:
+      - { name: post_summary, inputs: [], does: "Post this week's summary" }
+    api:
+      callers: [tracker-analyst]
+      paths: [/api/agent]
+      reads: [/api]
+worker: { entry: src/main.ts }
