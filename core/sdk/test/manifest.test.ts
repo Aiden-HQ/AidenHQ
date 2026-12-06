@@ -29,9 +29,9 @@ describe("manifest", () => {
     expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ status: [400] }] }) } })).join()).toContain("no_effect.0.doc");
   });
   test("a minimal manifest loads and collects later keys", () => {
-    const r = parseManifest(base({ agents: { a: {} }, kind: "agent" }), "official");
+    const r = parseManifest(base({ pages: { home: {} }, summon: true }), "official");
     expect(r.ok).toBe(true);
-    if (r.ok) expect(Object.keys(r.later).sort()).toEqual(["agents", "kind"]);
+    if (r.ok) expect(Object.keys(r.later).sort()).toEqual(["pages", "summon"]);
   });
 
   test("a write tool without a send declaration fails", () => {
@@ -108,8 +108,8 @@ describe("manifest", () => {
       ["channel", { connections: { demo: conn({ channel: { send: "post" } }) } }],
       ["attests: true", { connections: { demo: conn({ attests: true }) } }],
       ["provides", { provides: { gate: {} } }],
-      ["prompts", { prompts: [{ id: "p", when: { fields: { module: "other" } } }] }],
-      ["default_grants", { default_grants: [{ id: "g" }] }],
+      ["prompts", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],
+      ["default_grants", { default_grants: [{ id: "g", tools: ["demo.list"] }] }],
     ];
     expect(PRODUCT_ONLY.length).toBeGreaterThan(0);
     for (const [key, over] of productOnly) {
@@ -122,7 +122,7 @@ describe("manifest", () => {
       }
     }
     const open = base({
-      prompts: [{ id: "p", when: { fields: { module: "demo" } } }],
+      prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "demo" } } }],
       connections: { demo: conn({ tools: { read: [], write: [], destructive: ["wipe"], review: { wipe: "${settings.review}" } }, sends: { wipe: { none: "no outward words here" } } }) },
     });
     for (const tier of ["official", "local", "third-party"] as const) expect(errorsOf(open, tier)).toEqual([]);
@@ -143,6 +143,25 @@ describe("manifest", () => {
     refuse(conn({ sends: { post: { signs: "t" }, list: { none: "not a write tool at all" } } }), "not a write or destructive tool");
     for (const hosts of [["*"], ["*.com"], ["**.x.com"]]) expect(errorsOf(base({ http: { hosts } })).join("\n")).toContain("too broad");
     expect(errorsOf(base({ http: { hosts: ["*.example.com", "api.example.com"] } }))).toEqual([]);
+  });
+
+  test("a routine carries the keys a later phase still owns", () => {
+    // The port keeps a legacy routine's concurrency policy, wake mode, run selector and webhook; the loader does not read
+    // them yet, so the schema accepts them typed-loose rather than refusing a module that ports (the modules gate).
+    const routine = { title: "Daily", agent: "agent", description: "Once a day", concurrency: "skip_if_active", wake: "live", when: { fields: { open: true } }, webhook: true };
+    const r = parseManifest(base({ agents: { agent: { name: "Agent" } }, routines: { daily: routine } }), "official");
+    expect(r.ok).toBe(true);
+    // The webhook keeps its unfinished-port marker: the loader refuses it until a person binds it to a source.
+    const marked = base({ agents: { agent: { name: "Agent" } }, routines: { daily: { ...routine, webhook: "TODO(port): bind it" } } });
+    expect(errorsOf(marked).join("\n")).toContain("routines.daily.webhook: unfinished port step");
+    expect(errorsOf(base({ agents: { agent: { name: "Agent" } }, routines: { daily: { title: "Daily", agent: "agent", description: "x", concurrency: 3 } } })).join("\n")).toContain("routines.daily.concurrency");
+  });
+
+  test("an agent's models are the per-provider picks, not a legacy allow-list", () => {
+    const picks = base({ agents: { agent: { name: "Agent", models: { openrouter: { model: "openrouter/qwen/qwen3", effort: "high" } } } } });
+    expect(errorsOf(picks)).toEqual([]);
+    const allowList = base({ agents: { agent: { name: "Agent", models: ["openrouter/qwen/qwen3"] } } });
+    expect(errorsOf(allowList).join("\n")).toContain("agents.agent.models");
   });
 
   test("toolsOf lists every tool with its access and review", () => {

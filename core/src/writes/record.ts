@@ -24,7 +24,11 @@ export type WriteDeps = {
   authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string }): Promise<Authorized | Refused>;
   // A module's own call outside an attempt, as its `calls.as` agent (E8).
   authorizeAgent?(tx: Tx, ws: WorkspaceId, by: { module: string; agent: string }, call: { connection: string; tool: string }, authority: Authority): Promise<Authorized | Refused>;
-  signature: string;
+  // The signature template, per workspace (settings binds it to `agent_signature`).
+  signature(ws: WorkspaceId): string;
+  // How a write goes at intent, read in the intent transaction (settings binds it to autonomy): run it, have the
+  // reviewer decide, or have the reviewer read it and the owner decide. Absent, only destructive writes are reviewed.
+  route?(tx: Tx, ws: WorkspaceId, access: "write" | "destructive"): Promise<Route>;
   // Seconds.
   decisionExpiry: number;
   deliveryExpiry: number;
@@ -98,7 +102,8 @@ type Rules = { access: string; review: string; rule?: string | undefined; signs:
 const ruleOf = (r: Rules) => r.rule ?? "ai";
 const sameRules = (a: Rules, b: Rules) => a.access === b.access && a.review === b.review && ruleOf(a) === ruleOf(b) && a.signs === b.signs;
 const changed = (): Refusal => refuse("policy_changed", "the tool's access, review or signing rule changed since this write was recorded");
-type First = { kind: "read"; result: ToolResult } | ({ kind: "write"; id: WriteId; review: "none" | "destructive" } & Rules) | Refusal;
+export type Route = "run" | "review" | "review_then_owner";
+type First = { kind: "read"; result: ToolResult } | ({ kind: "write"; id: WriteId; review: "none" | "destructive"; route?: Route } & Rules) | Refusal;
 type Gate = { kind: "go" } | { kind: "decision"; id: string } | Refusal;
 // Who a write's intent belongs to: an attempt (its row's attempt, task and agent), an allow-listed system receipt, or
 // an action the owner started from their own session.
@@ -206,7 +211,7 @@ export function createWrites(d: WriteDeps) {
   async function request(ws: WorkspaceId, ref: AttemptRef | undefined, call: ToolCall, signs: string | null, signer: string): Promise<Request | Refusal> {
     const prepared = await ports.prepare(ref, { ...call, ws });
     if ("kind" in prepared) return prepared;
-    const s = signed(prepared.args, signs, d.signature, signer);
+    const s = signed(prepared.args, signs, d.signature(ws), signer);
     if (s.kind === "refused") return s;
     const account = prepared.account;
     const rendered = ports.render ? await ports.render(ref, { connection: call.connection, tool: call.tool, args: s.args, ...(account ? { account } : {}) }) : undefined;
@@ -344,13 +349,16 @@ export function createWrites(d: WriteDeps) {
           const now = await d.authorize(tx, ref, call);
           if (now.kind === "refused") return now;
           if (!sameRules(now, v)) return changed();
-          return record(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, v);
+          const route: Route = d.route && now.access !== "read" ? await d.route(tx, ref.ws, now.access) : v.review === "destructive" ? "review" : "run";
+          const out = await record(tx, ref.ws, { kind: "attempt", ref, authority: now.authority }, key(name), r, v);
+          return out.kind === "write" ? { ...out, route } : out;
         });
         return rec.kind === "write" ? { ...rec, review: v.review, rule: v.rule, access: v.access, signs: v.signs } : rec;
       });
 
     // A destructive write is reviewed once; an escalation opens a decision the run then waits on until its deadline.
-    const review = (name: string, id: string, detach: boolean) =>
+    // `thenOwner`: the install's autonomy has the reviewer read it and the owner decide, so an approve becomes the owner's.
+    const review = (name: string, id: string, detach: boolean, thenOwner: boolean) =>
       a.step(`${name}:review`, async (): Promise<Gate> => {
         const before = await store.tx(async (tx) => {
           const w = await loadWrite(tx, a.ws, id);
@@ -360,7 +368,8 @@ export function createWrites(d: WriteDeps) {
         if (before.decision) return { kind: "decision", id: before.decision };
         if (before.w.state !== "intent") return { kind: "go" };
         const w = before.w;
-        const verdict = await d.review({ write: recordOf(w), authority: w.authority, inputs: a.inputs, ref });
+        const said = await d.review({ write: recordOf(w), authority: w.authority, inputs: a.inputs, ref });
+        const verdict = thenOwner && said.decision === "approve" ? { decision: "escalate" as const, reason: `the install's autonomy has the owner decide this write; the reviewer approved: ${said.reason}` } : said;
         if (verdict.decision === "approve") return { kind: "go" };
         return store.tx(async (tx) => {
           await lockTask(tx, a.ws, a.task);
@@ -543,8 +552,9 @@ export function createWrites(d: WriteDeps) {
       const f = await first(name, call);
       if (f.kind === "read") return f.result;
       if (f.kind === "refused") return f;
-      if (f.review === "destructive") {
-        const gate = await review(name, f.id, detach);
+      const route = f.route ?? (f.review === "destructive" ? "review" : "run");
+      if (route !== "run" || f.review === "destructive") {
+        const gate = await review(name, f.id, detach, route === "review_then_owner");
         if (gate.kind === "refused") return gate;
         if (gate.kind === "decision") {
           if (detach) return heldBy(f.id, "awaiting_owner");
@@ -651,6 +661,8 @@ export function createWrites(d: WriteDeps) {
       if (v.kind === "refused") return v;
       if (v.access === "read") return refuse("not_a_write", `${w.connection} ${w.tool} is a read`);
       if (v.access === "destructive") return refuse("needs_review", `${w.connection} ${w.tool} is destructive: an agent's attempt makes it, where it is reviewed`);
+      // No owner can be asked here: while the install's autonomy holds reversible writes, a module's own write waits for an agent's attempt.
+      if (d.route && (await d.route(tx, ws, "write")) !== "run") return refuse("autonomy_holds", `the install's autonomy holds ${w.connection} ${w.tool} for the owner: an agent's attempt makes it`);
       return undefined;
     };
     return unattended(ws, owner, sha256(`module:${w.module}:${w.key}`), call, check);

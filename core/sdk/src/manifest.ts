@@ -138,6 +138,57 @@ const Connection = z
   });
 export type Connection = z.infer<typeof Connection>;
 
+const SettingScalar = z.union([z.string(), z.number(), z.boolean()]);
+
+/**
+ * One setting's declaration, as module manifests and the core declare it. A missing `type` is inferred from `default`.
+ * `max` on a `type: string` is its size in bytes and makes it multi-line text; other strings are one plain line of at
+ * most 500 characters. `when` shows and applies the setting only while every named setting has that value. `writers`
+ * holds `owner` or the writer tools `<connection>.<tool>` that may change it; `apply: host` also pushes it to the updater.
+ */
+export const SettingDecl = z.strictObject({
+  title: z.string().min(1),
+  doc: z.string().optional(),
+  type: z.enum(["string", "number", "boolean", "url", "object", "array"]).optional(),
+  default: z.unknown().optional(),
+  values: z.array(SettingScalar).optional(),
+  pattern: Regex.optional(),
+  host: z.string().optional(),
+  min: z.number().optional(),
+  max: z.number().optional(),
+  whole: z.boolean().optional(),
+  exclusiveMin: z.boolean().optional(),
+  entry: z.string().optional(),
+  editable: z.boolean().optional(),
+  writers: z.array(z.string().min(1)).optional(),
+  required: z.boolean().optional(),
+  install: z.boolean().optional(),
+  apply: z.enum(["live", "host"]).optional(),
+  when: z.record(z.string(), SettingScalar).optional(),
+});
+export type SettingDecl = z.infer<typeof SettingDecl>;
+
+const bound = (n: number) => n.toLocaleString("en-US");
+type NumberBounds = Pick<SettingDecl, "min" | "max" | "whole" | "exclusiveMin">;
+
+/** Why `value` can't be this setting's number, or null when it can (ported unchanged from kernel/sdk/src/number-setting.ts): one check for the loader, the kernel and the Board. */
+export function numberProblem(value: unknown, b: NumberBounds): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "a number";
+  if (b.whole && !Number.isInteger(value)) return "a whole number";
+  const { min, max } = b;
+  const lo = min === undefined ? undefined : bound(min);
+  const hi = max === undefined ? undefined : bound(max);
+  if (min !== undefined && (b.exclusiveMin ? value <= min : value < min)) {
+    if (hi === undefined) return b.exclusiveMin ? `a number above ${lo}` : `a number ${lo} or more`;
+    return b.exclusiveMin ? `a number above ${lo} and at most ${hi}` : `a number from ${lo} to ${hi}`;
+  }
+  if (max !== undefined && value > max) {
+    if (lo === undefined) return `a number at most ${hi}`;
+    return b.exclusiveMin ? `a number above ${lo} and at most ${hi}` : `a number from ${lo} to ${hi}`;
+  }
+  return null;
+}
+
 const Signin = z.strictObject({
   id: name,
   label: text,
@@ -180,13 +231,77 @@ const SourceEntry = z.strictObject({
   summon: z.strictObject({ react: text }).optional(),
 });
 
-// Keys a later task or phase owns: accepted typed-loose until its owner replaces each with a strict schema.
+// A module's grant on one connection: `read` (its read tools), `write` (reads and writes) or a list of tools; named and
+// destructive tools only by name. A connection key ending in `?` is held only while that connection is loaded.
+const GrantKey = z.string().regex(/^[a-z0-9][a-z0-9_-]*\??$/, "a connection name, with ? when optional");
+const Grant = z.union([z.literal("read"), z.literal("write"), z.array(ToolName).min(1)]);
+const Grants = z.record(GrantKey, Grant);
+
+// A prompt's or default grant's selectors (`when` holds and `unless` doesn't): tools as `<connection>.<tool>`, loaded
+// module names, the agent's fields. The loop reads the same shape from core.module_prompts.
+const Test = z.strictObject({
+  tools: z.array(z.string()).optional(),
+  tools_any: z.array(z.string()).optional(),
+  modules: z.array(z.string()).optional(),
+  fields: z.record(z.string(), z.unknown()).optional(),
+});
+const Selectors = { when: Test.optional(), unless: Test.optional() };
+
+const Agent = z.strictObject({
+  name: text,
+  title: z.string().optional(),
+  description: z.string().optional(),
+  // A literal model id or a workload role (`role:default`); `models` holds per-provider picks.
+  model: text.optional(),
+  models: z.partialRecord(z.enum(["openrouter", "chatgpt", "claude"]), z.strictObject({ model: text, effort: z.string() })).optional(),
+  effort: z.string().optional(),
+  reports_to: name.optional(),
+  skills: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9-]*$/, "a skill id is <module>.<skill>")).optional(),
+  connections: Grants.optional(),
+  max_parallel: z.number().int().min(1).max(10).optional(),
+  enabled: z.boolean().optional(),
+  // Phase 5's teammate card.
+  teammate: z.record(z.string(), z.unknown()).optional(),
+});
+export type AgentDecl = z.infer<typeof Agent>;
+
+const SettingsRef = z.string().regex(/^\$\{settings\.timezone\}$/, "a routine's timezone is an IANA name or ${settings.timezone}");
+const Routine = z.strictObject({
+  title: text,
+  agent: name,
+  description: text,
+  // Plain English or a five-field cron (schedule.ts); several lines become rows `<module>.<routine>#<n>`.
+  schedules: z.array(z.strictObject({ schedule: text, timezone: z.union([SettingsRef, text]).optional(), label: z.string().optional() })).optional(),
+  // Phase 4's event routines.
+  event: z.record(z.string(), z.unknown()).optional(),
+  status: z.enum(["active", "paused"]).optional(),
+  needs: z.array(name).optional(),
+  after_connect: name.optional(),
+  after_setup: z.boolean().optional(),
+  trial: z.boolean().optional(),
+  model: text.optional(),
+  // Keys a later phase owns: its concurrency policy, live vs scheduled wake, its run/not-run selector and legacy webhook.
+  // Accepted typed-loose (the `Later` pattern) so every module ports; each owner replaces its entry with a strict schema.
+  concurrency: z.string().optional(),
+  wake: z.string().optional(),
+  when: z.record(z.string(), z.unknown()).optional(),
+  webhook: z.union([z.boolean(), z.string()]).optional(),
+});
+export type RoutineDecl = z.infer<typeof Routine>;
+
+const Prompt = z
+  .strictObject({ id: name, file: text.optional(), text: text.optional(), order: z.enum(["first", "last"]).optional(), ...Selectors })
+  .refine((p) => (p.file === undefined) !== (p.text === undefined), "a prompt has exactly one of file or text");
+const DefaultGrant = z.strictObject({ id: name.optional(), tools: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "a tool is <connection>.<tool>")).min(1), ...Selectors });
+const Label = z.strictObject({ name: text, color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "a colour is #rrggbb") });
+const Point = z.strictObject({ schema: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_./-]*\.json$/, "a point's schema is a .json file in the module") });
+// `<module>.<point>`, with `?` when the contribution is dropped while that module is off. Each entry carries its id.
+const ContributionKey = z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9_-]*\??$/, "a contribution goes to <module>.<point>, with ? when optional");
+const Entry = z.looseObject({ id: name });
+
+// Keys a later phase owns: accepted typed-loose until its owner replaces each with a strict schema.
 const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
-const laterShape = {
-  agents: Later, routines: Later, skills: Later, prompts: Later, default_grants: Later, labels: Later, points: Later, contributes: Later,
-  kind: Later, needs: Later, uses: Later, web_search: Later, group: Later, sample: Later,
-  pages: Later, teammate: Later, subscribes: Later, summon: Later, apps: Later, provides: Later,
-};
+const laterShape = { pages: Later, teammate: Later, subscribes: Later, summon: Later, apps: Later, provides: Later };
 // Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
 const portShape = { checks: Later, journeys: Later, services: Later, codehost: Later, isolation: Later };
 const LATER_KEYS = Object.keys({ ...laterShape, ...portShape });
@@ -199,7 +314,7 @@ export const Manifest = z.strictObject({
   requires: z.array(text).optional(),
   connections: z.record(name, Connection).optional(),
   secrets: z.record(z.string(), Secret).optional(),
-  settings: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+  settings: z.record(z.string(), SettingDecl).optional(),
   signins: z.array(Signin).optional(),
   setup_flows: z.array(SetupFlow).optional(),
   http: z.strictObject({ hosts: z.array(Host), read_posts: z.array(z.strictObject({ host: Host, path: text, graphql: z.array(text).optional() })).optional() }).optional(),
@@ -209,10 +324,45 @@ export const Manifest = z.strictObject({
   worker: z.strictObject({ entry: text }).optional(),
   license: text.optional(),
   replaces: z.array(name).optional(),
+  agents: z.record(name, Agent).optional(),
+  routines: z.record(name, Routine).optional(),
+  prompts: z.array(Prompt).optional(),
+  default_grants: z.array(DefaultGrant).optional(),
+  labels: z.array(Label).optional(),
+  points: z.record(name, Point).optional(),
+  contributes: z.record(ContributionKey, z.array(Entry)).optional(),
+  // A recipe: one routine on an existing agent, held to the tools in `uses` (plus the web search when `web_search`).
+  kind: z.literal("recipe").optional(),
+  // Connections, or connection modules, a recipe's slots wait on; `name?` drops while absent.
+  needs: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\??$/, "a connection or module name, with ? when optional")).optional(),
+  uses: Grants.optional(),
+  web_search: z.literal(true).optional(),
+  group: z.string().optional(),
+  sample: z.string().max(400).optional(),
   sources: z.record(z.string(), SourceEntry).optional(),
   ...laterShape,
   ...portShape,
 }).superRefine((m, ctx) => {
+  const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
+  if (m.kind === "recipe") {
+    for (const k of ["agents", "connections", "worker"] as const) if (m[k] !== undefined) fail([k], `a recipe has no ${k} of its own: it runs one routine as an existing agent`);
+    if (Object.keys(m.routines ?? {}).length !== 1) fail(["routines"], "a recipe has exactly one routine");
+    if (!m.uses || !Object.keys(m.uses).length) fail(["uses"], "a recipe lists the tools its run calls under uses");
+  } else {
+    for (const k of ["needs", "uses", "web_search", "group", "sample"] as const) if (m[k] !== undefined) fail([k], `${k} is a recipe's (kind: recipe)`);
+  }
+  for (const [key, a] of Object.entries(m.agents ?? {})) if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
+  const once = (path: string, ids: (string | undefined)[]) => {
+    const seen = new Set<string>();
+    for (const id of ids) {
+      if (id === undefined) continue;
+      if (seen.has(id)) fail([path], `${path} declares ${id} twice`);
+      seen.add(id);
+    }
+  };
+  once("prompts", (m.prompts ?? []).map((p) => p.id));
+  once("labels", (m.labels ?? []).map((l) => l.name));
+  once("default_grants", (m.default_grants ?? []).map((g) => g.id));
   for (const [s, def] of Object.entries(m.sources ?? {})) {
     if (!SOURCE_NAME.test(s)) ctx.addIssue({ code: "custom", path: ["sources", s], message: "a source name is lowercase letters, digits and _ (at most 40), as its src_<name> schema" });
     const c = m.connections?.[def.connection];

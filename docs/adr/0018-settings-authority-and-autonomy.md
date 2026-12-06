@@ -1,0 +1,31 @@
+# ADR 0018: Settings authority and autonomy ride the write record
+
+Status: accepted (2026-12-06)
+
+## Context
+
+ADR 0005 makes settings live revisioned rows. Agents also change settings, and some of those changes widen authority or
+remove a safeguard; the owner keeps `autonomy` (`off`, `tier0`, `full`) to gate more writes on top of spec 4.13.
+
+## Decision
+
+- Values stay in their home tables; `core.revisions` and `core.revision_changes` journal every save, and
+  `core.subject_revs` holds one counter per subject that every save locks and checks before writing.
+- Agents change settings through three core tools on the one write record: `change_settings` (write, plain changes),
+  `change_authority` (destructive, `needs_owner`, AI-reviewed; an owner-only rating turns the reviewer's approve into the
+  owner's decision) and `record_decision` (the owner profile's writer tool). The owner's own save applies at once.
+- The rating comes from the effective change under the subjects' locks, is bound into the digested args at intent and
+  recomputed at execute; any difference refuses. Local modules rate `authority` (AI review, no owner tap); third-party code
+  and safeguard removals rate `owner_only`.
+- `autonomy` routes each write at intent (run, review, or review then owner) and is read again in the claim's transaction
+  for every write the owner did not approve, so lowering it holds writes already in flight.
+- Host settings are pushed to the updater one revision at a time; a failed apply is undone only while it is current.
+
+## Consequences
+
+- Phase 3a binds `SettingsPorts` (the registry, `ceilingOf`, `hook:validate`) and moves `SettingDecl` into the SDK.
+- Phase 7's updater client implements `UpdaterClient`; until then host revisions wait as `pending`.
+
+## Supersedes
+
+none (refines ADR 0005)

@@ -4,7 +4,7 @@ export { loadPrompts, PROMPT_IDS, PROMPTS_DIR } from "./prompts.ts";
 export type { PromptId, Prompts } from "./prompts.ts";
 export { applies, PromptApplies, render, TASK_MAX, TOOL_NAME, ToolView, type AgentView, type Context, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
 export { loadSkills, type Skill, type SkillIndex, type SkillRoot } from "./skills.ts";
-export { createLoop, type LoopDeps } from "./loop.ts";
+export { createLoop, type HostPorts, type LoopDeps } from "./loop.ts";
 export { createBody, PAUSE_MS, resultText, startOfDay, TOOL_RESULT_MAX } from "./body.ts";
 export { ACK, ACK_AFTER_MS, CONTINUE_TRIES, FAILED_REPLY, failedReply, PROMISE } from "./chat.ts";
 export { MALFORMED_MAX, MAX_MODEL_CALLS, next, type LoopState } from "./decide.ts";

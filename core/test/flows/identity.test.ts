@@ -2,7 +2,8 @@ import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { createIdentity } from "../../src/identity/index.ts";
-import { AttemptId, WorkspaceId } from "../../src/kinds/index.ts";
+import { AttemptId, SandboxId, WorkspaceId } from "../../src/kinds/index.ts";
+import { verifySandboxToken } from "../../src/sandbox/index.ts";
 import { withDb } from "../harness.ts";
 
 const vault = (n: string) => `${n}-test-secret-0123456789abcdef0123456789`;
@@ -144,6 +145,83 @@ test("agent token dies with its attempt", async () => {
     expect(await verify(next)).toMatchObject({ attempt });
     await db.owner.tx((tx) => tx.query("update core.attempts set state = 'done'"));
     expect(await verify(next)).toBeUndefined();
+  } finally {
+    await db.drop();
+  }
+});
+
+// A running attempt on work item w1, the pending row naming it live, and a running session sandbox on that item.
+async function sandboxWorld() {
+  const { db, ws, id } = await setup();
+  const attempt = AttemptId.parse("run-1");
+  const sbx = SandboxId.parse("sbx_0123456789abcdef01234567");
+  const ids = await db.owner.tx(async (tx) => {
+    const agent = (await tx.query("insert into core.agents (workspace_id, key, name, model) values ($1, 'a', 'A', 'm') returning id", [ws])).rows[0].id;
+    const other = (await tx.query("insert into core.agents (workspace_id, key, name, model) values ($1, 'b', 'B', 'm') returning id", [ws])).rows[0].id;
+    const task = (await tx.query(`insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, 1, 't', $2, '{"kind":"system"}', 'owner') returning id`, [ws, agent])).rows[0].id;
+    await tx.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, 'w1', $2, $3, 0, 1, 'o')", [ws, agent, task]);
+    await tx.query("insert into core.pending (workspace_id, agent_id, task_id, revision, item, live_run) values ($1, $2, $3, 1, 'w1', $4)", [ws, agent, task, attempt]);
+    await tx.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $2, $3, $4, 's', 'w1', 'owner', 1)", [ws, attempt, agent, task]);
+    await tx.query(
+      "insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec) values ($1, $2, 'session', 'w1', $3, $4, $5, 'running', '{}')",
+      [ws, sbx, attempt, agent, task],
+    );
+    return { agent, other, task };
+  });
+  const verify = (t: string) => db.store.tx((tx) => verifySandboxToken(tx, t, id.readSandboxToken));
+  return { db, ws, id, attempt, sbx, verify, ...ids };
+}
+
+test("sandbox token dies with its generation", async () => {
+  const { db, id, attempt, sbx, verify, other, agent } = await sandboxWorld();
+  try {
+    const token = id.mintSandboxToken(sbx, 1);
+    expect(await verify(token)).toMatchObject({ sandbox: sbx, gen: 1, kind: "session", ref: { attempt, fence: 1 }, untrusted: false });
+    // Bound to the sandbox, not the attempt's fence: a lease reclaim keeps it.
+    await db.owner.tx((tx) => tx.query("update core.attempts set fence = 2"));
+    expect(await verify(token)).toMatchObject({ ref: { attempt, fence: 2 } });
+
+    const flipped = token.slice(0, -2) + (token.at(-2) === "A" ? "B" : "A") + token.slice(-1);
+    expect(await verify(flipped)).toBeUndefined();
+    // Domain separation both ways: an agent token is never a sandbox token, and a sandbox token is never an agent token.
+    const agentToken = id.mintAgentToken(attempt, 2);
+    expect(await verify(agentToken)).toBeUndefined();
+    expect(await verify(`ahqs_${agentToken.slice("ahqa_".length)}`)).toBeUndefined();
+    expect(await db.store.tx((tx) => id.verifyAgentToken(tx, `ahqa_${token.slice("ahqs_".length)}`))).toBeUndefined();
+
+    await db.owner.tx((tx) => tx.query("update core.sandboxes set gen = 2"));
+    expect(await verify(token)).toBeUndefined();
+    const next = id.mintSandboxToken(sbx, 2);
+    expect(await verify(next)).toMatchObject({ gen: 2 });
+    // Reassigned (P6): the item is no longer its agent's.
+    await db.owner.tx((tx) => tx.query("update core.tasks set assignee_agent_id = $1", [other]));
+    expect(await verify(next)).toBeUndefined();
+    await db.owner.tx((tx) => tx.query("update core.tasks set assignee_agent_id = $1", [agent]));
+    expect(await verify(next)).toMatchObject({ gen: 2 });
+    await db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'exited'"));
+    expect(await verify(next)).toBeUndefined();
+  } finally {
+    await db.drop();
+  }
+});
+
+test("a successor keeps the box's token", async () => {
+  const { db, ws, id, sbx, verify, agent, task } = await sandboxWorld();
+  try {
+    const token = id.mintSandboxToken(sbx, 1);
+    // P7 in one transaction: the successor takes the item's live run and the original is retired.
+    await db.owner.tx(async (tx) => {
+      await tx.query("update core.pending set live_run = 'run-2'");
+      await tx.query("update core.attempts set state = 'superseded' where id = 'run-1'");
+    });
+    expect(await verify(token)).toMatchObject({ sandbox: sbx, ref: null });
+    await db.owner.tx((tx) =>
+      tx.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, 'run-2', $2, $3, 's2', 'w1', 'owner', 1)", [ws, agent, task]),
+    );
+    expect(await verify(token)).toMatchObject({ ref: { attempt: "run-2" } });
+    // Fork provenance is task-wide and read on every call.
+    await db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [ws, task]));
+    expect(await verify(token)).toMatchObject({ untrusted: true });
   } finally {
     await db.drop();
   }

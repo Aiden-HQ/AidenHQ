@@ -16,7 +16,8 @@ export type RouterDeps = WorkDeps & {
   store: Store;
   // The loaded source on a connection whose manifest declares a summon reaction.
   summonOf(connection: string): { src: LoadedSource; react: string } | undefined;
-  signature: string;
+  // The workspace's agent signature template (an echo ends with it).
+  signature(ws: WorkspaceId): string;
 };
 export type SettleDeps = RouterDeps & {
   calls: Pick<SourceCalls, "summonCheck">;
@@ -150,7 +151,7 @@ async function rosterOf(tx: Tx, ws: WorkspaceId): Promise<Teammate[]> {
 // The agent's own reply coming back: a message id a delivered write returned, or the owner's own account carrying an
 // agent's signature as the text's footer.
 async function echoed(d: RouterDeps, tx: Tx, ws: WorkspaceId, connection: string, f: Fields, owner: boolean, roster: Teammate[]): Promise<boolean> {
-  if (owner && echoSigned(d.signature, f.text ?? "", roster.map((t) => t.name))) return true;
+  if (owner && echoSigned(d.signature(ws), f.text ?? "", roster.map((t) => t.name))) return true;
   if (!f.id) return false;
   const { rowCount } = await tx.query("select 1 from core.writes where workspace_id = $1 and connection = $2 and state = 'delivered' and (outcome->>'ts' = $3 or outcome->>'id' = $3) limit 1", [ws, connection, f.id]);
   return rowCount === 1;

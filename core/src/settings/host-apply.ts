@@ -1,0 +1,195 @@
+import { z } from "zod";
+import { append } from "../events/index.ts";
+import { Actor, Authority, WorkspaceId } from "../kinds/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+import type { SettingsPorts } from "./kinds.ts";
+import { ctxOf, HOST_KEYS, hostSubject, save } from "./revisions.ts";
+import { Subject } from "./decide.ts";
+
+export type HostConfig = {
+  revision: string;
+  auto_update: unknown;
+  timezone: unknown;
+  exposure: unknown;
+  domain?: unknown;
+  board_hostname?: unknown;
+  deadman_url?: unknown;
+  foreign_enabled: string[];
+};
+export type HostResult = { revision: string; state: "applied" | "failed"; detail?: string };
+/** Phase 7's updater client: the kernel pushes; the updater never calls the kernel. */
+export type UpdaterClient = { config(body: HostConfig): Promise<HostResult>; status(): Promise<{ config?: HostResult }> };
+
+const Pending = z.object({ workspace_id: WorkspaceId, id: z.string(), seq: z.coerce.number(), by: Actor, authority: Authority, via: z.string(), undoes: z.string().nullable() });
+// One driver pushes at a time across every kernel process sharing the database.
+const HOST_LOCK = 7_204_118_005;
+const On = z.object({ on: z.boolean() }).catch({ on: false });
+const ChangeRow = z.object({ subject_key: z.string(), subject: Subject, after: z.unknown(), rev: z.number() });
+type Pending = z.infer<typeof Pending>;
+
+/**
+ * Pushes revisions that touch host settings (or a foreign-runtime module) to the updater, one at a time, oldest first,
+ * and settles each: `applied`, `superseded` when newer revisions changed all its host subjects first, or `failed`, whose
+ * undo is appended only while the revision is still current. With no updater the revisions stay pending.
+ */
+export function startHostApply(store: Store, ports: SettingsPorts, updater: UpdaterClient | undefined, o: { pollMs?: number; now?: () => Date } = {}) {
+  const now = o.now ?? (() => new Date());
+  let running: Promise<void> = Promise.resolve();
+  let closed = false;
+
+  const changesOf = async (tx: Tx, ws: WorkspaceId, id: string) =>
+    (await tx.query("select subject_key, subject, after, rev from core.revision_changes where workspace_id = $1 and revision_id = $2", [ws, id])).rows.map((r) => ChangeRow.parse(r)).filter((c) => hostSubject(c.subject, ws, ports));
+
+  const mark = (tx: Tx, ws: WorkspaceId, id: string, state: "applied" | "superseded" | "failed", detail?: string) =>
+    tx.query("update core.revisions set host_state = $3, host_detail = $4 where workspace_id = $1 and id = $2 and host_state = 'pending'", [ws, id, state, detail ?? null]);
+
+  // The body for revision r: every host value as of r (its latest change at or before r), leaving out revisions whose
+  // apply failed, so a newer revision is never pushed with an older failed value; nothing changed yet means the default.
+  async function body(tx: Tx, r: Pending): Promise<HostConfig> {
+    const ws = r.workspace_id;
+    const ctx = ctxOf(ws, ports, now());
+    const out: Record<string, unknown> = {};
+    for (const key of HOST_KEYS) {
+      const { rows } = await tx.query(
+        `select c.after from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
+         where c.workspace_id = $1 and c.subject_key = $2 and v.seq <= $3 and coalesce(v.host_state, '') not in ('failed', 'superseded') order by v.seq desc limit 1`,
+        [ws, `setting:${key}`, r.seq],
+      );
+      out[key] = rows[0]?.after ?? ctx.catalog.decl(key)?.decl.default ?? null;
+    }
+    // Each foreign-runtime module as of r too: its latest change at or before r, else the value before its first later
+    // change, else its row now.
+    const foreign: string[] = [];
+    for (const m of ports.modules(ws).filter((x) => x.foreign)) {
+      const key = `module:${m.name}`;
+      const asOf = await tx.query(
+        `select c.after from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
+         where c.workspace_id = $1 and c.subject_key = $2 and v.seq <= $3 and coalesce(v.host_state, '') not in ('failed', 'superseded') order by v.seq desc limit 1`,
+        [ws, key, r.seq],
+      );
+      const later = asOf.rows[0] ? undefined : await tx.query(
+        `select c.before from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
+         where c.workspace_id = $1 and c.subject_key = $2 and v.seq > $3 order by v.seq limit 1`,
+        [ws, key, r.seq],
+      );
+      const now$ = asOf.rows[0] || later?.rows[0] ? undefined : await tx.query("select enabled from core.modules where workspace_id = $1 and name = $2", [ws, m.name]);
+      // A reset journals `after: null` and restored the manifest's seeded value.
+      const seeded = asOf.rows[0] && asOf.rows[0].after === null ? (await tx.query("select seeded from core.subject_revs where workspace_id = $1 and subject_key = $2", [ws, key])).rows[0]?.seeded : undefined;
+      const on = asOf.rows[0] ? On.parse(asOf.rows[0].after ?? seeded ?? {}).on : later?.rows[0] ? On.parse(later.rows[0].before ?? {}).on : now$?.rows[0]?.enabled === true;
+      if (on) foreign.push(m.name);
+    }
+    foreign.sort();
+    const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
+    return { revision: r.id, auto_update: out.auto_update, timezone: out.timezone, exposure: out.exposure, ...opt("domain"), ...opt("board_hostname"), ...opt("deadman_url"), foreign_enabled: foreign };
+  }
+
+  // What the host last ran for a subject: its latest change applied before r, else its value before the first change.
+  async function lastApplied(tx: Tx, ws: WorkspaceId, key: string, seq: number): Promise<unknown> {
+    const applied = await tx.query(
+      `select c.after from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
+       where c.workspace_id = $1 and c.subject_key = $2 and v.seq < $3 and v.host_state = 'applied' order by v.seq desc limit 1`,
+      [ws, key, seq],
+    );
+    if (applied.rows[0]) return applied.rows[0].after ?? null;
+    const first = await tx.query(
+      `select c.before, c.before_inherited from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
+       where c.workspace_id = $1 and c.subject_key = $2 order by v.seq limit 1`,
+      [ws, key],
+    );
+    return first.rows[0]?.before_inherited ? null : (first.rows[0]?.before ?? null);
+  }
+
+  // A failed apply puts its host subjects back to what the host last ran, only while the revision is still current (the
+  // save's base check refuses otherwise, and a newer save stands and is pushed next). A failed rollback is never rolled
+  // back again: the owner is told.
+  async function failed(r: Pending, detail: string): Promise<void> {
+    await store.tx(async (tx) => {
+      const ws = r.workspace_id;
+      await mark(tx, ws, r.id, "failed", detail);
+      const rollback = r.via === "updater" && r.undoes !== null;
+      let current = false;
+      if (!rollback) {
+        const changes = [];
+        for (const c of await changesOf(tx, ws, r.id)) changes.push({ subject: c.subject, value: await lastApplied(tx, ws, c.subject_key, r.seq), base: c.rev });
+        const u = changes.length ? await save(tx, ws, { changes, by: { kind: "system" }, authority: r.authority, via: "updater" }, ctxOf(ws, ports, now()), { undoes: r.id }) : undefined;
+        current = u !== undefined && !("kind" in u);
+      }
+      await append(tx, ws, {
+        source: "core",
+        sourceId: `notice.owner:host-failed:${r.id}`,
+        kind: "notice.owner",
+        actor: { kind: "system" },
+        body: { revision: r.id, detail, undone: current, ...(rollback ? { rollback: true } : {}) },
+      });
+    });
+  }
+
+  async function settle(r: Pending, res: HostResult): Promise<void> {
+    if (res.state === "applied") await store.tx((tx) => mark(tx, r.workspace_id, r.id, "applied"));
+    else await failed(r, res.detail ?? "the updater could not apply it");
+  }
+
+  async function pass(): Promise<void> {
+    if (!updater) return;
+    const lock = await store.pool.connect();
+    try {
+      if (!(await lock.query("select pg_try_advisory_lock($1) as ok", [HOST_LOCK])).rows[0]?.ok) return;
+      await drain();
+    } finally {
+      await lock.query("select pg_advisory_unlock($1)", [HOST_LOCK]).catch(() => undefined);
+      lock.release();
+    }
+  }
+
+  async function drain(): Promise<void> {
+    if (!updater) return;
+    const pendingRows = async () => (await store.pool.query("select workspace_id, id, seq, by, authority, via, undoes from core.revisions where host_state = 'pending' order by seq")).rows.map((r) => Pending.parse(r));
+    // A kernel that restarted mid-push reconciles from the last config the updater finished, before pushing again.
+    const st = await updater.status();
+    const done = st.config;
+    if (done) {
+      const r = (await pendingRows()).find((p) => p.id === done.revision);
+      if (r) await settle(r, done);
+    }
+    for (;;) {
+      if (closed) return;
+      const [r] = await pendingRows();
+      if (!r) return;
+      const superseded = await store.tx(async (tx) => {
+        const mine = await changesOf(tx, r.workspace_id, r.id);
+        // Nothing the updater applies (its module is no longer foreign): settle it rather than block the queue.
+        if (!mine.length) return (await mark(tx, r.workspace_id, r.id, "superseded"), true);
+        for (const c of mine) {
+          const newer = await tx.query(
+            "select 1 from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id where c.workspace_id = $1 and c.subject_key = $2 and v.seq > $3",
+            [r.workspace_id, c.subject_key, r.seq],
+          );
+          if (!newer.rowCount) return false;
+        }
+        await mark(tx, r.workspace_id, r.id, "superseded");
+        return true;
+      });
+      if (superseded) continue;
+      const b = await store.tx((tx) => body(tx, r));
+      await settle(r, await updater.config(b));
+    }
+  }
+
+  // One pass at a time; an unreachable updater leaves revisions pending for the next pass.
+  const kick = (): Promise<void> => {
+    running = running.then(pass).catch((err: unknown) => console.error("settings: host apply waits for the updater:", err instanceof Error ? err.message : err));
+    return running;
+  };
+  const sub = store.listen("core_settings", { notify: () => void kick(), reconnected: () => void kick() });
+  const timer = setInterval(() => void kick(), o.pollMs ?? 60_000);
+  void kick();
+  return {
+    kick,
+    async close() {
+      closed = true;
+      clearInterval(timer);
+      await (await sub).close();
+      await running;
+    },
+  };
+}
