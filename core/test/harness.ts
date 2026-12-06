@@ -88,7 +88,7 @@ export async function dropModuleRoles(url: string) {
   const db = new URL(url).pathname.slice(1);
   const tag = createHash("sha256").update(db).digest("hex").slice(0, 8);
   await admin(async (c) => {
-    const { rows } = await c.query("select rolname from pg_roles where rolname like $1 or rolname like $2", [`mod\\_${tag}\\_%`, `src\\_${tag}\\_%`]);
+    const { rows } = await c.query("select rolname from pg_roles where rolname like $1 or rolname like $2 or rolname like $3", [`mod\\_${tag}\\_%`, `src\\_${tag}\\_%`, `app\\_${tag}\\_%`]);
     for (const r of rows) await c.query(`drop role if exists ${pg.escapeIdentifier(String(r.rolname))}`);
   });
 }

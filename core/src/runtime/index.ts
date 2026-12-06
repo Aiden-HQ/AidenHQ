@@ -5,12 +5,12 @@ import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import type { HostPorts } from "../loop/index.ts";
 import { refuse, type Actor, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { appSources, mountAppCalls, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { applySchema, connectAccount, disconnectAccount, dueSources, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
-import { createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
+import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import { bindSourceHostFns, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
@@ -92,7 +92,7 @@ const loadedModules: SourceNeeds = {
   },
   async enabled(tx, ws) {
     const { rows } = await tx.query("select name from core.modules where workspace_id = $1 and state = 'loaded'", [ws]);
-    return { features: rows.map((r) => String(r.name)), appSources: [] };
+    return { features: rows.map((r) => String(r.name)), appSources: await appSources(tx, ws) };
   },
 };
 const unwired: Executor = { execute: async () => ({ outcome: "failed", error: "no executor is wired in this build" }) };
@@ -175,6 +175,8 @@ export async function startCore(
       sourceList.set(decl.name, loadedSource(l.module, l, decl, l.listen ?? false));
     }
     if (host && !deps.sources) for (const l of await hostSources(host, schemaDeps, srcCfg.ws)) sourceList.set(l.decl.name, l);
+    // The sources' views may have changed: every app login reads exactly its declared sources' views again.
+    await host?.apps.reconcile();
   }
   const runSources = srcCfg && sourceList.size > 0 ? srcCfg : undefined;
   let sourcesDeps: SourcesDeps | undefined;
@@ -242,6 +244,8 @@ export async function startCore(
   const w = writes;
   const sd = sourcesDeps;
   let lastSourcesReconcile = 0;
+  let lastAppsReconcile = Date.now();
+  let modulesSeen: string | undefined;
   let sourcesReconciling: Promise<void> | undefined;
   if (host) await syncSubscribers(store, host.registry.ws, host);
   const router = startRouter({ ...work, store, summonOf, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE) });
@@ -250,6 +254,24 @@ export async function startCore(
       reconcile: async () => {
         await reconcileSpend(store, deps.trueUp);
         await w.reconcileSends();
+        // A module the owner switched off or on: its apps' source grants and credentials follow on this pass (its app
+        // calls stopped at once); hourly as well, as a backstop.
+        if (host) {
+          const { rows } = await store.pool.query("select coalesce(string_agg(name || ':' || enabled, ',' order by name), '') as f from core.modules where workspace_id = $1", [host.registry.ws]);
+          const seen = String(rows[0]?.f);
+          if (modulesSeen === undefined) modulesSeen = seen;
+          else if (seen !== modulesSeen || Date.now() - lastAppsReconcile >= SOURCES_RECONCILE_MS) {
+            // Recorded only once it succeeds, so a failed pass is retried on the next one.
+            const ok = await host.apps.reconcile().then(
+              () => true,
+              (err: unknown) => (console.error("apps: reconcile failed", err), false),
+            );
+            if (ok) {
+              modulesSeen = seen;
+              lastAppsReconcile = Date.now();
+            }
+          }
+        }
         // Vendor listings run on their own, so a slow vendor never holds up spend and send recovery.
         if (sd && !sourcesReconciling && Date.now() - lastSourcesReconcile >= SOURCES_RECONCILE_MS) {
           lastSourcesReconcile = Date.now();
@@ -273,6 +295,26 @@ export async function startCore(
   const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
   const http = listen ? startHttp({ ...listen, ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}) }) : undefined;
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session });
+  if (http && host) {
+    const ws = host.registry.ws;
+    mountAppCalls(http, {
+      apps: host.apps,
+      ws,
+      store,
+      access: async (connection, tool) => {
+        const { rows } = await store.pool.query("select access from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, connection, tool]);
+        const a = rows[0]?.access;
+        return a === "read" || a === "write" || a === "destructive" ? a : undefined;
+      },
+      open: (connection, tool) => {
+        const list = host.registry.ownerOf(connection)?.manifest.connections?.[connection]?.tools.app;
+        return list === undefined || list.includes(tool);
+      },
+      read: (by, call) => host.readAs(by, call, "external"),
+      write: (call) => w.moduleWrite(ws, call),
+      effectKey: appEffectKey,
+    });
+  }
   const reader = runSources && schemaDeps ? sourceReader(schemaDeps) : undefined;
   const listeners = sd ? startListeners(sd) : undefined;
   if (sd && runSources && listeners && reader) {
