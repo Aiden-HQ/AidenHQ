@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CheckpointManifest } from "../../launcher/protocol.ts";
 import { git, run } from "./proc.ts";
@@ -34,11 +34,16 @@ export function checkpointer(o: { repo: string; out: string; stateDir: string; b
     const env = { GIT_INDEX_FILE: tmpIndex };
     const real = await git(o.repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
     if (existsSync(real)) {
-      copyFileSync(real, tmpIndex);
       // Keep the index's own mtime: git's racy-clean check compares entries against it, so a fresh mtime would make a
-      // same-size edit within the same second look unchanged.
-      const st = statSync(real);
-      utimesSync(tmpIndex, st.atime, st.mtime);
+      // same-size edit within the same second look unchanged. Bytes and mtime come from one descriptor, never two versions.
+      const fd = openSync(real, "r");
+      try {
+        const st = fstatSync(fd);
+        writeFileSync(tmpIndex, readFileSync(fd));
+        utimesSync(tmpIndex, st.atime, st.mtime);
+      } finally {
+        closeSync(fd);
+      }
     } else rmSync(tmpIndex, { force: true });
     await git(o.repo, ["add", "-A"], env);
     const worktree = await git(o.repo, ["write-tree"], env);
@@ -94,9 +99,16 @@ export async function restore(o: { repo: string; from: string; stateDir: string 
   await git(o.repo, ["reset", "-q", "--hard", manifest.head]);
   // Not `read-tree -u`: it leaves a tracked file that .gitignore covers as it is. First remove what the worktree tree no
   // longer has (NUL-delimited, untruncated, so any path name survives), then check that tree out file by file.
-  const gone = spawnSync("git", ["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=D", manifest.head, WORKTREE], { cwd: o.repo, encoding: "utf8", maxBuffer: 1 << 30 });
-  if (gone.status !== 0) throw new Error(`git diff-tree failed: ${gone.stderr.slice(-300)}`);
-  for (const path of gone.stdout.split("\0").filter(Boolean)) rmSync(join(o.repo, path), { force: true, recursive: true });
+  // Raw bytes: git may track names that are not UTF-8.
+  const gone = spawnSync("git", ["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=D", manifest.head, WORKTREE], { cwd: o.repo, maxBuffer: 1 << 30 });
+  if (gone.status !== 0) throw new Error(`git diff-tree failed: ${gone.stderr.toString().slice(-300)}`);
+  const root = Buffer.from(`${o.repo}/`);
+  for (let at = 0; at < gone.stdout.length; ) {
+    const end = gone.stdout.indexOf(0, at);
+    const name = gone.stdout.subarray(at, end < 0 ? gone.stdout.length : end);
+    if (name.length) rmSync(Buffer.concat([root, name]), { force: true, recursive: true });
+    at = end < 0 ? gone.stdout.length : end + 1;
+  }
   await git(o.repo, ["read-tree", "--reset", WORKTREE]);
   await git(o.repo, ["checkout-index", "-a", "-f"]);
   await git(o.repo, ["read-tree", INDEX]);
