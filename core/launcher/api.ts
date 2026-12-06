@@ -125,13 +125,11 @@ export function controlServer(cfg: Config, runtime: string) {
       if (same && same.state !== "created") return view(same);
       // A running app keeps serving until its replacement's image, network, volume and secrets are ready.
       const app = spec.kind === "app" ? await prepareApp(id, gen, spec) : undefined;
-      // A generation that will not go never runs beside the next (an app's would share its volume). An app is stopped
-      // first, so it can flush its writes.
-      for (const b of have) {
-        if (b.kind === "app") await docker(["stop", "-t", "10", b.name], { timeoutMs: 30_000 });
-        const rm = await removeBox(b.name);
-        if (rm.exitCode !== 0 && !rm.stderr.includes("No such container")) throw new Problem(500, "docker_rm_failed", rm.stderr.trim());
-      }
+      // A generation that will not stop never runs beside the next (an app's would share its volume). A stopped app is kept
+      // until its replacement starts, and started again if it does not; anything else goes now.
+      const kept = have.filter((b) => b.kind === "app" && b.state !== "created");
+      for (const b of kept) await stopBox(b.name);
+      for (const b of have.filter((x) => !kept.includes(x))) await rmBox(b.name);
       const out = freshOut(id, gen, spec.kind);
       if (spec.kind === "session") {
         const resume = spec.sessionJson.resumeFrom;
@@ -150,10 +148,13 @@ export function controlServer(cfg: Config, runtime: string) {
           throw new Problem(500, "docker_run_failed", r.stderr.trim());
         }
       } catch (e) {
+        const back = latest(kept);
+        if (back) await docker(["start", back.name], { timeoutMs: 30_000 });
         throw e instanceof Refused ? new Problem(400, "refused", e.message) : e;
       } finally {
         if (envFile) rmSync(envFile, { force: true });
       }
+      for (const b of kept) await rmBox(b.name);
       const made = latest(await boxes(id));
       if (!made) throw new Problem(500, "docker_run_failed", "the container is gone");
       if (app) for (const g of listConfined(join(runDir(cfg.state, id), "app"), "")) if (g !== `g${gen}`) rmSync(join(runDir(cfg.state, id), "app", g), { recursive: true, force: true });
@@ -338,12 +339,19 @@ export function controlServer(cfg: Config, runtime: string) {
     createReadStream("", { fd }).on("error", () => res.destroy()).pipe(res);
   }
 
+  // A stop or removal that Docker refuses fails the call; a container already gone counts as done.
+  const done = (r: { exitCode: number | null; stderr: string }, code: string) => {
+    if (r.exitCode !== 0 && !r.stderr.includes("No such container")) throw new Problem(500, code, r.stderr.trim());
+  };
+  const stopBox = async (name: string) => done(await docker(["stop", "-t", "10", name], { timeoutMs: 30_000 }), "docker_stop_failed");
+  const rmBox = async (name: string) => done(await removeBox(name), "docker_rm_failed");
+
   // Stop keeps the exited containers and the folder, so the result is still there to collect; purge removes them.
   async function stop(id: string, gen: number, purge: boolean) {
     const some = (await boxes(id)).filter((b) => b.gen <= gen);
-    for (const b of some) await docker(["stop", "-t", "10", b.name], { timeoutMs: 30_000 });
+    for (const b of some) await stopBox(b.name);
     if (!purge) return { stopped: some.map((b) => b.name) };
-    for (const b of some) await removeBox(b.name);
+    for (const b of some) await rmBox(b.name);
     // The folder, and an app's network and data, go only when no container of the run remains.
     if ((await boxes(id)).length === 0) {
       await removeAppNetwork(appNetwork(id));

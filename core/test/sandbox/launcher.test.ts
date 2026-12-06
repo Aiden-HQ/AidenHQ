@@ -126,9 +126,9 @@ const check = (command: string[], o: { readOnly: boolean; timeoutMs?: number }) 
 
 // The fake app as two images (a deploy and its rollback), each run by its local image id: content, never a tag.
 const appImages: string[] = [];
-const appImage = (v: number) => {
+const appImage = (v: number, user = "1000") => {
   const tag = `aidenhq-sandbox-fake-app:${RUN}-${v}`;
-  execFileSync("docker", ["build", "-q", "-t", tag, "-"], { input: `FROM ${IMAGE}\nLABEL v=${v}\nUSER 1000\nCMD ["bun", "/app.ts"]\n` });
+  execFileSync("docker", ["build", "-q", "-t", tag, "-"], { input: `FROM ${IMAGE}\nLABEL v=${v}\nUSER ${user}\nCMD ["bun", "/app.ts"]\n` });
   appImages.push(tag);
   return sh("docker", ["inspect", "-f", "{{.Id}}", tag]).trim();
 };
@@ -426,6 +426,21 @@ test("an app reaches its gate and Postgres by name and nothing else, and the gat
   expect(fromGate()).toBe("200");
   await port.stop(name, 1, { remove: true });
   await port.stop(other, 1, { remove: true });
+}, 180_000);
+
+test("a replacement that does not start leaves the running generation serving", async () => {
+  const name = `${RUN}u`, port = apps();
+  await port.start(name, 1, appSpec(appImage(4)));
+  await appLog(name, "app up");
+  // The image exists, but its user does not: Docker refuses to start it. (A replacement that starts and then crashes is
+  // the caller's to roll back, by its health.)
+  expect(port.start(name, 2, appSpec(appImage(5, "nosuchuser")))).rejects.toThrow("docker_run_failed");
+  expect(await until("generation 1 to run again", async () => {
+    const st = await port.status(name);
+    return st?.state === "running" ? st : undefined;
+  })).toMatchObject({ gen: 1 });
+  await port.stop(name, 2, { remove: true });
+  expect(await port.status(name)).toBeNull();
 }, 180_000);
 
 test("an app image must be pinned by digest", async () => {
