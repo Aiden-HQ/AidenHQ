@@ -82,6 +82,15 @@ const liveNotice = (cause: string) => {
 const interrupted = (j: JobView) => j.profile === "session" && (j.state === "lost" || (j.state === "failed" && j.exit === 143) || machineryStop(j));
 /** The engine's step for the comments it took as input (codex.ts read): not a tool call, so not evidence the run did anything. */
 const COMMENT_READ = /^Reading (?:a|\d+) new comments?$/;
+/** An MCP tool call, as every engine writes it (`codex.ts`, `claude.ts`, `events.ts`): `server · tool`. */
+const MCP_STEP = /^\S+ · /;
+/** The closing calls a run makes on its own task (quiet.ts's set, plus `task_block`): a run that made one ended on purpose. */
+const CLOSING_CALL = /^\S+ · (?:task_finish|task_wait|task_block)(?::|\s*$)/;
+/** A step that did the run's work (a command, an edit, a search): any step that is neither an MCP call nor a comment read. */
+const workStep = (s: { text?: string }) => {
+  const text = String(s.text ?? "").trim();
+  return text !== "" && !MCP_STEP.test(text) && !COMMENT_READ.test(text);
+};
 /** A run's tool steps: its progress steps less the engine's comment reads; a retained row keeps only `stepCount`. */
 const toolSteps = (j: JobView) => (j.progress?.steps ?? []).filter((s) => !COMMENT_READ.test(String(s.text ?? "").trim())).length + (j.progress?.stepCount ?? 0);
 /**
@@ -90,8 +99,16 @@ const toolSteps = (j: JobView) => (j.progress?.steps ?? []).filter((s) => !COMME
  * and so is NO_REPLY (whole or as a final line after its note: deliberate silence).
  */
 const textOnly = (j: JobView) => j.profile === "engineer" && j.state === "done" && !j.exit && !j.timedOut && !j.cancelled && String(j.final ?? "").trim() !== "" && !silentReply(String(j.final ?? "")).silent && toolSteps(j) === 0;
+/**
+ * An engineer run that ended on words with no work step and no closing call: it only wrote messages (a status post, say) and
+ * stopped, so its `final` is a plan line, not an answer. A run that ran `aidenhq publish` has a work step here and is not
+ * this; a run that made its closing call ended on purpose, and a retained row (only `stepCount`) can't show it did nothing.
+ */
+const madeNoChange = (j: JobView) => j.profile === "engineer" && j.state === "done" && !j.exit && !j.timedOut && !j.cancelled
+  && String(j.final ?? "").trim() !== "" && !silentReply(String(j.final ?? "")).silent && (j.progress?.stepCount ?? 0) === 0
+  && !(j.progress?.steps ?? []).some(workStep) && !(j.progress?.steps ?? []).some((s) => CLOSING_CALL.test(String(s.text ?? "").trim()));
 const machineryStop = (j: { state: string; stoppedBy?: string | null }) => j.state === "cancelled" && j.stoppedBy === null;
-export const unfinished = (j: JobView) => neverStarted(j) || j.state === "lost" || (j.state === "failed" && j.exit != null && j.exit > 128) || silent(j) || machineryStop(j) || textOnly(j);
+export const unfinished = (j: JobView) => neverStarted(j) || j.state === "lost" || (j.state === "failed" && j.exit != null && j.exit > 128) || silent(j) || machineryStop(j) || textOnly(j) || madeNoChange(j);
 
 /** The newest comments one read returns (kernel.ts comments). */
 const COMMENT_WINDOW = 200;
@@ -360,7 +377,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
           }
         }
         const task0 = await kernel.task(v.task);
-        const o = outcome({ ...v, stopped, madeNoCalls: textOnly(v) });
+        const o = outcome({ ...v, stopped, madeNoCalls: textOnly(v), madeNoChange: madeNoChange(v) });
         // A closed task takes no outcome at all: no notice and no reply. A reply posted on a finished task would reopen it (or be
         // refused, and paging him about a task he already closed is wrong). The kernel refuses it at the write anyway, and dispatch
         // swallows that refusal below. Only the batch summary is still said, and that wakes the parent, never the child.
