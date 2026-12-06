@@ -67,7 +67,10 @@ const Auth = z.union([
 ]);
 
 const Transport = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("mcp"), url: text, auth: Auth, headers: z.record(z.string(), z.string()).optional() }),
+  z.strictObject({ kind: z.literal("mcp"), url: text, auth: Auth, headers: z
+      .record(z.string(), z.string())
+      .refine((h) => new Set(Object.keys(h).map((k) => k.toLowerCase())).size === Object.keys(h).length, "header names must differ in more than case")
+      .optional() }),
   z.strictObject({ kind: z.literal("http"), base: text, auth: Auth }),
   z.strictObject({ kind: z.literal("adapter"), service: text }),
   z.strictObject({ kind: z.literal("worker") }),
@@ -311,11 +314,42 @@ const Point = z.strictObject({ schema: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9
 const ContributionKey = z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9_-]*\??$/, "a contribution goes to <module>.<point>, with ? when optional");
 const Entry = z.looseObject({ id: name });
 
+// A module's own foreign-runtime container (decisions.md, 2026-12-06), open to every tier. It never holds a credential:
+// its environment is literals or the module's own settings, its image is pinned by digest, and it states its limits. The
+// kernel places it (official modules through the release's foreign runtimes, others through module_services).
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const SECRET_NAME = /(^|_)(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIALS?)(_|$)/i;
+const Service = z.strictObject({
+  image: z.string().regex(/^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/, "pin the image by digest: <repository>@sha256:<64 hex digits>"),
+  port: z.number().int().min(1).max(65535),
+  command: z.array(z.string()).optional(),
+  env: z
+    .record(z.string().regex(ENV_NAME, "an environment name is letters, digits and _"), z.string())
+    .superRefine((env, ctx) => {
+      for (const [k, v] of Object.entries(env)) {
+        if (SECRET_NAME.test(k)) ctx.addIssue({ code: "custom", path: [k], message: `${k} looks like a secret: a module service holds no credentials, so reach the vendor through the kernel's tools instead` });
+        for (const ref of v.match(/\$\{[^}]*\}/g) ?? []) {
+          if (!/^\$\{settings\.[A-Za-z0-9_.-]+\}$/.test(ref)) ctx.addIssue({ code: "custom", path: [k], message: `${ref} is not allowed: a service's environment is literals or \${settings.<key>}, never a secret` });
+        }
+      }
+    })
+    .optional(),
+  volume: z.boolean().optional(),
+  limits: z.strictObject(
+    {
+      memory: z.string().regex(/^[1-9][0-9]{0,5}[mg]$/, "memory is a whole number of megabytes or gigabytes (at most 6 digits), like 512m or 2g"),
+      cpus: z.number().positive().max(64),
+      pids: z.number().int().min(16).max(32768).optional(),
+    },
+    { error: "give the service its limits: { memory: <like 512m>, cpus: <number> }" },
+  ),
+});
+
 // Keys a later phase owns: accepted typed-loose until its owner replaces each with a strict schema.
 const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
 const laterShape = { pages: Later, teammate: Later, subscribes: Later, summon: Later, apps: Later, provides: Later };
 // Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
-const portShape = { checks: Later, journeys: Later, services: Later, codehost: Later, isolation: Later };
+const portShape = { checks: Later, journeys: Later, codehost: Later, isolation: Later };
 const LATER_KEYS = Object.keys({ ...laterShape, ...portShape });
 
 export const Manifest = z.strictObject({
@@ -354,6 +388,7 @@ export const Manifest = z.strictObject({
   sources: z.record(z.string(), SourceEntry).optional(),
   // The module library's host powers: export an instance module's tree for sharing, and read marketplace advisories.
   hub: z.literal(true).optional(),
+  services: z.record(name, Service).optional(),
   ...laterShape,
   ...portShape,
 }).superRefine((m, ctx) => {
@@ -374,6 +409,13 @@ export const Manifest = z.strictObject({
       seen.add(id);
     }
   };
+  for (const [svc, def] of Object.entries(m.services ?? {})) {
+    for (const [k, v] of Object.entries(def.env ?? {})) {
+      for (const [, key = ""] of v.matchAll(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g)) {
+        if (!m.settings || !Object.hasOwn(m.settings, key)) fail(["services", svc, "env", k], `\${settings.${key}} names no setting of this module: declare it under settings, or write the value`);
+      }
+    }
+  }
   once("prompts", (m.prompts ?? []).map((p) => p.id));
   once("labels", (m.labels ?? []).map((l) => l.name));
   once("default_grants", (m.default_grants ?? []).map((g) => g.id));
@@ -446,7 +488,7 @@ export const KEY_HOMES: Record<string, Home> = {
   data_version: { to: "migrations: true" },
   optional_secrets: { to: "secrets" },
   validate: { to: "worker hook:validate" },
-  services: { to: "services (a foreign runtime, every tier) or worker code (a Node service)" },
+  services: { to: "services (a foreign runtime with a pinned image and limits, every tier) or worker code (a Node service)" },
   setup: { to: "connections.<name>.guide" },
   tool_timeout_sec: { to: "connections.<name>.timeout_s" },
   roles: { to: "grants on the module's own tools (phase 5); roles.requests are core" },

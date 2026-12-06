@@ -121,6 +121,7 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
       },
       notify: async (text, o) => void (await h("notify", { text, ...o })),
       tools: { call: (connection, tool, args) => h("tools.call", { connection, tool, args }) },
+      services: { call: async (service, req) => Fetched.parse(await h("services.call", { service, ...req })) },
       host: h,
     };
   };

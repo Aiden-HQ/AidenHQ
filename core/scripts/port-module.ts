@@ -109,12 +109,13 @@ function validate(manifestText: string): Finding[] {
   };
   const out: Finding[] = [];
   const marked = parseManifest(raw, "official");
-  if (!marked.ok) {
-    for (const e of marked.errors.filter((x) => x.includes(": unfinished port step: "))) out.push(find(e, "todo", (rest) => rest.slice(1).join(": "), () => "an unfinished port step is left in the manifest"));
-  }
+  const steps = marked.ok ? [] : marked.errors.filter((x) => x.includes(": unfinished port step: "));
+  for (const e of steps) out.push(find(e, "todo", (rest) => rest.slice(1).join(": "), () => "an unfinished port step is left in the manifest"));
+  // A value still left for a person is reported once, as its step; the schema's word on its placeholder is noise.
+  const atStep = new Set(steps.map((e) => e.split(": ")[0] ?? ""));
   const checked = parseManifest(withoutMarkers(raw), "official");
   if (!checked.ok) {
-    for (const e of checked.errors) out.push(find(e, "invalid", () => "edit manifest.yaml at that key as the message says", (rest) => rest.join(": ")));
+    for (const e of checked.errors) if (!atStep.has(e.split(": ")[0] ?? "")) out.push(find(e, "invalid", () => "edit manifest.yaml at that key as the message says", (rest) => rest.join(": ")));
   }
   return out;
 }

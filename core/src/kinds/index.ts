@@ -43,3 +43,43 @@ export type SandboxId = z.infer<typeof SandboxId>;
 // One entry of a repository folder at a commit: its path inside the folder, its git mode, and its bytes when it is a
 // regular file (sandbox `gitCache.tree`, read by the module host's share export).
 export type TreeEntry = { path: string; mode: string; bytes?: Buffer };
+
+// A local or third-party module's foreign-runtime container, as the kernel hands it to the updater in the host-apply
+// body's `module_services` (phase 3b Task 10; official modules' containers stay the release's `foreign`). Closed on
+// purpose: it names no mount, socket, secret or network, so a renderer has nothing to widen. The updater derives the rest:
+// the container `serviceName` (the kernel's address for it), the network `aidenhq-mod-<module>` the kernel joins, the one
+// volume `/var/lib/aidenhq/modules/<module>/<service>` when `volume`, and the runtime from `placement`.
+export const ModuleServiceSpec = z.strictObject({
+  module: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/),
+  service: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/),
+  tier: z.enum(["local", "third-party"]),
+  image: z.string().regex(/^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/),
+  port: z.number().int().min(1).max(65535),
+  command: z.array(z.string()).optional(),
+  env: z.record(z.string(), z.string()),
+  volume: z.boolean(),
+  limits: z.strictObject({ memoryMb: z.number().int().positive(), cpus: z.number().positive(), pids: z.number().int().positive() }),
+});
+export type ModuleServiceSpec = z.infer<typeof ModuleServiceSpec>;
+
+// FNV-1a over 64 bits: a pure, stable digest for a name suffix (not a security boundary).
+const fnv64 = (text: string): string => {
+  let h = 0xcbf29ce484222325n;
+  for (const b of new TextEncoder().encode(text)) h = ((h ^ BigInt(b)) * 0x100000001b3n) & 0xffffffffffffffffn;
+  return h.toString(16).padStart(16, "0");
+};
+/**
+ * A module's service container, which is also the kernel's address for it on the module's network: a readable prefix
+ * and a digest of the exact pair, so `alpha-beta`/`echo` and `alpha`/`beta-echo` never share a name, within one DNS label.
+ */
+export const serviceName = (module: string, service: string) => `aidenhq-${`${module}-${service}`.slice(0, 30)}-${fnv64(`${module}\0${service}`)}`;
+
+/**
+ * The runtime a module's service gets on a host (owner decision, decisions.md 2026-12-06): a third-party service needs
+ * gVisor (runsc) and stays off without it, with the fix; a trusted local one uses runsc when the host has it, else runc.
+ */
+export function placement(spec: Pick<ModuleServiceSpec, "tier">, host: { runsc: boolean }): { runtime: "runsc" | "runc" } | { disabled: string } {
+  if (host.runsc) return { runtime: "runsc" };
+  if (spec.tier === "third-party") return { disabled: "install gVisor (runsc) to run this module's service; see the install guide" };
+  return { runtime: "runc" };
+}

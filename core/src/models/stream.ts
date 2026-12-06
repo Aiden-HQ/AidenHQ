@@ -1,3 +1,4 @@
+import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import type { Call, Item, Tokens, Turn } from "./types.ts";
 
@@ -59,13 +60,6 @@ export function envelopeId(data: string): string | undefined {
   }
 }
 
-const eventData = (raw: string) =>
-  raw
-    .split(/\r?\n/)
-    .filter((l) => l.startsWith("data:"))
-    .map((l) => l.slice(l[5] === " " ? 6 : 5))
-    .join("\n");
-
 /** Reads one Responses SSE stream to its end; `onBytes` sees every chunk (the idle cut), `onText` every text delta. */
 export async function readStream(
   body: ReadableStream<Uint8Array>,
@@ -75,7 +69,6 @@ export async function readStream(
   let model = o.model;
   let incomplete: string | undefined;
   let done = false;
-  let buf = "";
   const output: Item[] = [];
   const tokens: Tokens = { input: 0, cached: 0, output: 0 };
   let costUsd: number | undefined;
@@ -119,17 +112,17 @@ export async function readStream(
     done = true;
   };
 
+  const events: string[] = [];
+  const parser = createParser({ onEvent: (m) => events.push(m.data) });
   const dec = new TextDecoder();
   const reader = body.getReader();
   try {
     for (;;) {
       const r = await reader.read();
       if (!r.done) o.onBytes();
-      buf += r.done ? dec.decode() : dec.decode(r.value, { stream: true });
-      const events = buf.split(/\r?\n\r?\n/);
-      buf = r.done ? "" : (events.pop() ?? "");
-      for (const ev of events) {
-        const data = eventData(ev);
+      // At the end, a last event the stream left unterminated still counts.
+      parser.feed(r.done ? `${dec.decode()}\n\n` : dec.decode(r.value, { stream: true }));
+      for (const data of events.splice(0)) {
         // A generation id first seen in an event is stamped before that event is handled, even a failure.
         const id = stamped ? undefined : envelopeId(data);
         if (id) {
