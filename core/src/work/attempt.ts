@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { effectKey, handler, isEngineControl, type Handler, type StepCtx } from "../engine/index.ts";
+import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
 import { AgentId, AttemptId, Authority, Input, TaskId, type Actor, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { admit, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -262,7 +262,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           ask: (name, question) => ask(name, question),
           origKey: ctx.origKey,
           async waitOn(name, o) {
-            const wait = `${ctx.origKey}:${o.kind}:${name}`;
+            const wait = waitName(ctx.origKey, o.kind, name);
             const stored = (w: W) => w.tx.query("select payload from core.wait_results where workspace_id = $1 and wait = $2", [w.ws, wait]).then((r) => r.rows[0]?.payload);
             await local(`wait:${o.kind}:${name}`, (w) =>
               w.tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2", [w.ws, ref.attempt, JSON.stringify({ kind: o.kind, name: wait, expires_at: o.expiresAt })]),
@@ -293,7 +293,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
 
         // A2 then the reply wait; the answer lives in core.wait_results, so a retry or successor of the item finds it.
         const ask = async (name: string, question: string): Promise<{ reply: string } | "expired"> => {
-          const wait = `${ctx.origKey}:reply:${name}`;
+          const wait = waitName(ctx.origKey, "reply", name);
           const stored = (w: W) => w.tx.query("select payload from core.wait_results where workspace_id = $1 and wait = $2", [w.ws, wait]).then((r) => (r.rows[0] ? Result.parse(r.rows[0].payload) : undefined));
           const asked = Asked.parse(
             await ctx.step(`ask:${name}`, () =>

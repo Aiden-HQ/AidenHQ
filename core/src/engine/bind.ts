@@ -23,6 +23,8 @@ export type Engine = {
 };
 
 export type WaitKind = "reply" | "decision" | "delivery" | "sandbox";
+/** The durable name a run waits on and a signal wakes: every retry and successor of the work item finds it by these bytes. */
+export const waitName = (origKey: string, kind: WaitKind, name: string): `${string}:${WaitKind}:${string}` => `${origKey}:${kind}:${name}`;
 export type StepCtx = {
   runId: string;
   // The engine's attempt number for this run: unchanged across a wait, raised by a failure or a lease reclaim.
@@ -135,7 +137,7 @@ function stepCtx(t: TaskContext, claim: ClaimedTask, origKey: string): StepCtx {
       if (expired.done) return "expired";
       const timeout = o.expiresAt === undefined ? undefined : Math.max(0, Math.ceil((o.expiresAt.getTime() - Date.now()) / 1000));
       try {
-        const payload = await t.awaitEvent(`${origKey}:${stepName}`, timeout === undefined ? { stepName } : { stepName, timeout });
+        const payload = await t.awaitEvent(waitName(origKey, o.kind, name), timeout === undefined ? { stepName } : { stepName, timeout });
         return o.schema.parse(payload);
       } catch (err) {
         if (!(err instanceof TimeoutError)) throw err;
