@@ -1,8 +1,9 @@
 # The scriptable fake box the launcher tests run. It keeps the base images the repo already pins (node:24.22.3 and bun 1.4.5).
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
-# The launcher runs a box as its own uid, so the workspace is writable by any.
-RUN mkdir -m 1777 /workspace /aidenhq-out
-COPY box.ts /box.ts
+# The launcher runs a box as its own uid, so the workspace is writable by any; /data is the fake app's volume, which a new
+# volume copies with its mode.
+RUN mkdir -m 1777 /workspace /aidenhq-out /data
+COPY box.ts app.ts /
 WORKDIR /workspace
 CMD ["bun", "/box.ts"]
