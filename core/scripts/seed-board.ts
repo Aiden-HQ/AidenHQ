@@ -93,6 +93,8 @@ export async function seedBoard(w: World, state: State, post: Post) {
   for (const m of ["github", "slack", "notion"]) await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'dev', 'loaded') on conflict do nothing", [w.ws, m]);
   const conn = (name: string, status: string, lastOk: string | null) =>
     w.q("insert into core.connections (workspace_id, name, module, transport, status, last_ok_at, connected_at) values ($1, $2, $2, '{\"kind\":\"mcp\"}', $3, $4::timestamptz, $4::timestamptz) on conflict do nothing", [w.ws, name, status, lastOk]);
+  // Setup is finished in the full state (no after-setup runner runs in the dev loop).
+  await w.q("update core.workspaces set onboarded_at = now() where id = $1", [w.ws]);
   // The model provider is connected in the full state, so Get started reads as done (the fresh state shows it).
   await w.q("update core.connections set status = 'connected', last_ok_at = now(), connected_at = now() where workspace_id = $1 and name = 'openrouter'", [w.ws]);
   await conn("github", "needs_connect", new Date(Date.now() - 2 * 86_400_000).toISOString());
