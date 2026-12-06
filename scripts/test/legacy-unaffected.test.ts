@@ -28,6 +28,8 @@ function put(file: string, text?: string) {
 /** The fixture instance: the default bundle plus Slack (a module with approved-write kinds). */
 const instance = join(tmp, "instance");
 const secrets = join(tmp, "secrets");
+// The compiler's remote-source cache: empty and private, so a compile that tried to fetch would show here.
+const sources = join(tmp, "sources");
 function instanceDir() {
   const market = JSON.parse(readFileSync(join(product, "modules/marketplace.json"), "utf8"));
   mkdirSync(join(instance, "agents"), { recursive: true });
@@ -46,13 +48,14 @@ function compiled() {
   rmSync(join(root, "compose.modules.next.yaml"), { force: true });
   execFileSync("node", ["scripts/compile.ts", "--stage"], {
     cwd: root, stdio: ["ignore", "pipe", "pipe"],
-    env: { PATH: process.env.PATH ?? "", HOME: tmp, AIDENHQ_INSTANCE_DIR: instance, AIDENHQ_SECRETS_DIR: secrets },
+    env: { PATH: process.env.PATH ?? "", HOME: tmp, AIDENHQ_INSTANCE_DIR: instance, AIDENHQ_SECRETS_DIR: secrets, AIDENHQ_SOURCES_DIR: sources },
   });
   const out: Record<string, string> = { "compose.modules.next.yaml": readFileSync(join(root, "compose.modules.next.yaml")).toString("base64") };
   for (const f of readdirSync(join(root, "config.next"), { recursive: true, encoding: "utf8" }).sort()) {
     const p = join(root, "config.next", f);
     if (statSync(p).isFile()) out[`config.next/${f}`] = readFileSync(p).toString("base64");
   }
+  assert.deepEqual(existsSync(sources) ? readdirSync(sources) : [], [], "the fixture compile reads no remote source");
   return out;
 }
 
@@ -89,11 +92,11 @@ function ignored(context: string, dockerfile: string | undefined, path: string) 
   return drop;
 }
 
-/** Relative specifiers a source file imports: Bun's scanner (static and dynamic imports, never comments or strings), plus type-only `import type`/`export type` ... from, which it omits. */
+/** Relative specifiers a source file imports: Bun's scanner (static and dynamic imports, never comments or strings), plus every `import|export ... from` form and `import("...")` by regex, which also covers the type-only ones it omits (`import type`, `import { type X }`, `import("x").T`). */
 function importsOf(text: string, loader: "ts" | "tsx" | "js" = "ts") {
   const code = text.replace(/^#!.*/, "");
-  const typed = [...code.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").matchAll(/\b(?:import|export)\s+type\b[^;'"]*?\bfrom\s*["']([^"']+)["']/g)].map((m) => m[1]!);
-  return [...new Bun.Transpiler({ loader }).scanImports(code).map((i) => i.path), ...typed].filter((p) => /^\.{1,2}\//.test(p));
+  const typed = [...code.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").matchAll(/\b(?:import|export)\b[^;'"]*?\bfrom\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']/g)].map((m) => (m[1] ?? m[2])!);
+  return [...new Set([...new Bun.Transpiler({ loader }).scanImports(code).map((i) => i.path), ...typed])].filter((p) => /^\.{1,2}\//.test(p));
 }
 
 let without: ReturnType<typeof compiled>, withCore: ReturnType<typeof compiled>;
@@ -102,7 +105,8 @@ const planted = ["core/planted.ts", "core/modules/slack/manifest.yaml", "core/mo
 
 beforeAll(() => {
   instanceDir();
-  for (const f of listed) if (!underCore(f)) put(f);
+  // Without modules/library.json the compile has no default library marketplace to fetch: the comparison stays offline.
+  for (const f of listed) if (!underCore(f) && f !== "modules/library.json") put(f);
   // Dependencies installed in the checkout (`bun install` in scripts/): the copy reads the same ones.
   for (const d of ["scripts", "kernel"]) if (existsSync(join(product, d, "node_modules"))) symlinkSync(join(product, d, "node_modules"), join(root, d, "node_modules"));
   if (existsSync(join(product, "node_modules"))) symlinkSync(join(product, "node_modules"), join(root, "node_modules"));
@@ -142,8 +146,8 @@ test("no legacy file imports new-core code", () => {
     }
   }
   assert.deepEqual(bad, []);
-  // A comment or string is not an import; a dynamic import is.
-  expect(importsOf("// import a from './x.ts'\nconst s = \"import b from './y.ts'\";\nimport c from '../core/c.ts';\nawait import('./d.ts');\nimport type { T } from '../core/t.ts';")).toEqual(["../core/c.ts", "./d.ts", "../core/t.ts"]);
+  // A comment is not an import; a dynamic import and the type-only forms are. (An import statement spelled inside a string over-reports, which fails loudly.)
+  expect(importsOf("// import a from './x.ts'\nimport c from '../core/c.ts';\nawait import('./d.ts');\nimport type { T } from '../core/t.ts';\nimport { type U } from '../core/u.ts';\ntype V = import('../core/v.ts').V;")).toEqual(["../core/c.ts", "./d.ts", "../core/t.ts", "../core/u.ts", "../core/v.ts"]);
   assert.ok(dockerPattern("[c]ore").test("core") && !dockerPattern("{core,x}").test("core"));
 });
 
