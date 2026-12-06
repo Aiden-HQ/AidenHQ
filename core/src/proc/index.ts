@@ -1,0 +1,202 @@
+import { spawn, type ChildProcess, type Serializable } from "node:child_process";
+
+export type Supervised = {
+  pid(): number | undefined;
+  send(msg: Serializable): void;
+  // Marks the child alive: with `ipc: "socket"` the owner of the socket calls it on each answered ping.
+  alive(): void;
+  stop(): Promise<void>;
+  kill(why: string): void;
+  on(ev: "up" | "down", f: (why: string) => void): void;
+};
+type SuperviseSpec = {
+  name: string;
+  // Functions are called before every start, so a restart can carry a fresh value (a new capability token).
+  argv: string[] | (() => string[]);
+  env: Record<string, string> | (() => Record<string, string>);
+  cwd: string;
+  livenessMs: number;
+  backoff: { firstMs: number; maxMs: number };
+  // "node": the child pings over Node IPC (`pingParent`). "socket": the owner pings over its own socket and calls `alive`.
+  ipc: "node" | "socket";
+};
+
+// The `down` reason of a liveness kill.
+export const SILENT = "no answer for two liveness intervals";
+// A child that runs at least this long resets the restart backoff.
+const STEADY_MS = 60_000;
+
+// Every live supervised child's process group, killed when this process exits: `detached: true` puts each child in its
+// own group, so the terminal's SIGINT/SIGTERM no longer reaches it and nothing else would stop an orphan.
+const liveGroups = new Set<number>();
+const killLiveGroups = () => {
+  for (const pid of liveGroups) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      // ignore: the group is already gone.
+    }
+  }
+  liveGroups.clear();
+};
+let shutdownHooked = false;
+const hookShutdown = () => {
+  if (shutdownHooked) return;
+  shutdownHooked = true;
+  // No listener on `exit`: only synchronous work runs there, and the groups die with a signal or the process ending.
+  process.on("exit", killLiveGroups);
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => {
+      killLiveGroups();
+      // Re-raise so the signal keeps its default meaning instead of being swallowed by this listener.
+      process.removeAllListeners(signal);
+      process.kill(process.pid, signal);
+    });
+  }
+};
+
+// A synchronously blocked event loop can't report itself, so liveness is judged from outside: silence for two
+// intervals kills the child's whole process group (grandchildren included), and an unexpected exit restarts it.
+export function supervise(spec: SuperviseSpec): Supervised {
+  const listeners = { up: new Set<(why: string) => void>(), down: new Set<(why: string) => void>() };
+  let child: ChildProcess | undefined;
+  let lastSeen = Date.now();
+  let stopped = false;
+  let delay = spec.backoff.firstMs;
+  let restart: ReturnType<typeof setTimeout> | undefined;
+  let reason: string | undefined;
+  const exits = new WeakMap<ChildProcess, () => void>();
+  let stopping: Promise<void> | undefined;
+  const emit = (ev: "up" | "down", why: string) => {
+    for (const f of listeners[ev]) f(why);
+  };
+  const killGroup = (c: ChildProcess) => {
+    if (c.pid === undefined || c.exitCode !== null || c.signalCode !== null) return;
+    try {
+      process.kill(-c.pid, "SIGKILL");
+    } catch {
+      // ignore: the group is gone; kill the leader alone in case it never made one.
+      c.kill("SIGKILL");
+    }
+  };
+  const again = (startedAt: number) => {
+    if (stopped) return;
+    if (Date.now() - startedAt > STEADY_MS) delay = spec.backoff.firstMs;
+    restart = setTimeout(() => {
+      restart = undefined;
+      if (!stopped) start();
+    }, delay);
+    delay = Math.min(delay * 2, spec.backoff.maxMs);
+  };
+  const start = () => {
+    lastSeen = Date.now();
+    const startedAt = Date.now();
+    let c: ChildProcess;
+    try {
+      const argv = typeof spec.argv === "function" ? spec.argv() : spec.argv;
+      c = spawn(argv[0] ?? "", argv.slice(1), {
+        cwd: spec.cwd,
+        env: typeof spec.env === "function" ? spec.env() : spec.env,
+        detached: true,
+        stdio: spec.ipc === "node" ? ["ignore", "inherit", "inherit", "ipc"] : ["ignore", "inherit", "inherit"],
+      });
+    } catch (err) {
+      // A launch that fails before a process exists (its argv or env could not be made) is retried like a crash; the
+      // first start runs before anyone subscribes, so `down` goes out on the next tick.
+      const why = `could not start: ${err instanceof Error ? err.message : String(err)}`;
+      console.error(`proc ${spec.name}: ${why}`);
+      queueMicrotask(() => emit("down", why));
+      again(startedAt);
+      return;
+    }
+    child = c;
+    const pid = c.pid;
+    if (pid !== undefined) {
+      liveGroups.add(pid);
+      hookShutdown();
+      c.once("exit", () => liveGroups.delete(pid));
+    }
+    c.on("message", () => {
+      if (child === c) lastSeen = Date.now();
+    });
+    // One way down for every end: an exit, or a spawn that failed (no exit follows a missing binary or cwd).
+    let ended = false;
+    const down = (why: string) => {
+      if (ended) return;
+      ended = true;
+      // The group may hold grandchildren after the leader exits.
+      if (c.pid !== undefined) {
+        try {
+          process.kill(-c.pid, "SIGKILL");
+        } catch {
+          // ignore: the group is already gone.
+        }
+      }
+      exits.get(c)?.();
+      if (child !== c) return;
+      child = undefined;
+      const said = reason ?? why;
+      reason = undefined;
+      emit("down", said);
+      again(startedAt);
+    };
+    c.on("error", (err) => {
+      console.error(`proc ${spec.name}: ${err.message}`);
+      if (c.pid === undefined) down(`could not start: ${err.message}`);
+    });
+    c.on("exit", (code, signal) => down(signal ? `killed by ${signal}` : `exited with ${String(code)}`));
+    c.once("spawn", () => {
+      if (child === c) emit("up", `started pid ${String(c.pid)}`);
+    });
+  };
+  const kill = (why: string) => {
+    const c = child;
+    if (!c) return;
+    reason ??= why;
+    killGroup(c);
+  };
+  const timer = setInterval(() => {
+    if (child && Date.now() - lastSeen > 2 * spec.livenessMs) {
+      lastSeen = Date.now();
+      kill(SILENT);
+    }
+  }, Math.min(100, spec.livenessMs));
+  start();
+  return {
+    pid: () => child?.pid,
+    send(msg) {
+      if (child?.connected) child.send(msg);
+    },
+    alive() {
+      lastSeen = Date.now();
+    },
+    kill,
+    on(ev, f) {
+      listeners[ev].add(f);
+    },
+    stop() {
+      stopping ??= (async () => {
+        stopped = true;
+        clearInterval(timer);
+        clearTimeout(restart);
+        const c = child;
+        if (!c) return;
+        const exited = new Promise<void>((resolve) => exits.set(c, resolve));
+        reason = "stopped";
+        c.kill("SIGTERM");
+        const hard = setTimeout(() => killGroup(c), 5_000);
+        await exited;
+        clearTimeout(hard);
+      })();
+      return stopping;
+    },
+  };
+}
+
+// The child's side of `ipc: "node"`: a ping from its own event loop, so a blocked loop goes silent.
+export function pingParent(ms = 250): () => void {
+  const send = process.send?.bind(process);
+  if (!send) return () => undefined;
+  const t = setInterval(() => send("ping"), ms);
+  return () => clearInterval(t);
+}
