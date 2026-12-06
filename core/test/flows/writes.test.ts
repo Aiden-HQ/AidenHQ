@@ -2,24 +2,28 @@ import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { comment, assign, type AttemptCtx } from "../../src/work/index.ts";
-import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
+import { createHash } from "node:crypto";
+import { canonical, type Executor, type ReviewHook, type ToolPorts, type ToolResult } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
 let w: World;
 afterEach(async () => w?.close());
 
+type Answer = Awaited<ReturnType<Executor["execute"]>>;
 // A fake vendor that records every call it receives, raw, and answers as told.
-function vendor(answer: (args: unknown) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> = async () => ({ ok: true, result: { id: "m1" } })) {
+function vendor(answer: (args: unknown) => Promise<Answer> = async () => ({ outcome: "delivered", result: { id: "m1" } })) {
   const calls: unknown[] = [];
-  return { calls, executor: { execute: async (c: { args: unknown }) => (calls.push(c.args), answer(c.args)) } };
+  const executor: Executor = { execute: async (c) => (calls.push(c.args), answer(c.args)) };
+  return { calls, executor };
 }
 
-async function setup(o: { access: "write" | "destructive"; signs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0] }) {
+async function setup(o: { access: "write" | "destructive"; signs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts }) {
   const v = vendor(o.execute);
   let reviews = 0;
-  const review: ReviewHook = async (r) => (reviews++, o.review ? o.review(r) : { decision: "approve", reason: "fine" });
-  w = await world({ executor: v.executor, review });
+  const seen: Parameters<ReviewHook>[0][] = [];
+  const review: ReviewHook = async (r) => (reviews++, seen.push(r), o.review ? o.review(r) : { decision: "approve", reason: "fine" });
+  w = await world({ executor: v.executor, review, ...(o.tools ? { tools: o.tools } : {}) });
   const agent = await w.agent("mailer");
   await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'chat', 'send', $2, $3)", [w.ws, o.access, o.signs ?? null]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
@@ -30,7 +34,7 @@ async function setup(o: { access: "write" | "destructive"; signs?: string; revie
     return {};
   });
   const task = await w.task(agent);
-  return { v, agent, task, results, reviews: () => reviews };
+  return { v, agent, task, results, seen, reviews: () => reviews };
 }
 const writes = (task: TaskId) => w.q("select * from core.writes where task_id = $1", [task]);
 const decisionOf = (task: TaskId) => until("a pending decision", async () => (await w.q("select * from core.decisions where task_id = $1", [task]))[0]);
@@ -39,17 +43,17 @@ const decide = (id: string, b: { digest: string; decision: "approve" | "reject";
 const done = (task: TaskId) => until("the attempt to end", async () => (await w.attempts(task)).find((r) => r.state !== "running"));
 
 test("signature appended in code", async () => {
-  const { v, task } = await setup({ access: "write", signs: "text" });
+  const first = await setup({ access: "write", signs: "text" });
+  const { v, task } = first;
   await done(task);
   const [row] = await writes(task);
   expect(z.object({ text: z.string() }).parse(row.args).text).toBe("hello there\n\nSent by mailer from [AidenHQ](https://aidenhq.ai)");
   expect(v.calls).toEqual([row.args]);
 
-  const empty = await setup({ access: "write", signs: "text" });
-  w.bodies.set(empty.agent, async (a) => (empty.results.push(await a.tool("send", { connection: "chat", tool: "send", args: { text: "  " } })), {}));
-  const t2 = await w.task(empty.agent);
+  w.bodies.set(first.agent, async (a) => (first.results.push(await a.tool("send", { connection: "chat", tool: "send", args: { text: "  " } })), {}));
+  const t2 = await w.task(first.agent);
   await done(t2);
-  expect(empty.results.at(-1)).toMatchObject({ kind: "refused", code: "bad_args" });
+  expect(first.results.at(-1)).toMatchObject({ kind: "refused", code: "bad_args" });
   expect(await writes(t2)).toEqual([]);
 });
 
@@ -117,15 +121,47 @@ test("ordinary comment never resumes a decision wait", async () => {
 test("an unknown delivery is resolved only by the owner", async () => {
   const { v, task } = await setup({ access: "write", execute: async () => Promise.reject(new Error("socket hang up")) });
   const row = await until("an unknown write", async () => (await writes(task)).find((r) => r.state === "unknown"));
-  // A decision elsewhere and an owner comment do not end this wait.
-  const other = await setup({ access: "destructive", review: async () => ({ decision: "escalate", reason: "x" }) });
-  void other;
   await w.tx((x) => comment(x, task, { body: "did it send?", by: w.owner, authority: "owner" }));
   await Bun.sleep(300);
   expect(await w.marks("after-send")).toBe(0);
   expect(await w.tx((x) => w.core.writes.resolveUnknown(x.tx, x.ws, row.id, "delivered", { user: w.owner.user }))).toEqual({ id: row.id });
   await until("the dependent step", async () => (await w.marks("after-send")) === 1);
   expect(v.calls).toHaveLength(1);
+});
+
+test("an executor's unknown is recorded, never retried", async () => {
+  const { v, task } = await setup({ access: "write", execute: async () => ({ outcome: "unknown", why: "timed out after sending" }) });
+  await until("an unknown write", async () => (await writes(task)).find((r) => r.state === "unknown"));
+  await Bun.sleep(500);
+  expect(v.calls).toHaveLength(1);
+  expect(await w.marks("after-send")).toBe(0);
+  expect(await w.events("write.unknown")).toHaveLength(1);
+});
+
+test("the digest covers the rendered request", async () => {
+  const tools: ToolPorts = {
+    prepare: async (_ref, c) => ({ args: c.args, account: "work" }),
+    render: async (_ref, c) => ({ rendered: { method: "POST", path: "/send", body: c.args } }),
+    read: async () => ({ kind: "ok", result: null }),
+  };
+  const { task, seen } = await setup({ access: "destructive", tools });
+  await done(task);
+  const [row] = await writes(task);
+  const digest = (o: unknown) => createHash("sha256").update(canonical(o)).digest("hex");
+  expect(row.digest).toBe(digest({ connection: "chat", tool: "send", account: "work", args: row.args, rendered: row.rendered }));
+  expect(row.digest).not.toBe(digest({ connection: "chat", tool: "send", account: "work", args: row.args }));
+  expect(seen[0]?.write).toMatchObject({ account: "work", rendered: { method: "POST", path: "/send" } });
+});
+
+test("a system write runs once and refuses tools off the allow-list", async () => {
+  const { v } = await setup({ access: "write" });
+  const react = { run: "summon:1", name: "eyes", connection: "chat", tool: "summon.react", args: { emoji: "eyes" } };
+  const before = v.calls.length;
+  expect(await w.core.writes.systemWrite(w.ws, react)).toMatchObject({ kind: "ok" });
+  expect(await w.core.writes.systemWrite(w.ws, react)).toMatchObject({ kind: "ok" });
+  expect(v.calls.length - before).toBe(1);
+  expect(await w.core.writes.systemWrite(w.ws, { ...react, name: "post", tool: "send" })).toMatchObject({ kind: "refused", code: "not_allowed" });
+  expect(v.calls.length - before).toBe(1);
 });
 
 test("expired approval is refused at decide", async () => {
