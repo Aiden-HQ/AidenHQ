@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1.28@sha256:bb22d9815c728170f72750f4e5b0d672e06176142e1d602c7e66c050100b7e5b
 # Paperclip (2026.1202.0, commit 1ffe1fecb) without what AidenHQ never runs: upstream's global agent CLIs (claude-code, codex,
 # opencode, gemini-cli, kimi) and its remote provider pack (/opt/paperclip-runner, read only for remote sandbox sessions).
-# Every AidenHQ agent is a `process` adapter and agent computers carry their own CLIs, so the server's /app is all that is used.
+# Every AidenHQ agent is a `process` adapter and agent computers carry their own CLIs, so the server's /app and the Tailscale
+# client (the connector's, from upstream's production stage) are all that is used.
 # Base, apt set, node user and the ENV/ENTRYPOINT/CMD below are upstream's own (its Dockerfile `base` and `production` stages).
 FROM ghcr.io/paperclipai/paperclip:2026.1202.0@sha256:ab6ee18e02ff5ea985339753dff3c1d5aec0318f1024be8e450d6f5ea71c0c57 AS upstream
 
@@ -18,6 +19,10 @@ RUN apt-get update \
   && chown node:node /paperclip
 WORKDIR /app
 COPY --from=upstream /usr/local/bin/docker-entrypoint.sh /usr/local/bin/
+# Upstream's production image bundles the Tailscale client (2026.1202.0's connector spawns `tailscaled` and calls
+# `tailscale`, found on PATH). It runs userspace-only (`--tun=userspace-networking`), so it needs no TUN device or NET_ADMIN.
+COPY --from=upstream /usr/local/bin/tailscale /usr/local/bin/tailscaled /usr/local/bin/
+COPY --from=upstream /usr/local/share/licenses/tailscale/LICENSE /usr/local/share/licenses/tailscale/LICENSE
 # Upstream's /app is its whole build tree. Not shipped: the musl builds of its native packages (this base is glibc, so Node never
 # loads them: about 470 MB) and the repository's docs, tests and screenshots. Everything else stays, the build tools included: the
 # plugin loader can rebuild a bundled plugin (pnpm, tsc) at run time.
