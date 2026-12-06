@@ -1,4 +1,4 @@
-import { FetchResult, ScopeDecl, StartResult, type Cursor, type FetchFrom, type ParsedSourceDecl } from "@aidenhq/core-sdk";
+import { FetchResult, ScopeDecl, StartResult, type Cursor, type Envelope, type FetchFrom, type Manifest, type ParsedSourceDecl } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
 import { refuse, WorkspaceId, type Refusal, type SourceKey } from "../kinds/index.ts";
@@ -6,17 +6,24 @@ import type { Store, Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, subjectOf, transition, type LoadedScope } from "./commit.ts";
 import { fetchFrom, repairSince, required, walkOf, type ScopeEvent, type Walk } from "./decide.ts";
 
-// A source as the kernel holds it after load: its module, the one connection it reads with, and its declaration.
-// `reads`: the connection's read tools that let an agent see the source's events; `summon`: its manifest reaction.
-export type LoadedSource = { module: string; connection: string; decl: ParsedSourceDecl; reads: string[]; summon?: { react: string } };
+type SourceEntry = NonNullable<Manifest["sources"]>[string];
+export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
 
-// The port runtime implements with module workers: every call is bounded by its deadline.
+// A source as the kernel holds it after load: its module, the one connection it reads with, its declaration, whether
+// the module holds a vendor connection (`listen`), its manifest's webhook, the connection's read tools that let an agent
+// see its events (`reads`), and its summon reaction.
+export type LoadedSource = { module: string; connection: string; decl: ParsedSourceDecl; listen: boolean; webhook?: SourceWebhook; reads: string[]; summon?: { react: string } };
+
+// The port runtime implements with module workers: every call is bounded by its deadline, except `listen`, which runs
+// while `holds()` says the lease holds and ends when `signal` aborts.
 export type SourceCalls = {
   scopes(src: LoadedSource, account: string, deadlineMs: number): Promise<unknown>;
   start(src: LoadedSource, account: string, scope: string, since: Date | "now", deadlineMs: number): Promise<unknown>;
   fetch(src: LoadedSource, account: string, scope: string, from: FetchFrom, mode: Walk, state: Record<string, unknown>, deadlineMs: number): Promise<unknown>;
   // Routing's settle run: whether the source excludes the summoned conversation (`ok` or `excluded`).
   summonCheck(src: LoadedSource, account: string, input: { conversation: string; message: string }, deadlineMs: number): Promise<unknown>;
+  webhook(src: LoadedSource, envelope: Envelope, deadlineMs: number): Promise<unknown>;
+  listen(src: LoadedSource, account: string, o: { holds(): boolean; signal: AbortSignal }): Promise<unknown>;
 };
 
 // What decides which streams bulk-off keeps: the connection's `bulk_ingest` setting (phase 5 binds it), the enabled
@@ -80,7 +87,7 @@ async function eligible(tx: Tx, ws: WorkspaceId, src: LoadedSource, account: str
 
 // Which tables this page may write: everything with bulk ingest on; otherwise the tables an enabled feature requires,
 // or every table of a source an enabled app declares.
-async function writesOf(deps: SourcesDeps, tx: Tx, ws: WorkspaceId, src: LoadedSource): Promise<(table: string) => boolean> {
+export async function writesOf(deps: Pick<SourcesDeps, "needs">, tx: Tx, ws: WorkspaceId, src: LoadedSource): Promise<(table: string) => boolean> {
   const bulk = await deps.needs.bulkIngest(tx, ws, src.connection);
   const { features, appSources } = await deps.needs.enabled(tx, ws);
   const o = { bulk, features: new Set(features), appSource: appSources.includes(src.decl.name) };

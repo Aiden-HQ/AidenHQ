@@ -131,7 +131,7 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
   }
 }
 
-export async function disposition(tx: Tx, ws: WorkspaceId, subject: string, d: Disposition | { outcome: "too_large" | "invalid_item"; why: string; detail: Record<string, Json> }, o: { sourceId?: string; kind?: "source" | "event" } = {}) {
+export async function disposition(tx: Tx, ws: WorkspaceId, subject: string, d: Disposition | { outcome: "too_large" | "invalid_item" | "refused"; why: string; detail: Record<string, Json> }, o: { sourceId?: string; kind?: "source" | "event" } = {}) {
   await tx.query("insert into core.dispositions (workspace_id, subject_kind, subject, source_id, outcome, why, detail) values ($1, $2, $3, $4, $5, $6, $7)", [
     ws, o.kind ?? "source", subject, o.sourceId ?? null, d.outcome, d.why, JSON.stringify(d.detail),
   ]);
