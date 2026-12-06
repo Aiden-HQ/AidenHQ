@@ -5,8 +5,9 @@
 //   AIDENHQ_TAPE_AUTH="Bearer $(gh auth token)" bun scripts/record-source-tape.ts --module github --source github --account <a>
 //
 // Flags: --module <folder under core/modules>, --source <name>, --account <account>, --header <credential header,
-// default authorization>, --out <path> (default ~/Development/Aiden/.private/core-rebuild-fixtures/tapes/<source>/<date>.ndjson.gz).
-// Beside the tape, <out>.json keeps the recording's frozen clock (a replay passes it as `now`: requests carry it).
+// default authorization>, --out <path> (default ~/Development/Aiden/.private/core-rebuild-fixtures/tapes/<source>/<instant>.ndjson.gz).
+// Each recording gets its own file, named by its frozen clock, and <out>.json beside it keeps that clock (a replay passes it as
+// `now`: requests carry it).
 // The run covers the source's own history window. A source that holds a vendor connection (`listen`) is refused:
 // push sources replay their envelope corpora instead. DATABASE_URL names the scratch Postgres (default: the dev one).
 import { writeFileSync } from "node:fs";
@@ -23,7 +24,7 @@ if (!values.module || !values.source || !values.account || !auth) {
   process.exit(2);
 }
 const now = new Date();
-const out = values.out ?? join(homedir(), "Development/Aiden/.private/core-rebuild-fixtures/tapes", values.source, `${now.toISOString().slice(0, 10)}.ndjson.gz`);
+const out = values.out ?? join(homedir(), "Development/Aiden/.private/core-rebuild-fixtures/tapes", values.source, `${now.toISOString().replaceAll(":", "-")}.ndjson.gz`);
 const dir = new URL(`../modules/${values.module}`, import.meta.url).pathname;
 const r = await runPorted({ dir, source: values.source, account: values.account, tape: { record: out }, now, credential: { [values.header]: auth }, timeoutMs: 30 * 60_000 });
 writeFileSync(`${out}.json`, JSON.stringify({ module: values.module, source: values.source, account: values.account, now: now.toISOString() }), { mode: 0o600 });

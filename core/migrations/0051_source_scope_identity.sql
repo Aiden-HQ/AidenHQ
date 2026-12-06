@@ -16,11 +16,15 @@ create view src_meta.scopes as
 comment on view src_meta.scopes is 'Each source scope''s cursor and state, one row per account and scope.';
 grant select on src_meta.scopes to aidenhq_app;
 
--- The per-schema copies go: nothing writes them any more.
+-- The per-schema copies go: nothing writes them any more. One a module's view still reads stays until that view moves.
 do $$
 declare s text;
 begin
   for s in select schemaname from pg_tables where tablename = 'scope' and schemaname like 'src\_%' and schemaname <> 'src_meta' loop
-    execute format('drop table %I.scope', s);
+    begin
+      execute format('drop table %I.scope', s);
+    exception when dependent_objects_still_exist then
+      raise notice 'kept %.scope: a view reads it', s;
+    end;
   end loop;
 end $$;
