@@ -1,0 +1,69 @@
+import { z } from "zod";
+import { Actor, AgentId, TaskId, type Authority } from "../kinds/index.ts";
+import type { Requester } from "./decide.ts";
+import { createTask, emit, enqueue, type W } from "./tasks.ts";
+
+export type Route = { kind: "agent"; agent: AgentId; task: TaskId } | { kind: "settler"; agent: AgentId } | { kind: "owner"; fallthrough: boolean };
+
+const Row = z.object({
+  created_by: Actor,
+  parent_id: TaskId.nullable(),
+  parent_status: z.string().nullable(),
+  parent_agent: AgentId.nullable(),
+  parent_enabled: z.boolean().nullable(),
+  settler: AgentId.nullable(),
+});
+
+// Whoever asked for the task: the agent of an open parent that made it; the settler when that requester is gone; the
+// owner when the owner asked, or as the last resort.
+export async function requesterOf(w: W, task: TaskId): Promise<Route> {
+  const { rows } = await w.tx.query(
+    `select t.created_by, t.parent_id, p.status as parent_status, p.assignee_agent_id as parent_agent, a.enabled as parent_enabled,
+            (select id from core.agents where workspace_id = t.workspace_id and settler and enabled) as settler
+     from core.tasks t
+     left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id
+     left join core.agents a on a.workspace_id = t.workspace_id and a.id = p.assignee_agent_id
+     where t.workspace_id = $1 and t.id = $2`,
+    [w.ws, task],
+  );
+  const r = Row.parse(rows[0]);
+  if (r.created_by.kind !== "agent") return { kind: "owner", fallthrough: false };
+  const parentLive = r.parent_status === "open" || r.parent_status === "waiting_owner";
+  if (r.parent_id && parentLive && r.parent_agent && r.parent_enabled) return { kind: "agent", agent: r.parent_agent, task: r.parent_id };
+  if (r.settler) return { kind: "settler", agent: r.settler };
+  return { kind: "owner", fallthrough: true };
+}
+
+// Tells the requester once per key: the requesting agent gets keyed input, the settler its own keyed task, the owner a
+// notice (always for a failure, only as the last resort for a question).
+export async function tellRequester(
+  w: W,
+  task: TaskId,
+  o: { key: string; item: string; title: string; body: unknown; by: Actor; authority: Authority; ownerNotice: "always" | "fallthrough" },
+): Promise<Requester> {
+  const r = await requesterOf(w, task);
+  const input = { sender: o.by, authority: o.authority, body: o.body };
+  switch (r.kind) {
+    case "agent":
+      await enqueue(w, { agent: r.agent, task: r.task, key: o.key, input });
+      return r;
+    case "settler": {
+      const settle = await createTask(w, {
+        title: o.title,
+        assignee: { agent: r.agent },
+        by: o.by,
+        authority: o.authority,
+        effect: { key: `settle:${task}:${o.key}`, item: o.item },
+        input: { key: o.key, body: o.body },
+      });
+      return { kind: "agent", agent: r.agent, task: settle };
+    }
+    case "owner":
+      if (o.ownerNotice === "always" || r.fallthrough) await emit(w, "notice.owner", { actor: o.by, task, body: o.body, sourceId: `notice.owner:${o.key}` });
+      return { kind: "owner" };
+    default: {
+      const never: never = r;
+      return never;
+    }
+  }
+}

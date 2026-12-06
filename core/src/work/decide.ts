@@ -1,0 +1,190 @@
+import type { Actor, AgentId, Authority, Input, TaskId, UserId, WriteId } from "../kinds/index.ts";
+
+// The task and pending-work rows of the transition table, as pure reducers. The shells in index.ts load a row under
+// lock, apply one of these and write the result back with the effects in the same transaction.
+
+export type Requester = { kind: "agent"; agent: AgentId; task: TaskId } | { kind: "owner" };
+export type WaitOn =
+  | { kind: "reply"; run: string; wait: string; requester: Requester }
+  | { kind: "decision"; run: string; wait: string; decision: string }
+  | { kind: "delivery"; run: string; wait: string; write: WriteId };
+export type Status = "open" | "waiting_owner" | "done" | "cancelled";
+export type Assignee = { agent: AgentId } | { user: UserId };
+// `run` is the current assignee's live run (its pending row's `live_run`), so a reassignment can supersede it.
+export type TaskState = { status: Status; assignee: Assignee; waiting: WaitOn | null; run: string | null };
+
+export type TaskEvent =
+  | { kind: "comment"; from: Actor; authority: Authority; ownerPrincipal: boolean; body: string }
+  | { kind: "assign"; to: Assignee; by: Actor; authority: Authority }
+  | { kind: "wait"; on: WaitOn }
+  | { kind: "decided"; payload: unknown }
+  | { kind: "delivery_resolved"; payload: unknown }
+  | { kind: "wait_expired"; wait: string }
+  | { kind: "close"; as: "done" | "cancelled" }
+  | { kind: "reopen"; by: Actor; authority: Authority };
+
+export type TaskEffect =
+  | { kind: "enqueue"; agent: AgentId; input: Input }
+  | { kind: "signal"; wait: string; payload: unknown }
+  | { kind: "supersede"; run: string }
+  | { kind: "retire_pending"; agent: AgentId }
+  | { kind: "event"; event: string };
+
+const agentOf = (a: Assignee): AgentId | undefined => ("agent" in a ? a.agent : undefined);
+const closed = (s: Status) => s === "done" || s === "cancelled";
+
+export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effects: TaskEffect[] } {
+  const agent = agentOf(t.assignee);
+  const enqueue = (input: Input): TaskEffect[] => (agent ? [{ kind: "enqueue", agent, input }] : []);
+  switch (e.kind) {
+    case "comment": {
+      const input: Input = { sender: e.from, authority: e.authority, body: { kind: "comment", body: e.body } };
+      // The assignee's own words on its own task are its output, never new input for it.
+      const own = e.from.kind === "agent" && e.from.agent === agent;
+      if (t.waiting?.kind === "reply" && repliesTo(t.waiting.requester, e)) {
+        const payload = { body: e.body, authority: e.authority };
+        return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "signal", wait: t.waiting.wait, payload }, { kind: "event", event: "task.replied" }] };
+      }
+      if (closed(t.status)) {
+        if (e.authority !== "owner") return { state: t, effects: [] };
+        return { state: { ...t, status: "open" }, effects: [...enqueue(input), { kind: "event", event: "task.reopened" }] };
+      }
+      return { state: t, effects: own ? [] : enqueue(input) };
+    }
+    case "assign": {
+      const effects: TaskEffect[] = [];
+      if (agent) effects.push({ kind: "retire_pending", agent });
+      if (t.run) effects.push({ kind: "supersede", run: t.run });
+      const next = agentOf(e.to);
+      if (next) effects.push({ kind: "enqueue", agent: next, input: { sender: e.by, authority: e.authority, body: { kind: "assigned" } } });
+      effects.push({ kind: "event", event: "task.assigned" });
+      const status = t.status === "waiting_owner" ? "open" : t.status;
+      return { state: { status, assignee: e.to, waiting: null, run: null }, effects };
+    }
+    case "wait": {
+      const toOwner = e.on.kind === "delivery" || (e.on.kind === "reply" && e.on.requester.kind === "owner");
+      return { state: { ...t, status: "waiting_owner", waiting: e.on }, effects: [{ kind: "event", event: toOwner ? "task.waiting_owner" : "task.waiting" }] };
+    }
+    case "decided":
+    case "delivery_resolved": {
+      const kind = e.kind === "decided" ? "decision" : "delivery";
+      if (t.waiting?.kind !== kind) return { state: t, effects: [] };
+      return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "signal", wait: t.waiting.wait, payload: e.payload }] };
+    }
+    case "wait_expired": {
+      if (t.waiting?.wait !== e.wait) return { state: t, effects: [] };
+      return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "event", event: "notice.owner" }] };
+    }
+    case "close": {
+      const effects: TaskEffect[] = t.run ? [{ kind: "supersede", run: t.run }] : [];
+      if (agent) effects.push({ kind: "retire_pending", agent });
+      return { state: { ...t, status: e.as, waiting: null, run: null }, effects: [...effects, { kind: "event", event: `task.${e.as}` }] };
+    }
+    case "reopen": {
+      if (!closed(t.status)) return { state: t, effects: [] };
+      const input: Input = { sender: e.by, authority: e.authority, body: { kind: "reopened" } };
+      return { state: { ...t, status: "open" }, effects: [...enqueue(input), { kind: "event", event: "task.reopened" }] };
+    }
+    default: {
+      const never: never = e;
+      return never;
+    }
+  }
+}
+
+// Only the requester's own words resume a reply wait: the owner principal for the owner, the requesting agent itself for
+// a child. Inherited owner authority on an agent's comment never counts.
+function repliesTo(r: Requester, e: { from: Actor; ownerPrincipal: boolean }): boolean {
+  if (r.kind === "owner") return e.ownerPrincipal;
+  return e.from.kind === "agent" && e.from.agent === r.agent;
+}
+
+export type Item = { id: string; fromRev: bigint; toRev: bigint; originKey: string };
+export type PendingState = {
+  agent: AgentId;
+  task: TaskId;
+  revision: bigint;
+  acked: bigint;
+  dueAt: Date;
+  liveRun: string | null;
+  item: Item | null;
+  seq: number;
+  fails: number;
+  failedRev: bigint | null;
+};
+export type PendingEvent =
+  | { kind: "enqueue"; due: Date; now: Date }
+  | { kind: "due"; now: Date }
+  | { kind: "finished"; run: string; now: Date }
+  | { kind: "failed"; run: string; now: Date }
+  | { kind: "retry"; now: Date }
+  | { kind: "retire" };
+export type PendingEffect =
+  | { kind: "spawn"; key: string; item: string; origKey: string }
+  | { kind: "open_item"; item: Item }
+  | { kind: "end_item"; item: string; as: "done" | "abandoned" }
+  | { kind: "event"; event: string };
+
+export const spawnKey = (agent: AgentId, task: TaskId, seq: number) => `attempt:${agent}:${task}:${seq}`;
+
+const eligible = (p: PendingState, now: Date) =>
+  p.liveRun === null && p.revision > p.acked && p.dueAt <= now && (p.failedRev === null || p.revision > p.failedRev);
+
+// Spawns the next attempt (P2) when the row is eligible. `liveRun` holds the spawn key until the shell replaces it with
+// the engine's run id in the same transaction.
+function spawnIfDue(p: PendingState, now: Date, effects: PendingEffect[]): { state: PendingState; effects: PendingEffect[] } {
+  if (!eligible(p, now)) return { state: p, effects };
+  const seq = p.seq + 1;
+  const key = spawnKey(p.agent, p.task, seq);
+  let item = p.item;
+  if (!item) {
+    item = { id: `work:${p.agent}:${p.task}:${seq}`, fromRev: p.acked, toRev: p.revision, originKey: key };
+    effects.push({ kind: "open_item", item });
+  }
+  effects.push({ kind: "spawn", key, item: item.id, origKey: item.originKey });
+  return { state: { ...p, seq, item, liveRun: key }, effects };
+}
+
+// P1's abandon rule: a failed item with nothing running gives way to input that arrived after its snapshot.
+function abandonFailed(p: PendingState, effects: PendingEffect[]): PendingState {
+  if (p.failedRev === null || p.liveRun !== null || !p.item || p.revision <= p.failedRev) return p;
+  effects.push({ kind: "end_item", item: p.item.id, as: "abandoned" }, { kind: "event", event: "work.abandoned" });
+  return { ...p, acked: p.item.toRev, failedRev: null, item: null };
+}
+
+export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingState; effects: PendingEffect[] } {
+  const effects: PendingEffect[] = [];
+  switch (e.kind) {
+    case "enqueue": {
+      const next = { ...p, revision: p.revision + 1n, dueAt: e.due < p.dueAt ? e.due : p.dueAt };
+      return spawnIfDue(abandonFailed(next, effects), e.now, effects);
+    }
+    case "due":
+      return spawnIfDue(p, e.now, effects);
+    case "finished": {
+      if (e.run !== p.liveRun || !p.item) return { state: p, effects };
+      effects.push({ kind: "end_item", item: p.item.id, as: "done" });
+      const next = { ...p, acked: p.item.toRev, item: null, liveRun: null, fails: 0, failedRev: null };
+      return spawnIfDue(next, e.now, effects);
+    }
+    case "failed": {
+      if (e.run !== p.liveRun || !p.item) return { state: p, effects };
+      const next = { ...p, liveRun: null, fails: p.fails + 1, failedRev: p.item.toRev };
+      return spawnIfDue(abandonFailed(next, effects), e.now, effects);
+    }
+    case "retry": {
+      if (p.failedRev === null || p.liveRun !== null || !p.item) return { state: p, effects };
+      const backoffMs = Math.min(60_000 * 2 ** Math.max(0, p.fails - 1), 3_600_000);
+      effects.push({ kind: "event", event: "attempt.retry" });
+      return { state: { ...p, failedRev: null, dueAt: new Date(e.now.getTime() + backoffMs) }, effects };
+    }
+    case "retire": {
+      if (p.item) effects.push({ kind: "end_item", item: p.item.id, as: "abandoned" });
+      return { state: { ...p, item: null, acked: p.revision, liveRun: null, failedRev: null }, effects };
+    }
+    default: {
+      const never: never = e;
+      return never;
+    }
+  }
+}
