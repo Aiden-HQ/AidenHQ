@@ -284,21 +284,23 @@ function issueMessages(issue: z.core.$ZodIssue): string[] {
 /** What the port codemod writes where only a person can decide: a manifest holding it is refused until it is replaced. */
 export const PORT_TODO = "TODO(port):";
 
-function unfinished(v: unknown, path: string[], out: string[]): void {
+function unfinished(v: unknown, path: string[], out: string[], seen: WeakSet<object>): void {
   if (typeof v === "string") {
     if (v.startsWith(PORT_TODO)) out.push(`${path.join(".") || "manifest"}: unfinished port step: ${v.slice(PORT_TODO.length).trim()}`);
-  } else if (Array.isArray(v)) {
-    v.forEach((x, i) => unfinished(x, [...path, String(i)], out));
-  } else if (isMap(v)) {
-    for (const [k, x] of Object.entries(v)) unfinished(x, [...path, k], out);
+    return;
   }
+  // A YAML alias shares one object between many places: each is walked once, so aliases nested deep cannot multiply the work.
+  if (typeof v !== "object" || v === null || seen.has(v)) return;
+  seen.add(v);
+  if (Array.isArray(v)) v.forEach((x, i) => unfinished(x, [...path, String(i)], out, seen));
+  else for (const [k, x] of Object.entries(v)) unfinished(x, [...path, k], out, seen);
 }
 
 export type ParsedManifest = { ok: true; manifest: Manifest; later: Record<string, unknown> } | { ok: false; errors: string[] };
 
 export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
   const todo: string[] = [];
-  unfinished(raw, [], todo);
+  unfinished(raw, [], todo, new WeakSet());
   if (todo.length) return { ok: false, errors: todo };
   const parsed = Manifest.safeParse(raw);
   if (!parsed.success) return { ok: false, errors: parsed.error.issues.flatMap(issueMessages) };

@@ -389,7 +389,14 @@ function mapSetupFlows(entriesIn: unknown[], f: Findings): Obj[] {
     while (used.has(id)) id = `${id}-${i}`;
     used.add(id);
     const steps: Obj[] = strs(e.secrets).map((s) => ({ id: slug(s), kind: "paste", secret: s }));
-    if (isObj(e.choose)) steps.push({ id: "choose", kind: "choose", values: list(e.choose.options).flatMap((o) => (isObj(o) && typeof o.value === "string" ? [o.value] : [])) });
+    if (isObj(e.choose)) {
+      const setting = str(e.choose.setting) ?? "its setting";
+      const values = list(e.choose.options).flatMap((o) => (isObj(o) && typeof o.value === "string" ? [o.value] : []));
+      steps.push({ id: "choose", kind: "choose", values, op: todo(`write the worker handler setup:${id}.choose that saves the choice into ${setting}`) });
+    }
+    if (e.signin !== undefined && (e.choose !== undefined || e.ways !== undefined || e.before_connect !== undefined)) {
+      steps.push({ id: "connect", kind: "action", op: todo(`name the handler setup:${id}.connect that starts sign-in ${String(e.signin)} once the choices above are made`) });
+    }
     if (isObj(e.app)) steps.push({ id: "app", kind: "action", op: `setup:${id}.app` });
     if (e.pair_url !== undefined || e.pair !== undefined) steps.push({ id: "pair", kind: "wait" });
     if (!steps.length) steps.push({ id: "connect", kind: "action", op: todo(`name the worker handler setup:${id}.connect for this flow's action`) });

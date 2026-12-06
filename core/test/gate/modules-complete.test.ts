@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseManifest } from "@aidenhq/core-sdk";
 
@@ -173,6 +173,12 @@ describe("phase 3b completeness gate", () => {
       if (!existsSync(file)) throw new Error(`${m} is in LANDED but has no core/modules/${m}/manifest.yaml: run bun core/scripts/port-module.ts ${m}`);
       const parsed = parseManifest(Bun.YAML.parse(readFileSync(file, "utf8")), "official");
       expect(parsed.ok ? [] : parsed.errors).toEqual([]);
+      // The registry builds the worker entry, so a manifest naming a file that is not there would be refused at load.
+      const entry = parsed.ok ? parsed.manifest.worker?.entry : undefined;
+      if (entry !== undefined) {
+        const at = join(product, "core/modules", m, entry);
+        expect(relative(join(product, "core/modules", m), at).startsWith("..") || !existsSync(at)).toBe(false);
+      }
     }
   });
 

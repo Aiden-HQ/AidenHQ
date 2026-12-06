@@ -364,4 +364,33 @@ contributes:
     const text = readFileSync(join(root, "core/modules/lines/manifest.yaml"), "utf8").split("\n");
     expect(text[(found?.line ?? 0) - 1]).toContain("none:");
   });
+
+  test("a kept manifest is judged as it will load", () => {
+    const root = checkout({ kept: "name: kept\ndescription: K.\nconnections:\n  c:\n    url: http://kept-c:1/mcp\n    tools: { write: [ a, b ] }\n" });
+    portModule({ root, module: "kept" });
+    const file = join(root, "core/modules/kept/manifest.yaml");
+    const edited = readFileSync(file, "utf8").replace(/ {8}none: "TODO\(port\)[^\n]*\n/, "        signs: text\n");
+    writeFileSync(file, edited);
+    const r = portModule({ root, module: "kept", check: true });
+    expect(r.status).toBe("kept");
+    expect(r.findings.filter((f) => f.level === "todo")).toHaveLength(1);
+    expect(exitCode([r])).toBe(2);
+  });
+
+  test("a setup choice and its connect step are left for a person", () => {
+    const root = checkout({ pick: "name: pick\ndescription: P.\ncontributes:\n  board.setup_flows:\n    - { title: Pick, signin: pick, choose: { setting: pick_mode, options: [ { value: a }, { value: b } ] } }\n" });
+    portModule({ root, module: "pick" });
+    const steps = get(manifestOf(root, "pick"), "setup_flows", 0, "steps");
+    expect(steps).toEqual([
+      { id: "choose", kind: "choose", values: ["a", "b"], op: expect.stringContaining("saves the choice into pick_mode") },
+      { id: "connect", kind: "action", op: expect.stringContaining("starts sign-in pick") },
+    ]);
+  });
+
+  test("an asset path that climbs out and back in lands inside the port", () => {
+    const root = checkout({ climb: "name: climb\ndescription: C.\nprompts:\n  - { id: p, file: prompts/../../climb/x.md }\n" }, { "climb/x.md": "x\n" });
+    portModule({ root, module: "climb" });
+    expect(existsSync(join(root, "core/modules/climb/x.md"))).toBe(true);
+    expect(existsSync(join(root, "core/modules/climb/prompts"))).toBe(false);
+  });
 });
