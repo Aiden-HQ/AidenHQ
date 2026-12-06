@@ -197,7 +197,7 @@ export function startLoop(o: LoopOptions) {
       // The task that opened it, when the code host opened this very branch for it (a reused PR number belongs to nobody).
       const task = pr.isCrossRepository === false && opener?.branch === pr.headRefName ? opener.task : undefined;
       const bump = bumpOf(pr);
-      if (isDependabot(pr) && !bump) continue;
+      if (isDependabot(pr) && !bump) { failing.delete(url); continue; } // the Engineer's now: no pass of ship's to fail
       // One PR's failure (a recovery read, a round) never stops the repo's others.
       try {
         // A stack: its base is another open PR's head branch (in this repo).

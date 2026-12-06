@@ -462,9 +462,6 @@ export function createAccess(o: {
   }
 
   async function read(method: string, path: string, body: unknown, resource: string, background: boolean, accept?: string, as?: Identity, etag?: string, deadline = readDeadlines.getStore(), caller?: string, ownerOnly = false) {
-    // The caller that set this deadline has stopped waiting: nothing further is read for it.
-    const scoped = readDeadlines.getStore();
-    if (scoped !== undefined && now() >= scoped) throw new Error("the caller's deadline passed before this GitHub read started");
     const who = as ?? (ownerOnly ? undefined : await readerFor(method, path));
     return cached(method, path, body, resource, background, accept, who, etag, deadline, caller);
   }
@@ -630,6 +627,12 @@ export function createAccess(o: {
     if (slot && admissionUntil(p, resource, background, tier)) {
       release(p);
       return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, since ?? signedInAt, failures);
+    }
+    // The caller that set a read deadline (withReadDeadline) has stopped waiting: nothing further is read for it.
+    const scoped = readDeadlines.getStore();
+    if (read && scoped !== undefined && now() >= scoped) {
+      if (slot) release(p);
+      throw new Error("the caller's deadline passed before this GitHub read was sent");
     }
     let res: Response;
     let text: string;
