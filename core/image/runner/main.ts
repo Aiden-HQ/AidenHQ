@@ -32,6 +32,7 @@ class Failed extends Error {}
 
 // The one absolute deadline for the whole session, set once the spec is read.
 let DEADLINE = new Date(0);
+const ABORT = new AbortController();
 const budget = () => Math.max(1000, DEADLINE.getTime() - Date.now() - 5_000);
 
 // The seam: the image's own adapters, or the module a deployment names (the sandbox tests' fake).
@@ -51,8 +52,10 @@ function writeResult(r: SessionResult) {
   renameSync(`${file}.tmp`, file);
 }
 
+// Bounded by the session deadline and cut short by SIGTERM, so a stuck kernel never keeps result.json from being written.
 async function download(spec: SessionSpec, repo: string, to: string, have?: string) {
-  const res = await fetch(`${spec.kernelUrl}/git/${repo}/bundle${have ? `?have=${have}` : ""}`, { headers: { authorization: `Bearer ${env.AIDENHQ_SANDBOX_TOKEN}` } });
+  const signal = AbortSignal.any([ABORT.signal, AbortSignal.timeout(budget())]);
+  const res = await fetch(`${spec.kernelUrl}/git/${repo}/bundle${have ? `?have=${have}` : ""}`, { headers: { authorization: `Bearer ${env.AIDENHQ_SANDBOX_TOKEN}` }, signal });
   if (!res.ok) throw new Failed(`the bundle for ${repo} answered ${res.status}`);
   await Bun.write(to, res);
 }
@@ -174,7 +177,7 @@ async function main() {
   env.GIT_AUTHOR_EMAIL ??= "noreply@aidenhq.ai";
   env.GIT_COMMITTER_EMAIL ??= env.GIT_AUTHOR_EMAIL;
 
-  const abort = new AbortController();
+  const abort = ABORT;
   process.on("SIGTERM", () => abort.abort());
   const children: number[] = [];
   const deadline = new Date(spec.deadlineAt);
