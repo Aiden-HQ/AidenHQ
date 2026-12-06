@@ -1,0 +1,211 @@
+// Outlook mail and OneDrive as event sources for the kernel's log, read with Graph's delta queries (Graph's own change cursor, not a
+// time cursor). Each pass reads every page of a folder's delta, puts the new items' events in the durable outbox (`post`), and only
+// then saves the new delta link and the posted ids, so a crash re-reads the same changes and an id seen before is never posted twice.
+// A first connect posts no history: mail asks for messages received from now on, the drive starts at `token=latest`.
+import { createHash } from "node:crypto";
+import type { Auth } from "@aidenhq/sdk/vendor/oauth";
+import { GraphError, type GraphCall } from "./graph.js";
+import type { State } from "./state.js";
+
+export const SEND_HEADER = "X-AidenHQ-Token";
+const FOLDERS = ["inbox", "sentitems"] as const;
+const SELECT = "id,conversationId,subject,from,toRecipients,ccRecipients,isDraft,inferenceClassification,internetMessageHeaders,uniqueBody,webLink";
+const TEXT_MAX = 2000, OVERLAP_MS = 10 * 60_000, BASELINE_MS = 60_000, PAGES_MAX = 500;
+
+export type FeedEvent = {
+  connection: "microsoft_365"; resource: string; id: string; kind: "message" | "drive_file"; author?: string; author_name?: string;
+  text?: string; thread?: string; url?: string; bot: false; data: Record<string, string | boolean>;
+};
+export interface DriveItem {
+  id: string; name?: string; webUrl?: string; cTag?: string; eTag?: string; lastModifiedDateTime?: string; deleted?: unknown; folder?: unknown;
+  file?: { mimeType?: string }; lastModifiedBy?: { user?: { email?: string; displayName?: string } };
+}
+type Log = { info: (o: object, msg: string) => void; warn: (o: object, msg: string) => void };
+
+const NO_REPLY = /^(?:.*[-_.+])?(?:no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounces?|notifications?|notify|alerts?)(?:[-_.+].*)?$/i;
+/** Automated mail, from its headers and sender (the same classes Gmail's feed uses); undefined for a person's mail. */
+export function automated(h: (name: string) => string | undefined, from: string): "list" | "bulk" | "auto" | "no-reply" | undefined {
+  if (h("List-Unsubscribe") || h("List-Id")) return "list";
+  if (/^\s*(bulk|list|junk)\b/i.test(h("Precedence") ?? "")) return "bulk";
+  const auto = h("Auto-Submitted");
+  if (auto && !/^\s*no\b/i.test(auto)) return "auto";
+  if (NO_REPLY.test(from.split("@")[0] ?? "")) return "no-reply";
+  return undefined;
+}
+
+const hash = (...parts: string[]) => createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 40);
+const short = (s: string | undefined, max: number) => (s && s.length <= max ? s : undefined);
+const addresses = (list: unknown) => (Array.isArray(list) ? list : []).map((r: any) => String(r?.emailAddress?.address ?? "").toLowerCase()).filter(Boolean);
+/** Graph refused a saved delta link: the folder (or drive) must be read again from a known point. */
+const lostDelta = (e: unknown) => e instanceof GraphError && (e.status === 410 || /syncStateNotFound|resyncRequired|syncStateInvalid/i.test(e.code ?? ""));
+
+export class Feeds {
+  private readonly now: () => number;
+  private busy = new Set<string>();
+  constructor(private readonly o: {
+    call: GraphCall; auth: Auth; state: State;
+    /** Puts events in the durable outbox: they are the kernel's once it answered for them (main.ts). */
+    post: (events: FeedEvent[]) => Promise<void>;
+    /** States the resources the feed covers (the mailbox's address); nothing is posted until the kernel holds it. */
+    scope: (resources: string[]) => Promise<boolean>;
+    /** Records a gap: changes the feed may have missed (a src_meta.ingest_run gap row). */
+    gap: (scope: string, why: string) => Promise<void>;
+    log: Log;
+    now?: () => number;
+  }) { this.now = o.now ?? Date.now; }
+
+  start(mailMs = 20_000, driveMs = 60_000) {
+    const every = (name: string, ms: number, pass: () => Promise<void>) => {
+      const run = () => void this.once(name, pass).catch((err) => this.o.log.warn({ err: String((err as Error).message).slice(0, 200) }, `${name} feed poll failed; retried next poll`));
+      setInterval(run, ms).unref();
+      run();
+    };
+    every("mail", mailMs, () => this.pollMail());
+    every("drive", driveMs, () => this.pollDrive());
+  }
+
+  private async once(name: string, pass: () => Promise<void>) {
+    if (this.busy.has(name)) return;
+    this.busy.add(name);
+    try { await pass(); } finally { this.busy.delete(name); }
+  }
+
+  /** The signed-in mailbox's address; a new sign-in re-reads it, and a different mailbox starts the feeds over. */
+  private async account(): Promise<string | undefined> {
+    if (!this.o.auth.signedIn()) return undefined;
+    const s = this.o.state, n = this.o.auth.signInCount?.() ?? 0;
+    if (s.data.account && (n === 0 || s.data.signIn === n)) return s.data.account;
+    const me = await this.o.call("/me?$select=mail,userPrincipalName");
+    const address = String(me?.mail || me?.userPrincipalName || "").toLowerCase();
+    if (!address) throw new Error("Microsoft Graph answered no address for the signed-in account");
+    if (address !== s.data.account) s.reset(address, n);
+    else { s.data.signIn = n; s.save(); }
+    return address;
+  }
+
+  private async ready(): Promise<string | undefined> {
+    const account = await this.account();
+    return account && (await this.o.scope([account])) ? account : undefined;
+  }
+
+  /** Every page from `link` to its delta link: the items, and the link to save. */
+  private async drain<T>(link: string): Promise<{ items: T[]; delta: string }> {
+    const items: T[] = [];
+    for (let page = 0; page < PAGES_MAX; page++) {
+      const r = await this.o.call(link);
+      items.push(...((r?.value ?? []) as T[]));
+      if (r?.["@odata.deltaLink"]) return { items, delta: r["@odata.deltaLink"] };
+      if (!r?.["@odata.nextLink"]) throw new Error("Graph's delta answer had neither a next nor a delta link");
+      link = r["@odata.nextLink"];
+    }
+    throw new Error(`Graph's delta did not end within ${PAGES_MAX} pages`);
+  }
+
+  async pollMail(): Promise<void> {
+    const account = await this.ready();
+    if (!account) return;
+    for (const folder of FOLDERS) await this.folder(account, folder);
+    this.o.state.data.lastPoll = this.now();
+    this.o.state.save();
+  }
+
+  private async folder(account: string, folder: (typeof FOLDERS)[number]) {
+    const s = this.o.state.data;
+    const since = (ms: number) => `/me/mailFolders/${folder}/messages/delta?$select=id&$filter=${encodeURIComponent(`receivedDateTime ge ${new Date(ms).toISOString()}`)}`;
+    let baseline = !s.delta[folder];
+    let pages: { items: { id: string; "@removed"?: unknown }[]; delta: string };
+    try {
+      pages = await this.drain(s.delta[folder] ?? since(this.now() - BASELINE_MS));
+    } catch (err) {
+      if (!lostDelta(err)) throw err;
+      const from = (s.lastPoll ?? this.now()) - OVERLAP_MS;
+      await this.o.gap(`mail:${folder}`, `Graph dropped the ${folder} delta link; re-read from ${new Date(from).toISOString()}`);
+      pages = await this.drain(since(from));
+      baseline = false;
+    }
+    const seen = new Set(s.seen);
+    const fresh = [...new Set(pages.items.filter((m) => !m["@removed"] && m.id && !seen.has(m.id)).map((m) => m.id))];
+    if (!baseline) {
+      const events: FeedEvent[] = [];
+      for (const id of fresh) {
+        const ev = await this.message(account, id, folder);
+        if (ev) events.push(ev);
+      }
+      if (events.length) await this.o.post(events);
+    }
+    s.seen.push(...fresh);
+    s.delta[folder] = pages.delta;
+    this.o.state.save();
+  }
+
+  /** One message as its event; undefined for a draft, a message gone meanwhile, or an agent's own send. */
+  private async message(account: string, id: string, folder: (typeof FOLDERS)[number]): Promise<FeedEvent | undefined> {
+    let m: any;
+    try {
+      m = await this.o.call(`/me/messages/${encodeURIComponent(id)}?$select=${SELECT}`);
+    } catch (err) {
+      if (err instanceof GraphError && err.status === 404) return undefined;
+      throw err;
+    }
+    if (m?.isDraft) return undefined;
+    const headers = (Array.isArray(m.internetMessageHeaders) ? m.internetMessageHeaders : []) as { name?: string; value?: string }[];
+    const h = (name: string) => headers.find((x) => x.name?.toLowerCase() === name.toLowerCase())?.value;
+    const token = h(SEND_HEADER);
+    if (token && this.o.state.data.tokens.includes(token)) return undefined;
+    const owner = folder === "sentitems";
+    const from = String(m.from?.emailAddress?.address ?? "").toLowerCase();
+    const to = addresses(m.toRecipients), cc = addresses(m.ccRecipients);
+    const auto = owner ? undefined : automated(h, from);
+    const text = String(m.uniqueBody?.content ?? "").trim();
+    return {
+      connection: "microsoft_365", resource: account, id: `msg:${hash(account, m.id)}`, kind: "message", bot: false,
+      ...(from ? { author: from } : {}),
+      ...(m.from?.emailAddress?.name ? { author_name: String(m.from.emailAddress.name).slice(0, 200) } : {}),
+      ...(text ? { text: text.slice(0, TEXT_MAX) } : {}),
+      thread: short(m.conversationId, 200) ?? `conv:${hash(String(m.conversationId ?? m.id))}`,
+      ...(short(m.webLink, 500) ? { url: m.webLink } : {}),
+      data: {
+        from_owner: owner,
+        subject: String(m.subject ?? "").slice(0, 200),
+        ...(short(m.id, 200) ? { message_id: m.id } : {}),
+        ...(auto ? { automated: auto } : {}),
+        ...(!owner && cc.includes(account) && !to.includes(account) ? { cc_only: true } : {}),
+        ...(!owner && m.inferenceClassification === "other" ? { category: "other" } : {}),
+      },
+    };
+  }
+
+  async pollDrive(): Promise<void> {
+    const account = await this.ready();
+    if (!account) return;
+    const s = this.o.state.data;
+    if (!s.delta.drive) {
+      const r = await this.o.call("/me/drive/root/delta?token=latest");
+      s.delta.drive = String(r?.["@odata.deltaLink"] ?? "");
+      return this.o.state.save();
+    }
+    let pages: { items: DriveItem[]; delta: string };
+    try {
+      pages = await this.drain<DriveItem>(s.delta.drive);
+    } catch (err) {
+      if (!lostDelta(err)) throw err;
+      await this.o.gap("drive", "Graph dropped the OneDrive delta link; changes since the last poll are not posted");
+      delete s.delta.drive;
+      return this.o.state.save();
+    }
+    // An item changed twice in one round is listed twice: its last listing stands.
+    const files = [...new Map(pages.items.filter((i) => i.id).map((i) => [i.id, i])).values()].filter((i) => i.file && !i.deleted && !i.folder);
+    if (files.length) {
+      await this.o.post(files.map((i) => ({
+        connection: "microsoft_365", resource: account, id: `file:${hash(account, i.id, i.eTag ?? i.cTag ?? i.lastModifiedDateTime ?? "")}`, kind: "drive_file", bot: false,
+        ...(i.name ? { text: i.name.slice(0, 500) } : {}),
+        ...(short(i.webUrl, 500) ? { url: i.webUrl } : {}),
+        ...(i.lastModifiedBy?.user?.email ? { author: i.lastModifiedBy.user.email.toLowerCase() } : {}),
+        ...(i.lastModifiedBy?.user?.displayName ? { author_name: i.lastModifiedBy.user.displayName.slice(0, 200) } : {}),
+        data: { ...(short(i.id, 200) ? { file_id: i.id } : {}), ...(i.file?.mimeType ? { mime_type: i.file.mimeType.slice(0, 200) } : {}), ...(i.lastModifiedDateTime ? { modified_time: i.lastModifiedDateTime } : {}) },
+      })));
+    }
+    s.delta.drive = pages.delta;
+    this.o.state.save();
+  }
+}

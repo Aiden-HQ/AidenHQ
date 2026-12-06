@@ -31,6 +31,7 @@ agents:
       slack: write
       github?: [ github_issue_read, github_search_issues ]
       google_workspace: [ docs_read, drive_search_files, drive_read_file, calendar_list_events, calendar_get_event, gmail_search, gmail_read_thread ]
+      microsoft_365?: [ outlook_search, outlook_read_thread, calendar_list_events, calendar_get_event, onedrive_search, onedrive_read_file ]
       owner_channel: [ notify ]
       paperclip_tasks: [ task_current, task_get, task_comments, task_list, task_update, task_comment, task_handoff, task_block, task_cancel, task_join, task_team, task_delegate, task_finish ]
 routines:

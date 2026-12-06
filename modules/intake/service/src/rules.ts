@@ -27,6 +27,7 @@ export type Ctx = { rules: Rule[]; marker: (conv: string) => Marker | undefined;
 
 const SOURCES: Record<string, { prefix: string; type: string; channels: boolean }> = {
   google_workspace: { prefix: "gmail", type: "Email", channels: false },
+  microsoft_365: { prefix: "outlook", type: "Email", channels: false },
   slack: { prefix: "slack", type: "Slack", channels: true },
   telegram_account: { prefix: "telegram", type: "Telegram", channels: true },
   whatsapp_account: { prefix: "whatsapp", type: "WhatsApp", channels: true },

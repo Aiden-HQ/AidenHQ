@@ -50,6 +50,7 @@ agents:
       whatsapp_account?: read
       # gmail_label: clears `Aiden` from a thread whose task is closed; the owner's own labels only, checked in code.
       google_workspace: [ gmail_search, gmail_read_thread, gmail_label ]
+      microsoft_365?: [ outlook_search, outlook_read_thread ]
       intake: [ intake_items, intake_rules, intake_decide, intake_day0 ]
       owner_channel: [ notify ]
       # task_schedule: first-pass triage places each owner task it files (skill owner-triage; the board allows only its own, from New).
