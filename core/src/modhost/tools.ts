@@ -250,10 +250,15 @@ export function createToolHost(d: Deps): ToolHost {
     const bad = await checkPlan(o.c, { tool: { ...(signs ? { signs } : {}), ...(sends?.verify ? { verify: sends.verify } : {}) }, plan: plan.data, args: c.args, allowHttp: d.net.allowHttp });
     if (bad) return refuse("render_mismatch", `${c.connection}.${c.tool} rendered something other than what was signed: ${bad}`);
     if ("requests" in plan.data) return { rendered: { requests: plan.data.requests.map((q) => bindRequest(o.c, q)) } };
-    // The push is encrypted when it is sent; here it only has to name a subscription the kernel holds.
-    const { rows: subs } = await d.store.pool.query("select 1 from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, plan.data.webpush.subscription]);
-    if (!subs[0]) return refuse("unknown_subscription", `no push subscription ${plan.data.webpush.subscription}`);
-    return { rendered: { requests: [{ webpush: plan.data.webpush }] } };
+    // The push is encrypted when it is sent; here it only has to name a subscription the kernel holds. `all` is the
+    // owner's every device, fixed now so the stored write names exactly the devices it reaches.
+    const push = plan.data.webpush;
+    const { rows: subs } = push.subscription === "all"
+      ? await d.store.pool.query("select id from core.push_subscriptions where workspace_id = $1 order by id", [d.ws])
+      : await d.store.pool.query("select id from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, push.subscription]);
+    const ids = subs.flatMap((s) => (isMap(s) && typeof s.id === "string" ? [s.id] : []));
+    if (!ids.length) return refuse("unknown_subscription", push.subscription === "all" ? "no device has push turned on" : `no push subscription ${push.subscription}`);
+    return { rendered: { requests: ids.map((id) => ({ webpush: { ...push, subscription: id } })) } };
   };
 
   // A read module code makes lives within its caller's call: never started after it, ended the moment it ends.

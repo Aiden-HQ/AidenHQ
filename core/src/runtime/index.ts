@@ -6,6 +6,7 @@ import { createIdentity, type Identity } from "../identity/index.ts";
 import type { HostPorts } from "../loop/index.ts";
 import type { AttemptRef, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { applySchema, connectAccount, disconnectAccount, dueSources, reconcileAll, reconcileScopes, resync, sourceHandler, sourcesRetention, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Vault } from "../sources/index.ts";
@@ -156,6 +157,9 @@ export async function startCore(
       sourceList.set(decl.name, { module: l.module, connection: l.connection, decl });
     }
   }
+  const channels = (): Channel[] =>
+    host ? [...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true }] : []))) : [];
+  const channelTools = channels().map((c) => ({ connection: c.connection, tool: c.tool }));
   let sourcesDeps: SourcesDeps | undefined;
   let writes: Writes | undefined;
   const opened = deps.reopen ? deps.reopen.whenOpen() : Promise.resolve();
@@ -172,7 +176,8 @@ export async function startCore(
         gate: deps.gate ?? settings.gate,
         route: settings.route,
         ports: tools,
-        ...(deps.systemTools ? { systemTools: deps.systemTools } : {}),
+        // Kernel receipts: the caller's, and every channel's notice transport.
+        systemTools: [...(deps.systemTools ?? []), ...channelTools],
         authorize: async (tx, ref, call) => authorize(tx, ref, call, await limits(tx, ref.ws)),
         authorizeAgent: async (tx, ws, by, call, authority) => authorizeAgent(tx, ws, by, call, authority, await limits(tx, ws)),
         signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
@@ -200,6 +205,25 @@ export async function startCore(
     { leaseSeconds: deps.leaseSeconds ?? 120, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
   );
   if (!writes) throw new Error("runtime: the engine started without building its handlers");
+  // Owner notices: the intake follows the log's `notice.owner` events and delivers each through a channel's system write.
+  let notices: Notices | undefined;
+  if (host) {
+    const ws = host.registry.ws;
+    const wr = writes;
+    notices = createNotices({
+      store,
+      ws,
+      // A channel whose connection is connected now (a credential-free one, like push, counts once loaded).
+      channels: async () => {
+        const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and status = 'connected'", [ws]);
+        const up = new Set(rows.map((r) => String(r.name)));
+        return channels().filter((c) => up.has(c.connection));
+      },
+      setting: (key) => view.get(ws, key),
+      systemWrite: (w, call) => wr.systemWrite(w, call),
+    });
+    notices.start();
+  }
   const work: WorkDeps = { ...base, engine: started.engine };
   const w = writes;
   const sd = sourcesDeps;
@@ -262,6 +286,7 @@ export async function startCore(
       await writers?.scheduler.close();
       await sourcesReconciling;
       await started.close();
+      await notices?.stop();
       await host?.stop();
       await store.close();
     },

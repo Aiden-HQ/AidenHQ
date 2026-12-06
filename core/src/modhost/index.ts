@@ -50,8 +50,6 @@ export type ModuleHostOpts = {
   board?: string;
   net?: NetPolicy;
   livenessMs?: number;
-  // Delivers an owner notice once it is recorded (Task 11 binds the owner's channels).
-  deliver?(ws: WorkspaceId, n: { text: string; urgency: string; task: string }): Promise<void>;
   // The foreign-runtime adapters' client (Task 8); absent, adapter writes fail before anything is sent.
   adapter?: Executor;
   // How the loader writes a manifest value the owner may change; default: the home row (phase 5 binds `seedDefault`).
@@ -223,14 +221,14 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
 
   const notify = async (ref: AttemptRef, n: { text: string; urgency: "low" | "normal" | "high"; module: string }) => {
     const key = `${ref.attempt}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-    // Recorded only while the attempt still holds its task, in the same transaction, and delivered only if recorded.
+    // Recorded only while the attempt still holds its task, in the same transaction; the notice intake delivers it from the
+    // log. A module's urgency reads as the notice kind the owner's channels know.
     const held = await store.tx(async (tx) => {
       if (!(await holds(tx, ref))) return false;
-      await append(tx, ref.ws, { source: n.module, sourceId: `notice:${key}`, kind: "notice.owner", actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, taskId: ref.task, body: { text: n.text, urgency: n.urgency } });
+      await append(tx, ref.ws, { source: n.module, sourceId: `notice:${key}`, kind: "notice.owner", actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, taskId: ref.task, body: { notice: n.urgency === "high" ? "alert" : n.urgency === "low" ? "fyi" : "done", text: n.text, urgency: n.urgency } });
       return true;
     });
     if (!held) throw new HostRefused("this attempt no longer holds its task");
-    await o.deliver?.(ref.ws, { text: n.text, urgency: n.urgency, task: ref.task });
   };
 
   const net = o.net ?? netPolicy();

@@ -199,6 +199,57 @@ export function createExecutor(d: Deps): Executor {
     return { outcome: "delivered", result: capped(rows[0]?.result ?? null, r) };
   }
 
+  // A push for a stored subscription: only its own endpoint and keys, from the kernel's rows, and VAPID alone, never the
+  // connection's headers.
+  async function buildPush(p: z.infer<typeof Rendered>["requests"][number] extends infer R ? (R extends { webpush: infer W } ? W : never) : never): Promise<{ url: URL; headers: Record<string, string>; body: Buffer } | string> {
+    const { rows } = await d.store.pool.query("select endpoint, p256dh, auth from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, p.subscription]);
+    const sub = PushRow.safeParse(rows[0]);
+    if (!sub.success) return `no push subscription ${p.subscription}`;
+    const raw = d.vault.get("vapid.json");
+    const key = Vapid.safeParse(raw ? (() => { try { return JSON.parse(raw); } catch { return undefined; } })() : undefined);
+    if (!key.success) return "web push has no VAPID key in the vault";
+    let built: ReturnType<typeof pushRequest>;
+    try {
+      built = pushRequest(p, sub.data, key.data);
+    } catch (err) {
+      return `the push could not be built: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    const url = new URL(built.url);
+    if (url.protocol !== "https:" && !(d.net.allowHttp && url.protocol === "http:")) return `${url.origin} is not https`;
+    return { url, headers: built.headers, body: built.body };
+  }
+
+  // A notice to every device: each push stands alone, so one device that is gone (404/410, its subscription removed) or
+  // down never makes the others' delivery uncertain. Delivered when any device took it; unknown when none did and one
+  // may have; failed when none could have.
+  async function pushes(r: Row, list: { webpush: Parameters<typeof buildPush>[0] }[]): Promise<Outcome> {
+    let delivered = 0;
+    let unsure = "";
+    const why: string[] = [];
+    for (const { webpush: p } of list) {
+      const built = await buildPush(p);
+      if (typeof built === "string") {
+        why.push(built);
+        continue;
+      }
+      let left = false;
+      try {
+        const res = await d.net.request(built.url, { method: "POST", headers: { ...built.headers, "content-length": String(built.body.length) }, body: built.body, timeoutMs: d.timeoutOf(r.connection), maxBytes: MAX_HTTP_REPLY, onConnect: () => (left = true) });
+        if (res.status >= 200 && res.status < 300) delivered++;
+        else if (res.status === 404 || res.status === 410) {
+          await d.store.pool.query("delete from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, p.subscription]);
+          why.push(`device ${p.subscription} is gone (${res.status}) and was removed`);
+        } else why.push(`device ${p.subscription} answered ${res.status}`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (left) unsure = `device ${p.subscription} may have received it: ${msg}`;
+        else why.push(`device ${p.subscription}: ${msg}`);
+      }
+    }
+    if (delivered) return { outcome: "delivered", result: { devices: delivered } };
+    return unsure ? { outcome: "unknown", why: unsure } : failed(why.join("; ") || "no device to push to");
+  }
+
   // The `http` arm: the stored requests, in order, with the credential, to the connection's own hosts. No worker runs
   // here, so what is sent is exactly what was reviewed. Nothing sent yet and a documented no-effect rejection of the first
   // request are `failed`; once any request has left, every other trouble is `unknown` and nothing is sent again.
@@ -251,45 +302,23 @@ export function createExecutor(d: Deps): Executor {
     };
     // Trouble with request `i` before it left: nothing was sent when it is the first.
     const stopped = (i: number, why: string): Outcome => (sent.length === 0 ? failed(redact(why)) : { outcome: "unknown", why: redact(`request ${i} was not sent: ${why}`), sent });
-    const requests = rendered.data.requests;
+    // A push plan's requests are all pushes (a plan is requests or a push, never both).
+    const pushList = rendered.data.requests.flatMap((q) => ("webpush" in q ? [q] : []));
+    if (pushList.length) return pushes(r, pushList);
+    const requests = rendered.data.requests.flatMap((q) => ("webpush" in q ? [] : [q]));
     // One budget for the whole plan, under the time after which an unanswered claim is reconciled as abandoned.
     const deadline = Date.now() + PLAN_MS;
     for (const [i, req] of requests.entries()) {
-      let url: URL;
-      let body: Buffer | undefined;
-      let method: string;
       // The credential's headers win over anything a request carries.
       const out: Record<string, string> = {};
-      if ("webpush" in req) {
-        // Only the subscription's own endpoint and keys, from the kernel's rows, and VAPID alone: never the connection's headers.
-        const { rows } = await d.store.pool.query("select endpoint, p256dh, auth from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, req.webpush.subscription]);
-        const sub = PushRow.safeParse(rows[0]);
-        if (!sub.success) return stopped(i, `no push subscription ${req.webpush.subscription}`);
-        const raw = d.vault.get("vapid.json");
-        const key = Vapid.safeParse(raw ? (() => { try { return JSON.parse(raw); } catch { return undefined; } })() : undefined);
-        if (!key.success) return stopped(i, "web push has no VAPID key in the vault");
-        let built: ReturnType<typeof pushRequest>;
-        try {
-          built = pushRequest(req.webpush, sub.data, key.data);
-        } catch (err) {
-          return stopped(i, `the push could not be built: ${err instanceof Error ? err.message : String(err)}`);
-        }
-        url = new URL(built.url);
-        if (url.protocol !== "https:" && !(d.net.allowHttp && url.protocol === "http:")) return stopped(i, `${url.origin} is not https`);
-        method = "POST";
-        Object.assign(out, built.headers);
-        body = built.body;
-      } else {
-        const t = targetOf(c, req, { allowHttp: d.net.allowHttp, ref: (ref) => { const v = refValue(ref); return typeof v === "string" || typeof v === "number" ? String(v) : undefined; } });
-        if (typeof t === "string") return stopped(i, t);
-        url = t;
-        if (token !== undefined) url.pathname = url.pathname.replace(TOKEN_SLOT, encodeURIComponent(token).replace(/%3A/gi, ":"));
-        method = req.method;
-        Object.assign(out, { accept: "application/json" }, lower(req.headers), lower(headers));
-        const encoded = encodeBody(req, out, fillBody);
-        if (typeof encoded === "string") return stopped(i, encoded);
-        body = encoded;
-      }
+      const t = targetOf(c, req, { allowHttp: d.net.allowHttp, ref: (ref) => { const v = refValue(ref); return typeof v === "string" || typeof v === "number" ? String(v) : undefined; } });
+      if (typeof t === "string") return stopped(i, t);
+      const url = t;
+      if (token !== undefined) url.pathname = url.pathname.replace(TOKEN_SLOT, encodeURIComponent(token).replace(/%3A/gi, ":"));
+      const method = req.method;
+      Object.assign(out, { accept: "application/json" }, lower(req.headers), lower(headers));
+      const body = encodeBody(req, out, fillBody);
+      if (typeof body === "string") return stopped(i, body);
       const budget = deadline - Date.now();
       if (budget <= 0) return stopped(i, "the write ran past its time budget");
       // The body's length is the kernel's: a DELETE with a body is framed like any other.
