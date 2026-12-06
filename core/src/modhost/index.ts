@@ -14,7 +14,7 @@ import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
-import { loadModules, publishModule, type LoadedModule, type ModuleDirs, type Registry } from "./registry.ts";
+import { loadModules, publishModule, type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { signins, type Signin } from "./signin.ts";
 import { createToolHost } from "./tools.ts";
@@ -27,7 +27,7 @@ export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { ceilingOf, seedGrants, WEB_SEARCH, writeHome, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
-export { publishModule, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry } from "./registry.ts";
+export { publishModule, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
@@ -59,6 +59,9 @@ export type ModuleHostOpts = {
   // The install's time zone for routines that name none; default UTC (phase 5 makes it a live setting).
   timezone?: string;
   now?(): Date;
+  // A module's setting as the install holds it now (a connection's `${settings.x}` address or header is read through it
+  // on every call); default: the manifest's declared default. Call `settingsChanged()` after a change.
+  settings?: SettingsView;
 };
 export type ModuleHost = {
   registry: Registry;
@@ -76,6 +79,8 @@ export type ModuleHost = {
   executor: Executor;
   // Every connection's tool list into the catalog (tools/list and the workers' hook:tools), with the drift rule.
   refresh(): Promise<void>;
+  // A setting changed: sessions to the old address end and every tool list is asked for again.
+  settingsChanged(): Promise<void>;
   credentials: CredentialStore;
   signin: Signin;
   // The runtime's review hook, with each destructive tool's declared `review` applied first.
@@ -148,12 +153,22 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const { lib, sdk } = await buildLib(o.runDir);
   const db = modDb({ databaseUrl: o.databaseUrl, admin: o.admin, store, ws: o.ws, vault: o.vault });
   const decl = { seed: o.seed ?? writeHome, ...(o.instance ? { instance: o.instance } : {}), timezone: o.timezone ?? "UTC", now: o.now ?? (() => new Date()) };
+  // Until phase 5 holds live rows, a module's setting is its declared default.
+  const declared: SettingsView = {
+    get(module, key) {
+      const v = modules?.get(module)?.manifest.settings?.[key]?.default;
+      return typeof v === "string" ? v : undefined;
+    },
+  };
+  let modules: Map<string, LoadedModule> | undefined;
   const registry = await loadModules(store, o.ws, o.dirs, {
+    settings: o.settings ?? declared,
     bundles: { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname },
     sandbox,
     decl,
     prepare: (m) => db.provision(m),
   });
+  modules = registry.modules;
   // Each loaded module's skills loaded at its publish, so the whole index builds.
   const skillIndex = () => loadSkills([...registry.modules.values()].map((m) => ({ module: m.name, dir: m.dir })));
   let skills = skillIndex();
@@ -296,6 +311,10 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     tools: toolHost.ports,
     executor,
     refresh: () => toolHost.refresh(),
+    settingsChanged: async () => {
+      mcp.reset();
+      await toolHost.refresh();
+    },
     credentials: creds,
     signin,
     review: (inner) => async (r) => {

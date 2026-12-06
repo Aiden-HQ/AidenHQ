@@ -1,0 +1,103 @@
+{
+  "connection": "lightdash",
+  "unverified": "owner or Polygon IT: a tenant URL and a test account",
+  "source": "built from modules/lightdash/module.yaml tags; replace with a real tools/list capture",
+  "tools": [
+    {
+      "name": "list_projects",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_context",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_explores",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "grep_fields",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_metadata",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "search_field_values",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "find_content",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_content",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "read_content",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "resolve_url",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_verified_content",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "run_metric_query",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "query",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_query_result",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "render_chart",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "run_sql",
+      "inputSchema": {
+        "type": "object"
+      }
+    }
+  ]
+}
