@@ -9,14 +9,14 @@ import type { State } from "./state.js";
 
 export const SEND_HEADER = "X-AidenHQ-Token";
 const FOLDERS = ["inbox", "sentitems"] as const;
-const SELECT = "id,conversationId,subject,from,toRecipients,ccRecipients,isDraft,inferenceClassification,internetMessageHeaders,uniqueBody,webLink";
-const TEXT_MAX = 2000, OVERLAP_MS = 10 * 60_000, BASELINE_MS = 60_000, PAGES_MAX = 500;
+const SELECT = "id,receivedDateTime,sentDateTime,conversationId,subject,from,toRecipients,ccRecipients,isDraft,inferenceClassification,internetMessageHeaders,uniqueBody,webLink";
+const TEXT_MAX = 2000, OVERLAP_MS = 10 * 60_000, PAGES_MAX = 500;
 
 export type FeedEvent = {
   connection: "microsoft_365"; resource: string; id: string; kind: "message" | "drive_file"; author?: string; author_name?: string;
   text?: string; thread?: string; url?: string; bot: false; data: Record<string, string | boolean>;
 };
-export interface DriveItem {
+interface DriveItem {
   id: string; name?: string; webUrl?: string; cTag?: string; eTag?: string; lastModifiedDateTime?: string; deleted?: unknown; folder?: unknown;
   file?: { mimeType?: string }; lastModifiedBy?: { user?: { email?: string; displayName?: string } };
 }
@@ -70,22 +70,30 @@ export class Feeds {
     try { await pass(); } finally { this.busy.delete(name); }
   }
 
-  /** The signed-in mailbox's address; a new sign-in re-reads it, and a different mailbox starts the feeds over. */
+  /** The sign-in (Auth.signInCount) whose account this process has checked against /me; -1: none yet. Process-local: the count restarts at 0. */
+  private checked = -1;
+
+  /** The signed-in mailbox's address, checked once per process and after each new sign-in; a different mailbox starts the feeds over. */
   private async account(): Promise<string | undefined> {
     if (!this.o.auth.signedIn()) return undefined;
-    const s = this.o.state, n = this.o.auth.signInCount?.() ?? 0;
-    if (s.data.account && (n === 0 || s.data.signIn === n)) return s.data.account;
+    const s = this.o.state, n = this.signIn();
+    if (s.data.account && this.checked === n) return s.data.account;
     const me = await this.o.call("/me?$select=mail,userPrincipalName");
     const address = String(me?.mail || me?.userPrincipalName || "").toLowerCase();
     if (!address) throw new Error("Microsoft Graph answered no address for the signed-in account");
-    if (address !== s.data.account) s.reset(address, n);
-    else { s.data.signIn = n; s.save(); }
+    if (this.signIn() !== n) return undefined; // signed in again meanwhile: the next poll checks the new one
+    if (address !== s.data.account) s.reset(address);
+    this.checked = n;
     return address;
   }
+  private signIn = () => this.o.auth.signInCount?.() ?? 0;
 
-  private async ready(): Promise<string | undefined> {
+  /** The account and the sign-in a pass runs for; a pass whose sign-in changed before it saves writes nothing (`same`). */
+  private async ready(): Promise<{ account: string; same: () => boolean } | undefined> {
     const account = await this.account();
-    return account && (await this.o.scope([account])) ? account : undefined;
+    if (!account || !(await this.o.scope([account]))) return undefined;
+    const n = this.signIn();
+    return { account, same: () => this.signIn() === n && this.o.state.data.account === account };
   }
 
   /** Every page from `link` to its delta link: the items, and the link to save. */
@@ -102,52 +110,60 @@ export class Feeds {
   }
 
   async pollMail(): Promise<void> {
-    const account = await this.ready();
-    if (!account) return;
-    for (const folder of FOLDERS) await this.folder(account, folder);
+    const run = await this.ready();
+    if (!run) return;
+    // Each folder on its own: a failing Inbox never holds back Sent Items.
+    const failed: unknown[] = [];
+    for (const folder of FOLDERS) await this.folder(run, folder).catch((err) => void failed.push(err));
+    if (failed.length) throw failed[0];
+    if (!run.same()) return;
     this.o.state.data.lastPoll = this.now();
     this.o.state.save();
   }
 
-  private async folder(account: string, folder: (typeof FOLDERS)[number]) {
+  private async folder(run: { account: string; same: () => boolean }, folder: (typeof FOLDERS)[number]) {
     const s = this.o.state.data;
-    const since = (ms: number) => `/me/mailFolders/${folder}/messages/delta?$select=id&$filter=${encodeURIComponent(`receivedDateTime ge ${new Date(ms).toISOString()}`)}`;
-    let baseline = !s.delta[folder];
+    // Mail from before the folder's cutoff (its first connect) is history, never news: Graph's delta can list an old message again when its read state changes.
+    const cutoff = (s.cutoff[folder] ??= new Date(this.now()).toISOString());
+    const since = (iso: string) => `/me/mailFolders/${folder}/messages/delta?$select=id&$filter=${encodeURIComponent(`receivedDateTime ge ${iso}`)}`;
     let pages: { items: { id: string; "@removed"?: unknown }[]; delta: string };
     try {
-      pages = await this.drain(s.delta[folder] ?? since(this.now() - BASELINE_MS));
+      pages = await this.drain(s.delta[folder] ?? since(cutoff));
     } catch (err) {
       if (!lostDelta(err)) throw err;
-      const from = (s.lastPoll ?? this.now()) - OVERLAP_MS;
-      await this.o.gap(`mail:${folder}`, `Graph dropped the ${folder} delta link; re-read from ${new Date(from).toISOString()}`);
+      const from = new Date(Math.max(Date.parse(cutoff), (s.lastPoll ?? this.now()) - OVERLAP_MS)).toISOString();
+      await this.o.gap(`mail:${folder}`, `Graph dropped the ${folder} delta link; re-read from ${from}`);
       pages = await this.drain(since(from));
-      baseline = false;
     }
     const seen = new Set(s.seen);
     const fresh = [...new Set(pages.items.filter((m) => !m["@removed"] && m.id && !seen.has(m.id)).map((m) => m.id))];
-    if (!baseline) {
-      const events: FeedEvent[] = [];
-      for (const id of fresh) {
-        const ev = await this.message(account, id, folder);
-        if (ev) events.push(ev);
-      }
-      if (events.length) await this.o.post(events);
+    const events: FeedEvent[] = [];
+    for (const id of fresh) {
+      const ev = await this.message(run.account, id, folder, cutoff);
+      if (ev) events.push(ev);
     }
+    if (!run.same()) return;
+    if (events.length) await this.o.post(events);
     s.seen.push(...fresh);
     s.delta[folder] = pages.delta;
     this.o.state.save();
   }
 
   /** One message as its event; undefined for a draft, a message gone meanwhile, or an agent's own send. */
-  private async message(account: string, id: string, folder: (typeof FOLDERS)[number]): Promise<FeedEvent | undefined> {
+  private async message(account: string, id: string, folder: (typeof FOLDERS)[number], cutoff: string): Promise<FeedEvent | undefined> {
     let m: any;
     try {
       m = await this.o.call(`/me/messages/${encodeURIComponent(id)}?$select=${SELECT}`);
     } catch (err) {
-      if (err instanceof GraphError && err.status === 404) return undefined;
+      // Gone meanwhile, or refused for good (a 4xx other than throttling): skipped, so one message never blocks the folder.
+      if (err instanceof GraphError && err.status >= 400 && err.status < 500 && err.status !== 429) {
+        if (err.status !== 404) this.o.log.warn({ status: err.status }, "an Outlook message could not be read; skipped");
+        return undefined;
+      }
       throw err;
     }
-    if (m?.isDraft) return undefined;
+    const at = String((folder === "sentitems" ? m?.sentDateTime : m?.receivedDateTime) ?? "");
+    if (m?.isDraft || !(Date.parse(at) >= Date.parse(cutoff))) return undefined;
     const headers = (Array.isArray(m.internetMessageHeaders) ? m.internetMessageHeaders : []) as { name?: string; value?: string }[];
     const h = (name: string) => headers.find((x) => x.name?.toLowerCase() === name.toLowerCase())?.value;
     const token = h(SEND_HEADER);
@@ -166,6 +182,7 @@ export class Feeds {
       ...(short(m.webLink, 500) ? { url: m.webLink } : {}),
       data: {
         from_owner: owner,
+        sent_at: at,
         subject: String(m.subject ?? "").slice(0, 200),
         ...(short(m.id, 200) ? { message_id: m.id } : {}),
         ...(auto ? { automated: auto } : {}),
@@ -176,11 +193,13 @@ export class Feeds {
   }
 
   async pollDrive(): Promise<void> {
-    const account = await this.ready();
-    if (!account) return;
+    const run = await this.ready();
+    if (!run) return;
+    const { account } = run;
     const s = this.o.state.data;
     if (!s.delta.drive) {
       const r = await this.o.call("/me/drive/root/delta?token=latest");
+      if (!run.same()) return;
       s.delta.drive = String(r?.["@odata.deltaLink"] ?? "");
       return this.o.state.save();
     }
@@ -194,6 +213,7 @@ export class Feeds {
       return this.o.state.save();
     }
     // An item changed twice in one round is listed twice: its last listing stands.
+    if (!run.same()) return;
     const files = [...new Map(pages.items.filter((i) => i.id).map((i) => [i.id, i])).values()].filter((i) => i.file && !i.deleted && !i.folder);
     if (files.length) {
       await this.o.post(files.map((i) => ({

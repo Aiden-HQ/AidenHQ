@@ -4,8 +4,10 @@ import { oauth, SignInError, type Auth } from "@aidenhq/sdk/vendor/oauth";
 export const GRAPH = "https://graph.microsoft.com/v1.0";
 const AUTHORITY = "https://login.microsoftonline.com/common/oauth2/v2.0";
 /** What Connect offers: the owner picks (read-only mail and calendar included); the recommended set is pre-selected. Mail and Calendars scopes need an admin's consent in tenants on Microsoft's default consent policy. */
-export const SCOPES = ["User.Read", "Mail.Read", "Mail.ReadWrite", "Mail.Send", "Calendars.Read", "Calendars.ReadWrite", "Files.Read"];
-export const RECOMMENDED = ["User.Read", "Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite", "Files.Read"];
+export const SCOPES = ["Mail.Read", "Mail.ReadWrite", "Mail.Send", "Calendars.Read", "Calendars.ReadWrite", "Files.Read"];
+export const RECOMMENDED = ["Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite", "Files.Read"];
+/** Always asked besides the owner's pick: User.Read names the account (the feeds' resource, the connection check), offline_access gives a refresh token. */
+const ALWAYS = ["User.Read", "offline_access"];
 
 export class GraphError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
@@ -29,7 +31,7 @@ export function graph(auth: Auth, fetchImpl: typeof fetch = fetch): GraphCall {
         headers: {
           ...(await auth.headers()),
           accept: "application/json",
-          prefer: 'IdType="ImmutableId", outlook.body-content-type="text", outlook.timezone="UTC"',
+          prefer: 'IdType="ImmutableId", outlook.body-content-type="text", outlook.timezone="UTC", odata.maxpagesize=200',
           ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
           ...init.headers,
         },
@@ -53,7 +55,7 @@ export function graph(auth: Auth, fetchImpl: typeof fetch = fetch): GraphCall {
 /**
  * The sign-in. The client is the pasted (or organisation's) client ID, else the shipped AidenHQ client; both are public clients
  * whose redirect is the board's loopback callback. Entra issues a refresh token only for `offline_access`, which the SDK adds only
- * for discovered endpoints, so it is appended to the authorize URL here.
+ * for discovered endpoints, so it is appended to the authorize URL here, with User.Read.
  */
 export function microsoftAuth(o: { stateDir: string; clientId: () => string | undefined; fetchImpl?: typeof fetch }): Auth {
   const fetchImpl = o.fetchImpl;
@@ -79,7 +81,7 @@ export function microsoftAuth(o: { stateDir: string; clientId: () => string | un
     if (!o.clientId()) throw new SignInError(NO_CLIENT);
     const { url } = await start(redirectUri, scopes, target);
     const u = new URL(url);
-    u.searchParams.set("scope", `${u.searchParams.get("scope") ?? ""} offline_access`.trim());
+    u.searchParams.set("scope", [...new Set([...(u.searchParams.get("scope") ?? "").split(" ").filter(Boolean), ...ALWAYS])].join(" "));
     u.searchParams.set("prompt", "select_account");
     return { url: u.toString() };
   };

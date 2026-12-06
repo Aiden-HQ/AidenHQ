@@ -8,7 +8,7 @@ import { SEND_HEADER } from "./feed.js";
 import type { State } from "./state.js";
 
 type Args = Record<string, unknown>;
-const REPLY_MAX = 7500;
+const REPLY_MAX = 7500, READ_MAX = 2_000_000;
 const str = (v: unknown, name: string, max = 10_000): string => {
   if (typeof v !== "string" || !v.trim() || v.length > max) throw new Error(`${name} is a text of at most ${max} characters`);
   return v;
@@ -28,10 +28,10 @@ const emails = (v: unknown, name: string) => {
 const recipients = (list: string[]) => list.map((address) => ({ emailAddress: { address } }));
 const who = (r: any) => r?.emailAddress ? `${r.emailAddress.name ? `${r.emailAddress.name} ` : ""}<${String(r.emailAddress.address ?? "").toLowerCase()}>` : undefined;
 const utc = (t: any) => (t?.dateTime ? `${String(t.dateTime).replace(/\.\d+$/, "")}Z` : undefined);
-/** A page cursor is the next link Graph gave: only a Graph address is followed. */
-const cursorOf = (v: unknown) => {
+/** A page cursor is the next link Graph gave this same tool: only a link under the tool's own Graph path is followed, so a cursor never reaches another tool's data. */
+const cursorOf = (v: unknown, ...paths: string[]) => {
   const c = opt(v, "cursor", 4000);
-  if (c && !c.startsWith(`${GRAPH}/`)) throw new Error("cursor is the next_cursor a previous answer gave");
+  if (c && !paths.some((p) => c.startsWith(`${GRAPH}${p}`))) throw new Error("cursor is the next_cursor a previous answer of this tool gave");
   return c;
 };
 const page = (r: any, items: unknown[]) => ({ items, ...(r?.["@odata.nextLink"] ? { next_cursor: r["@odata.nextLink"], more: "call again with this next_cursor as cursor" } : {}) });
@@ -78,33 +78,42 @@ export function tools(o: { call: GraphCall; auth: Auth; state: State; fetchImpl?
     const token = randomBytes(18).toString("base64url");
     o.state.addToken(token);
     const headers = [{ name: SEND_HEADER, value: token }];
+    // The recipients are always the call's own `to` and `cc`, a reply's too, so what the reviewer approves is who receives it.
+    const to = emails(a.to, "to"), cc = emails(a.cc, "cc");
+    if (!to.length) throw new Error("to names at least one address");
     const replyTo = opt(a.reply_to, "reply_to", 400);
-    if (replyTo) return call(`/me/messages/${encodeURIComponent(replyTo)}/createReplyAll`, { method: "POST", body: { message: { internetMessageHeaders: headers }, comment: body } });
-    const to = emails(a.to, "to");
-    if (!to.length) throw new Error("to names at least one address (or pass reply_to to reply to all on a message)");
-    return call("/me/messages", { method: "POST", body: { subject: opt(a.subject, "subject", 500) ?? "", body: { contentType: "Text", content: body }, toRecipients: recipients(to), ccRecipients: recipients(emails(a.cc, "cc")), internetMessageHeaders: headers } });
+    if (replyTo) return call(`/me/messages/${encodeURIComponent(replyTo)}/createReplyAll`, { method: "POST", body: { message: { toRecipients: recipients(to), ccRecipients: recipients(cc), internetMessageHeaders: headers }, comment: body } });
+    return call("/me/messages", { method: "POST", body: { subject: opt(a.subject, "subject", 500) ?? "", body: { contentType: "Text", content: body }, toRecipients: recipients(to), ccRecipients: recipients(cc), internetMessageHeaders: headers } });
   }
-  const composeProps = { to: L, cc: L, subject: S, body: S, reply_to: { type: "string", description: "a message id: reply to all on it (to, cc and subject are then Outlook's)" } };
+  const composeProps = { to: L, cc: L, subject: S, body: S, reply_to: { type: "string", description: "a message id: reply in its conversation (Outlook keeps the subject); to and cc are still yours to give, usually its sender and recipients" } };
 
   return [
     tool("outlook_search", "Search the owner's Outlook mail (Graph $search over subject, body and people; empty query: the newest in a folder). Answers message ids, conversation ids and previews; read one with outlook_read_thread.", MAIL_READ,
       { query: S, folder: { type: "string", enum: ["inbox", "sentitems", "drafts", "archive"] }, max_results: N, cursor: S }, [], async (a) => {
-        const n = count(a.max_results, 20, 50), cursor = cursorOf(a.cursor), q = opt(a.query, "query", 300);
+        const n = count(a.max_results, 20, 50), cursor = cursorOf(a.cursor, "/me/messages?", "/me/mailFolders/"), q = opt(a.query, "query", 300);
         const r = await call(cursor ?? (q ? `/me/messages?$search=${encodeURIComponent(`"${q.replace(/"/g, "")}"`)}&$top=${n}&$select=${MSG}` : `/me/mailFolders/${typeof a.folder === "string" ? a.folder : "inbox"}/messages?$top=${n}&$orderby=receivedDateTime desc&$select=${MSG}`));
         return page(r, (r?.value ?? []).map((m: any) => message(m, 0)));
       }),
     tool("outlook_read_thread", "Read one Outlook conversation, oldest first, as text: pass conversation_id, or a message_id to read its conversation.", MAIL_READ,
-      { conversation_id: S, message_id: S }, [], async (a) => {
+      { conversation_id: S, message_id: S, offset: { type: "integer", minimum: 0 } }, [], async (a) => {
         let conv = opt(a.conversation_id, "conversation_id", 400);
         if (!conv) conv = (await call(`/me/messages/${encodeURIComponent(str(a.message_id, "message_id", 400))}?$select=conversationId`))?.conversationId;
-        const r = await call(`/me/messages?$filter=${encodeURIComponent(`conversationId eq '${String(conv).replace(/'/g, "''")}'`)}&$top=50&$select=${MSG},body`);
+        const r = await call(`/me/messages?$filter=${encodeURIComponent(`conversationId eq '${String(conv).replace(/'/g, "''")}'`)}&$top=200&$select=${MSG},body`);
         const list = ((r?.value ?? []) as any[]).sort((x, y) => String(x.receivedDateTime).localeCompare(String(y.receivedDateTime)));
-        const each = Math.max(300, Math.floor(REPLY_MAX / Math.max(1, list.length)));
-        return { conversation_id: conv, messages: list.map((m) => message(m, each)), ...(r?.["@odata.nextLink"] ? { note: "longer than 50 messages: the newest are cut" } : {}) };
+        // One page within the reply budget: whole messages (each body capped), then the offset to pass back for the rest.
+        const from = typeof a.offset === "number" ? a.offset : 0, out: unknown[] = [];
+        let used = 0, i = from;
+        for (; i < list.length; i++) {
+          const m = message(list[i], 2500), n = JSON.stringify(m).length;
+          if (out.length && used + n > REPLY_MAX) break;
+          out.push(m);
+          used += n;
+        }
+        return { conversation_id: conv, total: list.length, messages: out, ...(i < list.length ? { next_offset: i, more: "call again with this next_offset as offset" } : {}) };
       }),
     tool("calendar_list_events", "The owner's Outlook calendar between two instants (recurring events expanded), times in UTC.", CAL_READ,
       { start: S, end: S, max_results: N, cursor: S }, ["start", "end"], async (a) => {
-        const cursor = cursorOf(a.cursor);
+        const cursor = cursorOf(a.cursor, "/me/calendarView?");
         const r = await call(cursor ?? `/me/calendarView?startDateTime=${encodeURIComponent(instant(a.start, "start"))}&endDateTime=${encodeURIComponent(instant(a.end, "end"))}&$top=${count(a.max_results, 50, 100)}&$orderby=start/dateTime&$select=${EVENT}`);
         return page(r, (r?.value ?? []).map((e: any) => event(e)));
       }),
@@ -112,7 +121,7 @@ export function tools(o: { call: GraphCall; auth: Auth; state: State; fetchImpl?
       { id: S }, ["id"], async (a) => event(await call(`/me/events/${encodeURIComponent(str(a.id, "id", 400))}?$select=${EVENT},body`), true)),
     tool("onedrive_search", "Search the owner's OneDrive (names and content).", FILES,
       { query: S, max_results: N, cursor: S }, ["query"], async (a) => {
-        const cursor = cursorOf(a.cursor);
+        const cursor = cursorOf(a.cursor, "/me/drive/root/search(");
         const r = await call(cursor ?? `/me/drive/root/search(q='${encodeURIComponent(str(a.query, "query", 300).replace(/'/g, "''"))}')?$top=${count(a.max_results, 20, 50)}`);
         return page(r, (r?.value ?? []).map(file));
       }),
@@ -122,19 +131,22 @@ export function tools(o: { call: GraphCall; auth: Auth; state: State; fetchImpl?
         const out = file(item);
         const download = item?.["@microsoft.graph.downloadUrl"];
         if (!TEXTUAL.test(String(item?.file?.mimeType ?? "")) || typeof download !== "string" || !download.startsWith("https://")) return out;
+        if (Number(item.size) > READ_MAX) return { ...out, note: `over ${READ_MAX / 1_000_000} MB: open it from its link` };
         // A pre-authenticated, short-lived link: fetched without the Graph token.
-        const text = await (await (o.fetchImpl ?? fetch)(download, { redirect: "follow", signal: AbortSignal.timeout(30_000) })).text();
+        const res = await (o.fetchImpl ?? fetch)(download, { redirect: "follow", signal: AbortSignal.timeout(30_000) });
+        if (!res.ok) throw new Error(`OneDrive's download answered ${res.status}: try again`);
+        const text = await res.text();
         const at = typeof a.offset === "number" ? a.offset : 0, part = text.slice(at, at + REPLY_MAX);
         return { ...out, text: part, ...(at + part.length < text.length ? { next_offset: at + part.length } : {}) };
       }),
-    tool("outlook_send", "Send an email as the owner from Outlook: a new message (to, cc, subject, body), or reply_to a message id to reply to all on it. Plain text body.", MAIL_SEND,
-      composeProps, ["body"], async (a) => {
+    tool("outlook_send", "Send an email as the owner from Outlook: a new message (to, cc, subject, body), or a reply in a conversation (reply_to a message id, with to and cc). Plain text body.", MAIL_SEND,
+      composeProps, ["to", "body"], async (a) => {
         const draft = await compose(a);
         await call(`/me/messages/${encodeURIComponent(draft.id)}/send`, { method: "POST" });
         return { sent: true };
       }, true),
     tool("outlook_draft", "Save an email draft in the owner's Outlook (same fields as outlook_send) for the owner to finish and send.", MAIL_WRITE,
-      composeProps, ["body"], async (a) => { const d = await compose(a); return { draft_id: d.id, link: d.webLink }; }, true),
+      composeProps, ["to", "body"], async (a) => { const d = await compose(a); return { draft_id: d.id, link: d.webLink }; }, true),
     tool("calendar_create_event", "Create an event on the owner's Outlook calendar (attendees get invitations). request_key makes a retry create it once.", CAL_WRITE,
       { subject: S, start: S, end: S, attendees: L, description: S, location: S, online_meeting: { type: "boolean" }, request_key: S }, ["subject", "start", "end"], async (a) => {
         const key = opt(a.request_key, "request_key", 200);
@@ -159,8 +171,11 @@ export function tools(o: { call: GraphCall; auth: Auth; state: State; fetchImpl?
           ...(a.location !== undefined ? { location: { displayName: String(a.location) } } : {}),
         };
         if (!Object.keys(patch).length) throw new Error("name at least one field to change");
+        const id = encodeURIComponent(str(a.id, "id", 400));
+        // An online meeting's join details live in its body: replacing the body would turn the meeting off (Graph's event update notes).
+        if (a.description !== undefined && (await call(`/me/events/${id}?$select=isOnlineMeeting`))?.isOnlineMeeting) throw new Error("the description of an online meeting can't be changed here: it holds the join details");
         const etag = opt(a.etag, "etag", 200);
-        return event(await call(`/me/events/${encodeURIComponent(str(a.id, "id", 400))}`, { method: "PATCH", body: patch, ...(etag ? { headers: { "if-match": etag } } : {}) }));
+        return event(await call(`/me/events/${id}`, { method: "PATCH", body: patch, ...(etag ? { headers: { "if-match": etag } } : {}) }));
       }, true),
     tool("calendar_delete_event", "Delete an event from the owner's Outlook calendar; when the owner organizes it, Outlook sends the attendees a cancellation.", CAL_WRITE,
       { id: S }, ["id"], async (a) => { await call(`/me/events/${encodeURIComponent(str(a.id, "id", 400))}`, { method: "DELETE" }); return { deleted: true }; }, true),

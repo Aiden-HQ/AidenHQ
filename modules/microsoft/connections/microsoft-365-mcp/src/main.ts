@@ -51,6 +51,7 @@ async function check(): Promise<{ ok: true } | { ok: false; message: string; fix
 async function handleAuth(req: IncomingMessage, res: ServerResponse, path: string) {
   if (!bearer(req, env("MICROSOFT_AUTH_TOKEN"))) return json(res, 401, { error: "unauthorized" });
   if (path === "/auth/status" && req.method === "GET") {
+    // ignore: a failed live check leaves the stored state, which status still reports
     await auth.check?.().catch(() => undefined);
     const s = auth.status();
     return json(res, 200, { configured: true, ...s, ...(s.state === "missing" && !clientId() ? { detail: NO_CLIENT } : {}) });

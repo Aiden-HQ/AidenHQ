@@ -19,24 +19,24 @@ Board, Settings, Microsoft 365 (`#/setup/microsoft`): press Connect, pick your a
   3. Paste its Application (client) ID (secret `microsoft_client_id`), then Connect.
 - **The redirect.** The sign-in returns to the board's loopback address. From a board reached any other way, paste the
   redirected address back into Connect.
-- **Admin consent.** Tenants on Microsoft's default consent policy let only an admin allow mail and calendar access: the
-  admin grants consent once, under Enterprise applications in the Entra admin center.
+- **Admin consent.** Tenants on Microsoft's default consent policy let only an admin allow mail and calendar access. An
+  admin presses Connect once and ticks **Consent on behalf of your organization**.
 
 ## What agents get
 
 The `microsoft_365` connection, as you, times in UTC.
 
-- **Read:** `outlook_search`, `outlook_read_thread`, `calendar_list_events`, `calendar_get_event`, `onedrive_search`,
+- **Read:** `outlook_search`, `outlook_read_thread` (one page at a time: pass `next_offset` back as `offset`), `calendar_list_events`, `calendar_get_event`, `onedrive_search`,
   `onedrive_read_file`. Text formats come back as text; Word, Excel and PowerPoint files come back as their link.
 - **Destructive** (named grants only, each a record the AI reviewer decides first; skill `microsoft.outlook-writes`):
-  - `outlook_send`, a new message or a reply-all: code appends the agent's signature, and setting
+  - `outlook_send`, a new message or a reply in a conversation, always to the call's own `to` and `cc`: code appends the agent's signature, and setting
     `microsoft_send_needs_owner` sends each one to you instead;
   - `outlook_draft`, `calendar_create_event`, `calendar_update_event`, `calendar_delete_event`, `calendar_respond`.
 - **Events** (resource: your address):
-  - `message`, new Inbox or Sent Items mail. `data` holds `from_owner`, `subject`, `message_id`, `automated`, `cc_only`
-    and `category` (Focused Inbox's Other).
+  - `message`, new Inbox or Sent Items mail. `data` holds `from_owner`, `sent_at`, `subject`, `message_id`, `automated`,
+    `cc_only` and `category` (Focused Inbox's Other).
   - `drive_file`, a new or changed OneDrive file. `data` holds `file_id`, `mime_type` and `modified_time`.
-  - A first connect posts no history. An agent's own send is never an event: it carries an `X-AidenHQ-Token` the service
+  - Mail from before a folder's first read is never posted, even when Graph lists it again. An agent's own send is never an event: it carries an `X-AidenHQ-Token` the service
     recorded.
 - **Granted when the module is on:**
   - Intake, Open Loops and Aria: reads;

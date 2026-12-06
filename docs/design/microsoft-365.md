@@ -50,9 +50,10 @@ We considered and rejected the community `@softeria/ms-365-mcp-server` (MIT, 300
   - The basic setup flow has no paste field, so the board never sends Connect to setup first. Filling that one line makes
     Connect work with nothing to make.
   - While the line is empty, Connect answers "No Microsoft app is set up yet" and links the advanced setup.
-- **Scopes are the owner's pick** on Connect. Offered: `User.Read`, `Mail.Read`, `Mail.ReadWrite`, `Mail.Send`,
-  `Calendars.Read`, `Calendars.ReadWrite` and `Files.Read`. Recommended, so a first connect takes them:
-  `User.Read`, `Mail.ReadWrite`, `Mail.Send`, `Calendars.ReadWrite`, `Files.Read`.
+- **Scopes are the owner's pick** on Connect. Offered: `Mail.Read`, `Mail.ReadWrite`, `Mail.Send`, `Calendars.Read`,
+  `Calendars.ReadWrite` and `Files.Read`. Recommended, so a first connect takes them: `Mail.ReadWrite`, `Mail.Send`,
+  `Calendars.ReadWrite`, `Files.Read`. `User.Read` (it names the account, for the feeds and the check) and `offline_access`
+  are always asked.
   - The recommended set is a strict subset on purpose: when it equals everything offered, the board asks a first connect
     for read-only scopes alone.
   - A tool whose scope wasn't granted answers what to reconnect with.
@@ -73,7 +74,11 @@ We considered and rejected the community `@softeria/ms-365-mcp-server` (MIT, 300
     `User.Read` stay user-consentable.
   - Personal Microsoft accounts are not affected.
   - The setup's `admin:` line and the Connect notes say this, with the admin's path: Entra admin center, Enterprise
-    applications, the app, Permissions, **Grant admin consent**. The path is the same for both clients.
+    applications, the app, Permissions, **Grant admin consent**. The path is the same for both clients. On a first approval
+    the shared app isn't in the tenant yet, so the admin presses Connect once and ticks **Consent on behalf of your
+    organization**.
+  - Risk-based step-up consent can also ask an admin before anyone consents to a new unverified cross-tenant app.
+    Publisher verification lifts that one.
 
 ## Tools
 
@@ -92,8 +97,14 @@ The `microsoft_365` connection, tagged in `module.yaml`. It grants no agent anyt
 - **Signed sends.** `signed: { outlook_send: body }`: the kernel appends the agent's signature before review, exactly as for
   `gmail_send`. `microsoft_send_needs_owner` sends each one to the owner instead. Calendar invitations and responses
   carry no signature, the same as Google's calendar writes.
-- **One way to send.** A new message and a reply-all both create a draft carrying the header, then send it. Graph takes
-  custom headers only when a message is created.
+- **One way to send.** A new message and a reply both create a draft carrying the header, then send it. Graph takes custom
+  headers only when a message is created.
+  - A reply goes to the call's own `to` and `cc`, set on the reply draft, so the reviewer approves exactly who receives it.
+- **Read paging.** List cursors are Graph's next links, followed only under the issuing tool's own Graph path, so a cursor
+  never reads another tool's data. `outlook_read_thread` pages a long conversation by `offset` within the reply budget.
+  `onedrive_read_file` reads text files up to 2 MB and checks the download's status.
+- **Calendar edits.** `calendar_update_event` refuses a description change on an online meeting, because its body holds
+  the join details.
 - **Provenance.** Every agent send and draft carries an `X-AidenHQ-Token` header (Graph `internetMessageHeaders`). The
   service keeps its recent tokens, and the feed drops a message that carries one of them, so an agent's send never comes
   back as the owner's words.
@@ -103,18 +114,24 @@ The `microsoft_365` connection, tagged in `module.yaml`. It grants no agent anyt
 - **Mail.**
   - A poll every 20 s reads Graph's message delta for Inbox and Sent Items. The delta link saved per folder is Graph's own
     change cursor, not a time cursor.
-  - The first delta of a folder asks only for mail received from now on, so a first connect posts no history.
+  - Each folder keeps a cutoff, the time it was first read. Its first delta asks for mail received since then, and a
+    message is posted only when its own received time (Inbox) or sent time (Sent Items) is at or after the cutoff.
+    Graph's delta can list an old message again when its read state changes, and the cutoff keeps that history out.
   - Each new message id (deduped against the last 5,000 posted) is read once (headers and `uniqueBody`) and becomes one
     `message` event: author (the sender's email, lowercased: people match by email), `thread` (conversation id), and
     `text` (the message's own new words, quoted history cut by Graph). Its `data` holds:
     - `from_owner` (Sent Items);
+    - `sent_at`, the message's own time: Intake compares replies and asks by it, not by ingest order;
     - `automated` (list, bulk, auto or no-reply, from the headers);
     - `cc_only`;
     - `category: other` (Focused Inbox's Other);
     - `subject`.
   - Events go to a durable outbox file before the delta link is saved, so a crash or a down kernel loses nothing.
-  - A delta link Graph rejects (410) re-reads that folder from 10 minutes before the last good poll, posting only unseen
-    ids, and records a `gap` run.
+  - A delta link Graph rejects (410) re-reads that folder from 10 minutes before the last good poll (never before the
+    cutoff), posting only unseen ids. It is logged as a gap.
+  - Each folder runs on its own, and a message Graph refuses for good is skipped, so one failure never holds back the rest.
+  - The account is checked against `/me` once per process and after each new sign-in. A different mailbox starts the feeds
+    over, and a pass whose sign-in changed while it ran saves nothing.
   - Mail that an inbox rule files into another folder is not read; the owner's rules decide that.
 - **OneDrive.**
   - `/me/drive/root/delta`, every minute. The first call asks for `token=latest`, so a first connect posts nothing.

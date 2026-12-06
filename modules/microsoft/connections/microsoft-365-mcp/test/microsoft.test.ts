@@ -54,7 +54,7 @@ it("signs in as a public client with offline_access, refreshes the first token, 
   const s = await signedIn({ "GET /me": () => ({ mail: "Owner@Example.com" }) });
   expect(s.authorize.origin + s.authorize.pathname).toBe("https://login.microsoftonline.com/common/oauth2/v2.0/authorize");
   expect(s.authorize.searchParams.get("client_id")).toBe(CLIENT);
-  expect(s.authorize.searchParams.get("scope")!.split(" ")).toEqual(["User.Read", "Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite", "Files.Read", "offline_access"]);
+  expect(s.authorize.searchParams.get("scope")!.split(" ")).toEqual(["Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite", "Files.Read", "User.Read", "offline_access"]);
   expect(s.tokens[0]!.get("client_secret")).toBeNull();
   // The first token expires within the refresh margin: the call refreshes it first.
   await s.call("/me");
@@ -62,8 +62,9 @@ it("signs in as a public client with offline_access, refreshes the first token, 
   expect(s.calls.at(-1)!.auth).toBe("Bearer a2");
 });
 
-it("mail feed: a first poll posts no history; new mail becomes message events, an agent's own send never does; a lost delta link re-reads unseen mail and records a gap", async () => {
+it("mail feed: mail from before the first connect is never posted; new mail becomes message events, an agent's own send never does; a lost delta link re-reads unseen mail and records a gap", async () => {
   let round = 0;
+  const NOW = Date.parse("2026-12-06T10:00:00Z"), later = "2026-12-06T10:05:00Z";
   const delta = (folder: string) => (url: URL) => {
     if (url.searchParams.get("$deltatoken") === "gone") throw { status: 410, code: "syncStateNotFound" };
     const ids: Record<string, string[][]> = { inbox: [["old"], ["m1"], ["m1", "m2"]], sentitems: [[], ["s1", "s2"], []] };
@@ -71,12 +72,15 @@ it("mail feed: a first poll posts no history; new mail becomes message events, a
   };
   const msg = (id: string, extra: Record<string, unknown> = {}) => ({
     id, conversationId: `conv-${id}`, subject: `Subject ${id}`, from: { emailAddress: { address: "Dana@Acme.com", name: "Dana" } }, toRecipients: [{ emailAddress: { address: "lee@acme.com" } }],
-    ccRecipients: [{ emailAddress: { address: OWNER } }], uniqueBody: { content: `Words of ${id}` }, webLink: `https://outlook.office.com/${id}`, internetMessageHeaders: [], ...extra,
+    ccRecipients: [{ emailAddress: { address: OWNER } }], uniqueBody: { content: `Words of ${id}` }, webLink: `https://outlook.office.com/${id}`, internetMessageHeaders: [],
+    receivedDateTime: later, sentDateTime: later, ...extra,
   });
   const s = await signedIn({
     "GET /me": () => ({ mail: OWNER }),
     "GET /me/mailFolders/inbox/messages/delta": delta("inbox"),
     "GET /me/mailFolders/sentitems/messages/delta": delta("sentitems"),
+    // Received before the first connect, listed again by Graph (a read-state change): history, never posted.
+    "GET /me/messages/old": () => msg("old", { receivedDateTime: "2026-11-01T00:00:00Z" }),
     "GET /me/messages/m1": () => msg("m1"),
     "GET /me/messages/m2": () => msg("m2", { internetMessageHeaders: [{ name: "List-Unsubscribe", value: "<mailto:x@acme.com>" }] }),
     "GET /me/messages/s1": () => msg("s1", { internetMessageHeaders: [{ name: "X-AidenHQ-Token", value: "agent-token" }] }),
@@ -84,17 +88,19 @@ it("mail feed: a first poll posts no history; new mail becomes message events, a
   });
   const posted: FeedEvent[] = [], gaps: string[] = [];
   s.state.addToken("agent-token");
-  const feeds = new Feeds({ call: s.call, auth: s.auth, state: s.state, post: async (e) => void posted.push(...e), scope: async (r) => (expect(r).toEqual([OWNER]), true), gap: async (scope) => void gaps.push(scope), log: { info: () => {}, warn: () => {} } });
+  s.state.data.account = "someone.else@example.com"; // a restart after a different mailbox was connected: re-checked against /me
+  const feeds = new Feeds({ now: () => NOW, call: s.call, auth: s.auth, state: s.state, post: async (e) => void posted.push(...e), scope: async (r) => (expect(r).toEqual([OWNER]), true), gap: async (scope) => void gaps.push(scope), log: { info: () => {}, warn: () => {} } });
 
   await feeds.pollMail();
   expect(posted).toEqual([]);
+  expect(s.state.data.account).toBe(OWNER);
   expect(s.calls.find((c) => c.url.pathname.endsWith("/inbox/messages/delta"))!.url.searchParams.get("$filter")).toMatch(/^receivedDateTime ge \d{4}-/);
 
   round = 1;
   await feeds.pollMail();
-  expect(posted.map((e) => [e.author, e.thread, e.text, e.data.from_owner, e.data.cc_only ?? false])).toEqual([
-    ["dana@acme.com", "conv-m1", "Words of m1", false, true],
-    [OWNER, "conv-s2", "Words of s2", true, false],
+  expect(posted.map((e) => [e.author, e.thread, e.text, e.data.from_owner, e.data.cc_only ?? false, e.data.sent_at])).toEqual([
+    ["dana@acme.com", "conv-m1", "Words of m1", false, true, later],
+    [OWNER, "conv-s2", "Words of s2", true, false, later],
   ]);
   expect(posted[0]).toMatchObject({ connection: "microsoft_365", resource: OWNER, kind: "message", author_name: "Dana", data: { message_id: "m1", subject: "Subject m1" } });
 
@@ -124,7 +130,7 @@ it("drive feed: starts at the latest token, then a changed file is a drive_file 
   expect(posted).toMatchObject([{ kind: "drive_file", resource: OWNER, text: "Plan.docx", data: { file_id: "f1", mime_type: "application/msword" } }]);
 });
 
-it("outlook_send stamps a recorded token on the message and sends it; a reply goes to all through Outlook's reply-all draft", async () => {
+it("outlook_send stamps a recorded token on the message and sends it; a reply goes through a reply draft to the given recipients", async () => {
   const s = await signedIn({
     "POST /me/messages": () => ({ id: "d1" }),
     "POST /me/messages/m9/createReplyAll": () => ({ id: "d2" }),
@@ -137,7 +143,8 @@ it("outlook_send stamps a recorded token on the message and sends it; a reply go
   const created = s.calls.find((c) => c.method === "POST" && c.url.pathname.endsWith("/me/messages"))!.body;
   expect(created).toMatchObject({ subject: "Hi", body: { contentType: "Text", content: "Hello\n\n— Aria, AidenHQ" }, toRecipients: [{ emailAddress: { address: "dana@acme.com" } }] });
   expect(s.state.data.tokens).toContain(created.internetMessageHeaders[0].value);
-  await send.run({ reply_to: "m9", body: "Done." }, caller);
-  expect(s.calls.find((c) => c.url.pathname.endsWith("/createReplyAll"))!.body).toMatchObject({ comment: "Done.", message: { internetMessageHeaders: [{ name: "X-AidenHQ-Token" }] } });
+  await send.run({ reply_to: "m9", to: ["dana@acme.com"], body: "Done." }, caller);
+  // A reply goes to exactly the reviewed recipients, never Outlook's own reply-all list.
+  expect(s.calls.find((c) => c.url.pathname.endsWith("/createReplyAll"))!.body).toMatchObject({ comment: "Done.", message: { toRecipients: [{ emailAddress: { address: "dana@acme.com" } }], ccRecipients: [], internetMessageHeaders: [{ name: "X-AidenHQ-Token" }] } });
   expect(s.calls.filter((c) => c.url.pathname.endsWith("/send")).length).toBe(2);
 });

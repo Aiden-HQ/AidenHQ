@@ -26,7 +26,7 @@ contributes:
       before_connect: |
         **What happens next.** Microsoft opens in a new tab and asks you to pick your account and allow access. When you have allowed it, {callback_note}
 
-        **If Microsoft shows an error instead:** *Need admin approval*: your organisation lets only an admin allow mail and calendar access. Ask your Microsoft 365 admin to open the app under **Enterprise applications** in the [Entra admin center](https://entra.microsoft.com), then press **Grant admin consent** on its **Permissions** page, and Connect again. Until then you can Connect with only Files.Read and User.Read. *AADSTS50194*, *AADSTS50011* or *AADSTS700016* with your own app: [redo its steps](#/setup/microsoft?path=advanced) (account types, the redirect address, the client ID).
+        **If Microsoft shows an error instead:** *Need admin approval*: your organisation lets only an admin allow mail and calendar access. An admin of your Microsoft 365 presses Connect here once and ticks **Consent on behalf of your organization** (or, once the app is in your tenant, presses **Grant admin consent** on its **Permissions** page under **Enterprise applications** in the [Entra admin center](https://entra.microsoft.com)); then Connect again. Untick mail and calendar on Connect to sign in with OneDrive alone, where your organisation allows that. *AADSTS50194*, *AADSTS50011* or *AADSTS700016* with your own app: [redo its steps](#/setup/microsoft?path=advanced) (account types, the redirect address, the client ID).
     - order: 46
       mode: advanced
       title: Your own Entra app
