@@ -843,7 +843,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       };
       // A PR recorded unread is read again on the next pass, whether the walk finished or not: a failure on one item mustn't lose it.
       // A PR this pass's issue queue already refused is left due for the next pass: retrying it here would spend the same failing read
-      // again and its `cut = true` would end the pass unfinished.
+      // again, and the retry would only record the same refusal.
       const again = Object.entries(walk.unread ?? {}).filter(([k, u]) => /^\d+$/.test(k) && retry(u, now) && !refusedThisPass.has(`${r.full.toLowerCase()}|${k}`)).slice(0, WALK_PAGE);
       if (again.length && !over()) {
         try {
@@ -872,8 +872,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a recorded pull request couldn't be read again");
           // A refusal of this one read is recorded and left for a later pass, like the issue queue's own: the item stays due and the pass
           // still finishes, so a persistent refusal can't hold every pass unfinished (and finished-pass monitoring keeps its coverage).
-          if (requestFailure(err)) for (const [k] of again) recordKept(k, String(err).slice(0, 200));
-          else cut = true;
+          for (const [k] of again) recordKept(k, String(err).slice(0, 200));
         }
       }
       // A page an earlier pass walked past with an item it couldn't read is read again once its wait has passed (a no-op replay for
@@ -1027,7 +1026,6 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           // Not resolving now can't be cured by rereading this page: recorded for the caller, which keeps a baseline and marks the
           // repo missing (so it doesn't count as fetched) until a read succeeds. It must not leave the pass unfinished: a repo the
           // listing still shows would otherwise hold every pass open for as long as it stays unreadable.
-          cut = true; // the page is read again next pass, so this pass isn't finished
           break;
         }
         if (res.data?.repository) answered.add(r.full);
@@ -1041,7 +1039,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             const unread = bad.get(i);
             // A null node hides which PR it was: the page is read again next pass, and after its tries it is recorded and walked past.
             if (!n) {
-              if (record(`page:${walk.after ?? "start"}#${i}`, unread?.text ?? "no content") < UNREAD_TRIES) { replay = true; cut = true; break; }
+              if (record(`page:${walk.after ?? "start"}#${i}`, unread?.text ?? "no content") < UNREAD_TRIES) { replay = true; break; }
               skipped = true;
               continue;
             }
@@ -1263,6 +1261,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         // A cursor refused again after the one restart is dropped here, never kept for every later pass: the walk's start is what
         // gets recorded below, so the repo baselines and the page is read again after its wait.
         if (after && giveUp) { after = null; delete c.after; rereading(); }
+        note(r, "commits", refusedText(err));
         if (!after && giveUp) {
           // The window's own start page is refused and there is no cursor to drop: asking for the same place every pass would stall
           // the repo forever (`commits_through` never set, the pass unfinished). It is recorded in the repo's place and the window
@@ -1275,7 +1274,6 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           // waits can't turn new commits into history.
           // `since` stays unset: a saved window with one is a walk part-way, and the next pass would resume it instead of waiting out the
           // hole. `holeSince` carries the start the reopened read must use.
-          note(r, "commits", refusedText(err));
           // A targeted reopen is bounded: its read counted itself at the reopening (or `commitReset` set `auditAt` for this one), so once
           // MAX_REOPENS are spent this refusal leaves the window through with the refusal in the coverage verdict, not as a `page:start`
           // hole retried every six hours forever. The record stays in `commits_read`, so the gap is never silently skipped.
@@ -1293,7 +1291,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           await save(r);
           break;
         }
-        cut = true; // its place is short of where the read failed: next pass resumes it, so this one isn't finished
+        // Nothing was recorded for this page (a partial first read): the place still needs it, so the pass isn't finished.
+        cut = true;
       }
       break;
     }
@@ -1564,7 +1563,6 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
                 s[kind] = { ...s[kind], through: iso(stop), fresh: true };
               } else if (!through) {
                 // Pages were read: keep the cursor it reached (the refused page is read again) rather than claim the window is covered.
-                cut = true;
                 s[kind] = { ...s[kind], top: newest.get(r.full) };
               }
               // A replay the connection refused again restarts its own wait: the passes in between read the newest page, not this one.
@@ -1608,7 +1606,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             const pageKeys = Object.keys(unread).filter((x) => x.startsWith(`${key}#`));
             const tries = failed ? Math.max(0, ...pageKeys.map((x) => unread[x]!.tries ?? 1)) : 0;
             // The replay is the next pass's, not this one's: this repo's `after` stays where it was, so it resumes on the same page.
-            if (failed && tries < UNREAD_TRIES) { cut = true; pending.delete(r.full); await save(r); continue; }
+            if (failed && tries < UNREAD_TRIES) { pending.delete(r.full); await save(r); continue; }
             // A page read whole clears its records and its replay; one walked past after its tries keeps them, with its own place to
             // read again later, so the skipped item stays visible and recoverable.
             if (!failed) { for (const x of Object.keys(unread)) if (x.startsWith(`${key}#`)) delete unread[x]; }
@@ -1647,6 +1645,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             }
           }
         }
+        // A repo still pending here was refused by the batch read itself before any of its pages were recorded; a per-repo refusal
+        // records itself and leaves `pending`, so this is a pass that couldn't finish the batch.
         if (pending.size) cut = true;
       }
       for (const r of batch) {
@@ -1672,6 +1672,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         let after: string | null = null;
         let whole = false;
         let skippedAny = false;
+        /** A page read threw with nothing recorded for it: the live window re-reads from `from` next pass, so only this counts as cut. */
+        let unrecorded = false;
         // A repo whose baseline had to read smaller pages (its full page is refused as too heavy) keeps that size for its live reads too,
         // or every later read of it would be refused the same way and its changes would never land.
         let size = Math.max(WALK_PAGE_MIN, Math.min(s.prs.size ?? WALK_PAGE, WALK_PAGE));
@@ -1717,7 +1719,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
               const outcome = await writePr(r, n, false, { record, skip: unread ? refusedTables(unread.fields) : undefined });
               if (unread && outcome === "ok") record(String(n.number), unread.text);
             }
-            if (nulled) { cut = true; break; }
+            if (nulled) break;
             // This page read whole: its own null-node records are done with, so the saved place stops reporting a gap that has landed.
             if (!pageGap) for (const k of Object.keys(s.prs!.unread ?? {})) if (k.startsWith(`page:${after ?? "start"}#`)) delete s.prs!.unread![k];
             if (old || !conn?.pageInfo?.hasNextPage) { whole = true; break; }
@@ -1727,10 +1729,12 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           if (limited(err) || signInChanged(err)) throw err;
           log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a repo's recent pull requests couldn't be read");
           if (goneRepo(err)) gone.add(r.full); // the caller marks it missing; it must not keep every pass unfinished as well
+          else unrecorded = true; // nothing on the page was recorded: the pass isn't a complete read of this live window
         }
         if (whole && !skippedAny) { s.prs.live = started; s.prs.size = size; }
-        // A repo GitHub can't resolve is marked missing by the caller (retried a pass), not left holding every pass open.
-        else if (!gone.has(r.full)) cut = true; // a skipped null node or an unfinished page: the live window keeps reaching it
+        // A repo GitHub can't resolve is marked missing by the caller (retried a pass), not left holding every pass open. A null node or
+        // a page walked past is recorded for a later read and doesn't cut the pass; a deadline or an unrecorded failure does.
+        else if (!gone.has(r.full) && (over() || unrecorded)) cut = true;
       }
     }
     // 8. The workflow runs' history (the 21 weeks behind the newest runs), then every repo's jobs, repos pushed to most recently first, read before the comments, files and commit-stats walks below.
@@ -1861,7 +1865,6 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             // the pass goes on to the other repos instead of abandoning them. Past its tries the page is parked with its position kept, so
             // the waited replay below reads it again rather than dropping it.
             if (refused) {
-              cut = true;
               x.unread![key]!.after = x.after ?? null;
               if ((tries ?? 0) >= UNREAD_TRIES) x.done = true;
               await save(r);
@@ -1907,7 +1910,13 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         if (usedUp(err)) { cut = true; return true; }
         if (limited(err) || signInChanged(err)) throw err;
         log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a details page failed");
-        cut = true;
+        // A page refused whole (not the missing connection `readPage` records itself): recorded at its position and read again, exactly as
+        // that branch would. Past its tries it is parked, so a page that never reads can't hold every pass unfinished.
+        const key = `page:${x.after ?? "start"}`;
+        const tries = record(key, String(err).slice(0, 200));
+        x.unread![key]!.after = x.after ?? null;
+        if (tries >= UNREAD_TRIES) x.done = true;
+        await save(r);
       }
     });
 

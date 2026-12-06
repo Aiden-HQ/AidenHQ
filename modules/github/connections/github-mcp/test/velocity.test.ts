@@ -252,6 +252,29 @@ it("velocity: a baseline page whose only PR was refused is not reported as an em
   expect(tables.get("coverage_repo")!.get("o/a")!.prs_read).toContain("refused");
 });
 
+it("velocity: a persistently refused repo still finishes every pass, with the refusal kept in its coverage verdict", async () => {
+  const { store, scopes, tables } = fake();
+  // The live shape: one org repo's reads are refused on every pass while the rest of the scope is whole. The refusal is recorded in the
+  // repo's place for its next read, so it must not leave the pass unfinished (the completeness key counts only finished passes), and it
+  // must stay visible in the repo's own coverage verdict.
+  const g = github({ errorOn: (q) => q.includes("pullRequests(first:") });
+  for (const at of [0, 900_000, 1_800_000]) {
+    const pass: any = {};
+    await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW + at, pass });
+    expect(pass).toMatchObject({ finished: true });
+    expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).reads.prs).toContain("refused:");
+    expect(tables.get("coverage_repo")!.get("o/a")!.prs_read).toContain("refused:");
+  }
+  // Past its tries the walk records the page for a later replay and marks the baseline done, still finished and still refused.
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW + 3_600_000, pass });
+  expect(pass).toMatchObject({ finished: true });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.done).toBe(true);
+  expect(s.prs.replay?.["page:start"]).toBeDefined();
+  expect(tables.get("coverage_repo")!.get("o/a")!.prs_read).toContain("refused:");
+});
+
 it("velocity: a pass that ends mid-walk reports the PR read in progress, not refused", async () => {
   const { store, scopes } = fake();
   // A first baseline with two pages: the pass's budget ends after page 1 read clean, before page 2. Nothing was refused and no page was kept
@@ -639,7 +662,8 @@ it("velocity: a refused release/deployment node is recorded and the page replays
   });
   const pass: any = {};
   await syncVelocity(store, gh, "o", { now: NOW, pass });
-  expect(pass).toMatchObject({ finished: false }); // the page is replayed next pass, so this one isn't done
+  // A page replayed next pass is a recorded refusal, not a cut: the pass finishes, and the gap stays visible in the refusal.
+  expect(pass).toMatchObject({ finished: true });
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).deployments.unread["page:start#0"]).toMatchObject({ error: expect.stringContaining("Resource not accessible") });
   refused = false;
   // Once the page can be read, the walk finishes and the record goes.
@@ -701,10 +725,10 @@ it("velocity: a null PR node is replayed, and after its tries recorded and walke
   });
   const pass: any = {};
   await syncVelocity(store, gh, "o", { now: NOW, pass });
-  expect(pass).toMatchObject({ finished: false }); // the page replays next pass, so this one isn't done
+  expect(pass).toMatchObject({ finished: true }); // the null node is recorded and replayed next pass; the pass itself is complete
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.done).toBeUndefined();
   await syncVelocity(store, gh, "o", { now: NOW + 900_000, pass });
-  expect(pass).toMatchObject({ finished: false });
+  expect(pass).toMatchObject({ finished: true });
   await syncVelocity(store, gh, "o", { now: NOW + 1_800_000, pass });
   // Its tries ran out: the walk goes past it, finishes the repo, and the record stays so the gap is visible.
   const state = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
@@ -728,7 +752,7 @@ it("velocity: a live window's null PR is replayed, then walked past so the PRs a
     : orig(o, m, path, body);
   const pass: any = {};
   await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW + 3_600_000, pass });
-  expect(pass).toMatchObject({ finished: false }); // replayed, not yet past it
+  expect(pass).toMatchObject({ finished: true }); // the null node is recorded and replayed; it doesn't cut the pass
   await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW + 7_200_000, pass });
   await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW + 10_800_000, pass });
   // Its tries ran out: the walk went past it and the real PRs on the page landed.
@@ -1017,7 +1041,24 @@ it("velocity: a repo GitHub answers one error for keeps its baseline and is read
   expect(pass).toMatchObject({ fetched: 1, finished: true });
 });
 
-it("velocity: a caught baseline page failure leaves the pass unfinished so the next pass resumes it", async () => {
+it("velocity: a details page refused whole is recorded for its replay instead of cutting the pass", async () => {
+  const { store, scopes } = fake();
+  // The details walk's page throws (a whole-page refusal): it is recorded at its cursor and read again later, so the pass still finishes and
+  // the gap stays visible, rather than leaving every pass unfinished until the page can be read.
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, prsReopenRev: 2, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z" },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+  }) });
+  const g = github({ details: () => { throw new Error("GitHub GraphQL answered 502"); } });
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, pass });
+  expect(pass).toMatchObject({ finished: true });
+  const x = JSON.parse(scopes.get("velocity:o/a")!.cursor!).x;
+  expect(x.done).toBeUndefined();
+  expect(x.unread["page:start"]).toMatchObject({ after: null, error: expect.stringContaining("502") });
+});
+
+it("velocity: a caught baseline page failure is recorded for its replay without cutting the pass", async () => {
   const { store, scopes } = fake();
   let broken = true;
   const walk = (after: string | null) => after
@@ -1026,7 +1067,8 @@ it("velocity: a caught baseline page failure leaves the pass unfinished so the n
   const { gh } = github({ walk, errorOn: (q) => broken && q.includes('after:"cur1"') });
   const pass: any = {};
   await syncVelocity(store, gh, "o", { now: NOW, pass });
-  expect(pass).toMatchObject({ finished: false }); // a failed page is not a finished baseline
+  // A page refused and recorded for its next-pass replay is not a cut: the pass finishes while the page stays owed.
+  expect(pass).toMatchObject({ finished: true });
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.done).toBeUndefined();
   broken = false;
   await syncVelocity(store, gh, "o", { now: NOW + 900_000, pass });
@@ -1180,7 +1222,7 @@ it("velocity: a deployment page refused mid-walk resumes at the same cursor, not
   const first = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
   expect(first.deployments.through).toBeUndefined(); // not covered: the second page wasn't read
   expect(first.deployments.after).toBe("p1");
-  expect(pass).toMatchObject({ finished: false });
+  expect(pass).toMatchObject({ finished: true }); // a recorded refusal resumes its cursor without cutting the pass
   refused = false;
   await syncVelocity(store, gh as any, "o", { now: NOW + 3_600_000, pass });
   const state = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
