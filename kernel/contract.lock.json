@@ -111,7 +111,7 @@
     "route GET /v1/checks/:check": {"state":"experimental","fp":"auth=module"},
     "route GET /v1/checks/:check/kept": {"state":"experimental","fp":"auth=module"},
     "route GET /v1/connections/down": {"state":"experimental","fp":"auth=module"},
-    "route GET /v1/connections/health": {"state":"experimental","fp":"auth=board"},
+    "route GET /v1/connections/health": {"state":"experimental","fp":"auth=module|board"},
     "route GET /v1/connections/list": {"state":"experimental","fp":"auth=board"},
     "route GET /v1/connections/needs": {"state":"experimental","fp":"auth=module"},
     "route GET /v1/connections/served": {"state":"experimental","fp":"auth=module"},
