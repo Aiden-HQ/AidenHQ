@@ -83,6 +83,7 @@ const SUMMARY_MAX = 4 * 1024;
 const LATE_MS = 15 * 60_000;
 const STOP_WAIT_MS = 5 * 60_000;
 const ATTACH_MAX = 25 * 1024 * 1024;
+const COLLECT_MAX = 100 * 1024 * 1024;
 const Row = z.object({
   id: SandboxId,
   state: z.string(),
@@ -164,7 +165,12 @@ export function codeSession(d: SessionDeps): CodeSession {
     // A retry or successor of the work item finds the box its predecessor launched, running or not.
     const had = await store.tx((tx) => loadRow(tx, a.ws, id));
     if (had) return { id, deadline: (had.deadline_at ?? d.now()).toISOString() };
-    if (!BRANCH.test(args.branch)) return refuse("bad_branch", `\`${args.branch.slice(0, 100)}\` is not a branch name`);
+    if (!BRANCH.test(args.branch) || args.branch === "HEAD" || Bun.spawnSync(["git", "check-ref-format", "--branch", args.branch]).exitCode !== 0) {
+      return refuse("bad_branch", `\`${args.branch.slice(0, 100)}\` is not a branch name`);
+    }
+    // Authority before the first repository read: the code host's credentials serve only a granted call.
+    const pre = await store.tx(async (tx) => authorize(tx, ref, { connection: CODE, tool: "code_session" }, await d.limits(tx, a.ws)));
+    if (pre.kind === "refused") return refuse(pre.code, pre.why);
     const also = [...new Set(args.also ?? [])].filter((r) => r !== args.repo);
     for (const repo of [args.repo, ...also]) if (!(await repoScope(repo, d))) return refuse("repo_not_reachable", `${repo.slice(0, 200)} is not a repository sessions may reach here`);
     let head: string, defaultBranch: string, computer: ComputerYaml;
@@ -203,7 +209,8 @@ export function codeSession(d: SessionDeps): CodeSession {
         base = spec.data.base;
         const n = z.object({ checkpoint: z.number().nullable() }).safeParse(prev.result).data?.checkpoint;
         // Checkpoint 0 is none: a session that saved nothing leaves nothing to resume.
-        if (typeof n === "number" && n > 0) resumeFrom = { sandbox: prev.id, checkpoint: n };
+        if (typeof n !== "number" || n === 0) return refuse("nothing_to_continue", "that session saved no work to continue: start a new session on the branch");
+        resumeFrom = { sandbox: prev.id, checkpoint: n };
       }
       const marked = (await tx.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [a.ws, a.task])).rowCount === 1;
       const untrusted = marked || prevUntrusted || foreign;
@@ -235,17 +242,22 @@ export function codeSession(d: SessionDeps): CodeSession {
   // Step 3: the result, read once. Files come from the launcher before the transaction; a replay reads the stored result.
   async function collect(a: AttemptCtx, name: string, id: SandboxId): Promise<CodeResult | Refusal> {
     const ref = refOf(a);
-    const first = await store.tx((tx) => loadRow(tx, a.ws, id));
-    if (!first) return refuse("lost", "the session's record is gone");
+    // The attempt still holds the task, with the grant and connection as at launch: a revocation while the box ran
+    // withholds its result, stored or not.
+    const allowed = async (tx: Tx): Promise<Refusal | undefined> => {
+      if (!(await holds(tx, ref))) return refuse("stale_authority", "this attempt no longer holds the task");
+      const az = await authorize(tx, ref, { connection: CODE, tool: "code_session" }, await d.limits(tx, a.ws));
+      return az.kind === "refused" ? refuse(az.code, az.why) : undefined;
+    };
+    const first = await store.tx(async (tx) => (await allowed(tx)) ?? (await loadRow(tx, a.ws, id)) ?? refuse("lost", "the session's record is gone"));
+    if ("kind" in first) return first;
     if (first.code_result) return CodeResult.parse(first.code_result);
     const files = first.state === "exited" ? await evidenceFiles(id, first.result) : [];
     // The box went unobserved past both waits: the latest checkpoint the launcher can still show, if it answers.
     const lostCheckpoint = first.state === "exited" ? null : ((await d.launcher.result(id).catch(() => undefined))?.checkpoint?.n ?? null);
     return store.tx(async (tx): Promise<CodeResult | Refusal> => {
-      if (!(await holds(tx, ref))) return refuse("stale_authority", "this attempt no longer holds the task");
-      // The grant and the connection, as at launch: a revocation while the box ran withholds its result.
-      const az = await authorize(tx, ref, { connection: CODE, tool: "code_session" }, await d.limits(tx, a.ws));
-      if (az.kind === "refused") return refuse(az.code, az.why);
+      const no = await allowed(tx);
+      if (no) return no;
       const row = await loadRow(tx, a.ws, id, true);
       if (!row) return refuse("lost", "the session's record is gone");
       if (row.code_result) return CodeResult.parse(row.code_result);
@@ -285,10 +297,13 @@ export function codeSession(d: SessionDeps): CodeSession {
     const r = SessionResult.safeParse(raw);
     if (!r.success) return [];
     const out: { file: { name: string; mime: string; bytes: Uint8Array }; shot: boolean }[] = [];
+    let total = 0;
     for (const e of r.data.evidence) {
       out.push({ file: { name: `evidence-${e.name}.txt`, mime: "text/plain", bytes: new TextEncoder().encode(`$ ${e.command}\n(exit ${e.exitCode} at ${e.at}, ${e.ms} ms)\n\n${e.output}`) }, shot: false });
       for (const f of e.files) {
-        const bytes = await d.launcher.file(id, f, ATTACH_MAX).catch(() => undefined);
+        // A launcher that fails throws, so the step retries; only a file that is gone or too large is left out.
+        const bytes = total < COLLECT_MAX ? await d.launcher.file(id, f, Math.min(ATTACH_MAX, COLLECT_MAX - total)) : undefined;
+        total += bytes?.byteLength ?? 0;
         if (bytes) out.push({ file: { name: f.split("/").at(-1) ?? f, mime: f.endsWith(".png") ? "image/png" : "application/octet-stream", bytes }, shot: e.name === "screenshots" });
       }
     }

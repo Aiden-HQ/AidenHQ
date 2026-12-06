@@ -197,12 +197,13 @@ test("stop keeps the checkpoint", async () => {
     return [{ name: "s2", args: { repo: "local/demo", branch: "agent/t3/topic", prompt: "carry on", continue: z.string().parse(prev?.id) } }];
   });
   const task = await x.task(agent);
-  await until("the session is ready", async () => {
+  const ready = await until("the session is ready", async () => {
     const r = await sessionOf(x, task);
     return r && (await launcher().file(r.id, "ready", 1024)) ? r : undefined;
   }, 90_000);
-  // Past the next checkpoint, then the owner stops it.
-  await Bun.sleep(2500);
+  // A checkpoint taken after the fake's changes (the next one past what stood when it was ready), then the owner stops it.
+  const before = (await launcher().result(ready.id))?.checkpoint?.n ?? 0;
+  await until("a checkpoint past the changes", async () => ((await launcher().result(ready.id))?.checkpoint?.n ?? 0) > before || undefined, 30_000);
   const first = await sessionOf(x, task);
   expect(await x.tx((t) => x.core.sandbox?.stop(t.tx, t.ws, first.id, x.owner) ?? Promise.resolve())).toBeUndefined();
   await settled(x, task);
@@ -238,7 +239,9 @@ test("queued until a computer frees", async () => {
     await until("the first session runs", async () => (await sessionOf(x, ta))?.state === "running" || undefined, 60_000);
     const tb = await x.task(short.agent);
     await until("the second session's row", async () => (await sessionOf(x, tb)) ?? undefined);
-    await Bun.sleep(2000);
+    // Two full passes have seen it, and neither started it.
+    await x.core.sandbox?.pass();
+    await x.core.sandbox?.pass();
     const queued = await sessionOf(x, tb);
     expect(queued.state).toBe("launching");
     expect((await launcher().runs()).some((r) => r.id === queued.id)).toBe(false);

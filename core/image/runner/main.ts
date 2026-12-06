@@ -69,9 +69,8 @@ async function syncRepo(spec: SessionSpec) {
   const file = join(OUT, "repo.bundle");
   await download(spec, spec.repo, file, have);
   await git(REPO, ["fetch", "-q", file, "+refs/heads/*:refs/remotes/kernel/*"]);
-  const remote = `refs/remotes/kernel/${spec.branch}`;
-  const exists = (await run(["git", "rev-parse", "--verify", "-q", remote], { cwd: REPO })).code === 0;
-  await git(REPO, ["checkout", "-q", "-f", "-B", spec.branch, exists ? remote : spec.base]);
+  // The commit recorded at launch, never a branch tip that moved since: the session's work is counted from it.
+  await git(REPO, ["checkout", "-q", "-f", "-B", spec.branch, spec.base]);
   for (const other of spec.also) await syncAlso(spec, other);
 }
 

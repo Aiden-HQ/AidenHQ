@@ -271,6 +271,9 @@ export function controlServer(cfg: Config, runtime: string) {
     for (const b of some) await docker(["stop", "-t", "10", b.name], { timeoutMs: 30_000 });
     if (mode === "stop") return { stopped: some.map((b) => b.name) };
     for (const b of some) await removeBox(b.name);
+    // Acknowledged only once they are gone: the kernel records the removal and stops asking.
+    const left = (await boxes(id)).filter((b) => b.gen <= gen);
+    if (left.length) throw new Problem(500, "remove_failed", `${left.map((b) => b.name).join(", ")} could not be removed`);
     // The folder goes only when no container of the run remains.
     if (mode === "purge" && (await boxes(id)).length === 0) rmSync(runDir(cfg.state, id), { recursive: true, force: true });
     return { removed: some.map((b) => b.name) };

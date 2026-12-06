@@ -156,12 +156,13 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const moved = await store.tx(async (tx) => {
       const spec = relaunch && r.kind === "session" && checkpoint !== null ? { ...SessionSpec.parse(r.spec), resumeFrom: { sandbox: r.id, checkpoint } } : undefined;
       const u = await tx.query(
-        `update core.sandboxes set state = $4, gen = $5, relaunches = $6, stop_reason = coalesce(stop_reason, $7), updated_at = now(),
+        `update core.sandboxes set state = $4, gen = $5, relaunches = $6, stop_reason = $7, updated_at = now(),
            started_at = case when $4 = 'running' then coalesce(started_at, now()) else started_at end,
            queued_at = case when $8 then now() else queued_at end, spec = coalesce($9::jsonb, spec)
-         where workspace_id = $1 and id = $2 and gen = $3 and state in ('launching', 'running', 'stopping')`,
-        [r.workspace_id, r.id, r.gen, s.state, s.gen, s.relaunches, s.stopReason, Boolean(relaunch), spec ? JSON.stringify(spec) : null],
+         where workspace_id = $1 and id = $2 and gen = $3 and state = $10 and stop_reason is not distinct from $11`,
+        [r.workspace_id, r.id, r.gen, s.state, s.gen, s.relaunches, s.stopReason, Boolean(relaunch), spec ? JSON.stringify(spec) : null, r.state, r.stop_reason],
       );
+      // A stop or another change landed since the row was read: its effects are stale, and the next pass decides again.
       if (!u.rowCount) return false;
       for (const e of effects) if (e.kind === "event") await event(tx, r, e.event, { gen: s.gen });
       return true;
@@ -233,11 +234,28 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     }
   }
 
+  // Retention under the same gate and lock as every other launcher call.
+  async function retain() {
+    if (!open || closed) return;
+    const lock = await store.pool.connect();
+    try {
+      if (!(await lock.query(LOCK)).rows[0]?.ok) return;
+      try {
+        await sandboxRetention(store, d.launcher, d.now());
+      } finally {
+        await lock.query(UNLOCK).catch(() => undefined);
+      }
+    } finally {
+      lock.release();
+    }
+  }
+
   const loop = serialPass("sandbox", pass, o.backstopMs);
   const listening = store.listen("sandbox", { notify: () => loop.kick(), reconnected: () => loop.kick() });
   void opened.then(() => loop.kick());
   return {
     wake: () => loop.kick(),
+    retain,
     pass: async () => {
       await opened;
       await loop.run();

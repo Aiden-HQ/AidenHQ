@@ -1,4 +1,5 @@
 import { totalmem } from "node:os";
+import { dirname } from "node:path";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import { boardListen } from "../board/index.ts";
@@ -10,7 +11,7 @@ import { mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } fr
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { applySchema, connectAccount, disconnectAccount, dueSources, reconcileAll, reconcileScopes, resync, sourceHandler, sourcesRetention, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Vault } from "../sources/index.ts";
-import { codeSession, gitCache, installCodeTools, launcherClient, readTools, sandboxRetention, sandboxRoutes, startReconciler, stopSandbox, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
+import { codeSession, gitCache, installCodeTools, launcherClient, readTools, sandboxRoutes, startReconciler, stopSandbox, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type WorkDeps } from "../work/index.ts";
@@ -250,6 +251,29 @@ export async function startCore(
   const sd = sourcesDeps;
   let lastSourcesReconcile = 0;
   let sourcesReconciling: Promise<void> | undefined;
+  let open = !sb?.whenOpen;
+  const reconciler =
+    sb && launcher
+      ? startReconciler(
+          store,
+          {
+            launcher,
+            engine: started.engine,
+            mint: identity.mintSandboxToken,
+            // The module host's skill index by default: an agent's skills reach its harness.
+            skillDir: sb.skillDir ?? ((id) => { const f = host?.skills().get(id)?.file; return f ? dirname(f) : undefined; }),
+            image: sb.image,
+            computersMax: sb.computersMax ?? ((ws) => computersMaxOf(view.get(ws, "computers_max"))),
+            now,
+            whenOpen: async () => {
+              await sb.whenOpen?.();
+              open = true;
+            },
+            ...(deps.trueUp ? { trueUp: deps.trueUp } : {}),
+          },
+          { backstopMs: sb.backstopMs ?? 5000 },
+        )
+      : undefined;
   const scheduler = startScheduler(store, work, {
     reconcile: async () => {
       await reconcileSpend(store, deps.trueUp);
@@ -265,37 +289,15 @@ export async function startCore(
       }
     },
     ...(sd ? { due: () => dueSources(sd) } : {}),
-    ...(sd || launcher
+    ...(sd || sb
       ? {
           retain: async () => {
             if (sd) await sourcesRetention(sd);
-            if (launcher) await sandboxRetention(store, launcher, base.now());
+            if (reconciler) await reconciler.retain();
           },
         }
       : {}),
   });
-  let open = !sb?.whenOpen;
-  const reconciler =
-    sb && launcher
-      ? startReconciler(
-          store,
-          {
-            launcher,
-            engine: started.engine,
-            mint: identity.mintSandboxToken,
-            skillDir: sb.skillDir ?? (() => undefined),
-            image: sb.image,
-            computersMax: sb.computersMax ?? ((ws) => computersMaxOf(view.get(ws, "computers_max"))),
-            now,
-            whenOpen: async () => {
-              await sb.whenOpen?.();
-              open = true;
-            },
-            ...(deps.trueUp ? { trueUp: deps.trueUp } : {}),
-          },
-          { backstopMs: sb.backstopMs ?? 5000 },
-        )
-      : undefined;
   const consumer = startConsumer(store, work);
   const hostApply = startHostApply(store, ports, deps.updater, { now: base.now });
   const listen = deps.board ? boardListen(deps.board.listen) : deps.http;

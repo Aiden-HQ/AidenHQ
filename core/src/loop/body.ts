@@ -136,7 +136,8 @@ export function createBody(d: BodyDeps): AttemptBody {
       }
 
       const pick = models.resolveAgent(AgentModels.parse(row.models ?? {}), chat ? "chat" : "default");
-      const offered = ctx.tools;
+      // A chat never offers the coding tool: a session waits on its box [R:core.no-chat-suspension].
+      const offered = chat ? ctx.tools.filter((t) => !(t.connection === "code" && t.tool === "code_session")) : ctx.tools;
       const schemas = offered.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
       const env: ToolEnv = {
         a,
