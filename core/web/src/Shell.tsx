@@ -211,8 +211,8 @@ export function BottomBar({ view, needs, working, onNav, pages, page, go, reconn
       <span>{name}</span>
     </a>
   );
-  const link = (key: string, name: string, icon: IconName, run: () => void, on = false, sub?: string) => (
-    <a key={key} className={`sn-item${on ? " on" : ""}`} href="#/" onClick={(e) => (e.preventDefault(), setMore(false), run())}>
+  const link = (key: string, name: string, icon: IconName, href: string, on = false, sub?: string) => (
+    <a key={key} className={`sn-item${on ? " on" : ""}`} href={href} aria-current={on ? "page" : undefined} onClick={(e) => (e.preventDefault(), setMore(false), go(href))}>
       <Icon name={icon} />
       <span className="sn-label">
         {name}
@@ -242,19 +242,22 @@ export function BottomBar({ view, needs, working, onNav, pages, page, go, reconn
       {more && (
         <div className="bb-sheet-backdrop" onPointerDown={(e) => e.target === e.currentTarget && setMore(false)}>
           <div className="bb-sheet" role="dialog" aria-label="More">
-            {link("connections", "Connections", "plug", () => onNav("connections"), door === "Connections", reconnect)}
-            {link("settings", "Settings", "settings", () => onNav("settings"), door === "Settings")}
+            {link("connections", "Connections", "plug", hrefOf("connections"), door === "Connections", reconnect)}
+            {link("settings", "Settings", "settings", hrefOf("settings"), door === "Settings")}
             {pages.length > 0 && (
               <>
                 <div className="bb-sep" />
                 <h3 className="bb-head">Features</h3>
-                <div className="bb-two">{byOrder(pages).map((p) => link(`m-${p.id}`, p.title, iconOf(p), () => go(pageHref(p)), view === "page" && page === p.id))}</div>
+                <div className="bb-two">{byOrder(pages).map((p) => link(`m-${p.id}`, p.title, iconOf(p), pageHref(p), view === "page" && page === p.id))}</div>
               </>
             )}
             <div className="bb-sep" />
             <div className="bb-two">
-              {link("brief", "Today's brief", "brief", () => go("#/brief"))}
-              {link("search", "Search", "search", onPalette)}
+              {link("brief", "Today's brief", "brief", "#/brief")}
+              <button type="button" className="sn-item" onClick={() => (setMore(false), onPalette())}>
+                <Icon name="search" />
+                <span className="sn-label">Search</span>
+              </button>
             </div>
           </div>
         </div>

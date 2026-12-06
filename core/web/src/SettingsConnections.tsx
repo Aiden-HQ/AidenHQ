@@ -45,9 +45,9 @@ export function ConnectionsPage({ conns, can, refresh, onRefresh, add, onSignIn 
   useEffect(() => {
     if (done) window.close();
   }, [done]);
-  const clear = () => (history.replaceState(null, "", "#/settings/connections"), setQ(new URLSearchParams()));
+  const clear = () => (history.replaceState(null, "", "#/connections"), setQ(new URLSearchParams()));
   if (add) {
-    const back = (name?: string, signIn?: boolean) => { location.hash = `#/settings/connections${name ? `?${signIn ? "open" : "saved"}=${name}` : ""}`; };
+    const back = (name?: string, signIn?: boolean) => { location.hash = `#/connections${name ? `?${signIn ? "open" : "saved"}=${name}` : ""}`; };
     return <AddConnection key={location.hash} prefill={asked()} onDone={(name, signIn) => { reloadListed(); onRefresh(); back(name, signIn); }} onCancel={() => back()} onSignIn={onSignIn} />;
   }
   if (!conns) return <Page title="Connections" sub="Loading…"><RowsSkeleton /></Page>;

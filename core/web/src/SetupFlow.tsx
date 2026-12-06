@@ -95,7 +95,7 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
   useEffect(() => {
     if (flow !== null) return;
     if (inline) done.current();
-    else location.replace("#/settings/connections");
+    else location.replace("#/connections");
   }, [flow, inline]);
 
   if (inline)

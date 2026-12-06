@@ -29,7 +29,7 @@ export function TeammateView({ agentKey, chat, text, crew, faces, prefix, go, on
   const a = roster?.find((r) => r.key === agentKey);
   // An agent that isn't a teammate has its own page under All agents.
   useEffect(() => {
-    if (a && !a.teammate) location.replace(`#/team/agents/${agentKey}`);
+    if (a && !a.teammate) location.replace(`#/agents/all/${agentKey}`);
   }, [a, agentKey]);
   if (!roster) return <Page label="Teammate">{rosterQ.error ? <EmptyState>Couldn't load your team: {rosterQ.error}</EmptyState> : <SkeletonLines lines={6} />}</Page>;
   if (!a)

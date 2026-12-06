@@ -3,11 +3,7 @@
 import { api } from "./api";
 import { adoptStoredAccount, load, prefetch, useCached, type Persist } from "./cache";
 import { chatListForDevice } from "./conversation";
-import { kernel, type C, type Of } from "./kernel";
-
-type Board = Of<typeof C.Board>;
-type Session = Of<typeof C.SessionView>;
-type ReconnectBanner = Of<typeof C.ReconnectBanner>;
+import { frameApi } from "./kernel-frame";
 
 /** The address after `#/`: its path decoded, its query (after the first `?`) left encoded for URLSearchParams to read (an encoded `&` or `?` in a value stays in it); a malformed escape stays raw. */
 export function hashPath(): string {
@@ -36,13 +32,13 @@ export const homeFrom = { value: undefined as string | undefined };
 
 export const QUERIES = {
   // Who is signed in: a 401 (SignInRequired) shows sign-in. Memory only.
-  session: q("session", () => kernel.get<Session>("/api/session"), false),
+  session: q("session", frameApi.session, false),
   // The one Home entry: Home, the top bar's badge and the notifications read it (one event, one server build). Memory only.
   home: q("home", () => api.home(homeFrom.value), false),
   // The board: Tasks' inventory, and the Agents door's live dot and today's spend.
-  board: q("board", () => kernel.get<Board>("/api/board")),
+  board: q("board", frameApi.board),
   // Connections that worked and stopped: the phone's More sheet names the first under Connections. Memory only.
-  reconnect: q("connections.banner", () => kernel.get<ReconnectBanner>("/api/connections/banner"), false),
+  reconnect: q("connections.banner", frameApi.reconnect, false),
   roster: q("agents.roster", api.roster),
   agents: q("agents", api.agents),
   // The agents that build (the App builder, the Agent Architect), found by role: New app and New agent open their page.

@@ -24,7 +24,7 @@ const STATUS: Record<string, { text: string; tone: "ok" | "bad" | "meh" }> = {
 const runStatus = (status: string) => STATUS[status] ?? { text: status, tone: "meh" as const };
 
 /** "+ New agent": Team's bar, where the person describes the teammate and the Agent Architect (found by role) builds it with them. */
-const newAgent = () => void (location.hash = "#/team");
+const newAgent = () => void (location.hash = "#/agents");
 
 type Department = RosterAgent["department"];
 const GENERAL: Department = { id: "general", name: "General", order: 1_000 };

@@ -303,6 +303,18 @@ function cachedBoard(): Board | undefined {
   return b;
 }
 
+/** `f`, run once a burst of calls has been quiet for `ms`. */
+function useSettled(f: () => unknown, ms = 2_000) {
+  const ref = useRef(f);
+  ref.current = f;
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  return useCallback(() => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => void ref.current(), ms);
+  }, [ms]);
+}
+
 type SessionView = Of<typeof C.SessionView>;
 /** The kernel's session as the pages not yet on the kernel API read it (Home's greeting, Settings, Hire). */
 const asSession = (s: SessionView): Session => ({ mode: "lan", account: { id: s.user, email: "", name: s.name, role: s.role === "owner" ? "admin" : "user", owner: s.role === "owner" }, signInConnect: true });
@@ -321,10 +333,13 @@ export function App() {
   const [route, setRoute] = useState<Route>(parseRoute);
   const signInNeeded = useCallback(() => setNeedsSignIn(true), []);
   const sessionQ = useQuery(QUERIES.session, signInNeeded);
-  const session = useMemo(() => (sessionQ.data ? asSession(sessionQ.data) : null), [sessionQ.data]);
+  // Held in state: adopting the account (setAccount below) can clear the cache entry it came from.
+  const [session, setSession] = useState<Session | null>(null);
+  useEffect(() => void (sessionQ.data && setSession(asSession(sessionQ.data))), [sessionQ.data]);
   // Home's badge: the one Home entry Home itself reads (one event, one server build), refetched on Home's events.
   const homeQ = useQuery(QUERIES.home, signInNeeded);
-  useEvents(["home", "approvals", "tasks"], homeQ.reload);
+  // Events come in bursts (an agent's every step): one read after they settle.
+  useEvents(["home", "approvals", "tasks"], useSettled(homeQ.reload));
   const needsCount = homeQ.data?.greeting.needs ?? 0;
   // The Agents door's live dot and today's spend.
   const boardQ = useQuery(QUERIES.board, signInNeeded);
@@ -478,7 +493,9 @@ export function App() {
     if (!dragFrom.current && Date.now() > holdUntil.current) setItems(b.buckets);
   }), []);
   // The board moves with tasks and agents; a sign-in finished (in the tab Connect opened) drops its banner.
-  useEvents(["tasks", "fleet", "connections"], refresh);
+  // Off Tasks only the door's live dot and spend read it. Never while a card is being dragged (the drop writes its own order).
+  const boardEvent = useSettled(() => void (!dragFrom.current && refresh()));
+  useEvents(view === "tasks" ? ["tasks", "fleet", "connections"] : ["fleet"], boardEvent);
   useEffect(() => {
     if (view !== "tasks" || (loaded.current && Date.now() - boardAt.current < 10_000)) return;
     boardAt.current = Date.now();
@@ -936,7 +953,6 @@ export function App() {
             <img src="/icon.png" alt="" />
           </a>
           <span className="topbar-title">{TITLES[view]}</span>
-          {view === "home" && needsCount > 0 && <span className="tn-badge">{needsCount}</span>}
           <div className="topbar-tools">
             {onBoard && (
               <div className={`search${found.busy ? " busy" : ""}`}>

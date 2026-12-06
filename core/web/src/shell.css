@@ -110,15 +110,8 @@
 .sn-item.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--shadow), 0 0 0 1px var(--border); }
 .sn-item.on > svg { color: var(--accent); }
 .sn-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
-.sn-sub { height: 28px; padding-left: 36px; font-size: var(--text-base); }
-@media (max-width: 1100px) {
-  .subnav { width: 56px; padding: 16px 8px; }
-  .sn-name, .sn-label, .sn-sub { display: none; }
-  .sn-item { justify-content: center; padding: 0; }
-  /* The phone's More sheet lists every section by name, the sidebar's rail notwithstanding. */
-  .bb-sheet .sn-label { display: block; }
-  .bb-sheet .sn-item { justify-content: flex-start; padding: 0 12px; }
-}
+/* Labelled down to the phone layout: Teammates and All agents share an icon, so a bare rail can't tell them apart. */
+@media (max-width: 1100px) { .subnav { width: 200px; } }
 
 /* ------------------------------------------------------------ a page's own tools under the bar (Tasks) */
 .page-tools { flex: none; display: flex; align-items: center; gap: 8px; padding: 12px clamp(16px, 1.4vw, 28px); border-bottom: 1px solid var(--border); background: var(--bg); }
