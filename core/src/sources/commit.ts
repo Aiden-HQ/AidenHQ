@@ -83,7 +83,7 @@ export async function saveScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "sou
     // S11 restarts a retired scope fresh: no cursor, no module state.
     await tx.query(
       `insert into core.source_scopes (workspace_id, source, account, scope, ${cols}) values ($1, $2, $3, $4, ${vals.slice(4).map((_, i) => `$${i + 5}`).join(", ")})
-       on conflict (workspace_id, source, account, scope) do update set ${sets}, module_state = '{}', repaired_from = null, live = null, history = null`,
+       on conflict (workspace_id, source, account, scope) do update set ${sets}, module_state = '{}'`,
       vals,
     );
     return;
@@ -135,7 +135,7 @@ export async function disposition(tx: Tx, ws: WorkspaceId, subject: string, d: D
 export async function transition(tx: Tx, ws: WorkspaceId, k: SourceKey, s: LoadedScope | undefined, e: ScopeEvent, ctx: Pick<CommitCtx, "decl" | "now" | "startedAt"> & { rows?: number; measured?: Page["measured"]; moduleState?: Record<string, unknown> }): Promise<ScopeState | Refusal> {
   const r = scopeStep(s, e, ctx.now);
   if ("refused" in r) return refuse("superseded", r.refused);
-  await saveScope(tx, ws, k, r.state, { insert: !s || e.kind === "declared", ...(ctx.moduleState ? { moduleState: ctx.moduleState } : {}) });
+  await saveScope(tx, ws, k, r.state, { insert: !s || (e.kind === "declared" && s.state === "retired"), ...(ctx.moduleState ? { moduleState: ctx.moduleState } : {}) });
   await applyEffects(tx, ws, k, r.effects, ctx);
   return r.state;
 }

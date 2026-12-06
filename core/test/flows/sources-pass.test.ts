@@ -1,0 +1,347 @@
+import type { ScopeDecl, SourceDecl } from "@aidenhq/core-sdk";
+import { expect, test } from "bun:test";
+import { backoff } from "../../src/sources/index.ts";
+import { world, type World } from "../fixture.ts";
+import { fakeVendor, type FakeVendor } from "../fixtures/fake-source.ts";
+import { memVault, testDecl } from "../sources-fixture.ts";
+import { until } from "../until.ts";
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+type Opts = { cursor?: "time" | "token"; historyDays?: number; overlapMs?: number; pageSize?: number; scopes?: ScopeDecl[]; bulk?: boolean; decl?: Partial<SourceDecl> };
+async function setup(o: Opts = {}) {
+  const ref: { w?: World } = {};
+  const now = () => new Date(Date.now() + (ref.w?.clock.offsetMs ?? 0));
+  const overlapMs = o.overlapMs ?? HOUR;
+  const vendor = fakeVendor({ cursor: o.cursor ?? "time", overlapMs, pageSize: o.pageSize ?? 2, now });
+  if (o.scopes) vendor.scopes = o.scopes;
+  const needs = { bulk: o.bulk ?? false, features: new Set(["intake"]), appSources: [] as string[] };
+  const decl = testDecl({ cursor: o.cursor ?? "time", overlapMs, historyDays: o.historyDays ?? 0, ...o.decl });
+  const w = await world({
+    sources: {
+      loaded: [{ module: "test", connection: "test", decl }],
+      calls: vendor.calls,
+      vault: memVault(),
+      needs: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: [...needs.features], appSources: needs.appSources }) },
+    },
+  });
+  ref.w = w;
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'test', 'official', 'd', 'loaded')", [w.ws]);
+    await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'test', 'test', '{}', 'connected')", [w.ws]);
+  });
+  const api = w.core.sources;
+  if (!api) throw new Error("the sources runner is not wired");
+  const scope = async (name = "c1") => (await w.q("select * from core.source_scopes where scope = $1", [name]))[0];
+  const events = async () => (await w.q("select source_id from events.log where source = 'test' order by position")).map((r) => String(r.source_id));
+  const coreEvents = (kind: string) => w.q("select body from events.log where kind = $1", [kind]);
+  // Idle after at least one pass: started, not running, and polled once when live.
+  const idle = (name = "c1") =>
+    until(`scope ${name} is idle`, async () => {
+      const s = await scope(name);
+      return s && s.live_run === null && s.state !== "starting" && (s.state !== "live" || s.polled_at !== null) && s;
+    });
+  // Moves the clock past the scope's next pass and waits for that pass to finish.
+  const nextPass = async (name = "c1") => {
+    const before = Number((await scope(name)).runs);
+    w.clock.offsetMs += 2 * MIN;
+    await until(`another pass of ${name}`, async () => {
+      const s = await scope(name);
+      return Number(s.runs) > before && s.live_run === null;
+    });
+  };
+  return {
+    w,
+    vendor,
+    needs,
+    api,
+    scope,
+    events,
+    coreEvents,
+    idle,
+    nextPass,
+    now,
+    connect: () => api.connect(w.ws, "test", "acct"),
+    dispositions: () => w.q("select outcome, why, detail, resolved_at from core.dispositions order by at"),
+  };
+}
+type S = Awaited<ReturnType<typeof setup>>;
+async function run(o: Opts, fn: (s: S, v: FakeVendor) => Promise<void>) {
+  const s = await setup(o);
+  try {
+    await fn(s, s.vendor);
+  } finally {
+    await s.w.close();
+  }
+}
+
+test("first connect takes the live cursor before history", () =>
+  run({ historyDays: 7 }, async (s, v) => {
+    const t0 = s.now().getTime();
+    for (let d = 1; d <= 5; d++) v.add("c1", `old${d}`, t0 - d * DAY);
+    // An item that arrives while the history walk runs is news, once.
+    const arrive = (_: unknown, mode: "live" | "history") => {
+      if (mode === "history") v.add("c1", "fresh", s.now().getTime());
+      else v.script.unshift(arrive);
+      return undefined;
+    };
+    v.script.push(arrive);
+    await s.connect();
+    await until("the history walk ends", async () => (await s.scope())?.state === "live" && (await s.scope()).live_run === null);
+    const starts = v.log.filter((l) => l.startsWith("start:"));
+    expect(starts[0]).toBe("start:c1:now");
+    const firstHistory = v.log.findIndex((l) => l.includes(":history:"));
+    expect(v.log.findIndex((l) => l.startsWith("start:c1:2"))).toBeLessThan(firstHistory);
+    await s.nextPass();
+    expect(await s.events()).toEqual(["message:c1/fresh"]);
+    expect(Number((await s.w.q("select count(*) as n from src_test.message where baseline"))[0].n)).toBe(5);
+  }), 30_000);
+
+test("dead time cursor re-reads with overlap", () =>
+  run({ pageSize: 1 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const t = s.now().getTime();
+    for (const id of ["a", "b", "c", "d"]) v.add("c1", id, t + 1000);
+    v.script.push(() => undefined, () => undefined, () => ({ cursorInvalid: true }));
+    await s.nextPass();
+    await until("all four are read", async () => (await s.events()).length === 4 || (await s.nextPass(), false));
+    expect((await s.events()).sort()).toEqual(["message:c1/a", "message:c1/b", "message:c1/c", "message:c1/d"]);
+    const d = await s.dispositions();
+    expect(d.map((x) => x.outcome)).toEqual(["repaired"]);
+    const repairStart = v.log.filter((l) => l.startsWith("start:c1:") && !l.endsWith(":now"));
+    expect(repairStart.length).toBe(1);
+    expect(Number((await s.w.q("select count(*) as n from src_meta.ingest_run where status = 'gap'"))[0].n)).toBe(1);
+  }), 30_000);
+
+test("dead token cursor repairs by listing since", () =>
+  run({ cursor: "token", overlapMs: 10 * MIN, pageSize: 1 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    s.w.clock.offsetMs += 30 * MIN;
+    await s.nextPass();
+    const T = new Date((await s.scope()).polled_at).getTime();
+    v.add("c1", "m1", T - MIN);
+    v.add("c1", "m5", T + 5 * MIN);
+    v.add("c1", "m20", T + 20 * MIN);
+    s.w.clock.offsetMs += 30 * MIN;
+    let added = false;
+    v.script.push(() => ({ cursorInvalid: true }));
+    for (let i = 0; i < 2; i++) v.script.push(() => undefined);
+    v.script.push((from) => {
+      if ("repair" in from && !added) {
+        added = true;
+        v.add("c1", "during", T + 25 * MIN);
+      }
+      return undefined;
+    });
+    await s.nextPass();
+    await until("the listing and the new token are read", async () => (await s.events()).length >= 4 || (await s.nextPass(), false), 20_000);
+    expect((await s.events()).sort()).toEqual(["message:c1/during", "message:c1/m1", "message:c1/m20", "message:c1/m5"]);
+    const repairStart = v.log.find((l) => l.startsWith("start:c1:2"));
+    expect(repairStart).toBe(`start:c1:${new Date(T - 10 * MIN).toISOString()}`);
+    // The replacement token was taken before the listing ran, so the listing pages each carry it.
+    const listing = v.log.filter((l) => l.includes('"repair"'));
+    expect(listing.length).toBeGreaterThanOrEqual(3);
+    expect((await s.scope()).live.repair).toBeUndefined();
+  }), 30_000);
+
+test("a crash mid-repair resumes the listing, never from now", () =>
+  run({ cursor: "token", overlapMs: 10 * MIN, pageSize: 1 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    s.w.clock.offsetMs += 30 * MIN;
+    await s.nextPass();
+    const T = new Date((await s.scope()).polled_at).getTime();
+    for (const [id, dt] of [["r1", MIN], ["r2", 2 * MIN], ["r3", 3 * MIN]] as const) v.add("c1", id, T + dt);
+    s.w.clock.offsetMs += 30 * MIN;
+    v.script.push(() => ({ cursorInvalid: true }), () => undefined, () => undefined, () => "throw");
+    await s.nextPass();
+    const cursor = (await s.scope()).live;
+    expect(cursor.repair.page).toBe("2");
+    s.w.clock.offsetMs += 2 * HOUR;
+    await until("the listing resumes", async () => (await s.events()).length === 3 || (await s.nextPass(), false));
+    expect((await s.events()).sort()).toEqual(["message:c1/r1", "message:c1/r2", "message:c1/r3"]);
+    const resumed = v.log.filter((l) => l.includes('"repair"')).at(-1);
+    expect(resumed).toContain('"page":"2"');
+    expect(v.log.filter((l) => l === "start:c1:now").length).toBe(1);
+  }), 30_000);
+
+test("only the unlistable range is exposed", () =>
+  run({}, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const live = new Date((await s.scope()).live_since).getTime();
+    const lost = { from: new Date(live - 3 * HOUR).toISOString(), to: new Date(live - HOUR).toISOString() };
+    v.script.push(() => ({ page: { items: [], done: true, lost } }));
+    await s.nextPass();
+    const d = await s.dispositions();
+    expect(d.map((x) => [x.outcome, x.detail])).toEqual([["window_expired", lost]]);
+    expect((await s.coreEvents("source.resync_needed")).length).toBe(1);
+    expect((await s.scope()).state).toBe("live");
+    v.add("c1", "gap1", live - 2 * HOUR);
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    await until("the range walk ends", async () => (await s.scope()).state === "live" && (await s.scope()).live_run === null);
+    const walked = v.log.filter((l) => l.includes(":history:"));
+    expect(walked.every((l) => l.includes(`"since":"${lost.from}","until":"${lost.to}"`))).toBe(true);
+    expect(await s.events()).toEqual([]);
+    expect((await s.dispositions()).find((x) => x.outcome === "window_expired")?.resolved_at).not.toBeNull();
+  }), 30_000);
+
+test("range resync keeps its bounds and stays silent", () =>
+  run({ pageSize: 1 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const live = new Date((await s.scope()).live_since).getTime();
+    // The live cursor moves well past the range before the vendor reports it lost, so only the resync can read it.
+    s.w.clock.offsetMs += 3 * HOUR;
+    await s.nextPass();
+    const lost = { from: new Date(live + MIN).toISOString(), to: new Date(live + 10 * MIN).toISOString() };
+    for (const [id, dt] of [["x1", 2 * MIN], ["x2", 3 * MIN], ["x3", 4 * MIN]] as const) v.add("c1", id, live + dt);
+    v.script.push(() => ({ page: { items: [], done: true, lost } }));
+    await s.nextPass();
+    await s.api.resync(s.w.ws, "test", "acct", "c1");
+    // The pass after the resync reads live, then the range's first page, then crashes on its second.
+    v.script.push(() => undefined, () => undefined, () => "throw");
+    await until("the walk stops mid-range", async () => (await s.scope()).fails === 1 && (await s.scope()).live_run === null);
+    expect((await s.scope()).resync).toEqual(lost);
+    expect((await s.scope()).state).toBe("history");
+    s.w.clock.offsetMs += 2 * HOUR;
+    await until("the walk resumes and ends", async () => (await s.scope()).state === "live" || (await s.nextPass(), false));
+    const walked = v.log.filter((l) => l.includes(":history:"));
+    expect(walked.length).toBeGreaterThan(2);
+    expect(walked.every((l) => l.includes(`"since":"${lost.from}","until":"${lost.to}"`))).toBe(true);
+    expect(await s.events()).toEqual([]);
+    expect(Number((await s.w.q("select count(*) as n from src_test.message where baseline"))[0].n)).toBe(3);
+    expect((await s.coreEvents("source.resynced")).length).toBe(1);
+  }), 30_000);
+
+test("expired window shows resync, not silence", () =>
+  run({ historyDays: 7 }, async (s, v) => {
+    v.earliest = Date.now() - DAY;
+    v.add("c1", "old", Date.now() - 2 * HOUR);
+    await s.connect();
+    await until("the scope needs a resync", async () => (await s.scope())?.state === "needs_resync");
+    const d = await s.dispositions();
+    expect(d.map((x) => x.outcome)).toEqual(["window_expired"]);
+    expect((await s.coreEvents("source.resync_needed")).length).toBe(1);
+    const runs = Number((await s.scope()).runs);
+    s.w.clock.offsetMs += HOUR;
+    await s.w.core.pass();
+    await Bun.sleep(200);
+    expect(Number((await s.scope()).runs)).toBe(runs);
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    await until("the resync walk ends", async () => (await s.scope()).state === "live" && (await s.scope()).live_run === null);
+    expect(await s.events()).toEqual([]);
+    expect((await s.coreEvents("source.resynced")).length).toBe(1);
+    expect((await s.w.q("select baseline from src_test.message where ts = 'old'"))[0].baseline).toBe(true);
+  }), 30_000);
+
+test("connect, disconnect and reconnect run through the scheduler", () =>
+  run({ scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "c2", retire: "keep", requiredBy: ["intake"] }] }, async (s, v) => {
+    await s.connect();
+    await s.idle("c1");
+    await s.idle("c2");
+    expect((await s.scope("c2")).state).toBe("live");
+    v.add("c2", "one", s.now().getTime() + 1000);
+    await s.nextPass("c2");
+    expect(await s.events()).toEqual(["message:c2/one"]);
+    v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }];
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect((await s.scope("c2")).state).toBe("retired");
+    const retiredRuns = Number((await s.scope("c2")).runs);
+    s.w.clock.offsetMs += 5 * MIN;
+    await s.w.core.pass();
+    expect(Number((await s.scope("c2")).runs)).toBe(retiredRuns);
+    v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "c2", retire: "keep", requiredBy: ["intake"] }];
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    await until("c2 restarts", async () => (await s.scope("c2")).state === "live" && Number((await s.scope("c2")).runs) > retiredRuns && (await s.scope("c2")).live_run === null);
+    await s.api.disconnect(s.w.ws, "test", "acct");
+    expect((await s.w.q("select state from core.source_scopes")).map((r) => r.state)).toEqual(["retired", "retired"]);
+    const gone = s.now().getTime();
+    v.add("c1", "while-away", gone + 1000);
+    s.w.clock.offsetMs += 10 * MIN;
+    await s.connect();
+    await s.idle("c1");
+    v.add("c1", "after", s.now().getTime() + 1000);
+    await s.nextPass("c1");
+    expect(await s.events()).toEqual(["message:c2/one", "message:c1/after"]);
+    expect((await s.w.q("select baseline from src_test.message where ts = 'while-away'"))[0].baseline).toBe(true);
+    expect((await s.w.q("select live from core.source_accounts"))[0].live).toBe(true);
+    // An account imported with live = false gets no pass after a reconnect.
+    await s.w.db.owner.pool.query("update core.source_accounts set live = false");
+    await s.connect();
+    s.w.clock.offsetMs += HOUR;
+    const runs = Number((await s.scope("c1")).runs);
+    await s.w.core.pass();
+    await Bun.sleep(200);
+    expect(Number((await s.scope("c1")).runs)).toBe(runs);
+  }), 30_000);
+
+test("rate limit honours Retry-After, errors back off to 1 h", () =>
+  run({}, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    v.script.push(() => ({ rateLimited: { retryAfterMs: 2 * HOUR } }));
+    await s.nextPass();
+    const sc = await s.scope();
+    const wait = new Date(sc.next_at).getTime() - s.now().getTime();
+    expect(wait).toBeGreaterThan(2 * HOUR - MIN);
+    expect(sc.fails).toBe(1);
+    expect(backoff(30, 60_000)).toBe(HOUR);
+    expect(backoff(1, 60_000)).toBe(60_000);
+    expect(backoff(3, 60_000, 1000)).toBe(240_000);
+  }), 30_000);
+
+test("removed scope with retire: purge deletes its rows; keep keeps them", () =>
+  run({ scopes: [{ scope: "c1", retire: "purge" }, { scope: "c2", retire: "keep" }], bulk: true }, async (s, v) => {
+    await s.connect();
+    await s.idle("c1");
+    await s.idle("c2");
+    const t = s.now().getTime() + 1000;
+    v.add("c1", "p", t);
+    v.add("c2", "k", t);
+    await s.nextPass("c1");
+    await s.nextPass("c2");
+    expect(Number((await s.w.q("select count(*) as n from src_test.message"))[0].n)).toBe(2);
+    v.scopes = [];
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect((await s.w.q("select ts from src_test.message")).map((r) => r.ts)).toEqual(["k"]);
+    expect((await s.dispositions()).filter((d) => d.outcome === "retired").length).toBe(2);
+  }), 30_000);
+
+test("one pass per scope", () =>
+  run({}, async (s) => {
+    await s.connect();
+    await Promise.all([s.api.due(), s.api.due(), s.api.due()]);
+    await s.idle();
+    const runs = await s.w.q("select count(*) as n from absurd.t_runs where task_name = 'source'");
+    expect(Number(runs[0].n)).toBe(1);
+  }), 30_000);
+
+test("bulk ingest toggle", () =>
+  run({ scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "opt", retire: "purge", historyDays: 3 }] }, async (s, v) => {
+    const t0 = s.now().getTime();
+    v.add("opt", "u-old", t0 - DAY, "old");
+    await s.connect();
+    await s.idle("c1");
+    expect(await s.scope("opt")).toBeUndefined();
+    v.add("c1", "m", s.now().getTime() + 1000);
+    await s.nextPass("c1");
+    expect(await s.events()).toEqual(["message:c1/m"]);
+    expect(await s.w.q("select * from src_test.users")).toEqual([]);
+    s.needs.bulk = true;
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    await until("the optional scope is walked", async () => (await s.scope("opt"))?.state === "live" && (await s.scope("opt")).live_run === null);
+    expect((await s.w.q("select user_id, baseline from src_test.users"))).toEqual([{ user_id: "u-old", baseline: true }]);
+    expect(await s.events()).toEqual(["message:c1/m"]);
+    s.needs.bulk = false;
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect((await s.scope("opt")).state).toBe("retired");
+    expect((await s.w.q("select count(*) as n from src_test.users"))[0].n).toBe("1");
+    s.needs.features.delete("intake");
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect((await s.scope("c1")).state).toBe("retired");
+  }), 30_000);

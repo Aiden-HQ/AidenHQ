@@ -18,6 +18,8 @@ const STORED: Record<string, string> = {
   "text[]": "text[]", "integer[]": "integer[]",
 };
 const VOCABULARY = new Set<string>(COLUMN_TYPES);
+const RESERVED_TABLES = new Set<string>(HOST_TABLES);
+const RESERVED_COLUMNS = new Set<string>(HOST_COLUMNS);
 
 export const schemaOf = (source: string) => `src_${source}`;
 
@@ -30,12 +32,12 @@ export function validateDecl(raw: unknown): ParsedSourceDecl {
   const names = new Set<string>();
   for (const t of d.tables) {
     const where = `source ${d.name} table ${t.name}`;
-    if ((HOST_TABLES as readonly string[]).includes(t.name)) throw new Error(`${where}: the name is the kernel's (${HOST_TABLES.join(", ")})`);
+    if (RESERVED_TABLES.has(t.name)) throw new Error(`${where}: the name is the kernel's (${HOST_TABLES.join(", ")})`);
     if (names.has(t.name)) throw new Error(`${where}: declared twice`);
     names.add(t.name);
     for (const [col, type] of Object.entries(t.cols)) {
       if (!/^[a-z_][a-z0-9_]{0,62}$/.test(col)) throw new Error(`${where} column ${col}: not a plain lowercase identifier`);
-      if ((HOST_COLUMNS as readonly string[]).includes(col)) throw new Error(`${where} column ${col}: the name is the kernel's (${HOST_COLUMNS.join(", ")})`);
+      if (RESERVED_COLUMNS.has(col)) throw new Error(`${where} column ${col}: the name is the kernel's (${HOST_COLUMNS.join(", ")})`);
       if (!VOCABULARY.has(type)) throw new Error(`${where} column ${col}: type ${JSON.stringify(type)} is not one of ${COLUMN_TYPES.join(", ")}`);
     }
     const declared = (role: string, cols: readonly string[]) => {
@@ -53,7 +55,7 @@ export function validateDecl(raw: unknown): ParsedSourceDecl {
     if (t.edited && t.cols[t.edited] !== "timestamptz") throw new Error(`${where} column ${t.edited}: edited must be a timestamptz column`);
   }
   for (const v of d.views) {
-    if (names.has(v.name) || (HOST_TABLES as readonly string[]).includes(v.name)) throw new Error(`source ${d.name} view ${v.name}: the name is already a table`);
+    if (names.has(v.name) || RESERVED_TABLES.has(v.name)) throw new Error(`source ${d.name} view ${v.name}: the name is already a table`);
     names.add(v.name);
   }
   return d;

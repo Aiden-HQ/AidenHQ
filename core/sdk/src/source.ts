@@ -14,7 +14,6 @@ export const Ident = z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/, "use lowercase 
 // Every column type a source table may use: the types today's source tables use, nothing that can carry a default,
 // a constraint or a second statement.
 export const COLUMN_TYPES = ["text", "boolean", "integer", "bigint", "numeric", "real", "double precision", "date", "timestamptz", "jsonb", "text[]", "integer[]"] as const;
-export type ColumnType = (typeof COLUMN_TYPES)[number];
 
 // The columns the kernel adds to every table (and the two tables it adds to every schema): a module may not declare them.
 export const HOST_COLUMNS = ["workspace_id", "baseline", "first_seen_at", "ingested_at", "seq", "tsv"] as const;

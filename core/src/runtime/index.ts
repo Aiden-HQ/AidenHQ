@@ -188,7 +188,7 @@ export async function startCore(
 
 // The source runner's entries for connection lifecycle and the owner's resync (phase 5's Board and 3a's sign-ins call
 // these).
-export type SourcesApi = ReturnType<typeof sourcesApi>;
+type SourcesApi = ReturnType<typeof sourcesApi>;
 function sourcesApi(d: SourcesDeps) {
   return {
     connect: (ws: WorkspaceId, source: string, account: string) => connectAccount(d, ws, source, account),
