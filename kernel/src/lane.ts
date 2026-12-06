@@ -10,7 +10,7 @@
 // there as the owning agent with a `kind=viewer` tag (never as the owner), and the lane's reply carries the thread's viewer in
 // its turn (`a<viewer>-…`), so every line of a thread is tagged with it and no viewer's turns reach another's.
 import { neutral, type Api } from "./channels.ts";
-import { maskSecrets } from "./mask-secrets.ts";
+import { maskSecretsCut } from "./mask-secrets.ts";
 import { sanitizeToolText } from "../sdk/src/model-text.ts";
 import type { Once } from "./once.ts";
 import type { Latency } from "./latency.ts";
@@ -37,8 +37,8 @@ const TURN = /^[A-Za-z0-9_-]{1,59}$/;
 /** A turn on an app thread names its viewer first: `a<viewer>-…`. */
 const THREAD_TURN = /^a([0-9a-f]{10})-[A-Za-z0-9_-]{1,40}$/;
 const ownerTag = (job: string) => `<!-- aidenhq:job=${job} kind=owner -->`;
-/** The owner's words on their way in: secrets masked, then neutralised (the order summon.ts uses), so neither a key nor a marker is stored. */
-const ownerText = (text: string) => neutral(maskSecrets(text));
+/** The owner's words on their way in: secrets masked (before the limit, never after), then neutralised (the order summon.ts uses), so neither a key nor a marker is stored. */
+const ownerText = (text: string, max = Infinity) => neutral(maskSecretsCut(text, max));
 /** A lane reply's text as it is posted: neutralised, then stripped of the tool-call markup a model can write instead of calling a tool. */
 const replyText = (text: string) => neutral(sanitizeToolText(text)).trim();
 /** The line a lane posts when its model text was only tool markup: it never claims work the lane did not file. */
@@ -102,7 +102,7 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, inta
     async exchange(module: string, b: { agent?: unknown; turn?: unknown; owner_text?: unknown; reply?: unknown; via?: unknown; answers?: unknown; first_for?: unknown; app?: unknown; requests?: unknown }) {
       const agent = typeof b.agent === "string" ? b.agent : "";
       const turn = typeof b.turn === "string" && TURN.test(b.turn) ? b.turn : "";
-      const said = typeof b.owner_text === "string" ? ownerText(b.owner_text.slice(0, 8000)).trim() : "";
+      const said = typeof b.owner_text === "string" ? ownerText(b.owner_text, 8000).trim() : "";
       const reply = typeof b.reply === "string" ? replyText(b.reply.slice(0, 30_000)) : "";
       // A reply whose whole body was tool markup is posted as a plain line: an empty lane body is refused, and silence would
       // leave the owner waiting on work the lane never filed.

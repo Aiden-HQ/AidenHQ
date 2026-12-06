@@ -222,6 +222,23 @@ describe("chat routes", () => {
       }
     });
 
+    it("an owner's code reference or placeholder is not mistaken for a key and left as typed", async () => {
+      const { a, posts } = app2({});
+      await new Promise<void>((r) => a.listen(0, "127.0.0.1", r));
+      const p = (a.address() as AddressInfo).port;
+      try {
+        // Quoting code (`token: ${process.env.GITHUB_TOKEN}`) or a placeholder is an instruction, not a credential.
+        const words = "use token: ${process.env.GITHUB_TOKEN} or password=<your-password-here>";
+        expect((await postTo(p, "/api/issues/WOR-20/comments", { body: words, brief: true })).status).toBe(200);
+        expect(posts).toEqual([words]);
+        // A real value in the same slot is still masked.
+        expect((await postTo(p, "/api/issues/WOR-20/comments", { body: "token=abcdefghijklmnopqrst", brief: true })).status).toBe(200);
+        expect(posts.at(-1)).toBe("token=[secret masked]");
+      } finally {
+        a.close();
+      }
+    });
+
     it("a key in an @-mentioned message is masked on the agent's part as well as on the chat", async () => {
       const token = ["gh", "p_abcdefghijklmnopqrstuvwxyz0123456789"].join("");
       const opened: { title?: string; description?: string }[] = [];

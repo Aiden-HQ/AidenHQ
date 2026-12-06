@@ -80,3 +80,15 @@ test("a token the owner types into the lane is stored masked, and ordinary words
   await exchange({ agent: "ag-aria", turn: "tg-aria-13", owner_text: "ship fe43b919 on Monday" });
   assert.equal(JSON.parse(k.control.filter((c) => c.method === "POST").at(-1).body).body, "[chat] ship fe43b919 on Monday\n\n<!-- aidenhq:job=lane-tg-aria-13 kind=owner -->");
 });
+
+test("a key straddling the 8,000-character cutoff is masked before the cut, so no fragment is posted raw", async (t) => {
+  const { k, exchange } = await setup(t);
+  const token = ["gh", "p_abcdefghijklmnopqrstuvwxyz0123456789"].join("");
+  // The token starts 15 characters before the cutoff: cutting first would post its first 15 characters raw (too short to match
+  // the pattern again), so the whole input is masked before the 8,000-character limit.
+  await exchange({ agent: "ag-aria", turn: "tg-aria-14", owner_text: `${"a".repeat(7984)} ${token} tail`, via: "telegram" });
+  const body = JSON.parse(k.control.find((c) => c.method === "POST").body).body;
+  assert.ok(!body.includes(token.slice(0, 15)), "no fragment of the key is posted");
+  assert.ok(!body.includes("ghp"), "not even the key's prefix");
+  assert.ok(body.length <= 8000 + 200);
+});

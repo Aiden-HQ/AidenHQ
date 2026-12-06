@@ -22,7 +22,7 @@ import type { Once } from "./once.ts";
 import type { SummonDecl, Teammate } from "./summon.ts";
 import type { Selector } from "../sdk/src/selector.ts";
 import type { Notice } from "./notify.ts";
-import { maskSecrets } from "./mask-secrets.ts";
+import { maskSecrets, maskSecretsCut } from "./mask-secrets.ts";
 import { createCardContext, ROLLING_CHAT } from "./card-context.ts";
 import { ensureColumns } from "./schema.ts";
 import { maxOf } from "./extent.ts";
@@ -192,9 +192,11 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
   const ownerMessageAs = async (label: string, b: OwnerWords, cos: () => string | undefined, retried = false, pending: unknown = null, mark: (p: unknown) => void = () => {}) => {
     // No HTML comments: the owner's words never carry an AidenHQ marker (a reply, a relay, a wake), whatever was typed or forwarded.
     // Keys are masked first, for the same reason: a secret typed into Telegram or Slack is already stored there once sent; this keeps
-    // it out of our tasks and the model. A forwarded message's text goes through the same path.
+    // it out of our tasks and the model. A forwarded message's text goes through the same path. Masked before the 8,000-character
+    // slice so a key straddling the cutoff is still seen whole and masked, never cut in half and posted.
     const clean = neutral;
-    const text = clean(maskSecrets(str(b.text, 8000))).trim();
+    const raw = typeof b.text === "string" ? b.text : "";
+    const text = clean(maskSecretsCut(raw, 8000)).trim();
     if (!text) throw fail(400, "bad_request", "send {text}");
     const f = b.file && typeof b.file === "object" ? (b.file as Record<string, unknown>) : undefined;
     const file = f ? { name: str(f.name, 200), type: str(f.type, 100), data: str(f.data, Math.ceil(OWNER_FILE_MAX * 1.4)) } : undefined;
