@@ -1,0 +1,140 @@
+import { COLUMN_TYPES } from "@aidenhq/core-sdk";
+import { expect, test } from "bun:test";
+import { grantSourceReads } from "../../src/sources/index.ts";
+import { MESSAGE, sourcesDb, testDecl } from "../sources-fixture.ts";
+
+type W = Awaited<ReturnType<typeof sourcesDb>>;
+async function inDb(fn: (w: W) => Promise<void>) {
+  const w = await sourcesDb();
+  try {
+    await fn(w);
+  } finally {
+    await w.close();
+  }
+}
+const relations = async (w: W, schema: string) =>
+  (await w.db.owner.pool.query("select relname from pg_class where relnamespace = (select oid from pg_namespace where nspname = $1) and relkind in ('r', 'v') order by relname", [schema])).rows.map((r) => r.relname);
+const schemaCode = async (w: W, schema: string) =>
+  Number(
+    (
+      await w.db.owner.pool.query(
+        `select (select count(*) from pg_trigger t join pg_class r on r.oid = t.tgrelid where r.relnamespace = to_regnamespace($1) and not t.tgisinternal)
+              + (select count(*) from pg_rewrite x join pg_class r on r.oid = x.ev_class where r.relnamespace = to_regnamespace($1) and x.rulename <> '_RETURN')
+              + (select count(*) from pg_proc p where p.pronamespace = to_regnamespace($1)) as n`,
+        [schema],
+      )
+    ).rows[0].n,
+  );
+const view = (select: string) => testDecl({ views: [{ name: "evil", select }] });
+
+test("module DDL is additive only", () =>
+  inDb(async (w) => {
+    await w.apply();
+    const wider = testDecl({ tables: [{ ...MESSAGE, cols: { ...MESSAGE.cols, thread_ts: "text" } }] });
+    await w.apply(wider);
+    const cols = await w.db.owner.pool.query("select column_name from information_schema.columns where table_schema = 'src_test' and table_name = 'message'");
+    expect(cols.rows.map((r) => r.column_name)).toContain("thread_ts");
+    // Re-applying the same declaration changes nothing and is not read as a type change.
+    await w.apply(wider);
+    const retyped = testDecl({ tables: [{ ...MESSAGE, cols: { ...MESSAGE.cols, sent_at: "text" } }] });
+    await expect(w.apply(retyped)).rejects.toThrow(/message column sent_at: type timestamp with time zone cannot change to text/);
+    const searched = testDecl({ tables: [{ ...MESSAGE, cols: { ...MESSAGE.cols, thread_ts: "text" }, search: ["text", "user_id"] }] });
+    await expect(w.apply(searched)).rejects.toThrow(/search \(text, user_id\) cannot change/);
+    const rekeyed = testDecl({ tables: [{ ...MESSAGE, key: ["ts"] }] });
+    await expect(w.apply(rekeyed)).rejects.toThrow(/message: key/);
+    expect(await schemaCode(w, "src_test")).toBe(0);
+  }));
+
+test("view SQL cannot read outside its schema", () =>
+  inDb(async (w) => {
+    await w.db.owner.pool.query("create schema src_other; create table src_other.t (x int)");
+    await expect(w.apply(view("SELECT * FROM core.users"))).rejects.toThrow(/permission denied/);
+    expect(await relations(w, "src_test")).toEqual([]);
+    await expect(w.apply(view("SELECT * FROM src_other.t"))).rejects.toThrow(/permission denied/);
+    expect(await relations(w, "src_test")).toEqual([]);
+  }));
+
+test("view SQL cannot escape its role", () =>
+  inDb(async (w) => {
+    await expect(w.apply(view("SELECT 1; RESET ROLE; CREATE VIEW x AS SELECT * FROM core.users"))).rejects.toThrow();
+    await expect(w.apply(view("SELECT 1; SET ROLE aidenhq_app; CREATE VIEW src_test.x AS SELECT * FROM core.users"))).rejects.toThrow();
+    expect(await relations(w, "src_test")).toEqual([]);
+    // A view whose function reads core data at query time runs it as the reader, who holds no core rights.
+    await w.apply(view("SELECT query_to_xml('select email from core.users', true, false, '') AS x"));
+    const c = await w.db.owner.pool.connect();
+    try {
+      await c.query("begin; set local role agents_open");
+      await expect(c.query("select * from src_test.evil")).rejects.toThrow(/permission denied/);
+    } finally {
+      await c.query("rollback");
+      c.release();
+    }
+  }));
+
+test("column types come from the vocabulary", () =>
+  inDb(async (w) => {
+    for (const bad of ["text) ; DROP TABLE core.tasks; --", "text DEFAULT pg_read_file('/etc/passwd')", "serial"]) {
+      const decl = testDecl({ tables: [{ ...MESSAGE, cols: { ...MESSAGE.cols, evil: bad } }] });
+      await expect(w.apply(decl)).rejects.toThrow(`table message column evil: type ${JSON.stringify(bad)}`);
+    }
+    expect(await relations(w, "src_test")).toEqual([]);
+    const every = Object.fromEntries(COLUMN_TYPES.map((t, i) => [`c${i}`, t]));
+    const decl = testDecl({ tables: [{ name: "every", key: ["c0"], cols: every, tracked: [] }], views: [] });
+    await w.apply(decl);
+    await w.apply(decl);
+  }));
+
+test("bad identifiers are refused", () =>
+  inDb(async (w) => {
+    await expect(w.apply(testDecl({ tables: [{ ...MESSAGE, name: "x; drop" }] }))).rejects.toThrow(/tables\.0\.name/);
+    await expect(w.apply(testDecl({ tables: [{ ...MESSAGE, name: "change" }] }))).rejects.toThrow(/the name is the kernel's/);
+    await expect(w.apply(testDecl({ tables: [{ ...MESSAGE, cols: { ...MESSAGE.cols, seq: "bigint" } }] }))).rejects.toThrow(/column seq: the name is the kernel's/);
+    await expect(w.apply(testDecl({ tables: [{ ...MESSAGE, tracked: ["nope"] }] }))).rejects.toThrow(/column nope: named in tracked/);
+    expect(await w.db.owner.pool.query("select 1 from pg_namespace where nspname = 'src_test'").then((r) => r.rowCount)).toBe(0);
+  }));
+
+test("src tables carry workspace_id and the legacy columns", () =>
+  inDb(async (w) => {
+    await w.apply();
+    const cols = await w.db.owner.pool.query("select column_name, data_type from information_schema.columns where table_schema = 'src_test' and table_name = 'message' order by ordinal_position");
+    expect(cols.rows.map((r) => r.column_name)).toEqual(["workspace_id", "channel_id", "ts", "user_id", "text", "sent_at", "edited_at", "deleted", "labels", "permalink", "tsv", "baseline", "first_seen_at", "ingested_at", "seq"]);
+    const key = await w.db.owner.pool.query("select a.attname from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey) where i.indrelid = 'src_test.message'::regclass and i.indisprimary");
+    expect(key.rows.map((r) => r.attname).sort()).toEqual(["channel_id", "ts", "workspace_id"]);
+    expect(await relations(w, "src_test")).toEqual(["change", "message", "messages", "scope", "users"]);
+    const comment = await w.db.owner.pool.query("select obj_description('src_test.messages'::regclass) as c");
+    expect(comment.rows[0].c).toBe("Every message; it's untrusted.");
+  }));
+
+test("view declarations cannot install code", () =>
+  inDb(async (w) => {
+    await expect(w.apply(view("SELECT 1; CREATE FUNCTION src_test.f() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end'"))).rejects.toThrow();
+    await expect(w.apply(view("SELECT 1; CREATE TRIGGER t BEFORE INSERT ON src_test.message FOR EACH ROW EXECUTE FUNCTION src_test.f()"))).rejects.toThrow();
+    expect(await relations(w, "src_test")).toEqual([]);
+    expect(await schemaCode(w, "src_test")).toBe(0);
+  }));
+
+test("an app login reads only its declared sources' views", () =>
+  inDb(async (w) => {
+    await w.apply();
+    await w.apply(testDecl({ name: "other", views: [{ name: "v", select: "SELECT 1 AS x" }] }), "other");
+    await w.db.owner.pool.query("create role app_probe nologin");
+    try {
+      await grantSourceReads(w.deps.admin(), w.ws, "app_probe", ["test"]);
+      const can = async (what: string) => (await w.db.owner.pool.query(`select has_table_privilege('app_probe', $1, 'select') as ok`, [what])).rows[0].ok;
+      expect(await can("src_test.messages")).toBe(true);
+      expect(await can("src_test.message")).toBe(false);
+      expect(await can("src_other.v")).toBe(false);
+      await grantSourceReads(w.deps.admin(), w.ws, "app_probe", ["other"]);
+      expect(await can("src_test.messages")).toBe(false);
+      expect(await can("src_other.v")).toBe(true);
+      const usage = await w.db.owner.pool.query("select has_schema_privilege('app_probe', 'src_test', 'usage') as ok");
+      expect(usage.rows[0].ok).toBe(false);
+      // A view the current declaration dropped stays in the schema but is granted to no app.
+      await w.apply(testDecl({ views: [] }));
+      await grantSourceReads(w.deps.admin(), w.ws, "app_probe", ["test"]);
+      expect(await can("src_test.messages")).toBe(false);
+    } finally {
+      await w.db.owner.pool.query("drop owned by app_probe; drop role app_probe");
+    }
+  }));
+

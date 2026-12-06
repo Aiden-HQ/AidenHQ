@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { loadConfig } from "../src/config/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor, type Authority, type UserId } from "../src/kinds/index.ts";
-import { startCore } from "../src/runtime/index.ts";
-import type { Tx } from "../src/store/index.ts";
+import { startCore, type Billing } from "../src/runtime/index.ts";
+import type { Store, Tx } from "../src/store/index.ts";
 import type { AttemptRef } from "../src/kinds/index.ts";
 import type { Limits } from "../src/policy/index.ts";
 import type { ModuleHostOpts } from "../src/modhost/index.ts";
@@ -26,7 +26,11 @@ type WorldOpts = {
   limits?: Limits;
   gate?: SendGate;
   failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>;
+  // The agent loop instead of scripted bodies.
+  loop?: (x: { store: Store; billing: Billing }) => { body: AttemptBody; failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>; review?: ReviewHook };
+  leaseSeconds?: number;
   modules?: Omit<ModuleHostOpts, "ws">;
+  sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
   http?: { port: number };
 };
 export async function world(o: WorldOpts = {}) {
@@ -49,7 +53,8 @@ export async function world(o: WorldOpts = {}) {
     secret: () => "test-secret-0123456789-0123456789-0123456789",
     now: () => new Date(Date.now() + clock.offsetMs),
     attests: o.attests ?? ((c) => c === "attesting"),
-    leaseSeconds: 30,
+    leaseSeconds: o.leaseSeconds ?? 30,
+    ...(o.loop ? { loop: o.loop } : {}),
     retry: { attempts: o.attempts ?? 2, baseSeconds: 0 },
     ...(o.replyExpiryMs ? { replyExpiryMs: o.replyExpiryMs } : {}),
     limits: () => o.limits ?? { dayUsd: 100, monthUsd: 1000 },
@@ -60,6 +65,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.tools ? { tools: o.tools } : {}),
     ...(o.systemTools ? { systemTools: o.systemTools } : {}),
     ...(o.modules ? { modules: { ...o.modules, ws } } : {}),
+    ...(o.sources ? { sources: { ...o.sources, ws } } : {}),
     ...(o.http ? { http: o.http } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
