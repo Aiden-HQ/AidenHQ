@@ -1,5 +1,5 @@
 // An export nothing else in the repo mentions is dead: drop the `export` keyword when its file uses the name, delete the symbol
-// when not. The SDK (kernel/sdk/src) is the public surface third-party modules import, so an unused SDK export only warns.
+// when not. The SDKs (kernel/sdk/src, core/sdk/src) are the public surface third-party modules import, so an unused SDK export only warns.
 // A mention is the name as a whole word in another tracked code or manifest file (tests and bin/ scripts count) that does not
 // declare it itself, so the byte-identical shared copies (scripts/sync-shared.ts) never vouch for each other.
 import { existsSync, readFileSync } from "node:fs";
@@ -53,7 +53,7 @@ for (const [file, src] of text) {
     for (const name of [first, ...same]) {
       if (DISTRO.has(`${file}:${name}`) || mentionedElsewhere(name, file)) continue;
       const split = [first, ...same].length > 1 && [first, ...same].some((n) => mentionedElsewhere(n, file)); // the keyword stays for a sibling
-      dead.push({ file, name, usedInFile: src.match(word(name))!.length > 1, sdk: file.startsWith("kernel/sdk/src/"), split });
+      dead.push({ file, name, usedInFile: src.match(word(name))!.length > 1, sdk: file.startsWith("kernel/sdk/src/") || file.startsWith("core/sdk/src/"), split });
     }
   }
 }
