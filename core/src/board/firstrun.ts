@@ -36,13 +36,18 @@ export async function issueSetupLink(store: Store, ws: WorkspaceId, o: { now?: D
          and not exists (select 1 from core.setup_tokens t where t.workspace_id = u.workspace_id and t.pending_user = u.id and t.recovery)`,
       [ws],
     );
+    // A recovery link replaced by a plain one stays a recovery link for the same account: the account's state is not forgotten.
+    const open = (await tx.query("select pending_user, email from core.setup_tokens where workspace_id = $1 and consumed_at is null and recovery limit 1", [ws])).rows[0];
+    if (open && o.pendingUser === undefined) {
+      o = { ...o, pendingUser: z.uuid().parse(open.pending_user) as UserId, ...(o.email === undefined && typeof open.email === "string" ? { email: open.email } : {}) };
+    }
     await tx.query("delete from core.setup_tokens where workspace_id = $1 and consumed_at is null", [ws]);
     await tx.query("insert into core.setup_tokens (workspace_id, hash, expires_at, email, pending_user, recovery) values ($1, $2, $3, $4, $5, $6)", [ws, hash, expiresAt, o.email?.toLowerCase() ?? null, o.pendingUser ?? null, o.pendingUser !== undefined]);
   });
   return { ...(raw === undefined ? {} : { path: `/setup?token=${raw}` }), expiresAt };
 }
 
-const TokenRow = z.object({ email: z.string().nullable(), pending_user: z.uuid().nullable(), expires_at: z.date(), consumed_at: z.date().nullable() });
+const TokenRow = z.object({ email: z.string().nullable(), pending_user: z.uuid().nullable(), recovery: z.boolean(), expires_at: z.date(), consumed_at: z.date().nullable() });
 type Token = z.infer<typeof TokenRow>;
 const OwnerRow = z.object({ id: z.uuid(), email: z.string(), enrolled: z.boolean() });
 
@@ -51,7 +56,9 @@ export type FirstRunDeps = {
   identity: Identity;
   ws: WorkspaceId;
   /** The vault, written in place (a container mounts each secret file, so a rename would leave it holding the old one). */
-  vault: { put(name: string, value: string): void };
+  vault: { put(name: string, value: string): void; get(name: string): string | undefined };
+  /** OpenRouter accepts this key (false only when it rejects it; an unreachable service passes, so an offline install can finish). */
+  verifyKey?(key: string): Promise<boolean>;
   now?(): Date;
   /** The Board's fresh sign-in admission (the committed login policy), asked again at finish; absent, none. */
   admit?(ws: WorkspaceId): Promise<Refusal | undefined>;
@@ -75,7 +82,7 @@ const bodyOf = async <S extends z.ZodType>(req: Request, schema: S): Promise<z.i
 };
 const Account = z.strictObject({ token: z.string().min(16).max(200), email: z.email(), name: z.string().trim().min(1).max(200), password: z.string().min(1).max(1_000) });
 const Totp = z.strictObject({ token: z.string().min(16).max(200), password: z.string().min(1).max(1_000) });
-const Finish = z.strictObject({ token: z.string().min(16).max(200), password: z.string().min(1).max(1_000), totp_code: z.string().regex(/^\d{6}$/), openrouter_key: z.string().trim().min(8).max(500) });
+const Finish = z.strictObject({ token: z.string().min(16).max(200), password: z.string().min(1).max(1_000), totp_code: z.string().regex(/^\d{6}$/), openrouter_key: z.string().trim().min(8).max(500).optional() });
 
 const USED = refuse("setup_link_used", "this setup link was already used or has expired: ask for a new one");
 const WRONG = refuse("invalid_credentials", "the email, password or code is wrong");
@@ -92,7 +99,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
     // A competing submission for the same token is refused at once instead of holding a pool connection while it waits.
     try {
       return await d.store.tx(async (tx) => {
-        const { rows } = await tx.query("select email, pending_user, expires_at, consumed_at from core.setup_tokens where workspace_id = $1 and hash = $2 for update nowait", [d.ws, h]);
+        const { rows } = await tx.query("select email, pending_user, recovery, expires_at, consumed_at from core.setup_tokens where workspace_id = $1 and hash = $2 for update nowait", [d.ws, h]);
         const t = rows[0] ? TokenRow.parse(rows[0]) : undefined;
         if (!t || t.consumed_at || t.expires_at.getTime() <= now().getTime()) return USED;
         return fn(tx, t, h);
@@ -132,6 +139,8 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
       if (!b) return json(400, { code: "invalid_input", why: "the input doesn't match" });
       const r = await withToken(b.token, async (tx, t, h) => {
         const email = b.email.toLowerCase();
+        // A recovery link presented to the running kernel lifts the account's sign-in lockout (the CLI's own counters are another process's).
+        if (t.recovery) d.identity.liftLockout(email);
         if (t.email && t.email !== email) return refuse("email_bound", `this setup link is for ${t.email}`);
         const o = await owner(tx);
         if (foreign(o, t) && !(o && t.pending_user === null && !o.enrolled)) return USED;
@@ -147,7 +156,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
           }
           return { enrolled: ok.enrolled };
         }
-        const made = await d.identity.signUpOwner(d.ws, { email, name: b.name, password: b.password });
+        const made = await d.identity.signUp(d.ws, { email, name: b.name, password: b.password }, "owner");
         if (typeof made !== "string") return made;
         d.after?.("signUpOwner");
         await tx.query("update core.setup_tokens set pending_user = $3 where workspace_id = $1 and hash = $2", [d.ws, h, made]);
@@ -194,11 +203,15 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
       const r = await withToken(b.token, async (tx, t, h) => {
         const o = await owner(tx);
         if (!o || o.id !== t.pending_user) return refuse("account_first", "make the account first");
+        if (t.recovery) d.identity.liftLockout(o.email);
+        // The model key: kept when the owner already has one (a recovery needs none), checked with OpenRouter before the code is spent.
+        if (b.openrouter_key === undefined && d.vault.get("openrouter_key") === undefined) return refuse("key_needed", "paste your OpenRouter key");
+        if (b.openrouter_key !== undefined && d.verifyKey && !(await d.verifyKey(b.openrouter_key))) return refuse("key_rejected", "OpenRouter rejected that key: check it and try again");
         // Sign-in first: it authenticates the caller, and its first success confirms the enrolment. A failure writes nothing.
         const s = await d.identity.signIn({ email: o.email, password: b.password, totp: b.totp_code }, d.admit);
         if ("kind" in s) return s.code === "rate_limited" || s.code === "oidc_only" ? s : WRONG;
         d.after?.("signIn");
-        d.vault.put("openrouter_key", b.openrouter_key);
+        if (b.openrouter_key !== undefined) d.vault.put("openrouter_key", b.openrouter_key);
         d.after?.("vault");
         await tx.query("update core.setup_tokens set consumed_at = now() where workspace_id = $1 and hash = $2", [d.ws, h]);
         cookie = s.cookie;

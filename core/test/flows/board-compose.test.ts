@@ -78,7 +78,7 @@ test("with the module host, 3a's sign-in routes and the Board answer on the same
 
 test("first run is mounted on the Board's listener: a setup link makes the owner, a session and the vault key", async () => {
   const vault = new Map<string, string>();
-  const w = await world({ board: { listen: { port: 0, hostname: "127.0.0.1" }, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault: { put: (n, v) => void vault.set(n, v) } }) } });
+  const w = await world({ board: { listen: { port: 0, hostname: "127.0.0.1" }, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault: { put: (n, v) => void vault.set(n, v), get: (n) => vault.get(n) } }) } });
   cleanups.push(() => w.close());
   const http = w.core.http;
   if (!http) throw new Error("the board option starts the listener");
@@ -95,4 +95,26 @@ test("first run is mounted on the Board's listener: a setup link makes the owner
   expect(vault.get("openrouter_key")).toBe("sk-or-test-key-0123456789");
   const cookie = done.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
   expect((await fetch(`${http.url}/api/session`, { headers: { cookie } })).status).toBe(200);
+});
+
+test("Ask Aiden starts a task for the chief of staff: the first message of a fresh install has somewhere to go", async () => {
+  const w = await world({ board: { listen: { port: 0, hostname: "127.0.0.1" } } });
+  cleanups.push(() => w.close());
+  const http = w.core.http;
+  if (!http) throw new Error("the board option starts the listener");
+  await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
+  if (typeof (await w.core.identity.signUp(w.ws, owner, "owner")) !== "string") throw new Error("sign-up failed");
+  const enrolled = await w.core.identity.enrollTotp(owner);
+  if (!("uri" in enrolled)) throw new Error(enrolled.why);
+  const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
+  const signed = await fetch(`${http.url}/api/sign-in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp }) });
+  const cookie = signed.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
+  const chat = (text: string) => fetch(`${http.url}/api/chats`, { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: JSON.stringify({ text }) });
+  expect((await chat("Note to self: renew the domain")).status).toBe(404);
+  await w.agent("chief-of-staff");
+  const ok = await chat("Note to self: renew the domain\nit lapses on the 12th");
+  expect(ok.status).toBe(200);
+  const { identifier } = (await ok.json()) as { identifier: string };
+  expect(identifier).toMatch(/^[A-Z]+-\d+$/);
+  expect((await w.q("select title, body from core.tasks where workspace_id = $1 order by number desc limit 1", [w.ws]))[0]).toMatchObject({ title: "Note to self: renew the domain", body: "Note to self: renew the domain\nit lapses on the 12th" });
 });

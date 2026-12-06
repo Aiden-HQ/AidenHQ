@@ -6,7 +6,7 @@ import { scheduleProblem } from "../settings/index.ts";
 import { assign, attach, authorityFor, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, skipStep, snooze, stop, type Plan, type W } from "../work/index.ts";
 import {
   Agents, AgentPage as AgentPageOut, Board, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
-  TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
+  NewChat, NewChatOut, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
 } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
 import { agentPageRest, attention, chatsOf, roster } from "./reads/agents.ts";
@@ -454,6 +454,25 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         if (!ctx.user) return noOwner;
         return (await store.tx((tx) => chatsOf(tx, ctx.ws, ctx.params.key ?? ""))) ?? notFound("agent");
       },
+    }),
+    route({
+      method: "POST",
+      path: "/api/chats",
+      auth: "session",
+      input: NewChat,
+      output: NewChatOut,
+      // Ask Aiden (or the named teammate): a new task for that agent, the owner's own words as its body; its answer is the thread.
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const { rows: found } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ctx.ws, ctx.input.agent ?? "chief-of-staff"]);
+          const agent = AgentId.safeParse(found[0]?.id);
+          if (!agent.success) return refuse("unknown_agent", "no such teammate");
+          const x = w(tx, ctx.ws);
+          const first = ctx.input.text.split("\n")[0] ?? ctx.input.text;
+          const id = await createTask(x, { title: first.length > 120 ? `${first.slice(0, 117)}...` : first, body: ctx.input.text, assignee: { agent: agent.data }, by: o.by, authority: await authorityFor(x, o.by) });
+          const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, id]);
+          return { identifier: identifier(Num.parse(rows[0]?.number)) };
+        }),
     }),
     route({
       method: "POST",

@@ -21,14 +21,14 @@ afterEach(async () => {
   w = undefined;
 });
 
-async function setup(o: { after?: FirstRunDeps["after"]; now?: () => Date } = {}) {
+async function setup(o: { after?: FirstRunDeps["after"]; now?: () => Date; verifyKey?: FirstRunDeps["verifyKey"] } = {}) {
   const db = await withDb();
   const ws = WorkspaceId.parse(crypto.randomUUID());
   await db.store.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
   const identity = createIdentity(db.store, (n) => `${n}-test-secret-0123456789abcdef0123456789`);
   const vault = new Map<string, string>();
   const puts: string[] = [];
-  const routes = firstRunRoutes({ store: db.store, identity, ws, vault: { put: (n, v) => (vault.set(n, v), puts.push(n)) }, ...(o.after ? { after: o.after } : {}), ...(o.now ? { now: o.now } : {}) });
+  const routes = firstRunRoutes({ store: db.store, identity, ws, vault: { put: (n, v) => (vault.set(n, v), puts.push(n)), get: (n) => vault.get(n) }, ...(o.verifyKey ? { verifyKey: o.verifyKey } : {}), ...(o.after ? { after: o.after } : {}), ...(o.now ? { now: o.now } : {}) });
   const call = async (method: string, path: string, body?: unknown) => {
     const r = routes.find((x) => x.method === method && x.path === path);
     if (!r || !isRaw(r)) throw new Error(`no route ${method} ${path}`);
@@ -44,7 +44,7 @@ async function setup(o: { after?: FirstRunDeps["after"]; now?: () => Date } = {}
   const owners = async () => (await db.owner.pool.query("select id, email, two_factor_enabled from core.users where workspace_id = $1", [ws])).rows;
   const account = (token: string, over: Record<string, unknown> = {}) => call("POST", "/v1/firstrun/account", { token, email: EMAIL, name: "Owner", password: PASSWORD, ...over });
   const totp = (token: string, password = PASSWORD) => call("POST", "/v1/firstrun/totp", { token, password });
-  const finish = (token: string, totp_code: string, over: Record<string, unknown> = {}) => call("POST", "/v1/firstrun/finish", { token, password: PASSWORD, totp_code, openrouter_key: KEY, ...over });
+  const finish = (token: string, totp_code: string, over: Record<string, unknown | undefined> = {}) => call("POST", "/v1/firstrun/finish", { token, password: PASSWORD, totp_code, openrouter_key: KEY, ...over });
   // The whole flow with a fresh code; returns the finish answer.
   const run = async (token: string) => {
     expect((await account(token)).status).toBe(200);
@@ -289,3 +289,31 @@ test("aidenhq setup-link starts over for an owner who never enrolled, and leaves
   expect(done.status).toBe(200);
   expect((await cli(w.db, ["reset", "nobody@example.com"])).code).not.toBe(0);
 }, 90_000);
+
+test("a key OpenRouter rejects keeps setup open and spends no code; a recovery keeps the key already stored", async () => {
+  w = await setup({ verifyKey: async (k) => k !== "sk-or-revoked-0123456789" });
+  const token = await w.link();
+  await w.account(token);
+  const t = await w.totp(token);
+  const bad = await w.finish(token, await code(String(t.body.uri)), { openrouter_key: "sk-or-revoked-0123456789" });
+  expect([bad.status, bad.body.code, bad.cookie]).toEqual([422, "key_rejected", null]);
+  expect(w.puts).toEqual([]);
+  // Nothing stored and none sent: a first run needs a key.
+  expect((await w.finish(token, await code(String(t.body.uri)), { openrouter_key: undefined })).body.code).toBe("key_needed");
+  expect((await w.finish(token, await code(String(t.body.uri)))).status).toBe(200);
+  // A recovery link: the owner re-enrols and finishes with no key typed; the stored one stays.
+  expect(await w.identity.resetAuthenticator(EMAIL)).toBe(true);
+  const user = (await w.owners())[0]?.id;
+  const l = await issueSetupLink(w.db.store, w.ws, { email: EMAIL, pendingUser: user });
+  const again = new URL(`http://x${l.path}`).searchParams.get("token") ?? "";
+  const t2 = await w.totp(again);
+  const done = await w.finish(again, await code(String(t2.body.uri)), { openrouter_key: undefined });
+  expect(done.status).toBe(200);
+  expect(w.vault.get("openrouter_key")).toBe(KEY);
+  // A plain link issued while the recovery one is open stays a recovery link for the same account: the owner is never deleted.
+  await w.identity.resetAuthenticator(EMAIL);
+  await issueSetupLink(w.db.store, w.ws, { email: EMAIL, pendingUser: user });
+  await w.link();
+  await w.link();
+  expect(await w.owners()).toHaveLength(1);
+}, 60_000);

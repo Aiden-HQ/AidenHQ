@@ -203,6 +203,12 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
 
     // An account's lost authenticator: its sessions end, its authenticator and backup codes go, and the sign-in lockout lifts. It
     // cannot sign in until it enrols again (a setup link bound to its email does that).
+    /** Lifts an account's sign-in lockout in this process (a recovery link presented to the running kernel does it, since a CLI's own
+     * instance cannot reach this one's counters). */
+    liftLockout(email: string): void {
+      fails.delete(email.toLowerCase());
+    },
+
     async resetAuthenticator(email: string): Promise<boolean> {
       const key = email.toLowerCase();
       const id = await store.tx(async (tx) => {
