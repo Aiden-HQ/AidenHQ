@@ -1,4 +1,4 @@
-import { parseManifest, toolsOf, type Manifest, type Tier } from "@aidenhq/core-sdk";
+import { parseManifest, toolsOf, type Connection, type Manifest, type Tier } from "@aidenhq/core-sdk";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -242,15 +242,7 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
         await tx.query("delete from core.grant_seeds where workspace_id = $1 and connection = $2", [ws, name]);
       }
       const tools = toolsOf(c);
-      for (const t of tools) {
-        // A `${settings.x}` review resolves through live settings (phase 5); until then it is the strictest, never weaker.
-        const review = t.review === "none" ? "none" : t.review === "ai" ? "ai" : "owner";
-        await tx.query(
-          `insert into core.tools (workspace_id, connection, tool, access, signs, review, sends) values ($1, $2, $3, $4, $5, $6, $7)
-           on conflict (workspace_id, connection, tool) do update set access = excluded.access, signs = excluded.signs, review = excluded.review, sends = excluded.sends`,
-          [ws, name, t.tool, t.access, t.signs, review, Object.hasOwn(c.sends, t.tool) ? JSON.stringify(c.sends[t.tool]) : null],
-        );
-      }
+      for (const t of tools) await upsertTool(tx, ws, name, c, t);
       await tx.query("delete from core.tools where workspace_id = $1 and connection = $2 and not (tool = any($3))", [ws, name, tools.map((t) => t.tool)]);
     }
     const stale = await tx.query("delete from core.connections where workspace_id = $1 and module = $2 and not (name = any($3)) returning name", [ws, m.name, names]);
@@ -258,6 +250,18 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     await loadDeclarations({ tx, ws, all: new Map([...o.all, [m.name, m]]), admitted: new Map([...o.admitted, [m.name, m]]), settled: o.settled }, m, o);
     return { ok: true };
   });
+}
+
+// One declared tool's row: its access, signing, review, send declaration and whether its results are fenced. The
+// description, input schema and drift are the catalog's (tools.ts), which a reload leaves as they are.
+async function upsertTool(tx: Tx, ws: WorkspaceId, connection: string, c: Connection, t: ReturnType<typeof toolsOf>[number]) {
+  // A `${settings.x}` review resolves through live settings (phase 5); until then it is the strictest, never weaker.
+  const review = t.review === "none" ? "none" : t.review === "ai" ? "ai" : "owner";
+  await tx.query(
+    `insert into core.tools (workspace_id, connection, tool, access, signs, review, sends, fenced) values ($1, $2, $3, $4, $5, $6, $7, $8)
+     on conflict (workspace_id, connection, tool) do update set access = excluded.access, signs = excluded.signs, review = excluded.review, sends = excluded.sends, fenced = excluded.fenced`,
+    [ws, connection, t.tool, t.access, t.signs, review, Object.hasOwn(c.sends, t.tool) ? JSON.stringify(c.sends[t.tool]) : null, c.returns === "untrusted"],
+  );
 }
 
 async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Tier; digest: string; why: string | null; later: Record<string, unknown> }) {

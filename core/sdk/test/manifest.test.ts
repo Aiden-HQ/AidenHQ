@@ -23,6 +23,11 @@ const errorsOf = (raw: unknown, tier: Tier = "official") => {
 };
 
 describe("manifest", () => {
+  test("a no-effect rejection names a status or an error, with the vendor's doc", () => {
+    expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ status: [400], error: "^chat not found", doc: "https://vendor.test/errors" }] }) } }))).toEqual([]);
+    expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ doc: "https://vendor.test/errors" }] }) } })).join()).toContain("give a status list, an error pattern or both");
+    expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ status: [400] }] }) } })).join()).toContain("no_effect.0.doc");
+  });
   test("a minimal manifest loads and collects later keys", () => {
     const r = parseManifest(base({ pages: { home: {} }, summon: true }), "official");
     expect(r.ok).toBe(true);

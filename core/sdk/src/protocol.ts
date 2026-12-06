@@ -50,6 +50,8 @@ export const Invoke = z.object({
   input: z.unknown(),
   ref: AttemptRef.optional(),
   bound: Bound.optional(),
+  // A write tool run by the kernel's executor, under the write's effect key.
+  execute: z.object({ effectKey: z.string().min(1).max(512) }).optional(),
 });
 export type Invoke = z.infer<typeof Invoke>;
 
@@ -80,7 +82,8 @@ export const Response = z.union([
 export type Response = z.infer<typeof Response>;
 
 // Error codes the kernel answers a host call with; a refusal never says more than which check failed.
-export const ERR = { refused: 1, failed: 2, timeout: 3, cancelled: 4, parse: -32700, method: -32601 } as const;
+// `none`: the module defines no handler for the op (an optional hook it may leave out).
+export const ERR = { refused: 1, failed: 2, timeout: 3, cancelled: 4, none: 5, parse: -32700, method: -32601 } as const;
 
 export const encode = (msg: unknown): string => `${JSON.stringify(msg)}\n`;
 

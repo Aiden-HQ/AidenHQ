@@ -112,6 +112,15 @@ const Connection = z
     tools: Tools,
     sends: z.record(z.string(), Send).default({}),
     channel: z.strictObject({ send: text, silent: z.boolean().optional() }).optional(),
+    // Vendor rejections documented to change nothing (with the vendor's doc link): only these, a 401 or 403, or a
+    // JSON-RPC parameter error make a write that reached the vendor `failed`; any other error after sending is `unknown`.
+    no_effect: z
+      .array(
+        z
+          .strictObject({ status: z.array(z.number().int().min(400).max(599)).optional(), error: Regex.optional(), doc: text })
+          .refine((n) => n.status !== undefined || n.error !== undefined, "give a status list, an error pattern or both"),
+      )
+      .optional(),
   })
   .superRefine((c, ctx) => {
     const { read, write, destructive, named = [], review = {} } = c.tools;
