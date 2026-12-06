@@ -74,7 +74,7 @@ const WriteRow = z.object({
   id: WriteId,
   task_id: TaskId.nullable(),
   agent_id: AgentId.nullable(),
-  origin: z.object({ kind: z.string(), request: z.object({ state: z.string().optional(), reviewReason: z.string().optional() }).loose().optional() }).loose().nullable(),
+  origin: z.object({ kind: z.string(), request: z.object({ plan: z.string().optional(), reviewReason: z.string().optional() }).loose().optional() }).loose().nullable(),
   attempt_id: z.string().nullable(),
   claimed_by: z.string().nullable(),
   connection: z.string(),
@@ -565,7 +565,7 @@ export function createWrites(d: WriteDeps) {
             const ok = await tx.query("select 1 from core.decisions where workspace_id = $1 and write_id = $2 and digest = $3 and state = 'approved'", [a.ws, id, w.digest]);
             if (!ok.rowCount) {
               const asked = await tx.query("select 1 from core.decisions where workspace_id = $1 and write_id = $2", [a.ws, id]);
-              const unreviewed = imported && w.origin?.request?.state === "review" && !asked.rowCount;
+              const unreviewed = imported && w.origin?.request?.plan === "review" && !asked.rowCount;
               if (!unreviewed) return refuse("not_approved", "the owner has not approved this write");
               return { kind: "review", ...(w.rules ?? { access: v.access, review: v.review, ...(v.rule ? { rule: v.rule } : {}), signs: v.signs }) };
             }

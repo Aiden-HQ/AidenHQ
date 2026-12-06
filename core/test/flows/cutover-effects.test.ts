@@ -141,9 +141,8 @@ describe("cutover effects", () => {
     // The ports rewrite the arguments, as a changed tool would; an account and an expiry differ in the other cases.
     const s = await setup({ ports: { prepare: async (_ref, c) => ({ args: { text: `${(c.args as { text: string }).text} (edited)` } }), read: async () => ({ kind: "failed", error: "none" }) } });
     rec(s, { id: "a", state: "approved", decided_by: "account:owner" });
-    rec(s, { id: "b", state: "approved", decided_by: "account:owner", created: ago(8) });
     await importObligations(s.ctx);
-    for (const id of ["a", "b"]) {
+    for (const id of ["a"]) {
       const w = await writeOf(s, id);
       const [dec] = await s.w.q("select state from core.decisions where write_id = $1", [w.id]);
       expect([id, w.state, dec.state]).toEqual([id, "awaiting_decision", "pending"]);
@@ -151,6 +150,13 @@ describe("cutover effects", () => {
     }
     await s.reopen();
     expect(s.calls).toEqual([]);
+  });
+
+  test("a card past its legacy week is not revived", async () => {
+    const s = await setup();
+    rec(s, { id: "old", state: "review", created: ago(9) });
+    await importObligations(s.ctx);
+    expect(await s.w.q("select 1 from core.writes where origin->>'legacy' = 'old'")).toEqual([]);
   });
 
   test("carried approval expires at the claim", async () => {
@@ -183,9 +189,12 @@ describe("cutover effects", () => {
     await importObligations(s.ctx);
     const [dec] = await s.w.q("select 1 from core.decisions where write_id = $1", [(await writeOf(s, "rv2")).id]);
     expect(dec).toBeUndefined();
-    expect((await writeOf(s, "rv2")).origin.request.state).toBe("approved");
+    expect((await writeOf(s, "rv2")).origin.request.plan).toBe("review");
+    await s.reopen();
+    // The AI reviews it (it approves in this world), and only then is it sent.
+    await until("sent after review", async () => (await writeOf(s, "rv2")).state === "delivered");
+    expect(s.calls).toHaveLength(1);
     expect((await writeOf(s, "gone")).state).toBe("unknown");
-    expect(s.calls).toEqual([]);
   });
 
   test("kernel records are never carried", async () => {

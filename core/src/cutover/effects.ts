@@ -130,6 +130,8 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
   // The deadline is the legacy store's: a week from the last decision, else from filing.
   const expires = new Date((r.decided_at ?? r.created_at).getTime() + TTL_MS);
   const now = ctx.now();
+  // A card past its week is one legacy could no longer act on (its sweep had not yet closed it): it is not revived.
+  if ((r.state === "review" || r.state === "owner" || r.state === "approved") && expires.getTime() <= now.getTime()) return void (await store.tx((tx) => drop(tx, "expired before the cutover")()));
   // History: a finished record keeps its place as a terminal write; no work, no decision.
   if (history) {
     if (r.updated_at.toISOString().slice(0, 10) < spendCutoff(now)) return void (counts.dropped["history older than the ledger window"] = (counts.dropped["history older than the ledger window"] ?? 0) + 1);
@@ -183,7 +185,7 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
       authority,
       state: plan === "delivery" ? "unknown" : plan === "resume" || plan === "review" ? "intent" : "awaiting_decision",
       ...(decision ? { decision } : {}),
-      legacyRequest: { kind: r.kind, ...(r.review ? { reviewReason: r.review } : {}), account: accountOf(r), decidedBy: r.decided_by, via: r.via, expiresAt: expires.toISOString(), state: r.state, carried: carries === undefined ? undefined : carries === true ? true : carries.why },
+      legacyRequest: { kind: r.kind, plan, ...(r.review ? { reviewReason: r.review } : {}), account: accountOf(r), decidedBy: r.decided_by, via: r.via, expiresAt: expires.toISOString(), state: r.state, carried: carries === undefined ? undefined : carries === true ? true : carries.why },
       at: r.created_at,
     });
     await obligation(tx, ws, { key, store: KERNEL, state: `records.${r.state}`, disposition: "imported", task: self, payload: { kind: "write", plan, write: id } });
