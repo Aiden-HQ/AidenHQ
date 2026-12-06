@@ -38,7 +38,7 @@ type Deps = {
   };
   /** `login: oidc` (oidc.ts): the provider signs the owner in; the password, authenticator and first-run routes answer 404. */
   oidc?: () => Oidc | undefined;
-  firstRun?: { ownerEmail: () => string | undefined; fields: () => SetupField[]; has: (secret: string) => boolean; save: (secret: string, value: string) => void };
+  firstRun?: { ownerEmail: () => string | undefined; ownerName?: () => string | undefined; fields: () => SetupField[]; has: (secret: string) => boolean; save: (secret: string, value: string) => void };
   ownerMessage: (b: { text?: unknown; task?: unknown }) => Promise<{ task: { identifier: string } }>;
   owner: Api;
   hosts: () => string[];
@@ -192,7 +192,7 @@ export function createAdmin(d: Deps) {
     const fixed = fr.ownerEmail();
     return doc("Create your account", `${hd("Create your account", "You will be the owner of this AidenHQ. Setup takes a few minutes.")}${msg}${form("/setup", `<input type="hidden" name="token" value="${esc(token)}">
 <label class="f"><span class="l">Email</span><input name="email" type="email" autocomplete="username" maxlength="200" required value="${esc(fixed ?? v.email ?? "")}"${fixed ? ` readonly aria-describedby="email-h"><span class="h" id="email-h">Set when AidenHQ was installed.</span>` : ">"}</label>
-<label class="f"><span class="l">Name <em>optional</em></span><input name="name" maxlength="100" autocomplete="name" placeholder="What should your agents call you?" value="${esc(v.name ?? "")}"></label>
+<label class="f"><span class="l">Name <em>optional</em></span><input name="name" maxlength="100" autocomplete="name" placeholder="What should your agents call you?" value="${esc(v.name ?? fr.ownerName?.() ?? "")}"></label>
 <label class="f"><span class="l">Password</span><input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required><span class="h">At least 12 characters.</span></label>
 <button class="btn primary block" data-pending="Creating account…">Create account</button>`, null, "card form")}<p class="foot">Next: an authenticator app, then your Home.</p>`, null, { step: 1 });
   };
