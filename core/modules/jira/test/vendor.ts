@@ -49,8 +49,11 @@ export function jiraVendor(now: () => Date, pageSize = 2) {
   };
   const minutesOf = (text: string, re: RegExp) => Number(re.exec(text)?.[1]);
   return {
+    // Tools called without the site's cloudId (Atlassian's tools all take it).
+    cloudless: new Array<string>(),
     answer(tool: string, args: Obj): unknown {
       const t = now().getTime();
+      if (tool !== "getAccessibleAtlassianResources" && args.cloudId !== "cloud-1") this.cloudless.push(tool);
       switch (tool) {
         case "searchJiraIssuesUsingJql": {
           const jql = String(args.jql);
@@ -67,6 +70,8 @@ export function jiraVendor(now: () => Date, pageSize = 2) {
           const p = page(list, args.nextPageToken);
           return { issues: p.got, isLast: p.last, ...(p.last ? {} : { nextPageToken: p.next }) };
         }
+        case "getAccessibleAtlassianResources":
+          return [{ id: "other-cloud", url: "https://other.atlassian.net" }, { id: "cloud-1", url: "https://acme.atlassian.net", name: "Acme" }];
         case "getJiraUser":
           return { data: args.accountId === "a2" ? { accountId: "a2", emailAddress: "bo@x" } : { accountId: String(args.accountId) } };
         case "listJiraBoards":

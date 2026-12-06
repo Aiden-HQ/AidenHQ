@@ -80,3 +80,19 @@ test("the changelog queue reads an issue whose updated moved, once", () =>
     await w.advance(20 * MIN);
     expect([reads("BULK-1"), reads("BULK-2")]).toEqual([2, 1]);
   }), 120_000);
+
+test("every call carries the configured site's cloudId, found once a scope", () =>
+  withWorld(suite, async (w, v) => {
+    await suite.play(w, v);
+    expect(v.cloudless).toEqual([]);
+    expect(w.requests.filter((r) => r.tool === "getAccessibleAtlassianResources").length).toBe((await w.scopes()).filter((x) => x.state !== "retired").length);
+  }), 120_000);
+
+test("a site the account cannot reach fails loudly", () =>
+  withWorld({ ...suite, settings: { ...suite.settings, jira_url: "https://nowhere.atlassian.net" } }, async (w) => {
+    await w.connect();
+    await w.advance(0, { failures: true }).catch(() => undefined);
+    await Bun.sleep(300);
+    expect((await w.scopes()).find((s) => s.scope === "issues")?.last_error).toContain("can't reach https://nowhere.atlassian.net");
+    expect(await w.rows("issue")).toEqual([]);
+  }), 120_000);
