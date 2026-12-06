@@ -14,6 +14,7 @@ export type GitCache = {
 };
 
 export const SHA = /^[0-9a-f]{40}$/;
+const GIT_MS = 10 * 60_000;
 const ASKPASS = `#!/bin/sh\ncase "$1" in Username*) echo x-access-token ;; *) printf '%s\\n' "$AIDENHQ_GIT_TOKEN" ;; esac\n`;
 
 export function gitCache(dir: string, codeHost: CodeHost): GitCache {
@@ -45,7 +46,8 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     AIDENHQ_GIT_TOKEN: token,
   });
   const git = async (repo: string, args: string[], token?: string): Promise<{ code: number; out: Buffer; err: string }> => {
-    const p = Bun.spawn(["git", "--git-dir", pathOf(repo), "-c", "credential.helper=", ...args], { stdout: "pipe", stderr: "pipe", env: env(token) });
+    // A stalled remote is killed at the deadline, so one stall never holds the repo's queue.
+    const p = Bun.spawn(["git", "--git-dir", pathOf(repo), "-c", "credential.helper=", ...args], { stdout: "pipe", stderr: "pipe", env: env(token), timeout: GIT_MS, killSignal: "SIGKILL" });
     const [out, err, code] = await Promise.all([new Response(p.stdout).arrayBuffer(), new Response(p.stderr).text(), p.exited]);
     return { code, out: Buffer.from(out), err };
   };
@@ -63,7 +65,7 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         mkdirSync(pathOf(repo), { recursive: true, mode: 0o700 });
         await ok(repo, ["init", "-q", "--bare"]);
         const defaultBranch = await codeHost.defaultBranch(repo);
-        if (!/^[\w./-]{1,200}$/.test(defaultBranch) || defaultBranch.includes("..")) throw new Error(`${repo}'s default branch has a name git refuses`);
+        if (defaultBranch.startsWith("-") || (await git(repo, ["check-ref-format", `refs/heads/${defaultBranch}`])).code !== 0) throw new Error(`${repo}'s default branch has a name git refuses`);
         const { token } = await codeHost.token(repo, "read");
         await ok(repo, ["fetch", "-q", "--prune", "--no-tags", "--", codeHost.remote(repo), "+refs/heads/*:refs/heads/*"], token);
         await ok(repo, ["symbolic-ref", "HEAD", `refs/heads/${defaultBranch}`]);
@@ -78,11 +80,18 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         const all = [...refs, ...extra.map((s) => `refs/aidenhq/base/${s}`)];
         let exclude: string[] = [];
         if (o.have && SHA.test(o.have) && (await has(repo, o.have))) {
-          // git refuses an empty bundle: when the box already holds everything, the bundle carries its tip again, else
-          // (the box is ahead of every ref) the whole history.
+          // git leaves out a ref with nothing new past the exclusion, so an exclusion is used only when every ref keeps a
+          // commit: first the box's commit, then its parents (a ref at the box's tip travels again), else the whole history.
           const parents = (await ok(repo, ["rev-list", "--parents", "-n", "1", o.have])).split(" ").slice(1);
           for (const ex of [[`^${o.have}`], parents.map((p) => `^${p}`)]) {
-            if (ex.length && Number(await ok(repo, ["rev-list", "--count", ...all, ...ex])) > 0) {
+            if (!ex.length) continue;
+            let keeps = true;
+            for (const r of all) {
+              if (!keeps || Number(await ok(repo, ["rev-list", "--count", r, ...ex])) > 0) continue;
+              // An extra commit the box already holds needs no ref of its own.
+              keeps = !refs.includes(r) && (await git(repo, ["merge-base", "--is-ancestor", r, o.have])).code === 0;
+            }
+            if (keeps) {
               exclude = ex;
               break;
             }

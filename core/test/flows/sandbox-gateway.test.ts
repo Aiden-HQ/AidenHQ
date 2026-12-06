@@ -8,6 +8,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { LAUNCHER_HEADER, type SessionSpec } from "../../launcher/protocol.ts";
 import { startHttp, type Http } from "../../src/http/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
+import { resultText } from "../../src/loop/index.ts";
 import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
 import { ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope } from "../../src/policy/index.ts";
@@ -52,7 +53,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; listed?: (repo: string) => boolean; reads?: (ref: AttemptRef, c: ToolCall) => unknown } = {}) {
+async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; listed?: (repo: string) => boolean; reads?: (ref: AttemptRef, c: ToolCall) => unknown; upstream?: string } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -119,8 +120,9 @@ async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; list
     codeHost,
     git: gitCache(dir, codeHost),
     listed: o.listed ?? (() => true),
+    render: resultText,
     tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: o.reads?.(r, c) ?? { ok: c.tool } }) }, () => limits),
-    gateway: { limits: () => limits, price: (m) => (m === MODEL ? PRICE : "unlisted"), openrouterKey: () => "or-key", upstream: or.url, trueUp: async () => 0.25 },
+    gateway: { limits: () => limits, price: (m) => (m === MODEL ? PRICE : "unlisted"), openrouterKey: () => "or-key", upstream: o.upstream ?? or.url, trueUp: async () => 0.25 },
     wake: () => void woken++,
   }))
     http.route(r.method, r.pattern, r.handler, r);
@@ -191,6 +193,33 @@ test("gateway forces ZDR and the model list", async () => {
   await until("three calls settled", async () => (await w.children()).filter((c) => c.status === "settled").length === 3);
 });
 
+test("every call is bounded by what it reserved", async () => {
+  const w = await world();
+  // No bound asked: the model's ceiling is written into the body. Chat's two spellings become one.
+  w.or.reply({ status: 200, body: JSON.stringify({ id: "gen-j1", object: "response", usage: { input_tokens: 2, output_tokens: 1, cost: 0.001 } }), headers: { "content-type": "application/json" } });
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "a" })).text();
+  expect(w.or.requests[0]?.body["max_output_tokens"]).toBe(PRICE.output);
+  w.or.reply({ status: 200, body: JSON.stringify({ id: "gen-j2", object: "chat.completion", usage: { prompt_tokens: 2, completion_tokens: 1, cost: 0.002 } }) });
+  await (await w.post("/api/v1/chat/completions", { model: MODEL, messages: [], max_completion_tokens: 100, max_output_tokens: 5 })).text();
+  expect(w.or.requests[1]?.body["max_tokens"]).toBe(100);
+  expect(w.or.requests[1]?.body["max_completion_tokens"]).toBeUndefined();
+  // A whole Messages answer is settled from its own usage.
+  w.or.reply({ status: 200, body: JSON.stringify({ id: "gen-j3", type: "message", usage: { input_tokens: 2, output_tokens: 1, cost: 0.003 } }) });
+  await (await w.post("/api/v1/messages", { model: MODEL, messages: [], max_tokens: 99999 })).text();
+  expect(w.or.requests[2]?.body["max_tokens"]).toBe(PRICE.output);
+  // A vendor's own tool is billed outside the reservation, on every route.
+  for (const [route, tool] of [["responses", { type: "web_search" }], ["chat/completions", { type: "web_search" }]] as const) {
+    expect((await w.post(`/api/v1/${route}`, { model: MODEL, input: "a", messages: [], tools: [tool] })).status).toBe(403);
+  }
+  expect((await w.post("/api/v1/chat/completions", { model: MODEL, messages: [], web_search_options: {} })).status).toBe(200);
+  expect(w.or.requests[3]?.body["web_search_options"]).toBeUndefined();
+  const kids = await until("the whole answers settled", async () => {
+    const k = await w.children();
+    return k.slice(0, 3).every((c) => c.status === "settled") && k.length >= 3 ? k : undefined;
+  });
+  expect(kids.slice(0, 3).map((k) => k.cost)).toEqual([0.001, 0.002, 0.003]);
+});
+
 test("harness spend is charged to the parent's envelope", async () => {
   const w = await world();
   for (const n of [1, 2]) {
@@ -218,12 +247,35 @@ test("harness spend is charged to the parent's envelope", async () => {
 });
 
 test("a box hang-up still settles", async () => {
-  const w = await world();
-  w.or.reply({ ...sse({ type: "response.created", response: { id: "gen-h1" } }, { type: "response.output_text.delta", delta: "x" }, { type: "response.completed", response: { id: "gen-h1", usage: { input_tokens: 1, output_tokens: 1, cost: 0.07 } } }), firstEventMs: 300 });
+  // An upstream that sends its first event, then holds the rest until the test releases it.
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  const enc = new TextEncoder();
+  const up = Bun.serve({
+    port: 0,
+    idleTimeout: 0,
+    fetch: () =>
+      new Response(
+        new ReadableStream({
+          async start(c) {
+            c.enqueue(enc.encode(`data: ${JSON.stringify({ type: "response.created", response: { id: "gen-h1" } })}\n\n`));
+            await held;
+            c.enqueue(enc.encode(`data: ${JSON.stringify({ type: "response.completed", response: { id: "gen-h1", usage: { input_tokens: 1, output_tokens: 1, cost: 0.07 } } })}\n\n`));
+            c.close();
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+  });
+  cleanup.push(() => up.stop(true));
+  const w = await world({ upstream: `http://127.0.0.1:${up.port}` });
   const ac = new AbortController();
   const r = await fetch(`${w.http.url}/sandbox/api/v1/responses`, { method: "POST", headers: { ...w.headers(), "content-type": "application/json" }, body: JSON.stringify({ model: MODEL, input: "a", stream: true }), signal: ac.signal });
-  expect(r.status).toBe(200);
+  await r.body?.getReader().read();
   ac.abort();
+  await Bun.sleep(100);
+  expect((await w.children())[0]).toMatchObject({ status: "reserved", generation_id: "gen-h1" });
+  release();
   const kid = await until("the cut call settled", async () => (await w.children()).find((c) => c.status === "settled"));
   expect(kid.cost).toBeCloseTo(0.07, 6);
 });
@@ -309,6 +361,13 @@ test("bundles serve only the session's repos", async () => {
   await Bun.write(join(box, "tip.bundle"), tip);
   await sh(join(box, "repo"), "git", "fetch", "-q", join(box, "tip.bundle"), "+refs/heads/*:refs/remotes/kernel/*");
 
+  // The box holds the session branch's tip while main moved on: the bundle still carries the branch.
+  await sh(join(dir, "acme", "app.git"), "git", "update-ref", "refs/heads/aidenhq/t1", shas[1] ?? "");
+  const kept = await get(`acme/app/bundle?have=${shas[1]}`);
+  await Bun.write(join(box, "kept.bundle"), kept);
+  await sh(join(box, "repo"), "git", "fetch", "-q", join(box, "kept.bundle"), "+refs/heads/*:refs/remotes/kernel/*");
+  expect(await sh(join(box, "repo"), "git", "rev-parse", "refs/remotes/kernel/aidenhq/t1")).toBe(shas[1] ?? "");
+
   // A base off the default branch travels under its own ref, so the box can check it out.
   const bare = join(dir, "acme", "app.git");
   const side = await sh(bare, "git", "commit-tree", `${shas[2]}^{tree}`, "-p", shas[2] ?? "", "-m", "side");
@@ -357,11 +416,14 @@ test("read tools only, and none when untrusted", async () => {
       await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4)", [w.ws, w.agent, conn, tool]);
     }
   });
+  await w.db.owner.tx((tx) => tx.query("update core.tools set fenced = true where tool = 'pr_read'"));
   const client = await w.mcp();
   expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["gh__pr_read"]);
   const ok = await client.callTool({ name: "gh__pr_read", arguments: { n: 1 } });
   expect(ok.isError).toBeFalsy();
+  // A fenced tool's result reads to the harness as it would to the agent: marked as data.
   expect(JSON.stringify(ok.content)).toContain("pr_read");
+  expect(JSON.stringify(ok.content)).toContain("<untrusted-data");
   // The call acts as the attempt that holds the work item now.
   expect(w.reads[0]?.ref.attempt).toBe(AttemptId.parse("run-1"));
   for (const name of ["gh__pr_comment", "core__code_session", "code__push"]) {

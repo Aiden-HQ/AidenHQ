@@ -64,10 +64,11 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
   };
   const installation = async (repo: string): Promise<number | null> => {
     const [owner, name] = repoParts(repo);
-    const k = repo.toLowerCase();
+    // Keyed by the App too, so a replaced App takes effect without a restart.
+    const c = creds();
+    const k = `${c.id}:${repo.toLowerCase()}`;
     const hit = installs.get(k);
     if (hit && now() - hit.at < LOOKUP_MS) return hit.id;
-    const c = creds();
     const r = await call("GET", `/repos/${owner}/${name}/installation`, appJwt(c.id, c.key, now()));
     if (r.status !== 200 && r.status !== 404) throw new Error(`the GitHub App could not look up ${repo}'s installation (GitHub said ${r.status})`);
     const id = r.status === 200 ? Installation.parse(r.json).id : null;
@@ -76,7 +77,7 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
   };
   const token = async (repo: string, access: "read" | "write") => {
     const [, name] = repoParts(repo);
-    const k = `${repo.toLowerCase()}:${access}`;
+    const k = `${creds().id}:${repo.toLowerCase()}:${access}`;
     const hit = tokens.get(k);
     if (hit && hit.expiresAt.getTime() - now() > TOKEN_SLACK_MS) return hit;
     const id = await installation(repo);
@@ -124,7 +125,11 @@ export function localCodeHost(dir: string): CodeHost {
         return false;
       }
     },
-    defaultBranch: async (repo) => (await git(repo, ["symbolic-ref", "--short", "HEAD"])) || "main",
+    async defaultBranch(repo) {
+      const head = await git(repo, ["symbolic-ref", "HEAD"]);
+      if (!head.startsWith("refs/heads/")) throw new Error(`${repo}'s HEAD names no branch`);
+      return head.slice("refs/heads/".length);
+    },
     token: async () => ({ token: "", expiresAt: new Date(8.64e15) }),
     remote: path,
   };

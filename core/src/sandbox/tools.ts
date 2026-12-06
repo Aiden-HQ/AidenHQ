@@ -11,7 +11,10 @@ import type { SandboxCaller } from "./token.ts";
 // A box's read tools: the parent agent's granted reads, offered over MCP at `/mcp`. There are no write tools by
 // construction: the list keeps only `access = 'read'` and never the core connections, so a box can never start a session.
 
-export type ReadTool = { name: string; connection: string; tool: string; description: string; inputSchema: Record<string, unknown> };
+export type ReadTool = { name: string; connection: string; tool: string; description: string; inputSchema: Record<string, unknown>; fenced: boolean };
+// How a result reads to a model: the loop's own rendering (capped, fenced when the tool's output is untrusted), bound by
+// the runtime, so a harness reads a granted tool's result exactly as the agent would. [R:core.fence-untrusted]
+export type RenderResult = (r: ToolResult, tool: Pick<ReadTool, "connection" | "tool" | "fenced">) => string;
 export type ReadTools = {
   list(ref: AttemptRef): Promise<ReadTool[]>;
   call(ref: AttemptRef, connection: string, tool: string, args: unknown): Promise<ToolResult>;
@@ -20,7 +23,7 @@ export type ReadTools = {
 const NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 // The connections a box never reaches: the agent's own core tools and the coding tool itself.
 const CORE = ["core", "code"];
-const Row = z.object({ connection: z.string(), tool: z.string(), description: z.string().nullable(), input_schema: z.unknown() });
+const Row = z.object({ connection: z.string(), tool: z.string(), description: z.string().nullable(), input_schema: z.unknown(), fenced: z.boolean() });
 const lockTask = (tx: Tx, ref: AttemptRef) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
 
 // A thin adapter over the module host's read port: listed from the grants as the loop lists them, and each call
@@ -29,7 +32,7 @@ export function readTools(store: Store, ports: Pick<ToolPorts, "read">, limits: 
   const list = (ref: AttemptRef) =>
     store.tx(async (tx) => {
       const { rows } = await tx.query(
-        `select t.connection, t.tool, t.description, t.input_schema from core.grants g
+        `select t.connection, t.tool, t.description, t.input_schema, t.fenced from core.grants g
          join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
          left join core.connections c on c.workspace_id = g.workspace_id and c.name = g.connection
          where g.workspace_id = $1 and g.agent_id = $2 and t.access = 'read' and t.drift is null and not (t.connection = any($3))
@@ -45,7 +48,7 @@ export function readTools(store: Store, ports: Pick<ToolPorts, "read">, limits: 
         if (!NAME.test(name) || (scope !== null && !scope.includes(`${t.connection}.${t.tool}`))) return [];
         const schema = t.input_schema;
         const inputSchema = typeof schema === "object" && schema !== null && !Array.isArray(schema) ? Object.fromEntries(Object.entries(schema)) : { type: "object" };
-        return [{ name, connection: t.connection, tool: t.tool, description: t.description ?? "", inputSchema }];
+        return [{ name, connection: t.connection, tool: t.tool, description: t.description ?? "", inputSchema, fenced: t.fenced }];
       });
     });
   return {
@@ -64,26 +67,11 @@ export function readTools(store: Store, ports: Pick<ToolPorts, "read">, limits: 
   };
 }
 
-const text = (r: ToolResult) => {
-  switch (r.kind) {
-    case "ok":
-      return { content: [{ type: "text", text: typeof r.result === "string" ? r.result : JSON.stringify(r.result) }] };
-    case "refused":
-      return { content: [{ type: "text", text: `refused: ${r.code}: ${r.why}` }], isError: true };
-    case "failed":
-      return { content: [{ type: "text", text: `failed: ${r.error}` }], isError: true };
-    case "unknown":
-      return { content: [{ type: "text", text: "the call's outcome is unknown" }], isError: true };
-    default: {
-      const never: never = r;
-      return never;
-    }
-  }
-};
-
 // One stateless MCP server per request, so every call re-reads the caller: a token that died, a task marked untrusted
-// since the last call, or a grant withdrawn all hold at once.
-export async function serveMcp(caller: SandboxCaller, req: Request, tools: ReadTools): Promise<Response> {
+// since the last call, or a grant withdrawn all hold at once. `trusted` reads the caller again after a read, so a mark
+// that commits while the read runs withholds its result.
+export async function serveMcp(caller: SandboxCaller, req: Request, o: { tools: ReadTools; render: RenderResult; trusted(): Promise<boolean> }): Promise<Response> {
+  const tools = o.tools;
   if (caller.kind !== "session") return new Response("forbidden", { status: 403 });
   const ref = caller.ref;
   // The work item's successor has not claimed it yet: the harness retries.
@@ -94,7 +82,9 @@ export async function serveMcp(caller: SandboxCaller, req: Request, tools: ReadT
   server.setRequestHandler(CallToolRequestSchema, async (r) => {
     const t = listed.find((x) => x.name === r.params.name);
     if (!t) return { content: [{ type: "text", text: `unknown tool ${r.params.name.slice(0, 80)}` }], isError: true };
-    return text(await tools.call(ref, t.connection, t.tool, r.params.arguments ?? {}));
+    const out = await tools.call(ref, t.connection, t.tool, r.params.arguments ?? {});
+    if (!(await o.trusted())) return { content: [{ type: "text", text: `unknown tool ${t.name}` }], isError: true };
+    return { content: [{ type: "text", text: o.render(out, t) }], ...(out.kind === "ok" ? {} : { isError: true }) };
   });
   const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
   await server.connect(transport);

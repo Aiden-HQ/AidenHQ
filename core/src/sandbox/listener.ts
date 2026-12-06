@@ -6,7 +6,7 @@ import { repoScope, type CodeHost } from "./codehost.ts";
 import { forwardModel, modelList, type GatewayDeps, type ModelRoute } from "./gateway.ts";
 import { SHA, type GitCache } from "./git.ts";
 import { verifySandboxToken, type SandboxCaller } from "./token.ts";
-import { serveMcp, type ReadTools } from "./tools.ts";
+import { serveMcp, type ReadTools, type RenderResult } from "./tools.ts";
 
 // The kernel's side of the box route, mounted under `/sandbox/` on the one kernel listener. Every request must come
 // through the launcher (its key in `x-aidenhq-launcher`, else 403); every box route then verifies the box's sandbox
@@ -28,6 +28,7 @@ export type SandboxDeps = {
   // for the Maintainer or Ship; never the instance repo). Default deny.
   listed(repo: string): boolean;
   tools: ReadTools;
+  render: RenderResult;
   gateway: Omit<GatewayDeps, "store">;
   // Wakes the reconciler (a launcher's exit hint).
   wake(): void;
@@ -126,7 +127,16 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     return new Response(body, { headers: { "content-type": "application/octet-stream" } });
   });
 
-  const mcp = box(async (who, req) => serveMcp(who.c, req, d.tools));
+  const mcp = box(async (who, req) =>
+    serveMcp(who.c, req, {
+      tools: d.tools,
+      render: d.render,
+      trusted: async () => {
+        const again = await caller(req);
+        return Boolean(again && !again.c.untrusted);
+      },
+    }),
+  );
 
   return [
     ...models,
@@ -138,8 +148,10 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
         return s ? modelList(s.spec.models, d.gateway.price) : status(403, "forbidden");
       }),
     },
-    { method: "POST", pattern: "/sandbox/mcp", maxBody: MCP_MAX, handler: mcp },
-    { method: "GET", pattern: "/sandbox/mcp", handler: mcp },
+    // A read may run up to its connection's timeout before the answer's first byte.
+    { method: "POST", pattern: "/sandbox/mcp", maxBody: MCP_MAX, stream: true, handler: mcp },
+    // A stateless server has no stream to offer: 405 tells a client not to reconnect for one.
+    { method: "GET", pattern: "/sandbox/mcp", handler: box(async () => new Response("this server answers POST only", { status: 405, headers: { allow: "POST" } })) },
     { method: "GET", pattern: "/sandbox/git/:owner/:repo/bundle", stream: true, handler: bundle },
     {
       method: "POST",
