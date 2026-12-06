@@ -37,6 +37,18 @@ const Verdict = z.discriminatedUnion("decision", [
   z.object({ decision: z.literal("escalate"), reason_code: z.literal("private_disclosure"), ...base }),
 ]);
 
+// The newest whole blocks that fit: a block is a label and its fence, never cut apart.
+function newest(blocks: string[], max: number): string {
+  const kept: string[] = [];
+  let size = 0;
+  for (const b of [...blocks].reverse()) {
+    if (size + b.length + 2 > max) break;
+    kept.unshift(b);
+    size += b.length + 2;
+  }
+  return kept.join("\n\n");
+}
+
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 /** The model's answer as a verdict, or undefined when it is not one JSON object of the verdict's shape. */
 function verdictOf(text: string): z.infer<typeof Verdict> | undefined {
@@ -75,9 +87,17 @@ const inputLine = (n: Input) => {
   return line(`New input from ${who(n.sender, n.authority)}`, said.success ? said.data.body : JSON.stringify(n.body));
 };
 
-// The task's latest comments, oldest first: the request a confirmation in the new input refers to.
-async function thread(store: Store, ws: WorkspaceId, task: string): Promise<string[]> {
-  const { rows } = await store.tx((tx) => tx.query(`select author, authority, body from core.comments where workspace_id = $1 and task_id = $2 order by at desc, id desc limit ${THREAD_LINES}`, [ws, task]));
+// The task's latest comments up to when the write was recorded, oldest first: the request a confirmation in the new
+// input refers to. Bounded by the write's own time, so a rerun of the review sees exactly what the first try saw.
+async function thread(store: Store, ws: WorkspaceId, task: string, write: string): Promise<string[]> {
+  const { rows } = await store.tx((tx) =>
+    tx.query(
+      `select author, authority, body from core.comments where workspace_id = $1 and task_id = $2
+         and at <= (select created_at from core.writes where workspace_id = $1 and id = $3)
+       order by at desc, id desc limit ${THREAD_LINES}`,
+      [ws, task, write],
+    ),
+  );
   return rows
     .map((r) => z.object({ author: Actor, authority: z.enum(["owner", "external"]), body: z.string() }).parse(r))
     .reverse()
@@ -114,7 +134,7 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
       `## The write's arguments\n\n${fence(payload, "tool_call")}`,
       `## The task\n\n${fence(taskText(t.title, t.body), "TASK")}`,
       ...(t.ptitle !== null ? [`## The task it is part of\n\n${fence(taskText(t.ptitle, t.pbody ?? ""), "PARENT")}`] : []),
-      `## The task's comments and the run's new input\n\n${[...(await thread(d.store, ref.ws, t.id)), ...r.inputs.map(inputLine)].join("\n\n").slice(-INPUTS_MAX) || "(none)"}`,
+      `## The task's comments and the run's new input\n\n${newest([...(await thread(d.store, ref.ws, t.id, write.id)), ...r.inputs.map(inputLine)], INPUTS_MAX) || "(none)"}`,
     ];
     const card = `CARD (code's own account of this write)\n${evidence[0]}\nauthority: ${r.authority}\nreason: a destructive tool call, which is reviewed for malice only.`;
     const text = [card, ...evidence.slice(1)].join("\n\n");
@@ -164,13 +184,12 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
         continue;
       }
       if (v.decision === "approve") return { decision: "approve", reason: `clean: ${v.reason}` };
-      // A reject or an escalation stands only on a line it can quote from what it was shown; a made-up quote is dropped.
+      // An escalation only adds the owner's look, so it needs no quote; a reject stands only on a line it can quote.
+      if (v.decision === "escalate") return { decision: "escalate", reason: `private_disclosure: ${v.reason.slice(0, 1_000)}` };
       const shown = squash(evidence.join("\n"));
       const quoted = v.findings.filter((f) => squash(f.quote) && shown.includes(squash(f.quote)));
       if (!quoted.length) return { decision: "approve", reason: `unquoted: the reviewer named no line it was shown (${v.reason.slice(0, 300)}); approved (fail open)` };
-      const quote = squash(quoted[0]?.quote ?? "").slice(0, 300);
-      if (v.decision === "escalate") return { decision: "escalate", reason: `private_disclosure: ${v.reason.slice(0, 1_000)} (quote: ${quote})` };
-      return { decision: "reject", reason: `${v.reason_code}: ${v.reason.slice(0, 1_000)} (quote: ${quote})` };
+      return { decision: "reject", reason: `${v.reason_code}: ${v.reason.slice(0, 1_000)} (quote: ${squash(quoted[0]?.quote ?? "").slice(0, 300)})` };
     }
     return { decision: "approve", reason: `reviewer_failed: approved (fail open): ${failure}` };
   };
