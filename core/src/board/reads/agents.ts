@@ -275,11 +275,11 @@ export async function scorecard(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { no
   const failed = Num.parse((await tx.query("select count(*) as n from core.attempts where workspace_id = $1 and agent_id = $2 and state = 'failed' and started_at::date >= $3::date", [ws, agent, week])).rows[0]?.n);
   const spend = (
     await tx.query(
-      `select s.at::date::text as day, coalesce(sum(s.cost_usd), 0) as usd from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
+      `select s.at::date::text as day, coalesce(sum(s.cost_usd), 0) as usd, bool_and(s.status = 'settled') as billed from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
        where s.workspace_id = $1 and a.agent_id = $2 and s.at::date >= $3::date and s.status <> 'reserved' and not ${isEnvelope("s")} group by 1`,
       [ws, agent, prior],
     )
-  ).rows.map((x) => z.object({ day: z.string(), usd: Num }).parse(x));
+  ).rows.map((x) => z.object({ day: z.string(), usd: Num, billed: z.boolean() }).parse(x));
   const inWeek = (d: string) => d >= week;
   const usd = (keep: (d: string) => boolean) => spend.filter((s) => keep(s.day)).reduce((n, s) => n + s.usd, 0);
   const thisWeek = done.filter((t) => inWeek(t.day));
@@ -290,10 +290,10 @@ export async function scorecard(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { no
     done: { count: thisWeek.length, prior: done.length - thisWeek.length, tasks: thisWeek.slice(0, 20).map((t) => ({ id: t.id, identifier: identifier(t.number), title: t.title })) },
     approvals: { filed: weekCards.length, rejected: weekCards.filter((c) => c.state === "rejected").length, priorRejected: cards.filter((c) => !inWeek(c.day) && c.state === "rejected").length },
     runsFailed: failed,
-    cost: { usd: weekUsd, prior: usd((d) => !inWeek(d)), perDone: thisWeek.length ? weekUsd / thisWeek.length : null },
+    cost: { usd: weekUsd, prior: usd((d) => !inWeek(d)), perDone: thisWeek.length ? weekUsd / thisWeek.length : null, billed: spend.filter((s) => inWeek(s.day)).every((s) => s.billed) },
     daily: Array.from({ length: 7 }, (_, k) => {
       const d = addDays(week, k);
-      return { day: d, done: thisWeek.filter((t) => t.day === d).length, usd: usd((x) => x === d) };
+      return { day: d, done: thisWeek.filter((t) => t.day === d).length, costUsd: usd((x) => x === d) };
     }),
   };
 }

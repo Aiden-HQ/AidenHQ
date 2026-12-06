@@ -359,14 +359,14 @@ export const TeammateStarted = z.object({ resumed: z.number() });
 /** The agent's live memory, newest first; `updated`: its last change (a note or a forget). */
 export const AgentMemory = z.object({ facts: z.array(z.object({ date: z.string(), src: z.string(), fact: z.string() })), updated: At.nullable() });
 export type AgentMemory = z.infer<typeof AgentMemory>;
-/** One agent's last 7 owner days against the 7 before. */
+/** One agent's last 7 owner days against the 7 before. `cost.billed`: no charge in the week was an estimate or cut off. */
 export const Scorecard = z.object({
   window: z.object({ from: z.string(), days: z.number() }),
   done: z.object({ count: z.number(), prior: z.number(), tasks: z.array(TaskRef) }),
   approvals: z.object({ filed: z.number(), rejected: z.number(), priorRejected: z.number() }),
   runsFailed: z.number(),
-  cost: z.object({ usd: z.number(), prior: z.number(), perDone: z.number().nullable() }),
-  daily: z.array(z.object({ day: z.string(), done: z.number(), usd: z.number() })),
+  cost: z.object({ usd: z.number(), prior: z.number(), perDone: z.number().nullable(), billed: z.boolean() }),
+  daily: z.array(z.object({ day: z.string(), done: z.number(), costUsd: z.number() })),
 });
 export type Scorecard = z.infer<typeof Scorecard>;
 /** Pause and stop now: `base` is the agent's `enabled` revision. */

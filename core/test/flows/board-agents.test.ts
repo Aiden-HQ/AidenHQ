@@ -137,7 +137,7 @@ test("memory shows the live facts newest first, and the scorecard counts the wee
   const card = Scorecard.parse((await x.call("GET", "/api/agents/:key/scorecard", { params: { key: "keeper" } })).body);
   expect(card.done).toMatchObject({ count: 2, prior: 1 });
   expect(card.done.tasks.map((t) => t.title).sort()).toEqual(["Recent one", "Recent two"]);
-  expect(card.cost).toEqual({ usd: 0.5, prior: 0.25, perDone: 0.25 });
+  expect(card.cost).toEqual({ usd: 0.5, prior: 0.25, perDone: 0.25, billed: true });
   expect(card.daily).toHaveLength(7);
   expect(card.daily.reduce((n, d) => n + d.done, 0)).toBe(2);
   expect(card.window.days).toBe(7);
