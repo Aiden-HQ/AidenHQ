@@ -1,0 +1,67 @@
+import { z } from "zod";
+import type { WorkspaceId } from "../../kinds/index.ts";
+import type { Tx } from "../../store/index.ts";
+import type { CostLedger } from "../contract.ts";
+import { isEnvelope, type Limits } from "../../policy/index.ts";
+import { validZone } from "../../settings/index.ts";
+import { Day, iso, Num } from "./common.ts";
+import { spendNow } from "./tasks.ts";
+
+const USD = "case when s.status = 'reserved' then s.reserved_usd else s.cost_usd end";
+const TOK = (k: string) => `coalesce((s.tokens->>'${k}')::numeric, 0)`;
+const METRICS = `coalesce(sum(${USD}), 0) as usd, count(*) as calls, coalesce(sum(${TOK("input")}), 0) as input, coalesce(sum(${TOK("cached")}), 0) as cached, coalesce(sum(${TOK("output")}), 0) as output`;
+const M = z.object({ usd: Num, calls: Num, input: Num, cached: Num, output: Num });
+
+/** Billed spend by day, model, agent and feature (the spend row's component; agent calls are the `agents` feature). */
+export async function costLedger(tx: Tx, ws: WorkspaceId, o: { now: Date; days: number; limits: Limits | undefined; tz: string }): Promise<CostLedger> {
+  const from = new Date(o.now.getTime() - o.days * Day);
+  // The cap meters first, in policy's own zone, before the ledger's zone is set.
+  const limits = o.limits ? await spendNow(tx, ws, o.limits) : null;
+  // Days are cut from each row's time in the zone the daily cap resets in (the database's when the limits name none), as
+  // policy cuts them, so the total and its cap agree and a zone change re-buckets past spend.
+  const zone = o.limits ? o.limits.timezone : validZone(o.tz) ? o.tz : "UTC";
+  if (zone) await tx.query("select set_config('timezone', $1, true)", [zone]);
+  // The same clock as the read's other windows, in that zone.
+  const today = z.string().parse((await tx.query("select ($1::timestamptz)::date::text as d", [o.now])).rows[0]?.d);
+  const base = `from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id left join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where s.workspace_id = $1 and s.at >= $2 and s.status <> 'reserved' and not ${isEnvelope("s")}`;
+  const one = async (sql: string, p: unknown[]) => (await tx.query(sql, p)).rows;
+  const totals = M.parse((await one(`select ${METRICS} ${base}`, [ws, from]))[0]);
+  const models = await one(`select coalesce(s.model, 'unknown') as model, ${METRICS} ${base} group by 1 order by usd desc`, [ws, from]);
+  const agents = await one(
+    `select g.id as agent_id, g.name, g.model, ${METRICS}, coalesce(sum(${USD}) filter (where s.at::date = $3::date), 0) as today ${base} and g.id is not null group by g.id, g.name, g.model order by usd desc`,
+    [ws, from, today],
+  );
+  const features = await one(`select coalesce(s.component, 'agents') as feature, ${METRICS} ${base} group by 1 order by usd desc`, [ws, from]);
+  const series = await one(`select to_char(s.at::date, 'YYYY-MM-DD') as t, coalesce(s.model, 'unknown') as model, coalesce(sum(${USD}), 0) as usd, count(*) as calls ${base} group by 1, 2 order by 1, 2`, [ws, from]);
+  const period = async (days: number) => {
+    const cur = await one(`select coalesce(sum(${USD}), 0) as usd, count(*) as calls from core.spend s where s.workspace_id = $1 and s.at >= $2 and s.status <> 'reserved' and not ${isEnvelope("s")}`, [ws, new Date(o.now.getTime() - days * Day)]);
+    const prev = await one(`select coalesce(sum(${USD}), 0) as usd from core.spend s where s.workspace_id = $1 and s.at >= $2 and s.at < $3 and s.status <> 'reserved' and not ${isEnvelope("s")}`, [ws, new Date(o.now.getTime() - 2 * days * Day), new Date(o.now.getTime() - days * Day)]);
+    const c = z.object({ usd: Num, calls: Num }).parse(cur[0]);
+    return { ...c, prev: Num.parse(prev[0]?.usd) };
+  };
+  const day = async () => {
+    const r = await one(
+      `select coalesce(sum(${USD}) filter (where s.at::date = $2::date), 0) as usd, count(*) filter (where s.at::date = $2::date) as calls, coalesce(sum(${USD}) filter (where s.at::date = $2::date - 1), 0) as prev
+       from core.spend s where s.workspace_id = $1 and s.at::date >= $2::date - 1 and s.status <> 'reserved' and not ${isEnvelope("s")}`,
+      [ws, today],
+    );
+    return z.object({ usd: Num, calls: Num, prev: Num }).parse(r[0]);
+  };
+  const metrics = (r: unknown) => M.parse(r);
+  return {
+    from: iso(from),
+    to: iso(o.now),
+    overview: {
+      today: await day(),
+      week: await period(7),
+      month: await period(30),
+      limits,
+      todayByAgent: agents.map((r) => z.object({ agent_id: z.string(), name: z.string(), today: Num }).parse(r)).filter((r) => r.today > 0).map((r) => ({ agentId: r.agent_id, name: r.name, usd: r.today })),
+    },
+    totals,
+    models: models.map((r) => ({ ...metrics(r), model: z.string().parse(r.model) })),
+    agents: agents.map((r) => ({ ...metrics(r), agentId: z.string().parse(r.agent_id), name: z.string().parse(r.name), model: z.string().parse(r.model), today: Num.parse(r.today) })),
+    features: features.map((r) => ({ ...metrics(r), feature: z.string().parse(r.feature) })),
+    series: series.map((r) => z.object({ t: z.string(), model: z.string(), usd: Num, calls: Num }).parse(r)),
+  };
+}
