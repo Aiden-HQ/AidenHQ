@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
-import { append } from "../events/index.ts";
+import { append, lockHead } from "../events/index.ts";
 import { AgentId, TaskId, UserId, WorkspaceId, WriteId, type Actor, type Authority, type Input } from "../kinds/index.ts";
 import { isOwnerPrincipal } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -22,9 +22,9 @@ const PendingRow = z.object({
   fails: z.number(),
   failed_rev: big.nullable(),
   item: z.string().nullable(),
-  from_rev: big.nullable(),
-  to_rev: big.nullable(),
-  origin_key: z.string().nullable(),
+  from_rev: big.nullish().transform((v) => v ?? null),
+  to_rev: big.nullish().transform((v) => v ?? null),
+  origin_key: z.string().nullish().transform((v) => v ?? null),
 });
 export const RequesterRow = z.discriminatedUnion("kind", [z.object({ kind: z.literal("agent"), agent: AgentId, task: TaskId }), z.object({ kind: z.literal("owner") })]);
 const WaitOnRow = z.discriminatedUnion("kind", [
@@ -65,14 +65,16 @@ export const recordEffect = (w: W, key: string, ref: string, result: unknown = n
   w.tx.query("update core.effects set ref_id = $3, result = $4 where workspace_id = $1 and effect_key = $2", [w.ws, key, ref, JSON.stringify(result)]);
 
 async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingState> {
+  // One lock order everywhere: the event head, then the pending row, because most pending transitions emit an event.
+  await lockHead(w.tx, w.ws);
   await w.tx.query("insert into core.pending (workspace_id, agent_id, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, agent, task]);
-  const { rows } = await w.tx.query(
-    `select p.revision, p.acked, p.due_at, p.live_run, p.seq, p.fails, p.failed_rev, p.item, i.from_rev, i.to_rev, i.origin_key
-     from core.pending p left join core.work_items i on i.workspace_id = p.workspace_id and i.id = p.item
-     where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3 for no key update of p`,
+  const locked = await w.tx.query(
+    "select revision, acked, due_at, live_run, seq, fails, failed_rev, item from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 for no key update",
     [w.ws, agent, task],
   );
-  const r = PendingRow.parse(rows[0]);
+  // The item is read in a fresh statement, after the lock, so it sees the row the lock waited for.
+  const held = await w.tx.query("select from_rev, to_rev, origin_key from core.work_items where workspace_id = $1 and id = $2", [w.ws, locked.rows[0]?.item ?? null]);
+  const r = PendingRow.parse({ ...locked.rows[0], ...held.rows[0] });
   const item = r.item && r.from_rev !== null && r.to_rev !== null && r.origin_key ? { id: r.item, fromRev: r.from_rev, toRev: r.to_rev, originKey: r.origin_key } : null;
   return { agent, task, revision: r.revision, acked: r.acked, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev };
 }
@@ -136,13 +138,35 @@ async function loadTask(w: W, task: TaskId): Promise<TaskState> {
 
 // Applies one task row under the task lock, with every effect in the caller's transaction.
 export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor): Promise<TaskState> {
-  const { state, effects } = taskStep(await loadTask(w, task), e);
+  const loaded = await loadTask(w, task);
+  // Children are locked before any effect takes the event head, the order a child's own transitions use.
+  if (e.kind === "assign" || e.kind === "close") await expireQuestions(w, task);
+  const { state, effects } = taskStep(loaded, e);
   await w.tx.query(
     "update core.tasks set status = $3, waiting_on = $4, assignee_agent_id = $5, assignee_user_id = $6, updated_at = now() where workspace_id = $1 and id = $2",
     [w.ws, task, state.status, state.waiting ? JSON.stringify(state.waiting) : null, "agent" in state.assignee ? state.assignee.agent : null, "user" in state.assignee ? state.assignee.user : null],
   );
   for (const fx of effects) await applyTaskEffect(w, task, fx, actor);
   return state;
+}
+
+// A child's question waits for the requester who was asked; once that task is reassigned or closed nobody can answer it
+// as asked, so the child's wait ends as expired and its attempt decides what to do next.
+async function expireQuestions(w: W, parent: TaskId) {
+  const { rows } = await w.tx.query(
+    `select id, waiting_on->>'wait' as wait from core.tasks
+     where workspace_id = $1 and parent_id = $2::uuid and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'task' = $2::uuid::text
+     order by id for no key update`,
+    [w.ws, parent],
+  );
+  for (const r of rows) {
+    const wait = z.string().parse(r.wait);
+    const payload = JSON.stringify({ expired: true });
+    await w.tx.query("insert into core.wait_results (workspace_id, wait, payload) values ($1, $2, $3) on conflict do nothing", [w.ws, wait, payload]);
+    await applyTask(w, TaskId.parse(r.id), { kind: "wait_expired", wait });
+    if (!isWaitName(wait)) throw new Error(`malformed wait name ${wait}`);
+    await w.engine.signal(w.tx, wait, { expired: true });
+  }
 }
 
 async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor) {

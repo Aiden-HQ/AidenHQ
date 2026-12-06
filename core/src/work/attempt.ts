@@ -65,6 +65,11 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
     [w.ws, ref.attempt, ref.fence, state, why, JSON.stringify(outcome), w.now()],
   );
   if (!ended.rowCount) return outcome;
+  // A dead run never takes a reply: the task's wait on it goes with it.
+  await w.tx.query(
+    "update core.tasks set waiting_on = null, status = case when status = 'waiting_owner' then 'open' else status end, updated_at = now() where workspace_id = $1 and id = $2 and waiting_on->>'run' = $3",
+    [w.ws, ref.task, ref.attempt],
+  );
   const before = await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, ref.agent, ref.task]);
   await applyPending(w, { agent: ref.agent, task: ref.task }, { kind: "failed", run: ref.attempt, now: w.now() });
   await emit(w, `attempt.${state}`, { actor, task: ref.task, body: { why }, sourceId: `attempt.${state}:${ref.attempt}:${ref.fence}` });
@@ -102,7 +107,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         const sent = await w.tx.query(
           `${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2
            union all select null, r.payload->>'authority', null, null from core.wait_results r
-           where r.workspace_id = $1 and r.wait >= $3 || ':' and r.wait < $3 || ';' and r.payload ? 'authority'`,
+           where r.workspace_id = $1 and starts_with(r.wait, $3 || ':') and r.payload ? 'authority'`,
           [w.ws, i.item, ctx.origKey],
         );
         const up = await w.tx.query(

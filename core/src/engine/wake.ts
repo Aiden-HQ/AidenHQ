@@ -1,14 +1,17 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Absurd, ClaimedTask } from "absurd-sdk";
 import type { Store } from "../store/index.ts";
 
 export const WAKE = "core_wake";
+
+// The claim an execution runs under, scoped to that execution: a reclaim of the same task while the old run unwinds never shares it.
+export const claimScope = new AsyncLocalStorage<ClaimedTask>();
 
 // startWorker has no wake hook, so this is our own claim loop: a NOTIFY hint (or a reconnect) drains claims at once, and a
 // backstop poll catches a hint that never arrived.
 export async function wakeLoop(
   store: Store,
   absurd: Absurd,
-  claims: Map<string, ClaimedTask>,
   o: { lease: number; concurrency: number; backstopMs: number },
 ): Promise<() => Promise<void>> {
   let running = true;
@@ -39,12 +42,10 @@ export async function wakeLoop(
         const tasks = free > 0 ? await absurd.claimTasks({ batchSize: free, claimTimeout: o.lease, workerId: `core-${process.pid}` }) : [];
         claimed = tasks.length;
         for (const t of tasks) {
-          claims.set(t.task_id, t);
-          const p: Promise<void> = absurd
-            .executeTask(t, o.lease, { fatalOnLeaseTimeout: true })
+          const p: Promise<void> = claimScope
+            .run(t, () => absurd.executeTask(t, o.lease, { fatalOnLeaseTimeout: true }))
             .catch((err: unknown) => console.error("engine: run failed outside its handler", err))
             .finally(() => {
-              claims.delete(t.task_id);
               inflight.delete(p);
               kick();
             });
