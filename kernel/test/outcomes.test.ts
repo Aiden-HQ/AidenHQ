@@ -19,7 +19,7 @@ const signed = (params, agentId = AGENT) => { const p = { ts: Date.now(), ...par
 
 const host = (extra = {}) => pluginHost({ [TASK]: { id: TASK, status: "in_progress", assigneeAgentId: AGENT, companyId: "c-1" }, ...extra });
 
-async function paperclip(t, { lose = 0, issues = {} } = {}) {
+async function paperclip(t, { lose = 0, envelope = false, issues = {} } = {}) {
   const h = host(issues);
   let losing = lose;
   const sent = [];
@@ -31,8 +31,15 @@ async function paperclip(t, { lose = 0, issues = {} } = {}) {
     if (req.url === "/api/plugins/aidenhq.events/actions/post") {
       sent.push(body.params);
       const actor = KEYS[key] ? { type: "agent", agentId: KEYS[key], userId: null, runId: null, companyId: "c-1" } : { type: "user", userId: "u-1", agentId: null, runId: null, companyId: "c-1" };
-      // As Paperclip's action route does: the request's companyId and renderEnvironment (null) join the params.
-      const data = await post(h.ctx, { ...body.params, companyId: body.companyId, renderEnvironment: null }, { actor, companyId: body.companyId }, SECRET);
+      // As Paperclip's action route does: the request's companyId and renderEnvironment (null) join the params, and a throw
+      // inside the action is a 5xx whose body carries the plugin's own message.
+      let data;
+      try {
+        data = await post(h.ctx, { ...body.params, companyId: body.companyId, renderEnvironment: null }, { actor, companyId: body.companyId }, SECRET);
+      } catch (e) {
+        // `envelope`: Paperclip's own 5xx body for a thrown action, which buries the cause in `message` under a bare code.
+        return envelope ? out(502, { code: "WORKER_ERROR", message: String(e.message) }) : out(502, { error: String(e.message) });
+      }
       // The worker wrote, then its answer was lost (a crash after Paperclip's 201): the caller sees a 502.
       if (losing-- > 0) return out(502, { code: "WORKER_ERROR" });
       return out(200, { data });
@@ -69,6 +76,33 @@ test("a write whose answer was lost (502 after the plugin wrote) is found on ret
   assert.equal(r.comment, pc.comments[0].id);
   assert.equal(pc.issues[TASK].status, "blocked");
   assert.deepEqual(pc.issues[TASK].blockedBy, [BLOCKER]);
+});
+
+test("a plugin 5xx carries its error text into the 502 and stays status 502", async (t) => {
+  const pc = await paperclip(t);
+  const o = kernelOf(pc.url);
+  const update = pc.ctx.issues.update;
+  pc.ctx.issues.update = async () => { throw new Error("the task's blockers cannot be read"); };
+  await assert.rejects(o.post(JOB, { kind: "status", body: "Blocked.", status: "blocked", blockedBy: [BLOCKER] }), (e) => {
+    assert.equal(e.status, 502, "still an unknown outcome dispatch retries");
+    assert.equal(e.code, "unknown");
+    assert.match(e.message, /the task's blockers cannot be read/);
+    return true;
+  });
+  pc.ctx.issues.update = update;
+});
+
+test("Paperclip's `{code, message}` 5xx envelope carries its message, not the bare code", async (t) => {
+  const pc = await paperclip(t, { envelope: true });
+  const o = kernelOf(pc.url);
+  pc.ctx.issues.update = async () => { throw new Error("the database is locked"); };
+  await assert.rejects(o.post(JOB, { kind: "status", body: "Blocked.", status: "blocked", blockedBy: [BLOCKER] }), (e) => {
+    assert.equal(e.status, 502);
+    assert.equal(e.code, "unknown");
+    assert.match(e.message, /the database is locked/);
+    assert.doesNotMatch(e.message, /WORKER_ERROR/);
+    return true;
+  });
 });
 
 test("a session's turns are one comment each, once, through the real post action; a retried turn posts nothing new", async (t) => {

@@ -4,7 +4,7 @@ import { append, read, type Logged } from "../events/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { authorityFor, comment, createTask, type W, type WorkDeps } from "../work/index.ts";
-import { endsSigned, type ToolResult } from "../writes/index.ts";
+import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
 import type { LoadedSource, SourceCalls } from "./pass.ts";
 
@@ -139,7 +139,7 @@ async function rosterOf(tx: Tx, ws: WorkspaceId): Promise<Teammate[]> {
 // The agent's own reply coming back: a message id a delivered write returned, or the owner's own account carrying an
 // agent's signature as the text's footer.
 async function echoed(d: RouterDeps, tx: Tx, ws: WorkspaceId, connection: string, f: Fields, owner: boolean, roster: Teammate[]): Promise<boolean> {
-  if (owner && endsSigned(d.signature, f.text ?? "", roster.map((t) => t.name))) return true;
+  if (owner && echoSigned(d.signature, f.text ?? "", roster.map((t) => t.name))) return true;
   if (!f.id) return false;
   const { rowCount } = await tx.query("select 1 from core.writes where workspace_id = $1 and connection = $2 and state = 'delivered' and (outcome->>'ts' = $3 or outcome->>'id' = $3) limit 1", [ws, connection, f.id]);
   return rowCount === 1;

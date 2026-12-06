@@ -88,7 +88,7 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
       return Rows.parse(await h("db.query", { sql, params, ...(tx ? { tx } : {}) }));
     };
     return {
-      call: { id: inv.call, ...(inv.ref ? { ref: inv.ref } : {}), ...(inv.bound ? { bound: inv.bound } : {}), signal: l.abort.signal, deadline: () => l.deadline },
+      call: { id: inv.call, ...(inv.ref ? { ref: inv.ref } : {}), ...(inv.bound ? { bound: inv.bound } : {}), ...(inv.execute ? { effectKey: inv.execute.effectKey } : {}), signal: l.abort.signal, deadline: () => l.deadline },
       db: {
         query: (sql, params) => query(sql, params),
         async tx(fn) {
@@ -134,7 +134,7 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
   const invoke = async (id: number | string, inv: Invoke) => {
     const m = byName.get(inv.module);
     const f = !m ? `module ${inv.module} is not in this worker` : "failed" in m ? m.failed : handlerFor(m.def, inv.op);
-    if (typeof f === "string") return send({ jsonrpc: "2.0", id, error: { code: ERR.method, message: f } });
+    if (typeof f === "string") return send({ jsonrpc: "2.0", id, error: { code: m && !("failed" in m) && f.startsWith("no handler for ") ? ERR.none : ERR.method, message: f } });
     const l: Live = { abort: new AbortController(), deadline: inv.deadline };
     live.set(inv.call, l);
     try {
