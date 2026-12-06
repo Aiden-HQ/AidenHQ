@@ -221,7 +221,7 @@ export function createBody(d: BodyDeps): AttemptBody {
                   close = r.close;
                   closeNote = r.note;
                 }
-                output = c.tool.fenced && !r.text.startsWith("error: ") ? fence(cap(r.text, TOOL_RESULT_MAX), `core.${c.tool.tool}`) : r.text;
+                output = c.tool.fenced && !r.error ? fence(cap(r.text, TOOL_RESULT_MAX), `core.${c.tool.tool}`) : r.text;
               } else {
                 const r = await beating(a, d.heartbeatMs, d.log, () => a.tool(name, { connection: c.tool.connection, tool: c.tool.tool, args: c.args, ...(chat ? { detachDelivery: true } : {}) }));
                 output = resultText(r, c.tool);

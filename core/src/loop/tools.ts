@@ -47,7 +47,8 @@ export type ToolEnv = {
   // Rebuilt in the same order on every replay, so they count what the journal holds.
   counters: { advice: number; created: number };
 };
-type CoreResult = { text: string; close?: Status; note?: string };
+// `error` marks the core's own typed error, which is never fenced; anything else a fenced tool returns is.
+type CoreResult = { text: string; error?: true; close?: Status; note?: string };
 
 const Num = z.number().int().positive();
 const Schemas = {
@@ -109,7 +110,7 @@ export function coreTools(): ToolView[] {
   return Object.keys(Schemas).filter(isName).map((n) => toolView("core", n, { description: DESCRIPTIONS[n].text, parameters: schemaOf(n), access: DESCRIPTIONS[n].access, fenced: DESCRIPTIONS[n].fenced }));
 }
 
-const error = (code: string, why: string): CoreResult => ({ text: `error: ${code}: ${why}` });
+const error = (code: string, why: string): CoreResult => ({ text: `error: ${code}: ${why}`, error: true });
 const ok = (text: string): CoreResult => ({ text });
 
 const TaskRef = z.object({ id: TaskId, number: z.coerce.number(), status: z.string(), parent_id: TaskId.nullable() });
