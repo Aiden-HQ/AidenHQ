@@ -121,6 +121,8 @@ async function eachRepo<T>(items: T[], fn: (item: T) => Promise<boolean | void>,
 const RUN_DAYS = 147;
 const RUNS_EVERY = 3_600_000;
 const RUN_OVERLAP = 2 * 3_600_000;
+/** Jobs are read only for runs this recent (days), on the default branch. */
+const JOBS_DAYS = 30;
 const JOBS_PER_REPO = 50;
 const JOBS_OLDEST = 10;
 const UNSETTLED_RUNS = 20;
@@ -1317,6 +1319,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     let restHeld = false;
     const byPush = [...repos].sort((a, b) => (b.pushed ?? "").localeCompare(a.pushed ?? ""));
     const windowStart = iso(now - RUN_DAYS * DAY);
+    const jobsSince = iso(now - JOBS_DAYS * DAY);
     const takeRuns = async (r: Repo, rs: NonNullable<State["runs"]>, fresh: boolean, at: number, since: string, began: string | null) => {
       const body = await gh.request(org, "GET", `/repos/${r.full}/actions/runs?per_page=100&page=${at}`, undefined, { deadline });
       const runs: any[] = Array.isArray(body?.workflow_runs) ? body.workflow_runs : [];
@@ -1737,7 +1740,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         else if (!gone.has(r.full) && (over() || unrecorded)) cut = true;
       }
     }
-    // 8. The workflow runs' history (the 21 weeks behind the newest runs), then every repo's jobs, repos pushed to most recently first, read before the comments, files and commit-stats walks below.
+    // 8. The workflow runs' history (the 21 weeks behind the newest runs), repos pushed to most recently first. Their jobs are step 9, after the PR details.
     await each(restHeld ? [] : byPush, async (r) => {
       const s = states.get(r.full)!;
       const rs = (s.runs ??= {});
@@ -1764,26 +1767,6 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             if (limited(err) || signInChanged(err)) throw err;
             log?.warn({ repo: r.full, run: u.run_id, err: String(err).slice(0, 200) }, "src_github velocity: an unsettled workflow run couldn't be read");
           }
-        }
-        // Jobs of completed runs, once per attempt: mostly newest first, with a few of the oldest so a busy repo's backlog still moves.
-        const pendingJobs = async (order: "DESC" | "ASC", limit: number) => (await store.pool.query(
-          `SELECT run_id, run_attempt, created_at_src, baseline FROM src_github.wf_run WHERE lower(repo) = $1 AND status = 'completed' AND (jobs_attempt IS NULL OR jobs_attempt < run_attempt) AND created_at_src >= $2
-           ORDER BY created_at_src ${order} LIMIT ${limit}`, [r.full.toLowerCase(), windowStart])).rows as { run_id: string; run_attempt: number; created_at_src: string; baseline: boolean }[];
-        const pending = [...new Map([...await pendingJobs("DESC", JOBS_PER_REPO - JOBS_OLDEST), ...await pendingJobs("ASC", JOBS_OLDEST)].map((x) => [x.run_id, x])).values()];
-        for (const run of pending) {
-          if (over()) { cut = true; break; }
-          try {
-            for (let jobPage = 1; jobPage <= 5; jobPage++) {
-              const jobs = (await gh.request(org, "GET", `/repos/${r.full}/actions/runs/${Number(run.run_id)}/attempts/${Number(run.run_attempt)}/jobs?per_page=100&page=${jobPage}`, undefined, { deadline }))?.jobs;
-              for (const job of Array.isArray(jobs) ? jobs : []) if (job?.id) await put(WF_JOB, jobRow(r.full, run, job), run.baseline);
-              if (!Array.isArray(jobs) || jobs.length < 100) break;
-            }
-          } catch (err) {
-            // A run deleted since it was listed has no jobs to read: it is marked read, and the repo's other runs go on.
-            if (!/failed \(404\)/.test(String(err))) throw err;
-            log?.warn({ repo: r.full, run: run.run_id }, "src_github velocity: a workflow run was deleted before its jobs were read");
-          }
-          await put(WF_RUN, { repo: r.full, run_id: run.run_id, jobs_attempt: run.run_attempt }, true); // bookkeeping, not a change of the run
         }
       } catch (err) {
         if (signInChanged(err)) throw err;
@@ -1969,6 +1952,43 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         }
         break;
       }
+    });
+
+    // 9. Jobs of completed runs, last: one REST call per run is the pass's biggest spend, and it must not starve the PR details above.
+    // Only runs of the last JOBS_DAYS on the repo's default branch are read (the rest keep their summary row), so the backlog is bounded
+    // and a skipped run is never chosen, so it is not retried and holds nothing open.
+    await each(restHeld ? [] : byPush, async (r) => {
+      const rs = (states.get(r.full)!.runs ??= {});
+      if (!r.branch || (rs.blocked && now - Date.parse(rs.blocked) < UNREAD_LATER)) return;
+      if (over()) { cut = true; return true; }
+      try {
+        // Jobs of completed runs, once per attempt: mostly newest first, with a few of the oldest so a busy repo's backlog still moves.
+        const pendingJobs = async (order: "DESC" | "ASC", limit: number) => (await store.pool.query(
+          `SELECT run_id, run_attempt, created_at_src, baseline FROM src_github.wf_run WHERE lower(repo) = $1 AND status = 'completed' AND (jobs_attempt IS NULL OR jobs_attempt < run_attempt) AND created_at_src >= $2 AND head_branch = $3
+           ORDER BY created_at_src ${order} LIMIT ${limit}`, [r.full.toLowerCase(), jobsSince, r.branch])).rows as { run_id: string; run_attempt: number; created_at_src: string; baseline: boolean }[];
+        const pending = [...new Map([...await pendingJobs("DESC", JOBS_PER_REPO - JOBS_OLDEST), ...await pendingJobs("ASC", JOBS_OLDEST)].map((x) => [x.run_id, x])).values()];
+        for (const run of pending) {
+          if (over()) { cut = true; break; }
+          try {
+            for (let jobPage = 1; jobPage <= 5; jobPage++) {
+              const jobs = (await gh.request(org, "GET", `/repos/${r.full}/actions/runs/${Number(run.run_id)}/attempts/${Number(run.run_attempt)}/jobs?per_page=100&page=${jobPage}`, undefined, { deadline }))?.jobs;
+              for (const job of Array.isArray(jobs) ? jobs : []) if (job?.id) await put(WF_JOB, jobRow(r.full, run, job), run.baseline);
+              if (!Array.isArray(jobs) || jobs.length < 100) break;
+            }
+          } catch (err) {
+            // A run deleted since it was listed has no jobs to read: it is marked read, and the repo's other runs go on.
+            if (!/failed \(404\)/.test(String(err))) throw err;
+            log?.warn({ repo: r.full, run: run.run_id }, "src_github velocity: a workflow run was deleted before its jobs were read");
+          }
+          await put(WF_RUN, { repo: r.full, run_id: run.run_id, jobs_attempt: run.run_attempt }, true); // bookkeeping, not a change of the run
+        }
+      } catch (err) {
+        if (signInChanged(err)) throw err;
+        if (limited(err)) { cut = true; return true; } // the REST reserve holds the Actions reads only
+        log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: the jobs of a repo's workflow runs can't be read; tried again in 6 hours");
+        rs.blocked = iso(now);
+      }
+      await save(r);
     });
 
   } catch (err) {
