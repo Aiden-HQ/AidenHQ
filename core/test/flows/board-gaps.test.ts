@@ -2,7 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { InputError } from "../../src/board/index.ts";
-import { askForm } from "../../src/board/reads/home.ts";
 import { AttemptId } from "../../src/kinds/index.ts";
 import { close, comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import { boardWorld, type BoardWorld } from "../board-fixture.ts";
@@ -24,26 +23,32 @@ test("an ask's form gives Home its one-tap options and questions, and plain asks
     { question: "When?", options: ["Today", "Next week"], multi: true },
     { question: "No choices", options: [] },
   ])} -->`;
-  expect(askForm(form)).toEqual({
-    text: "Which vendor?",
-    questions: [
-      { question: "Which vendor?", options: ["Acme (recommended)", "Globex"] },
-      { question: "When?", options: ["Today", "Next week"], multi: true },
-    ],
-  });
-  expect(askForm("Just tell me")).toEqual({ text: "Just tell me", questions: [{ question: "Just tell me", options: [] }] });
-  expect(askForm("Broken <!-- aidenhq-questions:[nope] -->").questions).toEqual([{ question: "Broken", options: [] }]);
-
   const x = await open();
   const asker = await x.agent("asker");
   x.bodies.set(asker, async (a: AttemptCtx) => {
     if (a.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) await a.ask("q", form);
     return {};
   });
+  const plain = await x.agent("plain");
+  x.bodies.set(plain, async (a: AttemptCtx) => {
+    if (a.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) await a.ask("q", "Just tell me <!-- aidenhq-questions:[nope] -->");
+    return {};
+  });
   const task = await x.task(asker, { title: "Pick a vendor" });
-  await until("the ask", async () => (await x.q("select status from core.tasks where id = $1", [task]))[0]?.status === "waiting_owner");
-  const home = z.object({ needs: Rows }).parse((await x.call("GET", "/api/home")).body);
-  expect(home.needs.rows.find((r) => r.kind === "answer")).toMatchObject({ question: { text: "Which vendor?", untrusted: true }, options: ["Acme (recommended)", "Globex"], questions: [{ question: "Which vendor?" }, { question: "When?", multi: true }] });
+  const typed = await x.task(plain, { title: "Free text" });
+  await until("the asks", async () => (await x.q("select count(*)::int as n from core.tasks where status = 'waiting_owner'"))[0]?.n === 2);
+  const rows = z.object({ needs: Rows }).parse((await x.call("GET", "/api/home")).body).needs.rows;
+  const row = (id: string) => rows.find((r) => z.object({ task: z.object({ id: z.string() }) }).safeParse(r).data?.task.id === id);
+  // Approval-like and option-less choices are dropped; the marker never shows in the question.
+  expect(row(task)).toMatchObject({
+    question: { text: "Which vendor?", untrusted: true },
+    options: ["Acme (recommended)", "Globex"],
+    questions: [
+      { question: "Which vendor?", options: ["Acme (recommended)", "Globex"] },
+      { question: "When?", options: ["Today", "Next week"], multi: true },
+    ],
+  });
+  expect(row(typed)).toMatchObject({ question: { text: "Just tell me" }, options: [], questions: [{ question: "Just tell me", options: [] }] });
 });
 
 test("Home's needs page past the first ten, and a page past the end still counts them", async () => {

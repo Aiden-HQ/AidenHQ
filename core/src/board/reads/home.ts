@@ -47,7 +47,7 @@ const NEEDS = `with n as (
 // approve), and a question left without options goes with it.
 const QUESTIONS = /<!-- aidenhq-questions:(\[[^\n]*?\]) -->/;
 const RawQuestion = z.object({ question: z.string().min(1), options: z.array(z.unknown()), multi: z.boolean().optional() });
-export function askForm(body: string): { text: string; questions: Question[] } {
+function askForm(body: string): { text: string; questions: Question[] } {
   const m = QUESTIONS.exec(body);
   const text = body.replace(QUESTIONS, "").trim();
   let raw: unknown;

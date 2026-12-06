@@ -11,7 +11,7 @@ export const DESTRUCTIVE_NAME = /delete|trash|remove|purge/i;
 
 const name = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/, "use lowercase letters, digits, - and _");
 /** The Board's own page names under its agent paths: an agent (teammate) key can't be one. */
-export const RESERVED_AGENT_KEYS = ["all", "library", "costs", "flow", "decisions", "hire", "modules", "m"] as const;
+const RESERVED_AGENT_KEYS = new Set(["all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]);
 
 const text = z.string().min(1);
 const reason = z.string().min(10, "give a reason of at least 10 characters");
@@ -473,7 +473,7 @@ export const Manifest = z.strictObject({
   }
   for (const [key, a] of Object.entries(m.agents ?? {})) {
     if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
-    if ((RESERVED_AGENT_KEYS as readonly string[]).includes(key)) fail(["agents", key], `an agent key can't be one of the board's page names (${RESERVED_AGENT_KEYS.join(", ")})`);
+    if (RESERVED_AGENT_KEYS.has(key)) fail(["agents", key], `an agent key can't be one of the board's page names (${[...RESERVED_AGENT_KEYS].join(", ")})`);
   }
   const once = (path: string, ids: (string | undefined)[]) => {
     const seen = new Set<string>();
