@@ -208,6 +208,15 @@ test("a container that never started is not running, and the same generation rec
   expect(await view(id)).toMatchObject({ state: "missing", exitCode: null });
   expect(RunView.parse(await (await put(id, session(id, "result"))).json())).toMatchObject({ gen: 1 });
   expect(await exited(id)).toMatchObject({ exitCode: 0, hasResult: true });
+  // Docker removes the exited container behind the launcher's back: its generation's result still answers.
+  sh("docker", ["rm", "-f", `aidenhq-sbx-${id}-g1`]);
+  expect((await resultOf(id)).result).toBeNull();
+  expect(RunResult.parse(await (await api(`/runs/${id}/result?gen=1`)).json()).result).toMatchObject({ exit: "done" });
+  expect(RunResult.parse(await (await api(`/runs/${id}/result?gen=2`)).json()).result).toBeNull();
+  // A newer generation's container never answers for an older generation.
+  await put(id, session(id, "sleep=60", 2));
+  expect(RunResult.parse(await (await api(`/runs/${id}/result?gen=1`)).json()).result).toMatchObject({ exit: "done" });
+  await api(`/runs/${id}?gen=2&purge=1`, { method: "DELETE" });
 });
 
 test("launcher restart forgets nothing it needs", async () => {
