@@ -7,4 +7,6 @@ const dir = join(dirname(fileURLToPath(import.meta.url)), "prompts");
 
 const unwrap = (text: string) => text.replace(/\n$/, "").split("\n\n").map((block) => block.split("\n").reduce((out: string, line: string) => (out === "" ? line : line.startsWith("- ") ? `${out}\n${line}` : `${out} ${line.trimStart()}`), "")).join("\n\n");
 
-export const section = (name: string, tail = "\n") => `\n\n${unwrap(readFileSync(join(dir, `${name}.md`), "utf8"))}${tail}`;
+/** A section from any markdown file written in that style (the repo's GLOSSARY.md is one). */
+export const sectionOf = (file: string, tail = "\n") => `\n\n${unwrap(readFileSync(file, "utf8"))}${tail}`;
+export const section = (name: string, tail = "\n") => sectionOf(join(dir, `${name}.md`), tail);

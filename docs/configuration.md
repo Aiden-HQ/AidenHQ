@@ -186,7 +186,7 @@ outcomes:
 
 - **Outcomes** are the owner's standing goals (at most 7), each `{id, outcome, done, owner}` with one owning agent (an
   agent key). Every crew handbook lists them under "Standing outcomes", next to the shared words ("Shared words",
-  `scripts/prompts/glossary.md`) and the handoff shape ("Handing work on", `handoff.md`): a task names the outcome it
+  `GLOSSARY.md`) and the handoff shape ("Handing work on", `handoff.md`): a task names the outcome it
   serves, and a report leads with what moved. A wrong entry or an owner that isn't an agent fails compile.
 - **The owner's profile** (`owner/profile.md`, at most 4 KB; longer is cut at a line end with a compile warning): how the
   owner likes to work (length, format, channels, what to lead with, taste), one preference per line, and under the heading

@@ -43,7 +43,7 @@ line here. Docs say how the product works now: no history notes; history goes to
 
 - Start: `README.md` (what AidenHQ is: Aiden's day, it just works, more agents, trust), `SETUP.md` (one-prompt install), `CONTRIBUTING.md` (PR flow,
   test table, supply chain), `SECURITY.md` (reporting a vulnerability).
-- Concepts and shape: `docs/concepts.md` (the words), `docs/architecture.md` (components, trust boundaries, the owner
+- Concepts and shape: `GLOSSARY.md` (the shared words, one definition each; also read into every agent handbook), `docs/concepts.md` (the map of the parts), `docs/architecture.md` (components, trust boundaries, the owner
   MCP), `docs/core-components.md` (ours versus Paperclip's).
 - Configuring and running: `docs/configuration.md` (`module.yaml` fields, the instance repo, models and cost, settings, teams, grants,
   app access, host `.env`), `docs/setup.md` (manual install), `docs/USAGE.md` (day to day), `docs/operations.md` and
