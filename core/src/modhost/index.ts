@@ -270,7 +270,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     const v = await store.tx(async (tx) => authorizeAgent(tx, o.ws, by, c, authority, await o.limits(tx, o.ws)));
     if (v.kind === "refused") return v;
     if (v.access !== "read") return { kind: "refused", code: "returned_effect", why: "outside an attempt a module files writes as returned call effects, never inline" };
-    const r = await toolHost.readFor(undefined, c, parent, by);
+    // A nested read keeps the identity its outer call acts for (an app's, say); the grants checked are `by`'s.
+    const r = await toolHost.readFor(undefined, c, parent, parent?.by ?? by);
     // A grant revoked or an agent disabled while the read ran withholds its data.
     const after = await store.tx(async (tx) => authorizeAgent(tx, o.ws, by, c, authority, await o.limits(tx, o.ws)));
     return after.kind === "refused" ? after : r;

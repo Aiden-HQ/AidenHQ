@@ -16,12 +16,13 @@ const RUN = join(fixtures, "apps-run");
 const digest = (n: number) => `example.test/dash@sha256:${String(n).repeat(64).slice(0, 64)}`;
 
 // The deploy port: records each start; an image in `bad` never answers healthy, one in `refused` is refused at start
-// (the running generation stays, its container restarted at a new address).
+// (the running generation stays, its container restarted at a new address), one in `lost` starts but its answer is lost.
 function fakePort() {
   const starts: { name: string; gen: number; spec: AppSpec }[] = [];
   const stops: [string, number][] = [];
   const bad = new Set<string>();
   const refused = new Set<string>();
+  const lost = new Set<string>();
   const now = new Map<string, AppStatus>();
   const port: AppPort = {
     async start(name, gen, spec) {
@@ -34,6 +35,7 @@ function fakePort() {
       starts.push({ name, gen, spec });
       const s: AppStatus = { gen, state: "running", healthy: !bad.has(spec.image), restarts: 0, exitCode: null, oom: false, address: `10.232.0.2:${spec.port}`, startedAt: new Date().toISOString() };
       now.set(name, s);
+      if (lost.has(spec.image)) throw new Error("the launcher's answer was lost");
       return s;
     },
     async stop(name, gen) {
@@ -46,7 +48,7 @@ function fakePort() {
       return `${name} log`;
     },
   };
-  return { port, starts, stops, bad, refused };
+  return { port, starts, stops, bad, refused, lost };
 }
 
 let h: HostWorld | undefined;
@@ -160,9 +162,9 @@ test("a failed generation keeps the serving credential and route, and a second o
   a.fake.bad.add(digest(2));
   a.fake.refused.add(digest(1));
   expect(await a.write("app_deploy", { name: "dash", grace_sec: 1 })).toMatchObject({ ok: false, gen: 2, rolled_back: { gen: 3, healthy: false } });
-  // Nothing healthy was activated: the gen 1 credential still answers, the refused rollback's does not, and the failed
-  // generation (the last one that started) was stopped.
-  expect(await a.host.apps.caller(undefined, serving)).toMatchObject({ app: "dash" });
+  // Generation 2 replaced generation 1, so gen 1's credential went with it; the failed generation's and the refused
+  // rollback's do not answer either, and the failed generation (the last one that started) was stopped.
+  expect(await a.host.apps.caller(undefined, serving)).toBeUndefined();
   expect(await a.host.apps.caller(undefined, a.vault.vault.get(appTokenSecret("dash")) ?? "")).toBeUndefined();
   expect(await a.host.apps.caller(undefined, a.fake.starts[1]?.spec.secrets.AIDENHQ_APP_TOKEN ?? "")).toBeUndefined();
   expect(a.fake.stops).toEqual([["dash", 2]]);
@@ -173,12 +175,20 @@ test("a failed generation keeps the serving credential and route, and a second o
   await a.write("app_deploy", { name: "dash", image: digest(1) });
   const routed = await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws]);
   expect(routed).toEqual([{ address: "10.232.0.2:8080", gen: 4 }]);
+  const gen4 = a.vault.vault.get(appTokenSecret("dash")) ?? "";
   a.fake.refused.add(digest(5));
   // A start that never ran replaced nothing: no rollback, no incident.
   const incidents = (await a.events("app.incident")).length;
   expect(await a.write("app_deploy", { name: "dash", image: digest(5) })).toEqual({ ok: false, app: "dash", gen: 5, detail: `docker refused ${digest(5)}` });
   expect(await a.events("app.incident")).toHaveLength(incidents);
   expect(await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: "10.232.0.9:8080", gen: 4 }]);
+  expect(await a.host.apps.caller(undefined, gen4)).toMatchObject({ app: "dash" });
+  // A start whose answer was lost after the cutover is judged and routed like any other.
+  a.fake.refused.clear();
+  a.fake.lost.add(digest(6));
+  expect(await a.write("app_deploy", { name: "dash", image: digest(6) })).toEqual({ ok: true, app: "dash", gen: 6, image: digest(6) });
+  expect(await a.q("select gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ gen: 6 }]);
+  expect(await a.host.apps.caller(undefined, gen4)).toBeUndefined();
   expect(a.fake.stops).toEqual([["dash", 2]]);
   // An operation already running on the app (its claim is fresh) turns the next one away before anything starts.
   await a.db.owner.pool.query("insert into \"mod_apps-platform\".ops (app) values ('dash')");
@@ -221,6 +231,8 @@ test("an agent acts only on the apps it owns, an app only on itself", async () =
   expect(await a.write("app_restart", { name: "pad" }, dashBot)).toMatchObject({ ok: false, detail: expect.stringContaining("only app pad's owner (pad-bot)") });
   await expect(a.read("app_status", { name: "pad" }, dashBot)).rejects.toThrow("only app pad's owner (pad-bot)");
   expect(await a.read("app_status", { name: "dash" }, dashBot)).toMatchObject({ name: "dash" });
+  // Each caller lists the apps it may act on.
+  expect(await a.read("app_list", {}, dashBot)).toMatchObject([{ name: "dash" }]);
   // A write filed for an app (an app's own call) acts on that app alone.
   const asApp = await a.core.writes.moduleWrite(a.ws, { ...dashBot, authority: "external", key: "app-call", connection: "apps", tool: "app_restart", args: { name: "pad" }, app: { name: "dash", live: async () => undefined } });
   expect(asApp).toMatchObject({ kind: "ok", result: { ok: false, detail: expect.stringContaining("app dash acts only on itself") } });

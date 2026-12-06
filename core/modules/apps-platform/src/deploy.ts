@@ -8,7 +8,7 @@ import type { HostApi } from "@aidenhq/core-sdk";
 type Status = { gen: number; state: string; healthy: boolean; restarts: number; exitCode: number | null; oom: boolean };
 type Deploy = { gen: number; image: string; sha: string | null; kind: string; state: string; detail: string | null; at: string };
 type Kind = "deploy" | "restart" | "rollback";
-type Gen = { image: string; sha: string | null; kind: Kind; shorter?: number | undefined };
+type Gen = { image: string; sha: string | null; kind: Kind; shorter?: number | undefined; until: number };
 type Outcome = { gen: number; healthy: boolean; started: boolean; detail?: string };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -16,9 +16,11 @@ const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
 const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const POLL_MS = 2_000;
-// A start (at most 55 s, the kernel's start window) and two health waits (a generation and its rollback) fit one 180 s
-// tool call.
-const MAX_WAIT_S = 50;
+// One operation's budget inside its 180 s tool call: a start (at most 90 s, the kernel's start window), a health wait, and
+// a rollback's start and wait from what is left. A rollback needs ROLLBACK_MIN_S of it to be worth starting.
+const BUDGET_MS = 170_000;
+const ROLLBACK_MIN_S = 20;
+const MAX_WAIT_S = 40;
 // A claim older than this belongs to a call that is long gone (a tool call lasts at most 180 s).
 const CLAIM_STALE_S = 300;
 
@@ -75,7 +77,7 @@ export async function logs(input: unknown, ctx: HostApi): Promise<unknown> {
 }
 
 // Starts `image` as the app's next generation and waits for it to prove itself: recorded either way, routed when healthy.
-async function run(ctx: HostApi, name: string, { image, sha, kind, shorter }: Gen): Promise<Outcome> {
+async function run(ctx: HostApi, name: string, { image, sha, kind, shorter, until }: Gen): Promise<Outcome> {
   const { rows } = await ctx.db.query("select coalesce(max(gen), 0) + 1 as gen from deploys where app = $1", [name]);
   let running: Status | null;
   try {
@@ -99,7 +101,8 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, shorter }: Ge
   if (!isMap(started) || !statusOf(started)) return fail("the launcher answered no status");
   const liveness = started.liveness === true;
   const first = statusOf(started);
-  const graceS = Math.min(num(started.grace_sec) || 60, shorter ?? MAX_WAIT_S, MAX_WAIT_S);
+  const left = Math.floor((until - Date.now()) / 1000);
+  const graceS = Math.max(Math.min(num(started.grace_sec) || 60, shorter ?? MAX_WAIT_S, MAX_WAIT_S, left - 5), 1);
   const deadline = Date.now() + graceS * 1000;
   // Judged by its health path, or (no health.url) by staying up, without a restart, through the whole grace.
   const proven = (s: Status | null) => s?.gen === gen && (liveness ? s.state === "running" && s.restarts === first?.restarts && Date.now() >= deadline : s.healthy);
@@ -107,11 +110,12 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, shorter }: Ge
   let s = statusOf(started);
   while (!proven(s) && !crashing(s) && Date.now() < deadline) {
     await Bun.sleep(Math.min(POLL_MS, Math.max(deadline - Date.now(), 0) + 10));
-    s = await status(ctx, name);
+    // ignore: a status read that fails mid-wait counts as not yet proven; the deadline decides.
+    s = await status(ctx, name).catch(() => null);
   }
   if (!proven(s)) return fail(`not healthy after ${graceS}s (${s ? `${s.state}, restarts ${s.restarts}${s.oom ? ", out of memory" : ""}${s.exitCode !== null ? `, exit ${s.exitCode}` : ""}` : "no container"})`);
   try {
-    await ctx.host("apps.route", { name, gen });
+    await ctx.host("apps.route", { name, gen, restarts: s?.restarts ?? 0 });
   } catch (err) {
     return fail(`healthy, but not routed: ${message(err)}`);
   }
@@ -122,10 +126,12 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, shorter }: Ge
 // A failed generation goes back to the last healthy image. When that fails too, or there is none, the last generation
 // (if it started) is stopped, its data kept, and an incident raised. A generation that never started replaced nothing:
 // the running one still serves, so there is nothing to recover.
-async function recover(ctx: HostApi, name: string, failed: Outcome, shorter?: number): Promise<unknown> {
+async function recover(ctx: HostApi, name: string, failed: Outcome, o: { shorter?: number | undefined; until: number }): Promise<unknown> {
   if (!failed.started) return { ok: false, app: name, gen: failed.gen, detail: failed.detail };
   const good = await healthy(ctx, name, failed.gen);
-  const back = good ? await run(ctx, name, { image: good.image, sha: good.sha, kind: "rollback", shorter }) : undefined;
+  // Too little of the call left to judge a rollback: the failed generation stops and the incident says so.
+  const time = (o.until - Date.now()) / 1000 >= ROLLBACK_MIN_S;
+  const back = good && time ? await run(ctx, name, { image: good.image, sha: good.sha, kind: "rollback", ...o }) : undefined;
   if (!back?.healthy) {
     // The last generation that started: a rollback the launcher refused leaves the failed one in place.
     const last = back?.started ? back : failed;
@@ -135,13 +141,14 @@ async function recover(ctx: HostApi, name: string, failed: Outcome, shorter?: nu
     } catch (err) {
       stopped = ` (stopping generation ${last.gen} failed: ${message(err)})`;
     }
-    await ctx.events.append({ kind: "app.incident", sourceId: `incident:${name}:${last.gen}`, body: { app: name, kind: back ? "rollback_failed" : "deploy_failed", detail: `${back?.detail ?? failed.detail ?? ""}${stopped}` } });
+    await ctx.events.append({ kind: "app.incident", sourceId: `incident:${name}:${last.gen}`, body: { app: name, kind: back ? "rollback_failed" : "deploy_failed", detail: `${back?.detail ?? failed.detail ?? ""}${good && !time ? " (no time left to roll back: run app_rollback)" : ""}${stopped}` } });
   }
   return { ok: false, app: name, gen: failed.gen, detail: failed.detail, rolled_back: back ? { gen: back.gen, to: good?.gen, healthy: back.healthy } : null };
 }
 
 // One deploy, restart or rollback per app at a time: a second caller is told the app is busy.
-async function exclusive(ctx: HostApi, name: string, op: () => Promise<unknown>): Promise<unknown> {
+async function exclusive(ctx: HostApi, name: string, op: (until: number) => Promise<unknown>): Promise<unknown> {
+  const until = Date.now() + BUDGET_MS;
   // An unknown or switched-off app, or no deploy port on this install: refused before anything starts, an answer and
   // never an unknown write.
   try {
@@ -155,7 +162,7 @@ async function exclusive(ctx: HostApi, name: string, op: () => Promise<unknown>)
   );
   if (!rows[0]) return { ok: false, app: name, busy: true, detail: `another deploy, restart or rollback of ${name} is running: read app_status, then try again` };
   try {
-    return await op();
+    return await op(until);
   } finally {
     await ctx.db.query("delete from ops where app = $1", [name]);
   }
@@ -167,7 +174,7 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
   const sha = isMap(input) && typeof input.sha === "string" ? input.sha : undefined;
   if (given !== undefined && typeof given !== "string") throw new Error("image is a digest-pinned image reference");
   const shorter = shorterGrace(input);
-  return exclusive(ctx, name, async () => {
+  return exclusive(ctx, name, async (until) => {
     let image = given;
     let commit = sha ?? null;
     if (image === undefined) {
@@ -181,8 +188,8 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
         return { ok: false, app: name, detail: message(err) };
       }
     }
-    const r = await run(ctx, name, { image, sha: commit, kind: "deploy", shorter });
-    if (!r.healthy) return recover(ctx, name, r, shorter);
+    const r = await run(ctx, name, { image, sha: commit, kind: "deploy", shorter, until });
+    if (!r.healthy) return recover(ctx, name, r, { shorter, until });
     await ctx.events.append({ kind: "app.deployed", sourceId: `deployed:${name}:${r.gen}`, body: { app: name, gen: r.gen, image, sha: commit } });
     return { ok: true, app: name, gen: r.gen, image };
   });
@@ -191,22 +198,22 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
 export async function restart(input: unknown, ctx: HostApi): Promise<unknown> {
   const name = nameOf(input);
   const shorter = shorterGrace(input);
-  return exclusive(ctx, name, async () => {
+  return exclusive(ctx, name, async (until) => {
     const current = await healthy(ctx, name);
     if (!current) return { ok: false, app: name, detail: `app ${name} has no healthy generation to restart: deploy it` };
-    const r = await run(ctx, name, { image: current.image, sha: current.sha, kind: "restart", shorter });
-    return r.healthy ? { ok: true, app: name, gen: r.gen } : recover(ctx, name, r, shorter);
+    const r = await run(ctx, name, { image: current.image, sha: current.sha, kind: "restart", shorter, until });
+    return r.healthy ? { ok: true, app: name, gen: r.gen } : recover(ctx, name, r, { shorter, until });
   });
 }
 
 export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
   const name = nameOf(input);
   const shorter = shorterGrace(input);
-  return exclusive(ctx, name, async () => {
+  return exclusive(ctx, name, async (until) => {
     const current = await healthy(ctx, name);
     const before = current ? await healthy(ctx, name, current.gen, current.image) : undefined;
     if (!before) return { ok: false, app: name, detail: `app ${name} has no earlier healthy image to roll back to` };
-    const r = await run(ctx, name, { image: before.image, sha: before.sha, kind: "rollback", shorter });
-    return r.healthy ? { ok: true, app: name, gen: r.gen, image: before.image } : recover(ctx, name, r, shorter);
+    const r = await run(ctx, name, { image: before.image, sha: before.sha, kind: "rollback", shorter, until });
+    return r.healthy ? { ok: true, app: name, gen: r.gen, image: before.image } : recover(ctx, name, r, { shorter, until });
   });
 }

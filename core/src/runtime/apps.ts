@@ -46,7 +46,7 @@ const DEFAULT_GRACE_S = 60;
 // How long a start may take (an image pull included) and still replace the running generation: the launcher refuses a
 // later cutover, so a deploy tool call (180 s) always outlives its start and can still judge and roll back.
 const START_WINDOW_MS = 45_000;
-const START_WAIT_MS = 55_000;
+const START_WAIT_MS = 90_000;
 const megabytes = (memory: string) => Number(memory.slice(0, -1)) * (memory.endsWith("g") ? 1024 : 1);
 
 // The container port and health path from `health.url` (an in-container address); `port` is the host side.
@@ -64,6 +64,16 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   // The app's live declaration, refused for a caller that is neither its owner nor one of the apps platform's own agents.
   // The caller is the attempt's agent, or the agent a call outside an attempt was filed as (a module write, an app's call,
   // a read as an agent's grants); a call with neither acts for no one and is refused.
+  const callerOf = async (call: LiveCall): Promise<{ key: string; module: string; app?: string }> => {
+    if (call.ref) {
+      const row = (await d.store.pool.query("select key, module from core.agents where workspace_id = $1 and id = $2", [d.ws, call.ref.agent])).rows[0];
+      if (row) return { key: String(row.key), module: String(row.module) };
+    } else if (call.by) return { key: call.by.agent, module: call.by.module, ...(call.by.app !== undefined ? { app: call.by.app } : {}) };
+    throw new HostRefused("this call acts for no agent");
+  };
+  // An app's own call acts on that app alone; an agent on the apps it owns; the apps platform's own agents on every app.
+  const mayAct = (call: LiveCall, who: { key: string; module: string; app?: string }, app: { name: string; owner: string }) =>
+    who.app !== undefined ? who.app === app.name : who.key === app.owner || who.module === call.module.name;
   const live = async (call: LiveCall, name: string): Promise<Decl> => {
     const { rows } = await d.store.pool.query(
       `select a.decl, a.owner from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
@@ -71,29 +81,27 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       [d.ws, name],
     );
     if (!rows[0]) throw new HostRefused(`no enabled app ${name}`);
-    const who = call.ref
-      ? (await d.store.pool.query("select key, module from core.agents where workspace_id = $1 and id = $2", [d.ws, call.ref.agent])).rows[0]
-      : call.by
-        ? { key: call.by.agent, module: call.by.module }
-        : undefined;
-    if (!who) throw new HostRefused(`app ${name}: this call acts for no agent`);
-    // An app's own call acts on that app alone, whoever owns it.
-    if (call.by?.app !== undefined && call.by.app !== name) throw new HostRefused(`app ${call.by.app} acts only on itself, not on app ${name}`);
-    if (who.key !== rows[0].owner && who.module !== call.module.name) throw new HostRefused(`only app ${name}'s owner (${String(rows[0].owner)}) or the apps platform's own agents act on it`);
+    const who = await callerOf(call);
+    if (who.app !== undefined && who.app !== name) throw new HostRefused(`app ${who.app} acts only on itself, not on app ${name}`);
+    if (!mayAct(call, who, { name, owner: String(rows[0].owner) })) throw new HostRefused(`only app ${name}'s owner (${String(rows[0].owner)}) or the apps platform's own agents act on it`);
     return Decl.parse(rows[0].decl);
   };
   const add = <S extends z.ZodType>(name: string, args: S, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) => host.registerHostFn(name, args, (call, a) => run(call, args.parse(a)), declared);
   const App = z.strictObject({ name: NAME });
   const Gen = z.strictObject({ name: NAME, gen: z.number().int().positive() });
 
-  add("apps.list", z.strictObject({}), async () => {
+  // The apps this caller may act on.
+  add("apps.list", z.strictObject({}), async (call) => {
+    const who = await callerOf(call);
     const { rows } = await d.store.pool.query(
       `select a.name, a.module, a.owner, a.decl->>'title' as title, a.decl->>'description' as description from core.apps a
          join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
        where a.workspace_id = $1 and a.enabled order by a.name`,
       [d.ws],
     );
-    return rows.map((r) => ({ name: String(r.name), module: String(r.module), owner: String(r.owner), title: r.title ?? String(r.name), description: String(r.description ?? "") }));
+    return rows
+      .filter((r) => mayAct(call, who, { name: String(r.name), owner: String(r.owner) }))
+      .map((r) => ({ name: String(r.name), module: String(r.module), owner: String(r.owner), title: r.title ?? String(r.name), description: String(r.description ?? "") }));
   });
   add("apps.status", App, async (call, a) => (await live(call, a.name), d.port.status(a.name)));
   add("apps.logs", App, async (call, a) => (await live(call, a.name), { log: await d.port.logs(a.name) }));
@@ -131,35 +139,43 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new HostRefused(`app ${a.name}'s image is still downloading: the running app keeps serving; deploy again in a few minutes`)), START_WAIT_MS);
     });
+    // The cutover happened: the gate stops sending visitors to the replaced container, and its credential stops working.
+    const cutOver = async () => {
+      await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen < $3", [d.ws, a.name, a.gen]);
+      await host.apps.replaced(a.name);
+    };
     let s;
     try {
       s = await Promise.race([started, late]);
     } catch (err) {
-      // A start that still cuts over after this one gave up (its docker run began inside the window) replaced the routed
-      // container: the stale route goes, and the deploy the answer asks for brings the app back.
-      started.then(
-        () => d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen < $3", [d.ws, a.name, a.gen]),
-        // ignore: refused by its start window (`startBy`) or by Docker: the running generation stays, routed.
-        () => undefined,
-      ).catch((e: unknown) => console.error(`apps: clearing ${a.name}'s replaced route failed`, e));
-      await host.apps.discard(a.name, a.gen);
-      // A refused cutover starts the previous container again, perhaps at a new address: the route follows it.
-      const now = await d.port.status(a.name).catch((e: unknown) => (console.error(`apps: reading ${a.name} after a refused start failed`, e), null));
-      if (now?.state === "running" && now.address) await d.store.pool.query("update core.apps set address = $3 where workspace_id = $1 and name = $2 and gen = $4 and address is not null", [d.ws, a.name, now.address, now.gen]);
-      throw err;
+      const now = await d.port.status(a.name).catch((e: unknown) => (console.error(`apps: reading ${a.name} after a failed start failed`, e), null));
+      if (now?.gen === a.gen) {
+        // The launcher did start this generation (its answer was lost): judged like any start.
+        s = now;
+      } else {
+        // A start that still cuts over after this one gave up (its docker run began inside the window) replaced the routed
+        // container, with a credential already withdrawn: it leaves the gate, and the deploy the answer asks for brings
+        // the app back.
+        // ignore: a late start refused by its window (`startBy`) or by Docker leaves the running generation as it was.
+        started.then(cutOver, () => undefined).catch((e: unknown) => console.error(`apps: retiring ${a.name}'s replaced route failed`, e));
+        await host.apps.discard(a.name, a.gen);
+        // A refused cutover starts the previous container again, perhaps at a new address: the route follows it.
+        if (now?.state === "running" && now.address) await d.store.pool.query("update core.apps set address = $3 where workspace_id = $1 and name = $2 and gen = $4 and address is not null", [d.ws, a.name, now.address, now.gen]);
+        throw err;
+      }
     } finally {
       clearTimeout(timer);
     }
-    // The cutover happened: the gate stops sending visitors to the replaced container until this one proves itself.
-    await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen < $3", [d.ws, a.name, a.gen]);
+    await cutOver();
     return { ...s, grace_sec: decl.health?.grace_sec ?? DEFAULT_GRACE_S, liveness: !decl.health?.url };
   });
   // The generation proved itself: the gate routes to it and its credential becomes the app's only one. Only a generation
-  // the launcher reports running now is routed, so a stopped or replaced one is never published again.
-  add("apps.route", Gen, async (call, a) => {
-    await live(call, a.name);
+  // the launcher reports running now, healthy (or, with no health path, not restarted since it was judged), is routed.
+  add("apps.route", z.strictObject({ name: NAME, gen: z.number().int().positive(), restarts: z.number().int().min(0) }), async (call, a) => {
+    const decl = await live(call, a.name);
     const s = await d.port.status(a.name);
     if (!s || s.gen !== a.gen || s.state !== "running" || !s.address) throw new HostRefused(`app ${a.name} is not running generation ${a.gen}`);
+    if (decl.health?.url ? !s.healthy : s.restarts !== a.restarts) throw new HostRefused(`app ${a.name}'s generation ${a.gen} stopped answering healthy`);
     await d.store.pool.query("update core.apps set address = $3, gen = $4 where workspace_id = $1 and name = $2 and (gen is null or gen <= $4)", [d.ws, a.name, s.address, a.gen]);
     await host.apps.activate(a.name, a.gen);
     return { routed: a.gen, address: s.address };
