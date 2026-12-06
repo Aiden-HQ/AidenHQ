@@ -4,7 +4,7 @@ import { createIdentity } from "../identity/index.ts";
 import { migrate, openStore, type Store } from "../store/index.ts";
 import { attemptHandler, startConsumer, startScheduler, type AttemptBody, type WorkDeps } from "../work/index.ts";
 
-export type CoreDeps = {
+type CoreDeps = {
   body: AttemptBody;
   secret(name: string): string;
   now?(): Date;

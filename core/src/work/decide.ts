@@ -119,7 +119,7 @@ export type PendingEvent =
   | { kind: "failed"; run: string; now: Date }
   | { kind: "retry"; now: Date }
   | { kind: "retire" };
-export type PendingEffect =
+type PendingEffect =
   | { kind: "spawn"; key: string; item: string; origKey: string }
   | { kind: "open_item"; item: Item }
   | { kind: "end_item"; item: string; as: "done" | "abandoned" }
