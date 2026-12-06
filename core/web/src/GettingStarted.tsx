@@ -40,7 +40,8 @@ function Body({ id, gs }: { id: StepId; gs: GetStarted }) {
     return (
       <>
         <p className="gs-text">Aiden and your team think with an AI model. Pick where it comes from: your plan or a key. Nothing else here waits on it.</p>
-        {gs.model.state !== "ready" && <p className="gs-text gs-warn">{gs.model.state === "quota" ? "Your model usage or credit limit is reached." : "The sign-in expired or was revoked."}</p>}
+        {/* "auth" also means never connected, so only a reached limit gets its own line. */}
+        {gs.model.state === "quota" && <p className="gs-text gs-warn">Your model usage or credit limit is reached.</p>}
         <div className="gs-actions"><LinkButton variant="primary" href="#/settings/model">Connect a model</LinkButton></div>
       </>
     );

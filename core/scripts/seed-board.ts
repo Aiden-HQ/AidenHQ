@@ -10,7 +10,6 @@ export const STATES = ["fresh", "empty", "full"] as const;
 type State = (typeof STATES)[number];
 type Post = (path: string, body: unknown) => Promise<unknown>;
 
-const never = () => new Promise<never>(() => undefined);
 
 export async function seedBoard(w: World, state: State, post: Post) {
   const agent = (key: string, name: string, model = "~deepseek/deepseek-flash-latest") => w.tx((x) => createAgent(x, { key, name, model }));
@@ -45,7 +44,13 @@ export async function seedBoard(w: World, state: State, post: Post) {
   await w.q("update core.tasks set bucket_since = current_date - 8 where workspace_id = $1 and title = 'Approve the design budget'", [w.ws]);
 
   // Delegated: one task in each lane.
-  w.bodies.set(engineer, never); // working: the run never ends while the dev loop runs
+  // Working: the run keeps its lease while the dev loop runs (a run that stops heartbeating is terminated).
+  w.bodies.set(engineer, async (a: AttemptCtx) => {
+    for (;;) {
+      await a.heartbeat();
+      await sleep(10_000);
+    }
+  });
   await w.task(engineer, { title: "Fix the invoice export timeout" });
   w.bodies.set(scout, async () => Promise.reject(new Error("The search service refused the request (429).")));
   await w.task(scout, { title: "Collect competitor pricing" });
@@ -83,5 +88,15 @@ export async function seedBoard(w: World, state: State, post: Post) {
   const done = z.object({ id: TaskId }).parse(await post("/api/tasks", { title: "Send the signed NDA", assignee: "me", bucket: "today" }));
   await w.tx((x) => close(x, done.id, "done", w.owner));
 
+  // Outside systems in each state the Connections door and the reconnect banner show: one that worked and stopped, one
+  // connected, one never connected. Module host rows stand in for the modules a real install loads.
+  for (const m of ["github", "slack", "notion"]) await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'dev', 'loaded') on conflict do nothing", [w.ws, m]);
+  const conn = (name: string, status: string, lastOk: string | null) =>
+    w.q("insert into core.connections (workspace_id, name, module, transport, status, last_ok_at, connected_at) values ($1, $2, $2, '{\"kind\":\"mcp\"}', $3, $4::timestamptz, $4::timestamptz) on conflict do nothing", [w.ws, name, status, lastOk]);
+  // The model provider is connected in the full state, so Get started reads as done (the fresh state shows it).
+  await w.q("update core.connections set status = 'connected', last_ok_at = now(), connected_at = now() where workspace_id = $1 and name = 'openrouter'", [w.ws]);
+  await conn("github", "needs_connect", new Date(Date.now() - 2 * 86_400_000).toISOString());
+  await conn("slack", "connected", new Date().toISOString());
+  await conn("notion", "needs_connect", null);
   await sleep(500);
 }
