@@ -85,7 +85,7 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   const catalog = s.catalog(ws);
   for (const [key, value] of Object.entries(instance?.settings ?? {})) {
     counts.legacy++;
-    if ((HOST_KEYS as readonly string[]).includes(key)) {
+    if (HOST_KEYS.some((h) => h === key)) {
       list("setting", key, "a host setting: the cutover verb carries the host's own configuration", "host");
       continue;
     }

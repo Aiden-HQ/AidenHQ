@@ -30,7 +30,7 @@ export function checkRelease(found: { name: string; sha: string }, expected: { n
 // ---- settings lane (spend, settings, grants, schedules)
 
 /** The days the ledger keeps (retention's window), so older legacy days are not carried (E8-4). */
-export const SPEND_DAYS = 62;
+const SPEND_DAYS = 62;
 /** The first day of the carried window, as `YYYY-MM-DD`. */
 export const spendCutoff = (now: Date): string => new Date(now.getTime() - SPEND_DAYS * 86_400_000).toISOString().slice(0, 10);
 /** Legacy `spend_day.nano` (whole nano-dollars) as dollars; exact to the nano in a Postgres numeric. */
