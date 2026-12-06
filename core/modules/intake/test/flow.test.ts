@@ -151,7 +151,7 @@ test("a summons released without a task reaches Intake's triage once, as the own
   // Held for the summons first: Intake keeps no record of it.
   await settledOn(x, "the summons is claimed", async () => (await x.q("select 1 from core.summon_claims")).length === 1);
   // The source excludes the teammate's chat, so the summons is released and its line handed back.
-  await settledOn(x, "the released line is triaged", async () => (await processed(x, "slack:C9:1765000002.000100")).length === 1);
+  await settledOn(x, "the released line is triaged", async () => (await processed(x, "slack:C9:1765000002.000100"))[0]?.action === "judge");
   expect(await x.q("select state from core.summon_claims")).toEqual([{ state: "released" }]);
   expect(await rows(x, "select owner, state from intake.items where id = 'slack:C9:1765000002.000100'")).toEqual([{ owner: true, state: "queued" }]);
   expect(await processed(x, "slack:C9:1765000002.000100")).toEqual([{ action: "judge" }]);
