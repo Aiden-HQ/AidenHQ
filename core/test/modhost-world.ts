@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ModuleDirs, ModuleHost, NetPolicy, Sandbox, Seed, SettingsView } from "../src/modhost/index.ts";
+import type { MarketplaceHeads, ModuleDirs, ModuleHost, NetPolicy, RepoTrees, Sandbox, Seed, SettingsView } from "../src/modhost/index.ts";
 import { fileVault } from "../src/modhost/index.ts";
 import type { Executor, ReviewHook } from "../src/writes/index.ts";
 import { loadConfig } from "../src/config/index.ts";
@@ -27,7 +27,7 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; sources?: WorldOpts["sources"] } = {},
+  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; sources?: WorldOpts["sources"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
@@ -50,6 +50,8 @@ export async function hostWorld(
       ...(o.board ? { board: o.board } : {}),
       ...(o.serviceUrl ? { serviceUrl: o.serviceUrl } : {}),
       ...(o.settings ? { settings: o.settings } : {}),
+      ...(o.repos ? { repos: o.repos } : {}),
+      ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}),
       credentials: { headers: async (c) => o.credentials?.[`${c.connection}/${c.account}`] },
     },
   });

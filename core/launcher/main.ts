@@ -7,6 +7,7 @@ import { controlServer } from "./api.ts";
 import { loadConfig, type Config } from "./config.ts";
 import { boxes, docker } from "./docker.ts";
 import { boxServer } from "./forward.ts";
+import { joinMembers } from "./appnet.ts";
 import { Hint, LABEL, LAUNCHER_HEADER } from "./protocol.ts";
 
 const SWEEP_MS = 5000;
@@ -45,6 +46,8 @@ function followExits(cfg: Config, stopped: () => boolean) {
     const p = spawn("docker", ["events", "--filter", `label=${LABEL.sandbox}`, "--filter", "event=die", "--format", "{{json .}}"], { stdio: ["ignore", "pipe", "ignore"] });
     createInterface({ input: p.stdout }).on("line", (line) => {
       const a = Event.safeParse(JSON.parse(line)).data?.Actor.Attributes;
+      // An app's restart policy brings it back; the kernel keeps no record of it to wake.
+      if (a?.[LABEL.kind] === "app") return;
       const hint = Hint.safeParse({ id: a?.[LABEL.sandbox], gen: Number(a?.[LABEL.gen]), exitCode: a?.exitCode === undefined ? null : Number(a.exitCode) });
       if (!hint.success) return;
       fetch(`${cfg.kernelUrl}/sandbox/hint`, {
@@ -61,8 +64,10 @@ function followExits(cfg: Config, stopped: () => boolean) {
 }
 
 // A check or build past its time limit is killed; timedOut is read back from when it finished.
-const sweep = async () => {
+// Every app network's members rejoin after an apply recreates them.
+const sweep = async (cfg: Config) => {
   for (const b of await boxes()) if (b.state === "running" && b.deadline !== null && b.deadline < Date.now()) await docker(["kill", b.name]);
+  await joinMembers(cfg.apps.members);
 };
 
 async function main() {
@@ -78,7 +83,7 @@ async function main() {
   const control = controlServer(cfg, runtime), box = boxServer({ kernelUrl: cfg.kernelUrl, key: cfg.key });
   let done = false;
   const events = followExits(cfg, () => done);
-  const timer = setInterval(() => void sweep().catch(() => undefined), SWEEP_MS);
+  const timer = setInterval(() => void sweep(cfg).catch((e: unknown) => console.error("launcher: sweep:", e)), SWEEP_MS);
   await Promise.all([
     new Promise<void>((r) => control.listen(cfg.control.port, cfg.control.host, r)),
     new Promise<void>((r) => box.listen(cfg.box.port, cfg.box.host, r)),

@@ -29,6 +29,8 @@ export const Input = z.object({ sender: Actor, authority: Authority, body: z.unk
 export type Input = z.infer<typeof Input>;
 
 export type Refusal = { kind: "refused"; code: string; why: string };
+/** The most text of one tool result a model is handed (the loop cuts beyond it); a merged sweep budgets within it. */
+export const TOOL_RESULT_MAX = 16_000;
 export const refuse = (code: string, why: string): Refusal => ({ kind: "refused", code, why });
 
 export type AttemptRef = { ws: WorkspaceId; agent: AgentId; task: TaskId; attempt: AttemptId; fence: number; authority: Authority };
@@ -39,6 +41,10 @@ export type SourceKey = { source: string; connection: string; account: string; s
 // A sandbox's id: the launcher names and labels its containers by it, and every restart finds the sandbox by it.
 export const SandboxId = z.string().regex(/^[a-z0-9_-]{1,64}$/).brand<"SandboxId">();
 export type SandboxId = z.infer<typeof SandboxId>;
+
+// One entry of a repository folder at a commit: its path inside the folder, its git mode, and, for a regular file, its
+// size and its bytes (left out when the folder is over the read's bound). Sandbox `gitCache.tree`, read by the share export.
+export type TreeEntry = { path: string; mode: string; size?: number; bytes?: Buffer };
 
 // A local or third-party module's foreign-runtime container, as the kernel hands it to the updater in the host-apply
 // body's `module_services` (phase 3b Task 10; official modules' containers stay the release's `foreign`). Closed on

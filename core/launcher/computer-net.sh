@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # The computers' network: the Docker network sandboxes run on, and the host rule that keeps them off the LAN, the tailnet and
-# the host itself, except the launcher's box listener (model gateway, connections, bundles). Idempotent; run as root after Docker
-# starts, so it survives reboots and Docker restarts.
+# the host itself, except the launcher's box listener (model gateway, connections, bundles). The same rule keeps apps (their
+# bridges are APP_BRIDGES, made by the launcher) off the host, the LAN and the tailnet; within its own network an app reaches
+# its members. Idempotent; run as root after Docker starts, so it survives reboots and Docker restarts.
 #   core/launcher/computer-net.sh            apply
 #   core/launcher/computer-net.sh --remove   take the rule and the network away
-# Env: NET, BRIDGE, SUBNET, GATEWAY, GATEWAY_PORT, TABLE.
+# Env: NET, BRIDGE, SUBNET, GATEWAY, GATEWAY_PORT, TABLE, APP_BRIDGES.
 # The launcher runs with host networking and binds its box listener on GATEWAY:GATEWAY_PORT, so the input accept below is the one
 # explicit allow: it names one address and one port.
 set -euo pipefail
@@ -14,6 +15,7 @@ SUBNET="${SUBNET:-10.231.10.0/24}"
 GATEWAY="${GATEWAY:-10.231.10.1}"
 GATEWAY_PORT="${GATEWAY_PORT:-8200}"
 TABLE="${TABLE:-aidenhq_core_boxes}"
+APP_BRIDGES="${APP_BRIDGES:-ahqa*}"
 
 if [ "${1:-}" = "--remove" ]; then
   nft delete table inet "$TABLE" 2>/dev/null || true
@@ -47,11 +49,17 @@ table inet $TABLE {
     iifname "$BRIDGE" ct state established,related accept
     iifname "$BRIDGE" ip daddr $GATEWAY tcp dport $GATEWAY_PORT accept
     iifname "$BRIDGE" counter drop
+    iifname "$APP_BRIDGES" ct state established,related accept
+    iifname "$APP_BRIDGES" counter drop
   }
   chain forward {
     type filter hook forward priority filter - 1; policy accept;
     iifname "$BRIDGE" meta nfproto ipv6 counter drop
     iifname "$BRIDGE" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } counter drop
+    iifname "$APP_BRIDGES" ct state established,related accept
+    iifname "$APP_BRIDGES" oifname "$APP_BRIDGES" accept
+    iifname "$APP_BRIDGES" meta nfproto ipv6 counter drop
+    iifname "$APP_BRIDGES" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } counter drop
   }
 }
 RULES
