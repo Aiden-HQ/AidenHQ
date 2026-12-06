@@ -1,4 +1,4 @@
-import type { FetchFrom, FetchResult, HostApi, HttpRequest, HttpResponse, Item, Json, ScopeDecl, SourceDecl, SourceEvent, StartResult } from "@aidenhq/core-sdk";
+import { CursorInvalid, RateLimited, type FetchFrom, type HostApi, type HttpRequest, type HttpResponse, type Item, type Json, type Page, type ScopeDecl, type SourceDecl, type SourceEvent, type StartResult } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 
 // Microsoft 365 as a source (phase 4, ported from the legacy feed): Outlook mail (Inbox and Sent Items) and OneDrive
@@ -181,7 +181,7 @@ function microsoftFns(http: Http, { now }: Deps) {
       // Mail asks for messages received from `since` on (now, on a first connect): reading that link ends on a delta link.
       return { kind: "token", token: mailSince(folderOf(scope), (since === "now" ? now() : since).toISOString()) };
     },
-    async fetch(_account: string, scope: string, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>): Promise<FetchResult> {
+    async fetch(_account: string, scope: string, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>): Promise<Page> {
       try {
         const { email, learned } = await accountOf(state);
         const patch = learned ? { state: { set: { email } } } : {};
@@ -199,7 +199,7 @@ function microsoftFns(http: Http, { now }: Deps) {
             if (it) items.push(it);
           }
           const next = r["@odata.nextLink"];
-          return { page: { items, done: next === undefined, ...(next ? { next: { kind: "token" as const, token: "history", page: next } } : {}), ...patch } };
+          return { items, done: next === undefined, ...(next ? { next: { kind: "token" as const, token: "history", page: next } } : {}), ...patch };
         }
         if (!("token" in from)) throw new Error("the Microsoft source reads token cursors in a live walk");
         const repair = "repair" in from ? from.repair : undefined;
@@ -217,14 +217,14 @@ function microsoftFns(http: Http, { now }: Deps) {
         const nextLink = r["@odata.nextLink"];
         if (nextLink) {
           const next = repair ? { kind: "token" as const, token: from.token, repair: { since: repair.since, page: nextLink } } : { kind: "token" as const, token: from.token, page: nextLink };
-          return { page: { items, next, done: false, ...patch } };
+          return { items, next, done: false, ...patch };
         }
         const link = r["@odata.deltaLink"];
         if (!link) throw new Error("Graph's delta answer had neither a next nor a delta link");
-        return { page: { items, next: { kind: "token", token: link }, done: true, ...patch } };
+        return { items, next: { kind: "token", token: link }, done: true, ...patch };
       } catch (err) {
-        if (err instanceof GraphError && (err.status === 429 || err.status === 503)) return { rateLimited: err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs } };
-        if (lostDelta(err)) return { cursorInvalid: true };
+        if (err instanceof GraphError && (err.status === 429 || err.status === 503)) throw new RateLimited("Graph throttled the read", err.retryAfterMs);
+        if (lostDelta(err)) throw new CursorInvalid("Graph dropped the delta link");
         throw err;
       }
     },

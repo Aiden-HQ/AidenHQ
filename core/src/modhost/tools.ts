@@ -24,7 +24,8 @@ const REFRESH_MS = 10 * 60_000;
 // The problem text a drift writes, so the catalog clears its own problem and never another (hanging, a refused module).
 const DRIFT = "upstream changed: ";
 
-type ToolCall = { connection: string; tool: string; args: unknown };
+// `account`: the account the kernel fixed for this call (a source reads the account its invocation is bound to); never taken from a worker.
+type ToolCall = { connection: string; tool: string; args: unknown; account?: string };
 type Prepared = { args: unknown; account?: string };
 type ToolHost = {
   ports: ToolPorts;
@@ -170,11 +171,12 @@ export function createToolHost(d: Deps): ToolHost {
     let account: string | undefined;
     const selects = o.c.transport.kind !== "mcp" || isSelector(row.input_schema);
     if (o.c.accounts === "many" && selects && isMap(args) && args.account !== undefined && typeof args.account !== "string") return refuse("bad_args", "account: name the connected account as text");
-    if (o.c.accounts === "many" && selects && isMap(args) && typeof args.account === "string") {
-      account = args.account;
+    if (o.c.accounts === "many" && (c.account !== undefined || (selects && isMap(args) && typeof args.account === "string"))) {
+      const named = c.account ?? String(isMap(args) ? args.account : "");
+      account = named;
       const credentialed = o.c.transport.kind === "mcp" || o.c.transport.kind === "http";
       // A named account must be one the kernel holds a credential for; it is never sent through another.
-      if (credentialed && !(await d.credentials.headers({ connection: c.connection, account }).catch(() => undefined))) return refuse("unknown_account", `${c.connection} has no account ${account}`);
+      if (credentialed && !(await d.credentials.headers({ connection: c.connection, account: named }).catch(() => undefined))) return refuse("unknown_account", `${c.connection} has no account ${account}`);
     }
     // The account the write will use is fixed now, so reconnecting as another account while it waits for review cannot
     // redirect it: with none named, it is the connection's default as of this call.

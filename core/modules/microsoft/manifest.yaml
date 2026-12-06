@@ -67,6 +67,14 @@ connections:
       calendar_respond:
         none: accepts or declines an invitation; its optional note is signed once a signed field may be left out (PR 2)
     attests: true
+worker:
+  entry: src/worker.ts
+sources:
+  microsoft:
+    connection: microsoft_365
+    reads:
+      - outlook_read_thread
+      - onedrive_read_file
 settings:
   microsoft_send_needs_owner:
     title: Outlook sends need your approval

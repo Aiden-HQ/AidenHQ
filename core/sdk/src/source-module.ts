@@ -1,0 +1,141 @@
+import { z } from "zod";
+import type { HostApi, Json, ModuleDef } from "./module.ts";
+import { Envelope, JsonSchema, type FetchFrom, type FetchResult, type Page, type ScopeDecl, type SourceDecl, type StartResult, type Table, type WebhookResult } from "./source.ts";
+
+// What a module's source implements, and the one adapter that serves it as the `source` ops the kernel invokes. A
+// source maps vendor answers to items; the kernel owns cursors, history, the store and events.
+
+export type SourceScope = { account: string; scope: string };
+
+export type SourceImpl = {
+  decl: SourceDecl;
+  scopes(account: string, ctx: HostApi): Promise<ScopeDecl[]>;
+  start(at: SourceScope, since: Date | "now", ctx: HostApi): Promise<StartResult>;
+  fetch(at: SourceScope, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>, ctx: HostApi): Promise<Page>;
+  // A pushed source maps one delivery (a verified request, or a frame its `listen` pushed) to its account, scope and items.
+  webhook?(envelope: Envelope): Promise<WebhookResult>;
+  // A held vendor connection: runs while the lease holds, pushes each frame through the host's `sources.push` (which
+  // answers after the commit), and returns when its call is cancelled.
+  listen?(at: { account: string; position: string | null }, ctx: ListenCtx): Promise<void>;
+};
+
+// The part of a call's host API a `listen` uses: its cancellation, the stream it holds and the host's functions.
+export type ListenCtx = { call: { signal: AbortSignal }; stream: HostApi["stream"]; host: HostApi["host"] };
+
+// Thrown by a `fetch`: the vendor no longer knows the cursor (S4), or asks the caller to wait.
+export class CursorInvalid extends Error {}
+export class RateLimited extends Error {
+  readonly retryAfterMs: number | undefined;
+  constructor(message: string, retryAfterMs?: number) {
+    super(message);
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+// A vendor answer that is not the shape the mapper reads: it fails the pass loudly, never skips.
+export class ShapeError extends Error {}
+
+const Account = z.strictObject({ account: z.string().min(1) });
+const Scoped = Account.extend({ scope: z.string().min(1) });
+const Start = Scoped.extend({ since: z.union([z.literal("now"), z.iso.datetime({ offset: true })]) });
+const From = z.union([
+  z.strictObject({ since: z.string(), until: z.string(), page: z.string().exactOptional() }),
+  z.strictObject({ since: z.string(), page: z.string().exactOptional() }),
+  z.strictObject({ token: z.string(), repair: z.strictObject({ since: z.string(), page: z.string().exactOptional() }) }),
+  z.strictObject({ token: z.string(), page: z.string().exactOptional() }),
+]);
+const Fetch = Scoped.extend({ from: From, mode: z.enum(["live", "history"]), state: z.record(z.string(), JsonSchema).default({}) });
+
+const nameOf = (rest: string) => {
+  const dot = rest.indexOf(".");
+  return dot > 0 ? { source: rest.slice(0, dot), op: rest.slice(dot + 1) } : { source: rest, op: "" };
+};
+
+// The `source` op namespace of one module: `source:<name>.<op>` for the module's sources.
+export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<ModuleDef["ops"]>["source"] {
+  return async (rest, input, ctx) => {
+    const { source, op } = nameOf(rest);
+    const impl = Object.hasOwn(sources, source) ? sources[source] : undefined;
+    if (!impl) throw new Error(`no source ${source}`);
+    switch (op) {
+      case "decl":
+        return { decl: impl.decl, listen: impl.listen !== undefined };
+      case "scopes":
+        return impl.scopes(Account.parse(input).account, ctx);
+      case "start": {
+        const a = Start.parse(input);
+        return impl.start(a, a.since === "now" ? "now" : new Date(a.since), ctx);
+      }
+      case "fetch": {
+        const a = Fetch.parse(input);
+        try {
+          return { page: await impl.fetch(a, a.from, a.mode, a.state, ctx) } satisfies FetchResult;
+        } catch (err) {
+          if (err instanceof CursorInvalid) return { cursorInvalid: true } satisfies FetchResult;
+          if (err instanceof RateLimited) return { rateLimited: err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs } } satisfies FetchResult;
+          throw err;
+        }
+      }
+      case "webhook": {
+        if (!impl.webhook) throw new Error(`source ${source} has no webhook`);
+        return impl.webhook(z.strictObject({ envelope: Envelope }).parse(input).envelope);
+      }
+      case "listen": {
+        if (!impl.listen) throw new Error(`source ${source} does not listen`);
+        const a = Account.extend({ position: z.string().nullable().default(null) }).parse(input);
+        return impl.listen(a, ctx);
+      }
+      default:
+        throw new Error(`source ${source} has no op ${op}`);
+    }
+  };
+}
+
+// One read of the module's own connection as the source it runs in: the vendor's answer, or an error naming the tool.
+export async function readTool(ctx: HostApi, connection: string, tool: string, args: Record<string, unknown>): Promise<unknown> {
+  const r = z
+    .union([z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("failed"), error: z.string() }), z.object({ kind: z.literal("refused"), why: z.string() })])
+    .parse(await ctx.tools.call(connection, tool, args));
+  if (r.kind === "ok") return r.result;
+  throw new Error(`${tool} failed: ${(r.kind === "failed" ? r.error : r.why).slice(0, 300)}`);
+}
+
+// A tool answer as an object: structured content, or text holding JSON (a bare list is `{ items }`).
+export function toolObject(tool: string, result: unknown): Record<string, unknown> {
+  const v = typeof result === "string" ? parseJson(result) : result;
+  if (Array.isArray(v)) return { items: v };
+  if (typeof v === "object" && v !== null) return Object.fromEntries(Object.entries(v));
+  throw new ShapeError(`${tool}: the answer isn't JSON (${String(result).slice(0, 120)})`);
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+// One of the module's own settings as the install holds it now (`settings.read`): its typed value, undefined while it has none.
+export async function readSetting(ctx: HostApi, key: string): Promise<unknown> {
+  const got = z.record(z.string(), z.object({ value: z.unknown() })).parse(await ctx.host("settings.read", { keys: [key] }));
+  return got[key]?.value;
+}
+
+// The rows of one of the source's own declared reads (`Source.reads`).
+export async function readOwn(ctx: HostApi, name: string, params: unknown[] = []): Promise<Record<string, unknown>[]> {
+  return z.object({ rows: z.array(z.record(z.string(), z.unknown())) }).parse(await ctx.host("sources.read", { name, params })).rows;
+}
+
+// People in a source, keyed by the source's own id: consumers resolve people by id, never by a model-read name.
+export const USERS: Table = { name: "users", key: ["user_id"], cols: { user_id: "text", handle: "text", display_name: "text", email: "text", is_bot: "boolean" }, tracked: [] };
+
+const TEXT_CAP = 4096;
+// Long text is cut to about 4 KB by default; a row keeps a `<field>_truncated` flag and its url for the rest.
+export function capText(s: string | null | undefined, cap = TEXT_CAP): { text: string | null; truncated: boolean } {
+  if (s == null) return { text: null, truncated: false };
+  const clean = s.replace(/\u0000/g, "");
+  const buf = Buffer.from(clean, "utf8");
+  if (buf.length <= cap) return { text: clean, truncated: false };
+  return { text: buf.subarray(0, cap).toString("utf8").replace(/\uFFFD+$/, ""), truncated: true };
+}

@@ -1,11 +1,14 @@
 import { z } from "zod";
-import type { HostApi, Json } from "./module.ts";
+import type { Json } from "./module.ts";
 
 // The source contract (phase 4): a source module declares its tables and maps vendor pages; the kernel owns the
 // store, cursors, history and events. Everything a module returns is untrusted and parsed with these schemas before
 // the kernel acts on it. This file is types and Zod only.
 
 const Json: z.ZodType<Json> = z.lazy(() => z.union([z.null(), z.boolean(), z.number(), z.string(), z.array(Json), z.record(z.string(), Json)]));
+
+// The one JSON schema modules parse untrusted values with.
+export const JsonSchema = Json;
 
 const iso = z.iso.datetime({ offset: true });
 // Identifiers the kernel puts into generated SQL: lowercase, short, never quoted.
@@ -170,18 +173,3 @@ export type WebhookResult = { reject: "foreign_installation" } | { account: stri
 // What the `decl` op answers: the source's declaration and whether the module holds a vendor connection (`listen`).
 export const DeclResult = z.strictObject({ decl: z.unknown(), listen: z.boolean().default(false) });
 export type DeclResult = { decl: SourceDecl; listen?: boolean };
-
-// What a source's module code implements (the dynamic half; `SourceDecl` is the static one). Vendor calls go through the
-// invoke's host `http.fetch`, so the module holds no credential and issues only reads. A polling source has `scopes`,
-// `start` and `fetch`; a pushed one has `webhook` (and, for a held vendor connection, `listen`, which pushes each frame
-// through the host's `sources.push` and returns only when its call is cancelled).
-// The part of a call's host API a `listen` uses: its cancellation, the stream it holds and the host's `sources.push`.
-export type ListenCtx = { call: { signal: AbortSignal }; stream: HostApi["stream"]; host: HostApi["host"] };
-export type SourceImpl = {
-  decl: SourceDecl;
-  scopes(account: string, ctx: HostApi): Promise<ScopeDecl[]>;
-  start(k: { account: string; scope: string }, since: Date | "now", ctx: HostApi): Promise<StartResult>;
-  fetch(k: { account: string; scope: string }, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>, ctx: HostApi): Promise<FetchResult>;
-  webhook?(envelope: Envelope): Promise<WebhookResult>;
-  listen?(input: { account: string; position: string | null }, ctx: ListenCtx): Promise<void>;
-};

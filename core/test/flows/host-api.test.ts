@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import { netPolicy } from "../../src/modhost/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { fixtures, hostWorld, probe, type HostWorld } from "../modhost-world.ts";
@@ -233,6 +234,16 @@ test("module calls use an independently granted identity", async () => {
   // A hook that runs before review may not call tools at all.
   const hook = await h.host.workers.invoke("probe", "hook:args", { steps: [call("peek")] }, 5_000);
   expect(hook).toEqual({ ok: true, value: [{ error: "a hook that runs before review may not call tools" }] });
+}, 30_000);
+
+test("a source reads its own connection's read tools as the module, nothing else", async () => {
+  h = await hostWorld({ net: net() });
+  const call = (connection: string, tool: string) => ({ fn: "tools.call", args: { connection, tool, args: { n: 1 } } });
+  // `hidden` is a read tool the module never lists in `calls`, and no agent holds a grant: a source still reads it.
+  const r = await results(h.host.workers.invoke("probe", "source:probe.fetch", { steps: [call("probe", "peek"), call("probe", "hidden"), call("probe", "note"), call("thief", "steal"), call("other", "look"), call("probe-vendor", "items")] }, 5_000, { bound: { connection: "probe", account: "default" } }));
+  expect(r[0]).toEqual({ ok: { kind: "ok", result: { peeked: { n: 1 } } } });
+  expect(r[1]).toEqual({ ok: { kind: "ok", result: "hidden" } });
+  for (const i of [2, 3, 4, 5]) expect(r[i]).toEqual({ error: expect.stringContaining("a source reads only the connection its invocation is bound to, and only its read tools") });
 }, 30_000);
 
 test("a connection's grants never pass to its next owner", async () => {
