@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { check, failures, root } from "./lib.ts";
 
-const AREAS = ["code", "design", "safety", "delivery"];
+const AREAS = ["code", "design", "safety", "delivery", "core"];
 const ID = new RegExp(`^(${AREAS.join("|")})\\.[a-z0-9-]+$`);
 const WINDOW = 12;
 const TEXT = /\.(md|ts|tsx|mjs|yaml)$/;

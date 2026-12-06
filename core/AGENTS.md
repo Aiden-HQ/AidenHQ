@@ -8,4 +8,4 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   the flow tests on real Postgres through `DATABASE_URL` (default `postgres://postgres:postgres@127.0.0.1:54318/postgres`).
 - Lint and boundaries are the repo root's: `bun run lint` (oxlint bans of `any`, `as`, suppressions) and
   `bun run boundaries` (dependency-cruiser). The pre-commit hook runs the staged `core/` checks.
-- Rules: [R:code.module-entries], [R:code.tests-through-entries]; the conventions and the core design hold the rest.
+- Rules: [R:code.module-entries], [R:code.tests-through-entries] and `docs/conventions-core.md`; the conventions and the core design hold the rest.

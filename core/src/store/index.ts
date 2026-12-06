@@ -4,15 +4,23 @@ import pg from "pg";
 import type { Config } from "../config/index.ts";
 
 export type Tx = pg.PoolClient;
+export type Listener = { notify(payload: string): void; reconnected(): void };
 export type Store = {
   tx<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
+  // Shared with the engine and Better Auth; never used for LISTEN, so a listener never pins a pooled connection.
+  pool: pg.Pool;
+  listen(channel: string, h: Listener): Promise<{ close(): Promise<void> }>;
   close(): Promise<void>;
 };
 
-export function openStore(cfg: Config): Store {
-  const pool = new pg.Pool({ connectionString: cfg.databaseUrl });
+// "owner" keeps the login role (migrations, harness DDL); "app" is the kernel's non-bypass role for everything else.
+export function openStore(cfg: Config, o: { role: "app" | "owner" } = { role: "app" }): Store {
+  // A startup option, not a later SET ROLE: a connection that cannot take the role fails instead of running as the login role.
+  const pool = new pg.Pool({ connectionString: cfg.databaseUrl, ...(o.role === "app" ? { options: "-c role=aidenhq_app" } : {}) });
   pool.on("error", (err) => console.error("store: idle connection failed", err.message));
+  const listeners = new Set<{ close(): Promise<void> }>();
   return {
+    pool,
     async tx(fn) {
       const client = await pool.connect();
       try {
@@ -27,7 +35,53 @@ export function openStore(cfg: Config): Store {
         client.release();
       }
     },
-    close: () => pool.end(),
+    async listen(channel, h) {
+      const l = await listenOn(cfg, channel, h, () => listeners.delete(l));
+      listeners.add(l);
+      return l;
+    },
+    async close() {
+      await Promise.all([...listeners].map((l) => l.close()));
+      await pool.end();
+    },
+  };
+}
+
+async function listenOn(cfg: Config, channel: string, h: Listener, closed: () => void): Promise<{ close(): Promise<void> }> {
+  let client: pg.Client | undefined;
+  let stopped = false;
+  let backoff = 1000;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const connect = async () => {
+    const c = new pg.Client({ connectionString: cfg.databaseUrl });
+    c.on("notification", (n) => { if (n.channel === channel) h.notify(n.payload ?? ""); });
+    c.on("error", () => lost(c));
+    c.on("end", () => lost(c));
+    await c.connect();
+    await c.query(`listen ${pg.escapeIdentifier(channel)}`);
+    client = c;
+    backoff = 1000;
+  };
+  const lost = (c: pg.Client) => {
+    if (stopped || client !== c) return;
+    client = undefined;
+    void c.end().catch(() => undefined);
+    const retry = () => {
+      timer = setTimeout(() => {
+        if (stopped) return;
+        connect().then(() => h.reconnected(), () => { backoff = Math.min(backoff * 2, 30_000); retry(); });
+      }, backoff);
+    };
+    retry();
+  };
+  await connect();
+  return {
+    async close() {
+      stopped = true;
+      clearTimeout(timer);
+      closed();
+      await client?.end();
+    },
   };
 }
 

@@ -8,7 +8,8 @@ export const migrationsDir = new URL("../migrations/", import.meta.url);
 const adminUrl = process.env.DATABASE_URL ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres";
 const HARNESS_LOCK = 7_204_118_002;
 
-type TestDb = { store: Store; url: string; drop(): Promise<void> };
+type EmptyDb = { store: Store; url: string; drop(): Promise<void> };
+type TestDb = EmptyDb & { owner: Store };
 
 const urlFor = (name: string) => {
   const u = new URL(adminUrl);
@@ -35,7 +36,7 @@ async function template(c: pg.Client): Promise<string> {
   if ((await c.query("select 1 from pg_database where datname = $1", [name])).rowCount) return name;
   const building = `core_bld_${randomBytes(4).toString("hex")}`;
   await c.query(`create database ${building}`);
-  const store = openStore(loadConfig({ DATABASE_URL: urlFor(building) }));
+  const store = openStore(loadConfig({ DATABASE_URL: urlFor(building) }), { role: "owner" });
   try {
     await migrate(store, migrationsDir);
   } finally {
@@ -45,27 +46,39 @@ async function template(c: pg.Client): Promise<string> {
   return name;
 }
 
-async function create(name: string): Promise<TestDb> {
+const dropDb = (name: string) => admin((c) => c.query(`drop database if exists ${name} with (force)`));
+
+// `store` runs as the app role on the migrated copy; `owner` keeps the login role for fixtures that need DDL.
+export async function withDb(): Promise<TestDb> {
+  const name = `core_t_${randomBytes(6).toString("hex")}`;
+  await admin(async (c) => c.query(`create database ${name} template ${await template(c)}`));
   const url = urlFor(name);
-  const store = openStore(loadConfig({ DATABASE_URL: url }));
+  const cfg = loadConfig({ DATABASE_URL: url });
+  const store = openStore(cfg);
+  const owner = openStore(cfg, { role: "owner" });
+  return {
+    store,
+    owner,
+    url,
+    async drop() {
+      await Promise.all([store.close(), owner.close()]);
+      await dropDb(name);
+    },
+  };
+}
+
+// Nothing is migrated yet, so the app role may not exist: `store` is an owner store.
+export async function emptyDb(): Promise<EmptyDb> {
+  const name = `core_t_${randomBytes(6).toString("hex")}`;
+  await admin((c) => c.query(`create database ${name}`));
+  const url = urlFor(name);
+  const store = openStore(loadConfig({ DATABASE_URL: url }), { role: "owner" });
   return {
     store,
     url,
     async drop() {
       await store.close();
-      await admin((c) => c.query(`drop database if exists ${name} with (force)`));
+      await dropDb(name);
     },
   };
-}
-
-export async function withDb(): Promise<TestDb> {
-  const name = `core_t_${randomBytes(6).toString("hex")}`;
-  await admin(async (c) => c.query(`create database ${name} template ${await template(c)}`));
-  return create(name);
-}
-
-export async function emptyDb(): Promise<TestDb> {
-  const name = `core_t_${randomBytes(6).toString("hex")}`;
-  await admin((c) => c.query(`create database ${name}`));
-  return create(name);
 }
