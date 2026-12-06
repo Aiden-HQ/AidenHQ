@@ -337,12 +337,73 @@ function mapRoles(L: Obj, f: Findings): Set<string> {
   return ids;
 }
 
+// The legacy built-in connections whose tools are core tools now (phase 2): every run has them, so a grant on one is
+// dropped, a recipe's `uses` on one becomes `uses.core`, and a selector naming one names the core tool.
+const CORE_CONNECTIONS = new Set(["paperclip_tasks", "owner_channel"]);
+const CORE_TOOL: Record<string, string> = {
+  task_create: "task_create", task_comment: "task_comment", task_finish: "task_close", task_cancel: "task_close",
+  task_get: "task_get", task_current: "task_get", task_list: "task_list", task_search: "task_search", task_team: "team",
+  fanout_map: "fanout_map", advisor_ask: "advisor_ask", memory_note: "memory_note", memory_forget: "memory_forget", notify: "notify",
+};
+// Connections of retired modules (the roadmap's phase 9 list): nothing serves them on the new core.
+const RETIRED_CONNECTIONS: Record<string, string> = { fleet_steward: "the Fleet Steward is retired (roadmap)", chat_lane: "the chat lane is retired (phase 2)" };
+
+/** A selector's tool `<connection>.<tool>` with a built-in connection names the core tool, or a step for a person. */
+const coreToolRef = (t: string): string => {
+  const [c = "", tool = ""] = t.split(/\.(.*)/s);
+  if (!CORE_CONNECTIONS.has(c)) return t;
+  const core = CORE_TOOL[tool];
+  return core ? `core.${core}` : todo(`${t} has no core tool: select on another tool, or drop the selector`);
+};
+
 /** A prompt's or default grant's selector: the legacy `roles` test has no key, so it becomes a tools test to complete. */
 function selector(sel: unknown, at: (string | number)[], f: Findings): unknown {
   if (!isObj(sel)) return sel;
   const { roles, ...rest } = sel;
-  if (roles === undefined) return sel;
-  return { ...rest, tools: [...strs(rest.tools), todo(`list the tools held by agents with ${strs(roles).join(", ")}`)] };
+  const mapped = { ...rest, ...(rest.tools === undefined ? {} : { tools: strs(rest.tools).map(coreToolRef) }), ...(rest.tools_any === undefined ? {} : { tools_any: strs(rest.tools_any).map(coreToolRef) }) };
+  if (roles === undefined) return mapped;
+  return { ...mapped, tools: [...strs(mapped.tools), todo(`list the tools held by agents with ${strs(roles).join(", ")}`)] };
+}
+
+// Names a legacy `requires` may hold that nothing on the new core is: retired modules and the legacy provider capabilities.
+const GONE_REQUIRES: Record<string, string> = {
+  "owner-channel": "the owner channel is core notify now (phase 2)", "fleet-steward": "the Fleet Steward is retired (roadmap)", dispatch: "dispatch is retired (roadmap)",
+  "chat-lane": "the chat lane is retired (phase 2)", sessions: "Sessions are retired (owner decision 1)", "engine-opencode": "opencode is retired (owner decision 1)",
+  warehouse: "the warehouse is the one Postgres now (spec 11.5)", engine: "a provider capability: there is one executor, code_session (phase 6)", codehost: "a provider capability: the code host is core (phase 6)",
+};
+function mapRequires(L: Obj, f: Findings): string[] {
+  return strs(L.requires).filter((r) => {
+    const why = GONE_REQUIRES[optional(r)];
+    if (why) f.note(["requires"], `${r} is dropped: ${why}`, "nothing to do");
+    return !why;
+  });
+}
+
+/** An agent's grants without the built-in and retired connections: core tools come with every run. */
+function coreGrants(grants: Obj, at: (string | number)[], f: Findings): Obj {
+  const out: Obj = {};
+  for (const [raw, g] of Object.entries(grants)) {
+    const c = optional(raw);
+    if (CORE_CONNECTIONS.has(c)) f.note([...at, raw], `${c} is the core tools now: every run has them`, "nothing to grant");
+    else if (RETIRED_CONNECTIONS[c]) f.note([...at, raw], `${c} is dropped: ${RETIRED_CONNECTIONS[c]}`, "nothing to grant");
+    else out[raw] = g;
+  }
+  return out;
+}
+
+/** A recipe's `uses`: built-in connections become `uses.core` (tools with no core counterpart are noted), retired ones drop. */
+function coreUses(uses: Obj, f: Findings): Obj {
+  const core = new Set<string>();
+  const kept = coreGrants(Object.fromEntries(Object.entries(uses).filter(([raw]) => !CORE_CONNECTIONS.has(optional(raw)))), ["uses"], f);
+  for (const [raw, g] of Object.entries(uses)) {
+    if (!CORE_CONNECTIONS.has(optional(raw))) continue;
+    for (const t of strs(g)) {
+      const mapped = CORE_TOOL[t];
+      if (mapped) core.add(mapped);
+      else f.note(["uses", raw], `${optional(raw)}.${t} has no core tool and is dropped from the run's scope`, "nothing to do, or name a core tool in uses.core");
+    }
+  }
+  return { ...kept, ...(core.size ? { core: [...core].sort() } : {}) };
 }
 
 function mapSignins(entriesIn: unknown[], conns: Obj, moduleName: string, f: Findings): Obj[] {
@@ -455,6 +516,7 @@ function mapAgents(L: Obj, f: Findings, out: Obj, assets: string[]): void {
     for (const [k, why] of Object.entries(AGENT_DROPPED)) {
       if (a[k] !== undefined) f.note(["agents", key, k], `${k} is dropped: ${why}`, "re-express it as a routine, a grant or a prompt when the agent needs the behaviour");
     }
+    if (isObj(copy.connections)) copy.connections = coreGrants(copy.connections, ["agents", key, "connections"], f);
     agents[key] = copy;
     assets.push(`agents/${key}`);
   }
@@ -525,7 +587,8 @@ function mapSubscribes(L: Obj, f: Findings, out: Obj): void {
 
 function mapMisc(L: Obj, f: Findings, out: Obj): void {
   for (const k of ["journeys", "codehost", "isolation", "summon", "provides", "apps", "kind", "needs", "uses", "web_search", "group", "sample", "labels", "points", "default_grants", "calls"]) {
-    if (L[k] !== undefined) out[k] = k === "default_grants" ? list(L[k]).map((g, i) => (isObj(g) ? { ...g, ...(g.when === undefined ? {} : { when: selector(g.when, ["default_grants", i, "when"], f) }), ...(g.unless === undefined ? {} : { unless: selector(g.unless, ["default_grants", i, "unless"], f) }) } : g)) : L[k];
+    if (k === "uses" && isObj(L.uses)) out.uses = coreUses(L.uses, f);
+    else if (L[k] !== undefined) out[k] = k === "default_grants" ? list(L[k]).map((g, i) => (isObj(g) ? { ...g, ...(g.when === undefined ? {} : { when: selector(g.when, ["default_grants", i, "when"], f) }), ...(g.unless === undefined ? {} : { unless: selector(g.unless, ["default_grants", i, "unless"], f) }) } : g)) : L[k];
   }
   if (L.journeys !== undefined) f.note(["journeys"], "journeys correlate by subject, head and parent fields now", "add the head and parent field names each journey reads (code host task)");
   if (L.apps !== undefined) f.note(["apps"], "apps are carried as declared; their code folder moves with the apps platform port", "port the app folder with the apps platform");
@@ -595,7 +658,9 @@ export function mapModule(src: Source): Mapped {
   if (mapped.migrations === true) f.note(["data_version"], "data_version becomes migrations: true (the mod_<module> schema)", "write core/modules/<module>/migrations/*.sql for its state; phase 8 imports the legacy data");
   if (src.exists("skills")) assets.push("skills");
   const order = ["protocol", "name", "title", "description", "license", "replaces", "requires", "kind", "needs", "uses", "web_search", "group", "sample", "connections", "secrets", "settings", "signins", "setup_flows", "events", "calls", "migrations", "worker", "services", "agents", "routines", "prompts", "default_grants", "labels", "points", "contributes", "pages", "subscribes", "checks", "journeys", "codehost", "isolation", "apps", "summon", "provides"];
-  const base: Obj = { protocol: 2, ...pick(L, ["name", "title", "description", "license", "replaces", "requires"]) };
+  const base: Obj = { protocol: 2, ...pick(L, ["name", "title", "description", "license", "replaces"]) };
+  const requires = mapRequires(L, f);
+  if (requires.length) base.requires = requires;
   base.title ??= L.name;
   const merged = { ...base, ...mapped };
   const manifest: Obj = Object.fromEntries(order.filter((k) => merged[k] !== undefined).map((k) => [k, merged[k]]));

@@ -266,6 +266,52 @@ contributes:
     expect(exitCode([r])).toBe(2);
   });
 
+  test("built-in connections become core tools, and retired names drop with a note", () => {
+    const root = checkout({
+      helper: `
+name: helper
+description: A helper agent.
+requires: [ owner-channel, engine, other ]
+agents:
+  helper:
+    name: Helper
+    connections:
+      paperclip_tasks: [ task_create, task_update ]
+      owner_channel: [ notify ]
+      fleet_steward?: [ fleet_status ]
+      glean?: read
+prompts:
+  - { id: p, text: hello, when: { tools: [ paperclip_tasks.task_create, owner_channel.notify, glean.search ] } }
+  - { id: q, text: hello, when: { tools: [ paperclip_tasks.task_update ] } }
+`,
+      digest: `
+name: digest
+description: A recipe.
+kind: recipe
+requires: [ helper ]
+uses:
+  paperclip_tasks: [ task_list, task_finish, task_files ]
+  owner_channel: [ notify ]
+  glean: [ search ]
+routines:
+  digest: { title: Digest, agent: helper, description: Digest. }
+`,
+    });
+    const helper = portModule({ root, module: "helper" });
+    const m = manifestOf(root, "helper");
+    expect(get(m, "requires")).toEqual(["other"]);
+    expect(get(m, "agents", "helper", "connections")).toEqual({ "glean?": "read" });
+    expect(get(m, "prompts", 0, "when", "tools")).toEqual(["core.task_create", "core.notify", "glean.search"]);
+    // A built-in tool with no core counterpart is left for a person.
+    expect(String(get(m, "prompts", 1, "when", "tools", 0))).toStartWith(PORT_TODO);
+    expect(helper.findings.filter((f) => f.level === "note").map((f) => f.message)).toEqual(
+      expect.arrayContaining([expect.stringContaining("owner-channel is dropped"), expect.stringContaining("paperclip_tasks is the core tools now"), expect.stringContaining("fleet_steward is dropped")]),
+    );
+    const digest = portModule({ root, module: "digest" });
+    expect(get(manifestOf(root, "digest"), "uses")).toEqual({ glean: ["search"], core: ["notify", "task_close", "task_list"] });
+    expect(digest.findings.map((f) => f.message)).toContainEqual(expect.stringContaining("paperclip_tasks.task_files has no core tool"));
+  });
+
   test("an unfinished step is refused by the loader with the key and the fix", () => {
     const root = checkout({ steps: "name: steps\ndescription: Steps.\nconnections:\n  svc:\n    url: http://steps-svc:1/mcp\n    tools: { write: [ send ] }\nservices:\n  run:\n    steps-svc: { build: ./s }\n" }, { "steps/s/Dockerfile": "FROM oven/bun:1\n" });
     const r = portModule({ root, module: "steps" });

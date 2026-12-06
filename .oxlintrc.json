@@ -19,6 +19,7 @@
     { "files": ["modules/**", "scripts/**"], "rules": { "aidenhq/no-silent-catch": "warn" } },
     { "files": ["**/*.test.ts", "**/*.test.tsx", "**/test/**", "**/fixtures/**"], "rules": { "aidenhq/no-test-env": "off", "aidenhq/no-legacy-names": "off", "aidenhq/no-silent-catch": "off", "max-params": "off" } },
     { "files": ["core/**/*.test.ts", "core/test/**"], "rules": { "typescript/no-explicit-any": "off", "aidenhq/no-as-assertion": "off" } },
+    { "files": ["core/modules/*/skills/**"], "rules": { "typescript/no-explicit-any": "off", "aidenhq/no-as-assertion": "off" } },
     { "files": ["modules/apps-platform/starter/src/components/ui/**"], "rules": { "aidenhq/no-legacy-names": "off" } }
   ],
   "ignorePatterns": ["node_modules", "dist", "data", "core/web/**", "**/vendor/**", "services/computer/image/**/node_modules"]

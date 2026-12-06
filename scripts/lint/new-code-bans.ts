@@ -22,7 +22,9 @@ const RULE_OF: Record<string, string> = { "typescript(no-explicit-any)": "code.n
 // core/web is the Board web copied once from services/board/web (core/web/PORTED.txt): it has its own lint config and is exempt here
 // until phase 5 ports it onto the Board contract (its last PR removes this line).
 const source = (f: string) => /\.tsx?$/.test(f) && !/(^|\/)(node_modules|vendor|dist)\//.test(f) && !f.startsWith("core/web/");
-const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f);
+// A ported module's skill scripts (core/modules/<m>/skills/) are copied verbatim from the legacy module by the port codemod and run in
+// agent boxes, not the kernel: they keep their legacy lint level until phase 9 deletes the legacy copy.
+const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f) && !/^core\/modules\/[^/]+\/skills\//.test(f);
 
 // Fixed prefixes and no external diff or colour: the user's git config must not change the format parsed below.
 const DIFF = ["--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-color", "-U0", "--diff-filter=ACMR"];
