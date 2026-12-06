@@ -21,7 +21,7 @@ export function ownerOnly(m: { manifest: { setup_flows?: { steps: { kind: string
 }
 
 /** The action step's write tool, when `connection` is its module's and the step is an action of a flow there. */
-export function setupAction(registry: Registry, connection: string, flow: string, step: string): { connection: string; tool: string } | undefined {
+function setupAction(registry: Registry, connection: string, flow: string, step: string): { connection: string; tool: string } | undefined {
   for (const m of registry.modules.values()) {
     const c = m.manifest.connections?.[connection];
     if (!c) continue;

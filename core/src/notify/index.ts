@@ -15,8 +15,8 @@ import type { ToolCall, ToolResult } from "../writes/index.ts";
 // channel failed waits and retries with backoff until one delivers. Routine notices (`done`, `fyi`) wait for the owner's
 // 9:00 digest instead; the channel the owner last wrote from goes first.
 
-export const NOTICE_KINDS = ["decision", "done", "fyi", "alert", "report"] as const;
-export type NoticeKind = (typeof NOTICE_KINDS)[number];
+const NOTICE_KINDS = ["decision", "done", "fyi", "alert", "report"] as const;
+type NoticeKind = (typeof NOTICE_KINDS)[number];
 /** The body every `notice.owner` event carries (beside any fields of its own): what the owner reads, and how urgent. */
 // `questions`: options the owner may pick from, which a channel may render (one-tap answers are a later lane's).
 export const NoticeBody = z.object({
@@ -56,7 +56,7 @@ const LINE_MAX = 300;
 /** The kinds that wait for the digest; a decision, an alert and a scheduled report go at once. */
 const ROUTINE: readonly NoticeKind[] = ["done", "fyi"];
 /** The `channels` setting's default (owner-channel's notify_transports), when it holds no list. */
-export const DEFAULT_CHANNELS = ["slack", "channel-telegram", "channel-push", "whatsapp"];
+const DEFAULT_CHANNELS = ["slack", "channel-telegram", "channel-push", "whatsapp"];
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const Row = z.object({ id: z.string(), kind: z.enum(NOTICE_KINDS), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), at: z.number(), attempts: z.number() });
@@ -64,7 +64,7 @@ const Cursor = z.coerce.bigint();
 
 /** The order to try: the channel the owner last wrote from, then the owner's channel setting, among the connected
  *  channels; silent ones go last for what needs the owner now. */
-export function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind, last?: string | null): Channel[] {
+function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind, last?: string | null): Channel[] {
   const listed = Array.isArray(setting) && setting.every((x) => typeof x === "string") ? setting : DEFAULT_CHANNELS;
   const order = last && listed.includes(last) ? [last, ...listed.filter((m) => m !== last)] : listed;
   const to = order.flatMap((m) => connected.filter((c) => c.module === m));
