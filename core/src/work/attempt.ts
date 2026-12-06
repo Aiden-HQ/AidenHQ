@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { effectKey, handler, isEngineControl, type Handler, type StepCtx } from "../engine/index.ts";
 import { AttemptId, Authority, Input, type Actor, type AgentId, type AttemptRef, type TaskId, type WorkspaceId } from "../kinds/index.ts";
-import { admit, lowest, SpendRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
+import { admit, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolAttempt, ToolStep } from "../writes/index.ts";
 import { tellRequester } from "./requester.ts";
@@ -171,7 +171,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           token: deps.mint(ref.attempt, ref.fence),
           step: (name, fn) => ctx.step(name, fn),
           heartbeat: () => ctx.heartbeat(),
-          model: deps.model({ ws: i.ws, attempt: ref.attempt, item: i.item, step: ctx.step, effectKey: (name) => effectKey(i.item, name) }),
+          model: deps.model({ ref, item: i.item, step: ctx.step, effectKey: (name) => effectKey(i.item, name) }),
           tool: (name, call) =>
             deps.tool({ ...ref, item: i.item, runId: ctx.runId, origKey: ctx.origKey, agentName: entry.agentName, inputs: snap.inputs, step: ctx.step, waitFor: ctx.waitFor })(name, call),
           comment: async (name, text, on) =>
@@ -266,8 +266,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         );
       } catch (err) {
         if (isEngineControl(err)) throw err;
-        if (err instanceof SpendRefused) return tx((w) => end(w, ref, { state: "refused", why: "spend_limit", actor }));
-        if (err instanceof Stale) return tx(async (w) => ((await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "fenced" } : end(w, ref, { state: "refused", why: "stale_authority", actor })));
+        if (err instanceof PolicyRefused && err.code === "spend_limit") return tx((w) => end(w, ref, { state: "refused", why: "spend_limit", actor }));
+        if (err instanceof Stale || (err instanceof PolicyRefused && err.code === "stale_authority")) return tx(async (w) => ((await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "fenced" } : end(w, ref, { state: "refused", why: "stale_authority", actor })));
         // A6 only after the engine's last retry: nothing retries silently, and a failed item waits for input or retry.
         if (!ctx.final) throw err;
         return tx((w) => end(w, ref, { state: "failed", why: err instanceof Error ? err.message : String(err), actor }));

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { effectKey, type Engine, type StepCtx } from "../engine/index.ts";
 import { append } from "../events/index.ts";
 import { Authority, refuse, TaskId, UserId, WriteId, type Actor, type AttemptRef, type Input, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import type { Authorized, Verdict } from "../policy/index.ts";
+import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { canonical, writeStep, type WriteEvent, type WriteState } from "./decide.ts";
 import { signText } from "./signature.ts";
@@ -66,7 +66,7 @@ const DecisionRow = z.object({
 const Decided = z.object({ decision: z.enum(["approve", "reject", "expired"]) });
 const Resolved = z.object({ outcome: z.enum(["delivered", "failed"]) });
 type Request = { kind: "request"; call: ToolCall; account: string | undefined; args: unknown; rendered: unknown; digest: string };
-type First = { kind: "read"; result: ToolResult } | { kind: "write"; id: WriteId; review: "none" | "destructive" } | Refusal;
+type First = { kind: "read"; result: ToolResult } | { kind: "write"; id: WriteId; review: "none" | "destructive"; signs: string | null } | Refusal;
 type Gate = { kind: "go" } | { kind: "decision"; id: string } | Refusal;
 // Who a write's intent belongs to: an attempt (its row's attempt, task and agent), an allow-listed system receipt, or
 // an action the owner started from their own session.
@@ -97,7 +97,8 @@ async function move(tx: Tx, ws: WorkspaceId, w: { id: string; state: WriteState;
     [ws, w.id, t.from, t.state, outcome === undefined ? null : JSON.stringify(outcome)],
   );
   if (!r.rowCount) throw new Error(`write ${w.id} moved away from ${t.from} concurrently`);
-  if (t.event) await event(tx, ws, t.event, w.id, actor, w.task_id, outcome === undefined ? {} : { outcome });
+  // Events carry the state only: the vendor's result stays on the write row, behind the write's own access.
+  if (t.event) await event(tx, ws, t.event, w.id, actor, w.task_id);
 }
 
 function result(w: WriteRow): ToolResult {
@@ -197,12 +198,12 @@ export function createWrites(d: WriteDeps) {
 
   // Keyed on the row's state, not a journal: `sending` means a process died after its claim, so it never sends again.
   // `recheck` runs in the claim's transaction, so the authority it checks is the authority the claim commits under.
-  async function send(ws: WorkspaceId, id: string, actor: Actor, recheck: (tx: Tx) => Promise<Refused | undefined>): Promise<ToolResult> {
+  async function send(ws: WorkspaceId, id: string, actor: Actor, recheck: (tx: Tx, w: WriteRow) => Promise<Refusal | undefined>): Promise<ToolResult> {
     const w = await store.tx((tx) => loadWrite(tx, ws, id));
     if (w.state === "intent") {
       const refused = await store.tx(async (tx) => {
         if (w.task_id) await lockTask(tx, ws, w.task_id);
-        const v = await recheck(tx);
+        const v = await recheck(tx, w);
         await move(tx, ws, w, v ? { kind: "refuse" } : { kind: "claim" }, actor, v?.why);
         return v;
       });
@@ -251,7 +252,7 @@ export function createWrites(d: WriteDeps) {
         const r = await request(ref, call, v.signs, a.agentName);
         if (r.kind === "refused") return r;
         const rec = await store.tx(async (tx) => (await lockTask(tx, ref.ws, ref.task), record(tx, ref.ws, { kind: "attempt", ref, authority: v.authority }, key(name), r)));
-        return rec.kind === "write" ? { ...rec, review: v.review } : rec;
+        return rec.kind === "write" ? { ...rec, review: v.review, signs: v.signs } : rec;
       });
 
     // A destructive write is reviewed once; an escalation opens a decision the run then waits on until its deadline.
@@ -284,6 +285,11 @@ export function createWrites(d: WriteDeps) {
         return store.tx(async (tx) => {
           await lockTask(tx, a.ws, a.task);
           const now = await loadWrite(tx, a.ws, id);
+          // The task may have been closed or reassigned while the reviewer ran: a stale run opens no decision.
+          if (!(await holds(tx, ref))) {
+            await move(tx, a.ws, now, { kind: "refuse" }, agent, "stale_authority");
+            return refuse("stale_authority", "this attempt no longer holds the task");
+          }
           if (verdict.decision === "reject") {
             await move(tx, a.ws, now, { kind: "refuse" }, agent, verdict.reason);
             return { kind: "refused", code: "rejected", why: verdict.reason };
@@ -332,7 +338,11 @@ export function createWrites(d: WriteDeps) {
       w = await read();
       if (w.state !== "unknown") return result(w);
       await a.step(`delivery:${id}:escalated`, () =>
-        store.tx((tx) => d.taskWaits.wait(tx, a.ws, a.task, { kind: "delivery", run: a.runId, wait: `${a.origKey}:delivery:${id}`, write: WriteId.parse(id) })),
+        store.tx(async (tx) => {
+          await lockTask(tx, a.ws, a.task);
+          if (!(await holds(tx, ref))) throw new PolicyRefused("stale_authority", "this attempt no longer holds the task");
+          await d.taskWaits.wait(tx, a.ws, a.task, { kind: "delivery", run: a.runId, wait: `${a.origKey}:delivery:${id}`, write: WriteId.parse(id) });
+        }),
       );
       await a.waitFor(`${id}:escalated`, { kind: "delivery", schema: Resolved });
       return result(await read());
@@ -351,9 +361,12 @@ export function createWrites(d: WriteDeps) {
         }
       }
       const out = await a.step(`${name}:effect`, () =>
-        send(a.ws, f.id, agent, async (tx) => {
-          const v = await d.authorize(tx, ref, call);
-          return v.kind === "refused" ? v : undefined;
+        send(a.ws, f.id, agent, async (tx, w) => {
+          // The stored write is what will be sent, so it is what gets authorized, under the rules it was recorded and reviewed by.
+          const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool });
+          if (v.kind === "refused") return v;
+          if (v.review !== f.review || v.signs !== f.signs) return refuse("policy_changed", "the tool's review or signing rule changed since this write was recorded");
+          return undefined;
         }),
       );
       return out.kind === "unknown" ? delivery(f.id) : out;
@@ -375,7 +388,7 @@ export function createWrites(d: WriteDeps) {
     // The owner check runs again where the intent is recorded, so a session revoked meanwhile records nothing.
     const rec = await store.tx(async (tx) => (await check(tx)) ?? record(tx, ws, owner, key, r));
     if (rec.kind === "refused") return rec;
-    return send(ws, rec.id, actorOf(owner), async () => undefined);
+    return send(ws, rec.id, actorOf(owner), check);
   }
 
   // A kernel-composed receipt: only tools on the runtime's allow-list; its args come from kernel code, never from a model.
@@ -423,10 +436,10 @@ export function createWrites(d: WriteDeps) {
   async function ownerOf(tx: Tx, ws: WorkspaceId, by: Decider): Promise<UserId | undefined> {
     const { rows } =
       "user" in by
-        ? await tx.query("select id from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ws, by.user])
+        ? await tx.query("select id from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null for share", [ws, by.user])
         : await tx.query(
             `select u.id from core.devices dv join core.users u on u.workspace_id = dv.workspace_id and u.id = dv.user_id
-             where dv.workspace_id = $1 and dv.id = $2 and dv.revoked_at is null and u.role = 'owner' and u.disabled_at is null`,
+             where dv.workspace_id = $1 and dv.id = $2 and dv.revoked_at is null and u.role = 'owner' and u.disabled_at is null for share of dv, u`,
             [ws, by.device],
           );
     return rows[0] ? UserId.parse(rows[0].id) : undefined;

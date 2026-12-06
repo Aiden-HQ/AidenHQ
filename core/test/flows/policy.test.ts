@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { loadConfig } from "../../src/config/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WorkspaceId, type Actor, type AttemptRef, type Authority } from "../../src/kinds/index.ts";
-import { admit, authorityOf, authorize, check, isOwnerPrincipal, lowest, modelStep, SpendRefused, type ModelAttempt, type PolicyInput } from "../../src/policy/index.ts";
+import { admit, authorityOf, authorize, check, isOwnerPrincipal, lowest, modelStep, PolicyRefused, type ModelAttempt, type PolicyInput } from "../../src/policy/index.ts";
 import { openStore, type Store } from "../../src/store/index.ts";
 import { withDb } from "../harness.ts";
 
@@ -134,8 +134,7 @@ function journal() {
   return step;
 }
 const attemptOf = (f: Awaited<ReturnType<typeof fixture>>, step: ModelAttempt["step"]): ModelAttempt => ({
-  ws: f.ws,
-  attempt: f.attempt,
+  ref: f.ref,
   item: f.item,
   step,
   effectKey: (name) => `${f.item}:${name}`,
@@ -171,6 +170,22 @@ test("interrupted model call never leaves phantom spend", async () => {
   }
 });
 
+test("only an attempt that holds its task may spend", async () => {
+  const db = await withDb();
+  try {
+    const f = await fixture(db.store);
+    let calls = 0;
+    const call = async () => (calls++, { value: { say: "hi" }, receipt: { model: "m", tokens: {} } });
+    const stale = modelStep(db.store, { ...attemptOf(f, journal()), ref: { ...f.ref, fence: 0 } }, { limits: () => limits });
+    await expect(stale("model#1", { schema: Out, estimateUsd: 0.1, call })).rejects.toMatchObject({ code: "stale_authority" });
+    const fresh = modelStep(db.store, attemptOf(f, journal()), { limits: () => limits });
+    await expect(fresh("model#1", { schema: Out, estimateUsd: -5, call })).rejects.toThrow("estimate");
+    expect(calls).toBe(0);
+  } finally {
+    await db.drop();
+  }
+});
+
 test("spend limit refuses before the call", async () => {
   const db = await withDb();
   try {
@@ -182,7 +197,7 @@ test("spend limit refuses before the call", async () => {
       calls += 1;
       return { value: { say: "hi" }, receipt: { model: "m", tokens: {} } };
     };
-    await expect(model("model#1", { schema: Out, estimateUsd: 0.1, call })).rejects.toBeInstanceOf(SpendRefused);
+    await expect(model("model#1", { schema: Out, estimateUsd: 0.1, call })).rejects.toBeInstanceOf(PolicyRefused);
     expect(calls).toBe(0);
     expect(await db.store.tx((tx) => authorize(tx, f.ref, send, { dayUsd: 0.95, monthUsd: 100 }))).toMatchObject({ code: "spend_limit" });
   } finally {
@@ -215,7 +230,7 @@ test("two reservations race for the last spend", async () => {
     open();
     const out = await both;
     expect(calls).toBe(1);
-    expect(out.filter((o) => o.status === "rejected").map((o) => (o.status === "rejected" ? o.reason : undefined))).toEqual([expect.any(SpendRefused)]);
+    expect(out.filter((o) => o.status === "rejected").map((o) => (o.status === "rejected" ? o.reason : undefined))).toEqual([expect.any(PolicyRefused)]);
     const total = (await ledger(db.store, f.ws)).reduce((s, r) => s + z.number().parse(r.usd), 0);
     expect(total).toBeLessThanOrEqual(1);
   } finally {

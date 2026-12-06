@@ -67,9 +67,11 @@ export async function gate() {
     q,
     tx,
     hold: (name: string) => hold(latches, name),
-    start(env: Record<string, string> = {}) {
+    // Resolves once the worker's core is running, so a test's next step never races its startup.
+    async start(env: Record<string, string> = {}) {
       const p = Bun.spawn(["bun", worker], { env: workerEnv(env), stdout: "inherit", stderr: "inherit" });
       procs.add(p);
+      await until("the worker to start", async () => (await q("select 1 from public.test_markers where name = $1", [`ready:${env.WORKER ?? "w"}:${p.pid}`])).length > 0, 20_000);
       return p;
     },
     async kill(p: ReturnType<typeof Bun.spawn>) {

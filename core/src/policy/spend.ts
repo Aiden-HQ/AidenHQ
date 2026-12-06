@@ -1,6 +1,7 @@
 import { z } from "zod";
-import type { AttemptId, WorkspaceId } from "../kinds/index.ts";
+import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
+import { holds } from "./held.ts";
 import { fits, type PolicyInput } from "./decide.ts";
 
 export type Limits = { dayUsd: number; monthUsd: number };
@@ -12,10 +13,15 @@ export type ModelStep = <T>(
 ) => Promise<T>;
 // The engine's journaled step, passed in so policy stays below the engine.
 type Step = <T>(name: string, fn: () => Promise<T>) => Promise<T>;
-export type ModelAttempt = { ws: WorkspaceId; attempt: AttemptId; item: string; step: Step; effectKey(name: string): string };
+export type ModelAttempt = { ref: AttemptRef; item: string; step: Step; effectKey(name: string): string };
 
-export class SpendRefused extends Error {
-  readonly code = "spend_limit";
+// A model call policy refused: the attempt ends refused with this code, never retried.
+export class PolicyRefused extends Error {
+  readonly code: "spend_limit" | "stale_authority";
+  constructor(code: "spend_limit" | "stale_authority", why: string) {
+    super(why);
+    this.code = code;
+  }
 }
 
 const Sums = z.object({ day: z.coerce.number(), month: z.coerce.number() });
@@ -47,46 +53,52 @@ async function close(store: Store, rows: z.infer<typeof Reserved>[], trueUp: Tru
 }
 
 async function reserve(store: Store, a: ModelAttempt, name: string, key: string, usd: number, limits: Limits): Promise<string> {
+  if (!Number.isFinite(usd) || usd < 0) throw new Error(`a model call's estimate must be a cost in dollars, got ${usd}`);
+  const ws = a.ref.ws;
   return store.tx(async (tx) => {
+    // Only an attempt that still holds its task may spend: a superseded worker gets no new paid call.
+    if (!(await holds(tx, a.ref))) throw new PolicyRefused("stale_authority", "this attempt no longer holds the task");
     // The workspace row is the budget lock: NO KEY UPDATE serialises reservations without blocking tenant inserts' key-share locks.
-    await tx.query("select 1 from core.workspaces where id = $1 for no key update", [a.ws]);
-    if (!fits(usd, await spent(tx, a.ws, limits))) throw new SpendRefused("the install's spend limit would be exceeded by this model call");
+    await tx.query("select 1 from core.workspaces where id = $1 for no key update", [ws]);
+    if (!fits(usd, await spent(tx, ws, limits))) throw new PolicyRefused("spend_limit", "the install's spend limit would be exceeded by this model call");
     const { rows } = await tx.query(
       `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd)
        values ($1, $2, $3, $4, (select count(*) + 1 from core.spend where workspace_id = $1 and effect_key = $3), 'reserved', $5) returning id`,
-      [a.ws, a.attempt, key, name, usd],
+      [ws, a.ref.attempt, key, name, usd],
     );
     return z.string().parse(rows[0]?.id);
   });
 }
 
 export function modelStep(store: Store, a: ModelAttempt, d: { limits(): Limits; trueUp?: TrueUp }): ModelStep {
+  const ws = a.ref.ws;
   return (name, o) =>
     a.step(name, async () => {
       const stored = await store.tx((tx) =>
-        tx.query("select output from core.model_outputs where workspace_id = $1 and work_item = $2 and step = $3", [a.ws, a.item, name]),
+        tx.query("select output from core.model_outputs where workspace_id = $1 and work_item = $2 and step = $3", [ws, a.item, name]),
       );
       if (stored.rows[0]) return o.schema.parse(stored.rows[0].output);
       const key = a.effectKey(name);
       const earlier = await store.tx((tx) =>
-        tx.query("select workspace_id, id, reserved_usd, generation_id from core.spend where workspace_id = $1 and effect_key = $2 and status = 'reserved'", [a.ws, key]),
+        tx.query("select workspace_id, id, reserved_usd, generation_id from core.spend where workspace_id = $1 and effect_key = $2 and status = 'reserved'", [ws, key]),
       );
       await close(store, earlier.rows.map((r) => Reserved.parse(r)), d.trueUp);
       const id = await reserve(store, a, name, key, o.estimateUsd, d.limits());
       const out = await o.call(new AbortController().signal, key);
       const r = out.receipt;
       return store.tx(async (tx) => {
+        // A receipt that lands after a retry closed this reservation at its estimate still settles it, at the real cost.
         await tx.query(
           `update core.spend set status = 'settled', cost_usd = coalesce($3, reserved_usd), generation_id = $4, model = $5, tokens = $6
-           where workspace_id = $1 and id = $2 and status = 'reserved'`,
-          [a.ws, id, r.costUsd ?? null, r.generationId ?? null, r.model, JSON.stringify(r.tokens)],
+           where workspace_id = $1 and id = $2 and status in ('reserved', 'estimated')`,
+          [ws, id, r.costUsd ?? null, r.generationId ?? null, r.model, JSON.stringify(r.tokens)],
         );
         // The first output wins, so a zombie's late call can never replace what the journal already acted on.
         await tx.query(
           "insert into core.model_outputs (workspace_id, work_item, step, output, generation_id) values ($1, $2, $3, $4, $5) on conflict do nothing",
-          [a.ws, a.item, name, JSON.stringify(out.value), r.generationId ?? null],
+          [ws, a.item, name, JSON.stringify(out.value), r.generationId ?? null],
         );
-        const { rows } = await tx.query("select output from core.model_outputs where workspace_id = $1 and work_item = $2 and step = $3", [a.ws, a.item, name]);
+        const { rows } = await tx.query("select output from core.model_outputs where workspace_id = $1 and work_item = $2 and step = $3", [ws, a.item, name]);
         return o.schema.parse(rows[0]?.output);
       });
     });

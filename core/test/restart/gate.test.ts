@@ -18,7 +18,7 @@ test("kill mid-step resumes", async () => {
     await g.q("truncate public.test_counts, public.test_markers");
     const at = STEPS[Math.floor(Math.random() * STEPS.length)] ?? "model#1";
     const release = await g.hold(`w:${at}`);
-    const first = g.start();
+    const first = await g.start();
     const task = await g.task(`steps5 trial ${trial}`);
     await g.marker(`in:w:${at}`);
     const [run] = await g.attempt(task);
@@ -26,7 +26,7 @@ test("kill mid-step resumes", async () => {
     // The kill landed inside the step: the first process left no checkpoint for it.
     expect(await g.q("select 1 from absurd.c_runs where task_id = $1 and checkpoint_name = $2", [run.id, at])).toEqual([]);
     await release();
-    const second = g.start();
+    const second = await g.start();
     const done = await ended(task);
     expect([trial, done.state]).toEqual([trial, "done"]);
     const counts = await g.counts();
@@ -46,12 +46,12 @@ test("crash after send never re-sends", async () => {
   for (let trial = 0; trial < 10; trial++) {
     await g.q("truncate public.test_markers");
     const release = await g.hold("w:after-vendor:send");
-    const first = g.start();
+    const first = await g.start();
     const task = await g.task(`send trial ${trial}`);
     await g.marker("in:w:after-vendor:send");
     await g.kill(first);
     await release();
-    const second = g.start();
+    const second = await g.start();
     await writeIn(task, "unknown");
     await until("the owner sees the delivery", async () => (await g?.q("select 1 from core.tasks where id = $1 and waiting_on->>'kind' = 'delivery'", [task]))?.length === 1, 30_000);
     expect([trial, await g.vendorCalls(), (await g.counts())["after-send"]]).toEqual([trial, trial + 1, undefined]);
@@ -66,13 +66,13 @@ test("killed before the claim sends exactly once", async () => {
       perform pg_advisory_lock(hashtext('latch:w:before-claim')); perform pg_advisory_unlock(hashtext('latch:w:before-claim')); return new; end $$;
     create trigger before_claim before update on core.writes for each row when (new.state = 'sending') execute function public.before_claim()`);
   const release = await g.hold("w:before-claim");
-  const first = g.start();
+  const first = await g.start();
   const task = await g.task("send once");
   await g.waitingOn("w:before-claim");
   await g.kill(first);
   expect((await writeOf(task)).state).toBe("intent");
   await release();
-  g.start();
+  await g.start();
   await writeIn(task, "delivered");
   expect(await g.vendorCalls()).toBe(1);
 }, 60_000);
@@ -81,12 +81,12 @@ test("killed after the claim resolves unknown, not resent", async () => {
   g = await gate();
   for (const status of ["", "failed"]) {
     const release = await g.hold("w:after-claim:send");
-    const first = g.start();
+    const first = await g.start();
     const task = await g.task(`send after claim ${status}`);
     await g.marker("in:w:after-claim:send");
     await g.kill(first);
     await release();
-    const second = g.start({ STATUS: status });
+    const second = await g.start({ STATUS: status });
     await writeIn(task, status ? "failed" : "unknown");
     expect(await g.vendorCalls()).toBe(0);
     await g.stop(second);
@@ -97,7 +97,7 @@ test("killed after the claim resolves unknown, not resent", async () => {
 test("stale authority refused", async () => {
   g = await gate();
   const other = (await g.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'other', 'Other', 'fake') returning id", [g.ws]))[0].id;
-  g.start();
+  await g.start();
   const { assign } = await import("../../src/work/index.ts");
   // (a) reassigned through assign: the run and its decision are cancelled, and the approval is refused.
   const a = await g.task("drop a");
@@ -136,7 +136,7 @@ test("stale authority refused", async () => {
 
 test("expired approval submitted while workers are down", async () => {
   g = await gate();
-  const first = g.start({ DECISION_EXPIRY: "2" });
+  const first = await g.start({ DECISION_EXPIRY: "2" });
   const task = await g.task("drop expiring");
   const dec = await pendingDecision(task);
   await g.stop(first);
@@ -145,7 +145,7 @@ test("expired approval submitted while workers are down", async () => {
   expect((await g.q("select state from core.decisions where id = $1", [dec.id]))[0].state).toBe("expired");
   expect((await writeOf(task)).state).toBe("cancelled");
   expect(await g.q("select 1 from events.log where kind = 'notice.owner'")).toHaveLength(1);
-  g.start({ DECISION_EXPIRY: "2" });
+  await g.start({ DECISION_EXPIRY: "2" });
   expect((await ended(task)).state).toBe("done");
   expect(await g.vendorCalls()).toBe(0);
   expect((await g.q("select body from core.comments where task_id = $1 and body like '%refused%'", [task])).length).toBe(1);
@@ -154,7 +154,7 @@ test("expired approval submitted while workers are down", async () => {
 test("external reply carries no owner authority", async () => {
   g = await gate();
   await g.q("update core.tools set needs_owner = true where tool = 'send'");
-  g.start();
+  await g.start();
   const task = await g.task("reply needs the owner");
   await ended(task);
   const { comment } = await import("../../src/work/index.ts");
