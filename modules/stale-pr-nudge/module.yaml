@@ -1,4 +1,5 @@
 name: stale-pr-nudge
+title: "Stale PR nudge"
 kind: recipe
 description: "Twice a week, your own pull requests that went quiet, each with the next step that would move it."
 requires: [ chief-of-staff ]

@@ -35,7 +35,7 @@ export function useSetupPairing(): Set<string> {
   return useSetupState().pairing;
 }
 
-type Toggled = Pick<ModuleRow, "name" | "id" | "agents" | "routines" | "neededBy" | "state">;
+type Toggled = Pick<ModuleRow, "name" | "title" | "id" | "agents" | "routines" | "neededBy" | "state">;
 
 /** A centred dialog over the page; a press outside closes it. */
 export function Dialog({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
@@ -61,10 +61,10 @@ export function useModuleToggle(m: Toggled) {
   const isOn = m.state !== "off";
   const fixed = m.state === "core" || m.state === "dependency";
   const busy = Boolean(filed && IN_FLIGHT.includes(filed.stage));
-  const switchEl = fixed ? null : <Switch on={want ?? isOn} label={`${m.name}: ${isOn ? "on" : "off"}`} danger disabled={busy} onChange={(v) => (v ? setWant(true) : !isOn ? setWant(null) : setConfirmOff(true))} />;
+  const switchEl = fixed ? null : <Switch on={want ?? isOn} label={`${m.title}: ${isOn ? "on" : "off"}`} danger disabled={busy} onChange={(v) => (v ? setWant(true) : !isOn ? setWant(null) : setConfirmOff(true))} />;
   const dialog = confirmOff ? (
-    <Dialog label={`Turn off ${m.name}?`} onClose={() => setConfirmOff(false)}>
-      <h2>Turn off {m.name}?</h2>
+    <Dialog label={`Turn off ${m.title}?`} onClose={() => setConfirmOff(false)}>
+      <h2>Turn off {m.title}?</h2>
       {m.neededBy.length > 0 ? (
         <p>Another module needs it: {m.neededBy.join(", ")}. Turn that off first.</p>
       ) : (
@@ -80,8 +80,8 @@ export function useModuleToggle(m: Toggled) {
       </div>
     </Dialog>
   ) : want !== null && want !== isOn ? (
-    <Dialog label={`${want ? "Turn on" : "Turn off"} ${m.name}`} onClose={() => setWant(null)}>
-      <h2>{want ? "Turn on" : "Turn off"} {m.name}</h2>
+    <Dialog label={`${want ? "Turn on" : "Turn off"} ${m.title}`} onClose={() => setWant(null)}>
+      <h2>{want ? "Turn on" : "Turn off"} {m.title}</h2>
       <ChangePreview items={[{ kind: "module", name: m.id, on: want }]} was={[isOn]} onCancel={() => setWant(null)} onDone={() => setWant(null)} note={want ? "A module that needs settings (a URL, a site) asks for them on its page once it is on." : "Its agents stop and its connections close."} />
     </Dialog>
   ) : null;

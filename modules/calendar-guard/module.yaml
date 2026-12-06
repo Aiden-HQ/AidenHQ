@@ -1,4 +1,5 @@
 name: calendar-guard
+title: "Calendar check"
 kind: recipe
 description: "Every weekday at 7:00, the calendar problems in your next few days: double bookings, meetings with no agenda, and days packed back to back."
 requires: [ chief-of-staff ]

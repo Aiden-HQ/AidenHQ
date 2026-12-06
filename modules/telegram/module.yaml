@@ -1,5 +1,6 @@
 name: telegram
-description: "Your own Telegram account: every chat in the warehouse (src_telegram), Intake triage of what you owe or are asked, and agents that read, draft and (reviewed) send as you."
+title: "Your Telegram account"
+description: "Connects your own Telegram account (set up at my.telegram.org): your chats are stored and triaged for what you owe or are asked, and agents can read, draft and (reviewed) send as you."
 requires:
   - warehouse # src_telegram lives in the shared warehouse
   - board # its sign-in and setup flow

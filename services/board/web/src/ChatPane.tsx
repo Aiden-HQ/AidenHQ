@@ -263,7 +263,7 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
 
   async function settle(on: boolean) {
     await api.settle(refId, on).then(
-      () => toast(on ? `Settled “${shortTitle(chat!.title)}”` : "Back in the active list"),
+      () => toast(on ? `${compact ? "Archived" : "Settled"} “${shortTitle(chat!.title)}”` : "Back in the active list"),
       (e: Error) => toast(`Couldn't ${on ? "settle" : "reopen"}: ${e.message}`),
     );
     // ignore: the next event or poll refreshes it
@@ -354,7 +354,8 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
                 {shortTitle(row.title)}
               </span>
               <span className="conv-title">
-                {row.agent.name} · {row.identifier}
+                {row.agent.name}
+                {!compact && ` · ${row.identifier}`}
               </span>
             </span>
           </header>
@@ -395,23 +396,24 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
               {shortTitle(chat.title)}
             </span>
             <span className="conv-title">
-              {chat.agent.name} · {chat.identifier}
+              {chat.agent.name}
+              {!compact && ` · ${chat.identifier}`}
             </span>
           </span>
           <TaskState state={chat.state} />
           {chat.settled ? (
-            <button className="btn settle-btn on" onClick={() => void settle(false)} title="Settled: bring it back to the active list">
-              ◆ Settled · Reopen
+            <button className="btn settle-btn on" onClick={() => void settle(false)} title={`${compact ? "Archived" : "Settled"}: bring it back to the active list`}>
+              ◆ {compact ? "Archived" : "Settled"} · Reopen
             </button>
           ) : (
             !live &&
             settleableChat(chat.state) && (
-              <button className="btn settle-btn" onClick={() => void settle(true)} title="Move this finished chat to Settled">
-                ◆ Settle
+              <button className="btn settle-btn" onClick={() => void settle(true)} title={`Move this finished chat to ${compact ? "Archived" : "Settled"}`}>
+                ◆ {compact ? "Archive" : "Settle"}
               </button>
             )
           )}
-          {chat.runs.length > 0 && (
+          {chat.runs.length > 0 && !compact && (
             <a className="btn last-run-btn" href={`#/r/${chat.runs[0]!.id}`} title="The trace of this chat's latest run">
               Last run
             </a>

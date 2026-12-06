@@ -1,5 +1,6 @@
 name: open-loops
-description: "Tracks what others owe you (the waiting-on tasks Intake files) and drafts the chasers."
+title: "Open loops"
+description: "Tracks what others owe you and drafts the follow-ups."
 requires:
   - intake
   - slack

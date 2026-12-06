@@ -1,4 +1,5 @@
 name: weekly-review
+title: "Weekly review"
 kind: recipe
 description: "Every Friday afternoon, your week in review: wins, open loops, and how heavy next week's calendar is."
 requires: [ chief-of-staff ]

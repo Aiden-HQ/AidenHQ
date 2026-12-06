@@ -1,4 +1,5 @@
 name: chief-of-staff
+title: "Aiden and the daily brief"
 description: "Aiden (the chief of staff the owner talks to, who delegates and follows up), the Researcher (long research, drafts, task replies and recurring reports) and the daily brief."
 requires: [ engineering, owner-channel ]
 roles:

@@ -1,5 +1,6 @@
 name: channel-telegram
-description: "The owner's Telegram: their chat with Aiden (typed, photos and files up to 10 MB, and voice notes with the voice module), approval cards decided with single-use decision tokens, and a transport for owner-channel's notify. In the default bundle; Telegram itself is optional."
+title: "Chat with Aiden on Telegram"
+description: "Chat with Aiden in Telegram through a bot you make with BotFather: type, send photos and files, and decide approvals with one tap. Telegram itself is optional."
 # A channel (channel@1): the kernel hands it each pending card with single-use approve and reject tokens bound to the card's digest and this channel, and posts what the owner writes here as theirs (stamped [telegram]). As a transport it is sent owner-channel's messages one at a time, with this module's own token.
 privileged: [ speaks-as-owner ]
 requires: [ board, owner-channel ]

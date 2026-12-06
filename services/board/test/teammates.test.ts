@@ -91,7 +91,8 @@ describe("teammates", () => {
   it("derives Get started from the instance's own state, keeps only the owner's choices, and a start is queued until it runs", async () => {
     // A fresh install: its own store, so nothing here was started by the test above.
     const store2 = new Store(":memory:");
-    const fresh = createTeammates({ pc, store: store2, states, sources: () => ({ compiled: compiled as never, catalog, grants }), flowStates: async () => [] });
+    let flows = [{ module: "intake", done: false }];
+    const fresh = createTeammates({ pc, store: store2, states, sources: () => ({ compiled: compiled as never, catalog, grants }), flowStates: async () => flows });
     let model = { ready: false, model_state: "ready" };
     const accounts = { modelReady: async () => model } as never;
     let reach: { value: unknown; set: boolean } | undefined = { value: ["slack"], set: false };
@@ -101,8 +102,14 @@ describe("teammates", () => {
     const read = async (as = who("owner")) => ((await get.handle([] as never, undefined, as, "")) as { getStarted: any }).getStarted;
     const act = (body: unknown, as = who("owner")) => post.handle([] as never, body, as, "");
 
-    // Fresh: no model, the key waits, the lowest-`first` teammate (hired or not) is the one offered, no channel chosen.
+    // Nothing a teammate reads is connected: none is offered (the step asks to connect a source), whatever its `first`.
     let gs = await read();
+    expect(gs.teammate).toBeNull();
+    expect(gs.steps.find((s: { id: string }) => s.id === "teammate").state).toBe("todo");
+
+    // Fresh: no model, the key waits, the lowest-`first` teammate whose sources are connected is the one offered, no channel chosen.
+    flows = [{ module: "intake", done: true }];
+    gs = await read();
     expect(gs.phase).toBe("open");
     expect(gs.steps).toEqual([{ id: "model", state: "todo" }, { id: "teammate", state: "todo" }, { id: "reach", state: "todo" }]);
     expect(gs.teammate.row.ref).toBe("open-loops:open-loops");
@@ -121,7 +128,7 @@ describe("teammates", () => {
     expect((await fresh.recommended("intake:notes"))?.ref).toBe("intake:notes");
 
     // The start itself is model-backed: refused until a model is connected, then it runs.
-    const gated = createTeammates({ pc, store: store2, states, sources: () => ({ compiled: compiled as never, catalog, grants }), flowStates: async () => [], modelReady: async () => model.ready });
+    const gated = createTeammates({ pc, store: store2, states, sources: () => ({ compiled: compiled as never, catalog, grants }), flowStates: async () => flows, modelReady: async () => model.ready });
     const gatedStart = gated.routes.find((r) => r.method === "POST" && r.path.test("/api/teammates/x/start"))!;
     const startPath = `/api/teammates/${encodeURIComponent("open-loops:open-loops")}/start`;
     await expect(gatedStart.handle(startPath.match(gatedStart.path)!, {}, who("owner"), "")).rejects.toThrow(/Connect a model first/);

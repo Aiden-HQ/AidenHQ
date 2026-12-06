@@ -1,5 +1,6 @@
 name: fleet-steward
-description: "Fleet Steward, the fleet's operator: answers agents' questions from the owner's decisions, settles stuck work, owns each incident until it is resolved live (pause, stop, restart, roll back, the repair seen to production), routes every fix to its source, reviews other agents' outcomes, and keeps the notes, the people directory and agents' memory tidy."
+title: "Fleet Steward"
+description: "Keeps your agents running: answers their questions from your past decisions, unblocks stuck work, looks after each incident until it is fixed, and keeps notes and memory tidy."
 # One agent for fleet upkeep (Fleet Ops, Agent Coach, Knowledge Librarian), one skill per routine. It reads every agent's evidence, so it holds no public write: product bugs go to the Maintainer, which files them upstream (owner, 2026-11-18). It settles stuck internal tasks itself with the delegator's and the chief of staff's authority (role kernel.fleet-settle, owner 2026-11-22) and owns every fleet operation (owner 2026-11-23): agents' questions the kernel routes to fleet-settle (escalate.ts) and its typed operations (fleet_operate, kernel.fleet_op).
 replaces: [ fleet-ops, coach, librarian ] # the updater lists this module for an instance that ran any of them (kernel/src/updates.ts)
 roles:

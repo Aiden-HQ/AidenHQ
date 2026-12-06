@@ -1,4 +1,5 @@
 name: pr-digest
+title: "Pull request digest"
 kind: recipe
 description: "Every weekday morning, the pull requests that need you: waiting on your review, failing checks on yours, and reviews that went stale."
 requires: [ chief-of-staff ]

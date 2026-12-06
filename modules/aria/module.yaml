@@ -1,5 +1,6 @@
 name: aria
-description: "Aria: your executive assistant for the calendar. She answers quick asks from your calendar, mail and documents, books and moves your meetings with a free time the code computed (booking first, never a menu), sorts out the back-and-forth with the other person in the chat you summon her in, sets reminders, and can tidy your week overnight if you turn that on."
+title: "Aria, calendar assistant"
+description: "Your executive assistant for the calendar. She answers quick questions from your calendar, mail and documents, books and moves meetings at a time that is really free, replies to the other person for you, sets reminders and can tidy your week overnight if you turn that on."
 # Design of record: docs/superpowers/specs/2026-11-28-aria-module-design.md. The service (service/) serves the Aria page and settings tools, files the nightly tidy-up task and counts its moves. Aria acts through your own Google account, each calendar change reviewed first.
 requires:
   - google # the calendar, mail and Drive: every calendar read and change goes through it

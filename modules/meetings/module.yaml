@@ -1,5 +1,6 @@
 name: meetings
-description: "Nora (meeting notes): turns transcripts and Google Meet documents into notes in the Obsidian vault (ops-mcp) and the owner's action items into tasks."
+title: "Meeting notes"
+description: "Nora turns meeting transcripts and Google Meet documents into notes, and your action items into tasks."
 roles:
   requests: [ kernel.ops-key ]
 requires:

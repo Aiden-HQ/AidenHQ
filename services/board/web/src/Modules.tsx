@@ -53,7 +53,7 @@ function ModulesList({ onSignIn, can }: { onSignIn: () => void; can: Can }) {
 
   const advisoryOf = useMemo(() => new Map(advisories.map((a) => [a.module, a])), [advisories]);
   const needle = q.trim().toLowerCase();
-  const match = (m: ModuleRow) => !needle || `${m.name} ${m.description} ${m.marketplace} ${m.agents.join(" ")} ${m.connections.join(" ")}`.toLowerCase().includes(needle);
+  const match = (m: ModuleRow) => !needle || `${m.title} ${m.name} ${m.description} ${m.marketplace} ${m.agents.join(" ")} ${m.connections.join(" ")}`.toLowerCase().includes(needle);
   // What needs you first, then what you chose, then what they need, the core last.
   const rank = (m: ModuleRow) => (advisoryOf.has(m.name) || needsSetup.has(m.name) || needsPairing.has(m.name) || needsConnect.has(m.name) ? 0 : m.state === "on" ? 1 : m.state === "dependency" ? 2 : 3);
   const installed = (mods ?? []).filter((m) => m.state !== "off").sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
@@ -86,10 +86,12 @@ function ModulesList({ onSignIn, can }: { onSignIn: () => void; can: Can }) {
       </>
     );
 
+  // One filled button on the page: the first module that needs something (the list puts those first); the rest stay quiet.
+  const firstNeeding = shown.find((m) => !m.browse && (needsSetup.has(m.name) || needsPairing.has(m.name) || (needsConnect.get(m.name) && !needsConnect.get(m.name)!.connected) || advisoryOf.has(m.name)))?.id;
   const grid = (list: ModuleRow[]) => (
     <TileGrid>
       {list.map((m) => (
-        <ModuleTile key={m.id} m={m} setup={!m.browse && needsSetup.has(m.name)} pairing={!m.browse && needsPairing.has(m.name)} connect={m.browse ? undefined : needsConnect.get(m.name)} advisory={m.browse ? undefined : advisoryOf.get(m.name)} />
+        <ModuleTile key={m.id} m={m} primary={m.id === firstNeeding} setup={!m.browse && needsSetup.has(m.name)} pairing={!m.browse && needsPairing.has(m.name)} connect={m.browse ? undefined : needsConnect.get(m.name)} advisory={m.browse ? undefined : advisoryOf.get(m.name)} />
       ))}
     </TileGrid>
   );
@@ -100,15 +102,15 @@ function ModulesList({ onSignIn, can }: { onSignIn: () => void; can: Can }) {
       {advisories.map((a) => (
         <div key={a.id} className={`ui-banner ${a.severity === "high" || a.severity === "critical" ? "ui-banner-danger" : "ui-banner-warn"}`} role="alert">
           <span className="ui-banner-text">
-            <strong>Security advisory for {a.module}</strong> ({a.severity}): {a.summary.replace(/^`|`$/g, "")} The fix is an ordinary update to a newer pin.
+            <strong>Security advisory for {mods?.find((m) => m.name === a.module && !m.browse)?.title ?? a.module}</strong> ({a.severity}): {a.summary.replace(/^`|`$/g, "")} The fix is an ordinary update to a newer pin.
           </span>
           {a.url && (
             <a className="btn" href={safeHref(a.url)} target="_blank" rel="noreferrer noopener">
               Details
             </a>
           )}
-          <a className="btn primary" href={`#/team/modules/${mods?.find((m) => m.name === a.module && !m.browse)?.id ?? a.module}`}>
-            Open {a.module}
+          <a className="btn" href={`#/team/modules/${mods?.find((m) => m.name === a.module && !m.browse)?.id ?? a.module}`}>
+            Open {mods?.find((m) => m.name === a.module && !m.browse)?.title ?? a.module}
           </a>
         </div>
       ))}
@@ -129,7 +131,7 @@ function ModulesList({ onSignIn, can }: { onSignIn: () => void; can: Can }) {
             <strong>Nothing matches "{q.trim()}".</strong> No installed module has that in its name, description, agents or connections.
           </EmptyState>
         ) : (
-          <EmptyState action={<a className="btn primary" href="#/fleet/library">Browse the library</a>}>
+          <EmptyState action={<a className="btn" href="#/fleet/library">Browse the library</a>}>
             <strong>Only the core is installed.</strong> Add a module or a recipe from the library to give your agents something to do.
           </EmptyState>
         )
@@ -140,7 +142,7 @@ function ModulesList({ onSignIn, can }: { onSignIn: () => void; can: Can }) {
   );
 }
 
-function ModuleTile({ m, setup, pairing, connect, advisory }: { m: ModuleRow; setup: boolean; pairing: boolean; connect?: { c: Connectable; word: string; connected?: true }; advisory?: Advisory }) {
+function ModuleTile({ m, primary, setup, pairing, connect, advisory }: { m: ModuleRow; primary: boolean; setup: boolean; pairing: boolean; connect?: { c: Connectable; word: string; connected?: true }; advisory?: Advisory }) {
   const t = useModuleToggle(m);
   const s = moduleState(m, { filed: t.filed, setup, pairing, connect: Boolean(connect && !connect.connected), advisory });
   const href = `#/team/modules/${m.id}`;
@@ -150,16 +152,16 @@ function ModuleTile({ m, setup, pairing, connect, advisory }: { m: ModuleRow; se
   // owing a Connect is the single action (primary), since nothing is on to switch.
   const action = t.busy ? null : setup ? (
     // A module switched on that only lacks its phone pairing says so here; Set up or Change setup opens the flow either way.
-    <SetupButton module={m.name} primary word={s.action} />
+    <SetupButton module={m.name} primary={primary} word={s.action} />
   ) : connect?.connected ? (
     <>
       {t.switchEl}
       <ConnectButton c={connect.c} word={connect.word} size="sm" />
     </>
   ) : connect ? (
-    <ConnectButton c={connect.c} word={connect.word} variant="primary" />
+    <ConnectButton c={connect.c} word={connect.word} variant={primary ? "primary" : undefined} />
   ) : advisory ? (
-    <a className="btn primary" href={href}>Review fix</a>
+    <a className={primary ? "btn primary" : "btn"} href={href}>Review fix</a>
   ) : (
     t.switchEl
   );
@@ -168,8 +170,8 @@ function ModuleTile({ m, setup, pairing, connect, advisory }: { m: ModuleRow; se
       {t.dialog}
       <Tile
         href={href}
-        name={m.name}
-        title={m.name}
+        name={m.title}
+        title={m.title}
         status={<ModuleStatus s={s} />}
         tone={s.tone === "failed" ? "failed" : s.tone === "needs" ? "needs" : undefined}
         facts={<ModuleFacts m={m} />}
