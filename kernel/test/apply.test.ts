@@ -167,6 +167,21 @@ test("a crash between launching the unit and recording its outcome never starts 
   assert.equal(h3.launches.length, 0);
 });
 
+test("a cutover freeze settles an interrupted native claim without running it again", async () => {
+  const db = dbFile();
+  const h = fakeHost();
+  h.hang = true;
+  const a = kernel(db, h);
+  const r = claimed(a.records);
+  void a.applies.execute(r);
+  await until(() => h.launches.length === 1);
+  // The restarted kernel is frozen: reconcile only settles from statuses and resumes nothing, so a claim with no executor to
+  // report is settled as unknown (never replayed) rather than left claimed for ever, which would stall the drain.
+  const b = kernel(db, fakeHost());
+  assert.deepEqual(await b.writes.reconcile(undefined, new Date(Date.now() + 60_000).toISOString(), true), [`${r.id} kernel.apply unknown`]);
+  assert.equal(b.records.get(r.id).state, "unknown");
+});
+
 test("an apply is done by the first good generation whose instance contains its commit, never by an auto-revert's", async () => {
   // Main has moved past the approved commit since (a newer commit on top, F): the commit has landed, the apply is queued, and
   // whichever apply runs main first applies it.

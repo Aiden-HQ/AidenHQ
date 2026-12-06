@@ -82,18 +82,16 @@ const liveNotice = (cause: string) => {
 const interrupted = (j: JobView) => j.profile === "session" && (j.state === "lost" || (j.state === "failed" && j.exit === 143) || machineryStop(j));
 /** The engine's step for the comments it took as input (codex.ts read): not a tool call, so not evidence the run did anything. */
 const COMMENT_READ = /^Reading (?:a|\d+) new comments?$/;
-/** An MCP tool call, as every engine writes it (`codex.ts`, `claude.ts`, `events.ts`): `server · tool`. */
-const MCP_STEP = /^\S+ · /;
 /** The closing calls a run makes on its own task (quiet.ts's set, plus `task_block` and `task_handoff`): a run that made one ended on purpose. */
 const CLOSING_CALL = /^\S+ · (?:task_finish|task_wait|task_block|task_handoff)(?::|\s*$)/;
 /** The step window an engine keeps (kernel/sdk progress.ts STEPS_MAX): a full one may have dropped earlier steps, so it shows no proof of no work. */
 const STEPS_KEPT = 30;
-/** An MCP call that leaves a deliverable on the task (`write-code` puts a `file` deliverable here): it is work, not a status post. */
-const DELIVERABLE_CALL = /^\S+ · task_file_upload(?::|\s*$)/;
-/** A step that did the run's work (a command, an edit, a search, a delivered file): any step that is neither an MCP call nor a comment read. */
+/** The task tools that only post or read on the run's own task (prompt.ts): a status line or a look at the brief, never a deliverable. */
+const STATUS_CALL = /^\S+ · (?:task_comment|task_get|task_files|task_file_read)(?::|\s*$)/;
+/** A step that did the run's work (a command, an edit, a search, a file delivered, any other tool's read): everything but a comment read or a known status-only task call. */
 const workStep = (s: { text?: string }) => {
   const text = String(s.text ?? "").trim();
-  return text !== "" && (!MCP_STEP.test(text) || DELIVERABLE_CALL.test(text)) && !COMMENT_READ.test(text);
+  return text !== "" && !COMMENT_READ.test(text) && !STATUS_CALL.test(text);
 };
 /** A run's tool steps: its progress steps less the engine's comment reads; a retained row keeps only `stepCount`. */
 const toolSteps = (j: JobView) => (j.progress?.steps ?? []).filter((s) => !COMMENT_READ.test(String(s.text ?? "").trim())).length + (j.progress?.stepCount ?? 0);

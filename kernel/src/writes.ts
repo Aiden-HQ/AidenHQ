@@ -1006,7 +1006,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
           records.markIdentified(r.id);
           log("claimed write: its task's identifier was refused, so its queue cannot verify it", { record: r.id, err: String((e as Error).message ?? e).slice(0, 300) });
         });
-        if (!modules && resume.includes(r.kind) && native[r.kind]) { if (!settleOnly) void execute(r, undefined); continue; }
+        // Frozen: nothing is resumed, so it falls through and settles from its status (a native kind has no executor: unknown, never replayed).
+        if (!modules && !settleOnly && resume.includes(r.kind) && native[r.kind]) { void execute(r, undefined); continue; }
         const k = registry()[r.kind];
         // An executor whose status can't be read now (still starting after a restart or a redeploy): asked again on the next
         // reconcile, for an hour after this kernel started or the record was claimed (the later), then unknown.
