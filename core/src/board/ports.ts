@@ -23,9 +23,10 @@ export type SourcesPort = {
 };
 
 /** A module page's own setting keys (its `board.pages` `settings`), which a page-limited save may touch. */
-export type PagesPort = { keysOf(ws: WorkspaceId, page: string): string[] | undefined };
+// Bound to `allowedKeysOf` over the page declarations (pages.ts).
+export type PageKeysPort = { keysOf(ws: WorkspaceId, page: string): string[] | undefined };
 
-export type BoardPorts = { today?: TodayPort; status?: StatusPort; sources?: SourcesPort; pages?: PagesPort };
+export type BoardPorts = { today?: TodayPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort };
 
 /** What `boardRoutes` binds: the store, the settings and write record from `startCore`, the work deps (engine, clock) and the ports. */
 export type BoardDeps = { store: Store; settings: Settings; writes: Writes; work: WorkDeps; ports?: BoardPorts };
