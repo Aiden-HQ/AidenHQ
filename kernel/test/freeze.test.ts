@@ -18,7 +18,8 @@ const kernelDir = (t: { after: (fn: () => void) => void }) => {
 const boot = (dir: string) => {
   const freeze = createFreeze(freezeMarker(dir));
   const records = openRecords(join(dir, "kernel", "kernel.db"), undefined, freeze.frozen);
-  records.db.exec("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, state TEXT NOT NULL)"); // jobs.ts makes the real one
+  // jobs.ts and checkjobs.ts make the real ones
+  records.db.exec("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, state TEXT NOT NULL); CREATE TABLE IF NOT EXISTS checks (id TEXT PRIMARY KEY, state TEXT NOT NULL)");
   return { freeze, records };
 };
 
@@ -37,7 +38,7 @@ test("frozen kernel claims nothing and skips its timers; the freeze survives a r
   const again = boot(dir);
   assert.equal(again.records.claim(approved.id), false, "a restarted kernel is still frozen");
   again.records.db.exec("INSERT INTO jobs VALUES ('j-1', 'running'), ('j-2', 'done')");
-  assert.deepEqual(freezeStatus(dir), { frozen: true, running_jobs: 1, claimed_records: 0, event_head: 0 });
+  assert.deepEqual(freezeStatus(dir), { frozen: true, running_jobs: 1, running_checks: 0, claimed_records: 0, event_head: 0 });
 
   setFrozen(dir, false);
   assert.equal(again.records.claim(approved.id), true);

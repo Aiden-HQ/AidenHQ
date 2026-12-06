@@ -1258,8 +1258,9 @@ const admin = accounts && createAdmin({ ...(hosted ? { ready: hostedReady(sandbo
 // Run once the previous kernel has exited (afterPrevious: it finishes what it was executing), and only on records it claimed.
 // Once the previous kernel has exited and a minute in (executors may still be starting at boot), then every 10 minutes while
 // an executor's status couldn't be read (writes.ts reconcile: an hour, then unknown).
-const reconcile = () => void writes.reconcile(undefined, new Date(started).toISOString()).then((u) => u.length && log("records left unknown", { records: u }), (e: Error) => log("reconcile failed", { err: e.message }));
-afterPrevious(() => { once(reconcile, 60_000); every(reconcile, 10 * 60_000); });
+const reconcile = () => void writes.reconcile(undefined, new Date(started).toISOString(), freeze.frozen()).then((u) => u.length && log("records left unknown", { records: u }), (e: Error) => log("reconcile failed", { err: e.message }));
+// Not gated by the freeze: frozen, it only settles claimed writes from their executors' status, so the cutover's wait ends.
+afterPrevious(() => { timers.push(setTimeout(reconcile, 60_000).unref(), setInterval(reconcile, 10 * 60_000).unref()); });
 // Approved records not yet run (a restart between the decision and the claim, a check that failed transiently): every minute.
 every(() => writes.retryApproved(), 60_000);
 once(() => writes.retryApproved(), 60_000);

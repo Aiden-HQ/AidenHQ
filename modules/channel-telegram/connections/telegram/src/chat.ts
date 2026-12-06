@@ -227,6 +227,13 @@ export async function downloadFile(token: string, a: NonNullable<ChatMessage["at
   }
 }
 
+/** Whether an update came from the paired owner's chat (a message or a button press there): only those are captured. */
+const ownerChat = (u: unknown, chatId: string | undefined) => {
+  const x = u as { message?: { chat?: { id?: unknown } }; callback_query?: { message?: { chat?: { id?: unknown } } } }; // as: a Bot API update
+  const id = x.message?.chat?.id ?? x.callback_query?.message?.chat?.id;
+  return Boolean(chatId) && id !== undefined && String(id) === chatId;
+};
+
 /** One poll: getUpdates, then each update handled. `signal` stops it: an aborted getUpdates returns instead of retrying. */
 export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: (m: ChatMessage) => Promise<void>, log: Logger, extras?: TelegramExtras, signal?: AbortSignal): Promise<void> {
   const base = `https://api.telegram.org/bot${cfg.telegramToken}`;
@@ -334,7 +341,7 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
         if (cbId) await tg("answerCallbackQuery", { callback_query_id: cbId, ...(said ? { text: said } : {}) });
         store.setKv("tg_offset", String(u.update_id + 1));
         for (const k of ["msg", "heard", "echoed"]) store.setKv(`${k}:${u.update_id}`, "");
-        extras?.capture?.(u);
+        if (ownerChat(u, cfg.telegramChatId)) extras?.capture?.(u);
       }
     } catch (err) {
       // An update the kernel refuses for good (a deleted chat task, a removed agent) is skipped, or it blocks every later message.

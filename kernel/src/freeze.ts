@@ -25,7 +25,7 @@ export function setFrozen(dataDir: string, on: boolean, now = () => new Date()):
   else rmSync(marker, { force: true });
 }
 
-/** What the cutover waits on, read from the kernel's stores read-only: jobs still running, writes claimed, the event log's head. */
+/** What the cutover waits on, read from the kernel's stores read-only: jobs and checks still running, writes claimed, the event log's head. */
 export function freezeStatus(dataDir: string) {
   const read = <T>(file: string, q: (db: DatabaseSync) => T, none: T): T => {
     if (!existsSync(file)) return none;
@@ -38,6 +38,7 @@ export function freezeStatus(dataDir: string) {
   return {
     frozen: existsSync(freezeMarker(dataDir)),
     running_jobs: read(kernel, (db) => count(db, "SELECT COUNT(*) AS n FROM jobs WHERE state IN ('admitted', 'running')"), 0),
+    running_checks: read(kernel, (db) => count(db, "SELECT COUNT(*) AS n FROM checks WHERE state = 'running'"), 0),
     claimed_records: read(kernel, (db) => count(db, "SELECT COUNT(*) AS n FROM records WHERE state = 'claimed'"), 0),
     event_head: read(path.join(dataDir, "kernel", "events.db"), (db) => count(db, "SELECT seq AS n FROM sqlite_sequence WHERE name = 'events'"), 0),
   };

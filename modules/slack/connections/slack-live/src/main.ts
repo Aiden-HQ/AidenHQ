@@ -45,10 +45,11 @@ if (!inboundToken) throw new Error("MCP_BEARER_TOKEN(_FILE) is required");
 const kernel = kernelClient(kernelUrl, inboundToken);
 const dbFile = process.env.SLACK_LIVE_DB ?? "/data/slack-live.sqlite";
 const db = openDb(dbFile);
-// The cutover's ingress tap: off unless the host made `ingress-capture/` beside the database. Slack's verification token stays out.
+// The cutover's ingress tap: off unless the host made `ingress-capture/` beside the database. Slack's verification token and the
+// short-lived reply credentials (response URLs, trigger ids) stay out.
 const captureDir = join(dirname(dbFile), "ingress-capture");
 const tap = (transport: "socket" | "http", account: string, e: { type: string; body: unknown }) => {
-  const { token: _token, ...body } = (e.body ?? {}) as Record<string, unknown>; // as: a Slack envelope body is a JSON object
+  const { token: _token, response_url: _url, response_urls: _urls, trigger_id: _trigger, ...body } = (e.body ?? {}) as Record<string, unknown>; // as: a Slack envelope body is a JSON object
   void captureEnvelope(captureDir, { source: "slack", account, transport, raw: { type: e.type, body } }, { log: (m, err) => log.warn({ err }, m) });
 };
 const store = kv(db);
