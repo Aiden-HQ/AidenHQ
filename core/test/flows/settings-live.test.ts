@@ -74,6 +74,19 @@ test("a module worker sees its setting change without a restart", async () => {
   expect(mine("other_mode")).toBe(false);
 });
 
+test("a setting whose condition changes reads as its default and is reported", async () => {
+  const x = (w = await settingsWorld());
+  await x.addModule(moduleFacts("graf", { settings: { graf_source: { title: "Source", default: "local", values: ["local", "cloud"] }, graf_url: { title: "URL", type: "url", when: { graf_source: "cloud" } } } }), true);
+  await x.s.ownerSave(x.ws, x.ownerId, [set("graf_url", "https://graf.example.com", 0)], "board");
+  await until("the view loads", async () => x.core.view.get(x.ws, "graf_url") === undefined);
+  const heard: string[][] = [];
+  const off = x.core.view.onChange((_ws, keys) => heard.push(keys));
+  cleanups.push(async () => off());
+  await x.s.ownerSave(x.ws, x.ownerId, [set("graf_source", "cloud", 0)], "board");
+  await until("graf_url applies", async () => x.core.view.get(x.ws, "graf_url") === "https://graf.example.com");
+  expect(heard.flat()).toContain("graf_url");
+});
+
 test("the view survives a dropped listener", async () => {
   const x = (w = await settingsWorld());
   await x.db.owner.tx((tx) => tx.query("select pg_terminate_backend(pid) from pg_stat_activity where query ilike 'listen%core_settings%'"));

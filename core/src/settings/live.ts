@@ -35,14 +35,28 @@ export async function startSettingsView(store: Store, catalogOf: (ws: WorkspaceI
       if (keys.length) changed.push([ws, keys]);
     }
     snap = next;
+    // A setting whose condition names a changed key may read differently now: it is reported too.
+    for (const entry of changed) {
+      const [ws, keys] = entry;
+      const all = new Set(keys);
+      for (let grew = true; grew; ) {
+        grew = false;
+        for (const [k, d] of catalogOf(ws).all()) if (!all.has(k) && Object.keys(d.decl.when ?? {}).some((c) => all.has(c))) (all.add(k), (grew = true));
+      }
+      entry[1] = [...all];
+    }
     for (const [ws, keys] of changed) for (const fn of listeners) fn(ws, keys);
   };
   const reload = (only?: WorkspaceId) => void load(only).catch((err: unknown) => console.error("settings: reload failed", err));
   await load();
   // A setting whose `when` is unmet reads as its default; its saved value is kept for when the condition holds again.
-  const get = (ws: WorkspaceId, key: string, depth = 0): unknown => {
+  // A cycle of conditions reads as unmet.
+  const get = (ws: WorkspaceId, key: string, seen: ReadonlySet<string> = new Set()): unknown => {
     const d = catalogOf(ws).decl(key)?.decl;
-    if (d?.when && depth < 4 && !whenActive(d, (k) => get(ws, k, depth + 1))) return d.default;
+    if (d?.when) {
+      const path = new Set([...seen, key]);
+      if (!whenActive(d, (k) => (path.has(k) ? Symbol("cycle") : get(ws, k, path)))) return d.default;
+    }
     return snap.get(ws)?.has(key) ? snap.get(ws)?.get(key) : d?.default;
   };
   const sub = await store.listen("core_settings", {

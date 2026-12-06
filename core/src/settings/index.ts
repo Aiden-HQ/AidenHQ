@@ -33,10 +33,11 @@ export function createSettings(store: Store, ports: SettingsPorts, now: () => Da
   const catalog = (ws: WorkspaceId) => catalogOf(ports.modules(ws)).catalog;
   const core = coreTools(store, ports, now);
   // The claim's recheck for a write the owner did not approve: it runs only while today's autonomy lets it.
-  // The autonomy counter is share-locked, so an owner's save of it waits for (or is seen by) every claim reading it.
+  // A save of autonomy takes this lock exclusively as its last step (revisions.ts); a claim reading autonomy shares it,
+  // so the claim either commits before that save or waits and reads the new value. Taken after authorize's row locks
+  // and needing nothing a waiting save holds, it adds no lock-order cycle.
   const autonomy = async (tx: Tx, ws: WorkspaceId) => {
-    await tx.query("insert into core.subject_revs (workspace_id, subject_key) values ($1, 'setting:autonomy') on conflict do nothing", [ws]);
-    await tx.query("select 1 from core.subject_revs where workspace_id = $1 and subject_key = 'setting:autonomy' for share", [ws]);
+    await tx.query("select pg_advisory_xact_lock_shared(hashtext('core.autonomy:' || $1))", [ws]);
     return autonomyIn(tx, ws, catalog(ws));
   };
   const gate: SendGate = async (tx, ws, w) => {

@@ -167,6 +167,8 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
   }
   await append(tx, ws, { source: "core", sourceId: `settings.changed:${revision}`, kind: "settings.changed", actor: b.by, body: { revision, subjects: plan.map((p) => p.key) } });
   await tx.query("select pg_notify('core_settings', $1)", [ws]);
+  // Last, so it waits only for claims that already read the old value (index.ts `autonomy`).
+  if (plan.some((p) => p.key === "setting:autonomy")) await tx.query("select pg_advisory_xact_lock(hashtext('core.autonomy:' || $1))", [ws]);
   return { revision, rev };
 }
 
