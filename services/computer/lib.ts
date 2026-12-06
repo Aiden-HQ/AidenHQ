@@ -267,6 +267,9 @@ export function jobFolder(given: unknown, root: string, name: string) {
 
 export const COMMIT_MSG_HOOK = '#!/bin/sh\nexec git interpret-trailers --in-place --if-exists addIfDifferent --trailer "Co-authored-by: AidenHQ ${AIDENHQ_AGENT_NAME} <noreply@aidenhq.ai>" "$1"\n';
 
+/** The box's core.hooksPath replaces the clone's own hooks: run the repository's `.githooks/pre-commit` when it has one (a repository without it is unaffected), so an agent's commit meets the same checks as a person's. */
+export const PRE_COMMIT_HOOK = '#!/bin/sh\nhook="$(git rev-parse --show-toplevel)/.githooks/pre-commit"\n[ -f "$hook" ] || exit 0\nexec sh "$hook"\n';
+
 const ENGINE_TREES: Record<string, RegExp> = { product: /^modules\/[a-z0-9-]+$/, instance: /^modules\/[a-z0-9-]+$/, sources: /^trees\/[0-9a-f]{40}-[0-9a-f]+(\/[\w.-]+)*$/ };
 /** A job's engine folder on the host (mounted read-only at /opt/aidenhq/engine) from its compiled entry (config/engines.json): the product checkout, the instance checkout at the applied commit, or a marketplace module's pinned tree. Only the product's own engine that calls its vendor itself (engine-claude, no `gateway: true`) may have the owner's Claude login. A refusal is a 400. */
 export function engineFolder(engine: string, entry: { box?: unknown; tree?: unknown; dir?: unknown; gateway?: unknown } | undefined, roots: { product: string; instance?: string; sources?: string }, claudeLogin: boolean): string {
@@ -298,6 +301,7 @@ function guardHooks(runnerWork: string) {
   const hooks = path.join(runnerWork, ".guard-hooks");
   mkdirSync(hooks, { recursive: true });
   writeFileSync(path.join(hooks, "commit-msg"), COMMIT_MSG_HOOK, { mode: 0o755 });
+  writeFileSync(path.join(hooks, "pre-commit"), PRE_COMMIT_HOOK, { mode: 0o755 });
   return hooks;
 }
 

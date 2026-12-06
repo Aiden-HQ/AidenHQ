@@ -72,6 +72,31 @@ const rules = {
       }
     },
   },
+  // `as` is a claim the compiler cannot check; at a parsed boundary say so with `// as: <why>` on the line or the line above.
+  "no-as-assertion": {
+    meta: { type: "problem", schema: [] },
+    create: (context) => {
+      const message = "Parse the value at the boundary and derive the type from the schema, or mark a parsed boundary with `// as: <why>`. [R:code.as-at-boundaries]"
+      const marked = (line) => context.sourceCode.getAllComments().some((c) => /^\s*as:\s*\S/.test(c.value) && c.loc.start.line >= line - 1 && c.loc.start.line <= line)
+      return {
+        TSAsExpression(node) {
+          const t = node.typeAnnotation
+          if (t.type === "TSUnknownKeyword" || (t.type === "TSTypeReference" && t.typeName?.name === "const")) return
+          if (!marked(node.loc.start.line) && !marked(node.loc.end.line)) context.report({ node, message })
+        },
+      }
+    },
+  },
+  "no-lint-suppress": {
+    meta: { type: "problem", schema: [] },
+    create: (context) => ({
+      Program() {
+        for (const comment of context.sourceCode.getAllComments()) {
+          if (/^\s*(oxlint|eslint)-(disable|enable)/.test(comment.value)) context.report({ loc: comment.loc, message: "Fix the code the rule flags instead of switching the rule off: the message names the fix. [R:code.no-suppressions]" })
+        }
+      },
+    }),
+  },
   // The convention is an upper-case marker at the start of a comment; prose that says "todo" (a status) is fine.
   "no-todo-comments": {
     meta: { type: "problem", schema: [] },

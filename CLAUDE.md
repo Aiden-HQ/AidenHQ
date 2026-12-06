@@ -72,7 +72,7 @@ test file in its own process, so a suite has no shared state between files). Get
 Before pushing, run `node scripts/ci-local.ts`: it runs what CI would run for your diff.
 
 ```sh
-bun install --frozen-lockfile --ignore-scripts && bun run lint  # the repo-wide rules (lint/aidenhq-plugin.mjs) plus the board's and the app starter's UI rules; errors fail CI, warnings (legacy names, more than 4 parameters) do not
+bun install --frozen-lockfile --ignore-scripts && bun run hooks && bun run lint  # the pre-commit hook (.githooks) and the repo-wide rules (lint/aidenhq-plugin.mjs) plus the board's and the app starter's UI rules; errors fail CI, warnings (legacy names, more than 4 parameters) do not
 bun run typecheck  # each package's own typecheck, for the packages you installed
 cd scripts && bun run test && bun run typecheck  # compiler, setup, sync-shared drift; types of the converted scripts and modules
 cd services/computer && bun test --parallel=2 --timeout=60000 ./test/
