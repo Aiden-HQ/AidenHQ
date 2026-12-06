@@ -484,7 +484,8 @@ export const LibraryInstall = z.object({ marketplace: z.string().regex(/^[a-z0-9
 
 // --- Connections (Task 9) ---
 
-const ConnState = z.enum(["connected", "not_connected", "needs_reconnect", "problem", "needs_setup", "disabled"]);
+/** `unchecked`: connected from the start (it signs in to nothing) and never checked. */
+const ConnState = z.enum(["connected", "unchecked", "not_connected", "needs_reconnect", "problem", "needs_setup", "disabled"]);
 const ConnectionAction = z.object({ kind: z.enum(["connect", "reconnect", "setup", "link"]), label: z.string(), href: z.string().optional() });
 /** What a connection means for the owner, derived once on the server (`connectionView`). */
 export const ConnectionStateView = z.object({ state: ConnState, label: z.string(), why: z.string().optional(), action: ConnectionAction.optional(), since: z.string().optional() });
@@ -506,6 +507,8 @@ export const ConnectionTile = z.object({
   setup: z.object({ flow: z.string(), done: z.boolean() }).nullable(),
   /** The "Ingest everything" toggle (phase 4 reads it). */
   bulkIngest: z.boolean(),
+  /** The agents holding any of its tools; `writes` when one of them writes. */
+  usedBy: z.array(z.object({ agent: FaceRef, writes: z.boolean() })),
 });
 export type ConnectionTile = z.infer<typeof ConnectionTile>;
 /** `key`: the provider takes a pasted key (`POST /api/models/providers/:id/key`); otherwise it signs in through Connect. */

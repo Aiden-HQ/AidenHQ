@@ -127,6 +127,22 @@ function tap(res: Response) {
   return { frames, stop: () => void reader.cancel() };
 }
 
+test("a tile names the agents that use it, and whether any of them writes", async () => {
+  const c = await setup();
+  const { w } = c;
+  const agent = async (key: string, name: string) => (await w.q("insert into core.agents (workspace_id, key, name, model) values ($1, $2, $3, 'm') returning id", [w.ws, key, name]))[0]?.id;
+  const rhea = await agent("researcher", "Rhea");
+  const ada = await agent("engineer", "Ada");
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'glean', 'search', 'read'), ($1, 'glean', 'post', 'write')", [w.ws]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'glean', 'search'), ($1, $3, 'glean', 'search'), ($1, $3, 'glean', 'post')", [w.ws, rhea, ada]);
+  const tiles = (await listed_(c)).tiles;
+  expect(tiles.find((t) => t.name === "glean")?.usedBy).toEqual([
+    { agent: { key: "engineer", name: "Ada" }, writes: true },
+    { agent: { key: "researcher", name: "Rhea" }, writes: false },
+  ]);
+  expect(tiles.find((t) => t.name === "jira")?.usedBy).toEqual([]);
+});
+
 test("status change reaches every surface", async () => {
   const c = await setup();
   const { w } = c;
@@ -229,6 +245,11 @@ describe("connectionView", () => {
     expect(v("connected", at, { signin: { ...redirect, offer: true } }).action?.label).toBe("Change access");
     expect(v("connected", at).action).toBeUndefined();
     expect(v("connected", at, { builtin: true }).label).toBe("Built in");
+  });
+  test("connected from the start but never checked is not checked yet, and never a banner", () => {
+    expect(v("connected", null)).toEqual({ state: "unchecked", label: "Not checked yet" });
+    expect(v("connected", null, { builtin: true }).state).toBe("connected");
+    expect(bannerRows([{ name: "x", row: { status: "connected", problem: null, account: null, lines: null, accounts: null, connected_at: null, last_ok_at: null }, decl: undefined }])).toEqual([]);
   });
   test("a failure with no sign-in of its own has no reconnect, and one that never worked offers none", () => {
     expect(v("problem", at, {}, "health check answered HTTP 401")).toMatchObject({ state: "problem", why: "health check answered HTTP 401" });

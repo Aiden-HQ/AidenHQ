@@ -70,6 +70,8 @@ export function connectionView(s: StatusRow, d: ViewDecl = {}): ConnectionStateV
     case "disabled":
       return { state: "disabled", label: "Off" };
     case "connected":
+      // Connected from the start (it signs in to nothing) but never checked: nothing says it answers yet.
+      if (!s.lastOkAt && !d.builtin) return { state: "unchecked", label: "Not checked yet", ...reconnect };
       return { state: "connected", label: d.builtin ? "Built in" : "Connected", ...reconnect };
     case "problem":
       return { state: "problem", label: "Not working", ...(s.problem ? { why: s.problem } : {}), ...(s.lastOkAt ? reconnect : {}), ...since };
@@ -153,7 +155,24 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
   const decls = (ws: WorkspaceId) => d.connections.decls(ws);
   const exists = async (ws: WorkspaceId, name: string) => (await store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2", [ws, name])).rows.length > 0;
 
-  const tile = (j: Joined & { bulk: boolean }): ConnectionTile => {
+  // Who holds each connection's tools: one grouped read; `writes` when any held tool writes.
+  async function usedBy(ws: WorkspaceId): Promise<Map<string, ConnectionTile["usedBy"]>> {
+    const { rows } = await store.pool.query(
+      `select g.connection, a.key, a.name, bool_or(t.access <> 'read') as writes from core.grants g
+       join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id
+       join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+       where g.workspace_id = $1 group by g.connection, a.key, a.name order by a.name, a.key`,
+      [ws],
+    );
+    const out = new Map<string, ConnectionTile["usedBy"]>();
+    for (const r of rows) {
+      const c = z.string().parse(r.connection);
+      out.set(c, [...(out.get(c) ?? []), { agent: { key: z.string().parse(r.key), name: z.string().parse(r.name) }, writes: z.boolean().parse(r.writes) }]);
+    }
+    return out;
+  }
+
+  const tile = (j: Joined & { bulk: boolean }, users: Map<string, ConnectionTile["usedBy"]>): ConnectionTile => {
     const decl = j.decl;
     const view = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, decl ?? {});
     return {
@@ -170,6 +189,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       signin: decl?.signin ? { id: decl.signin.id, mode: decl.signin.mode, offer: decl.signin.offer ?? false } : null,
       setup: decl?.setup ?? null,
       bulkIngest: j.bulk,
+      usedBy: users.get(j.name) ?? [],
     };
   };
 
@@ -182,11 +202,12 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     async handle(ctx) {
       const ds = decls(ctx.ws);
       const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
+      const users = await usedBy(ctx.ws);
       const mine = rows.filter((j) => !isProvider(j.name));
       const active = z.string().catch("openrouter").parse((await d.settings.read(ctx.ws, [{ kind: "setting", key: "model_provider" }]))[0]?.value);
       return {
-        tiles: mine.filter((j) => !j.decl?.added).map(tile),
-        added: mine.filter((j) => j.decl?.added).map(tile),
+        tiles: mine.filter((j) => !j.decl?.added).map((j) => tile(j, users)),
+        added: mine.filter((j) => j.decl?.added).map((j) => tile(j, users)),
         organisations: d.connections.organisations?.(ctx.ws) ?? [],
         model: {
           active,
