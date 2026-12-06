@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ModuleDirs, ModuleHost, NetPolicy, Sandbox, Seed, SettingsView } from "../src/modhost/index.ts";
+import type { ModuleDirs, ModuleHost, ModuleHostOpts, NetPolicy, Sandbox, Seed, SettingsView } from "../src/modhost/index.ts";
 import { fileVault } from "../src/modhost/index.ts";
 import type { Executor, ReviewHook } from "../src/writes/index.ts";
 import { world } from "./fixture.ts";
@@ -25,7 +25,7 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean } = {},
+  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; deliver?: ModuleHostOpts["deliver"] } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
@@ -47,6 +47,7 @@ export async function hostWorld(
       ...(o.board ? { board: o.board } : {}),
       ...(o.serviceUrl ? { serviceUrl: o.serviceUrl } : {}),
       ...(o.settings ? { settings: o.settings } : {}),
+      ...(o.deliver ? { deliver: o.deliver } : {}),
       credentials: { headers: async (c) => o.credentials?.[`${c.connection}/${c.account}`] },
     },
   });

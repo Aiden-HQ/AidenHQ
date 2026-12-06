@@ -271,3 +271,26 @@ test("a credential goes only over https to the declared origin", async () => {
   expect(r).toEqual([{ error: expect.stringContaining("is not an https origin") }, { error: expect.stringContaining("is not an https origin") }]);
   expect(seen).toEqual([]);
 }, 30_000);
+
+test("a module's notice is recorded once under its key and handed to delivery under one id", async () => {
+  const delivered: { id: string; kind: string; text: string }[] = [];
+  h = await hostWorld({ deliver: async (_ws, n) => void delivered.push({ id: n.id, kind: n.kind, text: n.text }) });
+  const w = h;
+  const agent = await w.agent("notifier");
+  await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'run')", [w.ws, agent]);
+  // The same notice twice, as a retry would make it, then another one.
+  const notify = (key: string, text: string) => ({ fn: "notify", args: { key, text } });
+  let done = false;
+  w.bodies.set(agent, async (a) => {
+    await a.tool("probe", { connection: "probe", tool: "run", args: { steps: [notify("k1", "Disk is full."), notify("k1", "Disk is full."), notify("k2", "Fixed.")] } });
+    done = true;
+    return {};
+  });
+  const task = await w.task(agent);
+  await until("the probe's notices", async () => done, 15_000);
+  const notices = await w.q("select source_id, body from events.log where kind = 'notice.owner' and task_id = $1 order by position", [task]);
+  expect(notices.map((n) => n.body)).toEqual([{ kind: "info", text: "Disk is full." }, { kind: "info", text: "Fixed." }]);
+  expect(delivered.map((d) => d.text)).toEqual(["Disk is full.", "Disk is full.", "Fixed."]);
+  expect(delivered[0]?.id).toBe(delivered[1]?.id);
+  expect(delivered[0]?.id).not.toBe(delivered[2]?.id);
+}, 30_000);

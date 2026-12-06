@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { append } from "../events/index.ts";
+import { OwnerNotice, recordNotice } from "../events/index.ts";
 import { AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note } from "../memory/index.ts";
 import { ModelError, modelCall, Turn, type Models, type Role, type TurnRequest } from "../models/index.ts";
@@ -62,7 +62,7 @@ const Schemas = {
   task_comment: z.object({ task: Num.optional(), body: z.string().min(1).max(20_000) }),
   report: z.object({ body: z.string().min(1).max(20_000) }),
   team: z.object({}),
-  notify: z.object({ kind: z.enum(["alert", "info"]), text: z.string().min(1).max(4_000) }),
+  notify: z.object(OwnerNotice.shape),
   task_assign: z.object({ task: Num, to: z.string().min(1) }),
   ask: z.object({ question: z.string().min(1).max(4_000) }),
   task_list: z.object({ mine: z.boolean().optional(), due: z.boolean().optional() }),
@@ -232,7 +232,7 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       await a.step(name, () =>
         store.tx(async (tx) => {
           if (!(await holds(tx, refOf(a)))) throw stale();
-          await append(tx, ws, { source: "core", sourceId: a.effectKey(name), kind: "notice.owner", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { kind: p.kind, text: p.text } });
+          await recordNotice(tx, ws, { source: "core", key: a.effectKey(name), actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, task: a.task, notice: p });
           return true;
         }),
       );
