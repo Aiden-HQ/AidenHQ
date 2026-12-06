@@ -13,7 +13,7 @@ import { contributorPrAct, contributorPrs, prTick } from "./contributor.ts";
 import { withFooter } from "@aidenhq/sdk/attribution";
 import { shipEffects } from "./effects.ts";
 import { effectRefusal } from "./safe.ts";
-import { followFeed, startLoop, watchSet } from "./loop.ts";
+import { followFeed, healthOf, startLoop, watchSet } from "./loop.ts";
 import { createMcp, pageHtml, serveMcp } from "@aidenhq/sdk/module-mcp";
 import { effective, inFleet, scopeFrom } from "./settings.ts";
 import { openState } from "./state.ts";
@@ -50,13 +50,18 @@ const mcp = serveMcp(createMcp("ship", configTools({
 // github's routes for ship (github service/src/ship-routes.ts), with this module's token.
 const githubUrl = (env.SHIP_GITHUB_URL ?? "http://github:8100").replace(/\/+$/, "");
 async function github(method: "GET" | "POST", op: string, body?: unknown, timeoutMs = 60_000): Promise<any> {
+  // A read github would hold past this call's own timeout (a rate limit's wait) refuses there instead: a call ship gave up on keeps
+  // nothing waiting, and the pass logs the limit and its reset.
+  if (body && typeof body === "object" && (op === "decision" || (op === "gh" && isRead(body as GhCall)))) body = { deadline: Date.now() + timeoutMs - 10_000, ...body };
   const r = await fetch(`${githubUrl}/internal/ship/${op}`, { method, headers: { authorization: `Bearer ${token()}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(timeoutMs) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(`github /internal/ship/${op}: ${r.status} ${String(j?.error ?? "").slice(0, 200)}`);
   return j;
 }
+type GhCall = { method?: string; path?: string; deadline?: number };
+const isRead = (c: GhCall) => c.method === "GET" || (c.method === "POST" && c.path === "/graphql");
 const gh = async (method: string, path: string, body?: unknown, o?: { deadline?: number; covers?: string[] }) => {
-  const r = await github("POST", "gh", { method, path, body, deadline: o?.deadline, ...(o?.covers ? { covers: o.covers } : {}) });
+  const r = await github("POST", "gh", { method, path, body, ...(o?.deadline !== undefined ? { deadline: o.deadline } : {}), ...(o?.covers ? { covers: o.covers } : {}) });
   // A refusal the client threw there (a typed need: rate_limited, unreachable, scope) is thrown here the same way.
   if (r.thrown) throw Object.assign(new Error(String(r.thrown.message)), { cause: r.thrown.cause });
   return r as { status: number; body: any };
@@ -156,5 +161,6 @@ createServer((req, res) => void (async () => {
     const comments = kept ? { ...kept, ...(s!.ignore_authors.length ? { ignore: s!.ignore_authors } : {}) } : undefined;
     return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...gen, ...(s ? { stop: s.stop_label } : {}), ...(comments ? { comments } : {}), ...(refused ? { refused: refused.why, ...(refused.retry ? { retry: true } : {}) } : {}) }));
   }
-  res.writeHead(req.url === "/healthz" ? 200 : 404).end();
+  if (req.url === "/healthz") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(healthOf(loop.failing(), Date.now())));
+  res.writeHead(404).end();
 })().catch((e) => { log("request failed", { err: String(e?.message ?? e).slice(0, 200) }); if (!res.headersSent) res.writeHead(500); res.end(); })).listen(8101, "0.0.0.0", () => log("ship listening", { port: 8101 }));

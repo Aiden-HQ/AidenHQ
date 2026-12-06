@@ -82,10 +82,21 @@ const readJson = (f: string, empty: Json): Json => (existsSync(f) ? JSON.parse(r
 /** Written whole or not at all: a kill mid-write leaves the old file, never a truncated one every later tick fails to read. */
 const writeJson = (f: string, v: Json) => { writeFileSync(`${f}.tmp`, JSON.stringify(v)); renameSync(`${f}.tmp`, f); };
 
+/** How long PR passes may keep failing before /healthz says so: a few failed passes in a row is a blip, not a stuck loop. */
+const DEGRADED_MS = 15 * 60_000;
+/** Ship's /healthz body: `degraded` once every PR pass for DEGRADED_MS has failed, with the latest error (the kernel's connection
+ * health carries `state` and `detail` to the board and the Fleet Steward). Still `ok`: ship itself is up and keeps trying. */
+export function healthOf(failing: { since: number; count: number; err: string } | undefined, now: number) {
+  if (!failing || now - failing.since < DEGRADED_MS) return { ok: true };
+  return { ok: true, state: "degraded", detail: `${failing.count} PR passes in a row failed since ${new Date(failing.since).toISOString()}; the latest: ${failing.err}`.slice(0, 200) };
+}
+
 export function startLoop(o: LoopOptions) {
   const log = o.log ?? (() => {});
   const gh = (method: string, path: string, body?: unknown) => o.gh(method, path, body, { background: true });
   const stateFile = join(o.cacheDir, "loop.json"), sweepFile = join(o.cacheDir, "sweep.json");
+  /** PR passes failing since the last good one (main.ts /healthz reports it, so the Fleet Steward sees a loop that keeps failing). */
+  let failing: { since: number; count: number; err: string } | undefined;
   async function kernel(method: string, path: string, body?: unknown): Promise<Json> {
     const r = await fetch(`${o.kernelUrl}${path}`, { method, headers: { authorization: `Bearer ${o.key}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
     const json = await r.json().catch(() => ({}));
@@ -179,7 +190,13 @@ export function startLoop(o: LoopOptions) {
         const parents = open.filter((p) => p.number !== pr.number && p.isCrossRepository === false && p.headRefName === pr.baseRefName);
         const under = parents.find((p) => p.baseRefName === main.name) ?? parents[0];
         await o.adopted.open(repo, main, pr, new Set(open.map((p) => p.number)), { ...(task ? { opener: task } : {}), ...(under ? { stackedOn: { number: under.number, base: String(under.baseRefName) } } : {}), recover: async () => { const r = await o.recover(repo, pr, state, save); if (r.envRed === "unknown" || r.again) after(RECHECK_MS); return r; }, rerunRed: async () => { const r = (await o.recover.rerunRed?.(repo, pr, state, save)) ?? false; if (r) after(RECHECK_MS); return r; }, ...(bump ? { bump } : {}) });
-      } catch (e) { log("PR pass failed", { pr: pr.url, err: String((e as Error).message).slice(0, 300) }); after(RECHECK_MS); }
+        failing = undefined;
+      } catch (e) {
+        const err = String((e as Error).message).slice(0, 300);
+        log("PR pass failed", { pr: pr.url, err });
+        failing = { since: failing?.since ?? Date.now(), count: (failing?.count ?? 0) + 1, err };
+        after(RECHECK_MS);
+      }
       if (pr.mergeable === "UNKNOWN") after(RECHECK_MS);
       // A check run not completed may be left wedged after its job finished (ci-recover.ts): no event says so.
       else if (pr.isCrossRepository === false && (rollupOf(pr)?.contexts?.nodes ?? []).some((n: Json) => n.__typename === "CheckRun" && n.status !== "COMPLETED")) after(RECHECK_MS);
@@ -245,7 +262,7 @@ export function startLoop(o: LoopOptions) {
   }
   /** Throws when the list can't be read: the feed's start (or its gap handling) is then tried again on the next look, never taken as done. */
   async function discover() { for (const r of (await o.discover?.()) ?? []) watch(r); }
-  return { tick, pass, sweepDaily, watch, discover, get repos() { return o.repos.map((r) => r.repo); } };
+  return { tick, pass, sweepDaily, watch, discover, failing: () => failing, get repos() { return o.repos.map((r) => r.repo); } };
 }
 
 type Duty = { duties: "all" | "dependabot"; dependabot: "off" | "failing" | "all" };

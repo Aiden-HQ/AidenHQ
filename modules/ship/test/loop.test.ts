@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { followFeed, RETRY_MS, startLoop, watchSet } from "../service/src/loop.ts";
+import { followFeed, healthOf, RETRY_MS, startLoop, watchSet } from "../service/src/loop.ts";
 import { adoptedPass } from "../service/src/adopted.ts";
 import { ciRecover } from "../service/src/ci-recover.ts";
 import { PRESETS } from "../service/src/settings.ts";
@@ -1159,4 +1159,14 @@ test("the daily branch sweep runs once a day across restarts, for the repos ship
   assert.deepEqual(swept, []);
   await mk().sweepDaily(t + 25 * 3_600_000);
   assert.equal(swept.length, 2, "due again after a day");
+});
+
+test("healthOf: PR passes failing for 15 minutes read as degraded with the latest error; a blip or a good pass reads ok", () => {
+  const now = Date.parse("2026-12-06T09:00:00Z");
+  assert.deepEqual(healthOf(undefined, now), { ok: true });
+  assert.deepEqual(healthOf({ since: now - 5 * 60_000, count: 5, err: "timeout" }, now), { ok: true });
+  const h = healthOf({ since: now - 20 * 60_000, count: 20, err: "The operation was aborted due to timeout" }, now);
+  assert.equal(h.ok, true);
+  assert.equal(h.state, "degraded");
+  assert.match(String(h.detail), /20 PR passes in a row failed since 2026-12-06T08:40:00.000Z; the latest: The operation was aborted due to timeout/);
 });

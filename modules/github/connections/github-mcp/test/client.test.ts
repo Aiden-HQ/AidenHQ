@@ -84,6 +84,24 @@ it("background calls wait below the 20% reserve", async () => {
   expect(sent[2]!.at).toBe(before);
 });
 
+it("withReadDeadline: a background read below the reserve refuses at once as rate_limited instead of waiting past it", async () => {
+  let clock = 1_000_000;
+  const reset = Math.floor(clock / 1000) + 600;
+  let sent = 0;
+  const access = createAccess({
+    auth: auth(),
+    now: () => clock,
+    sleep: async (ms) => void (clock += ms),
+    fetchImpl: async () => (sent++, answer(200, {}, { "x-ratelimit-remaining": "999", "x-ratelimit-limit": "5000", "x-ratelimit-reset": String(reset), "x-ratelimit-resource": "core" })),
+  });
+  await access.rest("GET", "/repos/acme/api");
+  const err = await access.withReadDeadline(clock + 50_000, () => access.rest("GET", "/repos/acme/api/pulls", undefined, { background: true })).catch((e) => e);
+  expect(err).toBeInstanceOf(GitHubNeed);
+  expect(err.need.cause).toBe("rate_limited");
+  expect(sent).toBe(1);
+  expect(clock).toBe(1_000_000);
+});
+
 it("a refused token is an expired need; the client sends nothing to the owner itself", async () => {
   const access = createAccess({ auth: auth(), fetchImpl: async () => answer(401, { message: "Bad credentials" }) });
   const err = await access.rest("GET", "/user").catch((e) => e);

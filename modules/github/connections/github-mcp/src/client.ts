@@ -172,6 +172,9 @@ export interface GitHubAccess {
   onWrite(fn: (method: string, path: string, status: number, body: any) => void): void;
   /** Runs `fn` with every GitHub call it makes counted under `caller` in the hourly count (a call's own `caller` wins). */
   withCaller<T>(caller: string, fn: () => T): T;
+  /** Runs `fn` with `deadline` on every read it makes that names none: a read whose rate-limit wait would pass it refuses at once
+   * (rate_limited, with `until`) instead of sleeping. For a caller that answers someone waiting on it (ship's round decision). */
+  withReadDeadline<T>(deadline: number, fn: () => T): T;
 }
 
 const IMPLIES: Record<string, string[]> = {
@@ -251,6 +254,7 @@ const REQUEST_FAILURE = new Set([408, 500, 502, 503, 504]);
 const SECONDARY = /secondary rate limit|abuse detection|submitted too quickly/i;
 const invocation = new AsyncLocalStorage<{ deadline: number; owner: boolean }>();
 const callers = new AsyncLocalStorage<string>();
+const readDeadlines = new AsyncLocalStorage<number>();
 
 /** Runs `fn` as one tool invocation (main.ts's tool wrapper): its writes share one 240 s budget fixed at the start, so a preflight read and a later write spend the same budget and no write is sent after it. */
 export function withWriteBudget<T>(fn: () => Promise<T>, at: () => number = Date.now): Promise<T> {
@@ -450,7 +454,7 @@ export function createAccess(o: {
     return installationOf(app, inst, r);
   }
 
-  async function read(method: string, path: string, body: unknown, resource: string, background: boolean, accept?: string, as?: Identity, etag?: string, deadline?: number, caller?: string, ownerOnly = false) {
+  async function read(method: string, path: string, body: unknown, resource: string, background: boolean, accept?: string, as?: Identity, etag?: string, deadline = readDeadlines.getStore(), caller?: string, ownerOnly = false) {
     const who = as ?? (ownerOnly ? undefined : await readerFor(method, path));
     return cached(method, path, body, resource, background, accept, who, etag, deadline, caller);
   }
@@ -797,6 +801,7 @@ export function createAccess(o: {
     connected,
     onWrite: (fn) => void writeListeners.push(fn),
     withCaller: (caller, fn) => callers.run(caller, fn),
+    withReadDeadline: (deadline, fn) => readDeadlines.run(deadline, fn),
     token: () => token(),
     scopes,
     actorFor,
