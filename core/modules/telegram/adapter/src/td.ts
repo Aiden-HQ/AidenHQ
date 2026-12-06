@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 export type TdUpdate = { _: string; [k: string]: unknown };
 
 export interface TdClient {
-  invoke<T = any>(req: { _: string; [k: string]: unknown }): Promise<T>;
+  invoke<T>(req: { _: string; [k: string]: unknown }): Promise<T>;
   onUpdate(fn: (u: TdUpdate) => void): void;
   close(): Promise<void>;
 }
@@ -46,9 +46,9 @@ let configured = false;
 
 export function openTd(o: { apiId: number; apiHash: string; dir: string; key: string; version: string }): TdClient {
   const require = createRequire(import.meta.url);
-  const tdl = require("tdl") as typeof import("tdl");
+  const tdl = require("tdl") as typeof import("tdl"); // as: require is untyped; the package is loaded lazily so tests never load libtdjson
   if (!configured) {
-    const { getTdjson } = require("prebuilt-tdlib") as typeof import("prebuilt-tdlib");
+    const { getTdjson } = require("prebuilt-tdlib") as typeof import("prebuilt-tdlib"); // as: as above
     tdl.configure({ tdjson: getTdjson() });
     configured = true;
   }
@@ -59,7 +59,8 @@ export function openTd(o: { apiId: number; apiHash: string; dir: string; key: st
     filesDirectory: `${o.dir}/files`,
     databaseEncryptionKey: o.key,
     tdlibParameters: {
-      use_message_database: true,
+      // No message database: TDLib persists a pending send there and sends it again after a restart, behind the ledger's back.
+      use_message_database: false,
       use_chat_info_database: true,
       use_file_database: false,
       use_secret_chats: false,
@@ -70,20 +71,20 @@ export function openTd(o: { apiId: number; apiHash: string; dir: string; key: st
   });
   const listeners: ((u: TdUpdate) => void)[] = [];
   client.on("update", (u) => {
-    for (const fn of listeners) fn(u as TdUpdate);
+    for (const fn of listeners) fn(u as TdUpdate); // as: tdl types updates as its own union; every one is a TDLib object with a `_`
   });
   // An error tdl can't tie to a request arrives on "error" (an unhandled one kills the process): listeners get it as an update.
   client.on("error", (e) => {
-    const x = e as { code?: number; message?: string };
+    const x = e as { code?: number; message?: string }; // as: tdl emits a TDLibError or an Error
     for (const fn of listeners) fn({ _: "error", code: typeof x.code === "number" ? x.code : 500, message: x.message ?? String(e) });
   });
   return {
-    async invoke(req) {
+    async invoke<T>(req: { _: string; [k: string]: unknown }) {
       refuseReadState(req._);
       try {
-        return (await client.invoke(req as never)) as never;
+        return (await client.invoke(req as never)) as T; // as: the caller names the result type; tdl takes a closed request union
       } catch (e) {
-        const x = e as { code?: number; message?: string };
+        const x = e as { code?: number; message?: string }; // as: a TDLibError carries a code
         if (typeof x.code === "number") throw new TdError(x.code, x.message ?? String(e));
         throw e;
       }

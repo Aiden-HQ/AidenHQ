@@ -3,7 +3,7 @@ import type { TdClient } from "./td.js";
 import type * as Td from "./tdlib-types.js";
 
 type Node = { _: string; [k: string]: unknown };
-const isNode = (v: unknown): v is Node => typeof v === "object" && v !== null && typeof (v as Node)._ === "string";
+const isNode = (v: unknown): v is Node => typeof v === "object" && v !== null && typeof (v as Node)._ === "string"; // as: a rich node's fields are unknown; its `_` fixes them
 
 /** The message's content, with an incomplete rich message (`is_full: false`) fetched in full: its blocks are a preview until `getFullRichMessage`. A failed fetch keeps the preview. */
 export async function fullContent(td: Pick<TdClient, "invoke">, m: { chat_id: number; id: number }, c: Td.MessageContent): Promise<Td.MessageContent> {
@@ -30,16 +30,16 @@ export function richFormatted(m: Td.richMessage): Td.formattedText {
     const start = text.length;
     switch (t._) {
       case "richTextPlain":
-        text += t.text as string;
+        text += t.text as string; // as: a rich node's fields are unknown; its `_` fixes them
         return;
       case "richTexts":
-        for (const x of t.texts as unknown[]) rich(x);
+        for (const x of t.texts as unknown[]) rich(x); // as: a rich node's fields are unknown; its `_` fixes them
         return;
       case "richTextCustomEmoji":
-        text += t.alternative_text as string;
+        text += t.alternative_text as string; // as: a rich node's fields are unknown; its `_` fixes them
         return;
       case "richTextMathematicalExpression":
-        text += t.expression as string;
+        text += t.expression as string; // as: a rich node's fields are unknown; its `_` fixes them
         return;
       case "richTextUrl":
       case "richTextReferenceLink":
@@ -49,13 +49,13 @@ export function richFormatted(m: Td.richMessage): Td.formattedText {
         rich(t.text);
         const label = text.slice(start);
         // An email and a phone number keep the address or number, which lives in its own field rather than in `url`.
-        const dest = t._ === "richTextEmailAddress" ? (t.email_address as string) : t._ === "richTextPhoneNumber" ? (t.phone_number as string) : (t.url as string);
+        const dest = t._ === "richTextEmailAddress" ? (t.email_address as string) : t._ === "richTextPhoneNumber" ? (t.phone_number as string) : (t.url as string); // as: a rich node's fields are unknown; its `_` fixes them
         if (dest && label !== dest) text += ` (${dest})`;
         return;
       }
       case "richTextMention": {
         rich(t.text);
-        const handle = `@${t.username as string}`;
+        const handle = `@${t.username as string}`; // as: a rich node's fields are unknown; its `_` fixes them
         // mentionsMe matches the entity's text against the owner's handles, so a label that isn't the handle gets it appended.
         if (text.slice(start).toLowerCase() === handle.toLowerCase()) return entity(start, { _: "textEntityTypeMention" });
         text += " (";
@@ -65,7 +65,7 @@ export function richFormatted(m: Td.richMessage): Td.formattedText {
       }
       case "richTextMentionName":
         rich(t.text);
-        return entity(start, { _: "textEntityTypeMentionName", user_id: t.user_id as number });
+        return entity(start, { _: "textEntityTypeMentionName", user_id: t.user_id as number }); // as: a rich node's fields are unknown; its `_` fixes them
       case "richTextButton":
         return button(t.button);
       default: // bold, italic, fixed, hashtag, diff, reference...: their inner text; icons and anchors have none
@@ -79,7 +79,7 @@ export function richFormatted(m: Td.richMessage): Td.formattedText {
     const type = b.type;
     // The URL-bearing button types: URL, login URL and Web App all carry their destination in `url`.
     if (isNode(type) && (type._ === "inlineKeyboardButtonTypeUrl" || type._ === "inlineKeyboardButtonTypeLoginUrl" || type._ === "inlineKeyboardButtonTypeWebApp") && type.url)
-      text += ` (${type.url as string})`;
+      text += ` (${type.url as string})`; // as: a rich node's fields are unknown; its `_` fixes them
   }
 
   function block(b: unknown): void {
@@ -89,19 +89,19 @@ export function richFormatted(m: Td.richMessage): Td.formattedText {
         return;
       case "pageBlockButtonRow":
         line();
-        (b.buttons as unknown[]).forEach((x, i) => {
+        (b.buttons as unknown[]).forEach((x, i) => { // as: a rich node's fields are unknown; its `_` fixes them
           if (i) text += " | ";
           button(x);
         });
         return;
       case "pageBlockMathematicalExpression":
         line();
-        text += b.expression as string;
+        text += b.expression as string; // as: a rich node's fields are unknown; its `_` fixes them
         return;
       case "pageBlockList":
-        for (const it of b.items as Node[]) {
+        for (const it of b.items as Node[]) { // as: a rich node's fields are unknown; its `_` fixes them
           line();
-          text += `${it.has_checkbox ? (it.is_checked ? "[x] " : "[ ] ") : ""}${it.label as string} `;
+          text += `${it.has_checkbox ? (it.is_checked ? "[x] " : "[ ] ") : ""}${it.label as string} `; // as: a rich node's fields are unknown; its `_` fixes them
           inline = true;
           blocks(it.blocks);
           inline = false;
@@ -110,7 +110,7 @@ export function richFormatted(m: Td.richMessage): Td.formattedText {
       case "pageBlockTable":
         line();
         rich(b.caption);
-        for (const row of b.cells as Node[][]) {
+        for (const row of b.cells as Node[][]) { // as: a rich node's fields are unknown; its `_` fixes them
           line();
           row.forEach((c, i) => {
             if (i) text += " | ";
@@ -120,7 +120,7 @@ export function richFormatted(m: Td.richMessage): Td.formattedText {
         return;
       case "pageBlockChatLink":
         line();
-        text += b.title as string;
+        text += b.title as string; // as: a rich node's fields are unknown; its `_` fixes them
         return;
       default:
         // Every other block: its rich texts (title, paragraph, quote, caption, header...) then its child blocks, in field order.

@@ -7,15 +7,15 @@ import { fail, json, registerReads } from "./reads.js";
 import { ACTIONS, type Action, type WriteArgs, type sender } from "./send.js";
 import { WRITES } from "./writes.js";
 
-export type ServerDeps = { auth: Auth; guard: ReturnType<typeof adapterGuard>; send: ReturnType<typeof sender> };
+type ServerDeps = { auth: Auth; guard: ReturnType<typeof adapterGuard>; send: ReturnType<typeof sender> };
 
 // Sign-in is the adapter's own tools (QR pairing), reached through the kernel's `signin.start`. The connection's health read is
 // `telegram_owner`, which fails while the account is not signed in or Telegram ended the session.
 function registerSignin(server: McpServer, auth: Auth): void {
-  const run = (name: string, description: string, input: z.ZodObject, fn: (a: any) => Promise<unknown> | unknown) =>
-    server.registerTool(name, { description, inputSchema: input, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } }, async (a: any) => {
+  const run = <S extends z.ZodObject>(name: string, description: string, input: S, fn: (a: z.infer<S>) => Promise<unknown> | unknown) =>
+    server.registerTool(name, { description, inputSchema: input as z.ZodObject, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } }, async (a) => { // as: S is a ZodObject; the SDK types args from the schema it is given
       try {
-        return json(await fn(a));
+        return json(await fn(a as z.infer<S>)); // as: the SDK parsed args with this very schema
       } catch (e) {
         // Only the words made for the owner: never the request (a password).
         return fail(e instanceof AuthInputError ? e.message : "the adapter couldn't do that; try again");
@@ -38,7 +38,7 @@ export function buildServer(d: ServerDeps): McpServer {
   registerSignin(server, d.auth);
   server.registerTool(STATUS_TOOL, { description: "The state of a write by its effect key.", inputSchema: StatusArgs, annotations: { readOnlyHint: true } }, async (args) => toolResult(d.guard.status(args)));
   for (const [name, w] of Object.entries(WRITES)) {
-    const action: Action | undefined = ACTIONS[name as keyof typeof ACTIONS];
+    const action: Action | undefined = Object.entries(ACTIONS).find(([tool]) => tool === name)?.[1];
     server.registerTool(
       name,
       { description: w.description, inputSchema: w.input, annotations: { readOnlyHint: false, destructiveHint: w.destructive, openWorldHint: true } },
@@ -46,7 +46,7 @@ export function buildServer(d: ServerDeps): McpServer {
         toolResult(
           await d.guard.send(name, w.decl, { args, meta: extra._meta }, async () => {
             if (!action) throw new Error(`${name} has no dispatch`);
-            return d.send.dispatch(action, args as WriteArgs);
+            return d.send.dispatch(action, args as WriteArgs); // as: the write schema (writes.ts) is the one the tool was registered with
           }),
         ),
     );

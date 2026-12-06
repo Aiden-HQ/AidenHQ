@@ -10,7 +10,7 @@ export function openStore(path: string): Store {
   const get = db.prepare("select v from kv where k = ?");
   const set = db.prepare("insert into kv (k, v) values (?, ?) on conflict (k) do update set v = excluded.v");
   return {
-    getKv: (k) => (get.get(k) as { v: string } | undefined)?.v ?? "",
+    getKv: (k) => (get.get(k) as { v: string } | undefined)?.v ?? "", // as: the row is the table above
     setKv: (k, v) => void set.run(k, v),
   };
 }

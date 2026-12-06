@@ -108,7 +108,7 @@ export function createAuth(o: {
   }
 
   function onUpdate(u: TdUpdate): void {
-    if (u._ === "updateAuthorizationState") onState((u as unknown as Td.updateAuthorizationState).authorization_state);
+    if (u._ === "updateAuthorizationState") onState((u as unknown as Td.updateAuthorizationState).authorization_state); // as: a TDLib update is typed by its `_`
     else if (u._ === "error" && typeof u.message === "string" && REVOKED.test(u.message)) revoked(u.message);
   }
 
@@ -154,6 +154,15 @@ export function createAuth(o: {
     async deviceStart() {
       if (!o.configured()) throw new AuthInputError("Paste the api_id and api_hash from my.telegram.org first.");
       await closing;
+      // A session Telegram revoked can still read Ready until TDLib's next update: close that client so Connect opens a fresh one.
+      if (revokedReason() && client && state === READY) {
+        ours = true;
+        generation++;
+        await client.close().catch((err) => void log.warn({ err: String(err).slice(0, 200) }, "closing the revoked client failed"));
+        client = undefined;
+        state = link = hint = undefined;
+        ours = false;
+      }
       ensureClient();
       if (state === READY) throw new AuthInputError("Telegram is signed in already.");
       attempt = { started: now() };
@@ -178,6 +187,8 @@ export function createAuth(o: {
 
     async deviceSecret(value) {
       if (state !== "authorizationStateWaitPassword") throw new AuthInputError("Telegram isn't asking for a password now.");
+      // A sign-in the owner was told had expired (or cancelled) never completes by a late password.
+      if (!attempt || attempt.cancelled || now() - attempt.started > ATTEMPT_MS) throw new AuthInputError("The sign-in took too long: press Connect again.");
       try {
         await wrapped.invoke({ _: "checkAuthenticationPassword", password: value });
         if (attempt) delete attempt.detail;

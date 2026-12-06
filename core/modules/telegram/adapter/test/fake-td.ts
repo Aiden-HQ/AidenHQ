@@ -33,14 +33,14 @@ export class FakeTd implements TdClient {
     return this;
   }
 
-  async invoke<T = any>(req: Req): Promise<T> {
+  async invoke<T>(req: Req): Promise<T> {
     if (READ_STATE_METHODS.has(req._)) throw new TdError(400, `refused: ${req._} would change the account's read state`);
     this.invokes++;
     if (this.invokes === this.crashInvoke) throw new Error("crash");
     this.calls.push(req);
     if (!this.handlers.has(req._)) throw new TdError(500, `FakeTd: no handler for ${req._}`);
     const h = this.handlers.get(req._);
-    return (typeof h === "function" ? await (h as (r: Req) => unknown)(req) : h) as T;
+    return (typeof h === "function" ? await (h as (r: Req) => unknown)(req) : h) as T; // as: a scripted answer is whatever the test set
   }
 
   onUpdate(fn: (u: TdUpdate) => void): void {

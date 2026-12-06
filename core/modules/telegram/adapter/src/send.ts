@@ -1,10 +1,12 @@
 // The Telegram writes, adapter side: `dispatch` runs one kernel-authorized call as the owner's account. It is the `dispatch` of
 // `adapterGuard.send` (@aidenhq/core-sdk/adapter), so it only ever runs after the kernel's signature, the ledger's claim and the agent
 // signature check. It answers `failed` only when Telegram provably did nothing (a TDLib refusal, or a check here before the call) and
-// `unknown` when the outcome is open (no confirmation in 60 s, a dropped client): never retried blind.
+// `unknown` when the outcome is open (no confirmation in 60 s, a dropped client, a TDLib error of its own such as a request aborted at
+// shutdown): never retried blind.
 import type { Outcome } from "@aidenhq/core-sdk/adapter";
 import { renderTelegram } from "./format.js";
 import { TdError, type Me, type TdClient, type TdUpdate } from "./td.js";
+import type * as Td from "./tdlib-types.js";
 
 const POLL_MS = 100;
 const POLL_TIMEOUT_MS = 60_000;
@@ -27,19 +29,20 @@ export type Action = (typeof ACTIONS)[keyof typeof ACTIONS];
 export type WriteArgs = { chat_id: string; text?: string; reply_to_message_id?: string; message_id?: string; emoji?: string };
 
 /** The final message ids of sends, from TDLib's `updateMessageSendSucceeded` / `Failed` (keyed by the temporary id `sendMessage` returned). */
-export type Confirmations = { handle(u: TdUpdate): void; wait(chatId: number, tempId: number, deadline: number): Promise<{ id: number } | { error: string } | undefined> };
+type Settled = { id: number } | { error: string; code: number };
+type Confirmations = { handle(u: TdUpdate): void; wait(chatId: number, tempId: number, deadline: number): Promise<Settled | undefined> };
 export function confirmations(sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Confirmations {
-  const settled = new Map<string, { id: number } | { error: string }>();
-  const keep = (key: string, v: { id: number } | { error: string }) => {
+  const settled = new Map<string, Settled>();
+  const keep = (key: string, v: Settled) => {
     settled.set(key, v);
     if (settled.size > 1000) settled.delete(settled.keys().next().value!);
   };
   return {
     handle(u) {
-      const x = u as unknown as { old_message_id?: number; message?: { id: number; chat_id: number }; error?: { message?: string } };
+      const x = u as unknown as { old_message_id?: number; message?: { id: number; chat_id: number }; error?: { code?: number; message?: string } }; // as: only the fields read here, checked below
       if (typeof x.old_message_id !== "number" || !x.message) return;
       if (u._ === "updateMessageSendSucceeded") keep(`${x.message.chat_id}:${x.old_message_id}`, { id: x.message.id });
-      if (u._ === "updateMessageSendFailed") keep(`${x.message.chat_id}:${x.old_message_id}`, { error: x.error?.message ?? "unknown error" });
+      if (u._ === "updateMessageSendFailed") keep(`${x.message.chat_id}:${x.old_message_id}`, { error: x.error?.message ?? "unknown error", code: x.error?.code ?? 500 });
     },
     async wait(chatId, tempId, deadline) {
       for (;;) {
@@ -52,10 +55,13 @@ export function confirmations(sleep: (ms: number) => Promise<void> = (ms) => new
   };
 }
 
-// Saved Messages reports the owner's own messages as incoming; the sender id names them.
-const fromOwner = (m: any, me: Me | undefined): boolean => !!me && (m.is_outgoing === true || (m.sender_id?._ === "messageSenderUser" && m.sender_id.user_id === me.user_id));
+/** Whether `m` is the owner's: TDLib's outgoing flag, or the sender id (Saved Messages reports the owner's messages as incoming). Unknown until the owner's id is loaded, when the flag alone says no. */
+const isOwn = (m: Td.message, me: Me | undefined): boolean | undefined => (m.is_outgoing ? true : me ? m.sender_id._ === "messageSenderUser" && m.sender_id.user_id === me.user_id : undefined);
 const content = (rendered: ReturnType<typeof renderTelegram>) => ({ _: "inputMessageText", text: { _: "formattedText", ...rendered } });
 const failed = (error: string): Outcome => ({ outcome: "failed", error });
+// TDLib's 4xx answers (bad request, forbidden, flood wait) are Telegram refusing before it did anything; a 5xx (a request aborted while
+// TDLib shut down) may have been acted on.
+const refused = (e: TdError, what: string): Outcome => (e.code >= 500 ? { outcome: "unknown", why: `${what}: ${e.message}. Check the chat in Telegram before asking again.` } : failed(`${what}: ${e.message}`));
 
 export function sender(d: { td: () => TdClient | undefined; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; confirmations: Confirmations; timeoutMs?: number }) {
   return {
@@ -68,17 +74,19 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
       const text = a.text !== undefined ? renderTelegram(a.text) : undefined;
       const messageId = Number(a.message_id);
       try {
-        const chat = await td.invoke<any>({ _: "getChat", chat_id: chatId });
-        if (chat.type?._ === "chatTypeSecret") return failed("secret chats aren't supported");
+        const chat = await td.invoke<Td.chat>({ _: "getChat", chat_id: chatId });
+        if (chat.type._ === "chatTypeSecret") return failed("secret chats aren't supported");
         if (action === "edit" || action === "delete") {
-          const m = await td.invoke<any>({ _: "getMessage", chat_id: chatId, message_id: messageId });
-          if (!m.is_outgoing) return failed("only your own messages can be edited or deleted");
+          const m = await td.invoke<Td.message>({ _: "getMessage", chat_id: chatId, message_id: messageId });
+          if (isOwn(m, d.me()) !== true) return failed("only your own messages can be edited or deleted");
         }
         if (action === "delete_incoming") {
-          const m = await td.invoke<any>({ _: "getMessage", chat_id: chatId, message_id: messageId });
-          // `is_outgoing` alone misses Saved Messages: the sender id names the owner.
-          if (fromOwner(m, d.me())) return failed("that is your own message: use telegram_delete_own");
+          const m = await td.invoke<Td.message>({ _: "getMessage", chat_id: chatId, message_id: messageId });
+          // Fails closed: until the owner's id is known an ambiguous message is not treated as someone else's.
+          if (isOwn(m, d.me()) !== false) return failed("that is your own message (or the account isn't identified yet): use telegram_delete_own");
         }
+        // TDLib sends a reply whose target is gone as a plain message: check the target first, so a reply never becomes a standalone statement.
+        if (action === "reply") await td.invoke({ _: "getMessage", chat_id: chatId, message_id: Number(a.reply_to_message_id) });
         switch (action) {
           case "react":
             await td.invoke({ _: "addMessageReaction", chat_id: chatId, message_id: messageId, reaction_type: { _: "reactionTypeEmoji", emoji: a.emoji }, is_big: false, update_recent_reactions: true });
@@ -92,7 +100,7 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
             return { outcome: "delivered", result: { message_id: messageId } };
           case "block": {
             // Blocking is per user, so only a private chat names one. The pinned TDLib has no blockUser: its method is setMessageSenderBlockList.
-            if (chat.type?._ !== "chatTypePrivate") return failed("only a private chat can be blocked here: blocking is per person, not per group or channel");
+            if (chat.type._ !== "chatTypePrivate") return failed("only a private chat can be blocked here: blocking is per person, not per group or channel");
             await td.invoke({ _: "setMessageSenderBlockList", sender_id: { _: "messageSenderUser", user_id: chat.type.user_id }, block_list: { _: "blockListMain" } });
             return { outcome: "delivered", result: {} };
           }
@@ -108,7 +116,7 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
             });
             return { outcome: "delivered", result: {} };
         }
-        const temp = await td.invoke<any>({
+        const temp = await td.invoke<Td.message>({
           _: "sendMessage",
           chat_id: chatId,
           ...(action === "reply" ? { reply_to: { _: "inputMessageReplyToMessage", message_id: Number(a.reply_to_message_id) } } : {}),
@@ -117,10 +125,11 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
         if (typeof temp?.id !== "number") return { outcome: "unknown", why: "Telegram returned no message for the send" };
         const done = await d.confirmations.wait(chatId, temp.id, Date.now() + (d.timeoutMs ?? POLL_TIMEOUT_MS));
         if (!done) return { outcome: "unknown", why: UNKNOWN };
-        return "error" in done ? failed(`Telegram refused the message: ${done.error}`) : { outcome: "delivered", result: { message_id: done.id } };
+        if (!("error" in done)) return { outcome: "delivered", result: { message_id: done.id } };
+        return done.code >= 500 ? { outcome: "unknown", why: `Telegram reported ${done.error}. Check the chat in Telegram before asking again.` } : failed(`Telegram refused the message: ${done.error}`);
       } catch (e) {
         // A TDLib error is Telegram's definite answer; anything else (a dropped client) leaves the outcome open.
-        return e instanceof TdError ? failed(`Telegram refused: ${e.message}`) : { outcome: "unknown", why: DROPPED };
+        return e instanceof TdError ? refused(e, "Telegram refused") : { outcome: "unknown", why: DROPPED };
       }
     },
   };

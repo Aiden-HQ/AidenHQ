@@ -7,11 +7,15 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { adapterGuard, bearerOk, effectLedger } from "@aidenhq/core-sdk/adapter";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { z } from "zod";
 import { createAuth, type Log } from "./auth.js";
 import { confirmations, sender } from "./send.js";
 import { buildServer } from "./server.js";
 import { openStore } from "./store.js";
 import { openTd } from "./td.js";
+
+// tdl's request tracing (DEBUG=tdl*) would print the two-step password; the namespace is read when tdl loads, so clear it first.
+delete process.env.DEBUG;
 
 const line = (level: string) => (f: object, msg?: string) => process.stdout.write(`${JSON.stringify({ level, time: new Date().toISOString(), ...f, msg })}\n`);
 const log: Log = { info: line("info"), warn: line("warn"), error: line("error") };
@@ -30,7 +34,7 @@ const secret = (name: string): string => {
     return "";
   }
 };
-const version = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
+const version = z.object({ version: z.string() }).parse(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))).version;
 const excluded = new Set((process.env.TELEGRAM_EXCLUDE_CHATS ?? "").split(",").map((s) => s.trim()).filter((s) => /^-?\d{1,20}$/.test(s)).map(Number));
 
 // The kernel's bearer for this adapter is the vault's `adapter_<service>_key`, the service the manifest's `transport` names.
@@ -70,7 +74,7 @@ if (!credentials()) log.info({}, "not configured: waiting for api_id and api_has
 const send = sender({ td: auth.td, me: auth.me, excluded, confirmations: done });
 
 const http = createServer(async (req, res) => {
-  if (req.url === "/healthz") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, state: auth.status().state }));
+  if (req.url === "/healthz") return void res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}'); // liveness only: pairing state is behind the bearer (telegram_owner)
   if (!bearerOk(req.headers.authorization, bearer)) return void res.writeHead(401).end();
   if (req.url !== "/mcp") return void res.writeHead(404).end();
   const server = buildServer({ auth, guard, send });
@@ -83,7 +87,7 @@ const http = createServer(async (req, res) => {
     await server.connect(transport);
     await transport.handleRequest(req, res);
   } catch (err) {
-    log.error({ err: String((err as Error)?.message ?? err).slice(0, 200) }, "request failed");
+    log.error({ err: (err instanceof Error ? err.message : String(err)).slice(0, 200) }, "request failed");
     if (!res.headersSent) res.writeHead(500).end();
   }
 });

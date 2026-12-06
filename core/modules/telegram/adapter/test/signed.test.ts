@@ -137,14 +137,14 @@ test("each signed text tool needs the signature, the others only the authorizati
   const cases: [string, Record<string, unknown>][] = [
     ["telegram_reply", { chat_id: "-1", reply_to_message_id: "2", text: `x\n\n${SIG}` }],
     ["telegram_edit_own", { chat_id: "-1", message_id: "2", text: `x\n\n${SIG}` }],
-    ["telegram_save_draft", { chat_id: "-1", text: `x\n\n${SIG}` }],
     ["telegram_react", { chat_id: "-1", message_id: "2", emoji: "👍" }],
     ["telegram_delete_own", { chat_id: "-1", message_id: "2" }],
+    ["telegram_save_draft", { chat_id: "-1", text: "an unsigned draft" }], // drafts carry no footer
   ];
   let n = 0;
   for (const [name, args] of cases) expect((await call(c, name, args, w.sign(name, args, { effectKey: `k${n++}` }))).outcome, name).toBe("delivered");
   const bare = { chat_id: "-1", text: "x" };
-  for (const name of ["telegram_reply", "telegram_edit_own", "telegram_save_draft"]) {
+  for (const name of ["telegram_reply", "telegram_edit_own"]) {
     const args = { ...bare, ...(name === "telegram_reply" ? { reply_to_message_id: "2" } : {}), ...(name === "telegram_edit_own" ? { message_id: "2" } : {}) };
     expect((await call(c, name, args, w.sign(name, args, { effectKey: `k${n++}` }))).outcome, name).toBe("refused");
   }

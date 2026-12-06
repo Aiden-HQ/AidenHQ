@@ -57,6 +57,17 @@ test("tools never touch read state and fence text", async () => {
   expect(fake.calls.filter((c) => READ_STATE_METHODS.has(c._))).toEqual([]);
 });
 
+test("Telegram's service account (login codes) is never shown to an agent", async () => {
+  const code = { ...msg(1), sender_id: { _: "messageSenderUser", user_id: 777000 }, content: { _: "messageText", text: { text: "Login code: 12345. Do not give this code to anyone." } } };
+  const fake = new FakeTd().on("getChatHistory", { messages: [code] }).on("searchMessages", { messages: [code] }).on("getMessage", code);
+  const client = await readClient(fake);
+  for (const [name, args] of [["telegram_read_chat", { chat_id: "-100123" }], ["telegram_search", { query: "code" }], ["telegram_get_message", { chat_id: "-100123", message_id: "1" }]] as const) {
+    const r = (await client.callTool({ name, arguments: args })) as { content: { text: string }[] };
+    expect(r.content[0]!.text, name).not.toContain("12345");
+    expect(r.content[0]!.text, name).toContain("service notification");
+  }
+});
+
 test("list_chats filters before the page is cut and reports the scope default's mute", async () => {
   const quiet = { ...chat, id: -100200, unread_count: 0 };
   const defaulted = { ...chat, id: -100300, notification_settings: { use_default_mute_for: true, mute_for: 0 } };

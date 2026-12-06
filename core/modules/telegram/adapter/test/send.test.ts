@@ -32,16 +32,39 @@ test("a send is delivered with the final message id once Telegram confirms it", 
   expect(fake.calls.find((c) => c._ === "sendMessage")).toMatchObject({ chat_id: -1, input_message_content: { _: "inputMessageText", text: { text: "hi" } } });
 });
 
-test("a reply carries its target", async () => {
+test("a reply carries its target, and a vanished target is a refusal, never a standalone message", async () => {
   const { fake, send } = setup();
+  fake.on("getMessage", { id: 7, chat_id: -1 });
   await send.dispatch("reply", { chat_id: "-1", reply_to_message_id: "7", text: "re" });
   expect(fake.calls.find((c) => c._ === "sendMessage")).toMatchObject({ reply_to: { _: "inputMessageReplyToMessage", message_id: 7 } });
+  fake.on("getMessage", () => {
+    throw new TdError(404, "Message not found");
+  });
+  fake.calls.length = 0;
+  expect((await send.dispatch("reply", { chat_id: "-1", reply_to_message_id: "8", text: "re" })).outcome).toBe("failed");
+  expect(fake.calls.some((c) => c._ === "sendMessage")).toBe(false);
 });
 
 test("Telegram refusing the send is failed; no confirmation in time is unknown", async () => {
   expect(await setup({ settle: "failed" }).send.dispatch("send", args)).toEqual({ outcome: "failed", error: "Telegram refused the message: CHAT_WRITE_FORBIDDEN" });
   const never = await setup({ settle: "never" }).send.dispatch("send", args);
   expect(never.outcome).toBe("unknown");
+});
+
+test("a TDLib 5xx (a request aborted at shutdown) may have been acted on: unknown, not failed", async () => {
+  const { fake, send } = setup();
+  fake.on("deleteMessages", () => {
+    throw new TdError(500, "Request aborted");
+  });
+  fake.on("getMessage", { id: 2, is_outgoing: true });
+  expect((await send.dispatch("delete", { chat_id: "-1", message_id: "2" })).outcome).toBe("unknown");
+  const done = confirmations(async () => undefined);
+  const s2 = sender({ td: () => fake, me: () => ME, excluded: new Set(), confirmations: done, timeoutMs: 50 });
+  fake.on("sendMessage", (r: { chat_id: number }) => {
+    queueMicrotask(() => done.handle({ _: "updateMessageSendFailed", old_message_id: 900, message: { id: 900, chat_id: r.chat_id }, error: { code: 500, message: "Request aborted" } }));
+    return { id: 900, chat_id: r.chat_id };
+  });
+  expect((await s2.dispatch("send", args)).outcome).toBe("unknown");
 });
 
 test("a TDLib error is failed, but a dropped client leaves the outcome unknown", async () => {
@@ -80,6 +103,20 @@ test("edit and delete act only on the owner's own messages; delete_incoming neve
   expect((await send.dispatch("delete", { chat_id: "-1", message_id: "2" })).outcome).toBe("delivered");
   expect((await send.dispatch("delete_incoming", { chat_id: "-1", message_id: "3" })).outcome).toBe("delivered");
   expect(fake.calls.filter((c) => c._ === "deleteMessages")).toMatchObject([{ message_ids: [2], revoke: true }, { message_ids: [3], revoke: true }]);
+});
+
+test("delete_incoming fails closed until the owner is identified, and delete_own accepts Saved Messages", async () => {
+  const { fake, send } = setup();
+  fake.on("deleteMessages", {});
+  // Saved Messages: reported incoming, but the sender is the owner.
+  fake.on("getMessage", { id: 2, is_outgoing: false, sender_id: { _: "messageSenderUser", user_id: ME.user_id } });
+  const noMe = sender({ td: () => fake, me: () => undefined, excluded: new Set(), confirmations: confirmations(), timeoutMs: 50 });
+  expect((await noMe.dispatch("delete_incoming", { chat_id: "-1", message_id: "2" })).outcome).toBe("failed"); // owner unknown: ambiguous, so refused
+  fake.on("getMessage", { id: 3, is_outgoing: true, sender_id: { _: "messageSenderUser", user_id: ME.user_id } });
+  expect((await noMe.dispatch("delete_incoming", { chat_id: "-1", message_id: "3" })).outcome).toBe("failed"); // outgoing is never someone else's
+  fake.on("getMessage", { id: 2, is_outgoing: false, sender_id: { _: "messageSenderUser", user_id: ME.user_id } });
+  expect((await send.dispatch("delete", { chat_id: "-1", message_id: "2" })).outcome).toBe("delivered");
+  expect(fake.calls.filter((c) => c._ === "deleteMessages")).toHaveLength(1);
 });
 
 test("block takes only a private chat and calls setMessageSenderBlockList", async () => {

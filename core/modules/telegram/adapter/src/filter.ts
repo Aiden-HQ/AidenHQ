@@ -29,6 +29,6 @@ export const isMuted = (n: Pick<Td.chatNotificationSettings, "use_default_mute_f
 /** The message's text and its entities: a text message's, a rich message's blocks flattened (rich.ts), or a media caption's. */
 export function formatted(content: Td.MessageContent): Td.formattedText | undefined {
   if (content._ === "messageRichMessage") return richFormatted(content.message);
-  const c = content as { text?: Td.formattedText; caption?: Td.formattedText };
+  const c = content as { text?: Td.formattedText; caption?: Td.formattedText }; // as: only the kinds that carry text or a caption are read
   return content._ === "messageText" ? c.text : c.caption;
 }

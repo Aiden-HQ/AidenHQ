@@ -7,9 +7,10 @@ import { z } from "zod";
 import { chatKind, formatted, isMuted, SCOPE_TD, scopeOf, type Scope } from "./filter.js";
 import { fullContent } from "./rich.js";
 import type { Me, TdClient } from "./td.js";
+import type * as Td from "./tdlib-types.js";
 
-type Msg = any;
-type Chat = any;
+type Msg = Td.message;
+type Chat = Td.chat;
 
 export const NOT_CONNECTED = "Telegram isn't connected: pair it from its setup page";
 export const json = (v: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(v) }] });
@@ -17,15 +18,20 @@ export const fail = (text: string) => ({ isError: true, content: [{ type: "text"
 
 export const chatId = z.string().regex(/^-?[0-9]{1,20}$/);
 export const msgId = z.string().regex(/^[0-9]{1,20}$/);
-export const text4096 = z.string().min(1).max(4096);
+// The kernel appends the agent signature after the agent writes; Telegram itself refuses a message over 4096 rendered characters (a definite, loud failure).
+export const messageText = z.string().min(1).max(8192);
 
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const iso = (s: number) => new Date(s * 1000).toISOString();
-const contentText = (c: any): string => (c?._ === "messageRichMessage" ? formatted(c)?.text ?? "" : c?.text?.text ?? c?.caption?.text ?? "");
+const contentText = (c: Td.MessageContent): string => formatted(c)?.text ?? "";
+
+// Telegram's service account: it sends login codes. A code read by an agent would let a second session sign in as the owner outside every gate.
+const SERVICE_NOTIFICATIONS = 777000;
 
 async function fmtMsg(td: TdClient, message: Msg) {
   const content = await fullContent(td, message, message.content);
   const m = content === message.content ? message : { ...message, content };
-  const sender = m.sender_id?.user_id ?? m.sender_id?.chat_id ?? null;
+  const sender = m.sender_id._ === "messageSenderUser" ? m.sender_id.user_id : m.sender_id.chat_id;
   const replyTo = m.reply_to?._ === "messageReplyToMessage" ? m.reply_to.message_id : undefined;
   return {
     id: m.id,
@@ -33,13 +39,13 @@ async function fmtMsg(td: TdClient, message: Msg) {
     date: iso(m.date),
     sender_id: sender,
     outgoing: !!m.is_outgoing,
-    kind: String(m.content?._ ?? "").replace(/^message/, "").toLowerCase(),
+    kind: String(m.content._).replace(/^message/, "").toLowerCase(),
     ...(replyTo ? { reply_to_message_id: replyTo } : {}),
-    text: fence(contentText(content), `telegram:${m.chat_id}`),
+    text: sender === SERVICE_NOTIFICATIONS ? "[Telegram service notification: not shown to agents]" : fence(contentText(content), `telegram:${m.chat_id}`),
   };
 }
 
-const folders = (c: Chat) => (c.chat_lists ?? []).map((l: any) => (l._ === "chatListFolder" ? l.chat_folder_id : l._ === "chatListArchive" ? "archive" : "main"));
+const folders = (c: Chat) => (c.chat_lists ?? []).map((l) => (l._ === "chatListFolder" ? l.chat_folder_id : l._ === "chatListArchive" ? "archive" : "main"));
 
 async function chatMuted(td: TdClient, c: Chat, scopes: Map<Scope, number>): Promise<boolean> {
   const s = scopeOf(chatKind(c.type));
@@ -52,35 +58,40 @@ async function chatMuted(td: TdClient, c: Chat, scopes: Map<Scope, number>): Pro
  * the user's own when the other is null), then up to two getUserProfilePhotos history entries. `user.profile_photo` is
  * the same photo when the full info has none. getUserProfilePhotos omits personal and public photos, so it only adds history.
  */
-const visiblePhoto = (u: any, full: any): any[] => {
+const visiblePhoto = (u: { profile_photo?: Photo | null }, full: UserFull | undefined): Photo[] => {
   const chosen = full ? [full.personal_photo, full.photo, full.public_photo].find(Boolean) : undefined;
-  return [chosen ?? u?.profile_photo].filter(Boolean);
+  return [chosen ?? u.profile_photo].filter((p): p is Photo => !!p);
 };
 
+// The few fields of a photo this file reads (a profile photo has big and small files, a chat photo has sizes).
+type TdFile = { id?: number; local?: { path?: string } };
+type PhotoSize = { photo?: TdFile; type?: string; width?: number; height?: number };
+type Photo = { id?: unknown; sizes?: PhotoSize[]; big?: TdFile; small?: TdFile };
+
+type UserFull = { bio?: { text?: string } | null; personal_photo?: Photo | null; photo?: Photo | null; public_photo?: Photo | null };
+
 /** One usable size per photo: the biggest by area, so a photo's variants never crowd out another photo before the attachment limit. */
-const photoSize = (p: any): any | undefined => {
-  const sizes = (Array.isArray(p?.sizes) && p.sizes.length
+const photoSize = (p: Photo): PhotoSize | undefined => {
+  const sizes: PhotoSize[] = p.sizes?.length
     ? p.sizes
     : [
-        { photo: p?.big, type: "y", width: 640, height: 640 },
-        { photo: p?.small, type: "m", width: 160, height: 160 },
-      ]) as any[];
-  return sizes
-    .filter((s: any) => s?.photo)
-    .sort((a: any, b: any) => Number(b.width ?? 0) * Number(b.height ?? 0) - Number(a.width ?? 0) * Number(a.height ?? 0))[0];
+        { photo: p.big, type: "y", width: 640, height: 640 },
+        { photo: p.small, type: "m", width: 160, height: 160 },
+      ];
+  return sizes.filter((s) => s.photo).sort((a, b) => (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0))[0];
 };
 
 /** The other party's current profile photos: the service's file paths and the images themselves, bounded, for the MCP result. A failed fetch never fails the chat info. */
-async function profilePhotos(td: TdClient, userId: number, visible: any[], src: string): Promise<{ photos: { size: string; width: number; height: number; file: string; visible?: true }[]; images: { data: string; mimeType: string }[]; error?: string }> {
+async function profilePhotos(td: TdClient, userId: number, visible: Photo[], src: string): Promise<{ photos: { size: string; width: number; height: number; file: string; visible?: true }[]; images: { data: string; mimeType: string }[]; error?: string }> {
   const photos: { size: string; width: number; height: number; file: string; visible?: true }[] = [];
   const images: { data: string; mimeType: string }[] = [];
   let bytes = 0;
   let attached = 0;
   try {
     // ignore: a failed read reads as none
-    const history = await td.invoke<any>({ _: "getUserProfilePhotos", user_id: userId, offset: 0, limit: 2 }).catch(() => undefined);
+    const history = await td.invoke<{ photos?: Photo[] }>({ _: "getUserProfilePhotos", user_id: userId, offset: 0, limit: 2 }).catch(() => undefined);
     // The visible photo first, then up to two history entries; one size each, and a photo already seen is not downloaded twice.
-    const chosen: { p: any; visible?: true }[] = [...visible.filter(Boolean).map((p: any) => ({ p, visible: true as const })), ...((history?.photos ?? []) as any[]).filter(Boolean).map((p: any) => ({ p }))];
+    const chosen: { p: Photo; visible?: true }[] = [...visible.map((p) => ({ p, visible: true as const })), ...(history?.photos ?? []).filter(Boolean).map((p) => ({ p }))];
     const seen = new Set<unknown>();
     for (const { p, visible: isVisible } of chosen) {
       if (seen.has(p.id)) continue;
@@ -88,10 +99,10 @@ async function profilePhotos(td: TdClient, userId: number, visible: any[], src: 
       const s = photoSize(p);
       const id = s?.photo?.id;
       if (typeof id !== "number") continue;
-      const f = await td.invoke<any>({ _: "downloadFile", file_id: id, priority: 8, offset: 0, limit: 0, synchronous: true });
+      const f = await td.invoke<TdFile>({ _: "downloadFile", file_id: id, priority: 8, offset: 0, limit: 0, synchronous: true });
       const path = f?.local?.path;
       if (typeof path !== "string" || !path) continue;
-      photos.push({ size: String(s.type ?? ""), width: Number(s.width ?? 0), height: Number(s.height ?? 0), file: path, ...(isVisible ? { visible: true as const } : {}) });
+      photos.push({ size: String(s?.type ?? ""), width: Number(s?.width ?? 0), height: Number(s?.height ?? 0), file: path, ...(isVisible ? { visible: true as const } : {}) });
       // A photo is a JPEG on disk the service can read; the agent's computer can't see the service's data dir, so the bytes
       // travel as MCP image content (as apps-mcp's screenshot and tasks-mcp's task_file_read do), never in the JSON text.
       // One image per distinct photo, so an older photo is still attached when the current one has many sizes.
@@ -110,7 +121,7 @@ async function profilePhotos(td: TdClient, userId: number, visible: any[], src: 
     }
     return { photos, images };
   } catch (e) {
-    return { photos: [], images: [], error: fence((e as Error).message.slice(0, 200), src) };
+    return { photos: [], images: [], error: fence(errText(e).slice(0, 200), src) };
   }
 }
 
@@ -129,17 +140,17 @@ function fmtChat(c: Chat, muted: boolean) {
 export const READS = ["telegram_owner", "telegram_list_chats", "telegram_read_chat", "telegram_search", "telegram_get_message", "telegram_chat_info"] as const;
 
 export function registerReads(server: McpServer, d: { td: () => TdClient | undefined; me: () => Me | undefined }): void {
-  function read(name: string, description: string, inputSchema: z.ZodObject<any>, run: (td: TdClient, args: any) => Promise<unknown>) {
+  function read<S extends z.ZodObject>(name: string, description: string, inputSchema: S, run: (td: TdClient, args: z.infer<S>) => Promise<unknown>) {
     server.registerTool(
       name,
-      { description, inputSchema, annotations: { readOnlyHint: true, openWorldHint: true } },
-      async (args: any) => {
+      { description, inputSchema: inputSchema as z.ZodObject, annotations: { readOnlyHint: true, openWorldHint: true } }, // as: S is a ZodObject; the SDK types args from the schema it is given
+      async (args) => {
         const td = d.td();
         if (!td) return fail(NOT_CONNECTED);
         try {
-          return json(await run(td, args));
+          return json(await run(td, args as z.infer<S>)); // as: the SDK parsed args with this very schema
         } catch (e) {
-          return fail((e as Error).message);
+          return fail(errText(e));
         }
       },
     );
@@ -189,7 +200,7 @@ export function registerReads(server: McpServer, d: { td: () => TdClient | undef
       const before = a.before_message_id ? Number(a.before_message_id) : 0;
       const limit = a.limit ?? 30;
       const r = await td.invoke<{ messages: Msg[] | null }>({ _: "getChatHistory", chat_id: Number(a.chat_id), from_message_id: before, offset: 0, limit: before ? Math.min(limit + 1, 100) : limit, only_local: false });
-      return { messages: await Promise.all((r.messages ?? []).filter((m: Msg) => !before || m.id < before).slice(0, limit).map((m: Msg) => fmtMsg(td, m))) };
+      return { messages: await Promise.all((r.messages ?? []).filter((m) => !before || m.id < before).slice(0, limit).map((m) => fmtMsg(td, m))) };
     },
   );
 
@@ -202,7 +213,7 @@ export function registerReads(server: McpServer, d: { td: () => TdClient | undef
       const r = a.chat_id
         ? await td.invoke<{ messages: Msg[] }>({ _: "searchChatMessages", chat_id: Number(a.chat_id), query: a.query, from_message_id: 0, offset: 0, limit })
         : await td.invoke<{ messages: Msg[] }>({ _: "searchMessages", query: a.query, offset: "", limit });
-      return { messages: await Promise.all((r.messages ?? []).map((m: Msg) => fmtMsg(td, m))) };
+      return { messages: await Promise.all((r.messages ?? []).map((m) => fmtMsg(td, m))) };
     },
   );
 
@@ -226,26 +237,26 @@ export function registerReads(server: McpServer, d: { td: () => TdClient | undef
       inputSchema: z.strictObject({ chat_id: chatId, profile_photo: z.boolean().optional() }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    async (a: any) => {
+    async (a) => {
       const td = d.td();
       if (!td) return fail(NOT_CONNECTED);
       try {
         const c = await td.invoke<Chat>({ _: "getChat", chat_id: Number(a.chat_id) });
         const src = `telegram:${c.id}`;
-        const t = c.type ?? {};
+        const t = c.type;
         let extra: Record<string, unknown> = {};
         let images: { data: string; mimeType: string }[] = [];
         if (t._ === "chatTypeSupergroup") {
-          const f = await td.invoke<any>({ _: "getSupergroupFullInfo", supergroup_id: t.supergroup_id });
+          const f = await td.invoke<{ description?: string; member_count?: number }>({ _: "getSupergroupFullInfo", supergroup_id: t.supergroup_id });
           extra = { description: fence(f.description ?? "", src), member_count: f.member_count, is_channel: !!t.is_channel };
         } else if (t._ === "chatTypeBasicGroup") {
-          const f = await td.invoke<any>({ _: "getBasicGroupFullInfo", basic_group_id: t.basic_group_id });
+          const f = await td.invoke<{ description?: string; members?: unknown[] }>({ _: "getBasicGroupFullInfo", basic_group_id: t.basic_group_id });
           extra = { description: fence(f.description ?? "", src), member_count: (f.members ?? []).length };
         } else if (t._ === "chatTypePrivate") {
-          const u = await td.invoke<any>({ _: "getUser", user_id: t.user_id });
+          const u = await td.invoke<Td.user>({ _: "getUser", user_id: t.user_id });
           // ignore: a failed read reads as none
-          const bio = await td.invoke<any>({ _: "getUserFullInfo", user_id: t.user_id }).catch(() => undefined);
-          extra = { user_id: u.id, name: fence(`${u.first_name ?? ""} ${u.last_name ?? ""}`.trim(), src), usernames: u.usernames?.active_usernames ?? [], is_bot: u.type?._ === "userTypeBot", bio: fence(bio?.bio?.text ?? "", src) };
+          const bio = await td.invoke<UserFull>({ _: "getUserFullInfo", user_id: t.user_id }).catch(() => undefined);
+          extra = { user_id: u.id, name: fence(`${u.first_name ?? ""} ${u.last_name ?? ""}`.trim(), src), usernames: u.usernames?.active_usernames ?? [], is_bot: u.type._ === "userTypeBot", bio: fence(bio?.bio?.text ?? "", src) };
           if (a.profile_photo) {
             const p = await profilePhotos(td, t.user_id, visiblePhoto(u, bio), src);
             images = p.images;
@@ -255,7 +266,7 @@ export function registerReads(server: McpServer, d: { td: () => TdClient | undef
         const text = JSON.stringify({ ...fmtChat(c, await chatMuted(td, c, new Map())), ...extra });
         return { content: [{ type: "text" as const, text }, ...images.map((i) => ({ type: "image" as const, ...i }))] };
       } catch (e) {
-        return fail((e as Error).message);
+        return fail(errText(e));
       }
     },
   );

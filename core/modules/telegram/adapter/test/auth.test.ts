@@ -84,6 +84,32 @@ describe("auth", () => {
     expect(lines.join("\n")).not.toMatch(/wrong guess|right horse/);
   });
 
+  it("a late password never completes an expired or cancelled sign-in", async () => {
+    const td = new FakeTd();
+    td.on("requestQrCodeAuthentication", () => (td.emit(state({ _: "authorizationStateWaitOtherDeviceConfirmation", link: "tg://login?token=L1" })), { _: "ok" }));
+    td.on("checkAuthenticationPassword", () => (td.emit(state({ _: "authorizationStateReady" })), { _: "ok" }));
+    let t = 1_000_000;
+    const a = createAuth({ configured: () => true, open: () => { queueMicrotask(() => td.emit(state({ _: "authorizationStateWaitPhoneNumber" }))); return td; }, store: openStore(tmp("s.sqlite")), dataDir: "/nonexistent", log: { info() {}, warn() {}, error() {} }, now: () => t, exit: () => undefined });
+    await a.deviceStart();
+    td.emit(state({ _: "authorizationStateWaitPassword" }));
+    t += 301_000; // past the five minutes the owner was told
+    await expect(a.deviceSecret("pw")).rejects.toMatchObject({ message: expect.stringContaining("took too long") });
+    expect(td.calls.some((c) => c._ === "checkAuthenticationPassword")).toBe(false);
+  });
+
+  it("Connect replaces a client Telegram revoked while it still reads Ready", async () => {
+    const tds = [new FakeTd(), new FakeTd()];
+    tds[1]!.on("requestQrCodeAuthentication", () => (tds[1]!.emit(state({ _: "authorizationStateWaitOtherDeviceConfirmation", link: "tg://login?token=L2" })), { _: "ok" }));
+    let opened = 0;
+    const a = createAuth({ configured: () => true, open: () => { const x = tds[opened++]!; if (x === tds[1]) queueMicrotask(() => x.emit(state({ _: "authorizationStateWaitPhoneNumber" }))); return x; }, store: openStore(tmp("s.sqlite")), dataDir: "/nonexistent", log: { info() {}, warn() {}, error() {} }, exit: () => undefined });
+    tds[0]!.on("getMe", user);
+    tds[0]!.emit(state({ _: "authorizationStateReady" }));
+    tds[0]!.emit({ _: "error", code: 401, message: "AUTH_KEY_UNREGISTERED" });
+    expect(a.status().state).toBe("expired");
+    expect((await a.deviceStart()).qr).toBe("tg://login?token=L2");
+    expect(tds[0]!.closed).toBe(true);
+  });
+
   it("a revoked session reads as expired; our own close is no revoke", async () => {
     const td = new FakeTd();
     td.on("getMe", user);
