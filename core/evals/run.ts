@@ -25,7 +25,7 @@ type EvalOptions = {
   workload: Workload;
   from: string;
   to: string;
-  // The day files to read; default every store file from the day before `from` on (the later days hold corrections).
+  // The day files to read; default every store file from the day before `from` through `to`.
   files?: { day: string; path: string }[];
   // Model ids or role names; each runs in parallel. Default: the agent's default role pick.
   models?: string[];
@@ -131,14 +131,14 @@ const parseJSON = (s: string): unknown => {
 const outcomeText = (final: string | undefined, did: readonly string[], asked?: readonly string[]) =>
   [`Said: ${final ?? "(nothing)"}`, `Did: ${did.join("; ") || "(nothing)"}`, ...(asked ? [`Asked for (each may have been refused or failed): ${asked.join("; ") || "(nothing)"}`] : [])].join("\n");
 
-function defaultFiles(dir: string, from: string): { day: string; path: string }[] {
+function defaultFiles(dir: string, from: string, to: string): { day: string; path: string }[] {
   const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
-  // The day before the window holds the open-task markers it starts from; every later day holds corrections.
+  // The day before the window holds the open-task markers it starts from; `to` is the last day read, so a re-run with a later `--to` brings in later corrections.
   const first = shift(from, -1);
   return readdirSync(dir)
     .flatMap((f) => {
       const day = /^(\d{4}-\d{2}-\d{2})\.ndjson\.gz$/.exec(f)?.[1];
-      return day && day >= first ? [{ day, path: join(dir, f) }] : [];
+      return day && day >= first && day <= to ? [{ day, path: join(dir, f) }] : [];
     })
     .sort((a, b) => (a.day < b.day ? -1 : 1));
 }
@@ -159,7 +159,7 @@ function openAtStart(s: Store, from: string): OpenTask[] {
 
 export async function runEval(o: EvalOptions): Promise<Report[]> {
   const log = o.log ?? (() => undefined);
-  const files = o.files ?? defaultFiles(STORE_DIR, o.from);
+  const files = o.files ?? defaultFiles(STORE_DIR, o.from, o.to);
   const store = await readStore(files);
   const built = buildCases(store, o.workload, o.from, o.to);
   // Every recorded day is run; fewer than MIN_DAYS stop the run before any spend.
