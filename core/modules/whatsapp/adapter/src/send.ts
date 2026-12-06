@@ -85,11 +85,12 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
       if (!wa) return failed(NOT_CONNECTED);
       const mid = id();
       if (action === "notice") {
+        // The notice is an action on the account like any other: it counts against the same pace, on the Aiden chat (one chat, named
+        // before it exists), and before anything is created or sent.
+        const slowNotice = d.pacer?.take("aiden-chat", d.me() ? `whatsapp:${stripDevice(d.me()!.jid)}` : "");
+        if (slowNotice) return failed(slowNotice);
         const target = await aidenChat(wa);
         if ("outcome" in target) return target;
-        // The notice is an action on the account like any other: it counts against the same pace, on the Aiden chat.
-        const slowNotice = d.pacer?.take(target.chat, d.me() ? `whatsapp:${stripDevice(d.me()!.jid)}` : "");
-        if (slowNotice) return failed(slowNotice);
         try {
           await wa.call("send", { chat: target.chat, id: mid, text: `${PREFIX}${renderWhatsapp(a.text ?? "")}` });
           return { outcome: "delivered", result: { message_id: mid } };

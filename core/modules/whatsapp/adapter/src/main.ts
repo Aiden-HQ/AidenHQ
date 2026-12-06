@@ -44,7 +44,8 @@ const guard = adapterGuard({
   ledger: effectLedger(join(dataDir, "effects.sqlite")),
   // The account a write was approved for, as the adapter knows it: a write approved for another is refused.
   account: () => {
-    const me = auth.me();
+    // Only while the link can send: a halted or logged-out session names no account.
+    const me = auth.status().state === "ok" ? auth.me() : undefined;
     return me ? `whatsapp:${stripDevice(me.jid)}` : undefined;
   },
 });

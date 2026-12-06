@@ -46,7 +46,8 @@ const guard = adapterGuard({
   ledger: effectLedger(join(dataDir, "effects.sqlite")),
   // The account a write was approved for, as the adapter knows it: a write approved for another is refused.
   account: () => {
-    const me = auth.me();
+    // Only while signed in: a revoked session names no account.
+    const me = auth.status().state === "ok" ? auth.me() : undefined;
     return me ? `telegram:${me.user_id}` : undefined;
   },
 });

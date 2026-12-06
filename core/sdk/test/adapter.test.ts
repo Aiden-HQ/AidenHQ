@@ -3,6 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
+import { DatabaseSync } from "node:sqlite";
 import { adapterGuard, argsDigest, effectLedger, sendPacer, signSendAuth } from "../src/adapter.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "sdk-adapter-"));
@@ -38,4 +39,15 @@ test("the guard refuses a write approved for another account, and one for no acc
   expect((await send(token(undefined, "k3"))).outcome).toBe("delivered");
   current = undefined; // signed in as nobody the adapter can name: a write bound to an account is refused
   expect(await send(token("acct-1", "k4"))).toEqual({ outcome: "refused", why: "wrong_account" });
+});
+
+test("a pacing file written before pacing was kept per account opens in place and keeps its hour", () => {
+  const path = join(dir(), "pacing.sqlite");
+  const old = new DatabaseSync(path);
+  const t = 1_800_000_000_000;
+  old.exec("create table sends (at integer not null, chat text not null)");
+  old.prepare("insert into sends (at, chat) values (?, 'a')").run(t - 1_000);
+  old.close();
+  const p = sendPacer(path, { capPerHour: 30, gapMs: 10_000, now: () => t });
+  expect(p.take("b")).toBeUndefined();
 });

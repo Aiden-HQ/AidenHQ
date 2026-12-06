@@ -245,6 +245,8 @@ export function adapterGuard(o: { workspace: string; connection: string; publicK
 export function sendPacer(path: string, o: { capPerHour: number; gapMs: number; now?: () => number }) {
   const db = new DatabaseSync(path);
   db.exec("pragma journal_mode = wal; create table if not exists sends (at integer not null, chat text not null, account text not null default '')");
+  // A file written before pacing was kept per account: its rows belong to the account that sent them, unnamed here, and are kept for the hour.
+  if (!z.array(z.object({ name: z.string() })).parse(db.prepare("pragma table_info(sends)").all()).some((c) => c.name === "account")) db.exec("alter table sends add column account text not null default ''");
   const now = o.now ?? Date.now;
   const q = {
     prune: db.prepare("delete from sends where at <= ?"),
