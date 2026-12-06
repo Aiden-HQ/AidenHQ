@@ -296,6 +296,16 @@ async function switchOff(tx: Tx, ws: WorkspaceId, name: string) {
   await tx.query("delete from core.module_contributions where workspace_id = $1 and contributor = $2", [ws, name]);
 }
 
+// What a folder holds now, as the switches compare it: its digest, or why it has none.
+function folderDigest(dir: string): string {
+  try {
+    const d = digestOf(dir);
+    return typeof d === "string" ? d : `refused:${d.refused}`;
+  } catch (err) {
+    return `refused:${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
 const Switch = z.object({ name: z.string(), enabled: z.boolean() });
 const switches = async (store: Store, ws: WorkspaceId) =>
   (await store.pool.query("select name, enabled from core.modules where workspace_id = $1", [ws])).rows.map((r) => Switch.parse(r));
@@ -327,13 +337,7 @@ export async function applySwitches(store: Store, reg: Registry, o: LoadOpts): P
   for (const r of rows) {
     const f = reg.folders.get(r.name);
     if (!r.enabled || !f) continue;
-    let d: string | Refused;
-    try {
-      d = digestOf(f.dir);
-    } catch (err) {
-      d = { refused: err instanceof Error ? err.message : String(err) };
-    }
-    const digest = typeof d === "string" ? d : `refused:${d.refused}`;
+    const digest = folderDigest(f.dir);
     const running = reg.modules.get(r.name);
     const off = reg.off.get(r.name);
     if (running ? running.digest === digest : !off && f.digest === digest) continue;
@@ -446,9 +450,8 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
       console.error(`modhost: ${f.dir} is not loaded: another module is already named ${name}`);
       continue;
     }
-    const digest = "name" in r ? r.digest : sha256(f.dir);
-    folderOf.set(name, { dir: f.dir, tier: f.tier, digest });
-    if (why) await refuse(name, f.tier, why, digest);
+    folderOf.set(name, { dir: f.dir, tier: f.tier, digest: "name" in r ? r.digest : folderDigest(f.dir) });
+    if (why) await refuse(name, f.tier, why, "name" in r ? r.digest : sha256(f.dir));
     else if ("name" in r) read.set(name, r);
   }
   // A module whose switch is off is read (so switching it on needs no restart) but never published or run.
