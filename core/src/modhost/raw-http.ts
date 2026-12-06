@@ -11,7 +11,7 @@ import { targetOf, type Plan } from "./render-check.ts";
 const Path = z.string().min(1).max(2000).describe("A path under the API's address, e.g. /v1/items");
 const Query = z.record(z.string(), z.string()).optional().describe("Query parameters");
 const GetArgs = z.strictObject({ path: Path, query: Query });
-const RequestArgs = z.strictObject({ method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]), path: Path, query: Query, body: z.union([z.record(z.string(), z.unknown()), z.array(z.unknown())]).optional().describe("A JSON object or array") });
+const RequestArgs = z.strictObject({ method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]), path: Path, query: Query, body: z.union([z.record(z.string(), z.unknown()), z.array(z.unknown())]).optional().describe("A JSON object or array") }).refine((a) => a.method !== "GET" || a.body === undefined, "a GET carries no body");
 
 /** The built-in tools as a tool list gives them. */
 export const RAW_TOOLS = [

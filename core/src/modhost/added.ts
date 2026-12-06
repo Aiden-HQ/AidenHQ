@@ -87,7 +87,7 @@ function connectionOf(name: string, d: AddedDef): unknown {
 }
 
 /** The owner's connections as one module, checked by the manifest schema; a row the schema refuses names itself. */
-export function addedModule(rows: AddedRow[], dir: string): LoadedModule | Refusal {
+function addedModule(rows: AddedRow[], dir: string): LoadedModule | Refusal {
   const raw = {
     protocol: 2,
     name: ADDED_MODULE,
@@ -223,7 +223,7 @@ export function addedConnections(d: Deps): Added {
       if (draft.auth.mode === "oauth") return { ok: true, signin: true };
       const timeoutMs = 20_000;
       if (draft.kind === "http") {
-        const c = { transport: { kind: "http", base: draft.url, auth: "none" }, tools: { read: ["get"], write: [], destructive: [] }, sends: {} } as unknown as Connection;
+        const c: Connection = { transport: { kind: "http", base: draft.url, auth: "none" }, accounts: "one", returns: "untrusted", read_hint: "trust", tools: { read: ["get"], write: [], destructive: [] }, sends: {} };
         const r = await rawGet(c, { path: draft.testPath ?? "/" }, { net: d.net, headers: draftHeaders(draft.auth, draft.value), timeoutMs });
         if (r.kind === "ok") return { ok: true, tools: RAW_TOOLS.map((t) => ({ name: t.name, description: t.description, proposed: httpClass(t.name) })), sample: JSON.stringify(r.result).slice(0, 2000) };
         return { ok: false, error: r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : "no answer" };

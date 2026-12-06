@@ -526,7 +526,7 @@ const ToolClass = z.enum(["read", "write", "destructive"]);
 /** Its tools as the owner set them: each one's class and whether it is offered. An HTTP API's are `get` and `request`. */
 const AddedToolSetting = z.object({ name: z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/), class: ToolClass, on: z.boolean() });
 /** What the owner saved; `revision` is what a save or remove names. `reviewAll`: an HTTP API whose every call is reviewed. */
-export const AddedView = z.object({ label: z.string(), kind: z.enum(["mcp", "http"]), url: z.string(), auth: AddedAuth, tools: z.array(AddedToolSetting), guide: z.string().nullable(), reviewAll: z.boolean(), revision: z.number().int() });
+const AddedView = z.object({ label: z.string(), kind: z.enum(["mcp", "http"]), url: z.string(), auth: AddedAuth, tools: z.array(AddedToolSetting), guide: z.string().nullable(), reviewAll: z.boolean(), revision: z.number().int() });
 /** A tool the vendor offers, with the class its hints propose; `known`: on as saved. */
 const AddedTool = z.object({ name: z.string(), description: z.string(), proposed: ToolClass, known: z.boolean().optional() });
 /** Tries a draft before it is saved. `value`: the header's key, used for this try only. `testPath`: an HTTP API's path to GET. */
