@@ -34,9 +34,17 @@ test("an ask's form gives Home its one-tap options and questions, and plain asks
     if (a.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) await a.ask("q", "Just tell me <!-- aidenhq-questions:[nope] -->");
     return {};
   });
+  // A first question left with no options gives the card no one-tap answers: another question's never stand in.
+  const approver = await x.agent("approver");
+  x.bodies.set(approver, async (a: AttemptCtx) => {
+    const form = JSON.stringify([{ question: "Which vendor?", options: ["Approve the spend"] }, { question: "When?", options: ["Today", "Next week"] }]);
+    if (a.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) await a.ask("q", `Which vendor?\n<!-- aidenhq-questions:${form} -->`);
+    return {};
+  });
   const task = await x.task(asker, { title: "Pick a vendor" });
   const typed = await x.task(plain, { title: "Free text" });
-  await until("the asks", async () => (await x.q("select count(*)::int as n from core.tasks where status = 'waiting_owner'"))[0]?.n === 2);
+  const dropped = await x.task(approver, { title: "Vendor and day" });
+  await until("the asks", async () => (await x.q("select count(*)::int as n from core.tasks where status = 'waiting_owner'"))[0]?.n === 3);
   const rows = z.object({ needs: Rows }).parse((await x.call("GET", "/api/home")).body).needs.rows;
   const row = (id: string) => rows.find((r) => z.object({ task: z.object({ id: z.string() }) }).safeParse(r).data?.task.id === id);
   // Approval-like and option-less choices are dropped; the marker never shows in the question.
@@ -48,6 +56,7 @@ test("an ask's form gives Home its one-tap options and questions, and plain asks
       { question: "When?", options: ["Today", "Next week"], multi: true },
     ],
   });
+  expect(row(dropped)).toMatchObject({ options: [], questions: [{ question: "When?", options: ["Today", "Next week"] }] });
   expect(row(typed)).toMatchObject({ question: { text: "Just tell me" }, options: [], questions: [{ question: "Just tell me", options: [] }] });
 });
 

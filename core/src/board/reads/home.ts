@@ -47,7 +47,8 @@ const NEEDS = `with n as (
 // approve), and a question left without options goes with it.
 const QUESTIONS = /<!-- aidenhq-questions:(\[[^\n]*?\]) -->/;
 const RawQuestion = z.object({ question: z.string().min(1), options: z.array(z.unknown()), multi: z.boolean().optional() });
-function askForm(body: string): { text: string; questions: Question[] } {
+// `options` are the ask's first question's own, for one-tap answers; none when that question was dropped.
+function askForm(body: string): { text: string; options: string[]; questions: Question[] } {
   const m = QUESTIONS.exec(body);
   const text = body.replace(QUESTIONS, "").trim();
   let raw: unknown;
@@ -56,13 +57,14 @@ function askForm(body: string): { text: string; questions: Question[] } {
   } catch {
     raw = undefined;
   }
-  const questions = (Array.isArray(raw) ? raw : []).slice(0, 4).flatMap((q): Question[] => {
+  const kept = (Array.isArray(raw) ? raw : []).slice(0, 4).map((q): Question | undefined => {
     const r = RawQuestion.safeParse(q);
-    if (!r.success) return [];
+    if (!r.success) return undefined;
     const options = r.data.options.filter((o): o is string => typeof o === "string" && o.length > 0 && !/^\s*(apply|approve|reject)\b/i.test(o)).slice(0, 5);
-    return options.length ? [{ question: r.data.question, options, ...(r.data.multi ? { multi: true } : {}) }] : [];
+    return options.length ? { question: r.data.question, options, ...(r.data.multi ? { multi: true } : {}) } : undefined;
   });
-  return { text, questions: questions.length ? questions : [{ question: text, options: [] }] };
+  const questions = kept.filter((q): q is Question => q !== undefined);
+  return { text, options: kept[0]?.options ?? [], questions: questions.length ? questions : [{ question: text, options: [] }] };
 }
 
 export async function needs(tx: Tx, ws: WorkspaceId, user: UserId, now: Date, page: { offset: number; limit: number } = { offset: 0, limit: PER_CARD }): Promise<Home["needs"]> {
@@ -79,7 +81,7 @@ export async function needs(tx: Tx, ws: WorkspaceId, user: UserId, now: Date, pa
       if (decision) out.push({ kind: "approval", id: r.id, since, task, agent, decision });
     } else if (task && r.kind === "answer") {
       const form = askForm(r.extra ?? "");
-      out.push({ kind: "answer", id: r.id, since, task, agent, question: { text: form.text, untrusted: true }, options: form.questions[0]?.options ?? [], questions: form.questions });
+      out.push({ kind: "answer", id: r.id, since, task, agent, question: { text: form.text, untrusted: true }, options: form.options, questions: form.questions });
     }
     else if (task && r.kind === "open") out.push({ kind: "open", id: r.id, since, task, agent });
     else if (task && agent && r.kind === "failed") out.push({ kind: "failed", id: r.id, since, task, agent, why: r.extra ? { text: r.extra, untrusted: true } : null });
