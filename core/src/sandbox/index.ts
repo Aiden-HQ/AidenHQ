@@ -1,7 +1,5 @@
-import { effectKey } from "../engine/index.ts";
-import { SandboxId } from "../kinds/index.ts";
-
 export {
+  CODE_STATUSES,
   codeStatus,
   desiredRun,
   MAX_RELAUNCHES,
@@ -27,6 +25,6 @@ export { type GatewayDeps } from "./gateway.ts";
 export { readTools, type ReadTool, type ReadTools } from "./tools.ts";
 export { launcherApps } from "./apps.ts";
 export { sandboxRoutes, type SandboxDeps, type SandboxRoute } from "./listener.ts";
-
-// Stable across retries, contract successors and every restart: it comes from the work item and the step, never the run.
-export const sandboxIdOf = (workItem: string, step: string): SandboxId => SandboxId.parse(`sbx_${effectKey(workItem, step).slice(0, 24)}`);
+export { launcherClient, type LauncherClient } from "./client.ts";
+export { CODE, CodeResult, CodeSessionArgs, codeSession, installCodeTools, markUntrusted, openRouterHarness, sandboxIdOf, stopSandbox, type CodeSession, type SessionDeps, type SessionHarness } from "./session.ts";
+export { sandboxRetention, SESSION_LIMITS, startReconciler, type ReconcileDeps } from "./reconcile.ts";

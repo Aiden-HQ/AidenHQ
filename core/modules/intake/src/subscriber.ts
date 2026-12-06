@@ -17,7 +17,7 @@ export const ROUTINE = "intake.intake-work";
 const CANCEL_WINDOW_MS = 48 * 3_600_000;
 const AIDEN = "Aiden";
 
-export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown; at?: string; taskId?: string; route?: "held" | "pending" };
+export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown; at?: string; taskId?: string; route?: "held" | "pending"; released?: true };
 type Out =
   | { kind: "enqueue"; agent: string; routine: string; body: Record<string, unknown> }
   | { kind: "create_task"; agent: string; title: string; body: string; markers: string[] }
@@ -124,15 +124,25 @@ export async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; eff
 async function onItem(q: Query, b: Base, e: Delivered): Promise<Out[]> {
   const ev = itemOf(e);
   if (!ev || ev.connection === "intake") return [];
-  if ((await q("select 1 from processed where object = $1", [objectOf(ev)])).rowCount) return [];
   const out: Out[] = [];
   // Asked for on the source's first event, and again on a later one while it is not taken (the first ask may have been
-  // refused, say while the routine was paused), at most hourly.
+  // refused, say while the routine was paused), at most hourly. Its row is locked before any `processed` row, as
+  // intake_day0 takes them.
   const first = await q(
     "insert into day0 (connection, first) values ($1, now()) on conflict (connection) do update set asked = now() where day0.done is null and day0.asked < now() - interval '1 hour' returning connection",
     [ev.connection],
   );
   if (first.rowCount) out.push({ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: { kind: "intake.day0", connection: ev.connection, text: `Follow your skill day0 for ${ev.connection}, then finish with a count line.` } });
+  // A summoned conversation's line is its teammate's: Intake marks it `held` (so day 0 passes it over) and acts on nothing.
+  // If the summons is released without a task, the kernel hands the line back once, flagged `released`, and that copy
+  // takes the held mark's place and is triaged like any other.
+  const object = objectOf(ev);
+  if (ev.held) {
+    await q("insert into processed (object, action) values ($1, 'held') on conflict do nothing", [object]);
+    return out;
+  }
+  if (e.released === true) await q("delete from processed where object = $1 and action = 'held'", [object]);
+  if ((await q("select 1 from processed where object = $1", [object])).rowCount) return out;
   const c = await contextFor(q, b, ev);
   // The kernel gives an event the owner's authority only when it attests its sender as the owner.
   const owner = isMap(e.actor) && e.actor.attestedOwner === true;

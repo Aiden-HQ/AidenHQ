@@ -81,6 +81,21 @@ test("a batch settles in code: rows written once, effects bound to positions and
   expect(await batch(h, [{ ...events[0], position: String(pos++) }])).toEqual([]);
 }, 60_000);
 
+test("a held line is marked held and passed over by day 0; its released copy is triaged once", async () => {
+  h = await intakeWorld();
+  await sql(h, "insert into intake.day0 (connection, first) values ('slack', now())");
+  const line = { resource: "C5", id: "C5:1765000003.000100", author: "U4", author_name: "Rae", text: "cc Engineer the deploy broke" };
+  expect(await batch(h, [{ ...logged("slack", "message", line), route: "pending" }])).toEqual([]);
+  expect(await sql(h, "select object, action from intake.processed")).toEqual([{ object: "slack:C5:1765000003.000100", action: "held" }]);
+  // Day 0 takes the same message from the live history: it is left to the summons.
+  expect((await tool(h, "intake_day0", { connection: "slack", found: 1, items: [{ ...line, at: T0, open: "ask" }] })).ok).toMatchObject({ queued: 0 });
+  // Released without a task: the hand-back takes the held mark's place, once.
+  const copy = { ...logged("slack", "message", line), source: "release:slack", released: true };
+  expect(await batch(h, [copy])).toEqual([expect.objectContaining({ kind: "enqueue", body: expect.objectContaining({ kind: "intake.judgment" }) })]);
+  expect(await sql(h, "select action from intake.processed")).toEqual([{ action: "judge" }]);
+  expect(await batch(h, [{ ...copy, position: String(pos++) }])).toEqual([]);
+}, 60_000);
+
 test("the label back while its close waits supersedes the close", async () => {
   h = await intakeWorld();
   await sql(h, "insert into intake.markers (conv, task, key, account, name) values ('gmail:t6', '61', null, 'owner@example.com', 'Dana')");
@@ -270,7 +285,10 @@ test("day 0 settles the newest items once and refuses a second take", async () =
   const item = (n: number) => ({ resource: "C1", id: `C1:17650000${String(n).padStart(2, "0")}.000100`, text: `ask ${n}`, at: new Date(Date.parse(T0) - n * 60_000).toISOString(), open: "ask", author: "U2" });
   expect(await tool(h, "intake_day0", { connection: "slack", found: 1, items: [item(1)] })).toEqual({ error: expect.stringContaining("no day 0 waiting for slack") });
   await sql(h, "insert into intake.day0 (connection, first) values ('slack', $1)", [T0]);
-  expect(await tool(h, "intake_day0", { connection: "slack", found: 2, items: [item(1), item(2)] })).toEqual({ ok: { queued: 2, set_aside: 0, more: 0 } });
+  // A message from after the source's first live event is the subscriber's, routed first: day 0 leaves it.
+  const live = { ...item(9), id: "C1:1765009999.000100", at: "2026-12-06T11:00:00.000Z" };
+  expect(await tool(h, "intake_day0", { connection: "slack", found: 3, items: [item(1), item(2), live] })).toEqual({ ok: { queued: 2, set_aside: 0, more: 0 } });
+  expect(await sql(h, "select 1 from intake.items where id like '%1765009999%'")).toEqual([]);
   expect((await sql(h, "select count(*)::int as n from intake.items where state = 'queued'"))[0]).toEqual({ n: 2 });
   expect(await tool(h, "intake_day0", { connection: "slack", found: 1, items: [item(3)] })).toEqual({ error: expect.stringContaining("already taken") });
 }, 60_000);

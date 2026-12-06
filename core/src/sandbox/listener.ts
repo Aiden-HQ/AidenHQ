@@ -54,20 +54,20 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       const c = await verifySandboxToken(tx, token, d.read);
       if (!c) return undefined;
       if (c.kind !== "session") return { c, spec: undefined };
-      const { rows } = await tx.query("select spec from core.sandboxes where workspace_id = $1 and id = $2", [c.ws, c.sandbox]);
+      const { rows } = await tx.query("select spec, provider from core.sandboxes where workspace_id = $1 and id = $2", [c.ws, c.sandbox]);
       const spec = SessionSpec.safeParse(rows[0]?.spec);
       // A session whose record does not parse speaks for nothing.
-      return spec.success ? { c, spec: spec.data } : undefined;
+      return spec.success ? { c, spec: spec.data, provider: String(rows[0]?.provider) } : undefined;
     });
   };
-  type Who = { c: SandboxCaller; spec: SessionSpec | undefined };
+  type Who = { c: SandboxCaller; spec: SessionSpec | undefined; provider?: string };
   const box = (h: (who: Who, req: Request, params: Record<string, string>) => Promise<Response>) => async (req: Request, params: Record<string, string>) => {
     if (!fromLauncher(req)) return status(403, "forbidden");
     const who = await caller(req);
     if (!who) return status(401, "unauthorized");
     return h(who, req, params);
   };
-  const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec } : undefined);
+  const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec, provider: who.provider } : undefined);
 
   const models: SandboxRoute[] = MODEL_ROUTES.map((route) => ({
     method: "POST",
@@ -77,6 +77,9 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     handler: box(async (who, req) => {
       const s = session(who);
       if (!s || !s.c.envelope) return status(403, "forbidden");
+      // The provider the session was launched on. Only OpenRouter's arm is built: a plan provider's arm lands once its
+      // harness passes spike S8, and until then no session is launched on one.
+      if (s.provider !== "openrouter") return status(503, `no harness arm for provider ${s.provider}`);
       return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req }, { ...d.gateway, store });
     }),
   }));
