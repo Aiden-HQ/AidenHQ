@@ -1,7 +1,7 @@
 # Conventions: code
 
-How code is written in any repository. Part 1 of 3; [conventions-design.md](conventions-design.md) (product design) and
-[conventions-safety-delivery.md](conventions-safety-delivery.md) (safety, UI, delivery) continue. Read this one for every code
+How code is written in any repository. Part 1 of 3; `conventions-design.md` (product design) and
+`conventions-safety-delivery.md` (safety, UI, delivery) continue. Read this one for every code
 change, with `cat`.
 
 A rule is one bullet with a stable id, `[R:<area>.<slug>]`. Cite it by id (`[R:code.no-any]`) anywhere else; never copy its

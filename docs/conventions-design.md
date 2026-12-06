@@ -1,7 +1,7 @@
 # Conventions: design
 
-How the product is designed. Part 2 of 3; [conventions-code.md](conventions-code.md) comes first (rule ids and how to cite
-them), [conventions-safety-delivery.md](conventions-safety-delivery.md) follows.
+How the product is designed. Part 2 of 3; `conventions-code.md` comes first (rule ids and how to cite
+them), `conventions-safety-delivery.md` follows.
 
 - **[R:design.one-way]** Every concern has exactly one path.
   - No fallbacks, compatibility shims or "until X" second paths.
@@ -20,7 +20,7 @@ them), [conventions-safety-delivery.md](conventions-safety-delivery.md) follows.
   - The kernel: identity, credentials, policy, write records and their tier (`computeTier` in `kernel/src/tier.ts` is the
     only tier function).
   - github (its code host part, `service/`): the only holder of the owner's GitHub token and the GitHub App's key; it picks
-    the identity of every GitHub write ([github-identity.md](design/github-identity.md)). Others use the kernel's
+    the identity of every GitHub write (`docs/design/github-identity.md`). Others use the kernel's
     `/v1/codehost/:op`.
   - `notify`: the only path to the owner.
   - The wake inbox and dispatch: the only way an agent job starts.
@@ -52,11 +52,11 @@ them), [conventions-safety-delivery.md](conventions-safety-delivery.md) follows.
     is promoted after reviewing those entries. Security gates (`HARD_GATES`: secrets, outbound sends,
     unapproved merges and pushes, credential scoping) enforce from day one.
   - Writes are kernel records tiered by `computeTier` only; Tier 0 runs, Tier 1 the AI reviewer decides, Tier 2 is the
-    owner's own veto, settings save, autonomy off and foreign authority ([approvals.md](design/approvals.md)). Agents are
+    owner's own veto, settings save, autonomy off and foreign authority (`docs/design/approvals.md`). Agents are
     trusted: the reviewer blocks only explicit malice, fails open after one retry, and a reject goes back to the agent. A
     reviewer false reject becomes a planted case in `modules/ai-reviewer/test/reviewer-cases/`.
   - With `auto_update` on, the updater installs each verified release without the owner: turning it on accepts that risk
-    ([release-updates.md](design/release-updates.md)).
+    (`docs/design/release-updates.md`).
 - **[R:design.cross-agent-in-module]** Cross-agent behaviour goes in a module, not in each handbook. Before changing an
   agent, skill, routine or memory, read `modules/agent-anatomy.md`. A skill (`modules/<m>/skills/<name>/SKILL.md`) is the
   on-demand mechanism (an agent gets the skills its `skills:` lists; each one-line description is in its handbook index); a

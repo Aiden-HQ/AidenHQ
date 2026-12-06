@@ -3,23 +3,30 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { SHARED } from "../sync-shared.ts";
-import { existsSync } from "node:fs";
-import { check, failures, read, root } from "./lib.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { check, failures, root } from "./lib.ts";
 
 const AREAS = ["code", "design", "safety", "delivery"];
 const ID = new RegExp(`^(${AREAS.join("|")})\\.[a-z0-9-]+$`);
 const WINDOW = 12;
 const TEXT = /\.(md|ts|tsx|mjs|yaml)$/;
 
-const git = (...args: string[]) => execFileSync("git", ["-C", fileURLToPath(root), ...args], { encoding: "utf8", maxBuffer: 64 << 20 });
+const dir = fileURLToPath(root);
+const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", maxBuffer: 64 << 20 });
+const read = (f: string) => readFileSync(join(dir, f), "utf8");
 // The files as they are on disk now: tracked and new, never a path deleted or renamed since it was staged.
-const files = git("ls-files", "--cached", "--others", "--exclude-standard").split("\n").filter((f) => f && existsSync(new URL(f, root)));
-// Markdown is scanned where CI selects the lint suite for a Markdown change (areas.json `markdown`), so a check that fails here fails there too.
-const markdown: string[] = JSON.parse(read(".github/ci/areas.json")).markdown;
+const files = git("ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0").filter((f) => f && existsSync(join(dir, f)));
+// Markdown is scanned only where CI runs the lint suite for a Markdown-only change (areas.json: a `markdown` entry that is also a lint path), so a failure here is a failure there.
+// as: areas.json is this repo's own CI map
+const areas = JSON.parse(read(".github/ci/areas.json")) as { markdown: string[]; suites: { name: string; paths: string[] }[] };
+const underAny = (f: string, ps: string[]) => ps.some((p) => f === p || f.startsWith(`${p}/`));
+const lintPaths = areas.suites.find((s) => s.name === "lint")!.paths;
+const gatedMarkdown = (f: string) => underAny(f, areas.markdown) && underAny(f, lintPaths);
 const docs = files.filter((f) => /^docs\/conventions-[^/]+\.md$/.test(f));
 // A synced copy of a conventions doc is the same text on purpose: sync-shared.ts is the one list of them.
 const copies = new Set(Object.entries(SHARED).filter(([from]) => docs.includes(from)).flatMap(([, to]) => to));
-const skipCites = (f: string) => !TEXT.test(f) || (f.endsWith(".md") && !markdown.some((m) => f === m || f.startsWith(`${m}/`))) || f.startsWith("scripts/lint/") || /^docs\/superpowers\//.test(f) || /(^|\/)(test|fixtures)\//.test(f) || copies.has(f);
+const skipCites = (f: string) => !TEXT.test(f) || (f.endsWith(".md") && !gatedMarkdown(f)) || f.startsWith("scripts/lint/") || /^docs\/superpowers\//.test(f) || /(^|\/)(test|fixtures)\//.test(f) || copies.has(f);
 const skipCopies = (f: string) => skipCites(f) || docs.includes(f) || f.startsWith("docs/adr/");
 
 const defined: string[] = [];
