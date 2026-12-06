@@ -81,6 +81,68 @@ test("an unreachable warehouse is retried on a bounded interval, not per poll, a
   }
 });
 
+test("a callback probe that is refused extends the backoff instead of reading as a recovery", async () => {
+  const warning = console.warn, info = console.info, resumed: string[] = [];
+  console.warn = () => undefined;
+  console.info = (...a: unknown[]) => void resumed.push(a.join(" "));
+  try {
+    let at = 1_000_000, refused = true;
+    // pg's callback form: returns nothing, answers the callback asynchronously.
+    const pool = {
+      query: (_t: string, _v: unknown[], cb: (err: unknown, res?: unknown) => void) => void queueMicrotask(() => (refused ? cb(Object.assign(new Error("connect ECONNREFUSED 10.0.0.1:5432"), { code: "ECONNREFUSED" })) : cb(null, { rows: [] }))),
+      connect: (cb: (err: unknown, cl?: unknown) => void) => void queueMicrotask(() => (refused ? cb(Object.assign(new Error("getaddrinfo ENOTFOUND x"), { code: "ENOTFOUND" })) : cb(null, { query: async () => ({ rows: [] }), release: () => undefined }))),
+      on: () => undefined,
+    };
+    const store = new SourceStore("src_x", pool as unknown as pg.Pool, { now: () => at });
+    const connect = () => new Promise<unknown>((resolve) => (store.pool.connect as (cb: (err: unknown, cl?: unknown) => void) => void)((err, cl) => resolve(err ?? cl)));
+    assert.match(String(await connect()), /ENOTFOUND/);
+    assert.equal(store.down, true);
+
+    // Its probe, through the callback form, is refused too: the warehouse is still down and the writer stays backed off. A
+    // wrong read would log a recovery and let the next call hit the pool.
+    at += 61_000;
+    assert.match(String(await connect()), /ENOTFOUND/);
+    assert.equal(store.down, true);
+    assert.deepEqual(resumed, []);
+
+    // Once it answers, the probe is a recovery.
+    refused = false;
+    at += 61_000;
+    assert.ok(await connect());
+    assert.equal(store.down, false);
+  } finally {
+    console.warn = warning;
+    console.info = info;
+  }
+});
+
+test("a call that began before an outage cannot clear it", async () => {
+  const warning = console.warn;
+  console.warn = () => undefined;
+  try {
+    let at = 1_000_000;
+    let answer!: (r: unknown) => void;
+    let first = true;
+    const pool = {
+      query: async () => (first ? ((first = false), new Promise((resolve) => (answer = resolve))) : Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }))),
+      connect: async () => Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })),
+      on: () => undefined,
+    };
+    const store = new SourceStore("src_x", pool as unknown as pg.Pool, { now: () => at });
+    const slow = store.scope("all"); // began healthy, still in flight
+    await assert.rejects(store.scopesByPrefix("x"), /ECONNREFUSED/);
+    assert.equal(store.down, true);
+    // The slow query answers now: its success must not read as the warehouse returning.
+    answer({ rows: [] });
+    await slow;
+    assert.equal(store.down, true);
+    at += 61_000;
+    assert.equal(store.down, false);
+  } finally {
+    console.warn = warning;
+  }
+});
+
 test("a refused warehouse backs off the same way, and a statement-level failure still reaches the caller every time", async () => {
   const warning = console.warn;
   console.warn = () => undefined;
