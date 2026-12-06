@@ -230,15 +230,17 @@ describe("cutover effects", () => {
     s.mini.insert(KERNEL, "wait_holds", { task: "pc-task", agent: "pc-ada", until: at + 86_400_000, at });
     s.mini.insert(KERNEL, "owner_notify", { id: 1, msg: JSON.stringify({ kind: "alert", text: "heads up" }), at, taken: null });
     s.mini.insert(BOARD, "scheduled_moves", { issue_id: "pc-task", date: "2026-12-20", bucket: "today", position: "1", created_at: "x", parked: 1 });
+    s.mini.insert(BOARD, "scheduled_moves", { issue_id: "pc-other", date: "2026-12-21", bucket: "backlog", position: "1", created_at: "x", parked: 1 });
     await importObligations(s.ctx);
     await importObligations(s.ctx);
+    expect((await s.w.q("select why from cutover.report where kind = 'scheduled-move'")).length).toBe(0);
     const [timed] = await s.w.q("select due_at from core.wakes where key = 'import:wake:w2'");
     expect(timed.due_at.getTime()).toBeGreaterThan(Date.now() + 80_000_000);
     expect((await s.w.q("select 1 from core.wakes where key = 'import:wake:w1'")).length).toBe(1);
     expect((await s.w.q("select plan_on::text p from core.tasks where id = $1", [s.task]))[0].p).toBe("2026-12-20");
     const rows = await s.w.q("select disposition, legacy_state from cutover.obligations order by key");
     expect(rows.every((r) => r.disposition !== null)).toBe(true);
-    expect(rows.map((r) => r.legacy_state).sort()).toEqual(["owner_notify.unsent", "scheduled_moves", "wait_holds", "wakes.claimed", "wakes.open"]);
+    expect(rows.map((r) => r.legacy_state).sort()).toEqual(["owner_notify.unsent", "scheduled_moves", "scheduled_moves", "wait_holds", "wakes.claimed", "wakes.open"]);
   });
 
   test("chat obligations become reminders on the chat, never early", async () => {

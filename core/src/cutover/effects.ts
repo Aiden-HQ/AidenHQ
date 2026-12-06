@@ -53,7 +53,7 @@ const Wake = z.object({ key: z.string(), task: z.string(), agent: z.string(), ca
 const Job = z.object({ id: z.string(), task: z.string(), agent: z.string(), state: z.string(), wake: z.string().nullable(), authority: z.string().nullable(), progress: z.string() });
 const Envelope = z.object({ kind: z.string(), text: z.string(), task: z.string().optional() });
 const Notify = z.object({ id: z.number(), msg: z.string() });
-const Move = z.object({ issue_id: z.string(), date: z.string() });
+const Move = z.object({ issue_id: z.string(), date: z.string(), bucket: z.string() });
 const Lane = z.object({ id: z.number(), agent: z.string().nullable(), due_at: legacyTime.nullable(), note: z.string().nullable(), task: z.string().nullable() });
 const Owed = z.object({ id: z.number(), agent: z.string().nullable(), kind: z.string().nullable(), ask: z.string().nullable(), due_at: legacyTime.nullable(), task: z.string().nullable() });
 
@@ -145,7 +145,9 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
   // The request exactly as the new core would send it, built outside any transaction (the ports may call the module host).
   const prep = delivery ? historyRequest(call.connection, call.tool, r) : await writes.prepareImported(ws, { ...call, args: r.args, agentName: refs.name });
   if (prep.kind === "refused") return void (await store.tx((tx) => drop(tx, prep.why, lost(prep.why))()));
-  const carries = r.state === "approved" ? approvalCarries({ tool: r.kind, args: r.args, targets: r.targets, account: accountOf(r), expiresAt: expires }, { tool: `${call.connection}.${call.tool}`, args: prep.args, account: prep.account }, now, TOOL_RENAMES) : undefined;
+  const proved = r.state === "approved" ? approvalCarries({ tool: r.kind, args: r.args, targets: r.targets, account: accountOf(r), expiresAt: expires }, { tool: `${call.connection}.${call.tool}`, args: prep.args, account: prep.account }, now, TOOL_RENAMES) : undefined;
+  // A request the new core renders (an endpoint, a body) differs from anything legacy approved: only the arguments were bound.
+  const carries = proved === true && prep.rendered !== undefined ? { why: "unprovable" as const } : proved;
   // `claimed` and `unknown` may have reached the vendor: never sent again. Everything the owner was asked about stays asked; an approval carries only when it provably covers this request.
   // A record the legacy reviewer had not decided is reviewed now by the AI, like any write without an attempt; one the owner was asked about stays asked.
   // An approval by the reviewer is not the owner's consent: it is reviewed again now, as an unreviewed record is.
@@ -274,7 +276,7 @@ async function importOwed(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<voi
     counts.legacy += rows.length;
     for (const r of rows) await store.tx((tx) => obligation(tx, ws, { key: `import:${table}:${r.task}`, store: KERNEL, state, disposition: "history" }));
   }
-  const notices = db.rows(Notify, "select id, msg from owner_notify where taken is null order by id");
+  const notices = db.rows(Notify, "select id, msg from owner_notify order by id");
   counts.legacy += notices.length;
   for (const n of notices) {
     await store.tx(async (tx) => {
@@ -316,7 +318,7 @@ async function importMoves(ctx: StepCtx, counts: Counts): Promise<void> {
   if (!db) return;
   let moves: z.infer<typeof Move>[];
   try {
-    moves = db.rows(Move, "select issue_id, date from scheduled_moves");
+    moves = db.rows(Move, "select issue_id, date, bucket from scheduled_moves");
   } finally {
     db.close();
   }
@@ -324,9 +326,12 @@ async function importMoves(ctx: StepCtx, counts: Counts): Promise<void> {
   for (const m of moves) {
     await ctx.store.tx(async (tx) => {
       const task = await taskOf(tx, ctx.ws, m.issue_id);
-      if (task) await tx.query("update core.tasks set plan_on = $3 where workspace_id = $1 and id = $2", [ctx.ws, task, m.date]);
-      await obligation(tx, ctx.ws, { key: `import:move:${m.issue_id}`, store: BOARD, state: "scheduled_moves", disposition: task ? "imported" : "history", ...(task ? { task } : {}) });
-      if (task) counts.imported++;
+      // The new Board reads an elapsed `plan_on` as Today: only a move into Today is that. Any other destination is reported.
+      const carried = task !== undefined && m.bucket === "today";
+      if (carried) await tx.query("update core.tasks set plan_on = $3 where workspace_id = $1 and id = $2", [ctx.ws, task, m.date]);
+      else if (task) await listed(tx, ctx.ws, "tail", { kind: "scheduled-move", ref: m.issue_id, why: `not carried: a move to ${m.bucket} on ${m.date} has no counterpart` });
+      await obligation(tx, ctx.ws, { key: `import:move:${m.issue_id}`, store: BOARD, state: "scheduled_moves", disposition: carried ? "imported" : "history", ...(task ? { task } : {}) });
+      if (carried) counts.imported++;
     });
   }
 }
@@ -350,7 +355,10 @@ async function importLanes(ctx: StepCtx, counts: Counts): Promise<void> {
         const named = await taskOf(tx, ws, taskRef);
         const parent = named ?? (agent ? await chatOf(tx, ws, needWork(ctx), agent) : undefined);
         if (!agent || !parent) return void (await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "history", payload: { why: "no chat or task to remind on" } }));
-        await remind({ ...needWork(ctx), tx, ws }, { agent, parent, due: due ?? now, note, key, body: o.body ?? `${REMINDER}\n\nThe reminder: ${note}`, check: parent, by: SYSTEM, authority: "owner" });
+        // A reminder on a named task wakes that task's agent on it; one on the chat is a self-task that reports the note there.
+        // Neither can show a verified sender, so neither carries the owner's authority.
+        if (named) await wake({ ...needWork(ctx), tx, ws }, { agent, task: named, due: due ?? now, note, key, sender: SYSTEM, authority: "external" });
+        else await remind({ ...needWork(ctx), tx, ws }, { agent, parent, due: due ?? now, note, key, body: o.body ?? `${REMINDER}\n\nThe reminder: ${note}`, check: parent, by: SYSTEM, authority: "external" });
         await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "imported", task: parent });
         counts.imported++;
       };
@@ -364,7 +372,7 @@ async function importLanes(ctx: StepCtx, counts: Counts): Promise<void> {
             const agent = await agentOf(tx, ws, o.agent);
             const chat = agent ? await chatOf(tx, ws, needWork(ctx), agent) : undefined;
             if (agent && chat && o.due_at && o.due_at.getTime() > now.getTime())
-              await wake({ ...needWork(ctx), tx, ws }, { agent, task: chat, due: o.due_at, note: `Tell the owner now, exactly as written, with core__notify: ${text}`, key, sender: SYSTEM, authority: "owner" });
+              await wake({ ...needWork(ctx), tx, ws }, { agent, task: chat, due: o.due_at, note: `Tell the owner now, exactly as written, with core__notify: ${text}`, key, sender: SYSTEM, authority: "external" });
             else await recordNotice(tx, ws, { source: "import", key: `lane:${n}:${o.id}`, actor: SYSTEM, notice: { kind: "info", text } });
             await obligation(tx, ws, { key, store: rel, state: "lane_owed.open", disposition: "imported", payload: { due: o.due_at?.toISOString() ?? null } });
             counts.imported++;

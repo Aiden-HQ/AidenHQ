@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey, waitName, type Engine, type StepCtx } from "../engine/index.ts";
 import { append } from "../events/index.ts";
-import { AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
+import { Actor, AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { fieldAt, withField } from "@aidenhq/core-sdk";
@@ -499,6 +499,7 @@ export function createWrites(d: WriteDeps) {
       // An imported write is sent only while its legacy task still holds it and any carried approval is still in date,
       // checked under the claim, not only when the resume began.
       if (w.origin?.kind === "import") {
+        if (w.agent_id !== ref.agent) return refuse("stale_authority", "the self-task no longer belongs to the agent this write was approved for");
         const own = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status in ('open', 'waiting_owner') for share", [a.ws, w.task_id, w.agent_id]);
         if (!own.rowCount) return refuse("stale_authority", "the task this write was approved on has been reassigned or closed");
         const lapsed = await tx.query("select 1 from core.decisions where workspace_id = $1 and write_id = $2 and digest = $3 and state = 'approved' and expires_at <= now()", [a.ws, w.id, w.digest]);
@@ -550,6 +551,9 @@ export function createWrites(d: WriteDeps) {
             const w = await loadWrite(tx, a.ws, id);
             const imported = w.origin?.kind === "import";
             if (w.wait_task !== ref.task || (!w.rules && !imported)) return refuse("not_held", "this task does not hold that write");
+            // An imported write the owner already settled (a resolved delivery) reports its result without any permission to send.
+            if (imported && !["intent", "awaiting_decision", "sending", "unknown"].includes(w.state)) return { kind: "done", result: result(w) };
+            if (imported && w.agent_id !== ref.agent) return refuse("stale_authority", "the self-task no longer belongs to the agent this write was approved for");
             // Authorized before anything about the write is returned, and under the rules it was recorded by.
             const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool });
             if (v.kind === "refused") return v;
@@ -596,9 +600,11 @@ export function createWrites(d: WriteDeps) {
               const w = await loadWrite(tx, a.ws, id);
               const t = await tx.query("select title, body from core.tasks where workspace_id = $1 and id = $2", [a.ws, w.task_id]);
               const reason = w.origin?.request?.reviewReason;
-              return { w, task: t.rows[0], reason };
-            }).then(({ w, task, reason }) =>
-              d.review({ write: recordOf(w), authority: w.authority, inputs: [{ sender: { kind: "system" }, authority: w.authority, body: { kind: "import.review", task, ...(reason ? { legacyReason: reason } : {}) } }], ref }),
+              // The request thread the write came from, each line from its own author with its own authority.
+              const thread = await tx.query("select author, authority, body from core.comments where workspace_id = $1 and task_id = $2 order by at desc limit 20", [a.ws, w.task_id]);
+              return { w, task: t.rows[0], reason, thread: thread.rows.reverse().map((c) => ({ sender: Actor.parse(c.author), authority: Authority.parse(c.authority), body: { kind: "comment", body: String(c.body) } })) };
+            }).then(({ w, task, reason, thread }) =>
+              d.review({ write: recordOf(w), authority: w.authority, inputs: [{ sender: { kind: "system" }, authority: w.authority, body: { kind: "import.review", task, ...(reason ? { legacyReason: reason } : {}) } }, ...thread], ref }),
             ),
           ),
         );

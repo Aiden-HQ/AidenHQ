@@ -35,7 +35,7 @@ const WAITING = new Set(["awaiting_owner", "expired", "not_approved", "in_flight
 export function importBody(store: Store, loop: AttemptBody): AttemptBody {
   return async (a) => {
     // The self-task's own obligation, by its task id: a task a caller marked `import:write:` is an ordinary task.
-    const row = await store.pool.query("select payload from cutover.obligations where workspace_id = $1 and task_id = $2 and key like $3", [a.ws, a.task, `${MARKER}%`]);
+    const row = await store.pool.query("select payload from cutover.obligations where workspace_id = $1 and task_id = $2 and key like $3 and disposition = 'imported' and payload ? 'plan'", [a.ws, a.task, `${MARKER}%`]);
     if (!row.rows[0]) return loop(a);
     const payload = Payload.parse(row.rows[0].payload);
     const out = await a.tool("import:resume", { resume: WriteId.parse(payload.write) });
