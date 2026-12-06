@@ -383,12 +383,14 @@ export function remind(
 export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; note: string; key: string; sender: Actor; authority: Authority }): Promise<void> {
   const tools = await scopeOfActor(w, o.sender);
   await w.tx.query(
-    "insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note, tools) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (workspace_id, key) do nothing",
+    `insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note, tools, chat)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, exists (select 1 from core.agents where workspace_id = $1 and id = $3 and chat_task = $4))
+     on conflict (workspace_id, key) do nothing`,
     [w.ws, o.key, o.agent, o.task, o.due, JSON.stringify(o.sender), o.authority, o.note, tools],
   );
 }
 
-const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string(), tools: z.array(z.string()).nullable() });
+const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string(), tools: z.array(z.string()).nullable(), chat: z.boolean() });
 
 /**
  * One wake due by `now`, delivered once: input on its task while the task is open and still its agent's, else dropped.
@@ -401,12 +403,15 @@ export async function fireWake(w: W, key: string, now: Date): Promise<void> {
     [w.ws, key, now],
   );
   for (const r of rows.map((x) => WakeRow.parse(x))) {
+    // A wake set on the chat goes to the agent's chat as it is now (a rollover may have replaced the task).
+    const chat = r.chat ? TaskId.nullable().parse((await w.tx.query("select chat_task from core.agents where workspace_id = $1 and id = $2", [w.ws, r.agent_id])).rows[0]?.chat_task ?? null) : null;
+    const task = chat ?? r.task_id;
     // The task lock first (the order every task transition takes), so a close or reassignment can't slip in between.
-    const open = await w.tx.query("select assignee_agent_id, status from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, r.task_id]);
+    const open = await w.tx.query("select assignee_agent_id, status from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
     const t = open.rows[0];
     if (!t || t.assignee_agent_id !== r.agent_id || t.status === "done" || t.status === "cancelled") continue;
     const sender = ActorSchema.parse(r.sender);
-    await enqueue(w, { agent: r.agent_id, task: r.task_id, key: `wake:${r.key}`, tools: r.tools, input: { sender, authority: r.authority, body: { kind: "reminder", note: r.note } } });
+    await enqueue(w, { agent: r.agent_id, task, key: `wake:${r.key}`, tools: r.tools, input: { sender, authority: r.authority, body: { kind: "reminder", note: r.note } } });
   }
 }
 

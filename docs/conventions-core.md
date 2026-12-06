@@ -122,8 +122,9 @@ cite them) for any change under `core/`.
   tool turn, the history holds the model's own output items, then one `function_call_output` per `call_id`, in the same
   order. Three malformed turns in a row fail the attempt, and the receipt still settles. Enforced by:
   `core/test/flows/loop.test.ts`.
-- **[R:core.no-chat-suspension]** A chat task never waits on a timer, a decision or a delivery. Reminders and checks
-  are self-tasks with `due`, and destructive tools are not offered there. Each send detaches an unknown delivery, or an
+- **[R:core.no-chat-suspension]** A chat task never waits on a timer, a decision or a delivery. A reminder is a timed
+  wake (`core.wakes`) that runs the agent again on its task, and one set in the chat follows the chat across a rollover;
+  checks are self-tasks with `due`, and destructive tools are not offered there. Each send detaches an unknown delivery, or an
   escalated one, to a self-task. The chat waits only on the owner's own reply to `ask` and on a plan-limit pause.
   Enforced by: `core/test/flows/chat.test.ts`.
 - **[R:core.evals-on-recorded-tasks]** A change to a prompt file, a model pick or the loop's render cites an eval

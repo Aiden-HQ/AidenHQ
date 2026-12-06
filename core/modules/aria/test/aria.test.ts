@@ -21,7 +21,7 @@ const manifest = parse(readFileSync(new URL("../manifest.yaml", import.meta.url)
 
 const ariaId = async (x: HostWorld) => AgentId.parse((await x.q("select id from core.agents where workspace_id = $1 and key = 'aria'", [x.ws]))[0]?.id);
 // One task of Aria's whose attempt makes the given tool calls in order; resolves with their results.
-async function run(x: HostWorld, calls: { connection: string; tool: string; args: unknown }[]): Promise<ToolResult[]> {
+async function run(x: HostWorld, calls: { connection: string; tool: string; args: unknown }[], o: { authority?: "owner" | "external" } = {}): Promise<ToolResult[]> {
   const agent = await ariaId(x);
   let out: ToolResult[] | undefined;
   x.bodies.set(agent, async (a) => {
@@ -30,7 +30,7 @@ async function run(x: HostWorld, calls: { connection: string; tool: string; args
     out = got;
     return {};
   });
-  await x.task(agent);
+  await x.task(agent, o.authority ? { authority: o.authority } : {});
   return until("Aria's calls to answer", async () => out, 20_000);
 }
 const page = async (x: HostWorld, tool: string, args: unknown) => {
@@ -85,7 +85,7 @@ test("aria settings are written only through her tools: the page proposes, her c
     { connection: "aria", tool: "aria_configure", args: { changes: { aria_stretch_hours: 1, aria_working_hours: { sat: "10:00-12:00" } } } },
     { connection: "aria", tool: "aria_configure", args: { changes: { aria_working_hours: { mon: "9am" } } } },
   ]);
-  expect(saved).toMatchObject({ kind: "ok", result: { changes: ["aria_stretch_hours changed", "aria_working_hours changed"] } });
+  expect(saved).toMatchObject({ kind: "ok", result: { changes: ["aria_working_hours changed", "aria_stretch_hours changed"] } });
   expect(bad).toMatchObject({ kind: "refused", code: "hook_refused", why: expect.stringContaining("mon:") });
   expect((await setting(x, "aria_stretch_hours"))?.value).toBe(1);
   expect((await setting(x, "aria_working_hours"))?.value).toMatchObject({ mon: "09:00-18:00", sat: "10:00-12:00" });
@@ -100,6 +100,24 @@ test("aria settings are written only through her tools: the page proposes, her c
   const refused = await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "setting", key: "aria_stretch_hours" }, value: 9, base: stretch?.rev ?? 0 }], "board");
   expect(refused).toMatchObject({ code: "invalid", errors: [{ field: "aria_stretch_hours", message: "stretch hours is 0 to 6" }] });
   expect((await page(x, "aria_config", {})).settings).toMatchObject({ aria_stretch_hours: 1 });
+}, 90_000);
+
+test("aria's settings change only for the owner, only with values the kernel holds, each pinned to its revision", async () => {
+  h = await ariaWorld();
+  const x = h;
+  // Work someone else asked for never changes the owner's settings.
+  const [external] = await run(x, [{ connection: "aria", tool: "aria_configure", args: { changes: { aria_stretch_hours: 1 } } }], { authority: "external" });
+  expect(external).toMatchObject({ kind: "refused", code: "hook_refused", why: expect.stringContaining("only the owner") });
+  // A line the kernel would refuse (a dollar sign) is refused before it is proposed or recorded.
+  expect(problem("aria_preferences", { lines: ["Prioritize deals over $10,000"] })).toMatch(/dollar/);
+  const [dollar] = await run(x, [{ connection: "aria", tool: "aria_configure", args: { changes: { aria_preferences: { lines: ["Prioritize deals over $10,000"] } } } }]);
+  expect(dollar).toMatchObject({ kind: "refused", code: "hook_refused", why: expect.stringContaining("dollar") });
+  // The write saves exactly what was pinned: every value whole with its revision, so the kernel's atomic save refuses the
+  // whole change if any one of them moved since (an owner edit to the same value included).
+  const [ok] = await run(x, [{ connection: "aria", tool: "aria_configure", args: { changes: { aria_stretch_hours: 1, aria_working_hours: { sat: "10:00-12:00" } } } }]);
+  expect(ok).toMatchObject({ kind: "ok", result: { saved: { rev: { "setting:aria_stretch_hours": 1, "setting:aria_working_hours": 1 } } } });
+  const [w] = await x.q("select args from core.writes where tool = 'aria_configure' order by created_at desc limit 1");
+  expect(w?.args).toEqual({ changes: { aria_stretch_hours: 1, aria_working_hours: { ...(DEFAULTS.aria_working_hours as object), sat: "10:00-12:00" } }, base: { aria_stretch_hours: 0, aria_working_hours: 0 } });
 }, 90_000);
 
 test("aria_suggest keeps her proposal for the page, and aria_config shows it with the owner's team", async () => {

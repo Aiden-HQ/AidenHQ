@@ -38,17 +38,20 @@ export const ariaTools = {
 
   aria_configure: async (input: unknown, ctx: HostApi) => {
     // An agent's call runs in its attempt; the owner's page has none.
-    const owner = !ctx.call.ref;
-    const { out, invalid, altered } = planChange(input, (await read(ctx)).settings, owner);
+    if (ctx.call.ref) {
+      // Exactly what `hook:args` pinned and review saw: every value whole, each with the revision it was computed from,
+      // so a change made since to any of them refuses the whole save instead of being overwritten or skipped.
+      const changes = isMap(input) && isMap(input.changes) ? input.changes : {};
+      const base = isMap(input) && isMap(input.base) ? input.base : {};
+      const keys = KEYS.filter((k) => k in changes);
+      const saved = await ctx.host("settings.save", { changes: keys.map((k) => ({ key: k, value: changes[k], ...(typeof base[k] === "number" ? { base: base[k] } : {}) })) });
+      return { saved, changes: keys.map((k) => `${k} changed`) };
+    }
+    const { out, invalid, altered } = planChange(input, (await read(ctx)).settings, true);
     const trouble = Object.keys(invalid).length ? { problems: invalid } : {};
-    const summary = out.map((o) => `${o.key} changed`);
     if (altered) return { changes: Object.values(invalid), ...trouble, _aidenhq: { settings_change: [] } };
     if (!out.length) return { changes: ["no changes"], ...trouble, _aidenhq: { settings_change: [] } };
-    if (owner) return { changes: summary, ...trouble, _aidenhq: { settings_change: out.map((o) => ({ kind: "setting", ...o })) } };
-    // The revisions `hook:args` read when it pinned these values: a change made since is refused, never overwritten.
-    const base = isMap(input) && isMap(input.base) ? input.base : {};
-    const saved = await ctx.host("settings.save", { changes: out.map((o) => ({ ...o, ...(typeof base[o.key] === "number" ? { base: base[o.key] } : {}) })) });
-    return { saved, changes: summary };
+    return { changes: out.map((o) => `${o.key} changed`), ...trouble, _aidenhq: { settings_change: out.map((o) => ({ kind: "setting", ...o })) } };
   },
 
   aria_suggest: async (input: unknown, ctx: HostApi) => {
@@ -112,6 +115,8 @@ export async function checkArgs(input: unknown, ctx: HostApi): Promise<{ refuse:
   if (c.connection !== "aria" || !ctx.call.ref) return undefined;
   try {
     if (c.tool === "aria_configure") {
+      // Her settings are the owner's: only work the owner asked for may change them, never a request from someone else.
+      if (ctx.call.ref.authority !== "owner") return { refuse: "only the owner can change Aria's settings: ask them" };
       const { settings, revs } = await read(ctx);
       const { out } = planChange(c.args, settings, false);
       // A request that changes nothing is refused here: recorded as a write, a later owner edit would make it one.

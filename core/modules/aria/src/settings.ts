@@ -38,7 +38,8 @@ export function ranges(text: string): [number, number][] {
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const int = (v: unknown, lo: number, hi: number) => typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi;
-const strings = (v: unknown, max: number, len: number): v is string[] => Array.isArray(v) && v.length <= max && v.every((s) => typeof s === "string" && s.trim() === s && s.length >= 1 && s.length <= len);
+// The kernel holds every string inside a setting to plain text: no control characters and no `$` (settings/decide.ts).
+const strings = (v: unknown, max: number, len: number): v is string[] => Array.isArray(v) && v.length <= max && v.every((s) => typeof s === "string" && s.trim() === s && s.length >= 1 && s.length <= len && !/[\x00-\x1f\x7f$]/.test(s));
 const only = (v: Dict, keys: string[], label: string) => { const x = Object.keys(v).find((k) => !keys.includes(k)); if (x) throw new Error(`${label}: there is no ${x.slice(0, 40)} (${keys.join(", ")})`); };
 
 export function problem(key: Key, value: unknown): string | undefined {
@@ -57,11 +58,11 @@ export function problem(key: Key, value: unknown): string | undefined {
       case "aria_stretch_hours":
         return int(value, 0, 6) ? undefined : "stretch hours is 0 to 6";
       case "aria_blocking_calendars":
-        return strings(value, 20, 200) && value.length >= 1 ? undefined : "blocking calendars is a list of at least one calendar (primary, or its address)";
+        return strings(value, 20, 200) && value.length >= 1 ? undefined : "blocking calendars is a list of at least one calendar (primary, or its address), without a dollar sign";
       case "aria_preferences": {
         if (!isMap(value)) return "preferences is { lines: [...] }";
         only(value, ["lines"], key);
-        if (!strings(value.lines, 20, 300)) return "up to 20 lines of at most 300 characters each";
+        if (!strings(value.lines, 20, 300)) return "up to 20 lines of at most 300 characters each, without a dollar sign";
         return undefined;
       }
       case "aria_optimizer_prompt":
