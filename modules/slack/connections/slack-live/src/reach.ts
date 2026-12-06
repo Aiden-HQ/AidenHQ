@@ -164,8 +164,8 @@ export function reach(o: ReachOptions) {
           o.log.error({ agent, err: String(err) }, "agent app event not taken; not acking so Slack redelivers");
           return;
         }
-        await ack();
-        o.capture?.(agent, msg.body);
+        // ignore: the ack is best effort; Slack redelivers an unacked event (and only an acked one is captured)
+        await msg.ack().then(() => o.capture?.(agent, msg.body), () => undefined);
       },
     });
     workers.set(agent, w);

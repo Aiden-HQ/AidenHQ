@@ -14,16 +14,22 @@ export type CaptureOptions = { log?: (msg: string, err: string) => void; now?: (
 const KEEP_DAYS = 7;
 const DAY_FILE = /^(\d{4}-\d{2}-\d{2})\.ndjson$/;
 const swept = new Map<string, string>();
+/** Each folder's appends run one after another, in call order, so the spool keeps the order the handler acked them in. */
+const tails = new Map<string, Promise<void>>();
 
 /** Appends `e` to today's spool in `dir` when `dir` exists. Callers don't await it (`void`); it never rejects. */
 export function captureEnvelope(dir: string, e: Envelope, o: CaptureOptions = {}): Promise<void> {
-  return write(dir, e, o).catch((err: unknown) => o.log?.("ingress capture failed", (err instanceof Error ? err.message : String(err)).slice(0, 300)));
+  const at = (o.now ?? (() => new Date()))();
+  const next = (tails.get(dir) ?? Promise.resolve())
+    .then(() => write(dir, e, at))
+    .catch((err: unknown) => o.log?.("ingress capture failed", (err instanceof Error ? err.message : String(err)).slice(0, 300)));
+  tails.set(dir, next);
+  return next;
 }
 
-async function write(dir: string, e: Envelope, o: CaptureOptions): Promise<void> {
+async function write(dir: string, e: Envelope, now: Date): Promise<void> {
   const enabled = await stat(dir).then((s) => s.isDirectory(), () => false);
   if (!enabled) return;
-  const now = (o.now ?? (() => new Date()))();
   const day = now.toISOString().slice(0, 10);
   const line = `${JSON.stringify({ at: now.toISOString(), source: e.source, account: e.account, transport: e.transport, raw: e.raw })}\n`;
   await appendFile(join(dir, `${day}.ndjson`), line, { mode: 0o600 });

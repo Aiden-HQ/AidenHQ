@@ -19,7 +19,8 @@ const secs = (ts: number) => (ts > 1e12 ? Math.floor(ts / 1000) : ts);
 const DAY = 86_400;
 
 export interface Ingest {
-  handle(e: WaEvent): Promise<void>;
+  /** True when `e` was a live message this module kept (a new one, not an excluded chat's or a repeat). */
+  handle(e: WaEvent): Promise<boolean>;
   markAgentSend(chat: string, id: string): void;
   startDrains(o: { warehouse: SourceStore | undefined; kernel: Kernel; owner: (payload: any) => Promise<void> }): void;
   drain(o: { warehouse: SourceStore | undefined; kernel: Pick<Kernel, "events">; owner?: (payload: any) => Promise<void> }): Promise<void>;
@@ -210,12 +211,12 @@ export function createIngest(o: {
     return true;
   }
 
-  function process(e: WaEvent): void {
+  function process(e: WaEvent): boolean | void {
     const d = e.data ?? {};
     switch (e.event) {
       case "message":
-        ingestOne(d as Msg, false);
-        return;
+        // as: wa's message event carries a Msg (wa/events.go)
+        return ingestOne(d as Msg, false);
       case "history": {
         const floor = now() / 1000 - settings.backfillDays * DAY;
         for (const m of (Array.isArray(d.messages) ? d.messages : []) as Msg[]) if (secs(m.ts) >= floor) ingestOne(m, true);
@@ -315,7 +316,7 @@ export function createIngest(o: {
 
   return {
     async handle(e) {
-      process(e);
+      return process(e) === true;
     },
     markAgentSend: (c, i) => markAgentSend(store, c, i),
     startDrains({ warehouse, kernel, owner: deliverOwner }) {

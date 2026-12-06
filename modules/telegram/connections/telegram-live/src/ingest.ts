@@ -127,6 +127,13 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
   let connection: string | undefined;
 
   const isIngested = (c: number, m: number) => q.ingested.get(c, m) as { outgoing: number } | undefined;
+  /** Whether a mapped update's message is one this module stores: never an excluded chat's or one it never kept. */
+  const kept = (u: TdUpdate) => {
+    // as: the mapped updates' ids, read only where TDLib's types put them (tdlib-types.ts)
+    const x = u as unknown as { message?: { chat_id?: unknown; id?: unknown }; chat_id?: unknown; message_id?: unknown; message_ids?: unknown[] };
+    const chat = x.message?.chat_id ?? x.chat_id, id = x.message?.id ?? x.message_id ?? x.message_ids?.[0];
+    return typeof chat === "number" && typeof id === "number" && !settings.exclude.has(chat) && Boolean(isIngested(chat, id));
+  };
   const checkpoint = (c: number) => (q.cp.get(c) as { id: number } | undefined)?.id;
   const push = (target: "warehouse" | "kernel", payload: unknown) => {
     box[target].push(payload);
@@ -542,7 +549,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       busy++;
       chain = chain
         .then(() => process(u))
-        .then(() => { if (CAPTURED.has(u._)) o.capture?.(u); })
+        .then(() => { if (o.capture && CAPTURED.has(u._) && kept(u)) o.capture(u); })
         .catch((err) => {
           log.warn({ update: u._, err: String((err as Error)?.message ?? err).slice(0, 300) }, "update not handled");
           // A message whose update failed is read back from history (its chat waits for that, so no later message passes it).

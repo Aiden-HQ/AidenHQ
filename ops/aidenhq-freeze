@@ -13,4 +13,6 @@ case "${1:-}" in on|off|status) ;; *) echo "usage: aidenhq-freeze on|off|status"
 data="${AIDENHQ_DATA_DIR:-$(sed -n 's/^[[:space:]]*AIDENHQ_DATA_DIR=//p' "$repo/.env" 2>/dev/null | tail -n 1 | tr -d "\"'")}"
 data="${data:-data}"
 case "$data" in /*) ;; *) data="$repo/$data" ;; esac
-exec node --disable-warning=ExperimentalWarning "$repo/kernel/src/freeze.ts" "$1" "$data"
+# As the kernel's own user: a root read of its SQLite stores would leave root-owned WAL files it then can't open.
+owner="$(stat -c %U "$data/kernel")"
+exec runuser -u "$owner" -- node --disable-warning=ExperimentalWarning "$repo/kernel/src/freeze.ts" "$1" "$data"

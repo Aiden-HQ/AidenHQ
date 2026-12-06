@@ -94,8 +94,7 @@ export function handleEnvelope({ store, chat, pair, bind, press, route, learnDm,
     if (msg.type === "slash_commands" && bind) {
       // Acked at once (Slack allows 3 s); the answer is private to the sender, through the command's response_url.
       // ignore: the ack is best effort; Slack redelivers an unacked event
-      await msg.ack().catch(() => undefined);
-      kept();
+      await msg.ack().then(kept, () => undefined);
       const b = msg.body as { command?: string; response_url?: string };
       if (!ownCommand(b.command) || !b.response_url) {
         // The other instance's command in a shared workspace Slack routed here by mistake: say so where the owner who sent it reads it.
@@ -109,8 +108,7 @@ export function handleEnvelope({ store, chat, pair, bind, press, route, learnDm,
     }
     if (msg.type === "interactive") {
       // ignore: the ack is best effort; Slack redelivers an unacked event
-      await msg.ack().catch(() => undefined);
-      kept();
+      await msg.ack().then(kept, () => undefined);
       await press?.(msg.body).catch((err: unknown) => log.warn({ err: String(err) }, "button press failed"));
       return;
     }
@@ -129,8 +127,7 @@ export function handleEnvelope({ store, chat, pair, bind, press, route, learnDm,
         // A redelivery while the first is still posting shares its outcome, so the owner's DM is one comment; the key keeps the old `slack_chat:<ts>` mark so an earlier delivery isn't posted again.
         await ownerDm(`slack_chat:${ev.ts}`, () => chat.deliver(ev.text!.trim()));
         // ignore: the ack is best effort; Slack redelivers an unacked event
-        await msg.ack().catch(() => undefined);
-        kept();
+        await msg.ack().then(kept, () => undefined);
         return;
       }
       // Routines' events (bot posts flagged) and messages addressed to one of our bots (`to_agent`, classified once here): an event that couldn't be stored leaves the envelope unacked, so Slack redelivers. The owner's own DM may be with an agent's app: who it is with is known first.
@@ -142,8 +139,7 @@ export function handleEnvelope({ store, chat, pair, bind, press, route, learnDm,
       log.error({ err: String(err) }, "event forward failed; not acking so Slack redelivers");
       return;
     }
-    await msg.ack().catch((err: unknown) => log.warn({ err: String(err) }, "socket ack failed"));
-    kept();
+    await msg.ack().then(kept, (err: unknown) => log.warn({ err: String(err) }, "socket ack failed"));
   };
 }
 

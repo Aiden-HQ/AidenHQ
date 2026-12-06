@@ -321,7 +321,7 @@ function flowRead(flow: Flow, p: URLSearchParams) {
 /** The owner's connections from the form (listed-connections.ts), as main.ts wires them. */
 export type ConnectionsApi = { served(): unknown; list(): unknown; test(b: unknown): Promise<unknown>; refresh(b: unknown): Promise<unknown>; change(b: unknown, remove: boolean): Promise<unknown> };
 
-export function createBackplane({ appPrincipal, connectionsApi, summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), boardOrigin = () => "", graderToken = () => "", escalateRoute, advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, frozen = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, appContext, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, gateUrl, views, stateSecrets, log = () => {} }: {
+export function createBackplane({ appPrincipal, connectionsApi, summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), boardOrigin = () => "", graderToken = () => "", escalateRoute, advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, appContext, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, gateUrl, views, stateSecrets, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
   /** Apps' own credentials and app tasks (app-principal.ts): /v1/app-principal. */
@@ -382,8 +382,6 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
   checkJobs?: CheckJobs;
   /** A provider switch is draining: no new check starts (checks in flight finish and are read as usual). */
   switching?: () => boolean;
-  /** The cutover freeze (freeze.ts): no check starts and no owner notice is taken or sent (503: the callers ask again). */
-  frozen?: () => boolean;
   /** The active model provider's id (GET /v1/provider: a module that maps its work to the provider reads it). */
   activeProvider?: () => string;
   /** A running job's requests for its task's next turn (jobtools.ts). */
@@ -668,7 +666,6 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
         case "GET /v1/notify/take": case "POST /v1/notify/send": case "POST /v1/notify/ack": {
           const w = await caller();
           if (!notify) throw fail(503, "unavailable", "notify is off");
-          if (hit!.path !== "/v1/notify/ack" && frozen()) throw fail(503, "draining", "the kernel is frozen for a cutover; owner messages wait until it is lifted");
           if (hit!.path === "/v1/notify/ack") return send(res, 200, notify.ack(w.roles, await json(req)));
           return send(res, 200, hit!.method === "GET" ? notify.take(w.roles) : await notify.send(w.roles, await json(req)));
         }
@@ -1443,7 +1440,6 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
         try {
           if (hit.path === "/v1/checks") {
             if (switching()) throw fail(503, "switching", "the model provider is being switched; start the check again shortly");
-            if (frozen()) throw fail(503, "draining", "the kernel is frozen for a cutover; start the check again once it is lifted");
             return send(res, 200, checkJobs.start(w.module!, await json(req)));
           }
           if (hit.path === "/v1/receipts/verify") { const b = await json(req); return send(res, 200, checkJobs.verify(b.receipt, b.for ?? {})); }
