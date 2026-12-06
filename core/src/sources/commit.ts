@@ -272,6 +272,8 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
   } else if (page.position !== undefined) {
     await tx.query("update core.source_accounts set position = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, key.source, key.account, page.position]);
   }
+  // A listen call cancelled while its page was written commits nothing (the vendor, never acked, delivers it again).
+  if (guard.kind === "push" && guard.alive?.() === false) throw new Error("the listen call ended before its page committed");
   return { rows, events };
 }
 

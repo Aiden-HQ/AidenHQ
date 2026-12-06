@@ -344,7 +344,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (!kind.success || kind.data === "router") return refuse("unknown_subscription", "no such subscription");
       if (at > z.coerce.bigint().parse(row.rows[0]?.position)) return refuse("not_reached", "the subscription has not reached that event yet");
       // Each replay request gets its own key, so two concurrent requests are two deliveries, each recorded once.
-      const k = randomUUID().slice(0, 8);
+      const k = randomUUID();
       const record = (tx: Tx) => subscriptionDisposition(tx, ws, sub, { outcome: "replayed", why: `replayed by ${by.kind}`, position: at });
       // Only what the router has routed, as the live pass reads.
       const one = async (tx: Tx) => {
