@@ -3226,7 +3226,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       path: /^\/api\/issues\/([^/]+)$/,
       handle: async (m, body) => {
         const { ctx, issue } = await editableIssue(dec(m[1]!));
-        const update = parse(UpdateSchema, body);
+        const parsed = parse(UpdateSchema, body);
+        // Everything the owner typed on this route: the hand-off note, the title and the description.
+        const update = { ...parsed, ...(parsed.note !== undefined ? { note: maskSecrets(parsed.note) } : {}), ...(parsed.title !== undefined ? { title: maskSecrets(parsed.title) } : {}), ...(parsed.description !== undefined ? { description: maskSecrets(parsed.description) } : {}) };
         // A hand-off: the task goes to someone else (an agent, or back to the owner).
         const holder = issue.assigneeAgentId ?? (issue.assigneeUserId ? "me" : null);
         const handOff = update.assignee !== undefined && update.assignee !== holder;
@@ -3426,7 +3428,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const input = parse(AddAgentSchema, body);
         const agent = ctx.assignees.find((a) => a.key === input.agent && a.kind !== "me");
         if (!agent) throw new HttpError(400, "unknown agent");
-        await addToCrew(ctx, issue, agent, input.instructions, { model: input.model, effort: input.effort });
+        await addToCrew(ctx, issue, agent, maskSecrets(input.instructions), { model: input.model, effort: input.effort });
         return issueView(issue.id);
       },
     },
@@ -3507,8 +3509,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const ctx = await context();
         const todo = ctx.labels.find((l) => l.name === "todo");
         const issue = await pc.createIssue({
-          title: input.title,
-          description: input.description,
+          title: maskSecrets(input.title),
+          description: maskSecrets(input.description),
           status: "todo",
           priority: "medium",
           assigneeUserId: ctx.me,
