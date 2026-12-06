@@ -1,4 +1,5 @@
 import { Cursor, Item, SourceEvent, type Json, type Page, type ParsedSourceDecl, type Row, type Table } from "@aidenhq/core-sdk";
+import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import { z } from "zod";
 import { append, lockHead } from "../events/index.ts";
@@ -387,9 +388,7 @@ function jsonDiff(a: unknown, b: unknown): [string, unknown, unknown][] {
   const o = isRecord(a) ? a : {};
   const n = isRecord(b) ? b : {};
   const keys = [...new Set([...Object.keys(o), ...Object.keys(n)])].sort();
-  return keys.filter((k) => stable(o[k] ?? null) !== stable(n[k] ?? null)).map((k) => [k, o[k] ?? null, n[k] ?? null]);
+  // Deep equality ignores object key order, which jsonb does not keep.
+  return keys.filter((k) => !isDeepStrictEqual(o[k] ?? null, n[k] ?? null)).map((k) => [k, o[k] ?? null, n[k] ?? null]);
 }
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-// JSON with object keys sorted (jsonb returns keys in its own order).
-const stable = (v: unknown): string =>
-  Array.isArray(v) ? `[${v.map(stable).join(",")}]` : isRecord(v) ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable(v[k])}`).join(",")}}` : JSON.stringify(v);
