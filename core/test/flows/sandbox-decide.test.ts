@@ -84,6 +84,15 @@ test("lost relaunches at most three times", () => {
   expect(last.effects).toContainEqual({ kind: "exited", result: { exit: "lost", why: "missing", checkpoint: 7 } });
 });
 
+test("a finished session whose container Docker removed is collected, not relaunched", () => {
+  const done = result();
+  for (const state of ["running", "launching"] as const) {
+    const r = run(row({ state }), [{ kind: "observed", view: undefined, result: done }]);
+    expect(r.effects.some((e) => e.kind === "relaunch" || e.kind === "ensure")).toBe(false);
+    expect(r.effects).toContainEqual({ kind: "exited", result: done });
+  }
+});
+
 test("oom is a failure, not a relaunch", () => {
   const r = run(row(), [{ kind: "observed", view: view(1, "exited", { oom: true, exitCode: 137 }), checkpoint: 2 }]);
   expect(r.effects.some((e) => e.kind === "relaunch")).toBe(false);

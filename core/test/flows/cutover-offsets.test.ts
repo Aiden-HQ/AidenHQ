@@ -202,8 +202,10 @@ describe("cutover offsets", () => {
     const [link] = await s.w.q("select c.state, r.original_position, r.copy_position from core.summon_releases r join core.summon_claims c on c.id = r.claim_id");
     expect([link.state, link.original_position, link.copy_position]).toEqual(["released", "1", "2"]);
     await s.reopen();
-    // A module subscriber takes no hand-back copy.
-    expect(s.seen.filter((d) => d.source.startsWith("release:"))).toEqual([]);
+    // A module subscriber gets the hand-back once, flagged, as its original sender's (a summons released without a task
+    // hands the line back).
+    await until("the hand-back reaches the subscriber", async () => (await s.w.core.pass(), s.seen.some((d) => d.released === true)));
+    expect(s.seen.filter((d) => d.released).map((d) => [(d.body as { id: string }).id, d.connection, d.actor.kind])).toEqual([["c42", CONN, "connector"]]);
   });
 
   test("an already-filed conversation stays filed", async () => {

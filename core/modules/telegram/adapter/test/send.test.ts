@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
+import { sendPacer } from "@aidenhq/core-sdk/adapter";
 import { confirmations, sender } from "../src/send.js";
 import { READ_STATE_METHODS, TdError } from "../src/td.js";
 import { FakeTd } from "./fake-td.js";
-import { ME } from "./helpers.js";
+import { ME, tmp } from "./helpers.js";
 
 // A sender over a scripted TDLib. `sendMessage` returns a temporary message; the final id arrives as TDLib's own update does.
 function setup(o: { settle?: "succeeded" | "failed" | "never"; excluded?: number[] } = {}) {
@@ -30,6 +31,32 @@ test("a send is delivered with the final message id once Telegram confirms it", 
   const { fake, send } = setup();
   expect(await send.dispatch("send", args)).toEqual({ outcome: "delivered", result: { message_id: 1000 } });
   expect(fake.calls.find((c) => c._ === "sendMessage")).toMatchObject({ chat_id: -1, input_message_content: { _: "inputMessageText", text: { text: "hi" } } });
+});
+
+test("an account's actions keep their pace: 30 an hour and one per chat per 10 s, and only an action that goes out counts", async () => {
+  let t = 1_800_000_000_000;
+  const pacer = sendPacer(tmp("pacing.sqlite"), { capPerHour: 30, gapMs: 10_000, now: () => t });
+  const { fake } = setup();
+  fake.on("addMessageReaction", {}).on("setChatDraftMessage", {}).on("getChat", (r: { chat_id: number }) => ({ id: r.chat_id, type: { _: "chatTypeSupergroup", is_channel: false } }));
+  const done = confirmations(async () => undefined);
+  const s = sender({ td: () => fake, me: () => ME, excluded: new Set(), confirmations: done, pacer, timeoutMs: 50 });
+  expect((await s.dispatch("react", { chat_id: "-1", message_id: "2", emoji: "👍" })).outcome).toBe("delivered");
+  const slow = await s.dispatch("react", { chat_id: "-1", message_id: "3", emoji: "👍" });
+  expect(slow).toMatchObject({ outcome: "failed", error: expect.stringContaining("one action per chat every 10 s") });
+  expect(fake.calls.filter((c) => c._ === "addMessageReaction")).toHaveLength(1); // the refused one never reached Telegram
+  // The same chat under another spelling is the same chat; a draft counts too (Telegram syncs it to the account's other devices).
+  expect((await s.dispatch("react", { chat_id: "-01", message_id: "2", emoji: "👍" })).outcome).toBe("failed");
+  expect((await s.dispatch("draft", { chat_id: "-5", text: "hi" })).outcome).toBe("delivered");
+  t += 11_000;
+  for (let i = 0; i < 28; i++) {
+    t += 11_000;
+    expect((await s.dispatch("react", { chat_id: `-${10 + i}`, message_id: "2", emoji: "👍" })).outcome, `action ${i}`).toBe("delivered");
+  }
+  t += 11_000;
+  expect(await s.dispatch("react", { chat_id: "-99", message_id: "2", emoji: "👍" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("30 an hour") });
+  // Another account linked on the same host starts its own hour.
+  const other = sender({ td: () => fake, me: () => ({ ...ME, user_id: 43 }), excluded: new Set(), confirmations: done, pacer, timeoutMs: 50 });
+  expect((await other.dispatch("react", { chat_id: "-99", message_id: "2", emoji: "👍" })).outcome).toBe("delivered");
 });
 
 test("a reply carries its target, and a vanished target is a refusal, never a standalone message", async () => {

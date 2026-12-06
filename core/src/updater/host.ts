@@ -18,12 +18,23 @@ export type Exec = (argv: string[], o?: { stdinFile?: string; stdoutFile?: strin
 
 export const exec: Exec = async (argv, o = {}) => {
   const stdin = o.stdinFile ? Bun.file(o.stdinFile) : "ignore";
-  const p = o.stdoutFile ? Bun.spawn(argv, { stdin, stdout: Bun.file(o.stdoutFile), stderr: "pipe" }) : Bun.spawn(argv, { stdin, stdout: "pipe", stderr: "pipe" });
-  const timer = o.timeoutMs ? setTimeout(() => p.kill(9), o.timeoutMs) : undefined;
-  const out = typeof p.stdout === "number" ? Promise.resolve("") : new Response(p.stdout).text();
-  const [text, err, code] = await Promise.all([out, new Response(p.stderr).text(), p.exited]);
+  let started: { exited: Promise<number>; out: Promise<string>; err: Promise<string>; kill(): void };
+  try {
+    if (o.stdoutFile) {
+      const p = Bun.spawn(argv, { stdin, stdout: Bun.file(o.stdoutFile), stderr: "pipe" });
+      started = { exited: p.exited, out: Promise.resolve(""), err: new Response(p.stderr).text(), kill: () => p.kill(9) };
+    } else {
+      const p = Bun.spawn(argv, { stdin, stdout: "pipe", stderr: "pipe" });
+      started = { exited: p.exited, out: new Response(p.stdout).text(), err: new Response(p.stderr).text(), kill: () => p.kill(9) };
+    }
+  } catch (e) {
+    // A missing executable (no ufw, no tailscale) answers like the shell does: 127.
+    return { code: 127, out: "", err: e instanceof Error ? e.message : String(e) };
+  }
+  const timer = o.timeoutMs ? setTimeout(() => started.kill(), o.timeoutMs) : undefined;
+  const [out, err, code] = await Promise.all([started.out, started.err, started.exited]);
   clearTimeout(timer);
-  return { code, out: text, err };
+  return { code, out, err };
 };
 
 export type DockerHostOpts = {
@@ -63,7 +74,7 @@ function fsyncPath(path: string) {
   }
 }
 /** Temp file, fsync, rename, fsync of the directory: a reader sees the old file or the new one, never half. */
-function writeWhole(path: string, text: string, mode = 0o644) {
+export function writeWhole(path: string, text: string, mode = 0o644) {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.tmp`;
   const fd = openSync(tmp, "w", mode);

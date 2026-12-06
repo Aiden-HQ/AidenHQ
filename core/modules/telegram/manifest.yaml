@@ -21,6 +21,7 @@ connections:
         - telegram_get_message
         - telegram_chat_info
         - telegram_owner
+        - telegram_notices
       write:
         - telegram_save_draft
       destructive:
@@ -34,7 +35,7 @@ connections:
         - telegram_block_user
     sends:
       telegram_save_draft:
-        signs: text
+        none: a draft is saved unsent in the owner's own input box and carries no agent signature
       telegram_send:
         signs: text
       telegram_reply:

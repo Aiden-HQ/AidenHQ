@@ -142,3 +142,18 @@ test("the owner's reassignment of an Intake-filed task becomes a sender rule; th
   expect(filed?.key).toBe("engineer");
   expect(String(filed?.body)).toContain("Intake's owner rule (assign:");
 }, 120_000);
+
+test("a summons released without a task reaches Intake's triage once, as the owner's", async () => {
+  h = await intakeWorld();
+  const x = h;
+  const owner: Actor = { kind: "connector", connection: "slack", externalId: "UOWNER", attestedOwner: true };
+  await x.tx((w) => append(w.tx, w.ws, { source: "slack", sourceId: "slack:C9:1765000002.000100", kind: "message", actor: owner, body: { connection: "slack", account: "T1", resource: "C9", id: "C9:1765000002.000100", author: "UOWNER", text: "cc Engineer can you check the deploy?" } }));
+  // Held for the summons first: Intake keeps no record of it.
+  await settledOn(x, "the summons is claimed", async () => (await x.q("select 1 from core.summon_claims")).length === 1);
+  // The source excludes the teammate's chat, so the summons is released and its line handed back.
+  await settledOn(x, "the released line is triaged", async () => (await processed(x, "slack:C9:1765000002.000100"))[0]?.action === "judge");
+  expect(await x.q("select state from core.summon_claims")).toEqual([{ state: "released" }]);
+  expect(await rows(x, "select owner, state from intake.items where id = 'slack:C9:1765000002.000100'")).toEqual([{ owner: true, state: "queued" }]);
+  expect(await processed(x, "slack:C9:1765000002.000100")).toEqual([{ action: "judge" }]);
+  expect(await x.q("select 1 from core.tasks t join core.agents a on a.id = t.assignee_agent_id where a.key = 'engineer'")).toEqual([]);
+}, 120_000);

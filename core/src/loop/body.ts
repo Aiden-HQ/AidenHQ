@@ -12,6 +12,7 @@ import { MAX_MODEL_CALLS, next, type LoopState } from "./decide.ts";
 import { cap, fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
 import type { Item, ToolView } from "./render.ts";
+import type { CodeSession } from "../sandbox/index.ts";
 import type { StreamBus } from "./stream.ts";
 import { billingPorts, refOf, runCore, sideCall, type BilledCall, type Status, type ToolEnv } from "./tools.ts";
 
@@ -32,6 +33,8 @@ type BodyDeps = ContextDeps & {
   ackAfterMs: number;
   pauseMs?: number;
   maxModelCalls?: number;
+  // The coding tool, when the core runs a launcher: a granted tool whose call spans journal steps and a wait.
+  code?: CodeSession;
 };
 
 const AgentRow = z.object({ chat_task: z.string().nullable(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean() });
@@ -223,6 +226,13 @@ export function createBody(d: BodyDeps): AttemptBody {
                   closeNote = r.note;
                 }
                 output = c.tool.fenced && !r.error ? fence(cap(r.text, TOOL_RESULT_MAX), `core.${c.tool.tool}`) : r.text;
+              } else if (c.tool.connection === "code" && c.tool.tool === "code_session" && d.code) {
+                const code = d.code;
+                // A session waits up to hours on its box; the chat never waits [R:core.no-chat-suspension].
+                const r = chat
+                  ? { kind: "refused" as const, code: "not_in_chat", why: "a coding session runs on a task: file one (task_create) and run code_session there" }
+                  : await beating(a, d.heartbeatMs, d.log, () => code.run(a, name, c.args));
+                output = resultText("kind" in r ? r : { kind: "ok", result: r }, c.tool);
               } else {
                 const r = await beating(a, d.heartbeatMs, d.log, () => a.tool(name, { connection: c.tool.connection, tool: c.tool.tool, args: c.args, ...(chat ? { detachDelivery: true } : {}) }));
                 output = resultText(r, c.tool);
