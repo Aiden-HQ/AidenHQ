@@ -605,7 +605,7 @@ export function createWrites(d: WriteDeps) {
   }
 
   // A write with no attempt: the same record, executor and effect key, once per key; no review hook.
-  async function unattended(ws: WorkspaceId, owner: Exclude<Owner, { kind: "attempt" }>, key: string, call: ToolCall, origin: (tx: Tx) => Promise<Refusal | undefined>): Promise<ToolResult> {
+  async function unattended(ws: WorkspaceId, owner: Exclude<Owner, { kind: "attempt" }>, key: string, call: ToolCall, origin: (tx: Tx) => Promise<Refusal | undefined>, claim: string | null = null): Promise<ToolResult> {
     // The origin's own check, then the tool's declared refusal (`sends.<tool>.refuse`), which holds for every origin.
     const check = async (tx: Tx): Promise<Refusal | undefined> => {
       const refused = await origin(tx);
@@ -627,17 +627,20 @@ export function createWrites(d: WriteDeps) {
     // The owner check runs again where the intent is recorded, so a session revoked meanwhile records nothing.
     const rec = await store.tx(async (tx) => (await check(tx)) ?? record(tx, ws, owner, key, r));
     if (rec.kind === "refused") return rec;
-    const out = await send(ws, rec.id, actorOf(owner), check, null);
+    const out = await send(ws, rec.id, actorOf(owner), check, claim);
     if (out.kind === "decision") throw new Error(`write ${rec.id} with no attempt cannot wait on a decision`);
     return out;
   }
 
   // A kernel-composed receipt: only tools on the runtime's allow-list; its args come from kernel code, never from a model.
-  function systemWrite(ws: WorkspaceId, w: ToolCall & { run: string; name: string }): Promise<ToolResult> {
+  // `claim`: a caller whose own lease proves no one else is sending this run names it, so its re-file after a crash
+  // settles a claim left `sending` at once (the executor's status, else unknown) instead of waiting for it to be abandoned.
+  function systemWrite(ws: WorkspaceId, w: ToolCall & { run: string; name: string; claim?: string }): Promise<ToolResult> {
     const call = { connection: w.connection, tool: w.tool, args: w.args };
     const allowed = (d.systemTools ?? []).some((t) => t.tool === w.tool && (t.connection === undefined || t.connection === w.connection));
     return unattended(ws, { kind: "system", run: w.run }, sha256(`system:${w.run}:${w.name}`), call, async () =>
       allowed ? undefined : refuse("not_allowed", `${w.connection} ${w.tool} is not a kernel receipt`),
+      w.claim ?? null,
     );
   }
 

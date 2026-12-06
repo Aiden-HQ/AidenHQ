@@ -29,7 +29,7 @@ export type NoticeBody = z.infer<typeof NoticeBody>;
 type Notice = NoticeBody & { source: string; task?: TaskId };
 /** A channel module's notice transport: its connection's declared `channel.send` tool. */
 export type Channel = { module: string; connection: string; tool: string; silent: boolean };
-type SystemWrite = (ws: WorkspaceId, w: ToolCall & { run: string; name: string }) => Promise<ToolResult>;
+type SystemWrite = (ws: WorkspaceId, w: ToolCall & { run: string; name: string; claim?: string }) => Promise<ToolResult>;
 type Deps = {
   store: Store;
   ws: WorkspaceId;
@@ -42,12 +42,16 @@ type Deps = {
   systemWrite: SystemWrite;
   now?: () => Date;
   backstopMs?: number;
+  // How long a claimed notice is held before another pass may take it up (one that died mid-delivery).
+  leaseMs?: number;
 };
 
 const DEDUPE_MS = 10 * 60_000;
-const LEASE_MS = 2 * 60_000;
+// Longer than any channel's send can take, so a pass that still holds its notice is never taken for dead.
+const LEASE_MS = 5 * 60_000;
 const BACKOFF_MS = { first: 60_000, max: 30 * 60_000 };
 const RECENT_DAYS = 14;
+const IN_FLIGHT_MS = 15_000;
 const BATCH = 100;
 // The digest: once a day at this owner-local hour, in messages of at most DIGEST_MAX characters, a line per notice.
 const DIGEST_HOUR = 9;
@@ -182,8 +186,15 @@ export function createNotices(d: Deps) {
       const run = `notice:${n.id}:${module}:${n.attempts}`;
       await d.store.pool.query("update core.notices set at = $3, channel = $4 where workspace_id = $1 and id = $2", [d.ws, n.id, i, module]);
       const args = { kind: n.kind, text: n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.questions ? { questions: n.questions } : {}) };
-      const r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args, run, name: "send" });
+      // The notice's lease is the claim: a pass that took it up after a crash settles the try the dead pass left.
+      const r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args, run, name: "send", claim: `notice:${n.id}` });
       const write = (await d.store.pool.query("select id from core.writes where workspace_id = $1 and origin->>'run' = $2", [d.ws, run])).rows[0]?.id ?? null;
+      // The same try is still being sent (a kernel that died mid-send, until the write is old enough to reconcile): come
+      // back to this very try later, never move on to the next channel.
+      if (r.kind === "refused" && r.code === "in_flight") {
+        await d.store.pool.query("update core.notices set next_at = $3 where workspace_id = $1 and id = $2", [d.ws, n.id, new Date(now().getTime() + IN_FLIGHT_MS)]);
+        return;
+      }
       if (r.kind === "ok" || r.kind === "unknown") {
         await d.store.pool.query("update core.notices set state = $3, write_id = $4 where workspace_id = $1 and id = $2", [d.ws, n.id, r.kind === "ok" ? "delivered" : "unknown", write]);
         return;
@@ -204,7 +215,7 @@ export function createNotices(d: Deps) {
           [d.ws, now()],
         );
         if (!rows[0]) return undefined;
-        await tx.query("update core.notices set next_at = $3 where workspace_id = $1 and id = $2", [d.ws, rows[0].id, new Date(now().getTime() + LEASE_MS)]);
+        await tx.query("update core.notices set next_at = $3 where workspace_id = $1 and id = $2", [d.ws, rows[0].id, new Date(now().getTime() + (d.leaseMs ?? LEASE_MS))]);
         return Row.parse(rows[0]);
       });
       if (!claimed) return;

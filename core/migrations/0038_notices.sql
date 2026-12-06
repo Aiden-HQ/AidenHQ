@@ -21,7 +21,8 @@ create table core.notices (
   write_id uuid,
   attempts int not null default 0,
   next_at timestamptz not null default now(),
-  created_at timestamptz not null default now(),
+  -- clock_timestamp: notices taken in from one batch keep their order (the digest lists them in it).
+  created_at timestamptz not null default clock_timestamp(),
   primary key (workspace_id, id),
   unique (workspace_id, source)
 );

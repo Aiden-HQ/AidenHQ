@@ -62,6 +62,8 @@ type CoreDeps = {
   trueUp?: TrueUp;
   // Kernel-composed receipts allowed as system writes, such as the summon reaction.
   systemTools?: readonly { connection?: string; tool: string }[];
+  // The owner's notice transports without the module host (tests); with it, every loaded module's declared `channel`.
+  notices?: { ws: WorkspaceId; channels: Channel[]; leaseMs?: number };
   // The source runner without the module host (tests): the loaded sources (their declarations are applied as schemas at
   // start), the port that runs their ops, and what decides bulk-off streams (default: bulk off, every loaded module
   // enabled, no app sources). With the module host and no `sources`, every source a loaded module declares runs on its
@@ -107,7 +109,7 @@ export type Billing = {
 export async function startCore(
   cfg: Config,
   deps: CoreDeps,
-): Promise<{ store: Store; identity: Identity; engine: Engine; writes: Writes; billing: Billing; settings: Settings; view: SettingsView; modules?: ModuleHost; http?: Http; sources?: SourcesApi; subscriptions: SubscriptionsApi; pass(): Promise<void>; pause(): void; close(): Promise<void> }> {
+): Promise<{ store: Store; identity: Identity; engine: Engine; writes: Writes; billing: Billing; settings: Settings; view: SettingsView; modules?: ModuleHost; notices?: Notices; http?: Http; sources?: SourcesApi; subscriptions: SubscriptionsApi; pass(): Promise<void>; pause(): void; close(): Promise<void> }> {
   const owner = openStore(cfg, { role: "owner" });
   try {
     await migrate(owner, deps.migrations ?? packagedMigrations);
@@ -173,7 +175,9 @@ export async function startCore(
     if (host && !deps.sources) for (const l of await hostSources(host, schemaDeps, srcCfg.ws)) sourceList.set(l.decl.name, l);
   }
   const channels = (): Channel[] =>
-    host ? [...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true }] : []))) : [];
+    host
+      ? [...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true }] : [])))
+      : (deps.notices?.channels ?? []);
   const runSources = srcCfg && sourceList.size > 0 ? srcCfg : undefined;
   let sourcesDeps: SourcesDeps | undefined;
   let writes: Writes | undefined;
@@ -243,21 +247,25 @@ export async function startCore(
   if (!writes) throw new Error("runtime: the engine started without building its handlers");
   // Owner notices: the intake follows the log's `notice.owner` events and delivers each through a channel's system write.
   let notices: Notices | undefined;
-  if (host) {
-    const ws = host.registry.ws;
+  const noticeWs = host?.registry.ws ?? deps.notices?.ws;
+  if (noticeWs) {
+    const ws = noticeWs;
     const wr = writes;
     notices = createNotices({
       store,
       ws,
-      // A channel whose connection is connected now (a credential-free one, like push, counts once loaded).
+      // A channel unless its connection is known and not connected now (a credential-free one, like push, is connected
+      // once loaded).
       channels: async () => {
-        const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and status = 'connected'", [ws]);
-        const up = new Set(rows.map((r) => String(r.name)));
-        return channels().filter((c) => up.has(c.connection));
+        const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and status <> 'connected'", [ws]);
+        const down = new Set(rows.map((r) => String(r.name)));
+        return channels().filter((c) => !down.has(c.connection));
       },
-      moduleOf: (connection) => [...(host?.registry.modules.values() ?? [])].find((m) => Object.hasOwn(m.manifest.connections ?? {}, connection))?.name,
+      moduleOf: (connection) => [...(host?.registry.modules.values() ?? [])].find((m) => Object.hasOwn(m.manifest.connections ?? {}, connection))?.name ?? channels().find((c) => c.connection === connection)?.module,
       setting: (key) => view.get(ws, key),
       systemWrite: (w, call) => wr.systemWrite(w, call),
+      now: base.now,
+      ...(deps.notices?.leaseMs ? { leaseMs: deps.notices.leaseMs } : {}),
     });
     notices.start();
   }
