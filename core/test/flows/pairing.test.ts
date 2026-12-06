@@ -226,3 +226,12 @@ test("a password or code is never logged, recorded in the event log, or kept in 
     Object.assign(console, real);
   }
 });
+
+test("a link finished after the Board stopped asking is recorded by the next Connect, which says it is linked already", async () => {
+  const { fake, call, row } = await setup();
+  await call("POST", CONNECT, { id: "pair_tg", input: {} });
+  fake.s.tg.step = "linked"; // approved on the phone; the tab had closed
+  expect((await row("pair_tg")).status).toBe("needs_connect");
+  expect(await call("POST", CONNECT, { id: "pair_tg", input: {} })).toMatchObject({ status: 422, body: { code: "already_linked" } });
+  expect(await row("pair_tg")).toEqual({ status: "connected", account: "telegram:42" });
+});

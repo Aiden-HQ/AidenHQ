@@ -25,13 +25,9 @@ function registerPairing(server: McpServer, auth: Auth, account: () => string | 
       }
     });
   const none = z.strictObject({});
-  // The code of a phone-number link in progress: wa shows it once, and the status read shows it again until the link ends.
-  let typed: string | undefined;
   run(PAIR_START_TOOL, "Starts a sign-in: with a `phone` (international format) answers the 8-character code to type in WhatsApp (Link with phone number); without, the link to show as a QR code to scan (Settings, Linked devices, Link a device).", PairStartArgs, async (a): Promise<PairStarted> => {
-    typed = undefined;
     if (a.phone) {
       const r = await auth.phone(a.phone);
-      typed = r.code;
       return { kind: "code", value: r.code, expires_in: r.expires_in, interval: 2 };
     }
     const r = await auth.deviceStart();
@@ -42,13 +38,13 @@ function registerPairing(server: McpServer, auth: Auth, account: () => string | 
     const linked = s.state === "ok" ? account() : undefined;
     if (linked) return { state: "linked", account: linked };
     if (s.state === "ok") return { state: "waiting" }; // linked; the account has not been read yet
-    if (s.state === "pending") return { state: "waiting", step: typed ? { kind: "code", value: typed } : { kind: "qr", ...(s.qr ? { value: s.qr } : {}) } };
+    if (s.state === "pending") return { state: "waiting", step: s.code ? { kind: "code", value: s.code } : { kind: "qr", ...(s.qr ? { value: s.qr } : {}) } };
     return { state: "failed", why: s.detail ?? (s.state === "idle" ? "No sign-in is in progress: press Connect." : `The sign-in ${s.state}: press Connect again.`) };
   });
   run(PAIR_SUBMIT_TOOL, "WhatsApp asks for nothing typed on the board: its code is typed in WhatsApp.", PairSubmitArgs, () => {
     throw new AuthInputError("WhatsApp asks for nothing here: scan the QR code, or type the code in WhatsApp.");
   });
-  run(PAIR_CANCEL_TOOL, "Abandons a sign-in attempt in progress.", none, () => (typed = undefined, auth.cancel(), { ok: true }));
+  run(PAIR_CANCEL_TOOL, "Abandons a sign-in attempt in progress.", none, () => (auth.cancel(), { ok: true }));
   run(UNPAIR_TOOL, "Signs the account out of WhatsApp and forgets the session.", none, async () => (await auth.disconnect(), { ok: true }));
 }
 

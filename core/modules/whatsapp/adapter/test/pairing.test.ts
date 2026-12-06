@@ -21,8 +21,9 @@ async function world(answers: Parameters<typeof scriptedWa>[0] = {}) {
   const keys = generateKeyPairSync("ed25519");
   const guard = adapterGuard({ workspace: "w", connection: "whatsapp_account", publicKey: keys.publicKey, ledger: effectLedger(tmp("e.sqlite")), account: () => (auth.status().state === "ok" && auth.me() ? `whatsapp:${ME.phone}` : undefined) });
   const send = sender({ wa: () => auth.wa(), store, aliases: names, excluded, me: () => auth.me() });
-  const client = await connect(buildServer({ auth, guard, send, store, aliases: names, excluded }));
+  // A fresh server per call, as the adapter's HTTP listener builds one per request: nothing may live in a server instance.
   const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const client = await connect(buildServer({ auth, guard, send, store, aliases: names, excluded }));
     const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
     return { error: r.isError === true, text: r.content[0]!.text };
   };

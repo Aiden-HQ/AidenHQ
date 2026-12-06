@@ -233,6 +233,18 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     return { device: { code: s.userCode, verifyUrl: s.verifyUrl } };
   };
 
+  const pairStatus: Signin["pairStatus"] = async (connection) => {
+    const a = adapterPair(connection);
+    if ("kind" in a) return a;
+    const r = await a.pair.status(connection);
+    // The account the adapter signs writes for is the one the connection records: a writes' account binding reads the same name.
+    if ("state" in r && r.state === "linked" && r.account) {
+      const account = r.account;
+      await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "connected", account }));
+    }
+    return r;
+  };
+
   return {
     async start(connection, o) {
       if (isAdapter(connection)) {
@@ -240,6 +252,9 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         if ("kind" in a) return a;
         if (o.account !== undefined && o.account !== "default") return refuse("one_account", `${connection} holds one account`);
         if (o.phone && !a.decl.phone) return refuse("no_phone", `${connection} links by QR code only`);
+        // A link finished after the Board stopped asking (a closed tab) is recorded now, not refused as "already signed in".
+        const now = await pairStatus(connection);
+        if ("state" in now && now.state === "linked") return refuse("already_linked", `${connection} is linked already${now.account ? ` as ${now.account}` : ""}`);
         const r = await a.pair.start(connection, o.phone ? { phone: o.phone } : {});
         return r.kind === "refused" ? r : { pair: r };
       }
@@ -344,17 +359,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       return { ok: true, connection: row.connection, account: row.account, ...(row.return_to ? { returnTo: row.return_to } : {}) };
     },
 
-    async pairStatus(connection) {
-      const a = adapterPair(connection);
-      if ("kind" in a) return a;
-      const r = await a.pair.status(connection);
-      // The account the adapter signs writes for is the one the connection records: a writes' account binding reads the same name.
-      if ("state" in r && r.state === "linked" && r.account) {
-        const account = r.account;
-        await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "connected", account }));
-      }
-      return r;
-    },
+    pairStatus,
 
     async submit(connection, value) {
       const a = adapterPair(connection);

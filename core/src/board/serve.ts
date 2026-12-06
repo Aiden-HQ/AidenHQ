@@ -23,6 +23,8 @@ const SLOW = [
   { path: /^\/(?:api\/sign-in\/oidc|auth\/oidc\/callback)$/, seconds: 45 },
   // A model sign-in's test call (90 s), a Library browse (90 s) and an install's two pinned git fetches (120 s each).
   { path: /^\/api\/connections\/[^/]+\/test$/, seconds: 100 },
+  // An adapter's pairing: starting waits for the vendor's first step and signing out for its logout, each up to 60 s after a 60 s session setup.
+  { path: /^\/api\/connections\/[^/]+\/(?:connect|disconnect)$/, seconds: 130 },
   { path: /^\/api\/modules$/, seconds: 100 },
   { path: /^\/api\/library\/install$/, seconds: 255 },
 ];

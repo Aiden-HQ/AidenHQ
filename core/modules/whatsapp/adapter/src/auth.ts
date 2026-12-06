@@ -10,7 +10,7 @@ import { WaError, type WaClient, type WaEvent } from "./wa.js";
 
 export type Log = { info(f: object, msg?: string): void; warn(f: object, msg?: string): void; error(f: object, msg?: string): void };
 export type AuthStatus = { state: "missing" | "ok" | "expired"; configured: true; since: string; detail?: string; login?: string };
-type DeviceView = { state: "idle" | "pending" | "ok" | "expired" | "denied" | "cancelled" | "failed"; detail?: string; qr?: string };
+type DeviceView = { state: "idle" | "pending" | "ok" | "expired" | "denied" | "cancelled" | "failed"; detail?: string; qr?: string; /** The phone-number link's code, until that attempt ends. */ code?: string };
 
 export class AuthInputError extends Error {
   status = 400;
@@ -63,6 +63,7 @@ export function createAuth(o: {
   let state: "idle" | "connecting" | "pairing" | "connected" = "idle";
   let since = new Date(now()).toISOString();
   let qr: string | undefined;
+  let phoneCode: string | undefined;
   let attempt: { started: number; cancelled?: boolean } | undefined;
   // The account this store holds (to notice another linking), and the account the current client has itself named: a write bound to an
   // account is checked against the latter only, so a client that cannot say who it is sends nothing bound.
@@ -179,6 +180,7 @@ export function createAuth(o: {
     store.setKv("halt", "");
     attempt = { started: now() };
     qr = undefined;
+    phoneCode = undefined;
     setState("pairing");
     return open();
   }
@@ -207,7 +209,7 @@ export function createAuth(o: {
       if (!attempt) return { state: "idle" };
       if (attempt.cancelled) return { state: "cancelled" };
       if (now() - attempt.started > ATTEMPT_MS) return { state: "expired", detail: "The sign-in took too long: press Connect again." };
-      return { state: "pending", ...(qr ? { qr } : {}) };
+      return { state: "pending", ...(qr ? { qr } : {}), ...(phoneCode ? { code: phoneCode } : {}) };
     },
 
     async phone(number) {
@@ -227,6 +229,7 @@ export function createAuth(o: {
       const c = begin();
       try {
         const r = await c.call<{ code: string }>("pair_phone", { phone: digits });
+        phoneCode = r.code;
         return { code: r.code, expires_in: PHONE_CODE_S };
       } catch (err) {
         throw new AuthInputError(err instanceof WaError ? `WhatsApp refused that number: ${err.message}` : "WhatsApp couldn't make a code; try again.");
