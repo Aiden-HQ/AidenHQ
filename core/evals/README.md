@@ -34,3 +34,21 @@ replay in parallel (`--concurrency`, default 4); Intake replays its window in or
   recorded calls; a tool name's verb decides read or write until phase 3a's manifests carry access tags.
 - A case whose tape needs a tool the new core lacks (`gh` and other shell work, the fleet tools) is `tape_incomplete`
   and counts as uncovered. So does a job with no tape or no handbook record.
+
+## Parity
+
+The release gate runs both workloads on the instance repo's frozen fixture set (`baselines/fixtures-manifest.json`, written by
+`freeze-fixtures.mjs`) and writes one JSON:
+
+```sh
+bun run parity --manifest <fixtures-manifest.json> --release <sha> --out <parity.json>
+```
+
+- It verifies every manifest file's sha256 before the eval key is read or any model call is made. A changed or missing file
+  exits non-zero naming it: that is the only non-zero exit (a missing eval key is reported per workload). A workload that fails, has too little data or cannot run is
+  reported (`fail`, `insufficient`, `error`), never blocks.
+- The window runs from the manifest's `first_tape_day` to its last day (`--from`/`--to` override). `intake` and `aiden`
+  are `runEval` on the manifest's files; `coding` and `review` are `unavailable` until their harnesses exist. A workload is
+  one entry in `WORKLOADS`.
+- The JSON holds per workload the verdict, coverage, calls and dollars per case, and the model id, plus the release sha and the
+  manifest's sha256. It carries no text (`textFree`).
