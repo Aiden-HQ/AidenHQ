@@ -1,0 +1,91 @@
+{
+  "connection": "glean",
+  "unverified": "owner or Polygon IT: a tenant URL and a test account",
+  "source": "built from modules/glean/module.yaml tags; replace with a real tools/list capture",
+  "tools": [
+    {
+      "name": "search",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "read_document",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "employee_search",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "meeting_lookup",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "code_search",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "chat",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "user_activity",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "memory_schema",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "memory",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "create_image",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "edit_image",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "upload_artifact",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "update_artifact",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "share_artifact",
+      "inputSchema": {
+        "type": "object"
+      }
+    }
+  ]
+}

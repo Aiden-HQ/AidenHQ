@@ -1,0 +1,67 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseManifest, toolsOf, type Manifest } from "@aidenhq/core-sdk";
+
+// The side-by-side connection ports against what they replace: a protocol 2 manifest per connection module keeps every tool
+// tag of the legacy module.yaml (a move is named here), signs only fields its fixture lists, and has no step left
+// for a person. The registry round trip is test/flows/ported-connections.test.ts.
+
+const product = join(import.meta.dir, "../../..");
+const PORTED = ["channel-push", "glean", "google", "lightdash", "linear", "notion", "slack"];
+// Legacy tags that moved to another connection of the same module.
+const MOVED: Record<string, string> = { "slack_live.slack_post": "slack_bot.slack_post" };
+
+const read = (file: string): unknown => Bun.YAML.parse(readFileSync(file, "utf8"));
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : []);
+const manifestOf = (m: string): Manifest => {
+  const p = parseManifest(read(join(product, "core/modules", m, "manifest.yaml")), "official");
+  if (!p.ok) throw new Error(`${m}: ${p.errors.join("; ")}`);
+  return p.manifest;
+};
+
+describe("ported connection modules", () => {
+  test("each manifest loads with no step left for a person", () => {
+    for (const m of PORTED) expect(manifestOf(m).name).toBe(m);
+  });
+
+  test("every legacy tool tag, review rule and signed field is kept or named as moved", () => {
+    for (const m of PORTED) {
+      const legacy = read(join(product, "modules", m, "module.yaml"));
+      const ported = manifestOf(m);
+      const conns = isMap(legacy) && isMap(legacy.connections) ? legacy.connections : {};
+      for (const [c, def] of Object.entries(conns)) {
+        if (!isMap(def) || !isMap(def.tools)) continue;
+        for (const access of ["read", "write", "destructive"] as const) {
+          for (const t of list(def.tools[access])) {
+            const at = MOVED[`${c}.${t}`] ?? `${c}.${t}`;
+            const [pc = "", pt = ""] = at.split(".");
+            const row = ported.connections?.[pc] ? toolsOf(ported.connections[pc]).find((r) => r.tool === pt) : undefined;
+            // The legacy `write` list held tools the kernel now treats as writes; a read stays a read.
+            expect(row?.access ?? `missing: ${c}.${t}`).toBe(access);
+            if (isMap(def.tools.signed) && typeof def.tools.signed[t] === "string") expect(row?.signs).toBe(def.tools.signed[t]);
+            if (list(def.tools.named).includes(t)) expect(row?.named).toBe(true);
+            if (list(def.tools.unreviewed).includes(t)) expect(row?.review).toBe("none");
+            if (isMap(def.tools.owner) && t in def.tools.owner) expect(row?.review).toBe(String(def.tools.owner[t]));
+          }
+        }
+      }
+    }
+  });
+
+  test("a signed tool names a field its fixture lists, and a fixture lists every tagged tool of its connection", () => {
+    const dir = join(product, "core/test/fixtures/upstream");
+    const files = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".json")) : [];
+    expect(files.length).toBeGreaterThan(0);
+    for (const f of files) {
+      const fx = JSON.parse(readFileSync(join(dir, f), "utf8")) as { connection: string; unverified?: string; tools: { name: string; inputSchema: { properties?: Record<string, unknown> } }[] };
+      const owner = PORTED.map(manifestOf).find((m) => m.connections?.[fx.connection]);
+      const c = owner?.connections?.[fx.connection];
+      expect(c).toBeDefined();
+      if (!c) continue;
+      expect(fx.tools.map((t) => t.name).sort()).toEqual(toolsOf(c).map((t) => t.tool).sort());
+      for (const t of toolsOf(c)) if (t.signs) expect(Object.keys(fx.tools.find((x) => x.name === t.tool)?.inputSchema.properties ?? {})).toContain(t.signs);
+    }
+  });
+});

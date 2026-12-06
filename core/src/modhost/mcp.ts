@@ -213,6 +213,8 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         }
       };
       let auth: Record<string, string> = {};
+      // A tenant address still a `${settings.x}` placeholder is not an address yet: nothing is sent.
+      if (!URL.canParse(target.url)) return { kind: "not_sent", why: `${connection} has no server address yet: set it in Settings → Connections` };
       if (target.credential) {
         // A credential goes only over https (tests' net policy may allow plain http).
         if (new URL(target.url).protocol !== "https:" && !d.net.allowHttp) return { kind: "not_sent", why: `${connection}'s server is not https, so its credential is not sent` };

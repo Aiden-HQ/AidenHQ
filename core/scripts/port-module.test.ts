@@ -266,6 +266,27 @@ contributes:
     expect(exitCode([r])).toBe(2);
   });
 
+  test("owner review keeps a setting-switched send and a plain owner list", () => {
+    const root = checkout({
+      mailer: `name: mailer
+title: Mailer
+description: Sends mail.
+connections:
+  mail:
+    upstream: { url: https://mcp.mailer.test/mcp, auth: oauth }
+    tools:
+      read: [ look ]
+      destructive: [ send, wipe, tidy ]
+      owner: { send: "\${settings.send_needs_owner}", wipe: owner }
+      unreviewed: [ tidy ]
+      signed: { send: body }
+`,
+    });
+    const r = portModule({ root, module: "mailer" });
+    expect(r.findings.filter((f) => f.level === "unmapped" || f.level === "invalid")).toEqual([]);
+    expect(get(manifestOf(root, "mailer"), "connections", "mail", "tools", "review")).toEqual({ tidy: "none", send: "\${settings.send_needs_owner}", wipe: "owner" });
+  });
+
   test("an unfinished step is refused by the loader with the key and the fix", () => {
     const root = checkout({ steps: "name: steps\ndescription: Steps.\nconnections:\n  svc:\n    url: http://steps-svc:1/mcp\n    tools: { write: [ send ] }\nservices:\n  run:\n    steps-svc: { build: ./s }\n" }, { "steps/s/Dockerfile": "FROM oven/bun:1\n" });
     const r = portModule({ root, module: "steps" });
