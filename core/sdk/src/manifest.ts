@@ -12,6 +12,7 @@ export const DESTRUCTIVE_NAME = /delete|trash|remove|purge/i;
 const name = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/, "use lowercase letters, digits, - and _");
 const text = z.string().min(1);
 const reason = z.string().min(10, "give a reason of at least 10 characters");
+const secretName = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_-]*$/, "a plain secret name: letters, digits, _ and -");
 const settingsRef = z.string().regex(/^\$\{settings\.[A-Za-z0-9_.-]+\}$/);
 
 const validRegex = (source: string): boolean => {
@@ -44,10 +45,14 @@ const Auth = z.union([
   z.strictObject({
     oauth: z.strictObject({
       register: z.enum(["dynamic", "preregistered"]),
-      client: z.strictObject({ id_secret: text, secret_secret: text.optional() }).optional(),
+      // Names of the module's own vault secrets, one plain name each (no path).
+      client: z.strictObject({ id_secret: secretName, secret_secret: secretName.optional() }).optional(),
       scopes: z.strictObject({ always: z.array(z.string()), optional: z.record(z.string(), z.array(z.string())).optional() }),
       resource: z.boolean().optional(),
       device: z.boolean().optional(),
+      // Fixed endpoints for a vendor that publishes no discovery metadata (GitHub's device flow, Google over http);
+      // without them they are discovered from the MCP address (RFC 9728, then RFC 8414).
+      endpoints: z.strictObject({ authorize: z.url({ protocol: /^https$/ }), token: z.url({ protocol: /^https$/ }), device: z.url({ protocol: /^https$/ }).optional() }).optional(),
     }),
   }),
   z.strictObject({ header: text, secret: text, prefix: z.string().optional() }),
@@ -120,6 +125,7 @@ const Connection = z
     for (const t of [...read, ...write]) if (DESTRUCTIVE_NAME.test(t)) fail(["tools"], `tool ${t} looks destructive: tag it under tools.destructive`);
     for (const t of [...write, ...destructive]) if (!Object.hasOwn(c.sends, t)) fail(["sends", t], `add sends.${t}: { signs: <field> } or { none: <why> }`);
     for (const t of Object.keys(c.sends)) if (!write.includes(t) && !destructive.includes(t)) fail(["sends", t], `sends.${t} names a tool that is not a write or destructive tool: remove it`);
+    if (c.health && !read.includes(c.health.tool)) fail(["health", "tool"], `health.tool ${c.health.tool} must be a read tool: the owner's Check runs it`);
   });
 export type Connection = z.infer<typeof Connection>;
 
@@ -127,7 +133,10 @@ const Signin = z.strictObject({
   id: name,
   label: text,
   connection: name,
-  route: z.strictObject({ named_host: z.boolean().optional(), also_loopback: z.boolean().optional(), https_only: z.boolean().optional() }),
+  // `loopback_only`: the vendor's client takes only the loopback address (a Desktop client).
+  route: z.strictObject({ named_host: z.boolean().optional(), also_loopback: z.boolean().optional(), https_only: z.boolean().optional(), loopback_only: z.boolean().optional() }),
+  // The path the vendor returns to, as its client registered it (default `/<id>/callback`; Glean's is `/callback`).
+  callback_path: z.string().regex(/^\/(?!c\/)[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/, "a path like /callback or /<id>/callback, outside /c/").optional(),
   secrets: z.array(text).optional(),
   missing: text,
   stopped: text,
@@ -211,7 +220,9 @@ const Entry = z.looseObject({ id: name });
 // Keys a later phase owns: accepted typed-loose until its owner replaces each with a strict schema.
 const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
 const laterShape = { pages: Later, teammate: Later, sources: Later, subscribes: Later, summon: Later, apps: Later, provides: Later };
-const LATER_KEYS = Object.keys(laterShape);
+// Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
+const portShape = { checks: Later, journeys: Later, services: Later, codehost: Later, isolation: Later };
+const LATER_KEYS = Object.keys({ ...laterShape, ...portShape });
 
 export const Manifest = z.strictObject({
   protocol: z.literal(2, { error: "set protocol: 2 (a legacy module.yaml is not a protocol 2 manifest)" }),
@@ -247,6 +258,7 @@ export const Manifest = z.strictObject({
   group: z.string().optional(),
   sample: z.string().max(400).optional(),
   ...laterShape,
+  ...portShape,
 }).superRefine((m, ctx) => {
   const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
   if (m.kind === "recipe") {
@@ -329,19 +341,19 @@ export const KEY_HOMES: Record<string, Home> = {
   data_version: { to: "migrations: true" },
   optional_secrets: { to: "secrets" },
   validate: { to: "worker hook:validate" },
-  services: { to: "worker (a foreign runtime stays official-only)" },
+  services: { to: "services (a foreign runtime, every tier) or worker code (a Node service)" },
   setup: { to: "connections.<name>.guide" },
   tool_timeout_sec: { to: "connections.<name>.timeout_s" },
   roles: { to: "grants on the module's own tools (phase 5); roles.requests are core" },
   kernel: { to: "core ReviewHook (phase 2)" },
   // Core providers and the dev-fleet ports (phase 2, phase 6), product-only as today.
   providers: { to: "core providers (phase 2)" },
-  codehost: { to: "phase 6 dev-fleet port (product-only)" },
-  check_jobs: { to: "phase 6 dev-fleet port (product-only)" },
-  checks: { to: "phase 6 dev-fleet port (product-only)" },
+  codehost: { to: "codehost (the code host tools phase 3b task 5 grants)" },
+  check_jobs: { to: "checks (the check recipes phase 6's runCheck runs)" },
+  checks: { to: "checks is now the recipe map: a write.filed or task.rubric hook becomes a merge rule or an event routine" },
   jobtools: { to: "phase 6 dev-fleet port (product-only)" },
   engines: { to: "phase 6 harness (product-only)" },
-  isolation: { to: "phase 6 dev-fleet port (product-only)" },
+  isolation: { to: "isolation (the grant ceiling phase 6 reads)" },
   // Retired with the trust model or their consumer.
   jobcaps: { retired: "phase 1 trust model" },
   model_as_caller: { retired: "phase 1 trust model" },
@@ -351,7 +363,7 @@ export const KEY_HOMES: Record<string, Home> = {
   writes: { retired: "write kinds (floor, panel, card, filer, stale, binds): phase 1 Task 8's not-ported list" },
   facts: { retired: "Flow's Stages tab (roadmap R14)" },
   stages: { retired: "Flow's Stages tab (roadmap R14)" },
-  journeys: { retired: "with facts and stages (roadmap R14)" },
+  journeys: { to: "journeys (Flow's typed journey declarations)" },
   privileged: { retired: "product-only host power with no new-core counterpart" },
   board_env: { retired: "product-only board power with no new-core counterpart" },
   generated_secrets: { retired: "no module service to authenticate" },
@@ -372,9 +384,27 @@ function issueMessages(issue: z.core.$ZodIssue): string[] {
   return [`${path}: ${issue.message}`];
 }
 
+/** What the port codemod writes where only a person can decide: a manifest holding it is refused until it is replaced. */
+export const PORT_TODO = "TODO(port):";
+
+function unfinished(v: unknown, path: string[], out: string[], seen: WeakSet<object>): void {
+  if (typeof v === "string") {
+    if (v.startsWith(PORT_TODO)) out.push(`${path.join(".") || "manifest"}: unfinished port step: ${v.slice(PORT_TODO.length).trim()}`);
+    return;
+  }
+  // A YAML alias shares one object between many places: each is walked once, so aliases nested deep cannot multiply the work.
+  if (typeof v !== "object" || v === null || seen.has(v)) return;
+  seen.add(v);
+  if (Array.isArray(v)) v.forEach((x, i) => unfinished(x, [...path, String(i)], out, seen));
+  else for (const [k, x] of Object.entries(v)) unfinished(x, [...path, k], out, seen);
+}
+
 export type ParsedManifest = { ok: true; manifest: Manifest; later: Record<string, unknown> } | { ok: false; errors: string[] };
 
 export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
+  const todo: string[] = [];
+  unfinished(raw, [], todo, new WeakSet());
+  if (todo.length) return { ok: false, errors: todo };
   const parsed = Manifest.safeParse(raw);
   if (!parsed.success) return { ok: false, errors: parsed.error.issues.flatMap(issueMessages) };
   const manifest = parsed.data;

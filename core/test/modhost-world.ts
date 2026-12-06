@@ -25,13 +25,14 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; seed?: Seed; instance?: { agentRules: Record<string, string> } } = {},
+  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
   const w = await world({
     ...(o.attempts ? { attempts: o.attempts } : {}),
     ...(o.executor ? { executor: o.executor } : {}),
+    ...(o.http ? { http: { port: 0 } } : {}),
     modules: {
       dirs: { official: join(fixtures, "official"), ...o.dirs },
       runDir,
@@ -41,6 +42,7 @@ export async function hostWorld(
       ...(o.net ? { net: o.net } : {}),
       ...(o.seed ? { seed: o.seed } : {}),
       ...(o.instance ? { instance: o.instance } : {}),
+      ...(o.board ? { board: o.board } : {}),
       credentials: { headers: async (c) => o.credentials?.[`${c.connection}/${c.account}`] },
     },
   });
