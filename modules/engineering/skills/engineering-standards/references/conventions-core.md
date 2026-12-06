@@ -82,7 +82,7 @@ cite them) for any change under `core/`.
   write handler goes through the SDK's `adapterGuard`, which claims the effect key in the adapter's own ledger before
   the vendor call, so a replay, a duplicate or a restart never calls the vendor twice and a send cut off mid-call stays
   `unknown`. Adapters hold only the public key and their own session; every call carries the adapter's own bearer.
-  Enforced by: `core/test/restart/signed-send.test.ts`.
+  Enforced by: `core/test/restart/signed-send.test.ts`, and each adapter's `test/signed.test.ts` (over its real server).
 - **[R:core.one-executor]** Every vendor write, whatever its origin, is sent by the module host's one executor. It
   re-reads the write row, recomputes its digest, checks a signing tool's field against the signature recorded at
   intent (`core.writes.signed`), then sends exactly the stored request with the row's own connection and account. Once a
@@ -159,7 +159,8 @@ cite them) for any change under `core/`.
   transaction, never the in-memory view. Enforced by: `core/test/flows/settings-revisions.test.ts`,
   `core/test/flows/settings-authority.test.ts`, `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`.
 - **[R:core.sandbox-one-record]** A sandbox's state lives only in `core.sandboxes`. The launcher keeps none: container
-  names and labels (sandbox id and generation) are its only memory, and its run folders hold runner output only. After
+  names and labels (sandbox id and generation) are its only memory, and its run folders hold runner output and an app's
+  secrets only. After
   any restart a sandbox is found by its id, never by a remembered process. Enforced by: `core/test/flows/sandbox-decide.test.ts`,
   `.dependency-cruiser.mjs` (`launcher-standalone`, `sandbox-launcher-protocol-only`).
 - **[R:core.box-token]** A box's one credential is its sandbox token, bound to its sandbox id and generation and

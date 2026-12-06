@@ -1,11 +1,12 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
+import type { AttemptRef, Authority, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { authorize, authorizeAgent, holds, type LimitsOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import type { Executor, ReviewHook, ToolPorts } from "../writes/index.ts";
+import type { Executor, ReviewHook, ToolPorts, ToolResult } from "../writes/index.ts";
+import { appsAccess, type Apps } from "./apps.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
 import { createExecutor } from "./executor.ts";
 import { hostFns, type Credentials } from "./host-api.ts";
@@ -18,10 +19,12 @@ import { loadModules, publishModule, type LoadedModule, type ModuleDirs, type Re
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
 import { signins, type Signin } from "./signin.ts";
+import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
 export { adapterClient, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts } from "./adapter-client.ts";
+export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
 export type { Credential, CredentialStore } from "./credentials.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
@@ -29,12 +32,13 @@ export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { mountSetup } from "./setup.ts";
 export { ceilingOf, seedGrants, WEB_SEARCH, writeHome, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
-export { publishModule, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
+export { publishModule, treeDigest, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
 export { moduleServices } from "./services.ts";
 export { mountSignin, type Signin } from "./signin.ts";
+export { exportTree, MODULE_LIMITS, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
 export { HostRefused, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
@@ -65,6 +69,10 @@ export type ModuleHostOpts = {
   // A module's setting as the install holds it now (a connection's `${settings.x}` address or header is read through it
   // on every call); default: the manifest's declared default. Call `settingsChanged()` after a change.
   settings?: SettingsView;
+  // The instance repo read at a commit (the git cache), for the library's share export; absent, nothing is shared.
+  repos?: RepoTrees;
+  // Marketplace heads for advisories (phase 5's pinned fetch binds it); absent, every marketplace reads as unread.
+  marketplaces?: MarketplaceHeads;
 };
 export type ModuleHost = {
   registry: Registry;
@@ -90,6 +98,10 @@ export type ModuleHost = {
   review(inner: ReviewHook): ReviewHook;
   registerHostFn(name: string, args: z.ZodType, run: (call: LiveCall, args: unknown) => Promise<unknown>, declared: HostFn["declared"]): void;
   registerOpNamespace(prefix: string, rest: z.ZodType): void;
+  // The apps modules declare: their logins, source grants and caller credentials (apps.ts).
+  apps: Apps;
+  // A read as one module's agent outside any attempt, through its grants (a module's `calls.as`, an app's owner).
+  readAs(by: { module: string; agent: string }, c: { connection: string; tool: string; args: unknown }, authority: Authority): Promise<ToolResult | Refusal>;
   stop(): Promise<void>;
 };
 
@@ -100,8 +112,9 @@ const SDK = new URL("../../sdk/src/", import.meta.url);
 // A vault directory of files, one per secret, written in place: containers bind-mount each file, so a rename would
 // leave them holding the old one.
 export function fileVault(dir: string): Vault {
+  const named = (name: string) => /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(name) && !name.split("/").includes("..");
   const path = (name: string) => {
-    if (!/^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(name) || name.split("/").includes("..")) throw new Error(`bad secret name ${name}`);
+    if (!named(name)) throw new Error(`bad secret name ${name}`);
     return join(dir, name);
   };
   return {
@@ -121,6 +134,24 @@ export function fileVault(dir: string): Vault {
     },
     remove(name) {
       rmSync(path(name), { force: true });
+    },
+    list() {
+      // Links are followed as `get` follows them, so every readable value is listed; a folder already open on the
+      // current path (a link loop) is not entered twice.
+      const out: string[] = [];
+      const walk = (rel: string, open: Set<string>) => {
+        const here = realpathSync(join(dir, rel));
+        if (open.has(here)) return;
+        const path = new Set(open).add(here);
+        for (const e of readdirSync(join(dir, rel))) {
+          const name = rel ? `${rel}/${e}` : e;
+          const st = statSync(join(dir, name), { throwIfNoEntry: false });
+          if (st?.isDirectory()) walk(name, path);
+          else if (st?.isFile() && named(name)) out.push(name);
+        }
+      };
+      if (existsSync(dir)) walk("", new Set());
+      return out.sort();
     },
   };
 }
@@ -155,6 +186,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   })();
   const { lib, sdk } = await buildLib(o.runDir);
   const db = modDb({ databaseUrl: o.databaseUrl, admin: o.admin, store, ws: o.ws, vault: o.vault });
+  const apps = appsAccess({ store, admin: o.admin, ws: o.ws, vault: o.vault });
   const decl = { seed: o.seed ?? writeHome, ...(o.instance ? { instance: o.instance } : {}), timezone: o.timezone ?? "UTC", now: o.now ?? (() => new Date()) };
   // Until phase 5 holds live rows, a module's setting is its declared default.
   const declared: SettingsView = {
@@ -169,8 +201,13 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     bundles: { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname },
     sandbox,
     decl,
-    prepare: (m) => db.provision(m),
+    prepare: async (m) => {
+      const r = await db.provision(m);
+      if ("ok" in r) await apps.provision(m.name);
+      return r;
+    },
   });
+  await apps.reconcile();
   modules = registry.modules;
   // Each loaded module's skills loaded at its publish, so the whole index builds.
   const skillIndex = () => loadSkills([...registry.modules.values()].map((m) => ({ module: m.name, dir: m.dir })));
@@ -185,6 +222,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if ("ok" in r) {
         registry.modules.set(m.name, m);
         skills = skillIndex();
+        await apps.provision(m.name);
+        await apps.reconcile();
       }
       return r;
     });
@@ -199,6 +238,15 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // Module code calling a connection's tool: as the attempt the call carries, through `authorize`; with none, as the
   // module's `calls.as` agent. Reads run at once; a write from module code inside an attempt lands with the write arms
   // effect (phase 4), and outside one it is a returned call effect (phase 4), never an inline send.
+  const readAs = async (by: { module: string; agent: string }, c: { connection: string; tool: string; args: unknown }, authority: Authority, parent?: LiveCall): Promise<ToolResult | Refusal> => {
+    const v = await store.tx(async (tx) => authorizeAgent(tx, o.ws, by, c, authority, await o.limits(tx, o.ws)));
+    if (v.kind === "refused") return v;
+    if (v.access !== "read") return { kind: "refused", code: "returned_effect", why: "outside an attempt a module files writes as returned call effects, never inline" };
+    const r = await toolHost.readFor(undefined, c, parent);
+    // A grant revoked or an agent disabled while the read ran withholds its data.
+    const after = await store.tx(async (tx) => authorizeAgent(tx, o.ws, by, c, authority, await o.limits(tx, o.ws)));
+    return after.kind === "refused" ? after : r;
+  };
   const callTool = async (call: LiveCall, c: { connection: string; tool: string; args: unknown }): Promise<unknown> => {
     const ref = call.ref;
     if (ref) {
@@ -211,13 +259,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     }
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
-    const v = await store.tx(async (tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", await o.limits(tx, o.ws)));
-    if (v.kind === "refused") return v;
-    if (v.access !== "read") return { kind: "refused", code: "returned_effect", why: "outside an attempt a module files writes as returned call effects, never inline" };
-    const r = await toolHost.readFor(undefined, c, call);
-    // A grant revoked or an agent disabled while the read ran withholds its data.
-    const after = await store.tx(async (tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", await o.limits(tx, o.ws)));
-    return after.kind === "refused" ? after : r;
+    return readAs({ module: call.module.name, agent: as }, c, "external", call);
   };
 
   const notify = async (ref: AttemptRef, n: { text: string; urgency: "low" | "normal" | "high"; module: string }) => {
@@ -247,6 +289,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     notify,
     callTool,
   })) fns.set(k, f);
+  for (const [k, f] of shareFns({ store, ws: o.ws, vault: o.vault, ...(o.repos ? { repos: o.repos } : {}), ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}) })) fns.set(k, f);
   for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl })) fns.set(k, f);
   // The entries other modules contribute to one of the calling module's own points.
   fns.set("points.read", {
@@ -336,6 +379,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if (fns.has(name)) throw new Error(`host function ${name} is already registered`);
       fns.set(name, { args, declared, run });
     },
+    apps,
+    readAs: (by, c, authority) => readAs(by, c, authority),
     registerOpNamespace(prefix, rest) {
       if (ops.has(prefix)) throw new Error(`op namespace ${prefix} is already registered`);
       ops.set(prefix, rest);

@@ -1,0 +1,13 @@
+{
+  "connection": "clickhouse",
+  "unverified": "owner or Polygon IT: a ClickHouse Cloud test account",
+  "source": "built from modules/clickhouse/module.yaml tags; replace with a real tools/list capture",
+  "tools": [
+    {"name":"get_organizations","inputSchema":{"type":"object"}},
+    {"name":"get_services_list","inputSchema":{"type":"object"}},
+    {"name":"get_service_details","inputSchema":{"type":"object"}},
+    {"name":"list_databases","inputSchema":{"type":"object"}},
+    {"name":"list_tables","inputSchema":{"type":"object"}},
+    {"name":"run_select_query","inputSchema":{"type":"object"}}
+  ]
+}
