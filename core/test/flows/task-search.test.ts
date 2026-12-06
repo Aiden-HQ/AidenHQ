@@ -188,12 +188,16 @@ test("an embedding whose cost is unknown keeps its estimate; one never sent cost
 });
 
 test("a second indexer never erases the vector the first one stored", async () => {
-  const s = await setup();
+  const s = await setup({ embeddings: false });
   await s.task("Invoice reconciliation");
+  await s.indexer.pass();
+  const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: s.fake.url })], active: () => undefined, log: () => undefined });
+  closers.push(() => models.close());
+  const ports: SearchPorts = { model: EMBEDDING_MODEL, billing: w.core.billing, embed: (texts, x) => models.embed(texts, x) };
   const entered = Promise.withResolvers<void>();
   const go = Promise.withResolvers<void>();
   const slow: SearchPorts = {
-    ...s.ports,
+    ...ports,
     billing: {
       ...w.core.billing,
       reserveKeyed: async (tx, ws, o) => {
@@ -203,14 +207,16 @@ test("a second indexer never erases the vector the first one stored", async () =
       },
     },
   };
-  const other = startSearchIndexer(w.core.store, slow, { backstopMs: 3_600_000 });
-  closers.push(() => other.close());
-  const behind = other.pass();
+  // Each indexer starts a pass at once: the slow one has picked the stale row and waits to reserve it.
+  const behind = startSearchIndexer(w.core.store, slow, { backstopMs: 3_600_000 });
+  closers.push(() => behind.close());
   await entered.promise;
-  await s.indexer.pass();
+  const first = startSearchIndexer(w.core.store, ports, { backstopMs: 3_600_000 });
+  closers.push(() => first.close());
+  await first.pass();
   expect((await w.q("select embedding is not null as has from core.task_search"))[0]).toEqual({ has: true });
   go.resolve();
-  await behind;
+  await behind.pass();
   expect((await w.q("select embedding is not null as has from core.task_search"))[0]).toEqual({ has: true });
   expect(s.fake.requests).toHaveLength(1);
 });

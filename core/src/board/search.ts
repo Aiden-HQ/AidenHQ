@@ -192,9 +192,9 @@ async function embedOnce(embed: NonNullable<SearchPorts["embed"]>, text: string,
   }
 }
 // A call that may have reached the vendor and failed keeps its reservation: the reconciler settles it at the estimate.
-async function settle(tx: Tx, p: SearchPorts, ws: WorkspaceId, key: string, r: Tried): Promise<void> {
-  if (r.out) await p.billing.settleKeyed(tx, ws, key, r.out.receipt);
-  else if (r.unsent) await p.billing.settleKeyed(tx, ws, key, zero(p.model));
+async function settle(tx: Tx, p: SearchPorts, at: { ws: WorkspaceId; key: string }, r: Tried): Promise<void> {
+  if (r.out) await p.billing.settleKeyed(tx, at.ws, at.key, r.out.receipt);
+  else if (r.unsent) await p.billing.settleKeyed(tx, at.ws, at.key, zero(p.model));
 }
 
 // Embeds rows whose text changed. The reservation commits before the provider is called and the vector lands with the
@@ -227,7 +227,7 @@ async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId): Promise
     const r = await embedOnce(embed, text, key);
     const v = r.out?.vectors[0];
     await store.tx(async (tx) => {
-      await settle(tx, p, ws, key, r);
+      await settle(tx, p, { ws, key }, r);
       await mark(tx, v?.length === DIMENSIONS ? v : null);
     });
   }
@@ -335,7 +335,7 @@ export async function queryVector(store: Store, p: SearchPorts, ws: WorkspaceId,
   const held = await store.tx((tx) => p.billing.reserveKeyed(tx, ws, { key, component: "search", estimateUsd: estimateUsd(text) }));
   if (refused(held) || !held.fresh) return null;
   const r = await embedOnce(p.embed, text, key);
-  await store.tx((tx) => settle(tx, p, ws, key, r));
+  await store.tx((tx) => settle(tx, p, { ws, key }, r));
   const v = r.out?.vectors[0];
   return v?.length === DIMENSIONS ? v : null;
 }

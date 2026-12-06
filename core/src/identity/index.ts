@@ -8,7 +8,7 @@ import { agentTokens, type AgentTokenClaims } from "./tokens.ts";
 
 export type Session = { user: UserId; workspace: WorkspaceId; role: "owner" | "member" };
 export type Identity = ReturnType<typeof createIdentity>;
-export type SignInBody = { email: string; password: string } & ({ totp: string } | { backupCode: string });
+type SignInBody = { email: string; password: string } & ({ totp: string } | { backupCode: string });
 
 const PAIR_MS = 10 * 60_000;
 // Failed sign-ins and enrolments per email before further tries are refused unchecked, within the window.

@@ -29,10 +29,10 @@ export function boardEventOf(kind: string, task?: string | null, chatTasks?: Rea
 
 type Sink = { send(chunk: string): void; end(): void };
 // Asked before each ping: false (the session was revoked or expired) ends the stream.
-export type Alive = () => Promise<boolean>;
+type Alive = () => Promise<boolean>;
 type Hub = {
   stream(req: Request, ws: WorkspaceId, alive: Alive, lastId?: bigint): Response;
-  taskStream(req: Request, ws: WorkspaceId, task: TaskId, bus: StreamBus, alive: Alive): Response;
+  taskStream(req: Request, ws: WorkspaceId, task: TaskId, live: { bus: StreamBus; alive: Alive }): Response;
   ready: Promise<void>;
   close(): Promise<void>;
 };
@@ -45,7 +45,8 @@ const frame = (event: string, data: unknown, id?: bigint) => `${id === undefined
 const HEADERS = { "content-type": "text/event-stream", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" };
 const Pos = z.coerce.bigint();
 
-function sse(req: Request, open: (sink: Sink) => (() => void) | Promise<() => void>, pingMs: number, track: (s: Sink) => () => void, alive: Alive): Response {
+function sse(req: Request, open: (sink: Sink) => (() => void) | Promise<() => void>, o: { pingMs: number; track: (s: Sink) => () => void; alive: Alive }): Response {
+  const { pingMs, track, alive } = o;
   let release: (() => void) | undefined;
   let done = false;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -192,9 +193,9 @@ export function startHub(store: Store, o: { pingMs?: number } = {}): Hub {
 
   return {
     ready: listening.then(() => undefined),
-    stream: (req, ws, alive, lastId) => sse(req, (sink) => join(ws, sink, lastId), pingMs, track, alive),
-    taskStream: (req, ws, task, bus, alive) =>
-      sse(req, (sink) => bus.subscribe(ws, task, (e) => sink.send("done" in e ? frame("done", { attempt: e.attempt }) : frame("delta", { attempt: e.attempt, delta: e.delta }))), pingMs, track, alive),
+    stream: (req, ws, alive, lastId) => sse(req, (sink) => join(ws, sink, lastId), { pingMs, track, alive }),
+    taskStream: (req, ws, task, { bus, alive }) =>
+      sse(req, (sink) => bus.subscribe(ws, task, (e) => sink.send("done" in e ? frame("done", { attempt: e.attempt }) : frame("delta", { attempt: e.attempt, delta: e.delta }))), { pingMs, track, alive }),
     async close() {
       for (const s of [...all]) s.end();
       rooms.clear();
@@ -225,7 +226,7 @@ export function sseRoutes(store: Store, hub: Hub, bus: StreamBus, identity: Pick
         const task = TaskId.safeParse(ctx.params.id);
         const found = task.success && (await store.pool.query("select 1 from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, task.data])).rowCount;
         if (!task.success || !found) return Response.json({ code: "not_found", why: "no such task" }, { status: 404 });
-        return hub.taskStream(req, ctx.ws, task.data, bus, aliveFor(req, ctx.ws));
+        return hub.taskStream(req, ctx.ws, task.data, { bus, alive: aliveFor(req, ctx.ws) });
       },
     },
   ];
