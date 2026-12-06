@@ -1,0 +1,358 @@
+import { afterEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { laneOf, type SourcesPort } from "../../src/board/index.ts";
+import { prune } from "../../src/events/index.ts";
+import { AgentId, UserId, type TaskId } from "../../src/kinds/index.ts";
+import { close, createTask, type AttemptCtx } from "../../src/work/index.ts";
+import type { Executor, ReviewHook } from "../../src/writes/index.ts";
+import { boardWorld, type BoardWorld } from "../board-fixture.ts";
+import { until } from "../until.ts";
+
+let w: BoardWorld | undefined;
+const gates: (() => void)[] = [];
+afterEach(async () => {
+  for (const g of gates.splice(0)) g();
+  await w?.close();
+  w = undefined;
+});
+const open = async (o: Parameters<typeof boardWorld>[0] = {}) => (w = await boardWorld(o));
+const gate = () => {
+  const g = Promise.withResolvers<void>();
+  gates.push(g.resolve);
+  return g;
+};
+const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
+
+// A destructive tool that the reviewer escalates: its pending decision is an owner card.
+async function cardWorld(extra: { execute?: Executor["execute"]; ports?: Parameters<typeof boardWorld>[0] extends infer T ? (T extends { ports?: infer P } ? P : never) : never } = {}) {
+  const calls: unknown[] = [];
+  const executor: Executor = { execute: extra.execute ?? (async (c) => (calls.push(c.args), { outcome: "delivered", result: { id: "m1" } })) };
+  const review: ReviewHook = async () => ({ decision: "escalate", reason: "deletes data" });
+  const x = await open({ executor, review, ...(extra.ports ? { ports: extra.ports } : {}) });
+  const agent = await x.agent("mailer");
+  await x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'destructive')", [x.ws]);
+  await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [x.ws, agent]);
+  x.bodies.set(agent, async (a: AttemptCtx) => {
+    await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello" } });
+    return {};
+  });
+  const task = await x.task(agent, { title: "Send the note" });
+  const decision = await until("a pending decision", async () => (await x.q("select * from core.decisions where task_id = $1", [task]))[0]);
+  return { x, agent, task, decision, calls };
+}
+
+test("laneOf covers the five lanes, and a wait on another agent is blocked, not the owner's", () => {
+  const open = { status: "open" as const, needsOwner: false };
+  expect(laneOf(open, { owed: true }, { state: "running" }, 0)).toBe("working");
+  expect(laneOf({ status: "waiting_owner", needsOwner: true }, null, { state: "running" }, 0)).toBe("needs_you");
+  expect(laneOf({ status: "waiting_owner", needsOwner: false }, null, { state: "running" }, 0)).toBe("blocked");
+  expect(laneOf(open, null, null, 2)).toBe("blocked");
+  expect(laneOf(open, { owed: true }, null, 0)).toBe("queued");
+  expect(laneOf({ status: "done", needsOwner: false }, null, null, 0)).toBe("done_today");
+});
+
+test("needs you holds asks, cards, people waiting and failed work, newest first, snoozes excluded", async () => {
+  const { x, task: cardTask } = await cardWorld();
+  const scout = await x.agent("scout");
+  // The owner's other agent-asks: one waits on the owner, one on another agent (never the owner's).
+  const ask = await x.tx((t) => createTask(t, { title: "Which vendor?", assignee: { agent: scout }, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r1", wait: "o:reply:q", requester: { kind: "owner" } } }));
+  await x.tx((t) => createTask(t, { title: "Child waits on parent", assignee: { agent: scout }, parent: ask, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r2", wait: "o:reply:p", requester: { kind: "agent", agent: scout, task: ask } } }));
+  const people = await x.call("POST", "/api/tasks", { input: { title: "Reply to Dana", assignee: "me", labels: ["needs-response"] } });
+  const waitingOn = await x.call("POST", "/api/tasks", { input: { title: "Legal review", assignee: "me", labels: ["waiting-on"] } });
+  expect([people.status, waitingOn.status]).toEqual([200, 200]);
+  // Failed work on an owner-created task.
+  const broken = await x.agent("broken");
+  x.bodies.set(broken, async () => Promise.reject(new Error("boom")));
+  const failedTask = await x.task(broken, { title: "Doomed" });
+  await until("failed work", async () => (await x.pending(broken, failedTask))?.failed_rev !== null && (await x.pending(broken, failedTask))?.live_run === null);
+
+  const home = await x.call("GET", "/api/home");
+  expect(home.status).toBe(200);
+  const rows = z.object({ needs: z.object({ total: z.number(), rows: z.array(z.object({ kind: z.string(), task: z.object({ id: z.string() }).nullable() })) }) }).parse(home.body).needs;
+  expect(new Set(rows.rows.map((r) => r.kind))).toEqual(new Set(["answer", "approval", "open", "failed"]));
+  expect(rows.total).toBe(4);
+  // Newest first: the failed task's attempt ended last, the ask was filed before the owner's own task and the card.
+  const order = rows.rows.map((r) => r.kind);
+  expect(order[0]).toBe("failed");
+  expect(order.indexOf("open")).toBeLessThan(order.indexOf("answer"));
+  expect(rows.rows.find((r) => r.kind === "answer")?.task?.id).toBe(ask);
+  expect(rows.rows.some((r) => r.task?.id === cardTask && r.kind !== "approval")).toBe(false);
+  expect(home.body).toMatchObject({ waiting: { total: 1 }, greeting: { needs: 4 } });
+
+  // A snooze hides one row until its time.
+  await x.q("insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, now() + interval '1 hour')", [x.ws, x.ownerId, `task:${ask}`]);
+  const after = await x.call("GET", "/api/home");
+  expect(after.body).toMatchObject({ needs: { total: 3 } });
+});
+
+test("since clamps to retention", async () => {
+  const x = await open();
+  const agent = await x.agent("scout");
+  const t = await x.task(agent);
+  await x.tx((c) => close(c, t, "done", x.owner));
+  const fresh = await x.call("GET", "/api/home");
+  expect(fresh.body).toMatchObject({ since: { clamped: false, total: 1, items: [{ kind: "done" }] } });
+  // The user has seen everything: nothing new, still not clamped.
+  const head = (await x.q("select position from events.heads where workspace_id = $1", [x.ws]))[0].position;
+  await x.q("insert into core.user_seen (workspace_id, user_id, position) values ($1, $2, $3)", [x.ws, x.ownerId, head]);
+  expect((await x.call("GET", "/api/home")).body).toMatchObject({ since: { clamped: false, total: 0, items: [] } });
+  // Every event in the window is pruned: a seen position below the watermark is clamped and claims no count of zero.
+  await x.q("delete from core.user_seen");
+  expect(await prune(x.core.store, x.ws, new Date(Date.now() + 60_000))).toBeGreaterThan(0);
+  const clamped = await x.call("GET", "/api/home");
+  expect(clamped.body).toMatchObject({ since: { clamped: true, total: null, items: [], from: String(head) } });
+});
+
+test("delegated lanes, one fixture per lane", async () => {
+  const x = await open();
+  const worker = await x.agent("worker");
+  const asker = await x.agent("asker");
+  const parent = await x.agent("parent");
+  const kid = await x.agent("kid");
+  const later = await x.agent("later");
+  const finisher = await x.agent("finisher");
+  const g = gate();
+  x.bodies.set(worker, async () => (await g.promise, {}));
+  const working = await x.task(worker, { title: "working" });
+  await until("a running attempt", async () => (await x.attempts(working)).find((a) => a.state === "running"));
+  const needsYou = await x.tx((t) => createTask(t, { title: "needs", assignee: { agent: asker }, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r1", wait: "o:reply:q", requester: { kind: "owner" } } }));
+  const blocked = await x.task(parent, { title: "blocked" });
+  await x.settled(blocked);
+  await x.task(kid, { title: "child", parent: blocked });
+  const queued = await x.tx((t) => createTask(t, { title: "queued", assignee: { agent: later }, by: x.owner, authority: "owner", due: new Date(Date.now() + 3_600_000) }));
+  const finished = await x.task(finisher, { title: "finished" });
+  await x.settled(finished);
+  await x.tx((c) => close(c, finished, "done", x.owner));
+
+  const board = z.object({ work: z.array(z.object({ id: z.string(), lane: z.string(), failed: z.boolean() })) }).parse((await x.call("GET", "/api/board")).body);
+  const laneOfTask = (id: TaskId) => board.work.find((c) => c.id === id)?.lane;
+  expect([working, needsYou, blocked, queued, finished].map(laneOfTask)).toEqual(["working", "needs_you", "blocked", "queued", "done_today"]);
+});
+
+test("assign stops the previous run and the new agent gets the note", async () => {
+  const x = await open();
+  const a = await x.agent("first");
+  const b = await x.agent("second");
+  const g = gate();
+  x.bodies.set(a, async () => (await g.promise, {}));
+  const t = await x.task(a, { title: "Pick a colour" });
+  await until("the first agent running", async () => (await x.attempts(t)).find((r) => r.state === "running"));
+  const res = await x.call("POST", "/api/tasks/:id/assign", { params: { id: t }, input: { to: b, note: "use the blue one" } });
+  expect(res.status).toBe(200);
+  expect((await x.attempts(t)).find((r) => r.agent_id === a)?.state).toBe("superseded");
+  const bodies = (agent: AgentId) => x.q("select body from core.inputs where task_id = $1 and agent_id = $2 order by revision", [t, agent]);
+  expect((await bodies(b)).map((r) => r.body.kind)).toEqual(["assigned", "comment"]);
+  expect((await bodies(b))[1].body.body).toBe("use the blue one");
+  expect(await bodies(a)).toHaveLength(1);
+  await until("the new agent to run", async () => x.calls.get(b));
+});
+
+test("stale base reaches the web with subject, value and rev", async () => {
+  const x = await open();
+  const save = (value: number) => x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "spend_day_usd" }, value, base: 0 }] } });
+  expect(await save(70)).toMatchObject({ status: 200, body: { rev: { "setting:spend_day_usd": 1 } } });
+  const second = await save(90);
+  expect(second.status).toBe(409);
+  expect(second.body).toMatchObject({ code: "stale_base", subject: "setting:spend_day_usd", value: 70, rev: 1 });
+  // A missing value is refused, never read as a reset.
+  await expect(x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "spend_day_usd" }, base: 1 }] } })).rejects.toThrow();
+});
+
+test("settings: read, undo and history, and a page may touch only its own keys", async () => {
+  const x = await open({ ports: { pages: { keysOf: (_ws, page) => (page === "costs" ? ["spend_day_usd"] : undefined) } } });
+  const saved = await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "spend_day_usd" }, value: 80, base: 0 }] } });
+  const read = await x.call("GET", "/api/settings", { input: { scope: "core" } });
+  expect(read.body).toMatchObject({ rows: expect.arrayContaining([expect.objectContaining({ key: "setting:spend_day_usd", value: 80, rev: 1, overridden: true, active: true })]), revisions: [{ via: "board", by: { name: "You" } }] });
+  const revision = z.object({ revision: z.string() }).parse(saved.body).revision;
+  expect((await x.call("POST", "/api/settings/undo", { input: { revision } })).status).toBe(200);
+  expect((await x.call("POST", "/api/settings/undo", { input: { revision } })).status).toBe(409);
+  const hist = await x.call("GET", "/api/settings/revisions", { input: { subject: "setting:spend_day_usd" } });
+  expect(z.object({ revisions: z.array(z.object({ undoes: z.string().nullable() })) }).parse(hist.body).revisions.map((r) => r.undoes !== null)).toEqual([true, false]);
+  const outside = await x.call("POST", "/api/settings", { input: { page: "costs", changes: [{ subject: { kind: "setting", key: "task_usd" }, value: 5, base: 0 }] } });
+  expect(outside).toMatchObject({ status: 422, body: { code: "outside_page" } });
+  expect((await x.call("POST", "/api/settings", { input: { page: "nope", changes: [{ subject: { kind: "setting", key: "task_usd" }, value: 5, base: 0 }] } })).body).toMatchObject({ code: "unknown_page" });
+});
+
+test("Run now is idempotent per click", async () => {
+  const x = await open();
+  const agent = await x.agent("reporter");
+  const template = await x.task(agent, { title: "Daily report" });
+  await x.settled(template);
+  const rec = await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "0 9 * * *", tz: "UTC" } });
+  const schedule = z.object({ schedule: z.string() }).parse(rec.body).schedule;
+  const run = (request: string) => x.call("POST", "/api/schedules/:id/run", { params: { id: schedule }, input: { request } });
+  const click = randomUUID();
+  const first = z.object({ task: z.string() }).parse((await run(click)).body).task;
+  expect(z.object({ task: z.string() }).parse((await run(click)).body).task).toBe(first);
+  expect(await x.q("select 1 from core.tasks where title = 'Daily report' and id <> $1", [template])).toHaveLength(1);
+  expect(await x.q("select 1 from core.inputs where task_id = $1", [first])).toHaveLength(1);
+  const second = z.object({ task: z.string() }).parse((await run(randomUUID())).body).task;
+  expect(second).not.toBe(first);
+  expect(await x.q("select 1 from core.inputs where task_id = $1", [second])).toHaveLength(1);
+  expect(await x.q("select 1 from core.tasks where title = 'Daily report'")).toHaveLength(3);
+  expect((await run(randomUUID())).status).toBe(200);
+  expect((await x.call("POST", "/api/schedules/:id/run", { params: { id: randomUUID() }, input: { request: randomUUID() } })).status).toBe(404);
+});
+
+// A fake of phase 4's source functions: dispositions held in memory, behaving as Q5 and Q6 describe.
+function fakeSources() {
+  const log: string[] = [];
+  const hits: Awaited<ReturnType<SourcesPort["whyNot"]>> = [{ outcome: "poison", at: new Date().toISOString(), scope: null, subscription: "sub-1", position: "7", detail: "handler threw", resolved: false }];
+  const port: SourcesPort = {
+    async whyNot() {
+      return hits;
+    },
+    async resync(_tx, _ws, target) {
+      log.push(`resync:${JSON.stringify(target)}`);
+      return undefined;
+    },
+    async replay(_tx, _ws, sub, position) {
+      log.push(`replay:${sub}:${position}`);
+      hits.push({ outcome: "replayed", at: new Date().toISOString(), scope: null, subscription: sub, position: String(position), detail: null, resolved: true });
+      return undefined;
+    },
+  };
+  return { port, log, hits };
+}
+
+test("a poisoned event replays from the Board", async () => {
+  const s = fakeSources();
+  const x = await open({ ports: { sources: s.port } });
+  const why = await x.call("GET", "/api/why", { input: { q: "handler" } });
+  const poison = z.object({ hits: z.array(z.object({ outcome: z.string(), subscription: z.string().nullable(), position: z.string().nullable() })) }).parse(why.body).hits.find((h) => h.outcome === "poison");
+  expect(poison).toMatchObject({ subscription: "sub-1", position: "7" });
+  const res = await x.call("POST", "/api/subscriptions/:id/replay", { params: { id: "sub-1" }, input: { position: "7" } });
+  expect(res.status).toBe(200);
+  expect(s.log).toEqual(["replay:sub-1:7"]);
+  expect((await x.call("GET", "/api/why", { input: { q: "handler" } })).body).toMatchObject({ hits: expect.arrayContaining([expect.objectContaining({ outcome: "replayed", resolved: true })]) });
+  expect((await x.call("POST", "/api/subscriptions/:id/replay", { params: { id: "sub-1" }, input: { position: "7" }, user: null })).status).toBe(403);
+});
+
+test("a subscription past retention resyncs from the Board", async () => {
+  const s = fakeSources();
+  const x = await open({ ports: { sources: s.port } });
+  const agent = await x.agent("watcher");
+  await x.tx((c) => createTask(c, { title: "t", assignee: { agent }, by: x.owner, authority: "owner" }));
+  const sub = (await x.q("insert into core.subscriptions (workspace_id, agent_id, kinds, position) values ($1, $2, '{task.*}', 0) returning id", [x.ws, agent]))[0].id;
+  await prune(x.core.store, x.ws, new Date(Date.now() + 60_000));
+  const attention = z.object({ attention: z.object({ behind: z.array(z.object({ id: z.string(), agent: z.object({ key: z.string(), name: z.string() }) })) }) }).parse((await x.call("GET", "/api/agents")).body).attention;
+  expect(attention.behind).toEqual([expect.objectContaining({ id: sub, agent: { key: "watcher", name: "watcher" } })]);
+  expect((await x.call("POST", "/api/subscriptions/:id/resync", { params: { id: sub } })).status).toBe(200);
+  expect((await x.call("POST", "/api/sources/:scope/resync", { params: { scope: "gmail:me" } })).status).toBe(200);
+  expect(s.log).toEqual([`resync:{"subscription":"${sub}"}`, `resync:{"scope":"gmail:me"}`]);
+});
+
+test("without the sources port the routes refuse rather than guess", async () => {
+  const x = await open();
+  expect((await x.call("GET", "/api/why", { input: { q: "x" } })).body).toMatchObject({ code: "not_wired" });
+});
+
+test("the owner decides a card and resolves an unknown delivery from the Board", async () => {
+  const { x, task, decision, calls } = await cardWorld();
+  const list = await x.call("GET", "/api/writes", { input: { pending: "true" } });
+  expect(list.body).toMatchObject({ rows: [{ connection: "chat", tool: "send", state: "awaiting_decision", decision: { id: decision.id, state: "pending" }, decidedBy: null }] });
+  const wrong = await x.call("POST", "/api/decisions/:id/decide", { params: { id: decision.id }, input: { digest: "not-it", decision: "approve" } });
+  expect(wrong).toMatchObject({ status: 422, body: { code: "digest_mismatch" } });
+  const right = await x.call("POST", "/api/decisions/:id/decide", { params: { id: decision.id }, input: { digest: decision.digest, decision: "approve" } });
+  expect(right).toMatchObject({ status: 200, body: { id: decision.id, state: "approved" } });
+  await until("the write to land", async () => (await x.q("select 1 from core.writes where task_id = $1 and state = 'delivered'", [task]))[0]);
+  expect(calls).toHaveLength(1);
+  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
+  const why = await x.call("GET", "/api/writes/:id", { params: { id: write } });
+  expect(why.body).toMatchObject({ decider: { kind: "owner" }, review: { note: "deletes data" }, request: { connection: "chat", tool: "send", args: { untrusted: false } } });
+  expect((await x.call("POST", "/api/decisions/:id/decide", { params: { id: decision.id }, input: { digest: decision.digest, decision: "approve" } })).body).toMatchObject({ code: "not_pending" });
+  expect((await x.call("POST", "/api/writes/:id/resolve", { params: { id: write }, input: { outcome: "failed" } })).body).toMatchObject({ code: "not_unknown" });
+});
+
+test("task mutations: create, comment, close, reopen, attach, retry, chat; only the owner", async () => {
+  const x = await open();
+  const agent = await x.agent("helper");
+  const created = await x.call("POST", "/api/tasks", { input: { title: "Plan the offsite", assignee: agent, labels: ["trip"], priority: "high" } });
+  const id = z.object({ id: z.string(), identifier: z.string() }).parse(created.body);
+  expect(id.identifier).toMatch(/^T-\d+$/);
+  const mine = z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title: "Book flights", assignee: "me", planOn: "2020-01-01" } })).body).id;
+  const board = await x.call("GET", "/api/board");
+  expect(board.body).toMatchObject({ buckets: { today: [{ id: mine, scheduled: { date: "2020-01-01" } }] } });
+  expect((await x.call("POST", "/api/tasks", { input: { title: "x", assignee: randomUUID() } })).body).toMatchObject({ code: "unknown_agent" });
+
+  expect((await x.call("POST", "/api/tasks/:id/comments", { params: { id: id.id }, input: { body: "Start with venues" } })).status).toBe(200);
+  const file = Buffer.from("hello").toString("base64");
+  const att = z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks/:id/attachments", { params: { id: id.id }, input: { name: "a.txt", mime: "text/plain", data: file } })).body);
+  const raw = x.routes.find((r) => "raw" in r && r.path === "/api/tasks/:id/attachments/:file");
+  const dl = await (raw && "raw" in raw ? raw.raw(new Request("http://t/"), { ws: x.ws, user: x.ownerId, via: "board", params: { id: id.id, file: att.id }, req: new Request("http://t/") }) : Promise.reject(new Error("no download route")));
+  expect([dl.status, await dl.text(), dl.headers.get("content-disposition")?.startsWith("attachment")]).toEqual([200, "hello", true]);
+  const issue = await x.call("GET", "/api/tasks/:id", { params: { id: id.id } });
+  expect(issue.body).toMatchObject({ labels: [{ name: "trip" }], priority: "high", comments: [{ body: "Start with venues", author: { kind: "me" }, untrusted: false }], files: [{ name: "a.txt", size: 5 }] });
+
+  await x.settled(id.id as TaskId);
+  expect((await x.call("POST", "/api/tasks/:id/close", { params: { id: id.id }, input: { as: "done" } })).status).toBe(200);
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: id.id } })).body).toMatchObject({ status: "done" });
+  expect((await x.call("POST", "/api/tasks/:id/reopen", { params: { id: id.id } })).status).toBe(200);
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: id.id } })).body).toMatchObject({ status: "open" });
+  expect((await x.call("POST", "/api/tasks/:id/retry", { params: { id: id.id } })).body).toMatchObject({ code: "not_failed" });
+  // Assigning an owner task to an agent and back keeps the bucket rule.
+  expect((await x.call("POST", "/api/tasks/:id/assign", { params: { id: mine }, input: { to: agent } })).status).toBe(200);
+  expect((await x.call("POST", "/api/tasks/:id/assign", { params: { id: mine }, input: { to: "me" } })).status).toBe(200);
+
+  // Retry: failed work on a task the owner made.
+  const broken = await x.agent("broken");
+  x.bodies.set(broken, async () => Promise.reject(new Error("boom")));
+  const failed = await x.task(broken, { title: "Doomed" });
+  await until("failed work", async () => (await x.pending(broken, failed))?.failed_rev !== null && (await x.pending(broken, failed))?.live_run === null);
+  expect((await x.call("POST", "/api/tasks/:id/retry", { params: { id: failed } })).status).toBe(200);
+
+  // Chat: the owner's comment on the agent's chat task; none yet means a clear refusal.
+  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } })).body).toMatchObject({ code: "no_chat" });
+  await x.q("update core.agents set chat_task = $2 where id = $1", [agent, id.id]);
+  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } })).status).toBe(200);
+  expect((await x.call("GET", "/api/agents/:key/chats", { params: { key: "helper" } })).body).toMatchObject({ current: id.id, earlier: [] });
+
+  // Every mutation is the owner's.
+  const member = (await x.q("insert into core.users (workspace_id, email, name, role) values ($1, 'm@x.test', 'M', 'member') returning id", [x.ws]))[0].id;
+  for (const user of [null, member]) {
+    const r = await x.call("POST", "/api/tasks", { input: { title: "nope", assignee: "me" }, user: user === null ? null : UserId.parse(user) });
+    expect(r).toMatchObject({ status: 403, body: { code: "not_owner" } });
+  }
+});
+
+test("every route's output parses with its contract", async () => {
+  const { x, task } = await cardWorld();
+  const comment = await x.call("POST", "/api/tasks/:id/comments", { params: { id: task }, input: { body: "ping" } });
+  expect(comment.status).toBe(200);
+  expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: task }, input: { cron: "0 8 * * *", tz: "UTC" } })).status).toBe(200);
+  const attempt = (await x.q("select id from core.attempts where task_id = $1", [task]))[0].id;
+  await x.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, model, tokens) values ($1, $2, 'k1', 'model:1', 'settled', 0.25, 'm/one', '{\"input\":10,\"cached\":2,\"output\":5}')", [x.ws, attempt]);
+  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
+  await x.q("insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, 'f', 'text/plain', 'x', 'h')", [x.ws, task]);
+
+  // Every GET route, with its seed; the guard below fails when a GET route has no row here.
+  const table: [string, { input?: unknown; params?: Record<string, string> }][] = [
+    ["/api/home", {}],
+    ["/api/board", {}],
+    ["/api/tasks/:id", { params: { id: task } }],
+    ["/api/agents", {}],
+    ["/api/agents/:key", { params: { key: "mailer" } }],
+    ["/api/agents/:key/chats", { params: { key: "mailer" } }],
+    ["/api/writes", {}],
+    ["/api/writes/:id", { params: { id: write } }],
+    ["/api/costs", {}],
+    ["/api/flow", {}],
+    ["/api/attempts/:id", { params: { id: attempt } }],
+    ["/api/why", { input: { q: "x" } }],
+    ["/api/settings", { input: { scope: "core" } }],
+    ["/api/settings/revisions", {}],
+  ];
+  const gets = x.json.filter((r) => r.method === "GET").map((r) => r.path);
+  expect(new Set(table.map(([p]) => p))).toEqual(new Set(gets));
+  for (const [path, c] of table) {
+    const r = await x.call("GET", path, c);
+    // `/api/why` is not wired in this world: it answers its refusal, which is still the route's shape.
+    expect([path, r.status]).toEqual([path, path === "/api/why" ? 422 : 200]);
+  }
+  const costs = await x.call("GET", "/api/costs");
+  expect(costs.body).toMatchObject({ totals: { usd: 0.25, calls: 1, input: 10, cached: 2, output: 5 }, models: [{ model: "m/one" }], agents: [{ name: "mailer" }] });
+  expect((await x.call("GET", "/api/attempts/:id", { params: { id: attempt } })).body).toMatchObject({ agent: { key: "mailer" }, usd: 0.25, writes: [{ connection: "chat", tool: "send" }] });
+  expect((await x.call("GET", "/api/flow")).body).toMatchObject({ journeys: [{ task: { id: task }, attempts: 1 }] });
+  expect((await x.call("GET", "/api/agents/:key", { params: { key: "mailer" } })).body).toMatchObject({ profile: { key: "mailer", state: "waiting" }, grants: [{ id: "chat", tools: [{ name: "send", granted: true }] }] });
+});

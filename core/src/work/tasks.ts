@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { Cron } from "croner";
 import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
 import { append, lockHead } from "../events/index.ts";
@@ -173,7 +174,10 @@ export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor)
   if (e.kind === "assign" || e.kind === "close") await expireQuestions(w, task);
   const { state, effects } = taskStep(loaded, e);
   await w.tx.query(
-    "update core.tasks set status = $3, waiting_on = $4, assignee_agent_id = $5, assignee_user_id = $6, updated_at = now() where workspace_id = $1 and id = $2",
+    `update core.tasks set status = $3, waiting_on = $4, assignee_agent_id = $5, assignee_user_id = $6, updated_at = now(),
+       bucket = case when $6::uuid is null then null else coalesce(bucket, 'triage') end,
+       bucket_since = case when $6::uuid is null then null else coalesce(bucket_since, current_date) end
+     where workspace_id = $1 and id = $2`,
     [w.ws, task, state.status, state.waiting ? JSON.stringify(state.waiting) : null, "agent" in state.assignee ? state.assignee.agent : null, "user" in state.assignee ? state.assignee.user : null],
   );
   for (const fx of effects) await applyTaskEffect(w, task, fx, actor);
@@ -249,6 +253,8 @@ async function supersede(w: W, run: string) {
 
 // `due` delays the assignee's first input (a reminder); `markers` let a source conversation find the task later.
 export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[] };
+// What the Board shows on a task; an owner's task starts in `triage` unless `bucket` says otherwise.
+export type TaskFields = { labels?: string[]; priority?: "none" | "low" | "medium" | "high" | "urgent"; bucket?: "triage" | "today" | "tomorrow" | "later" | "backlog"; planOn?: string; scheduleId?: string; executor?: { model?: string; effort?: string } };
 
 export async function createTask(
   w: W,
@@ -259,6 +265,7 @@ export async function createTask(
     input?: { key?: string; body: unknown };
     // Created already waiting on the owner, with no input for its assignee: nothing runs until the wait ends.
     waiting?: WaitOn;
+    fields?: TaskFields;
   },
 ): Promise<TaskId> {
   if (b.effect) {
@@ -286,6 +293,13 @@ export async function createTask(
     ],
   );
   const id = TaskId.parse(rows[0]?.id);
+  const f = b.fields ?? {};
+  await w.tx.query(
+    `update core.tasks set labels = $3, priority = $4, plan_on = $5::date, schedule_id = $6::uuid, executor = $7::jsonb,
+       bucket = case when assignee_user_id is null then null else $8::text end, bucket_since = case when assignee_user_id is null then null else current_date end
+     where workspace_id = $1 and id = $2`,
+    [w.ws, id, f.labels ?? [], f.priority ?? "none", f.planOn ?? null, f.scheduleId ?? null, f.executor ? JSON.stringify(f.executor) : null, f.bucket ?? "triage"],
+  );
   for (const m of new Set(b.markers ?? [])) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, m, id]);
   await emit(w, "task.created", { actor: b.by, task: id });
   if (b.waiting) await emit(w, "task.waiting_owner", { actor: b.by, task: id });
@@ -344,6 +358,7 @@ async function userRole(w: W, user: UserId) {
   return z.enum(["owner", "member"]).optional().parse(rows[0]?.role);
 }
 
+export const reopen = (w: W, task: TaskId, b: { by: Actor; authority: Authority }) => applyTask(w, task, { kind: "reopen", ...b }, b.by);
 export const assign = (w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority }) => applyTask(w, task, { kind: "assign", ...b }, b.by);
 // Closes a task and supersedes its live run (A7). With `effect`, a rerun of the same step changes nothing.
 export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Actor, effect?: { key: string; item: string }): Promise<void> {
@@ -413,4 +428,33 @@ export async function createAgent(w: W, b: { key: string; name: string; model: s
 
 export async function grant(w: W, agent: AgentId, connection: string, tool: string) {
   await w.tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, agent, connection, tool]);
+}
+
+// A file on a task, kept in Postgres (at most 25 MB, the column's check).
+export async function attach(w: W, task: TaskId, b: { name: string; mime: string; bytes: Buffer; by: Actor }): Promise<string> {
+  const { rows } = await w.tx.query(
+    "insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, $6) returning id",
+    [w.ws, task, b.name, b.mime, b.bytes, createHash("sha256").update(b.bytes).digest("hex")],
+  );
+  const id = z.string().parse(rows[0]?.id);
+  await emit(w, "attachment.added", { actor: b.by, task, body: { attachment: id }, sourceId: `attachment:${id}` });
+  return id;
+}
+
+// A recurring task: the schedule files the task's agent a copy of the template on its cron, and the task points at it.
+export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; by: Actor }): Promise<string> {
+  const { rows } = await w.tx.query("select title, body, assignee_agent_id, schedule_id from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
+  const t = z.object({ title: z.string(), body: z.string(), assignee_agent_id: AgentId.nullable(), schedule_id: z.string().nullable() }).parse(rows[0]);
+  if (!t.assignee_agent_id) throw new Error("recur: only an agent's task repeats");
+  if (t.schedule_id) return t.schedule_id;
+  const next = new Cron(b.cron, { timezone: b.tz }).nextRun();
+  if (!next) throw new Error("recur: the schedule never fires");
+  const made = await w.tx.query(
+    "insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, $4, $5, $6) returning id",
+    [w.ws, t.assignee_agent_id, JSON.stringify({ title: t.title, body: t.body }), b.cron, b.tz, next],
+  );
+  const id = z.string().parse(made.rows[0]?.id);
+  await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2", [w.ws, task, id]);
+  await emit(w, "task.recurring", { actor: b.by, task, body: { schedule: id } });
+  return id;
 }

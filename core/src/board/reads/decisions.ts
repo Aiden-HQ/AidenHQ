@@ -1,0 +1,117 @@
+import { z } from "zod";
+import type { WorkspaceId } from "../../kinds/index.ts";
+import type { Tx } from "../../store/index.ts";
+import { DecisionRow, DecisionState, type Explanation, WriteState } from "../contract.ts";
+import { identifier, iso } from "./common.ts";
+
+const Row = z.object({
+  id: z.string(),
+  state: WriteState,
+  connection: z.string(),
+  tool: z.string(),
+  created_at: z.date(),
+  outcome: z.unknown(),
+  rules: z.object({ review: z.string().optional() }).nullable(),
+  task_id: z.string().nullable(),
+  number: z.coerce.number().nullable(),
+  title: z.string().nullable(),
+  agent_key: z.string().nullable(),
+  agent_name: z.string().nullable(),
+  d_id: z.string().nullable(),
+  d_state: DecisionState.nullable(),
+  d_digest: z.string().nullable(),
+  d_expires: z.date().nullable(),
+  d_via: z.string().nullable(),
+  d_reason: z.string().nullable(),
+});
+type Row = z.infer<typeof Row>;
+
+const SELECT = `select w.id, w.state, w.connection, w.tool, w.created_at, w.outcome, w.rules, w.task_id, t.number, t.title, g.key as agent_key, g.name as agent_name,
+    d.id as d_id, d.state as d_state, d.digest as d_digest, d.expires_at as d_expires, d.via as d_via, d.reason as d_reason
+  from core.writes w
+  left join core.decisions d on d.workspace_id = w.workspace_id and d.write_id = w.id
+  left join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
+  left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id`;
+
+// Who made the call: code for a write that ran at once, the AI reviewer for a reviewed one, the owner for a decided one.
+function decider(r: Row): "code" | "reviewer" | "owner" | null {
+  if (r.d_state === "approved" || r.d_state === "rejected") return "owner";
+  if (r.d_state) return null;
+  return r.rules?.review === "destructive" ? "reviewer" : "code";
+}
+
+function outcomeText(r: Row): string | null {
+  switch (r.state) {
+    case "delivered":
+      return "Delivered";
+    case "failed":
+      return z.string().catch("The vendor refused it").parse(r.outcome);
+    case "unknown":
+      return "Delivery unknown";
+    case "refused":
+    case "cancelled":
+      return r.state === "refused" ? "Refused" : "Cancelled";
+    default:
+      return null;
+  }
+}
+
+const rowOf = (r: Row): DecisionRow =>
+  DecisionRow.parse({
+    id: r.id,
+    decision: r.d_id && r.d_state && r.d_digest && r.d_expires ? { id: r.d_id, state: r.d_state, digest: r.d_digest, expiresAt: iso(r.d_expires) } : null,
+    task: r.task_id && r.number !== null && r.title !== null ? { id: r.task_id, identifier: identifier(r.number), title: r.title } : null,
+    agent: r.agent_key && r.agent_name ? { key: r.agent_key, name: r.agent_name } : null,
+    connection: r.connection,
+    tool: r.tool,
+    state: r.state,
+    decidedBy: decider(r),
+    via: r.d_via,
+    reason: r.d_reason,
+    outcome: outcomeText(r),
+    createdAt: iso(r.created_at),
+  });
+
+/** Writes newest first with their decision and outcome; `pending` keeps only those the owner has yet to decide. */
+export async function decisionRows(tx: Tx, ws: WorkspaceId, o: { task?: string; pending?: boolean; ids?: string[]; limit: number }): Promise<DecisionRow[]> {
+  const { rows } = await tx.query(
+    `${SELECT} where w.workspace_id = $1 and ($2::uuid is null or w.task_id = $2) and (not $3 or (d.state = 'pending' and d.expires_at > now()))
+       and ($4::uuid[] is null or w.id = any($4)) order by w.created_at desc limit $5`,
+    [ws, o.task ?? null, o.pending ?? false, o.ids ?? null, o.limit],
+  );
+  return rows.map((r) => rowOf(Row.parse(r)));
+}
+
+const fence = (text: string, authority: string) => ({ text, untrusted: authority !== "owner" });
+
+/** Who decided, why, the request and its digest. Text that is not the owner's own is fenced. */
+export async function explain(tx: Tx, ws: WorkspaceId, id: string): Promise<Explanation | undefined> {
+  const { rows } = await tx.query(`${SELECT.replace("w.outcome,", "w.outcome, w.args, w.digest, w.authority,")} where w.workspace_id = $1 and w.id = $2`, [ws, id]);
+  if (!rows[0]) return undefined;
+  const r = Row.extend({ args: z.unknown(), digest: z.string(), authority: z.enum(["owner", "external"]) }).parse(rows[0]);
+  const row = rowOf(r);
+  const who = decider(r);
+  const opened = await tx.query("select body from events.log where workspace_id = $1 and kind = 'decision.opened' and body->>'write' = $2 order by position desc limit 1", [ws, id]);
+  const note = z.object({ reason: z.string().optional() }).safeParse(opened.rows[0]?.body);
+  const asked = r.task_id ? await tx.query("select body, created_authority from core.tasks where workspace_id = $1 and id = $2", [ws, r.task_id]) : undefined;
+  const path = [`${r.agent_name ?? "An agent"} asked to ${r.tool} on ${r.connection}`];
+  if (who === "code") path.push("It ran at once: nothing about it needs a person");
+  if (who === "reviewer") path.push("The AI reviewer read it and approved it");
+  if (r.d_state === "pending") path.push("It waits for you");
+  if (r.d_state === "approved" || r.d_state === "rejected") path.push(`You ${r.d_state === "approved" ? "approved" : "rejected"} it${r.d_via ? ` (${r.d_via})` : ""}`);
+  if (row.outcome) path.push(row.outcome);
+  const text = z.object({ body: z.string(), created_authority: z.string() }).safeParse(asked?.rows[0]);
+  return {
+    id,
+    sentence: `${r.agent_name ?? "An agent"} wants to ${r.tool} on ${r.connection}`,
+    decider: { kind: r.d_state === "pending" ? "pending-owner" : (who ?? "none"), words: who === "owner" ? "You" : who === "reviewer" ? "The AI reviewer" : who === "code" ? "Code, with no review" : r.d_state === "pending" ? "You, when you decide" : "No one" },
+    path,
+    review: note.success && note.data.reason ? { note: note.data.reason } : null,
+    ownerReason: r.d_reason,
+    asked: text.success && text.data.body ? fence(text.data.body.slice(0, 2000), text.data.created_authority) : null,
+    request: { connection: r.connection, tool: r.tool, args: fence(JSON.stringify(r.args, null, 2)?.slice(0, 4000) ?? "null", r.authority) },
+    digest: r.digest,
+    outcome: row.outcome ? { ok: r.state === "delivered", text: row.outcome } : null,
+  };
+}
+

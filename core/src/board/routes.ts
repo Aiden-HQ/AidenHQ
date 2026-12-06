@@ -1,0 +1,473 @@
+import { Cron } from "croner";
+import { z } from "zod";
+import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import type { Tx } from "../store/index.ts";
+import { assign, attach, authorityFor, close, comment, createTask, recur, reopen, retry, type W } from "../work/index.ts";
+import {
+  Agents, AgentPage as AgentPageOut, Board, ChatMessage, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
+} from "./contract.ts";
+import type { BoardDeps } from "./ports.ts";
+import { agentPageRest, attention, chatsOf, roster } from "./reads/agents.ts";
+import { Day, identifier, Num } from "./reads/common.ts";
+import { costLedger } from "./reads/ledger.ts";
+import { decisionRows, explain } from "./reads/decisions.ts";
+import { flow } from "./reads/flow.ts";
+import { homeRead } from "./reads/home.ts";
+import { boardRead, issueRead, type BoardIn } from "./reads/tasks.ts";
+import { trace } from "./reads/trace.ts";
+import { NoInput, route, type AnyRoute, type Ctx } from "./route.ts";
+import { settingsRoutes } from "./settings-routes.ts";
+
+const noOwner = refuse("not_owner", "sign in as the owner");
+const notFound = (what: string) => refuse("not_found", `no such ${what}`);
+
+/**
+ * The Board's JSON routes over the core's entries: each read is SQL over the model, each mutation one thin call into the
+ * entry that owns the change. The work entries of Task 5 (plan, merge, read, snooze, seen) and search are added by the composer.
+ */
+export function boardRoutes(d: BoardDeps): AnyRoute[] {
+  const { store, settings, writes, ports } = d;
+  const w = (tx: Tx, ws: WorkspaceId): W => ({ ...d.work, tx, ws });
+  const uuid = (v: string | undefined) => z.uuid().safeParse(v).data;
+
+  // Every mutation is the owner's: the session's user must be the workspace's enabled owner.
+  async function ownerOf(tx: Tx, ctx: Ctx<unknown>): Promise<{ user: UserId; by: Actor } | Refusal> {
+    if (!ctx.user) return noOwner;
+    const { rows } = await tx.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ctx.ws, ctx.user]);
+    return rows[0] ? { user: ctx.user, by: { kind: "user", user: ctx.user } } : noOwner;
+  }
+  // The owner is checked in the same transaction as the change, which a returned refusal leaves unwritten.
+  const asOwner = <T>(ctx: Ctx<unknown>, fn: (tx: Tx, o: { user: UserId; by: Actor }) => Promise<T>): Promise<T | Refusal> =>
+    store.tx(async (tx) => {
+      const o = await ownerOf(tx, ctx);
+      return "kind" in o ? o : fn(tx, o);
+    });
+  // A task that exists, locked as every transition locks it.
+  async function taskIn(tx: Tx, ws: WorkspaceId, raw: string | undefined) {
+    const id = TaskId.safeParse(raw);
+    if (!id.success) return undefined;
+    const { rows } = await tx.query("select assignee_agent_id, schedule_id from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, id.data]);
+    return rows[0] ? { id: id.data, agent: AgentId.nullable().parse(rows[0].assignee_agent_id), schedule: z.string().nullable().parse(rows[0].schedule_id) } : undefined;
+  }
+  async function readIn(ctx: Ctx<unknown>): Promise<BoardIn | Refusal> {
+    if (!ctx.user) return noOwner;
+    const [tz, fmt] = await settings.read(ctx.ws, [
+      { kind: "setting", key: "timezone" },
+      { kind: "setting", key: "time_format" },
+    ]).then((r) => [r.find((x) => x.key === "setting:timezone")?.value, r.find((x) => x.key === "setting:time_format")?.value]);
+    return { ws: ctx.ws, user: ctx.user, now: d.work.now(), tz: typeof tz === "string" ? tz : "UTC", timeFormat: fmt === "24h" ? "24h" : "12h", limits: undefined };
+  }
+  const reading = async <T>(ctx: Ctx<unknown>, fn: (tx: Tx, i: BoardIn) => Promise<T>): Promise<T | Refusal> => {
+    const i = await readIn(ctx);
+    if ("kind" in i) return i;
+    return store.tx(async (tx) => {
+      await tx.query("set transaction isolation level repeatable read read only");
+      return fn(tx, { ...i, limits: await settings.limits(tx, ctx.ws) });
+    });
+  };
+
+  const taskRoutes: AnyRoute[] = [
+    route({ method: "GET", path: "/api/board", auth: "session", input: NoInput, output: Board, handle: (ctx) => reading(ctx, (tx, i) => boardRead(tx, i)) }),
+    route({
+      method: "GET",
+      path: "/api/tasks/:id",
+      auth: "session",
+      input: NoInput,
+      output: IssueView,
+      async handle(ctx) {
+        const id = uuid(ctx.params.id);
+        const got = id ? await reading(ctx, (tx, i) => issueRead(tx, i, id)) : undefined;
+        return got ?? notFound("task");
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks",
+      auth: "session",
+      input: TaskCreate,
+      output: TaskCreated,
+      async handle(ctx) {
+        const i = ctx.input;
+        return asOwner(ctx, async (tx, o) => {
+          const agent = i.assignee === "me" ? undefined : AgentId.safeParse(i.assignee);
+          if (agent) {
+            const ok = agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [ctx.ws, agent.data])).rowCount;
+            if (!agent.success || !ok) return refuse("unknown_agent", "no such teammate");
+          }
+          const parent = i.parent === undefined ? undefined : await taskIn(tx, ctx.ws, i.parent);
+          if (i.parent !== undefined && !parent) return notFound("parent task");
+          const x = w(tx, ctx.ws);
+          const id = await createTask(x, {
+            title: i.title,
+            ...(i.body ? { body: i.body } : {}),
+            assignee: agent?.success ? { agent: agent.data } : { user: o.user },
+            ...(parent ? { parent: parent.id } : {}),
+            ...(i.project ? { project: i.project } : {}),
+            by: o.by,
+            authority: await authorityFor(x, o.by),
+            fields: { ...(i.labels ? { labels: i.labels } : {}), ...(i.priority ? { priority: i.priority } : {}), ...(i.bucket ? { bucket: i.bucket } : {}), ...(i.planOn ? { planOn: i.planOn } : {}) },
+          });
+          const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, id]);
+          return { id, identifier: identifier(Num.parse(rows[0]?.number)) };
+        });
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/comments",
+      auth: "session",
+      input: TaskComment,
+      output: Posted,
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by }) };
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/assign",
+      auth: "session",
+      input: TaskAssign,
+      output: Ok,
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          const agent = ctx.input.to === "me" ? undefined : AgentId.safeParse(ctx.input.to);
+          if (agent && !(agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [ctx.ws, agent.data])).rowCount)) return refuse("unknown_agent", "no such teammate");
+          const x = w(tx, ctx.ws);
+          // The reassignment stops the previous run (A7) first, so the note is input only for the new assignee.
+          await assign(x, t.id, { to: agent?.success ? { agent: agent.data } : { user: o.user }, by: o.by, authority: await authorityFor(x, o.by) });
+          if (ctx.input.note) await comment(x, t.id, { body: ctx.input.note, by: o.by });
+          return { ok: true as const };
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/close",
+      auth: "session",
+      input: TaskClose,
+      output: Ok,
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          await close(w(tx, ctx.ws), t.id, ctx.input.as, o.by);
+          return { ok: true as const };
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/reopen",
+      auth: "session",
+      input: NoInput,
+      output: Ok,
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          const x = w(tx, ctx.ws);
+          await reopen(x, t.id, { by: o.by, authority: await authorityFor(x, o.by) });
+          return { ok: true as const };
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/retry",
+      auth: "session",
+      input: NoInput,
+      output: Ok,
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          const failed = t.agent ? await tx.query("select 1 from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and failed_rev is not null and live_run is null", [ctx.ws, t.agent, t.id]) : undefined;
+          if (!t.agent || !failed?.rowCount) return refuse("not_failed", "this task has no failed work to retry");
+          await retry(w(tx, ctx.ws), t.agent, t.id, o.by);
+          return { ok: true as const };
+        }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/attachments",
+      auth: "session",
+      input: TaskAttach,
+      output: z.object({ id: z.string() }),
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          const bytes = Buffer.from(ctx.input.data, "base64");
+          if (!bytes.length || bytes.length > 25 * 1024 * 1024) return refuse("bad_file", "a file is 1 byte to 25 MB");
+          return { id: await attach(w(tx, ctx.ws), t.id, { name: ctx.input.name, mime: ctx.input.mime, bytes, by: o.by }) };
+        }),
+    }),
+    {
+      method: "GET",
+      path: "/api/tasks/:id/attachments/:file",
+      auth: "session",
+      async raw(_req, ctx) {
+        const id = uuid(ctx.params.id);
+        const file = uuid(ctx.params.file);
+        if (!ctx.user || !id || !file) return new Response("not found", { status: 404 });
+        const { rows } = await store.pool.query("select name, mime, bytes from core.attachments where workspace_id = $1 and task_id = $2 and id = $3", [ctx.ws, id, file]);
+        const f = z.object({ name: z.string(), mime: z.string(), bytes: z.instanceof(Buffer) }).safeParse(rows[0]);
+        if (!f.success) return new Response("not found", { status: 404 });
+        // Always a download, never rendered in the board's origin.
+        const safe = /^(image\/(png|jpeg|gif|webp)|application\/pdf|text\/plain)$/.test(f.data.mime) ? f.data.mime : "application/octet-stream";
+        return new Response(new Uint8Array(f.data.bytes), { headers: { "content-type": safe, "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(f.data.name)}`, "x-content-type-options": "nosniff", "content-security-policy": "sandbox" } });
+      },
+    },
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/recurring",
+      auth: "session",
+      input: TaskRecurring,
+      output: RecurringSet,
+      async handle(ctx) {
+        const { cron, tz } = ctx.input;
+        try {
+          new Cron(cron, { timezone: tz }).nextRun();
+        } catch (err) {
+          return refuse("invalid", err instanceof Error ? err.message : "not a schedule");
+        }
+        // A task repeats once; changing its schedule later is a save of the schedule's own fields.
+        const made = await asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          if (!t.agent) return refuse("owner_task", "only a task an agent holds can repeat");
+          return t.schedule ? { existing: t.schedule } : { schedule: await recur(w(tx, ctx.ws), t.id, { cron, tz, by: o.by }) };
+        });
+        if ("kind" in made) return made;
+        if ("schedule" in made) return { schedule: made.schedule };
+        const id = made.existing;
+        const rows = await settings.read(ctx.ws, [
+          { kind: "schedule", schedule: id, field: "cron" },
+          { kind: "schedule", schedule: id, field: "tz" },
+        ]);
+        const changes = rows.flatMap((r) => (r.subject.kind === "schedule" && r.value !== (r.subject.field === "cron" ? cron : tz) ? [{ subject: r.subject, value: r.subject.field === "cron" ? cron : tz, base: r.rev }] : []));
+        if (ctx.user && changes.length) {
+          const saved = await settings.ownerSave(ctx.ws, ctx.user, changes, ctx.via);
+          if ("kind" in saved) return saved;
+        }
+        return { schedule: id };
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/schedules/:id/run",
+      auth: "session",
+      input: ScheduleRun,
+      output: RunStarted,
+      // `request` is made once per click and resent on a retry: createTask claims it as the task's effect key and makes its
+      // own assignment enqueue, the only one, so a repeat returns the recorded task and enqueues nothing.
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const sid = uuid(ctx.params.id);
+          const { rows } = sid ? await tx.query("select agent_id, task_template from core.schedules where workspace_id = $1 and id = $2", [ctx.ws, sid]) : { rows: [] };
+          const s = z.object({ agent_id: AgentId, task_template: z.object({ title: z.string(), body: z.string().default("") }) }).safeParse(rows[0]);
+          if (!s.success) return notFound("schedule");
+          const key = `run:${sid}:${ctx.input.request}`;
+          const x = w(tx, ctx.ws);
+          const task = await createTask(x, { ...s.data.task_template, assignee: { agent: s.data.agent_id }, by: o.by, authority: await authorityFor(x, o.by), effect: { key, item: key }, input: { key, body: { kind: "run_now" } } });
+          return { task };
+        }),
+    }),
+  ];
+
+  const decisionRoutes: AnyRoute[] = [
+    route({
+      method: "GET",
+      path: "/api/writes",
+      auth: "session",
+      input: z.object({ pending: z.enum(["true", "false"]).optional(), limit: z.coerce.number().int().min(1).max(200).default(50) }),
+      output: DecisionsList,
+      handle: async (ctx) => (ctx.user ? store.tx(async (tx) => ({ rows: await decisionRows(tx, ctx.ws, { pending: ctx.input.pending === "true", limit: ctx.input.limit }) })) : noOwner),
+    }),
+    route({
+      method: "GET",
+      path: "/api/writes/:id",
+      auth: "session",
+      input: NoInput,
+      output: Explanation,
+      async handle(ctx) {
+        const id = uuid(ctx.params.id);
+        if (!ctx.user) return noOwner;
+        return (id ? await store.tx((tx) => explain(tx, ctx.ws, id)) : undefined) ?? notFound("write");
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/decisions/:id/decide",
+      auth: "session",
+      input: DecisionDecide,
+      output: Decided,
+      handle: async (ctx): Promise<unknown> => {
+        const id = uuid(ctx.params.id);
+        if (!ctx.user || !id) return ctx.user ? notFound("decision") : noOwner;
+        const user = ctx.user;
+        return store.tx((tx) => writes.decide(tx, ctx.ws, id, { digest: ctx.input.digest, decision: ctx.input.decision, by: { user }, via: "board", ...(ctx.input.reason ? { reason: ctx.input.reason } : {}) }));
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/writes/:id/resolve",
+      auth: "session",
+      input: WriteResolve,
+      output: Resolved,
+      handle: async (ctx): Promise<unknown> => {
+        const id = uuid(ctx.params.id);
+        if (!ctx.user || !id) return ctx.user ? notFound("write") : noOwner;
+        const user = ctx.user;
+        return store.tx((tx) => writes.resolveUnknown(tx, ctx.ws, id, ctx.input.outcome, { user }));
+      },
+    }),
+  ];
+
+  const agentRoutes: AnyRoute[] = [
+    route({
+      method: "GET",
+      path: "/api/agents",
+      auth: "session",
+      input: NoInput,
+      output: Agents,
+      handle: async (ctx) => (ctx.user ? store.tx(async (tx) => ({ roster: await roster(tx, ctx.ws), attention: await attention(tx, ctx.ws, d.work.now()) })) : noOwner),
+    }),
+    route({
+      method: "GET",
+      path: "/api/agents/:key",
+      auth: "session",
+      input: NoInput,
+      output: AgentPageOut,
+      async handle(ctx) {
+        if (!ctx.user) return noOwner;
+        const page = await store.tx((tx) => agentPageRest(tx, ctx.ws, ctx.params.key ?? ""));
+        if (!page) return notFound("agent");
+        const id = page.profile.id;
+        const subjects = (["name", "models", "enabled", "handbook", "rules", "max_parallel"] as const).map((field) => ({ kind: "agent" as const, agent: AgentId.parse(id), field }));
+        const rows = await settings.read(ctx.ws, subjects);
+        // The page's own rows carry no declarations: the agent fields are the revision API's subjects, read as they are.
+        const read: SettingRow[] = rows.map((r) => ({ subject: r.subject, key: r.key, value: r.value, ...(r.default !== undefined ? { default: r.default } : {}), rev: r.rev, overridden: r.overridden, active: true }));
+        return { ...page, settings: read };
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/agents/:key/chats",
+      auth: "session",
+      input: NoInput,
+      output: Chats,
+      async handle(ctx) {
+        if (!ctx.user) return noOwner;
+        return (await store.tx((tx) => chatsOf(tx, ctx.ws, ctx.params.key ?? ""))) ?? notFound("agent");
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/agents/:key/chat",
+      auth: "session",
+      input: ChatMessage,
+      output: Posted,
+      // A message to a teammate is the owner's comment on that agent's chat task: the thread is the history.
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const { rows } = await tx.query("select chat_task from core.agents where workspace_id = $1 and key = $2", [ctx.ws, ctx.params.key ?? ""]);
+          if (!rows[0]) return notFound("agent");
+          const chat = TaskId.safeParse(rows[0].chat_task);
+          if (!chat.success) return refuse("no_chat", "this teammate has no chat yet");
+          const t = await taskIn(tx, ctx.ws, chat.data);
+          return t ? { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by }) } : notFound("chat");
+        }),
+    }),
+  ];
+
+  const insight: AnyRoute[] = [
+    route({
+      method: "GET",
+      path: "/api/home",
+      auth: "session",
+      input: NoInput,
+      output: Home,
+      async handle(ctx) {
+        const i = await readIn(ctx);
+        if ("kind" in i) return i;
+        const status = await ports?.status?.facts(ctx.ws).catch(() => undefined);
+        const today = await ports?.today?.today(ctx.ws, i.user).catch(() => undefined);
+        return store.tx(async (tx) => {
+          await tx.query("set transaction isolation level repeatable read read only");
+          return homeRead(tx, { ws: ctx.ws, user: i.user, now: i.now, status, today });
+        });
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/costs",
+      auth: "session",
+      input: z.object({ days: z.coerce.number().int().min(1).max(90).default(30) }),
+      output: CostLedger,
+      handle: (ctx) => reading(ctx, (tx, i) => costLedger(tx, ctx.ws, { now: i.now, days: ctx.input.days, limits: i.limits, tz: i.tz })),
+    }),
+    route({
+      method: "GET",
+      path: "/api/flow",
+      auth: "session",
+      input: z.object({ days: z.coerce.number().int().min(1).max(14).default(7), limit: z.coerce.number().int().min(1).max(200).default(50) }),
+      output: Flow,
+      handle: async (ctx) => (ctx.user ? store.tx((tx) => flow(tx, ctx.ws, { since: new Date(d.work.now().getTime() - ctx.input.days * Day), limit: ctx.input.limit })) : noOwner),
+    }),
+    route({
+      method: "GET",
+      path: "/api/attempts/:id",
+      auth: "session",
+      input: NoInput,
+      output: RunTrace,
+      async handle(ctx) {
+        if (!ctx.user) return noOwner;
+        return (await store.tx((tx) => trace(tx, ctx.ws, ctx.params.id ?? ""))) ?? notFound("attempt");
+      },
+    }),
+  ];
+
+  // Sources: phase 4's functions through a port; absent, each refuses rather than guessing.
+  const sources = ports?.sources;
+  const unwired = refuse("not_wired", "sources are not connected in this build");
+  const sourceRoutes: AnyRoute[] = [
+    route({
+      method: "GET",
+      path: "/api/why",
+      auth: "session",
+      input: WhyInput,
+      output: Why,
+      handle: async (ctx) => (!ctx.user ? noOwner : !sources ? unwired : { hits: await store.tx((tx) => sources.whyNot(tx, ctx.ws, ctx.input.q, { limit: ctx.input.limit })) }),
+    }),
+    route({
+      method: "POST",
+      path: "/api/sources/:scope/resync",
+      auth: "session",
+      input: NoInput,
+      output: Ok,
+      handle: async (ctx) => (!sources ? unwired : asOwner(ctx, async (tx, o) => (await sources.resync(tx, ctx.ws, { scope: ctx.params.scope ?? "" }, o.by)) ?? { ok: true as const })),
+    }),
+    route({
+      method: "POST",
+      path: "/api/subscriptions/:id/resync",
+      auth: "session",
+      input: NoInput,
+      output: Ok,
+      handle: async (ctx) => (!sources ? unwired : asOwner(ctx, async (tx, o) => (await sources.resync(tx, ctx.ws, { subscription: ctx.params.id ?? "" }, o.by)) ?? { ok: true as const })),
+    }),
+    route({
+      method: "POST",
+      path: "/api/subscriptions/:id/replay",
+      auth: "session",
+      input: Replay,
+      output: Ok,
+      handle: async (ctx) => (!sources ? unwired : asOwner(ctx, async (tx, o) => (await sources.replay(tx, ctx.ws, ctx.params.id ?? "", BigInt(ctx.input.position), o.by)) ?? { ok: true as const })),
+    }),
+  ];
+
+  return [...insight, ...taskRoutes, ...decisionRoutes, ...agentRoutes, ...sourceRoutes, ...settingsRoutes(d)];
+}
