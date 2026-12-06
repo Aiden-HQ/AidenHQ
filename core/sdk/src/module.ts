@@ -1,0 +1,50 @@
+import type { AttemptRef, Bound, CallId, HookName } from "./protocol.ts";
+
+export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
+
+// What module code can reach: every function is a host call the kernel checks against the live call it runs under.
+export type HostApi = {
+  call: { id: CallId; ref?: AttemptRef; bound?: Bound; signal: AbortSignal; deadline(): number };
+  db: {
+    query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[]; rowCount: number }>;
+    tx<T>(fn: (q: { query: HostApi["db"]["query"] }) => Promise<T>): Promise<T>;
+  };
+  events: { append(e: { kind: string; sourceId: string; body: unknown; externalId?: string; attestedOwner?: boolean }): Promise<{ position: string } | { duplicate: true }> };
+  http: { fetch(req: HttpRequest): Promise<HttpResponse> };
+  stream: { open(req: HttpRequest & { kind: "sse" | "websocket" }, onFrame: (frame: unknown) => void): Promise<void>; send(frame: unknown): Promise<void> };
+  secret: { header(name: string): Promise<{ handle: string }>; sign(name: string, alg: "hs256" | "es256", payload: string): Promise<string> };
+  notify(text: string, o?: { urgency?: "low" | "normal" | "high" }): Promise<void>;
+  tools: { call(connection: string, tool: string, args: unknown): Promise<unknown> };
+  // A host function a later phase registered (and the module declared).
+  host(fn: string, args: unknown): Promise<unknown>;
+};
+
+export type HttpRequest = {
+  url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  body_base64?: string;
+  // Inject the invoke's bound connection credential, or one of the module's declared secrets (by name or handle).
+  credential?: true;
+  secret?: string;
+  // A named query document from the module's graphql/ folder, for a declared graphql read_posts template.
+  graphql?: { document: string; variables?: Record<string, unknown> };
+};
+export type HttpResponse = { status: number; headers: Record<string, string>; body: string };
+
+// A write expressed as requests the kernel executes with the invoke's bound connection and account.
+export type PlanRequest = { method: string; path: string | (string | { $ref: string })[]; query?: Record<string, string>; headers?: Record<string, string>; body?: unknown; body_base64?: string };
+export type PlanResult = { requests: PlanRequest[] } | { webpush: { subscription: string; payload: unknown; urgency?: "low" | "normal" | "high"; ttl_s?: number } };
+
+type Handler<I = unknown, O = unknown> = (input: I, ctx: HostApi) => O | Promise<O>;
+export type ModuleDef = {
+  tools?: Record<string, Record<string, Handler>>;
+  hooks?: Partial<Record<HookName, Handler>>;
+  plans?: Record<string, Record<string, Handler<unknown, PlanResult>>>;
+  setup?: Record<string, Record<string, Handler>>;
+  // Op namespaces a later phase registered (`source`, `subscriber`, `page`, …): the handler gets the op's rest.
+  ops?: Record<string, (rest: string, input: unknown, ctx: HostApi) => unknown>;
+};
+
+export const defineModule = (def: ModuleDef): ModuleDef => def;
