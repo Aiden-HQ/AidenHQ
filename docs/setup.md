@@ -34,15 +34,15 @@ other connections, board account recovery and shared access for colleagues.
 | Optional, tailnet only: a Tailscale auth key for the server (`TS_AUTHKEY`); you can run `sudo tailscale up` by hand instead | [org admin] Tailscale | step 3 |
 | Optional, tailnet only: a Tailscale auth key for the apps node (`TS_APPS_AUTHKEY`): reusable, pre-approved, tagged (for example `tag:aidenhq-apps` under `tagOwners`). Without it the node signs in once through a link on the board's Apps page when the first app is served | [org admin] Tailscale | step 3 |
 | An OpenRouter **management (provisioning) key**, or a normal OpenRouter API key you made yourself | OpenRouter account admin | step 3 |
-| Optional: a Google OAuth client of type *Desktop app* (one per Workspace), with the Calendar, Drive and Gmail APIs enabled. Without it, the board's Google setup (`#/setup/google`, about 5 minutes) offers your organisation's, a colleague's, or makes one with you, and takes the id and secret from a paste box | [org admin] Google Workspace | step 3, step 7 |
+| Optional: a Google OAuth client of type *Web application* (one per Workspace; an organisation's shared app is a *Desktop app*), with the Calendar, Drive and Gmail APIs enabled. Without it, the board's Google setup (`#/setup/google`, about 5 minutes) offers your organisation's, a colleague's, or makes one with you, and takes the id and secret from a paste box | [org admin] Google Workspace | step 3, step 7 |
 | Read access to the AidenHQ product repo on GitHub (to clone it or fork it) | the repo owner | step 2 |
 | Optional, later: Cloudflare Access, a tunnel and DNS records, to share apps with people outside your tailnet | [org admin] Cloudflare | [the reference below](#shared-access-apps-for-people-beyond-the-tailnet) |
 
-**Google OAuth client** [org admin]: AidenHQ needs **one Google app per Workspace**, an OAuth client of type *Desktop app*
-(it needs no redirect address, so it works on any board address). In the Google Cloud console, create a project, enable the
+**Google OAuth client** [org admin]: AidenHQ needs **one Google app per Workspace**, an OAuth client of type *Web application*
+(its redirect is the board's own `/google/callback`, so make it from the board's setup page). In the Google Cloud console, create a project, enable the
 Google Calendar, Drive, Gmail, Docs, Sheets and Slides APIs, set up the consent screen (*Internal* on a Workspace organization skips
 Google's app review; a personal Gmail needs *External*, then **Publish app** so sign-in does not expire every 7 days),
-then Clients, *Create client*, *Desktop app*. AidenHQ asks for `calendar.events`, `drive.readonly`, `gmail.modify`, `documents`, `spreadsheets`, `presentations`, `drive.file` and `https://mail.google.com/` (agents'
+then Clients, *Create client*, *Web application*, with `<board address>/google/callback` under *Authorized redirect URIs* (the board's setup page shows the exact address). AidenHQ asks for `calendar.events`, `drive.readonly`, `gmail.modify`, `documents`, `spreadsheets`, `presentations`, `drive.file` and `https://mail.google.com/` (agents'
 calendar changes, email sends and Docs, Sheets and Slides edits are each reviewed first; full mailbox access is only for an agent's permanent Gmail
 delete, and an account connected before it keeps working until one asks for that). Colleagues then reuse that client by entering its Client ID and Client secret on the
 board. The board's `#/setup/google` shows these steps with the exact links, and asking Aiden to "connect my Gmail" walks you through the same steps in chat (it reads them from `module.yaml`, `fleet_catalog` section `setup`) and ends at that page, where you paste the Client ID and secret: secrets are entered on the board only.
@@ -281,7 +281,7 @@ read -rs V && printf '%s' "$V" > ~/.config/aidenhq/<name> && chmod 600 ~/.config
 ### Google (Calendar, Drive, Gmail)
 
 1. Without `GOOGLE_CLIENT_ID` in `person.env`, open the board's `#/setup/google` and pick one of: your organisation's app,
-   a colleague's Client ID and secret, or create one (a personal Gmail has its own steps). With it, setup has already saved the Desktop client.
+   a colleague's Client ID and secret, or create one (a personal Gmail has its own steps). With it, setup has already saved the client.
 2. On the board, open Connections and press **Connect Google**. Sign in and approve the read-only scopes [human]. When
    the browser is not on the server, Google ends on a page that does not load: copy its address and paste it into the board's Connect dialog.
    Repeat for each Google account you want connected.
