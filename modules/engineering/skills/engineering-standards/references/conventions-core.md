@@ -16,3 +16,20 @@ cite them) for any change under `core/`.
   transaction, never from a sequence: positions follow commit order, a duplicate `(source, source_id)` takes none, and
   pruning raises `pruned_through` but never lowers the head. Readers checkpoint a position and treat `gap` as missed
   events. Enforced by: `core/test/flows/events.test.ts`.
+- **[R:core.step-contract]** Every side effect inside an attempt (model, tool, clock, randomness, network, a local
+  write) runs inside a journaled step of `core/src/engine`'s `StepCtx`, the only code that imports the engine. A
+  completed step returns its stored result; a model's output is journaled before any tool runs; every run envelope
+  carries a contract number, and a run the code does not speak is replaced, never dropped. Enforced by:
+  `core/test/flows/engine.test.ts`.
+- **[R:core.pending-work]** Pending work is one row per agent and task. It records only independent new input (a
+  comment, an event, an assignment, a child's need); owner replies, decisions, deliveries and timers are suspensions of
+  the attempt that asked. An attempt acks exactly the snapshot it read, so input that arrives during a run is the next
+  work item. Enforced by: `core/test/flows/work.test.ts`, `core/test/flows/attempt.test.ts`.
+- **[R:core.transitions]** Every lifecycle move is a row of the phase-1 transition table, applied under the task lock as
+  a conditional update on run, fence, state and current assignee; a move that loses changes nothing else. Authority is
+  rechecked at entry, before every local write and at finish, never frozen at admission. Enforced by:
+  `core/test/flows/attempt.test.ts`.
+- **[R:core.retry-rules]** A step that can rerun states its rule: a local write claims its effect key
+  (`effectKey(work item, step)`) in the transaction that makes the change, and an external write goes through the write
+  record. Effect keys and wait names come from the work item, never the run, so retries and contract successors find
+  the first result.

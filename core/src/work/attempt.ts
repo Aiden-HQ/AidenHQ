@@ -1,0 +1,274 @@
+import { z } from "zod";
+import { effectKey, handler, isEngineControl, type Handler, type StepCtx } from "../engine/index.ts";
+import { AttemptId, Authority, Input, type Actor, type AgentId, type AttemptRef, type TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { admit, lowest, type ModelStep } from "../policy/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+import type { ToolStep } from "../writes/index.ts";
+import { tellRequester } from "./requester.ts";
+import { applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, claimEffect, RequesterRow, comment, createTask, emit, recordEffect, waitOn, type NewTask, type W, type WorkDeps } from "./tasks.ts";
+
+export type AttemptCtx = {
+  ws: WorkspaceId;
+  agent: AgentId;
+  task: TaskId;
+  attempt: AttemptId;
+  authority: Authority;
+  inputs: Input[];
+  token: string;
+  step: StepCtx["step"];
+  heartbeat: StepCtx["heartbeat"];
+  model: ModelStep;
+  tool: ToolStep;
+  comment(name: string, body: string, on?: TaskId): Promise<void>;
+  createTask(name: string, b: Omit<NewTask, "parent">): Promise<TaskId>;
+  assign(name: string, task: TaskId, to: AgentId): Promise<void>;
+  ask(name: string, question: string): Promise<{ reply: string } | "expired">;
+  sleepUntil(name: string, at: Date): Promise<void>;
+};
+export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string }>;
+export type AttemptDeps = WorkDeps & { store: Store; mint(attempt: AttemptId, fence: number): string; replyExpiryMs?: number };
+export type Outcome = { kind: "done" } | { kind: "refused"; code: string; why: string } | { kind: "failed"; why: string };
+
+// Authority lost mid-run (fence moved, reassigned, closed, disabled): the run stops and is refused, never retried.
+class Stale extends Error {}
+const Snapshot = z.object({ inputs: z.array(Input), authority: Authority, item: z.string() });
+const Result = z.union([z.object({ body: z.string(), authority: Authority }), z.object({ expired: z.literal(true) })]);
+const Asked = z.object({ expiresAt: z.string().nullable() });
+const AskRecord = z.object({ requester: z.unknown(), expiresAt: z.string() });
+const SNAPSHOT = `select n.sender, n.authority, n.body, wi.to_rev from core.work_items wi
+  join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev`;
+const notWired = (what: string) => () => Promise.reject(new Error(`${what} is not wired in this phase`));
+
+// Every transaction that touches an attempt locks its task first, the order assign and close use, so they never deadlock.
+const lockTask = (tx: Tx, ref: { ws: string; task: string }) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
+
+// AUTH(run): the attempt still runs at this fence and its agent is still the enabled assignee of an open task.
+async function auth(tx: Tx, ref: AttemptRef): Promise<void> {
+  await lockTask(tx, ref);
+  const { rowCount } = await tx.query(
+    `select 1 from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
+     join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id
+     where a.workspace_id = $1 and a.id = $2 and a.state = 'running' and a.fence = $3
+       and t.assignee_agent_id = a.agent_id and t.status not in ('done', 'cancelled') and g.enabled`,
+    [ref.ws, ref.attempt, ref.fence],
+  );
+  if (!rowCount) throw new Stale("stale_authority");
+}
+
+// A4 and A6, then P4: the item stays retryable, and the requester hears once when this run still owned the row.
+export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed"; why: string; actor: Actor }): Promise<Outcome> {
+  const { state, why, actor } = o;
+  await lockTask(w.tx, ref);
+  const outcome: Outcome = state === "refused" ? { kind: "refused", code: why, why } : { kind: "failed", why };
+  const ended = await w.tx.query(
+    "update core.attempts set state = $4, why = $5, outcome = $6, waiting = null, ended_at = $7 where workspace_id = $1 and id = $2 and state = 'running' and fence = $3",
+    [w.ws, ref.attempt, ref.fence, state, why, JSON.stringify(outcome), w.now()],
+  );
+  if (!ended.rowCount) return outcome;
+  // A dead run never takes a reply: the task's wait on it goes with it.
+  await w.tx.query(
+    "update core.tasks set waiting_on = null, status = case when status = 'waiting_owner' then 'open' else status end, updated_at = now() where workspace_id = $1 and id = $2 and waiting_on->>'run' = $3",
+    [w.ws, ref.task, ref.attempt],
+  );
+  const before = await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, ref.agent, ref.task]);
+  await applyPending(w, { agent: ref.agent, task: ref.task }, { kind: "failed", run: ref.attempt, now: w.now() });
+  await emit(w, `attempt.${state}`, { actor, task: ref.task, body: { why }, sourceId: `attempt.${state}:${ref.attempt}:${ref.fence}` });
+  if (before.rows[0]?.live_run === ref.attempt) {
+    const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
+    const body = { kind: "child.failed", child: ref.task, why };
+    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, by: actor, authority: ref.authority, noticeDirectOwner: true });
+  }
+  return outcome;
+}
+
+export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
+  const replyExpiryMs = deps.replyExpiryMs ?? 7 * 86_400_000;
+  return handler({
+    contract: ATTEMPT_CONTRACT,
+    input: AttemptInput,
+    async replaced(tx, old, successor) {
+      // Matching the successor too lets a re-entry after a committed replacement find the same successor.
+      const moved = await tx.query("update core.pending set live_run = $2 where live_run in ($1, $2)", [old, successor]);
+      if (!moved.rowCount) return false;
+      await tx.query("update core.attempts set state = 'superseded', waiting = null, ended_at = now(), why = 'contract replaced' where id = $1 and state = 'running'", [old]);
+      return true;
+    },
+    async run(i, ctx, spec) {
+      const at = (tx: Tx): W => ({ ...deps, tx, ws: i.ws });
+      const ref: AttemptRef = { ws: i.ws, agent: i.agent, task: i.task, attempt: AttemptId.parse(ctx.runId), fence: ctx.attempt, authority: "external" };
+      const actor: Actor = { kind: "agent", agent: i.agent, attempt: ref.attempt };
+      const tx = <T>(fn: (w: W) => Promise<T>) => deps.store.tx((t) => fn(at(t)));
+
+      // A1, outside the journal at every entry: the upsert never revives a terminal row, then admission on fresh state.
+      const entry = await tx(async (w) => {
+        await lockTask(w.tx, ref);
+        // A new row starts at its snapshot's lowest authority; an existing row keeps its own, which only ever goes down.
+        // Replies the item already took count too, so a retry or successor never regains authority a reply lowered.
+        const sent = await w.tx.query(
+          `${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2
+           union all select null, r.payload->>'authority', null, null from core.wait_results r
+           where r.workspace_id = $1 and starts_with(r.wait, $3 || ':') and r.payload ? 'authority'`,
+          [w.ws, i.item, ctx.origKey],
+        );
+        const up = await w.tx.query(
+          `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $2, $3, $4, $5, $6, $7, $8)
+           on conflict (workspace_id, id) do update set fence = greatest(core.attempts.fence, excluded.fence) where core.attempts.state = 'running'
+           returning (xmax = 0) as inserted, authority`,
+          [w.ws, ref.attempt, i.agent, i.task, spec.key, i.item, lowest(sent.rows.map((r) => Authority.parse(r.authority))), ctx.attempt],
+        );
+        if (!up.rowCount) {
+          const { rows } = await w.tx.query("select outcome from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt]);
+          return { done: z.unknown().parse(rows[0]?.outcome) };
+        }
+        ref.authority = Authority.parse(up.rows[0]?.authority);
+        const { rows } = await w.tx.query(
+          `select t.status, t.assignee_agent_id, g.enabled from core.tasks t, core.agents g
+           where t.workspace_id = $1 and t.id = $2 and g.workspace_id = $1 and g.id = $3`,
+          [w.ws, i.task, i.agent],
+        );
+        const verdict = admit({ assignee: rows[0]?.assignee_agent_id ?? null, agent: i.agent, taskStatus: String(rows[0]?.status), enabled: rows[0]?.enabled === true });
+        if (verdict.kind === "refused") return { done: await end(w, ref, { state: "refused", why: verdict.code, actor }) };
+        if (up.rows[0]?.inserted) await emit(w, "attempt.started", { actor, task: i.task, sourceId: `attempt.started:${ref.attempt}` });
+        return { verdict };
+      });
+      if ("done" in entry) return entry.done;
+
+      const key = (name: string) => ({ key: effectKey(i.item, name), item: i.item });
+      const local = <T>(name: string, fn: (w: W) => Promise<T>) =>
+        ctx.step(name, () =>
+          tx(async (w) => {
+            await auth(w.tx, ref);
+            return fn(w);
+          }),
+        );
+      try {
+        await ctx.step("admitted", async () => entry.verdict);
+        const snap = Snapshot.parse(
+          await ctx.step("inputs", () =>
+            tx(async (w) => {
+              const { rows } = await w.tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [w.ws, i.item]);
+              const inputs = rows.map((r) => Input.parse(r));
+              await w.tx.query("update core.attempts set handled = $3, revision = $3 where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, ref.attempt, rows[0]?.to_rev ?? null]);
+              return { inputs, authority: lowest(inputs.map((n) => n.authority)), item: i.item };
+            }),
+          ),
+        );
+        ref.authority = lowest([ref.authority, snap.authority]);
+
+        const a: AttemptCtx = {
+          ws: i.ws,
+          agent: i.agent,
+          task: i.task,
+          attempt: ref.attempt,
+          authority: ref.authority,
+          inputs: snap.inputs,
+          token: deps.mint(ref.attempt, ref.fence),
+          step: (name, fn) => ctx.step(name, fn),
+          heartbeat: () => ctx.heartbeat(),
+          model: notWired("model"),
+          tool: notWired("tool"),
+          comment: async (name, text, on) =>
+            void (await local(`comment:${name}`, (w) => comment(w, on ?? i.task, { body: text, by: actor, authority: ref.authority, effect: key(`comment:${name}`) }))),
+          createTask: (name, b) =>
+            local(`createTask:${name}`, (w) => createTask(w, { ...b, parent: i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`) })),
+          assign: async (name, task, to) =>
+            void (await local(`assign:${name}`, async (w) => {
+              const k = key(`assign:${name}`);
+              const mine = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and (id = $3 or parent_id = $3)", [w.ws, task, i.task]);
+              if (!mine.rowCount) throw new Error("an attempt reassigns only its own task or a task under it");
+              if ((await claimEffect(w, k.key, k.item, "assign")).fresh) {
+                await assign(w, task, { to: { agent: to }, by: actor, authority: ref.authority });
+                await recordEffect(w, k.key, task);
+              }
+            })),
+          ask: (name, question) => ask(name, question),
+          async sleepUntil(name, when) {
+            await local(`sleep:${name}`, (w) =>
+              w.tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2", [w.ws, ref.attempt, JSON.stringify({ kind: "timer", name, expires_at: when })]),
+            );
+            await ctx.sleepUntil(name, when);
+            await local(`sleep:${name}:woke`, (w) => w.tx.query("update core.attempts set waiting = null where workspace_id = $1 and id = $2", [w.ws, ref.attempt]));
+          },
+        };
+
+        // A2 then the reply wait; the answer lives in core.wait_results, so a retry or successor of the item finds it.
+        const ask = async (name: string, question: string): Promise<{ reply: string } | "expired"> => {
+          const wait = `${ctx.origKey}:reply:${name}`;
+          const stored = (w: W) => w.tx.query("select payload from core.wait_results where workspace_id = $1 and wait = $2", [w.ws, wait]).then((r) => (r.rows[0] ? Result.parse(r.rows[0].payload) : undefined));
+          const asked = Asked.parse(
+            await ctx.step(`ask:${name}`, () =>
+              tx(async (w) => {
+                if (await stored(w)) return { expiresAt: null };
+                await auth(w.tx, ref);
+                const k = key(`ask:${name}`);
+                const claim = await claimEffect(w, k.key, k.item, "ask");
+                let rec: z.infer<typeof AskRecord>;
+                if (claim.fresh) {
+                  const asked = await comment(w, i.task, { body: question, by: actor, authority: ref.authority });
+                  const body = { kind: "child.needs", child: i.task, question };
+                  const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, by: actor, authority: ref.authority, noticeDirectOwner: false });
+                  rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
+                  await recordEffect(w, k.key, asked, rec);
+                } else rec = AskRecord.parse(claim.result);
+                await w.tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2", [w.ws, ref.attempt, JSON.stringify({ kind: "reply", name: wait, expires_at: rec.expiresAt })]);
+                await waitOn(w, i.task, { kind: "reply", run: ref.attempt, wait, requester: RequesterRow.parse(rec.requester) });
+                return { expiresAt: rec.expiresAt };
+              }),
+            ),
+          );
+          if (asked.expiresAt && !(await tx(stored))) await ctx.waitFor(name, { kind: "reply", expiresAt: new Date(asked.expiresAt), schema: z.unknown() });
+          // Under the task lock a reply and an expiry are exclusive: whichever is stored first is the result, for every replay.
+          const got = Result.parse(
+            await local(`ask:${name}:resumed`, async (w) => {
+              let result = await stored(w);
+              if (!result) {
+                result = { expired: true };
+                await w.tx.query("insert into core.wait_results (workspace_id, wait, payload) values ($1, $2, $3)", [w.ws, wait, JSON.stringify(result)]);
+                await applyTask(w, i.task, { kind: "wait_expired", wait }, actor);
+              }
+              const authority = "expired" in result ? ref.authority : lowest([ref.authority, result.authority]);
+              await w.tx.query("update core.attempts set waiting = null, authority = $3 where workspace_id = $1 and id = $2", [w.ws, ref.attempt, authority]);
+              return result;
+            }),
+          );
+          if ("expired" in got) return "expired";
+          ref.authority = lowest([ref.authority, got.authority]);
+          a.authority = ref.authority;
+          return { reply: got.body };
+        };
+
+        const out = await body(a);
+        // A5 then P3, in one transaction; zero rows means the outcome is refused and nothing else changes.
+        return await ctx.step("finish", () =>
+          tx(async (w): Promise<Outcome> => {
+            await lockTask(w.tx, ref);
+            const done = await w.tx.query(
+              `update core.attempts a set state = 'done', outcome = '{"kind":"done"}', waiting = null, ended_at = $4
+               from core.tasks t, core.agents g
+               where a.workspace_id = $1 and a.id = $2 and a.state = 'running' and a.fence = $3
+                 and t.workspace_id = a.workspace_id and t.id = a.task_id and t.assignee_agent_id = a.agent_id and t.status not in ('done', 'cancelled')
+                 and g.workspace_id = a.workspace_id and g.id = a.agent_id and g.enabled`,
+              [w.ws, ref.attempt, ref.fence, w.now()],
+            );
+            if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: "stale_authority", actor });
+            if (out.reply) await comment(w, i.task, { body: out.reply, by: actor, authority: ref.authority, effect: key("finish:reply") });
+            await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
+            await emit(w, "attempt.done", { actor, task: i.task, sourceId: `attempt.done:${ref.attempt}` });
+            return { kind: "done" };
+          }),
+        );
+      } catch (err) {
+        if (isEngineControl(err)) throw err;
+        if (err instanceof Stale) return tx(async (w) => ((await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "fenced" } : end(w, ref, { state: "refused", why: "stale_authority", actor })));
+        // A6 only after the engine's last retry: nothing retries silently, and a failed item waits for input or retry.
+        if (!ctx.final) throw err;
+        return tx((w) => end(w, ref, { state: "failed", why: err instanceof Error ? err.message : String(err), actor }));
+      }
+    },
+  });
+}
+
+async function superseded(w: W, ref: AttemptRef): Promise<boolean> {
+  const { rows } = await w.tx.query("select state, fence from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt]);
+  return rows[0]?.state !== "running" || rows[0]?.fence !== ref.fence;
+}

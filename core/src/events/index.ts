@@ -19,7 +19,7 @@ export type Logged = z.infer<typeof LoggedRow>;
 const Head = z.object({ position: z.coerce.bigint(), pruned_through: z.coerce.bigint() });
 
 // Locking the head serialises appends per workspace, so positions follow commit order with no gaps a reader could skip.
-async function lockHead(tx: Tx, ws: WorkspaceId) {
+export async function lockHead(tx: Tx, ws: WorkspaceId) {
   await tx.query("insert into events.heads (workspace_id) values ($1) on conflict do nothing", [ws]);
   const { rows } = await tx.query("select position, pruned_through from events.heads where workspace_id = $1 for update", [ws]);
   return Head.parse(rows[0]);
