@@ -30,6 +30,14 @@ describe("manifest", () => {
     expect(errorsOf(base({ connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [], sweep: ["post"] } }) } })).join()).toContain("sweep tool post must be a read tool");
     expect(errorsOf(base({ connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [], sweep: ["list"] } }) } })).join()).toContain("accounts: many");
   });
+  test("a sign-in's callback stays out of the kernel's own route namespaces", () => {
+    const signin = (over: Record<string, unknown>) => base({ signins: [{ id: "demo", label: "Demo", connection: "demo", route: {}, missing: "x", stopped: "y", ...over }] });
+    expect(errorsOf(signin({ callback_path: "/callback" }))).toEqual([]);
+    expect(errorsOf(signin({}))).toEqual([]);
+    for (const callback_path of ["/auth/oidc/callback", "/api/session", "/c/demo/auth/start", "/oauth2/token", "/mcp"]) expect(errorsOf(signin({ callback_path })).length).toBeGreaterThan(0);
+    expect(errorsOf(signin({ id: "api" })).length).toBeGreaterThan(0);
+  });
+
   test("a no-effect rejection names a status or an error, with the vendor's doc", () => {
     expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ status: [400], error: "^chat not found", doc: "https://vendor.test/errors" }] }) } }))).toEqual([]);
     expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ doc: "https://vendor.test/errors" }] }) } })).join()).toContain("give a status list, an error pattern or both");
@@ -39,6 +47,12 @@ describe("manifest", () => {
     const r = parseManifest(base({ pages: { home: {} }, summon: true }), "official");
     expect(r.ok).toBe(true);
     if (r.ok) expect(Object.keys(r.later).sort()).toEqual(["pages", "summon"]);
+  });
+
+  test("MCP header names differ in more than case", () => {
+    const mcp = (headers: Record<string, string>) => base({ connections: { demo: conn({ transport: { kind: "mcp", url: "https://mcp.example.com/mcp", auth: "none", headers } }) } });
+    expect(errorsOf(mcp({ "X-Tenant": "a" }))).toEqual([]);
+    expect(errorsOf(mcp({ "X-Tenant": "a", "x-tenant": "b" })).join("\n")).toContain("header names must differ in more than case");
   });
 
   test("a write tool without a send declaration fails", () => {
