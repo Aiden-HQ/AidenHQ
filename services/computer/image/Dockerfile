@@ -11,7 +11,8 @@ FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde6
 # npm 12.2.3: the npm bundled with Node 24.22.3 carries undici/brace-expansion with published advisories. 12.2.3 is the
 # newest npm (2026-11-18, the `latest` tag) and still ships node_modules/tar 7.5.22: no npm release bundles tar 8.x (swapping
 # it makes `npm pack`/`npm install` fail with `source.once is not a function`), so npm's own tar stays, tracked by WOR-19766.
-# 12 runs a dependency's install scripts only when allowed (`--allow-scripts`), as 11.21.2 did; the global installs below that need one say so.
+# 12 runs a dependency's install scripts only when allowed (`--allow-scripts`); the box's npmrc (below) allows all so a repo's `npm ci`
+# builds its native deps as it did under 11.21.2, and each global install below that needs one names it.
 RUN npm install -g npm@12.2.3
 # The version, and that 12.2.3 still bundles tar 7.5.22 (left in place: WOR-19766).
 RUN npm --version | grep -qx 12.2.3 \
@@ -355,6 +356,13 @@ COPY uv.toml /etc/uv/uv.toml
 COPY pip.conf /etc/pip.conf
 COPY home/npmrc /etc/aidenhq/home/.npmrc
 COPY home/bunfig.toml /etc/aidenhq/home/.bunfig.toml
+# The box's npmrc keeps npm's 7-day floor and global prefix, and lets npm 12 run dependency install scripts as 11.21.2 did (a repo's
+# `npm ci` builds its native deps). Checked under a throwaway HOME the way a box copies the file in.
+RUN h="$(mktemp -d)" && cp /etc/aidenhq/home/.npmrc "$h/.npmrc" \
+    && [ "$(HOME="$h" npm config get min-release-age)" = 7 ] \
+    && [ "$(HOME="$h" npm config get dangerously-allow-all-scripts)" = true ] \
+    && rm -rf "$h" \
+    || { echo "npm: the box's npmrc does not report min-release-age 7 and dangerously-allow-all-scripts true" >&2; exit 1; }
 # pnpm 12 reads its global settings from ~/.config/pnpm/config.yaml (YAML, camelCase), not from the old rc; pnpm 10 and
 # earlier read the rc, so both are kept and a box's own installs keep their 7-day floor and global bin directory whichever
 # pnpm a repo pins (corepack can run an older one). Checked under a throwaway HOME the way a box copies them in, for both.
