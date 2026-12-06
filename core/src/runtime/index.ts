@@ -2,7 +2,8 @@ import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import { createIdentity } from "../identity/index.ts";
 import type { AttemptRef, Refusal, WorkspaceId } from "../kinds/index.ts";
-import { authorize, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type Limits, type Receipt, type TrueUp } from "../policy/index.ts";
+import { startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type Limits, type Receipt, type TrueUp } from "../policy/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type WorkDeps } from "../work/index.ts";
@@ -15,7 +16,9 @@ type CoreDeps = {
   leaseSeconds?: number;
   retry?: { attempts: number; baseSeconds: number };
   replyExpiryMs?: number;
-  // The module host's tool registry, which the write record calls; absent, no tools are wired.
+  // The module host: loads modules, runs their workers and serves their tools; absent, `tools` (if any) serves them.
+  modules?: ModuleHostOpts;
+  // Tool ports for a build without the module host; absent, no tools are wired.
   tools?: ToolPorts;
   // The vendor side of every write; absent, a write fails as unwired.
   executor?: Executor;
@@ -54,7 +57,7 @@ export type Billing = {
 export async function startCore(
   cfg: Config,
   deps: CoreDeps,
-): Promise<{ store: Store; engine: Engine; writes: Writes; billing: Billing; pass(): Promise<void>; close(): Promise<void> }> {
+): Promise<{ store: Store; engine: Engine; writes: Writes; billing: Billing; modules?: ModuleHost; pass(): Promise<void>; close(): Promise<void> }> {
   const owner = openStore(cfg, { role: "owner" });
   try {
     await migrate(owner, migrations);
@@ -63,8 +66,20 @@ export async function startCore(
   }
   const store = openStore(cfg);
   const identity = createIdentity(store, deps.secret);
-  const base = { now: deps.now ?? (() => new Date()), attests: deps.attests ?? (() => false), ...(deps.failedReply ? { failedReply: deps.failedReply } : {}) };
   const { limits } = deps;
+  const host = deps.modules
+    ? await startModuleHost(store, {
+        ...deps.modules,
+        databaseUrl: cfg.databaseUrl,
+        admin: () => openStore(cfg, { role: "owner" }),
+        limits,
+        mint: identity.mintCapToken,
+        verify: identity.verifyCapToken,
+      })
+    : undefined;
+  const tools = host?.tools ?? deps.tools;
+  const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
+  const base = { now: deps.now ?? (() => new Date()), attests, ...(deps.failedReply ? { failedReply: deps.failedReply } : {}) };
   let writes: Writes | undefined;
   const started = await startEngine(
     store,
@@ -75,11 +90,12 @@ export async function startCore(
         engine,
         taskWaits: taskWaits(work),
         executor: deps.executor ?? unwired,
-        review: deps.review ?? escalate,
+        review: host ? host.review(deps.review ?? escalate) : (deps.review ?? escalate),
         ...(deps.gate ? { gate: deps.gate } : {}),
-        ...(deps.tools ? { ports: deps.tools } : {}),
+        ...(tools ? { ports: tools } : {}),
         ...(deps.systemTools ? { systemTools: deps.systemTools } : {}),
         authorize: (tx, ref, call) => authorize(tx, ref, call, limits()),
+        authorizeAgent: (tx, ws, by, call, authority) => authorizeAgent(tx, ws, by, call, authority, limits()),
         signature: DEFAULT_SIGNATURE,
         decisionExpiry: deps.decisionExpiry ?? 7 * DAY,
         deliveryExpiry: deps.deliveryExpiry ?? DAY,
@@ -122,6 +138,7 @@ export async function startCore(
     engine: started.engine,
     writes,
     billing,
+    ...(host ? { modules: host } : {}),
     async pass() {
       await consumer.pass();
       await scheduler.pass();
@@ -130,6 +147,7 @@ export async function startCore(
       await consumer.close();
       await scheduler.close();
       await started.close();
+      await host?.stop();
       await store.close();
     },
   };

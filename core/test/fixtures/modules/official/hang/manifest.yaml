@@ -1,0 +1,10 @@
+protocol: 2
+name: hang
+title: Hang
+description: A test module whose tool blocks its worker's event loop forever.
+connections:
+  hang:
+    transport: { kind: worker }
+    timeout_s: 2
+    tools: { read: [spin, ok] }
+worker: { entry: src/main.ts }

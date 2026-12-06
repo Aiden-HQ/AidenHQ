@@ -25,12 +25,14 @@ export type ToolView = z.infer<typeof ToolView>;
 
 // A module prompt's selectors, as today's manifests write them: every `when` test holds and no `unless` test does.
 // `tools` and `tools_any` name `<connection>.<tool>`; `modules` names loaded modules; `fields` tests the agent's fields
-// (`true` means set and not false, anything else equal). Strict, so an unknown selector fails instead of matching more.
+// (`true` means set and not false, anything else equal; `module` is the module the agent belongs to). Strict, so an
+// unknown selector fails instead of matching more; `roles` is gone (roles became grants) and its error names the fix.
 const Test = z.strictObject({
   tools: z.array(z.string()).optional(),
   tools_any: z.array(z.string()).optional(),
   modules: z.array(z.string()).optional(),
   fields: z.record(z.string(), z.unknown()).optional(),
+  roles: z.never({ error: "roles selectors are gone (roles became grants): select on a tool instead, with tools or tools_any" }).optional(),
 });
 export const PromptApplies = z.strictObject({ when: Test.optional(), unless: Test.optional() });
 export type PromptApplies = z.infer<typeof PromptApplies>;

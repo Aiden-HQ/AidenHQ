@@ -403,10 +403,11 @@ const Ended = z.object({ outcome: z.enum(["delivered", "failed"]).optional(), de
 // P5: the owner, or the requester's attempt, asks a failed item to run again after its backoff.
 export const retry = (w: W, agent: AgentId, task: TaskId, by: Actor) => applyPending(w, { agent, task }, { kind: "retry", now: w.now() }, { actor: by });
 
-export async function createAgent(w: W, b: { key: string; name: string; model: string; reportsTo?: AgentId; settler?: boolean }): Promise<AgentId> {
+// `module`: the module whose agent this is, given only by the kernel installing that module's agents (its `calls.as`).
+export async function createAgent(w: W, b: { key: string; name: string; model: string; reportsTo?: AgentId; settler?: boolean; module?: string }): Promise<AgentId> {
   const { rows } = await w.tx.query(
-    "insert into core.agents (workspace_id, key, name, model, reports_to, settler) values ($1, $2, $3, $4, $5, $6) returning id",
-    [w.ws, b.key, b.name, b.model, b.reportsTo ?? null, b.settler ?? false],
+    "insert into core.agents (workspace_id, key, name, model, reports_to, settler, module) values ($1, $2, $3, $4, $5, $6, $7) returning id",
+    [w.ws, b.key, b.name, b.model, b.reportsTo ?? null, b.settler ?? false, b.module ?? null],
   );
   return AgentId.parse(rows[0]?.id);
 }

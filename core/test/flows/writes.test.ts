@@ -91,6 +91,19 @@ test("destructive write waits for the owner, then runs once", async () => {
   expect(await decide(dec.id, { digest: dec.digest, decision: "approve" })).toMatchObject({ code: "not_pending" });
 });
 
+test("a write recorded before tools carried a rule still runs once approved", async () => {
+  const { v, task } = await setup({ access: "destructive", review: async () => ({ decision: "escalate", reason: "deletes data" }) });
+  const dec = await decisionOf(task);
+  // As recorded and journaled before migration 0011: no `rule` in the write's rules or in its intent step.
+  await w.q("update core.writes set rules = rules - 'rule' where task_id = $1", [task]);
+  const stripped = await w.q("update absurd.c_runs set state = state - 'rule' where state ? 'rule' returning 1");
+  expect(stripped.length).toBeGreaterThan(0);
+  expect(await decide(dec.id, { digest: dec.digest, decision: "approve" })).toEqual({ id: dec.id, state: "approved" });
+  await done(task);
+  expect(v.calls).toHaveLength(1);
+  expect((await writes(task))[0].state).toBe("delivered");
+});
+
 test("only the owner decides", async () => {
   const { task } = await setup({ access: "destructive", review: async () => ({ decision: "escalate", reason: "deletes data" }) });
   const dec = await decisionOf(task);
