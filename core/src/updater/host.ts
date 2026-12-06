@@ -143,7 +143,14 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       if (after === before) return false;
       // The file keeps its own mode (it may hold a proxy credential); a new one is 0600.
       writeWhole(file, after, existsSync(file) ? statSync(file).mode & 0o777 : 0o600);
-      await ok(["systemctl", "reload", "docker"], "reloading docker for daemon.json");
+      try {
+        await ok(["systemctl", "reload", "docker"], "reloading docker for daemon.json");
+      } catch (e) {
+        // Put the old file back, so the next call sees the difference and reloads again.
+        if (before) writeWhole(file, before, statSync(file).mode & 0o777);
+        else rmSync(file, { force: true });
+        throw e;
+      }
       return true;
     },
     verifyRoute: o.verifyRoute,
@@ -188,8 +195,8 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     async restoreDump() {
       if (!existsSync(dumpFile)) throw new Error(`there is no dump at ${dumpFile} to restore`);
       await inPg(`dropdb -U ${USER} --force --if-exists ${DB}`, "dropping the database");
-      // --create from the maintenance database recreates the database with its archived privileges (migration 0002 revokes PUBLIC's CONNECT).
-      await inPg(`pg_restore -U ${USER} -d postgres --create --exit-on-error`, "pg_restore", { stdinFile: dumpFile });
+      // --create from template1 (never the dropped database, even when it is named postgres) recreates the database with its archived privileges (migration 0002 revokes PUBLIC's CONNECT).
+      await inPg(`pg_restore -U ${USER} -d template1 --create --exit-on-error`, "pg_restore", { stdinFile: dumpFile });
     },
 
     async migrate(image) {
@@ -277,8 +284,11 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
         const row = ImageRow.parse(JSON.parse(line));
         // Still in use (or shared with a kept tag): docker refuses and the image stays.
         if (digests.has(row.Digest)) continue;
-        const label = await run(["docker", "image", "inspect", "--format", `{{index .Config.Labels "${KEEP_LABEL}"}}`, row.ID]);
-        if (label.out.trim() === "") await run(["docker", "image", "rm", row.ID]);
+        const inspected = await run(["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", row.ID]);
+        if (inspected.code !== 0) continue;
+        const labels = z.record(z.string(), z.string()).nullable().safeParse(JSON.parse(inspected.out.trim() || "null"));
+        // Kept only when the label's key exists, whatever its value; an unreadable inspection keeps the image.
+        if (labels.success && !(labels.data && KEEP_LABEL in labels.data)) await run(["docker", "image", "rm", row.ID]);
       }
       await run(["docker", "builder", "prune", "-f", "--keep-storage", "5GB"]);
     },

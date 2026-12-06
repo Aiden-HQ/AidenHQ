@@ -14,6 +14,24 @@ test("runsc gets --overlay2=none and every other key survives", () => {
   expect(JSON.parse(mergeDaemon("", RUNSC)).runtimes.runsc.runtimeArgs).toEqual(["--overlay2=none"]);
 });
 
+test("an operator's other runsc arguments survive and a different overlay setting is replaced", () => {
+  const out = JSON.parse(mergeDaemon('{"runtimes": {"runsc": {"runtimeArgs": ["--debug", "--overlay2=root:self"]}}}', RUNSC));
+  expect(out.runtimes.runsc.runtimeArgs).toEqual(["--debug", "--overlay2=none"]);
+});
+
+test("a failed reload puts the old file back, so the next call reloads again", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-daemon-"));
+  const daemonFile = join(dir, "daemon.json");
+  writeFileSync(daemonFile, "{}");
+  let fail = true;
+  const exec: Exec = async () => (fail ? { code: 1, out: "", err: "no" } : { code: 0, out: "", err: "" });
+  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, daemonFile, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  await expect(host.applyDaemonConfig(RUNSC)).rejects.toThrow("reloading docker");
+  expect(readFileSync(daemonFile, "utf8")).toBe("{}");
+  fail = false;
+  expect(await host.applyDaemonConfig(RUNSC)).toBe(true);
+});
+
 test("a converged file is left byte-identical and an array is refused", () => {
   const once = mergeDaemon("{}", RUNSC);
   expect(mergeDaemon(once, RUNSC)).toBe(once);

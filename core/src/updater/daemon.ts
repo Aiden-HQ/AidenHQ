@@ -9,7 +9,10 @@ export function mergeDaemon(existing: string, runscPath: string): string {
   if (typeof doc !== "object" || doc === null || Array.isArray(doc)) throw new Error("daemon.json is not a JSON object");
   const cfg: Record<string, unknown> = { ...doc };
   const runtimes = typeof cfg.runtimes === "object" && cfg.runtimes !== null && !Array.isArray(cfg.runtimes) ? { ...cfg.runtimes } : {};
-  const runsc: Record<string, unknown> = { ...("runsc" in runtimes && typeof runtimes.runsc === "object" && runtimes.runsc !== null ? runtimes.runsc : {}), path: runscPath, runtimeArgs: RUNSC_ARGS };
+  const prior: Record<string, unknown> = "runsc" in runtimes && typeof runtimes.runsc === "object" && runtimes.runsc !== null ? { ...runtimes.runsc } : {};
+  // Other runtime arguments the operator set stay; only the overlay option is set.
+  const args = Array.isArray(prior.runtimeArgs) ? prior.runtimeArgs.filter((a): a is string => typeof a === "string" && !a.startsWith("--overlay2")) : [];
+  const runsc: Record<string, unknown> = { ...prior, path: runscPath, runtimeArgs: [...args, ...RUNSC_ARGS] };
   const text = `${JSON.stringify({ ...cfg, runtimes: { ...runtimes, runsc } }, null, 2)}\n`;
   return text === existing ? existing : text;
 }
