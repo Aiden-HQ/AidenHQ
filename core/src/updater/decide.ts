@@ -11,7 +11,8 @@ const IMAGE_REPO = "ghcr.io/aiden-hq/aidenhq";
 const OFFICIAL_IMAGES = "ghcr.io/aiden-hq/";
 /** Upstream images a release pins by digest, each bound to its one repository; every other image must come from the official
  * registry namespace. */
-const UPSTREAM: Record<string, string> = { postgres: "docker.io/library/postgres@", caddy: "docker.io/library/caddy@", cloudflared: "docker.io/cloudflare/cloudflared@" };
+// Postgres is pgvector's image (task search needs the extension); a release still pinning the stock image installs until the migration runs.
+const UPSTREAM: Record<string, string[]> = { postgres: ["docker.io/pgvector/pgvector@", "docker.io/library/postgres@"], caddy: ["docker.io/library/caddy@"], cloudflared: ["docker.io/cloudflare/cloudflared@"] };
 const UPSTREAM_PINS = Object.keys(UPSTREAM);
 /** The manifest format this updater reads. A higher one is read by a newer updater: self-update first. */
 export const FORMAT = 1;
@@ -55,7 +56,7 @@ export type CoreManifest = z.infer<typeof CoreManifest>;
 
 /** The first image a release names outside the official namespace that is not its key's pinned upstream repository. */
 export function untrustedImage(m: CoreManifest): string | null {
-  for (const [k, v] of Object.entries(m.images)) if (!v.startsWith(OFFICIAL_IMAGES) && !(UPSTREAM[k] && v.startsWith(UPSTREAM[k]))) return `images.${k}`;
+  for (const [k, v] of Object.entries(m.images)) if (!v.startsWith(OFFICIAL_IMAGES) && !UPSTREAM[k]?.some((u) => v.startsWith(u))) return `images.${k}`;
   return null;
 }
 

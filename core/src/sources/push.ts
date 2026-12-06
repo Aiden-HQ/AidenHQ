@@ -1,11 +1,14 @@
 import { Envelope, WebhookResult, type Json } from "@aidenhq/core-sdk";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import { MAX_BODY, type Http } from "../http/index.ts";
+import type { Http } from "../http/index.ts";
 import { refuse, WorkspaceId, type Refusal, type SourceKey } from "../kinds/index.ts";
 import { CHUNK, commitPage, disposition, type Guard } from "./commit.ts";
 import { writesOf, type LoadedSource, type SourcesDeps, type SourceWebhook } from "./pass.ts";
 import type { Vault } from "./schema.ts";
+
+// A webhook delivery's body limit: Slack's largest event payloads fit well inside it.
+const WEBHOOK_MAX = 1024 * 1024;
 
 // Pushed sources: verified webhooks and held vendor connections (`listen`) under a lease. Every delivery goes through
 // `push`: the module's `webhook(envelope)` maps it, the kernel binds the account, and the page transaction commits it
@@ -179,7 +182,7 @@ export function mountWebhooks(http: Http, deps: WebhookDeps): void {
         console.error(`sources: webhook for ${name} not committed: ${r.why}`);
         return new Response("not committed", { status: 500 });
       },
-      { maxBody: MAX_BODY },
+      { maxBody: WEBHOOK_MAX },
     );
   }
 }

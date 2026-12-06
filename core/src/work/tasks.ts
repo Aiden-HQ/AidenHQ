@@ -180,7 +180,11 @@ export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor,
   if (e.kind === "assign" || e.kind === "close") await expireQuestions(w, task);
   const { state, effects } = taskStep(loaded, e);
   await w.tx.query(
-    "update core.tasks set status = $3, waiting_on = $4, assignee_agent_id = $5, assignee_user_id = $6, updated_at = now() where workspace_id = $1 and id = $2",
+    // An agent's task has no owner bucket, and a task that is open again no longer reads merged.
+    `update core.tasks set status = $3, waiting_on = $4, assignee_agent_id = $5, assignee_user_id = $6, updated_at = now(),
+       bucket = case when $6::uuid is null then null else bucket end, bucket_rank = case when $6::uuid is null then null else bucket_rank end,
+       bucket_since = case when $6::uuid is null then null else bucket_since end, merged_into = case when $3 in ('done', 'cancelled') then merged_into else null end
+     where workspace_id = $1 and id = $2`,
     [w.ws, task, state.status, state.waiting ? JSON.stringify(state.waiting) : null, "agent" in state.assignee ? state.assignee.agent : null, "user" in state.assignee ? state.assignee.user : null],
   );
   for (const fx of effects) await applyTaskEffect(w, task, fx, actor, due, hold);
@@ -234,10 +238,18 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
       await applyPending(w, { agent: fx.agent, task }, { kind: "retire" });
       return;
     case "event": {
-      // A task's end names its number too, for subscribers that track tasks by the number people see.
+      // A task's end and a reassignment name its number too, for subscribers that track tasks by the number people see;
+      // a reassignment also names its new assignee (an agent's key, or the owner) and the task's markers.
       const end = fx.event === "task.done" || fx.event === "task.cancelled";
-      const number = end ? z.coerce.number().parse((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number) : undefined;
-      await emit(w, fx.event, { task, ...(actor ? { actor } : {}), ...(number === undefined ? {} : { body: { number } }) });
+      if (!end && fx.event !== "task.assigned") return void (await emit(w, fx.event, { task, ...(actor ? { actor } : {}) }));
+      const { rows } = await w.tx.query(
+        `select t.number, a.key as agent, array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id order by m.marker) as markers
+         from core.tasks t left join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id where t.workspace_id = $1 and t.id = $2`,
+        [w.ws, task],
+      );
+      const row = z.object({ number: z.coerce.number(), agent: z.string().nullable(), markers: z.array(z.string()) }).parse(rows[0]);
+      const body = end ? { number: row.number } : { number: row.number, to: row.agent ?? "owner", markers: row.markers };
+      await emit(w, fx.event, { task, ...(actor ? { actor } : {}), body });
       return;
     }
     default: {

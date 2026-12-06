@@ -156,13 +156,21 @@ export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ fai
  * (a gap or a pass still running masking a genuinely dead feed) nor pose as the latest pass (their NULL error would report a
  * failed feed as healthy). A source whose only rows are markers has no scope left and drops out, which is what a marker-only
  * name like the phantom `gmail_feed` is.
+ *
+ * A security target's own ingest_run row carries that target's finding ("absent from this pass's SBOM inventory"), not a
+ * failed pass, so it is neither the source's good pass nor its failure; the CVE `pass` row decides both. A newer success in
+ * another security scope (the Zero Wire feed) never reads over a failed pass: a broken scanner that still fetches its feed
+ * is exactly the case this check must not hide.
  */
 export async function sourceHealth(d: Pick<WarehouseDeps, "pool">): Promise<Record<string, unknown>[]> {
   const r = await d.pool.query(
     `WITH latest AS (SELECT DISTINCT ON (source, scope) source, scope, status, error, finished_at FROM src_meta.ingest_run WHERE status IS DISTINCT FROM 'gap' AND status IS DISTINCT FROM 'running' ORDER BY source, scope, finished_at DESC),
           since AS (SELECT source, scope, max(finished_at) AS at FROM src_meta.ingest_run WHERE status = 'retired' GROUP BY source, scope)
-     SELECT i.source, max(i.finished_at) FILTER (WHERE i.error IS NULL AND i.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.status IS DISTINCT FROM 'running' AND i.finished_at > COALESCE(s.at, '-infinity')) AS last_ok,
-            (array_agg(l.error IS NOT NULL ORDER BY l.finished_at DESC))[1] AS failing
+     SELECT i.source, max(i.finished_at) FILTER (WHERE i.error IS NULL AND i.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.status IS DISTINCT FROM 'running' AND i.finished_at > COALESCE(s.at, '-infinity')
+              AND (i.source <> 'security' OR i.scope = 'pass')) AS last_ok,
+            CASE WHEN i.source = 'security'
+              THEN bool_or(l.error IS NOT NULL) FILTER (WHERE i.scope IN ('pass', 'zerowire'))
+              ELSE (array_agg(l.error IS NOT NULL ORDER BY l.finished_at DESC))[1] END AS failing
      FROM src_meta.ingest_run i JOIN latest l USING (source, scope) LEFT JOIN since s USING (source, scope)
      WHERE l.status IS DISTINCT FROM 'retired'
      GROUP BY i.source

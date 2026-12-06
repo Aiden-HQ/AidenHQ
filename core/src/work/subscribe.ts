@@ -77,7 +77,7 @@ const ModuleSub = z.object({
 });
 const BATCH = 100;
 // The kernel events a subscriber may read: the task lifecycle, with its public body.
-const PUBLIC_CORE = new Set(["task.created", "task.done", "task.cancelled"]);
+const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.done", "task.cancelled"]);
 
 // An event routine runs only while its schedule row allows: not paused, its agent enabled, every connection it needs
 // connected. Its events batch to the earliest cron slot of its lines (none: as they arrive). `s` is the subscription.

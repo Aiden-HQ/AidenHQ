@@ -3,7 +3,7 @@ import { z } from "zod";
 import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { whyNot } from "../../src/sources/index.ts";
-import { close, matches, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
+import { assign, close, matches, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -317,14 +317,21 @@ test("a module reads task ends by number and enqueues to an agent's standing tas
   run(async (s) => {
     // The agent's standing task is its event routine's, filed at the first enqueue.
     const r = await routine(s, "tracker", "tracker.watch", { filter: Selector.parse({ connection: "nothing", resource: "*" }) });
-    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_task", filter: { connection: "core", resource: "*", kind: ["task.done"] } }]));
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_task", filter: { connection: "core", resource: "*", kind: ["task.done", "task.assigned"] } }]));
     const sub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'watcher'"))[0]?.id);
-    s.ref.handle = async (events) => events.map((e) => ({ kind: "enqueue", position: e.position, agent: "tracker", body: { done: e.body } }));
+    s.ref.handle = async (events) => events.filter((e) => e.kind === "task.done").map((e) => ({ kind: "enqueue", position: e.position, agent: "tracker", body: { done: e.body } }));
     const other = await s.w.agent("doer");
     const t = await s.w.task(other, { title: "finish me" });
+    // A reassignment names its number, its new assignee by key and the task's markers, with the verified actor.
+    await s.w.tx((x) => assign(x, t, { to: { agent: r.agent }, by: s.w.owner, authority: "owner" }));
+    await drained(s, sub);
+    const moved = s.handled.flat().filter((e) => e.kind === "task.assigned");
+    const n = Number((await s.w.q("select number from core.tasks where id = $1", [t]))[0].number);
+    expect(moved.map((e) => [e.taskId, e.body, e.actor])).toEqual([[t, { number: n, to: "tracker", markers: [] }, s.w.owner]]);
+    s.handled.length = 0;
     await s.w.tx((x) => close(x, t, "done", s.w.owner));
     await drained(s, sub);
-    const seen = s.handled.flat();
+    const seen = s.handled.flat().filter((e) => e.kind === "task.done");
     expect(seen.map((e) => [e.kind, e.taskId])).toEqual([["task.done", t]]);
     const number = Number((await s.w.q("select number from core.tasks where id = $1", [t]))[0].number);
     expect(seen[0]?.body).toEqual({ number });

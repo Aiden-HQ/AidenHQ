@@ -89,15 +89,17 @@ cite them) for any change under `core/`.
   request may have left, only a documented no-effect rejection (a 401 or 403, a JSON-RPC parameter error, the
   connection's `no_effect`) is `failed`; anything else is `unknown`, and a re-created MCP session never replays a write.
   A module's own write tool is recorded with a kernel receipt (`core.module_receipts`), which proves it after a restart.
-  Enforced by: `core/test/flows/executor.test.ts`, `core/test/restart/hung-worker.test.ts`.
+  Enforced by: `core/test/flows/executor.test.ts`, `core/test/flows/executor-http.test.ts`, `core/test/restart/hung-worker.test.ts`.
 - **[R:core.sends-declared]** Every write and destructive tool declares exactly one send: `signs` (the field the kernel
   signs), `none` or `refuse`, each with its reason. A vendor tool whose signed field, existence or read hint changes
   upstream is held off (`core.tools.drift`: never offered, refused by `authorize`) with the connection's problem naming
   it, and is never called unsigned. Enforced by: `core/sdk/test/manifest.test.ts`, `core/test/flows/executor.test.ts`.
 - **[R:core.zdr-one-builder]** One provider-neutral builder, `models` `buildRequest`, makes every model request body,
-  for every caller; a provider's `send` only finishes that body for its vendor. The OpenRouter provider is the only place
-  an OpenRouter body is finished, and it always sets `provider: { zdr: true, ignore: IGNORED_UPSTREAMS }`. Enforced by:
-  `core/test/flows/models.test.ts`, `core/test/flows/providers.test.ts`.
+  for every caller; a provider's `send` only finishes that body for its vendor. The routing every OpenRouter body carries
+  is one value, `models` `ZDR_ROUTING` (`{ zdr: true, ignore: IGNORED_UPSTREAMS }`): the OpenRouter provider writes it
+  last, and the sandbox gateway, which passes a box's harness requests through unbuilt, overwrites any `provider` the box
+  sent with it. Enforced by: `core/test/flows/models.test.ts`, `core/test/flows/providers.test.ts`,
+  `core/test/flows/sandbox-gateway.test.ts`.
 - **[R:core.stable-prefix]** A model request's prefix is byte-stable per agent: the rules and loop (or chat) prompt, the
   `first` module prompts, the handbook, the other module prompts that apply, the skills index and the tools sorted by
   name, each sorted in byte order. Everything that varies (the time, memory, the task, the thread, the inputs) follows as
@@ -124,6 +126,11 @@ cite them) for any change under `core/`.
   are self-tasks with `due`, and destructive tools are not offered there. Each send detaches an unknown delivery, or an
   escalated one, to a self-task. The chat waits only on the owner's own reply to `ask` and on a plan-limit pause.
   Enforced by: `core/test/flows/chat.test.ts`.
+- **[R:core.evals-on-recorded-tasks]** A change to a prompt file, a model pick or the loop's render cites an eval
+  report on recorded tasks (`core/evals`, `bun run eval`), run on the owner's Mac from the private fixture store with the
+  capped eval key and OpenRouter ZDR: it matches or beats today on the pass rules fixed in `core/evals/score.ts`, at 80%
+  coverage or more. Reports hold counts only; no case text enters a repo, a log or CI. See ADR 0020. Enforced by:
+  `core/test/flows/evals.test.ts`.
 - **[R:core.page-transaction]** A source page's `src_*` rows, change log, events, module state and cursor commit in one
   transaction (a page over 200 items in chunks, the cursor with the last) that takes the workspace's `events.heads` lock first, so warehouse `seq` and event positions follow commit
   order; a vendor call never runs inside a transaction, and a page from a superseded pass writes nothing. Enforced by:
@@ -159,7 +166,7 @@ cite them) for any change under `core/`.
   verified against the `core.sandboxes` row on every call: valid only while the row is at that generation and launching
   or running, and, for a session, while its work item is live. It never names an attempt, so it survives lease
   reclaims, retries and contract successors and dies with a relaunch. No vendor credential ever enters a box. Enforced
-  by: `core/test/flows/identity.test.ts`.
+  by: `core/test/flows/identity.test.ts`, `core/test/flows/sandbox-gateway.test.ts`.
 - **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own
   `.aidenhq/computer.yaml`, read at launch from the default-branch head; the core assumes no repo, toolchain or host.
   Enforced by: `core/test/flows/sandbox-decide.test.ts`.
