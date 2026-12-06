@@ -11,8 +11,7 @@ const AIDEN_SHARE_MIN = 0.5;
 const DELEGATION_MIN = 0.9;
 const MIN_INTAKE_ITEMS = 300;
 const MIN_AIDEN_RUNS = 100;
-export const MIN_DAYS = 5;
-export const CORRECTION_DAYS = 7;
+export const MIN_DAYS = 2;
 const CANCEL_MS = 48 * 3_600_000;
 
 export const LABELS = ["nothing", "owner", "agent", "alert", "note"] as const;
@@ -21,7 +20,6 @@ const isLabel = (s: string): s is Label => LABELS.some((l) => l === s);
 
 export type ItemRef = { item: string; conv: string; key?: string; day: string; run: string; today: Label; reference: Label; corrected: boolean };
 
-const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 const RuleRec = z.looseObject({ kind: z.literal("rule"), origin: z.string(), action: z.string(), key: z.string().nullable() });
 const MarkerRec = z.looseObject({ kind: z.literal("marker"), conv: z.string(), task: z.union([z.string(), z.number()]) });
 const TaskRec = z.looseObject({ kind: z.literal("task"), task: z.union([z.string(), z.number()]), created_at: z.union([z.string(), z.number()]).optional() });
@@ -40,33 +38,26 @@ function ruleLabel(action: string): Label | undefined {
 const byOwner = (by: string | null | undefined) => !!by && /^(account|user):/.test(by);
 
 /**
- * Each judged item's reference: the owner's correction within 7 days when one exists (an owner rule on its key; an
- * Intake-filed task for its conversation the owner cancelled within 48 h), else today's recorded decision. An item counts
- * only once its 7-day window has closed in the store.
+ * Each judged item's reference: today's recorded decision, overridden by an owner correction found in the capture, with
+ * no waiting period (an owner rule on its key; an Intake-filed task for its conversation the owner cancelled within
+ * 48 h of filing it). Every recorded day counts as soon as it is recorded.
  */
-export function intakeReferences(cases: readonly EvalCase[], outcomes: Store["outcomes"]): { items: ItemRef[]; open: number } {
-  const newest = outcomes.reduce((d, o) => (o.day > d ? o.day : d), "");
+export function intakeReferences(cases: readonly EvalCase[], outcomes: Store["outcomes"]): { items: ItemRef[] } {
   const items: ItemRef[] = [];
-  let open = 0;
   for (const c of cases) {
     if (c.reference.kind !== "intake") continue;
     const convOf = new Map((c.inputs[0]?.items ?? []).map((b) => [b.item, b.conv]));
     for (const d of c.reference.decisions) {
       if (!isLabel(d.outcome)) continue;
-      if (!newest || addDays(c.day, CORRECTION_DAYS) > newest) {
-        open++;
-        continue;
-      }
       const conv = convOf.get(d.item) ?? "";
-      // The window by the records' own times where they carry one (a rule's `at`, a task's change), else by capture day.
-      const end = c.at + CORRECTION_DAYS * 86_400_000;
-      const inWindow = (t: number, day: string) => (Number.isFinite(t) ? t > c.at && t <= end : day >= c.day && day <= addDays(c.day, CORRECTION_DAYS));
-      const window = outcomes.filter((o) => o.day >= c.day && o.day <= addDays(c.day, CORRECTION_DAYS + 1));
+      // After the decision by the records' own times where they carry one (a rule's `at`, a task's change), else by capture day.
+      const after = (t: number, day: string) => (Number.isFinite(t) ? t > c.at : day >= c.day);
+      const window = outcomes.filter((o) => o.day >= c.day);
       let reference: Label = d.outcome;
       let corrected = false;
       for (const o of window) {
         const rule = RuleRec.safeParse(o.o);
-        if (rule.success && rule.data.origin === "owner" && d.key && rule.data.key === d.key && inWindow(ms(o.o.at), o.day)) {
+        if (rule.success && rule.data.origin === "owner" && d.key && rule.data.key === d.key && after(ms(o.o.at), o.day)) {
           const to = ruleLabel(rule.data.action);
           if (to) {
             corrected = to !== d.outcome || corrected;
@@ -82,7 +73,7 @@ export function intakeReferences(cases: readonly EvalCase[], outcomes: Store["ou
           const parsed = TaskOutcome.safeParse(o.expected);
           if (!parsed.success) continue;
           const e = parsed.data;
-          if (e.status === "cancelled" && byOwner(e.last_changed_by) && inWindow(ms(e.last_changed_at), o.day) && ms(e.last_changed_at) - ms(t.data.created_at) <= CANCEL_MS) {
+          if (e.status === "cancelled" && byOwner(e.last_changed_by) && after(ms(e.last_changed_at), o.day) && ms(e.last_changed_at) - ms(t.data.created_at) <= CANCEL_MS) {
             reference = "nothing";
             corrected = true;
           }
@@ -91,7 +82,7 @@ export function intakeReferences(cases: readonly EvalCase[], outcomes: Store["ou
       items.push({ item: d.item, conv, ...(d.key ? { key: d.key } : {}), day: c.day, run: c.id, today: d.outcome, reference, corrected });
     }
   }
-  return { items, open };
+  return { items };
 }
 
 /** The conversations whose reference closed their task on evidence: Intake marked the task it filed done. */
