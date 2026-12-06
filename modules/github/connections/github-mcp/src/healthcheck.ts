@@ -38,7 +38,8 @@ export async function unserved({ codehost, mcp, timeoutMs }: HealthcheckPorts): 
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const unservedPorts = await unserved({ codehost: 8100, mcp: [8086, 8087], timeoutMs: 5_000 });
+  // Under the image's 5 s HEALTHCHECK timeout, so a quiet port is reported before Docker kills the probe.
+  const unservedPorts = await unserved({ codehost: 8100, mcp: [8086, 8087], timeoutMs: 4_000 });
   if (unservedPorts.length) console.log(JSON.stringify({ ok: false, unserved: unservedPorts }));
   process.exit(unservedPorts.length ? 1 : 0);
 }
