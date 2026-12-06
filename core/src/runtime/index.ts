@@ -1,7 +1,8 @@
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
+import { boardListen } from "../board/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
-import { createIdentity } from "../identity/index.ts";
+import { createIdentity, type Identity } from "../identity/index.ts";
 import type { HostPorts } from "../loop/index.ts";
 import type { AttemptRef, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
@@ -12,6 +13,9 @@ import { applySchema, connectAccount, disconnectAccount, dueSources, reconcileAl
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type WorkDeps } from "../work/index.ts";
+import { startBoard, type BoardOpts } from "./board.ts";
+
+export type { BoardOpts } from "./board.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
@@ -29,6 +33,8 @@ type CoreDeps = {
   modules?: ModuleHostOpts;
   // The kernel's HTTP listener (sign-in routes and callbacks); absent, none is started.
   http?: { port: number; hostname?: string };
+  // The Board on that same listener (it brings its own listen options, so not beside `http`); absent, no Board runs.
+  board?: BoardOpts;
   // Tool ports for a build without the module host; absent, no tools are wired.
   tools?: ToolPorts;
   // The vendor side of every write; absent, the module host's executor, else a write fails as unwired.
@@ -84,13 +90,17 @@ export type Billing = {
 export async function startCore(
   cfg: Config,
   deps: CoreDeps,
-): Promise<{ store: Store; engine: Engine; writes: Writes; billing: Billing; settings: Settings; view: SettingsView; modules?: ModuleHost; http?: Http; sources?: SourcesApi; pass(): Promise<void>; close(): Promise<void> }> {
+): Promise<{ store: Store; identity: Identity; engine: Engine; writes: Writes; billing: Billing; settings: Settings; view: SettingsView; modules?: ModuleHost; http?: Http; sources?: SourcesApi; pass(): Promise<void>; close(): Promise<void> }> {
   const owner = openStore(cfg, { role: "owner" });
   try {
     await migrate(owner, migrations);
   } finally {
     await owner.close();
   }
+  if (deps.board && deps.http) throw new Error("runtime: the Board brings the listener: pass board.listen, not http");
+  if (deps.board && deps.modules && deps.board.ws !== deps.modules.ws) throw new Error("runtime: the Board and the module host serve different workspaces");
+  // The module host's sign-ins return to the board's https address, when it has one.
+  const boardHttps = deps.board?.origin?.startsWith("https:") ? deps.board.origin : undefined;
   const store = openStore(cfg);
   const identity = createIdentity(store, deps.secret);
   // Absent an explicit port, settings read the module host started below (none: the core alone).
@@ -107,6 +117,7 @@ export async function startCore(
   };
   const host = deps.modules
     ? await startModuleHost(store, {
+        ...(boardHttps ? { board: boardHttps } : {}),
         ...deps.modules,
         databaseUrl: cfg.databaseUrl,
         admin: () => openStore(cfg, { role: "owner" }),
@@ -211,10 +222,13 @@ export async function startCore(
   });
   const consumer = startConsumer(store, work);
   const hostApply = startHostApply(store, ports, deps.updater, { now: base.now });
-  const http = deps.http ? startHttp(deps.http) : undefined;
+  const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
+  const http = listen ? startHttp(listen) : undefined;
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session });
+  const board = http && deps.board ? startBoard(http, { store, identity, settings, view, writes, secret: deps.secret }, deps.board) : undefined;
   return {
     store,
+    identity,
     engine: started.engine,
     writes,
     billing,
@@ -229,6 +243,7 @@ export async function startCore(
     },
     async close() {
       await http?.stop();
+      await board?.close();
       await hostApply.close();
       await view.close();
       await consumer.close();

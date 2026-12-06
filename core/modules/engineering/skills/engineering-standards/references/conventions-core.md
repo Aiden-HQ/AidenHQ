@@ -1,0 +1,152 @@
+# Conventions: core
+
+How the rebuilt core (`core/`) is written. Read it with [conventions-code.md](conventions-code.md) (rule ids and how to
+cite them) for any change under `core/`.
+
+- **[R:core.workspace-scoped]** Every tenant-owned table carries `workspace_id uuid not null references core.workspaces`,
+  and foreign keys between tenant tables include it. Kernel queries run as the non-bypass role `aidenhq_app` (the app
+  store); only migrations and test fixtures use the login role (the owner store). Enforced by: `core/test/flows/schema.test.ts`.
+- **[R:core.functional-core]** Every branching lifecycle is a pure reducer in its module's `decide.ts`; the module's shell
+  loads state, calls the reducer and applies the result. A `decide*.ts` file and `core/src/kinds/` import only `zod`, the
+  kinds entry, the SDK's contract types (`core/sdk/src/source.ts`, `module.ts`) and their own module's `decide*.ts`. Enforced by: `.dependency-cruiser.mjs` (`pure-core`).
+- **[R:core.state-in-sql]** Stored invariants are SQL constraints (checks, unique and partial unique indexes, foreign
+  keys), not code checks before a write. A transition is one conditional `UPDATE` whose `WHERE` is its guard; zero rows
+  means it lost and returns a `Refusal`.
+- **[R:core.event-positions]** An event's position comes from its workspace's `events.heads` row, locked in the append
+  transaction, never from a sequence: positions follow commit order, a duplicate `(source, source_id)` takes none, and
+  pruning raises `pruned_through` but never lowers the head. Readers checkpoint a position and treat `gap` as missed
+  events. Enforced by: `core/test/flows/events.test.ts`.
+- **[R:core.step-contract]** Every side effect inside an attempt (model, tool, clock, randomness, network, a local
+  write) runs inside a journaled step of `core/src/engine`'s `StepCtx`, the only code that imports the engine. A
+  completed step returns its stored result; a model's output is journaled before any tool runs; every run envelope
+  carries a contract number, and a run the code does not speak is replaced, never dropped. Enforced by:
+  `core/test/flows/engine.test.ts`.
+- **[R:core.pending-work]** Pending work is one row per agent and task. It records only independent new input (a
+  comment, an event, an assignment, a child's need); owner replies, decisions, deliveries and timers are suspensions of
+  the attempt that asked. An attempt acks exactly the snapshot it read, so input that arrives during a run is the next
+  work item. Enforced by: `core/test/flows/work.test.ts`, `core/test/flows/attempt.test.ts`.
+- **[R:core.transitions]** Every lifecycle move is a row of the phase-1 transition table, applied under the task lock as
+  a conditional update on run, fence, state and current assignee; a move that loses changes nothing else. Authority is
+  rechecked at entry, before every local write and at finish, never frozen at admission. Enforced by:
+  `core/test/flows/attempt.test.ts`.
+- **[R:core.retry-rules]** A step that can rerun states its rule: a local write claims its effect key
+  (`effectKey(work item, step)`) in the transaction that makes the change, and an external write goes through the write
+  record. Effect keys and wait names come from the work item, never the run, so retries and contract successors find
+  the first result.
+- **[R:core.policy-one-check]** Every tool call goes through `policy.authorize`, the only caller of `check`, inside the
+  transaction that acts on it: fence and assignment, then the grant, then owner authority, then spend, all read fresh from
+  the attempt, task, agent, grant, tool and spend rows. A write rechecks at its intent and again at its claim; a read's
+  result is released only if authority still holds after it returns. Every paid call reserves spend before it runs,
+  under one install-wide lock, against the install's day and month limits (summed over every workspace) and, for an
+  attempt, its task's cap (`ModelStep`, `billedCall`, `reserveKeyed`); a call refused before any generation started
+  settles at zero. Enforced by: `core/test/flows/policy.test.ts`, `core/test/flows/amendments.test.ts`.
+- **[R:core.authority-from-sender]** Authority follows the verified sender (`authorityOf`): the owner's own session, or a
+  connector that attests the owner; an agent carries the authority of the attempt that acted. An attempt runs with the
+  lowest authority among its inputs, a reply only lowers it, and the stored attempt row is never raised by its caller. Enforced by: `core/test/flows/policy.test.ts`.
+- **[R:core.destructive-only-review]** Only a destructive tool goes to review; reversible writes run with no review and no
+  decision. An escalation opens a decision bound to the write's digest with a deadline, and only the owner (a session or a
+  paired device) decides it. Enforced by: `core/test/flows/writes.test.ts`.
+- **[R:core.signed-writes]** A tool that declares `signs` gets the agent's signature appended in code to that field before
+  the digest is taken, so review, the owner's decision and the vendor see the same text; empty text is refused. Enforced by: `core/test/flows/writes.test.ts`.
+- **[R:core.delivery-unknown]** A write is an intent row under its effect key, then one claim to `sending`, then the vendor
+  call. A process that dies after the claim leaves the write `unknown` unless the executor's `status` proves the outcome;
+  a claim no run will replay (any origin) is reconciled once it is older than any vendor call, and a retry that is not
+  the claim's own run leaves a recent claim alone. Nothing re-sends, and only the owner resolves `unknown`. Sending
+  again is a new write. A write that has not settled outlives retention, with the attempt that resolving it reads.
+  Enforced by: `core/test/restart/gate.test.ts`, `core/test/flows/amendments.test.ts`.
+- **[R:core.side-by-side]** New-core module files live only under `core/modules/<m>/` (`manifest.yaml`, `src/`, `test/`),
+  never under `modules/`, and a port never edits a file the old core reads, so `main` stays releasable until phase 9
+  deletes the legacy part; new-core code imports nothing outside `core/` (a helper it needs is copied in with its tests).
+  See the rebuild roadmap, "Where the code lives". Enforced by: `scripts/test/legacy-unaffected.test.ts`,
+  `.dependency-cruiser.mjs` (`core-standalone`).
+- **[R:core.module-capabilities]** Module code holds no ambient credential. Every host call carries the worker's current
+  capability token and names a live invoke on that worker, before its deadline and not cancelled; it then acts with
+  the kernel's record of that invoke (module, attempt, bound connection and account), never values the worker names,
+  and only through a function the module declares. Enforced by: `core/test/flows/modhost.test.ts`,
+  `core/test/flows/host-api.test.ts`.
+- **[R:core.module-sandbox]** Every module worker, official or third-party, and every third-party build runs only in
+  the `bwrap` sandbox, with no network and no vault, kernel data directory or kernel `/proc` in its view; where the
+  sandbox can't start on Linux, module code is refused, never run unsandboxed. Enforced by:
+  `core/test/flows/modhost.test.ts` (the sandbox tests, which fail on Linux without `bwrap`). See ADR 0014.
+- **[R:core.writes-through-executor]** Module code never sends a mutating vendor request with a credential: a
+  credentialed host request may use GET or HEAD, a declared read POST or a named GraphQL query document, and every
+  mutation is planned and sent by the kernel's write executor. Enforced by: `core/test/flows/host-api.test.ts`.
+- **[R:core.module-powers]** Every module power is a declaration the core loads generically: agents, grants, routines,
+  recipes, skills, prompts, labels and points become rows in the module revision's own transaction, and no module's
+  name appears in kernel code. A local module has exactly an official module's powers apart from `PRODUCT_ONLY`; a
+  third-party module's agents keep writes only on their own module's connections. Enforced by:
+  `core/test/flows/declarations.test.ts`.
+- **[R:core.adapter-signed-sends]** A foreign-runtime adapter (a process holding a vendor session that can write as the
+  user) runs a write only with the kernel's Ed25519 `SendAuth` for exactly that call: its connection, tool, effect key
+  and arguments' digest, unexpired, and for a signed tool the agent signature its signed field must close with. Every
+  write handler goes through the SDK's `adapterGuard`, which claims the effect key in the adapter's own ledger before
+  the vendor call, so a replay, a duplicate or a restart never calls the vendor twice and a send cut off mid-call stays
+  `unknown`. Adapters hold only the public key and their own session; every call carries the adapter's own bearer.
+  Enforced by: `core/test/restart/signed-send.test.ts`.
+- **[R:core.one-executor]** Every vendor write, whatever its origin, is sent by the module host's one executor. It
+  re-reads the write row, recomputes its digest, checks a signing tool's field against the signature recorded at
+  intent (`core.writes.signed`), then sends exactly the stored request with the row's own connection and account. Once a
+  request may have left, only a documented no-effect rejection (a 401 or 403, a JSON-RPC parameter error, the
+  connection's `no_effect`) is `failed`; anything else is `unknown`, and a re-created MCP session never replays a write.
+  A module's own write tool is recorded with a kernel receipt (`core.module_receipts`), which proves it after a restart.
+  Enforced by: `core/test/flows/executor.test.ts`, `core/test/restart/hung-worker.test.ts`.
+- **[R:core.sends-declared]** Every write and destructive tool declares exactly one send: `signs` (the field the kernel
+  signs), `none` or `refuse`, each with its reason. A vendor tool whose signed field, existence or read hint changes
+  upstream is held off (`core.tools.drift`: never offered, refused by `authorize`) with the connection's problem naming
+  it, and is never called unsigned. Enforced by: `core/sdk/test/manifest.test.ts`, `core/test/flows/executor.test.ts`.
+- **[R:core.zdr-one-builder]** One provider-neutral builder, `models` `buildRequest`, makes every model request body,
+  for every caller; a provider's `send` only finishes that body for its vendor. The OpenRouter provider is the only place
+  an OpenRouter body is finished, and it always sets `provider: { zdr: true, ignore: IGNORED_UPSTREAMS }`. Enforced by:
+  `core/test/flows/models.test.ts`, `core/test/flows/providers.test.ts`.
+- **[R:core.stable-prefix]** A model request's prefix is byte-stable per agent: the rules and loop (or chat) prompt, the
+  `first` module prompts, the handbook, the other module prompts that apply, the skills index and the tools sorted by
+  name, each sorted in byte order. Everything that varies (the time, memory, the task, the thread, the inputs) follows as
+  input items. Enforced by: `core/test/flows/context.test.ts`.
+- **[R:core.context-per-item]** A work item's rendered context is written once, by its first attempt (`core.contexts`,
+  its prefix stored once per distinct text in `core.context_prefixes`), and every later attempt of the item sends those
+  bytes: a changed handbook, prompt, grant or memory never alters a retried item. Grants are rechecked when a tool runs.
+  Enforced by: `core/test/flows/context.test.ts`.
+- **[R:core.fence-untrusted]** Only the owner principal's words reach the model as user turns. Everything else goes in
+  a labelled `fence` block: an agent's comment (whatever authority it carries), a notice, connector input, a fenced
+  tool's result, and the task and parent text (hidden comments stripped, at most 12,000 characters). Enforced by:
+  `core/test/flows/context.test.ts`.
+- **[R:core.loop-steps]** The agent loop is phase 1's attempt body. Its step names are positional: `context`, `m<i>`
+  for a model call, `fix<k>` for a corrective one, `t<i>.<j>` for a tool call, and `pause:<call>:<n>` for a plan-limit
+  timer. Every effect sits in a step or behind an effect-key claim. The reply, the requester's `child.done` and the
+  own-task close are committed by `finish`. Streamed text is an in-memory preview, never a record. Enforced by:
+  `core/test/flows/loop.test.ts`.
+- **[R:core.strict-output]** Model output is parsed strictly and never repaired. A call's arguments go through its
+  tool's `input_schema`; a bad call gets a typed `error:` result, and a bad final gets one corrective user turn. After a
+  tool turn, the history holds the model's own output items, then one `function_call_output` per `call_id`, in the same
+  order. Three malformed turns in a row fail the attempt, and the receipt still settles. Enforced by:
+  `core/test/flows/loop.test.ts`.
+- **[R:core.no-chat-suspension]** A chat task never waits on a timer, a decision or a delivery. Reminders and checks
+  are self-tasks with `due`, and destructive tools are not offered there. Each send detaches an unknown delivery, or an
+  escalated one, to a self-task. The chat waits only on the owner's own reply to `ask` and on a plan-limit pause.
+  Enforced by: `core/test/flows/chat.test.ts`.
+- **[R:core.page-transaction]** A source page's `src_*` rows, change log, events, module state and cursor commit in one
+  transaction (a page over 200 items in chunks, the cursor with the last) that takes the workspace's `events.heads` lock first, so warehouse `seq` and event positions follow commit
+  order; a vendor call never runs inside a transaction, and a page from a superseded pass writes nothing. Enforced by:
+  `core/test/flows/sources-commit.test.ts`.
+- **[R:core.history-silent]** An item older than its scope's `live_since` (its account's, when pushed) is written as
+  baseline with no change row and no event, and a resync walk is silent whatever its items' times; the live cursor is
+  taken before any history page is read. Enforced by: `core/test/flows/sources-commit.test.ts`,
+  `core/test/flows/sources-pass.test.ts`.
+- **[R:core.one-live-consumer]** Each source account has one live consumer, owned by its module, and nothing reads it
+  while its `source_accounts.live` flag is false; reconcile never writes that flag. Enforced by:
+  `core/test/flows/sources-pass.test.ts`.
+- **[R:core.sandbox-one-record]** A sandbox's state lives only in `core.sandboxes`. The launcher keeps none: container
+  names and labels (sandbox id and generation) are its only memory, and its run folders hold runner output only. After
+  any restart a sandbox is found by its id, never by a remembered process. Enforced by: `core/test/flows/sandbox-decide.test.ts`,
+  `.dependency-cruiser.mjs` (`launcher-standalone`, `sandbox-launcher-protocol-only`).
+- **[R:core.box-token]** A box's one credential is its sandbox token, bound to its sandbox id and generation and
+  verified against the `core.sandboxes` row on every call: valid only while the row is at that generation and launching
+  or running, and, for a session, while its work item is live. It never names an attempt, so it survives lease
+  reclaims, retries and contract successors and dies with a relaunch. No vendor credential ever enters a box. Enforced
+  by: `core/test/flows/identity.test.ts`.
+- **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own
+  `.aidenhq/computer.yaml`, read at launch from the default-branch head; the core assumes no repo, toolchain or host.
+  Enforced by: `core/test/flows/sandbox-decide.test.ts`.
+- **[R:core.evidence-bound]** A coding session is `done` only when every check its repo declares ran at the final head
+  on a clean tree and passed; missing evidence never passes, and the caller cannot narrow the declared set. Enforced by:
+  `core/test/flows/sandbox-decide.test.ts`.

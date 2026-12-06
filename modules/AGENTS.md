@@ -132,3 +132,21 @@ A tool's description and replies land in the agent's context, every turn. Keep t
   2. how to connect it (or "nothing to connect");
   3. what it grants agents (its tools, read or write);
   4. what a new install sees (`New installs`).
+
+## New core: protocol 2
+
+The rebuilt core loads `core/modules/<m>/manifest.yaml` (`protocol: 2`, schema `core/sdk/src/manifest.ts`) beside the
+legacy `module.yaml`; `bun core/scripts/port-module.ts <m>` writes one ([core/AGENTS.md](../core/AGENTS.md)).
+
+- **Agent modules** (agents, skills, routines, prompts, labels, recipes): the same keys as today. Task tools, `notify`,
+  memory, the advisor and fan-out are core tools every run has, so no agent is granted `paperclip_tasks` or
+  `owner_channel` (the settings tools stay grants: `core?: [change_settings]`); a recipe lists the ones its run calls under
+  `uses.core`, a run closes its own task with `task_close`, which every run is offered, so a recipe never lists it there (listing it lets the run close other tasks), and a prompt selects on `core.<tool>`. `requires` only orders loading: name no retired module there. A routine description's `{{date}}`, `{{timestamp}}` and `${settings.<key>}` are filled in when its run is filed.
+- **Services** (a foreign runtime the module runs itself, open to every tier): `services.<name>` gives `image` pinned by
+  digest, `port`, optional `command`, `env` (literals or `${settings.<key>}` of the module's own settings, never a
+  secret), `volume: true` for its own data volume, and `limits: { memory, cpus, pids? }`. Outbound is open by design
+  ([concepts.md](../docs/concepts.md)), so placement gives each placed service its own network with outbound instead of
+  the legacy per-service `egress` switch (owner decision 6). The sandbox that remains is the verified one: the container
+  sees no vault, credential or Docker socket; it runs under gVisor (runsc), which a third-party module's service requires,
+  while a local one falls back to runc; and only the module's own worker reaches it, with
+  `ctx.services.call("<name>", { method, path, headers, body })`.

@@ -15,16 +15,36 @@ const Key = z.object({ workspace_id: WorkspaceId, agent_id: AgentId, task_id: Ta
 const Orphan = Key.extend({ live_run: AttemptId });
 const StaleKey = z.object({ workspace_id: WorkspaceId, id: TaskId });
 const RunRow = z.object({ fence: z.number(), authority: Authority });
-const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional() });
+// `settings`: each setting the body names (`${settings.<key>}`) with its declared default, so a run reads the saved value.
+const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional() });
 const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean() });
-const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template });
+const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template, tz: z.string().nullable() });
+
+// A setting's value as a run's text: a list as its entries joined, a string as is, anything else as JSON.
+const asText = (v: unknown): string => (Array.isArray(v) ? v.map(asText).join(", ") : typeof v === "string" ? v : v === undefined || v === null ? "" : JSON.stringify(v));
+
+// The body a run reads: `{{date}}` and `{{timestamp}}` at the run's time in the schedule's zone, each `${settings.<key>}` as
+// saved now (else its declared default), in one pass, so no value's text is read as a placeholder.
+async function render(w: W, t: z.infer<typeof Template>, at: Date, tz: string | null): Promise<string> {
+  const keys = Object.keys(t.settings ?? {});
+  const saved = keys.length ? new Map((await w.tx.query("select key, value from core.settings where workspace_id = $1 and key = any($2)", [w.ws, keys])).rows.map((r) => [String(r.key), r.value])) : new Map<string, unknown>();
+  // A routine with no schedule line (its one-off runs) has no zone of its own: the install's time zone.
+  const zone = tz ?? z.string().catch("UTC").parse((await w.tx.query("select value from core.settings where workspace_id = $1 and key = 'timezone'", [w.ws])).rows[0]?.value);
+  const date = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+  return t.body.replace(/\{\{(date|timestamp)\}\}|\$\{settings\.([A-Za-z0-9_.-]+)\}/g, (whole, word: string | undefined, key: string | undefined) => {
+    if (word === "date") return date;
+    if (word === "timestamp") return at.toISOString();
+    if (key !== undefined && t.settings && Object.hasOwn(t.settings, key)) return asText(saved.has(key) ? saved.get(key) : t.settings[key]);
+    return whole;
+  });
+}
 
 // One run of a schedule: a task for its agent, carrying the routine's tools (a recipe's `uses`), so the run is held to them.
 // A routine's task points at its schedule, so the Board shows it as recurring and the stale pass leaves it alone.
-async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template> }, input: { key: string; body: unknown }, markers?: string[]) {
+async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template>; tz: string | null }, input: { key: string; body: unknown }, markers?: string[]) {
   const id = await createTask(w, {
     title: s.task_template.title,
-    body: s.task_template.body,
+    body: await render(w, s.task_template, w.now(), s.tz),
     assignee: { agent: s.agent_id },
     by: { kind: "schedule", schedule: s.id },
     authority: "owner",
@@ -57,7 +77,7 @@ async function owe(w: W, why: Why, where: string, params: unknown[]) {
 async function fileOwed(w: W): Promise<number> {
   await lockDeclarations(w);
   const { rows } = await w.tx.query(
-    `select id, agent_id, key, task_template, owed from core.schedules s where workspace_id = $1 and cardinality(owed) > 0 and not paused
+    `select id, agent_id, key, task_template, tz, owed from core.schedules s where workspace_id = $1 and cardinality(owed) > 0 and not paused
        and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and a.enabled)
        and not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected'))
      order by id for update`,
