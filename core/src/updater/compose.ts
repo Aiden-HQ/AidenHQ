@@ -49,6 +49,20 @@ export function originOf(e: Exposure): string {
   }
 }
 
+/** The origin template the kernel names app doors by (`{app}` is the app's name), or none where a mode has no doors (tailscale). */
+export function appOriginOf(e: Exposure): string | undefined {
+  switch (e.mode) {
+    case "local":
+      return `http://{app}.localhost:3130`;
+    case "public":
+      return `https://{app}.${e.ip.replaceAll(".", "-")}.sslip.io`;
+    case "cloudflare":
+      return `https://{app}.${e.domain}`;
+    case "tailscale":
+      return undefined;
+  }
+}
+
 type Service = Record<string, unknown>;
 const log = { driver: "json-file", options: { "max-size": "10m", "max-file": "3" } };
 
@@ -111,7 +125,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       user: `${UID}:${UID}`,
       depends_on: { postgres: { condition: "service_healthy" } },
       env_file: [`${paths.opt}/kernel.env`],
-      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e) },
+      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e), ...(appOriginOf(e) ? { AIDENHQ_APP_ORIGIN: appOriginOf(e) } : {}) },
       // The vault view and the updater's socket directory are the kernel process's alone: the worker's sandbox binds neither.
       volumes: [`${paths.secrets}:${paths.secrets}`, `${paths.run}/updater:${paths.run}/updater`, `${paths.data}/kernel:${paths.data}/kernel`],
       tmpfs: ["/run/kernel:uid=10001,gid=10001,mode=0700"],

@@ -27,6 +27,10 @@ test("every mode forwards every site to the one kernel listener, and keeps the t
   }
 });
 
+test("every site drops a visitor's gate-secret header", () => {
+  for (const e of Object.values(modes)) expect(renderCaddy(e)).toContain("header_up -X-Aidenhq-Gate");
+});
+
 test("local has no public listener and cloudflare opens no inbound port", () => {
   expect(sites(renderCaddy(modes.local!))).toEqual(["http://:3121", "http://:3130"]);
   expect(renderCaddy(modes.local!)).toContain("auto_https off");

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { verifyRoute, type Exposure, type Probe, type Reply } from "../../src/updater/index.ts";
 
 const READY: Reply = { status: 200, body: "aidenhq-ready core-2026.12.20" };
+const GATE: Reply = { status: 200, body: "aidenhq-gate" };
 const BOARD: Reply = { status: 200, body: '{"login":"password","issuer":null}' };
 type World = { replies: Record<string, Reply>; listeners: { addr: string; port: number }[]; tailnet: { name: string; ip: string } | null; callbacks: string[]; ufw: { active: boolean; allows443: boolean } };
 
@@ -11,7 +12,7 @@ function probe(over: Partial<World> = {}): Probe & { asked: string[]; clock: { t
   const clock = { t: 0 };
   return {
     asked, clock,
-    get: async (url) => (asked.push(url), w.replies[url] ?? (url === "http://127.0.0.1:3121/ready" ? READY : url.endsWith("/api/sign-in") ? BOARD : url.includes("?probe=1") ? { status: 400, body: "Sign-in failed" } : { error: "connect ECONNREFUSED" })),
+    get: async (url) => (asked.push(url), w.replies[url] ?? (url === "http://127.0.0.1:3121/ready" ? READY : url === "http://127.0.0.1:3130/.aidenhq/live" ? GATE : url.endsWith("/api/sign-in") ? BOARD : url.includes("?probe=1") ? { status: 400, body: "Sign-in failed" } : { error: "connect ECONNREFUSED" })),
     listeners: async () => w.listeners,
     tailnet: async () => w.tailnet,
     callbacks: async () => w.callbacks,
@@ -106,4 +107,10 @@ test("a name that points at another AidenHQ install is not this install's route"
   expect(await hop(cf, probe({ replies: { ...replies, "https://board.example.test/ready": mine } }))).toBe("ok");
   // The kernel itself not answering locally fails every non-local mode before any name is asked.
   expect(await hop(cf, probe({ replies: { ...replies, "http://127.0.0.1:3121/ready": { status: 503, body: "aidenhq-held" } } }))).toBe("cloudflare: this kernel does not answer on 127.0.0.1:3121");
+});
+
+test("the apps gate must answer behind Caddy in every mode", async () => {
+  const down = { "http://127.0.0.1:3130/.aidenhq/live": { status: 502, body: "bad gateway" } };
+  expect(await hop(local, probe({ replies: { "http://127.0.0.1:3121/ready": READY, ...down } }))).toBe("local: the apps gate did not answer on 127.0.0.1:3130");
+  expect(await hop(cf, probe({ replies: { "https://board.example.test/ready": READY, ...down } }))).toBe("cloudflare: the apps gate did not answer on 127.0.0.1:3130");
 });

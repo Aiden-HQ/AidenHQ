@@ -81,6 +81,14 @@ test("the kernel is told the origin the Board is reached at in each mode", () =>
   expect(env(exposures.cloudflare!)).toBe("https://board.example.test");
 });
 
+test("the kernel names app doors by an origin template, none on a tailnet", () => {
+  const env = (e: Exposure) => (render(e).services.kernel as unknown as { environment: Record<string, string> }).environment.AIDENHQ_APP_ORIGIN;
+  expect(env(exposures.local!)).toBe("http://{app}.localhost:3130");
+  expect(env(exposures.public!)).toBe("https://{app}.203-0-113-7.sslip.io");
+  expect(env(exposures.cloudflare!)).toBe("https://{app}.example.test");
+  expect(env(exposures.tailscale!)).toBeUndefined();
+});
+
 test("the file names no setting: only digests, the release, paths and exposure ports", () => {
   const text = renderCompose(m, exposures.public!, { launcher: true });
   expect(text).toContain(`AIDENHQ_RELEASE": "${m.release}"`);

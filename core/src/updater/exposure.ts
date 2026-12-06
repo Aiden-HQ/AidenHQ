@@ -73,6 +73,8 @@ const GLOBAL = `{
 	header_up -Tailscale-User-Login
 	header_up -Tailscale-User-Name
 	header_up -Tailscale-User-Profile-Pic
+	# Only the gate and the kernel share the gate secret: a visitor's copy of this header is never passed on.
+	header_up -X-Aidenhq-Gate
 }
 (upstream) {
 	reverse_proxy ${KERNEL} {
