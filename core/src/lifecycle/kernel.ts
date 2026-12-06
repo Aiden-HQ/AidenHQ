@@ -10,6 +10,7 @@ import { startCore } from "../runtime/index.ts";
 import { migrate, openStore } from "../store/index.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
+import { socketClient, startUpdates, UPDATER_SOCKET } from "./updates.ts";
 
 type Env = Record<string, string | undefined>;
 const packaged = new URL("../../migrations/", import.meta.url);
@@ -94,7 +95,10 @@ export async function runKernel(env: Env): Promise<void> {
   });
   const runDir = env.AIDENHQ_RUN_DIR ?? join(tmpdir(), "aidenhq-run");
   mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  // The updater's socket (mounted in the release topology): host settings are pushed through it and updates asked of it.
+  const updater = socketClient(env.AIDENHQ_UPDATER_SOCKET ?? UPDATER_SOCKET);
   const core = await startCore(cfg, {
+    ...(updater ? { updater } : {}),
     loop: (x) => loop.build(x),
     secret,
     limits: () => LIMITS,
@@ -107,7 +111,10 @@ export async function runKernel(env: Env): Promise<void> {
   mountLifecycle(core.http, lifecycle);
   lifecycle.markPrepared();
   console.error(`kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
+  let updates: { stop(): void } | undefined;
+  if (updater) void lifecycle.whenOpen().then(() => void (updates = startUpdates({ store: core.store, ws, models, billing: core.billing, view: core.view, client: updater })));
   process.on("SIGTERM", () => {
+    updates?.stop();
     models.close();
     void drain(core).then(() => lifecycle.close()).then(() => process.exit(0));
   });

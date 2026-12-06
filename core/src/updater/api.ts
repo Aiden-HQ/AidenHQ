@@ -1,0 +1,160 @@
+// The updater's socket (plan p7 Task 5): HTTP over a Unix socket in a `root:10001` 0750 directory that only the kernel container mounts.
+// Five verbs and nothing else: no shell, no file reads. The kernel asks for verified releases and exposure modes; it never names a
+// path, an image or a command. An update starts only with the kernel's review of exactly the manifest the updater verified.
+import { chmodSync } from "node:fs";
+import { z } from "zod";
+import type { CoreManifest, UpdaterState } from "./decide.ts";
+import { runningOf, settled } from "./decide.ts";
+import { Refused } from "./manifest.ts";
+import { Busy, type Alert, type StateStore } from "./state.ts";
+
+export type Available = { release: string; kernel: string; manifest_sha256: string; upgrade: "auto" | "manual"; notes: string[] };
+/** What the owner's settings ask of the host (`HostConfig` in core/src/settings, as the kernel pushes it). */
+export const Config = z.strictObject({
+  revision: z.string(),
+  auto_update: z.unknown(),
+  timezone: z.unknown(),
+  exposure: z.unknown(),
+  domain: z.unknown().optional(),
+  board_hostname: z.unknown().optional(),
+  deadman_url: z.unknown().optional(),
+  foreign_enabled: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,40}$/)),
+  module_services: z.array(z.unknown()).optional(),
+});
+export type Config = z.infer<typeof Config>;
+export type ConfigResult = { revision: string; state: "applied" | "failed"; detail?: string };
+
+const UpdateBody = z.strictObject({
+  release: z.string().optional(),
+  force: z.boolean().optional(),
+  review: z.strictObject({ manifest_sha256: z.string().regex(/^[0-9a-f]{64}$/), verdict: z.literal("approved") }),
+});
+const AckBody = z.strictObject({ ids: z.array(z.string()).max(200) });
+
+/** What the verbs need from the machine; the service wires the real ones and the tests fake them. */
+export type ApiDeps = {
+  store: StateStore;
+  /** The release verified for an update (`explicit` for a named one); throws Refused with the reason. */
+  verify(release: string | undefined, explicit: boolean): Promise<{ manifest: CoreManifest; sha256: string }>;
+  /** Takes the updater's file lock for a run (null while an update or another updater command holds it); the run frees it when it settles. */
+  lock(): Promise<(() => void) | null>;
+  /** Runs the upgrade; the caller holds the lock. Resolves when the run settles. */
+  upgrade(m: CoreManifest, o: { sha256: string; force: boolean }): Promise<UpdaterState>;
+  /** Looks for a newer verified release and remembers it for `status`. */
+  check(): Promise<Available | null>;
+  available(): Available | null;
+  /** Applies the owner's host settings; a failed exposure leaves the old mode and says why. */
+  config(c: Config): Promise<ConfigResult>;
+  disk(): Promise<{ free: number; reserve: number }>;
+};
+
+const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
+const refuse = (status: number, error: string, extra: Record<string, unknown> = {}) => json({ error, ...extra }, status);
+
+/** The last run, for the Instance page: how long each phase took, and the error that ended it. */
+export type LastRun = { phases: Record<string, number>; error?: string };
+
+export function createApi(d: ApiDeps) {
+  // The one run this process has going (a second POST /update while it runs is `busy`, before the file lock is even asked).
+  let running: Promise<unknown> | undefined;
+  const phaseAt: Record<string, number> = {};
+  let lastRun: LastRun = { phases: {} };
+  // The last push of the owner's host settings and what became of it, so a kernel that lost the reply can read it.
+  let lastConfig: ConfigResult | null = null;
+
+  async function status() {
+    const s = await d.store.read();
+    const now = s ? runningOf(s) : null;
+    const alerts: Alert[] = (await d.store.alerts()).filter((a) => !a.acked);
+    return {
+      running: now?.release ?? null,
+      running_kernel: now?.kernel ?? null,
+      good: s && (s.phase === "good" || s.phase === "failed_forward") ? s.to.release : (s?.from?.release ?? null),
+      previous: s?.from?.release ?? null,
+      available: d.available(),
+      config: lastConfig,
+      phase: s ? (settled(s) ? s.phase : `${s.phase}`) : "none",
+      last_run: lastRun,
+      disk: await d.disk(),
+      alerts,
+    };
+  }
+
+  async function update(req: Request): Promise<Response> {
+    const body = UpdateBody.safeParse(await req.json().catch(() => null));
+    if (!body.success) return refuse(400, "bad_request", { why: body.error.issues[0]?.message ?? "unknown shape" });
+    if (running) return refuse(409, "busy", { why: "an update is running" });
+    let target: { manifest: CoreManifest; sha256: string };
+    try {
+      target = await d.verify(body.data.release, body.data.release !== undefined);
+    } catch (e) {
+      if (e instanceof Refused) return refuse(409, "refused", { why: e.message });
+      throw e;
+    }
+    // The review must name the manifest the updater verified: a review of one release never starts another.
+    if (body.data.review.manifest_sha256 !== target.sha256) return refuse(409, "review_mismatch", { why: `the review names ${body.data.review.manifest_sha256.slice(0, 12)}, the verified ${target.manifest.release} is ${target.sha256.slice(0, 12)}` });
+    if (body.data.force === true) {
+      const cur = await d.store.read();
+      if (!cur || runningOf(cur)?.release !== target.manifest.release) return refuse(409, "refused", { why: "force re-runs only the running release" });
+    }
+    const release = await d.lock();
+    if (!release) return refuse(409, "busy", { why: "an update or another updater command is running" });
+    const started = Date.now();
+    const run = d
+      .upgrade(target.manifest, { sha256: target.sha256, force: body.data.force === true })
+      .then((end) => {
+        lastRun = { phases: { ...phaseAt, total: Math.round((Date.now() - started) / 1000) }, ...(end.phase === "failed" || end.phase === "failed_forward" || end.phase === "failed_hard" ? { error: end.why } : {}) };
+      })
+      .catch((e: unknown) => {
+        lastRun = { phases: {}, error: e instanceof Error ? e.message : String(e) };
+      })
+      .finally(() => {
+        release();
+        running = undefined;
+      });
+    running = run;
+    return json({ started: target.manifest.release }, 202);
+  }
+
+  async function config(req: Request): Promise<Response> {
+    const body = Config.safeParse(await req.json().catch(() => null));
+    if (!body.success) return refuse(400, "bad_request", { why: body.error.issues[0]?.message ?? "unknown shape" });
+    lastConfig = await d.config(body.data);
+    return json(lastConfig);
+  }
+
+  return {
+    /** Awaits the run a POST /update started (tests). */
+    idle: async () => void (await running),
+    async fetch(req: Request): Promise<Response> {
+      const { pathname } = new URL(req.url);
+      try {
+        if (req.method === "GET" && pathname === "/status") return json(await status());
+        if (req.method === "POST" && pathname === "/check") {
+          await d.check();
+          return json(await status());
+        }
+        if (req.method === "POST" && pathname === "/update") return await update(req);
+        if (req.method === "PUT" && pathname === "/config") return await config(req);
+        if (req.method === "POST" && pathname === "/alerts/ack") {
+          const body = AckBody.safeParse(await req.json().catch(() => null));
+          if (!body.success) return refuse(400, "bad_request", { why: body.error.issues[0]?.message ?? "unknown shape" });
+          await d.store.ack(body.data.ids);
+          return json({ ok: true });
+        }
+        return refuse(404, "not_found");
+      } catch (e) {
+        if (e instanceof Busy) return refuse(409, "busy", { why: e.message });
+        console.error(`updater api: ${req.method} ${pathname} failed`, e);
+        return refuse(500, "internal");
+      }
+    },
+  };
+}
+
+/** Serves `fetch` on a Unix socket, group-writable only (the directory is `root:10001` 0750, so nothing else reaches it). */
+export function serveSocket(path: string, fetch: (req: Request) => Promise<Response>): { stop(): void } {
+  const server = Bun.serve({ unix: path, fetch });
+  chmodSync(path, 0o660);
+  return { stop: () => void server.stop(true) };
+}

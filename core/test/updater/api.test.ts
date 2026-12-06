@@ -1,0 +1,170 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Refused, applyConfig, configStore, createApi, exposureStore, fileStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { PREVIOUS, TARGET, h, memFs, state } from "./world.ts";
+
+const DIR = "/var/lib/aidenhq/updater";
+const SHA = h("9");
+const forbidden = ["POST /update", "GET /nope", "POST /shell", "GET /file?path=/etc/passwd"];
+
+function setup(o: { verify?: ApiDeps["verify"]; lock?: ApiDeps["lock"]; run?: () => Promise<void> } = {}) {
+  const log: string[] = [];
+  const fs = memFs(log);
+  fs.files.set(`${DIR}/state.json`, JSON.stringify(state("good", { to: PREVIOUS, from: null, settled: true })));
+  const store = fileStore(DIR, fs);
+  const started: string[] = [];
+  let locked = false;
+  let avail: Available | null = null;
+  const api = createApi({
+    store,
+    verify: o.verify ?? (async (release) => {
+      if (release && release !== TARGET.release) throw new Refused(`${release} is not a published release`);
+      return { manifest: TARGET, sha256: SHA };
+    }),
+    lock: o.lock ?? (async () => (locked ? null : ((locked = true), () => void (locked = false)))),
+    upgrade: async (m, x) => {
+      started.push(`${m.release}${x.force ? " force" : ""}`);
+      await o.run?.();
+      return state("good", { to: m, from: PREVIOUS, settled: true });
+    },
+    check: async () => (avail = { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [] }),
+    available: () => avail,
+    config: async (c) => ({ revision: c.revision, state: "applied" }),
+    disk: async () => ({ free: 100e9, reserve: 15e9 }),
+  });
+  const call = async (method: string, path: string, body?: unknown) => {
+    const res = await api.fetch(new Request(`http://updater${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+  return { api, call, started, store, fs };
+}
+const review = { manifest_sha256: SHA, verdict: "approved" } as const;
+
+test("an unknown verb gets 404, and nothing else exists", async () => {
+  const w = setup();
+  for (const [m, p] of [["GET", "/nope"], ["POST", "/shell"], ["GET", "/file?path=/etc/passwd"], ["DELETE", "/status"], ["POST", "/status"]] as const) {
+    expect([m, p, (await w.call(m, p)).status]).toEqual([m, p, 404]);
+  }
+  expect(forbidden.length).toBeGreaterThan(0);
+  expect(w.started).toEqual([]);
+});
+
+test("status reports the running release, what is available, the last run, the disk and the unacked alerts", async () => {
+  const w = setup();
+  await w.store.alert("a1", "told once");
+  expect((await w.call("GET", "/status")).body).toMatchObject({ running: PREVIOUS.release, available: null, disk: { free: 100e9, reserve: 15e9 }, alerts: [{ id: "a1", text: "told once" }] });
+  const checked = (await w.call("POST", "/check")).body;
+  expect(checked.available).toMatchObject({ release: TARGET.release, manifest_sha256: SHA });
+  expect((await w.call("POST", "/alerts/ack", { ids: ["a1"] })).status).toBe(200);
+  expect((await w.call("GET", "/status")).body.alerts).toEqual([]);
+});
+
+test("a body that fails Zod gets 400 and changes nothing", async () => {
+  const w = setup();
+  for (const body of [{}, { review: { manifest_sha256: "x", verdict: "approved" } }, { review, extra: 1 }, { review: { ...review, verdict: "maybe" } }, "text"]) {
+    expect([JSON.stringify(body), (await w.call("POST", "/update", body)).status]).toEqual([JSON.stringify(body), 400]);
+  }
+  expect((await w.call("PUT", "/config", { auto_update: true })).status).toBe(400);
+  expect((await w.call("POST", "/alerts/ack", { ids: "a" })).status).toBe(400);
+  expect(w.started).toEqual([]);
+});
+
+test("an update whose release fails verification gets 409 with the reason and starts no run", async () => {
+  const w = setup();
+  const r = await w.call("POST", "/update", { release: "core-2099.1.1", review });
+  expect(r.status).toBe(409);
+  expect(r.body).toMatchObject({ error: "refused", why: "core-2099.1.1 is not a published release" });
+  expect(w.started).toEqual([]);
+});
+
+test("an update without a review, or whose review names another manifest, gets 409 and starts no run", async () => {
+  const w = setup();
+  expect((await w.call("POST", "/update", { release: TARGET.release })).status).toBe(400);
+  const other = await w.call("POST", "/update", { release: TARGET.release, review: { manifest_sha256: h("8"), verdict: "approved" } });
+  expect(other.status).toBe(409);
+  expect(other.body.error).toBe("review_mismatch");
+  expect(w.started).toEqual([]);
+});
+
+test("a reviewed update starts the run; a second one during it is busy; force runs only the running release", async () => {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((r) => (release = r));
+  const w = setup({ run: () => gate });
+  const first = await w.call("POST", "/update", { review });
+  expect([first.status, first.body]).toEqual([202, { started: TARGET.release }]);
+  const second = await w.call("POST", "/update", { review });
+  expect([second.status, second.body.error]).toEqual([409, "busy"]);
+  release();
+  await w.api.idle();
+  expect(w.started).toEqual([TARGET.release]);
+  expect((await w.call("POST", "/update", { review, force: true })).body).toMatchObject({ error: "refused", why: "force re-runs only the running release" });
+  // Another updater command holding the file lock is busy too.
+  const locked = setup({ lock: async () => null });
+  expect((await locked.call("POST", "/update", { review })).body.error).toBe("busy");
+  expect(locked.started).toEqual([]);
+});
+
+test("the socket is group-writable only and answers HTTP", async () => {
+  const w = setup();
+  const path = join(mkdtempSync(join(tmpdir(), "ahq-sock-")), "updater.sock");
+  const server = serveSocket(path, w.api.fetch);
+  try {
+    expect(statSync(path).mode & 0o777).toBe(0o660);
+    const res = await fetch("http://updater/status", { unix: path });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { running: string }).running).toBe(PREVIOUS.release);
+  } finally {
+    server.stop();
+  }
+});
+
+function applier(o: { verifyOk?: (e: Exposure) => boolean } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-cfg-"));
+  const config = configStore(dir);
+  const exposure = exposureStore(dir);
+  const calls: string[] = [];
+  const ops: ExposureOps = { paths: { opt: join(dir, "opt"), data: dir, secrets: dir, dumps: dir, run: dir }, run: async () => ({ code: 0, out: "", err: "" }), compose: ["docker", "compose"], rerender: async (e) => void calls.push(`rerender ${e.mode}`), vault: () => undefined };
+  const alerts: string[] = [];
+  const apply = applyConfig({
+    config, exposure, ops,
+    verify: async (e) => (o.verifyOk?.(e) ?? true ? { ok: true, url: "http://localhost:3121", notes: [] } : { ok: false, hop: `${e.mode}: did not answer` }),
+    resolve: async (mode) => {
+      if (mode === "public") return { mode: "public", ip: "203.0.113.7" };
+      if (mode === "tailscale") return { mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" };
+      if (mode === "local") return { mode: "local", lan: false };
+      throw new Error(`${mode} needs a domain`);
+    },
+    foreign: async (names) => void calls.push(`foreign ${names.join(",")}`),
+    alert: async (id, text) => void alerts.push(`${id}: ${text}`),
+  });
+  const push = (c: Partial<Config> = {}) => apply({ revision: "r1", auto_update: true, timezone: "Asia/Dubai", exposure: "local", foreign_enabled: [], ...c });
+  return { push, config, exposure, calls, alerts };
+}
+
+test("a new exposure is applied, verified and stored; settings are kept", async () => {
+  const a = applier();
+  expect(await a.push({ exposure: "tailscale", auto_update: false, deadman_url: "https://ping.example.test/x" })).toEqual({ revision: "r1", state: "applied" });
+  expect(a.exposure.read()).toMatchObject({ mode: "tailscale" });
+  expect(a.config.read()).toMatchObject({ auto_update: false, timezone: "Asia/Dubai", deadman_url: "https://ping.example.test/x", revision: "r1" });
+});
+
+test("a failed switch shows the old mode and tells the owner once", async () => {
+  const a = applier({ verifyOk: (e) => e.mode !== "public" });
+  const r = await a.push({ revision: "r2", exposure: "public" });
+  expect(r).toEqual({ revision: "r2", state: "failed", detail: "public: did not answer" });
+  expect(a.exposure.read()).toEqual({ mode: "local", lan: false });
+  expect(a.alerts).toHaveLength(1);
+  expect(a.alerts[0]).toContain("stays on local");
+  expect(a.config.read().revision).toBe("");
+});
+
+test("foreign modules re-render only when the set changes, gateway is refused and an unknown mode fails clearly", async () => {
+  const a = applier();
+  await a.push({ foreign_enabled: ["voice"] });
+  await a.push({ revision: "r2", foreign_enabled: ["voice"] });
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice"]);
+  expect((await a.push({ exposure: "gateway" })).detail).toContain("hosted platform");
+  expect((await a.push({ exposure: "cloudflare" })).detail).toBe("cloudflare needs a domain");
+});

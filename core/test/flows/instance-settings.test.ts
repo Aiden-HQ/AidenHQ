@@ -1,0 +1,139 @@
+import { afterEach, expect, test } from "bun:test";
+import { createUpdateLoop, updaterClient, type FullClient, type UpdateTarget } from "../../src/lifecycle/index.ts";
+import { Refused, createApi, fileStore, type Available, type Config } from "../../src/updater/index.ts";
+import { settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
+import { PREVIOUS, TARGET, h, memFs, state } from "../updater/world.ts";
+import { until } from "../until.ts";
+
+let w: SettingsWorld | undefined;
+afterEach(async () => {
+  await w?.close();
+  w = undefined;
+});
+
+const SHA = h("9");
+const DIR = "/var/lib/aidenhq/updater";
+
+// The kernel's client talking to the real updater API handler in-process (the socket carries the same HTTP).
+function pair(o: { applied?: Config[]; available?: Available | null; updateStarted?: string[] } = {}) {
+  const fs = memFs([]);
+  fs.files.set(`${DIR}/state.json`, JSON.stringify(state("good", { to: PREVIOUS, from: null, settled: true })));
+  const store = fileStore(DIR, fs);
+  let avail: Available | null = o.available === undefined ? { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [] } : o.available;
+  const api = createApi({
+    store,
+    verify: async (release) => {
+      if (release && release !== TARGET.release) throw new Refused("no such release");
+      return { manifest: TARGET, sha256: SHA };
+    },
+    lock: async () => () => undefined,
+    upgrade: async (m) => (o.updateStarted?.push(m.release), state("good", { to: m, from: PREVIOUS, settled: true })),
+    check: async () => avail,
+    available: () => avail,
+    config: async (c) => (o.applied?.push(c), { revision: c.revision, state: "applied" }),
+    disk: async () => ({ free: 100e9, reserve: 15e9 }),
+  });
+  const client = updaterClient(async (method, path, body) => {
+    const res = await api.fetch(new Request(`http://updater${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
+    return { status: res.status, body: await res.json() };
+  });
+  return { client, store, api, set: (a: Available | null) => void (avail = a) };
+}
+
+test("saving auto_update off through the revision API pushes the host config once", async () => {
+  const applied: Config[] = [];
+  const p = pair({ applied });
+  w = await settingsWorld({ updater: p.client });
+  const rev = await w.rev("setting:auto_update");
+  const r = await w.s.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "setting", key: "auto_update" }, value: "off", base: rev }], "board");
+  expect("kind" in r ? r.why : "saved").toBe("saved");
+  await until("the updater to get the push", async () => applied.length > 0 || undefined);
+  expect(applied).toHaveLength(1);
+  expect(applied[0]).toMatchObject({ auto_update: "off", foreign_enabled: [] });
+  // The updater's last result is what a restarted kernel reconciles from.
+  expect((await p.client.status()).config).toMatchObject({ revision: applied[0]?.revision, state: "applied" });
+  await until("the revision to settle", async () => (await w?.q("select host_state from core.revisions where id = $1", [applied[0]?.revision]))?.[0]?.host_state === "applied" || undefined);
+}, 30_000);
+
+function loop(p: ReturnType<typeof pair>, o: { auto?: boolean; now?: string; verdict?: "approve" | "reject" } = {}) {
+  const told: string[] = [];
+  const reviewed: UpdateTarget[] = [];
+  const clock = { t: new Date(o.now ?? "2026-12-07T03:00:00+04:00") };
+  const l = createUpdateLoop({
+    client: p.client,
+    review: async (t) => (reviewed.push(t), o.verdict === "reject" ? { decision: "reject", reason: "posts the vault" } : { decision: "approve", reason: "clean" }),
+    owner: { once: async (id, text) => void told.push(`${id}|${text}`) },
+    autoUpdate: () => o.auto ?? true,
+    timezone: () => "Asia/Dubai",
+    now: () => clock.t,
+  });
+  return { l, told, reviewed, clock };
+}
+
+test("alerts reach the owner once and are acknowledged", async () => {
+  const p = pair({ available: null });
+  await p.store.alert("a1", "The disk is nearly full");
+  const x = loop(p);
+  await x.l.tick();
+  await x.l.tick();
+  expect(x.told).toEqual(["updater:a1|The disk is nearly full"]);
+  expect((await p.client.state()).alerts).toEqual([]);
+});
+
+test("in the night window with auto-update on, the update is reviewed and started with the review", async () => {
+  const started: string[] = [];
+  const p = pair({ updateStarted: started });
+  const x = loop(p);
+  await x.l.tick();
+  await p.api.idle();
+  expect(started).toEqual([TARGET.release]);
+  expect(x.reviewed).toHaveLength(1);
+  expect(x.reviewed[0]).toMatchObject({ release: TARGET.release, manifestSha256: SHA, kernel: TARGET.kernel, running: { release: PREVIOUS.release, kernel: PREVIOUS.kernel } });
+  expect(x.reviewed[0]?.compareUrl).toBe(`https://github.com/Aiden-HQ/AidenHQ/compare/${PREVIOUS.kernel}...${TARGET.kernel}`);
+  expect(x.told).toEqual([]);
+});
+
+test("outside the window, or with auto-update off, nothing is reviewed or started; Update now does both at once", async () => {
+  const all: string[] = [];
+  for (const o of [{ now: "2026-12-07T14:00:00+04:00" }, { auto: false }]) {
+    const started: string[] = [];
+    const p = pair({ updateStarted: started });
+    const x = loop(p, o);
+    await x.l.tick();
+    expect([x.reviewed.length, started.length]).toEqual([0, 0]);
+    expect(await x.l.updateNow()).toBe(`updating to ${TARGET.release}`);
+    await p.api.idle();
+    expect(x.reviewed).toHaveLength(1);
+    all.push(...started);
+  }
+  expect(all).toEqual([TARGET.release, TARGET.release]);
+});
+
+test("a malice verdict refuses the update, tells the owner once and is not reviewed again", async () => {
+  const started: string[] = [];
+  const p = pair({ updateStarted: started });
+  const x = loop(p, { verdict: "reject" });
+  await x.l.tick();
+  x.clock.t = new Date(x.clock.t.getTime() + 2 * 3_600_000);
+  await x.l.tick();
+  await x.l.tick();
+  expect(started).toEqual([]);
+  expect(x.reviewed).toHaveLength(1);
+  expect(x.told).toHaveLength(1);
+  expect(x.told[0]).toContain("refused");
+});
+
+test("a manual release is never run by the loop", async () => {
+  const started: string[] = [];
+  const p = pair({ updateStarted: started, available: { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "manual", notes: [] } });
+  const x = loop(p);
+  expect(await x.l.updateNow()).toContain("needs the installer");
+  expect([started.length, x.reviewed.length]).toEqual([0, 0]);
+});
+
+test("the client reads the updater's refusal of an update it does not start", async () => {
+  const p = pair();
+  const client: FullClient = p.client;
+  const r = await client.update({ release: "core-2099.1.1", review: { manifest_sha256: SHA, verdict: "approved" } });
+  expect(r).toEqual({ refused: "no such release" });
+});

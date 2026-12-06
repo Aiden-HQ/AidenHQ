@@ -9,3 +9,6 @@ export { dockerHost, exec, type DockerHostOpts, type Exec, type Result } from ".
 export { RUNSC_ARGS, mergeDaemon } from "./daemon.ts";
 export { applyExposure, chooseDefault, exposureStore, publicIPv4Problem, renderCaddy, renderCloudflared, signinHost, switchExposure, type ExposureOps, type HostFacts, type Switch } from "./exposure.ts";
 export { hostProbe, verifyRoute, type Probe, type Reply, type RouteResult } from "./route.ts";
+export { Config, createApi, serveSocket, type Available, type ApiDeps, type ConfigResult, type LastRun } from "./api.ts";
+export { applyConfig, configStore, DEFAULTS, type ApplyDeps, type StoredConfig } from "./config.ts";
+export { createHealth, startHealth, type HealthDeps } from "./health.ts";
