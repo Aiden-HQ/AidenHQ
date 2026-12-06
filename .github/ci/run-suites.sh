@@ -19,6 +19,8 @@ need() { [ "${KIND:-}" = modules ] || grep -qxE "$1" <<< "$dirs"; }
 need 'scripts|kernel|fixtures/twin' && { (cd scripts && bun install --frozen-lockfile --ignore-scripts --silent) & pids+=($!); }
 need 'scripts|kernel|kernel/sdk' && { (cd kernel && bun install --frozen-lockfile --ignore-scripts --silent) & pids+=($!); }
 grep -qxE 'kernel/sdk|fixtures/twin' <<< "$dirs" && { (cd kernel/sdk && bun install --frozen-lockfile --ignore-scripts --silent) & pids+=($!); }
+# core: its suites (core, core/modules-gate, core/sandbox) share one directory, so it is installed once here.
+grep -qx core <<< "$dirs" && { (cd core && bun install --frozen-lockfile --ignore-scripts --silent) & pids+=($!); }
 for d in modules/dispatch/service modules/github; do
   grep -qx kernel <<< "$dirs" && { (cd "$d" && bun install --frozen-lockfile --ignore-scripts --silent) & pids+=($!); }
 done
