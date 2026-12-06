@@ -40,7 +40,7 @@ export { KERNEL_DIGEST, loadModules, seedKernelModule, type PinnedDir } from "./
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, marketplacesOf, pinnedRoots, savedMarketplaces, SHA, sourceOf, THIRD_PARTY_HOSTS, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
-export { moduleServices } from "./services.ts";
+export { moduleServices, serviceSettings } from "./services.ts";
 export { mountSignin, type Signin } from "./signin.ts";
 export { PAIR_CODE_MS, type Pairing } from "./pairing.ts";
 export { exportTree, MODULE_LIMITS, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
@@ -64,7 +64,7 @@ export type ModuleHostOpts = {
   // Delivers an owner notice once it is recorded (Task 11 binds the owner's channels).
   deliver?(ws: WorkspaceId, n: { text: string; urgency: string; task: string }): Promise<void>;
   // The foreign-runtime adapters' client (Task 8); absent, adapter writes fail before anything is sent.
-  adapter?: Executor;
+  adapter?: Executor & { account?(connection: string): Promise<string | undefined> };
   // How the loader writes a manifest value the owner may change; default: the home row (phase 5 binds `seedDefault`).
   seed?: Seed;
   // The instance's own rules per agent key (its `agents/<key>.md`), appended to that agent's handbook.
@@ -354,6 +354,40 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
   });
 
+  // The workspace's team directory, for module code that routes work: each agent's key, name, description and whether
+  // it is enabled, with the asked connections whose events it may read. A connection with a declared source is read
+  // through that source's designated read tools; one without, through any of its read tools.
+  const Directory = z.object({ connections: z.array(z.string().min(1)).max(50).default([]) });
+  fns.set("agents.directory", {
+    args: Directory,
+    declared: (m) => m.manifest.agents !== undefined || m.manifest.calls !== undefined,
+    run: async (_call, a) => {
+      const { connections } = Directory.parse(a);
+      const designated = (c: string): string[] | null => {
+        const owner = [...registry.modules.values()].find((x) => x.manifest.connections?.[c]);
+        const entries = Object.values(owner?.manifest.sources ?? {}).filter((e) => e.connection === c);
+        return entries.length ? entries.flatMap((e) => e.reads) : null;
+      };
+      const { rows } = await store.pool.query(
+        `select a.key, a.name, a.description, a.enabled, coalesce(array_agg(distinct g.connection || '.' || g.tool) filter (where g.tool is not null and t.access = 'read' and t.drift is null), '{}') as reads
+         from core.agents a left join core.grants g on g.workspace_id = a.workspace_id and g.agent_id = a.id and g.connection = any($2)
+         left join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+         where a.workspace_id = $1 group by a.workspace_id, a.id order by a.key`,
+        [o.ws, connections],
+      );
+      const Agent = z.object({ key: z.string(), name: z.string(), description: z.string(), enabled: z.boolean(), reads: z.array(z.string()) });
+      return rows.map((r) => {
+        const x = Agent.parse(r);
+        const may = connections.filter((c) => {
+          const held = x.reads.filter((t) => t.startsWith(`${c}.`)).map((t) => t.slice(c.length + 1));
+          const d = designated(c);
+          return d === null ? held.length > 0 : held.some((t) => d.includes(t));
+        });
+        return { key: x.key, name: x.name, description: x.description, enabled: x.enabled, reads: may };
+      });
+    },
+  });
+
   // Where the sandbox can't start, the registry refused every module with code, so no worker is spawned at all.
   const workers = startWorkers({
     registry,
@@ -383,7 +417,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   });
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
-  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf });
+  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}) });
   const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
   // A drift found before applies at once; the vendors are asked again in the background, then every 10 minutes.
   await toolHost.refresh({ live: false });

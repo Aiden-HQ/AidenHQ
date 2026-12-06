@@ -15,11 +15,11 @@ const MODULES = join(import.meta.dir, "../../modules");
 const DECLARED = ["chief-of-staff", "open-loops", "engineering", "agent-builder", "memory", "model-tools", "board", "platform"];
 const RECIPES = [
   "calendar-guard", "end-of-day-wrap", "follow-up-chaser", "inbox-zero", "jira-sprint-pulse", "meeting-prep", "one-on-one-prep", "overdue-tasks-nudge",
-  "pr-digest", "release-notes-draft", "slack-catchup", "stale-pr-nudge", "standup-draft", "topic-watch", "weekly-review",
+  "pr-digest", "release-notes-draft", "slack-catchup", "stale-pr-nudge", "standup-draft", "topic-watch", "weekly-review", "doc-summaries",
 ];
 const PORTED = [...DECLARED, ...RECIPES];
 // The module that will declare each legacy connection; any other connection's module has the connection's name.
-const CONNECTION_MODULE: Record<string, string> = { google_workspace: "google", microsoft_365: "microsoft", telegram_account: "telegram", ops_mcp: "meetings", apps: "apps-platform", code_review: "code-review" };
+const CONNECTION_MODULE: Record<string, string> = { google_workspace: "google", google_docs: "google", microsoft_365: "microsoft", telegram_account: "telegram", ops_mcp: "meetings", apps: "apps-platform", code_review: "code-review" };
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -60,10 +60,12 @@ function standIns(): Map<string, { manifest: Obj; skills: string[] }> {
     if (PORTED.includes(name)) continue;
     const destructive = [...ts].filter((t) => DESTRUCTIVE_NAME.test(t)).sort();
     const read = [...ts].filter((t) => !DESTRUCTIVE_NAME.test(t)).sort();
+    // A module with several connections gets one stand-in holding them all.
+    const prior = out.get(name)?.manifest.connections;
     out.set(name, {
       manifest: {
         protocol: 2, name, title: `${name} stand-in`, description: `Stands in for the ${name} module until it is ported.`,
-        connections: { [c]: { transport: { kind: "mcp", url: `https://${name}.standin.invalid/mcp`, auth: "none" }, tools: { read, destructive }, sends: Object.fromEntries(destructive.map((t) => [t, { none: "a stand-in tool in a test fixture" }])) } },
+        connections: { ...(isObj(prior) ? prior : {}), [c]: { transport: { kind: "mcp", url: `https://${c}.${name}.standin.invalid/mcp`, auth: "none" }, tools: { read, destructive }, sends: Object.fromEntries(destructive.map((t) => [t, { none: "a stand-in tool in a test fixture" }])) } },
       },
       skills: [],
     });
