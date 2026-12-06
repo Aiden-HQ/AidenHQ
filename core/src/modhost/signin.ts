@@ -1,0 +1,399 @@
+import type { Connection } from "@aidenhq/core-sdk";
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import type { Handler, Http } from "../http/index.ts";
+import type { Session } from "../identity/index.ts";
+import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+import type { ToolResult } from "../writes/index.ts";
+import { ACCOUNT, connectionDir, type CredentialStore } from "./credentials.ts";
+import type { Vault } from "./moddb.ts";
+import type { NetPolicy } from "./netpolicy.ts";
+import { authorizeUrl, deviceStart, devicePoll, discover, exchange, pkce, register, SignInError, type Client, type Pair } from "./oauth.ts";
+import type { LoadedModule, Registry } from "./registry.ts";
+import { hostMatches } from "./host-api.ts";
+import { resolveRoute, type Redirect, type Route } from "./route.ts";
+
+// Sign-ins for a module's connections, held by the kernel: the browser flow (PKCE state single use, 10 minutes, bound
+// to its callback path and redirect), the device flow, and the live check. The owner's routes call these; the
+// callback needs no session because the vendor sends no cookie, and the state it carries is the binding.
+
+const STATE_MS = 10 * 60_000;
+const MAX_DEVICE_MS = 30 * 60_000;
+type Decl = NonNullable<LoadedModule["manifest"]["signins"]>[number];
+type OAuthDecl = Extract<Extract<Connection["transport"], { kind: "mcp" }>["auth"], { oauth: unknown }>["oauth"];
+type Target = { m: LoadedModule; decl: Decl; oauth: OAuthDecl; mcpUrl?: string; headers?: Record<string, string> };
+
+export type DeviceState = { state: "pending" | "ok" | "ended"; code?: string; verifyUrl?: string; why?: string };
+type StartResult = { url: string; route: Route } | { device: { code: string; verifyUrl: string } };
+export type Signin = {
+  start(connection: string, o: { host: string; account?: string; returnTo?: string; paste?: boolean; groups?: string[] }): Promise<StartResult | Refusal>;
+  // `connection`, when given (the paste way), must be the sign-in's own: a state for another is left unspent.
+  callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | Refusal>;
+  check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>;
+  status(connection: string, host: string): Promise<Record<string, unknown> | Refusal>;
+  disconnect(connection: string, account: string): Promise<{ ok: true } | Refusal>;
+  // Every path a vendor may return to: each sign-in's `callback_path`, default `/<id>/callback`.
+  callbackPaths(): string[];
+  stop(): void;
+};
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+const words = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
+const pathOf = (d: Decl) => d.callback_path ?? `/${d.id}/callback`;
+// A same-origin path only, so a finished sign-in never sends the browser to another site.
+const RETURN_TO = /^\/(?![/\\])[^\s\\]*$/;
+const StateRow = z.object({ connection: z.string(), account: z.string(), callback_path: z.string(), redirect_uri: z.string(), verifier: z.string(), client_id: z.string(), token_endpoint: z.string(), issuer: z.string(), binding: z.string(), return_to: z.string().nullable(), live: z.boolean() });
+const SavedClient = z.object({ client_id: z.string(), client_secret: z.string().optional(), redirect_uri: z.string(), issuer: z.string() });
+
+export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; creds: CredentialStore; board?: URL; probe(connection: string, tool: string, args: unknown): Promise<ToolResult>; deviceWaitMs?(interval: number): number }): Signin {
+  const net = { net: d.net };
+  const devices = new Map<string, DeviceState & { cancel(): void }>();
+
+  const target = (connection: string): Target | Refusal => {
+    const m = d.registry.ownerOf(connection);
+    const c = m?.manifest.connections?.[connection];
+    if (!m || !c) return refuse("unknown_connection", `no loaded module serves ${connection}`);
+    const decl = m.manifest.signins?.find((s) => s.connection === connection);
+    const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+    if (auth === "none") return refuse("no_signin", `${connection} signs in to nothing`);
+    if ("pairing" in auth) return refuse("not_wired", `${connection} pairs through its adapter's own pairing tool (Task 8)`);
+    if (!("oauth" in auth)) return refuse("paste", `${connection} connects with a pasted key, not a browser sign-in`);
+    if (!decl) return refuse("no_signin", `module ${m.name} declares no sign-in for ${connection}`);
+    // A host-bound module secret (`secrets:`) goes only to its hosts: it is never a sign-in client's id or secret.
+    const spec = auth.oauth.client;
+    for (const name of spec ? [spec.id_secret, spec.secret_secret] : []) if (name && m.manifest.secrets && Object.hasOwn(m.manifest.secrets, name)) return refuse("bad_client", `${name} is a host-bound secret, not a sign-in client`);
+    return { m, decl, oauth: auth.oauth, ...(c.transport.kind === "mcp" ? { mcpUrl: c.transport.url, ...(c.transport.headers ? { headers: c.transport.headers } : {}) } : {}) };
+  };
+  const preregistered = (t: Target): Client | undefined => {
+    const spec = t.oauth.client;
+    const id = spec && d.vault.get(`secrets/${t.m.name}/${spec.id_secret}`);
+    if (!spec || !id) return undefined;
+    const secret = spec.secret_secret ? d.vault.get(`secrets/${t.m.name}/${spec.secret_secret}`) : undefined;
+    return { id, ...(secret ? { secret } : {}) };
+  };
+  // A registered client per redirect and issuer, so a sign-in in flight keeps its own client's secret.
+  const clientPath = (connection: string, redirectUri: string, issuer: string) => `${connectionDir(d.ws, connection)}/_client_${sha256(`${redirectUri} ${issuer}`).slice(0, 16)}.json`;
+  const savedClient = (connection: string, redirectUri: string, issuer: string) => {
+    const raw = d.vault.get(clientPath(connection, redirectUri, issuer));
+    try {
+      const r = raw ? SavedClient.safeParse(JSON.parse(raw)) : undefined;
+      return r?.success ? r.data : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  // No account, or "default", means the connection's default account (or "default" for the first sign-in).
+  const accountFor = async (connection: string, account?: string): Promise<string | Refusal> => {
+    const c = d.registry.ownerOf(connection)?.manifest.connections?.[connection];
+    if (c?.accounts !== "many" && account !== undefined && account !== "default") return refuse("one_account", `${connection} holds one account`);
+    const name = c?.accounts === "many" && account !== undefined && account !== "default" ? account : ((await d.creds.accounts(connection)).find((a) => a.isDefault)?.account ?? "default");
+    return ACCOUNT.test(name) ? name : refuse("bad_account", "an account name is letters, digits, '.', '_' and '-'");
+  };
+  const redirectOf = (t: Target): Redirect => (t.decl.route.https_only ? "https" : t.decl.route.loopback_only ? "loopback" : t.oauth.register === "dynamic" ? "register" : "preregistered");
+  const routeFor = async (t: Target, account: string, host: string, paste: boolean): Promise<Route> => {
+    const client = t.oauth.register === "preregistered" ? preregistered(t) : undefined;
+    const { rows } = client
+      ? await d.store.pool.query("select origin from core.signin_redirects where workspace_id = $1 and connection = $2 and client_id = $3", [d.ws, t.decl.connection, client.id])
+      : { rows: [] };
+    const remembered = z.string().optional().parse(rows[0]?.origin);
+    const signedBefore = (await d.creds.accounts(t.decl.connection)).some((a) => a.account === account);
+    return resolveRoute({
+      redirect: redirectOf(t),
+      ...(t.decl.route.named_host ? { namedHost: true } : {}),
+      ...(t.decl.route.also_loopback ? { alsoLoopback: true } : {}),
+      ...(d.board ? { board: d.board } : {}),
+      host,
+      ...(remembered ? { remembered } : {}),
+      signedBefore,
+      paste,
+    });
+  };
+  const tokenFor = (pair: Pair, client: Client, ep: { token: string; issuer: string }) => ({
+    ...pair,
+    client_id: client.id,
+    ...(client.secret ? { client_secret: client.secret } : {}),
+    token_endpoint: ep.token,
+    issuer: ep.issuer,
+  });
+  const scopesOf = (t: Target, groups?: string[]) => {
+    const optional = t.oauth.scopes.optional ?? {};
+    const picked = groups ?? Object.keys(optional);
+    return [...new Set([...t.oauth.scopes.always, ...picked.flatMap((g) => optional[g] ?? [])])];
+  };
+  const discoverFor = (t: Target) => discover(net, { ...(t.mcpUrl ? { mcpUrl: t.mcpUrl } : {}), ...(t.headers ? { headers: t.headers } : {}), resource: t.oauth.resource !== false, ...(t.oauth.endpoints ? { endpoints: t.oauth.endpoints } : {}) });
+  // The owner's client secret goes only to a token endpoint the manifest names: its fixed endpoint, or a discovered
+  // one on the MCP server's host or a host the connection declares, never wherever remote metadata points.
+  const secretMayGo = (t: Target, client: Client, tokenEndpoint: string) => {
+    // A dynamically registered client's secret came from that same authorization server, so it goes back there.
+    if (!client.secret || t.oauth.register !== "preregistered") return true;
+    // A fixed endpoint is the only one: a sign-in started before it changed never sends the secret to the old one.
+    if (t.oauth.endpoints) return tokenEndpoint === t.oauth.endpoints.token;
+    const u = new URL(tokenEndpoint);
+    const hosts = [...(t.mcpUrl ? [new URL(t.mcpUrl).host] : []), ...(t.m.manifest.connections?.[t.decl.connection]?.hosts ?? [])];
+    return hosts.some((h) => hostMatches(h, u.hostname, u.port));
+  };
+  const setProblem = (connection: string, problem: string) =>
+    d.store.pool.query("update core.connections set status = 'problem', problem = $3 where workspace_id = $1 and name = $2 and status <> 'disabled'", [d.ws, connection, problem.slice(0, 2000)]);
+
+  const startDevice = async (t: Target, account: string, groups?: string[]): Promise<StartResult | Refusal> => {
+    const connection = t.decl.connection;
+    // A device client is always the owner's own (its id and secret from the vault), never a registered one.
+    if (t.oauth.register !== "preregistered") return refuse("bad_client", `${connection}'s device sign-in needs register: preregistered`);
+    const client = preregistered(t);
+    if (!client) return refuse("no_client", `${connection}'s sign-in isn't configured yet: add its client id on the setup page`);
+    // Registered before any vendor call, so a disconnect while the code is still coming cancels this run too.
+    const key = `${connection}/${account}`;
+    devices.get(key)?.cancel();
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const run: DeviceState & { cancel(): void } = {
+      state: "pending",
+      cancel: () => {
+        cancelled = true;
+        clearTimeout(timer);
+      },
+    };
+    devices.set(key, run);
+    const begun = await (async () => {
+      const ep = await discoverFor(t);
+      if (!ep.device) return refuse("no_device", `${connection}'s vendor publishes no device sign-in endpoint`);
+      if (!secretMayGo(t, client, ep.token)) return refuse("token_host", `${connection}'s token endpoint ${new URL(ep.token).host} is not one of its hosts`);
+      const s = await deviceStart(net, ep.device, client.id, scopesOf(t, groups));
+      return cancelled ? refuse("cancelled", `${connection} was disconnected while the sign-in started`) : { ep, s };
+    })().catch((err: unknown) => {
+      if (devices.get(key) === run) devices.delete(key);
+      if (err instanceof SignInError) return refuse("vendor", words(err));
+      throw err;
+    });
+    if ("kind" in begun) {
+      if (devices.get(key) === run) devices.delete(key);
+      return begun;
+    }
+    const { ep, s } = begun;
+    Object.assign(run, { code: s.userCode, verifyUrl: s.verifyUrl });
+    const ends = Date.now() + Math.min(s.expiresIn * 1000, MAX_DEVICE_MS);
+    let interval = s.interval;
+    const end = (why: string) => Object.assign(run, { state: "ended", why });
+    const tick = async () => {
+      if (cancelled) return;
+      if (Date.now() >= ends) return end("the code expired before it was entered");
+      const p = await devicePoll(net, ep.token, s.deviceCode, client);
+      if (cancelled) return;
+      if (p.kind === "ended") return end(p.why);
+      if (p.kind === "done") {
+        // Checked again under the account's lock: a disconnect that landed meanwhile wins.
+        await d.creds.put(connection, account, tokenFor(p.pair, client, ep), async () => !cancelled).then((saved) => (saved ? Object.assign(run, { state: "ok" }) : end("disconnected")), (err: unknown) => end(words(err)));
+        return;
+      }
+      if (p.kind === "slow_down") interval += 5;
+      timer = setTimeout(() => void tick(), d.deviceWaitMs?.(interval) ?? interval * 1000);
+    };
+    timer = setTimeout(() => void tick(), d.deviceWaitMs?.(interval) ?? interval * 1000);
+    return { device: { code: s.userCode, verifyUrl: s.verifyUrl } };
+  };
+
+  return {
+    async start(connection, o) {
+      const t = target(connection);
+      if ("kind" in t) return t;
+      const account = await accountFor(connection, o.account);
+      if (typeof account !== "string") return account;
+      if (o.returnTo !== undefined && !RETURN_TO.test(o.returnTo)) return refuse("bad_return", "return_to is a path on this board");
+      try {
+        if (t.oauth.device) return await startDevice(t, account, o.groups);
+        const route = await routeFor(t, account, o.host, o.paste === true);
+        if (route.via === "none" || !route.origin) return refuse("no_route", route.why);
+        const redirectUri = route.origin + pathOf(t.decl);
+        const ep = await discoverFor(t);
+        let client: Client | undefined;
+        if (t.oauth.register === "preregistered") {
+          client = preregistered(t);
+          if (!client) return refuse("no_client", `${connection}'s client isn't set up: add its client id (and secret) on the setup page`);
+          if (!secretMayGo(t, client, ep.token)) return refuse("token_host", `${connection}'s token endpoint ${new URL(ep.token).host} is not one of its hosts: declare it under the connection's hosts, or fix its endpoints`);
+        } else {
+          const saved = savedClient(connection, redirectUri, ep.issuer);
+          if (saved) client = { id: saved.client_id, ...(saved.client_secret ? { secret: saved.client_secret } : {}) };
+          else {
+            client = await register(net, ep, redirectUri);
+            d.vault.put(clientPath(connection, redirectUri, ep.issuer), JSON.stringify({ client_id: client.id, ...(client.secret ? { client_secret: client.secret } : {}), redirect_uri: redirectUri, issuer: ep.issuer }));
+          }
+        }
+        const p = pkce();
+        await d.store.pool.query(
+          `with gone as (delete from core.signin_states where workspace_id = $1 and expires_at < now() and (used_at is null or used_at < now() - interval '5 minutes'))
+           insert into core.signin_states (workspace_id, state_hash, connection, account, callback_path, redirect_uri, verifier, client_id, token_endpoint, issuer, binding, return_to, expires_at)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now() + make_interval(secs => $13))`,
+          [d.ws, sha256(p.state), connection, account, pathOf(t.decl), redirectUri, p.verifier, client.id, ep.token, ep.issuer, JSON.stringify(d.creds.binding(connection)), o.returnTo ?? null, STATE_MS / 1000],
+        );
+        const resource = d.creds.binding(connection).resource;
+        return { url: authorizeUrl(ep, { client: client.id, redirectUri, challenge: p.challenge, state: p.state, ...(resource ? { resource } : {}), scopes: scopesOf(t, o.groups) }), route };
+      } catch (err) {
+        if (err instanceof SignInError) return refuse("vendor", words(err));
+        throw err;
+      }
+    },
+
+    async callback(path, query, expected) {
+      const state = query.get("state");
+      if (!state) return refuse("bad_callback", "the sign-in answer carries no state");
+      // Spent before anything else, whatever the answer says: a state never redeems twice. The row stays until the
+      // grant is saved, so a disconnect meanwhile (which deletes it) stops the save.
+      const { rows } = await d.store.pool.query(
+        `update core.signin_states set used_at = now() where workspace_id = $1 and state_hash = $2 and used_at is null and ($3::text is null or connection = $3)
+         returning connection, account, callback_path, redirect_uri, verifier, client_id, token_endpoint, issuer, binding, return_to, (expires_at > now()) as live`,
+        [d.ws, sha256(state), expected ?? null],
+      );
+      const row = rows[0] === undefined ? undefined : StateRow.parse(rows[0]);
+      const spend = (tx?: Tx) => (tx ?? d.store.pool).query("delete from core.signin_states where workspace_id = $1 and state_hash = $2", [d.ws, sha256(state)]);
+      if (row && (!row.live || row.callback_path !== path)) await spend();
+      if (!row || !row.live || row.callback_path !== path) return refuse("expired", "this sign-in link expired or was already used; start again from the board");
+      const vendorError = query.get("error");
+      if (vendorError || !query.get("code")) await spend();
+      if (vendorError) return refuse("denied", `the vendor refused the sign-in: ${vendorError.slice(0, 100)}`);
+      const code = query.get("code");
+      if (!code) return refuse("bad_callback", "the sign-in answer carries no code");
+      const t = target(row.connection);
+      if ("kind" in t) {
+        await spend();
+        return t;
+      }
+      // The grant is for the destination the sign-in started with: one that changed since is refused, never relabelled.
+      if (row.binding !== JSON.stringify(d.creds.binding(row.connection))) {
+        await spend();
+        return refuse("changed", `${row.connection}'s address changed since this sign-in started; start again from the board`);
+      }
+      const pre = t.oauth.register === "preregistered" ? preregistered(t) : undefined;
+      const dyn = savedClient(row.connection, row.redirect_uri, row.issuer);
+      const secret = pre?.id === row.client_id ? pre.secret : dyn?.client_id === row.client_id ? dyn.client_secret : undefined;
+      const client: Client = { id: row.client_id, ...(secret ? { secret } : {}) };
+      if (!secretMayGo(t, client, row.token_endpoint)) {
+        await spend();
+        return refuse("token_host", `${row.connection}'s token endpoint is not one of its hosts`);
+      }
+      const resource = d.creds.binding(row.connection).resource;
+      let pair: Pair;
+      try {
+        pair = await exchange(net, row.token_endpoint, { code, verifier: row.verifier, redirectUri: row.redirect_uri, client, ...(resource ? { resource } : {}) });
+      } catch (err) {
+        await spend();
+        return refuse("vendor", `the vendor refused the sign-in: ${words(err)}`);
+      }
+      const saved = await d.creds.put(row.connection, row.account, tokenFor(pair, client, { token: row.token_endpoint, issuer: row.issuer }), async (tx) => (await spend(tx)).rowCount === 1);
+      if (!saved) return refuse("disconnected", `${row.connection} was disconnected while this sign-in finished; connect again from the board`);
+      await d.store.pool.query(
+        `insert into core.signin_redirects (workspace_id, connection, client_id, origin) values ($1, $2, $3, $4)
+         on conflict (workspace_id, connection, client_id) do update set origin = excluded.origin, landed_at = now()`,
+        [d.ws, row.connection, row.client_id, new URL(row.redirect_uri).origin],
+      );
+      return { ok: true, connection: row.connection, account: row.account, ...(row.return_to ? { returnTo: row.return_to } : {}) };
+    },
+
+    async check(connection) {
+      const m = d.registry.ownerOf(connection);
+      const c = m?.manifest.connections?.[connection];
+      if (!c) return { ok: false, problem: `no loaded module serves ${connection}`, fix: "install or enable the module that provides it" };
+      const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+      // A pairing is the adapter's to prove: without its health read nothing here can say it is paired.
+      const pairs = c.transport.kind === "adapter" || (typeof auth === "object" && "pairing" in auth);
+      if (pairs && !c.health) return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
+      if (auth !== "none" && !("pairing" in auth) && !(await d.creds.get(connection))) {
+        await d.creds.setStatus(connection, "needs_connect");
+        return { ok: false, problem: `${connection} is not connected`, fix: "connect it in Settings → Connections" };
+      }
+      if (c.health) {
+        const r = await d.probe(connection, c.health.tool, c.health.args ?? {});
+        // A transport the kernel's client doesn't read yet (Task 7) can't be probed: the stored credential stands.
+        if (pairs && r.kind !== "ok") return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
+        if (r.kind === "failed" || (r.kind === "refused" && r.code !== "not_wired")) {
+          const problem = `${c.health.tool} failed: ${(r.kind === "failed" ? r.error : r.why).slice(0, 300)}`;
+          await setProblem(connection, problem);
+          return { ok: false, problem, fix: "reconnect it in Settings → Connections" };
+        }
+      }
+      await d.creds.setStatus(connection, "connected");
+      return { ok: true };
+    },
+
+    async status(connection, host) {
+      const { rows } = await d.store.pool.query("select status, problem from core.connections where workspace_id = $1 and name = $2", [d.ws, connection]);
+      if (!rows[0]) return refuse("unknown_connection", `no connection ${connection}`);
+      // A destination changed since sign-in leaves the default token unsendable: show it, without refreshing anything.
+      // Read-only: a reconnect racing this request is never downgraded by it.
+      const stored = z.string().parse(rows[0].status);
+      const status = stored === "connected" && (await d.creds.unbound(connection)) ? "needs_connect" : stored;
+      const t = target(connection);
+      const accounts = await d.creds.accounts(connection);
+      const signin = "kind" in t ? undefined : await (async () => {
+        if (t.oauth.device) return { id: t.decl.id, device: true };
+        const route = await routeFor(t, "default", host, false);
+        return { id: t.decl.id, callback_path: pathOf(t.decl), via: route.via, why: route.why, ...(route.origin ? { redirect: route.origin + pathOf(t.decl) } : {}) };
+      })();
+      const devicesNow = [...devices].filter(([k]) => k.startsWith(`${connection}/`)).map(([k, v]) => ({ account: k.slice(connection.length + 1), state: v.state, ...(v.why ? { why: v.why } : {}) }));
+      return { status, problem: rows[0].problem, accounts, ...(signin ? { signin } : {}), ...(devicesNow.length ? { devices: devicesNow } : {}) };
+    },
+
+    async disconnect(connection, which) {
+      if (!d.registry.ownerOf(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);
+      const account = await accountFor(connection, which);
+      if (typeof account !== "string") return account;
+      devices.get(`${connection}/${account}`)?.cancel();
+      devices.delete(`${connection}/${account}`);
+      // A consent tab still open can't bring the account back.
+      await d.store.pool.query("delete from core.signin_states where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, account]);
+      await d.creds.remove(connection, account);
+      return { ok: true };
+    },
+
+    callbackPaths: () => [...new Set([...d.registry.modules.values()].flatMap((m) => (m.manifest.signins ?? []).map(pathOf)))].sort(),
+    stop() {
+      for (const r of devices.values()) r.cancel();
+      devices.clear();
+    },
+  };
+}
+
+// The owner's sign-in routes and every vendor callback path, on the kernel's listener. Each owner route needs the
+// workspace owner's session; a POST takes JSON only, so a cross-site form can't post one.
+export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session(cookie: string): Promise<Session | undefined> }): void {
+  const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
+  const answer = (r: object) => ("kind" in r && r.kind === "refused" ? json(r, 409) : json(r));
+  const owner = (h: (req: Request, connection: string) => Promise<Response>): Handler => async (req, params) => {
+    const sess = await o.session(req.headers.get("cookie") ?? "");
+    if (!sess || sess.role !== "owner" || sess.workspace !== o.ws) return json(refuse("not_owner", "sign in to the board as its owner"), 401);
+    if (req.method === "POST" && !(req.headers.get("content-type") ?? "").startsWith("application/json")) return json(refuse("bad_request", "send JSON"), 415);
+    return h(req, params.connection ?? "");
+  };
+  const body = async (req: Request) => Body.safeParse(await req.json().catch(() => undefined));
+  http.route("POST", "/c/:connection/auth/start", owner(async (req, c) => {
+    const b = await body(req);
+    if (!b.success) return json(refuse("bad_request", "start takes { account?, return_to?, paste?, groups? }"), 400);
+    return answer(await s.start(c, { host: req.headers.get("host") ?? "", ...(b.data.account ? { account: b.data.account } : {}), ...(b.data.return_to ? { returnTo: b.data.return_to } : {}), ...(b.data.paste ? { paste: true } : {}), ...(b.data.groups ? { groups: b.data.groups } : {}) }));
+  }));
+  // The paste way: the owner pastes the address the vendor sent the browser to (a loopback page this browser can't
+  // reach); its path and query redeem the same single-use state a direct callback would.
+  http.route("POST", "/c/:connection/auth/finish", owner(async (req, c) => {
+    const b = await body(req);
+    const pasted = b.success && b.data.url && URL.canParse(b.data.url) ? new URL(b.data.url) : undefined;
+    if (!pasted) return json(refuse("bad_request", "finish takes { url }: the whole address the sign-in ended on"), 400);
+    const r = await s.callback(pasted.pathname, pasted.searchParams, c);
+    return "kind" in r ? json(r, 409) : json({ ok: true, account: r.account });
+  }));
+  http.route("POST", "/c/:connection/auth/check", owner(async (_req, c) => json(await s.check(c))));
+  http.route("GET", "/c/:connection/auth/status", owner(async (req, c) => answer(await s.status(c, req.headers.get("host") ?? ""))));
+  http.route("POST", "/c/:connection/auth/disconnect", owner(async (req, c) => {
+    const b = await body(req);
+    if (!b.success || !b.data.account) return json(refuse("bad_request", "disconnect takes { account }"), 400);
+    return answer(await s.disconnect(c, b.data.account));
+  }));
+  // Plain text, never HTML: nothing the vendor sent is rendered as markup.
+  for (const path of s.callbackPaths()) {
+    http.route("GET", path, async (req) => {
+      const r = await s.callback(path, new URL(req.url).searchParams);
+      if ("kind" in r) return new Response(`Sign-in failed: ${r.why}`, { status: 400, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+      if (r.returnTo) return new Response(null, { status: 303, headers: { location: r.returnTo, "cache-control": "no-store" } });
+      return new Response(`${r.connection} is connected. You can close this tab.`, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    });
+  }
+}
+const Body = z.strictObject({ url: z.string().max(8192).optional(), account: z.string().optional(), return_to: z.string().optional(), paste: z.boolean().optional(), groups: z.array(z.string()).optional() });

@@ -19,9 +19,11 @@
     "src",
     "launcher",
     "image",
+    "bin",
     "test",
     "sdk/src",
-    "sdk/test"
+    "sdk/test",
+    "scripts"
   ],
   "exclude": [
     "test/fixtures/modules/broken"
