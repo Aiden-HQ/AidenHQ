@@ -50,7 +50,13 @@ export function createOidc(o: OidcDeps) {
     const opts = o.execute ? { execute: o.execute } : undefined;
     const discovered = client
       .discovery(new URL(s.issuer), s.clientId, secret, undefined, opts)
-      .then((c) => (basic(c.serverMetadata().token_endpoint_auth_methods_supported) ? client.discovery(new URL(s.issuer), s.clientId, secret, client.ClientSecretBasic(secret), opts) : c))
+      .then((c) => {
+        if (!basic(c.serverMetadata().token_endpoint_auth_methods_supported)) return c;
+        // The same discovery document, with Basic client auth: no second round trip.
+        const cfg = new client.Configuration(c.serverMetadata(), s.clientId, secret, client.ClientSecretBasic(secret));
+        for (const fn of o.execute ?? []) fn(cfg);
+        return cfg;
+      })
       .catch((e: unknown) => {
         if (found?.key === key) found = undefined;
         throw e;

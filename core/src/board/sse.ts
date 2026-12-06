@@ -147,7 +147,11 @@ export function startHub(store: Store, o: { pingMs?: number } = {}): Hub {
   };
   const kick = (ws: WorkspaceId) => {
     const room = rooms.get(ws);
-    if (room) void serial(room, () => advance(ws, room)).catch((err: unknown) => console.error("board sse: read failed", err));
+    // A failed read ends the room's streams: each reconnects from the last position it was sent, so nothing is skipped.
+    if (room) void serial(room, () => advance(ws, room)).catch((err: unknown) => {
+      console.error("board sse: read failed", err);
+      for (const s of [...room.sinks]) s.end();
+    });
   };
 
   const listening = store.listen("events", {
