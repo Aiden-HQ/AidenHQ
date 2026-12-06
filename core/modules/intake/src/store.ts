@@ -61,14 +61,14 @@ type Entry = { contributor: string; id: string; entry: unknown };
 const entries = (v: unknown): Entry[] => (Array.isArray(v) ? v.filter((e): e is Entry => isMap(e) && typeof e.contributor === "string" && typeof e.id === "string") : []);
 
 /** Other modules' rules for their own items, in contribution order. */
-export async function moduleRules(host: HostApi["host"]): Promise<Rule[]> {
+async function moduleRules(host: HostApi["host"]): Promise<Rule[]> {
   return entries(await host("points.read", { point: "rules" })).flatMap((e) => {
     if (!isMap(e.entry) || typeof e.entry.action !== "string") return [];
     return [{ origin: "module" as const, match: asMatch(e.entry.match), action: e.entry.action, source: `module:${e.contributor}:${e.id}` }];
   });
 }
 
-export async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> {
+async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> {
   return entries(await host("points.read", { point: "sources" })).flatMap((e) => {
     if (!isMap(e.entry)) return [];
     const connection = s(e.entry.connection), prefix = s(e.entry.prefix), label = s(e.entry.label);
