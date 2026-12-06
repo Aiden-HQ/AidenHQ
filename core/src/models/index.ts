@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { COLD_PRICE, MIN_OUTPUT, createPriceCache, type PriceCache } from "./prices.ts";
 import { buildRequest } from "./request.ts";
 import { agentPick, resolveId } from "./roles.ts";
@@ -42,6 +43,16 @@ export type {
 
 /** Ported from the gateway: a stream silent this long, before or after its first event, is cut as `transient`. */
 const STREAM_IDLE_MS = 120_000;
+/** Task search's embedding model (OpenRouter, zero data retention) and its list price, USD per million input tokens. */
+export const EMBEDDING_MODEL = "openai/text-embedding-3-large";
+const EMBEDDING_USD_PER_M = 0.13;
+const EMBED_TIMEOUT_MS = 30_000;
+const Embedded = z.looseObject({
+  id: z.string().optional(),
+  model: z.string().optional(),
+  data: z.array(z.looseObject({ embedding: z.array(z.number()), index: z.number().optional() })),
+  usage: z.looseObject({ prompt_tokens: z.number().optional(), cost: z.number().nullish() }).optional(),
+});
 const REFRESH_MS = 3_600_000;
 
 type TurnPorts = {
@@ -59,6 +70,8 @@ export type Models = {
   estimateUsd(r: TurnRequest, room: number): { usd: number; maxOutput: number };
   trueUp(gen: string): Promise<number | undefined>;
   resolve(modelOrRole: string): ModelPick;
+  /** One vector per text, with the call's receipt. A provider with no embeddings, or a failed call, throws a ModelError. */
+  embed(texts: string[], x: { effectKey: string; signal?: AbortSignal }): Promise<{ vectors: number[][]; receipt: Receipt }>;
   /** An agent's model for a workload on the active provider. */
   resolveAgent(models: AgentModels, role: Role): ModelPick;
   /** Loads the active provider's price list now (start-up and tests). */
@@ -206,6 +219,28 @@ export function createModels(o: ModelsOptions): Models {
       const fits = perOut > 0 ? Math.floor((room - inUsd) / perOut) : ceiling;
       const maxOutput = Math.min(ceiling, Math.max(MIN_OUTPUT, fits));
       return { usd: inUsd + perOut * maxOutput, maxOutput };
+    },
+    async embed(texts, x) {
+      const p = o.providers.find((q) => q.embed);
+      if (!p?.embed) throw new ModelError("refused", "no installed provider serves embeddings");
+      const signal = AbortSignal.any([AbortSignal.timeout(EMBED_TIMEOUT_MS), ...(x.signal ? [x.signal] : [])]);
+      try {
+        const res = await p.embed(EMBEDDING_MODEL, texts, { signal });
+        if (!res.ok) {
+          const c = p.classify(res.status, await res.text().catch(() => ""));
+          throw new ModelError(c.kind, c.message, c.resetAt);
+        }
+        const body = Embedded.parse(await res.json());
+        if (body.data.length !== texts.length) throw new ModelError("refused", "the embedding answer had the wrong number of vectors");
+        const tokens = body.usage?.prompt_tokens ?? 0;
+        const costUsd = body.usage?.cost ?? (tokens * EMBEDDING_USD_PER_M) / 1e6;
+        const vectors = [...body.data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0)).map((d) => d.embedding);
+        return { vectors, receipt: { model: body.model ?? EMBEDDING_MODEL, tokens: { input: tokens, cached: 0, output: 0 }, costUsd, ...(body.id ? { generationId: body.id } : {}) } };
+      } catch (e) {
+        o.log("embedding call failed", { effectKey: x.effectKey, err: String(e instanceof Error ? e.message : e).slice(0, 200) });
+        if (e instanceof ModelError) throw e;
+        throw new ModelError("transient", `the embedding call failed: ${String(e instanceof Error ? e.message : e).slice(0, 300)}`);
+      }
     },
     async trueUp(gen) {
       // Generation ids are issued by the one provider that reads them back, whichever is active now.
