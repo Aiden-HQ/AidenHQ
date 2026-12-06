@@ -15,8 +15,8 @@ export type Store = {
 
 // "owner" keeps the login role (migrations, harness DDL); "app" is the kernel's non-bypass role for everything else.
 export function openStore(cfg: Config, o: { role: "app" | "owner" } = { role: "app" }): Store {
-  // A startup option, not a later SET ROLE: a connection that cannot take the role fails instead of running as the login role.
-  const pool = new pg.Pool({ connectionString: cfg.databaseUrl, ...(o.role === "app" ? { options: "-c role=aidenhq_app" } : {}) });
+  const conn = connection(cfg, o.role);
+  const pool = new pg.Pool(conn);
   pool.on("error", (err) => console.error("store: idle connection failed", err.message));
   const listeners = new Set<{ close(): Promise<void> }>();
   return {
@@ -36,7 +36,7 @@ export function openStore(cfg: Config, o: { role: "app" | "owner" } = { role: "a
       }
     },
     async listen(channel, h) {
-      const l = await listenOn(cfg, channel, h, () => listeners.delete(l));
+      const l = await listenOn(conn, channel, h, () => listeners.delete(l));
       listeners.add(l);
       return l;
     },
@@ -47,19 +47,37 @@ export function openStore(cfg: Config, o: { role: "app" | "owner" } = { role: "a
   };
 }
 
-async function listenOn(cfg: Config, channel: string, h: Listener, closed: () => void): Promise<{ close(): Promise<void> }> {
+// The role is a startup option, not a later SET ROLE, so a connection that cannot take it fails instead of running as
+// the login role. pg lets a URL's own `options` replace the config's, so the URL's are folded in with the role last.
+function connection(cfg: Config, role: "app" | "owner"): pg.ClientConfig {
+  if (role === "owner") return { connectionString: cfg.databaseUrl };
+  const url = new URL(cfg.databaseUrl);
+  const own = url.searchParams.get("options");
+  url.searchParams.delete("options");
+  return { connectionString: url.toString(), options: [own, "-c role=aidenhq_app"].filter(Boolean).join(" ") };
+}
+
+async function listenOn(conn: pg.ClientConfig, channel: string, h: Listener, closed: () => void): Promise<{ close(): Promise<void> }> {
   let client: pg.Client | undefined;
   let stopped = false;
   let backoff = 1000;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const connect = async () => {
-    const c = new pg.Client({ connectionString: cfg.databaseUrl });
-    c.on("notification", (n) => { if (n.channel === channel) h.notify(n.payload ?? ""); });
-    c.on("error", () => lost(c));
-    c.on("end", () => lost(c));
-    await c.connect();
-    await c.query(`listen ${pg.escapeIdentifier(channel)}`);
+    const c = new pg.Client(conn);
     client = c;
+    let ready = false;
+    c.on("notification", (n) => { if (!stopped && n.channel === channel) h.notify(n.payload ?? ""); });
+    // Loss counts only once listening: a failed setup is retried by its caller, never twice.
+    c.on("error", () => { if (ready) lost(c); });
+    c.on("end", () => { if (ready) lost(c); });
+    try {
+      await c.connect();
+      await c.query(`listen ${pg.escapeIdentifier(channel)}`);
+    } catch (err) {
+      void c.end().catch(() => undefined);
+      throw err;
+    }
+    ready = true;
     backoff = 1000;
   };
   const lost = (c: pg.Client) => {
@@ -69,7 +87,10 @@ async function listenOn(cfg: Config, channel: string, h: Listener, closed: () =>
     const retry = () => {
       timer = setTimeout(() => {
         if (stopped) return;
-        connect().then(() => h.reconnected(), () => { backoff = Math.min(backoff * 2, 30_000); retry(); });
+        connect().then(
+          () => { if (!stopped) h.reconnected(); },
+          () => { backoff = Math.min(backoff * 2, 30_000); retry(); },
+        );
       }, backoff);
     };
     retry();
@@ -80,7 +101,7 @@ async function listenOn(cfg: Config, channel: string, h: Listener, closed: () =>
       stopped = true;
       clearTimeout(timer);
       closed();
-      await client?.end();
+      await client?.end().catch(() => undefined);
     },
   };
 }

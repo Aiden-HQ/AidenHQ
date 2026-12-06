@@ -7,6 +7,8 @@ begin
 exception when duplicate_object or unique_violation then null;
 end $$;
 do $$ begin execute format('grant aidenhq_app to %I', current_user); end $$;
+-- The role is shared by every database in the cluster, so only this database's own logins may connect to it.
+do $$ begin execute format('revoke connect on database %I from public', current_database()); end $$;
 
 create schema auth;
 
@@ -35,6 +37,15 @@ create index session_user_idx on auth.session ("userId");
 create index account_user_idx on auth.account ("userId");
 create index verification_identifier_idx on auth.verification ("identifier");
 create index two_factor_user_idx on auth.two_factor ("userId");
+
+create table core.totp_spent (
+  workspace_id uuid not null references core.workspaces,
+  user_id uuid not null,
+  code text not null,
+  until timestamptz not null,
+  primary key (user_id, code),
+  foreign key (workspace_id, user_id) references core.users (workspace_id, id)
+);
 
 create table core.devices (
   workspace_id uuid not null references core.workspaces,

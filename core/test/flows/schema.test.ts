@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { loadConfig } from "../../src/config/index.ts";
+import { openStore } from "../../src/store/index.ts";
 import { withDb } from "../harness.ts";
 
 test("every tenant table carries workspace_id", async () => {
@@ -28,6 +30,16 @@ test("kernel queries run as the non-bypass role", async () => {
     expect(app.rows[0]).toEqual({ u: "aidenhq_app", bypass: false });
     const owner = await db.owner.tx((tx) => tx.query("select current_user as u"));
     expect(owner.rows[0].u).not.toBe("aidenhq_app");
+    // A URL that carries its own startup options keeps them and still gets the role.
+    const url = new URL(db.url);
+    url.searchParams.set("options", "-c statement_timeout=5000");
+    const withOptions = openStore(loadConfig({ DATABASE_URL: url.toString() }));
+    try {
+      const r = await withOptions.tx((tx) => tx.query("select current_user as u, current_setting('statement_timeout') as t"));
+      expect(r.rows[0]).toEqual({ u: "aidenhq_app", t: "5s" });
+    } finally {
+      await withOptions.close();
+    }
   } finally {
     await db.drop();
   }

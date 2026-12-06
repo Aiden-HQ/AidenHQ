@@ -40,15 +40,18 @@ export async function append(tx: Tx, ws: WorkspaceId, e: NewEvent): Promise<{ po
 }
 
 export async function read(tx: Tx, ws: WorkspaceId, after: bigint, o: { kinds?: string[]; sources?: string[]; limit: number }): Promise<{ rows: Logged[]; gap: boolean }> {
-  const head = await tx.query("select pruned_through from events.heads where workspace_id = $1", [ws]);
-  const prunedThrough = head.rows[0] === undefined ? 0n : Head.shape.pruned_through.parse(head.rows[0].pruned_through);
+  // One statement, so the page and the prune watermark share a snapshot and a concurrent prune can't hide a gap.
   const { rows } = await tx.query(
-    `select position, source, source_id as "sourceId", kind, actor, task_id as "taskId", body, at from events.log
-     where workspace_id = $1 and position > $2 and ($3::text[] is null or kind = any($3)) and ($4::text[] is null or source = any($4))
-     order by position limit $5`,
+    `select h.pruned_through, l.* from (select coalesce((select pruned_through from events.heads where workspace_id = $1), 0) as pruned_through) h
+     left join lateral (
+       select position, source, source_id as "sourceId", kind, actor, task_id as "taskId", body, at from events.log
+       where workspace_id = $1 and position > $2 and ($3::text[] is null or kind = any($3)) and ($4::text[] is null or source = any($4))
+       order by position limit $5
+     ) l on true`,
     [ws, after.toString(), o.kinds ?? null, o.sources ?? null, o.limit],
   );
-  return { rows: rows.map((r) => LoggedRow.parse(r)), gap: after < prunedThrough };
+  const prunedThrough = Head.shape.pruned_through.parse(rows[0]?.pruned_through ?? 0);
+  return { rows: rows.filter((r) => r.position !== null).map((r) => LoggedRow.parse(r)), gap: after < prunedThrough };
 }
 
 export async function prune(store: Store, ws: WorkspaceId, before: Date): Promise<number> {

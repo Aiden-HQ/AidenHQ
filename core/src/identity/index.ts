@@ -10,6 +10,8 @@ export type Session = { user: UserId; workspace: WorkspaceId; role: "owner" | "m
 export type Identity = ReturnType<typeof createIdentity>;
 
 const PAIR_MS = 10 * 60_000;
+// Failed sign-ins and enrolments per email before further tries are refused unchecked, within the window.
+const TRIES = { max: 10, windowMs: 15 * 60_000 };
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const SignIn = z.object({ twoFactorRedirect: z.literal(true).optional(), user: z.object({ id: UserId }).optional() });
 const UserRow = z.object({ user: UserId, workspace: WorkspaceId, role: z.enum(["owner", "member"]), live: z.boolean() });
@@ -33,8 +35,28 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     );
     return rows[0] === undefined ? undefined : UserRow.parse(rows[0]);
   };
+  // A code signs in once: Better Auth accepts it for its whole window, so the first claim wins and a replay is refused.
+  const spend = async (user: UserId, code: string) => {
+    const { rowCount } = await store.pool.query(
+      `with gone as (delete from core.totp_spent where until < now())
+       insert into core.totp_spent (workspace_id, user_id, code, until) select workspace_id, id, $2, now() + interval '3 minutes' from core.users where id = $1
+       on conflict do nothing`,
+      [user, code],
+    );
+    return rowCount === 1;
+  };
   const signOut = (cookie: string) => auth.api.signOut({ headers: new Headers({ cookie }) }).catch(refused);
   // Password step: the cookies it set, and whether the user already has a confirmed authenticator.
+  // The core API calls Better Auth directly, past its HTTP rate limiter, so password guesses are limited here.
+  const fails = new Map<string, number[]>();
+  const recent = (email: string) => (fails.get(email) ?? []).filter((t) => Date.now() - t < TRIES.windowMs);
+  const locked = (email: string) => recent(email.toLowerCase()).length >= TRIES.max;
+  const fail = (email: string): Refusal => {
+    if (fails.size > 1000) for (const [k] of fails) if (!recent(k).length) fails.delete(k);
+    fails.set(email.toLowerCase(), [...recent(email.toLowerCase()), Date.now()]);
+    return bad();
+  };
+  const tooMany = (): Refusal => refuse("locked", "too many failed attempts; try again later");
   const password = async (email: string, pw: string) => {
     const r = await auth.api.signInEmail({ body: { email, password: pw }, returnHeaders: true }).catch(refused);
     if (!r) return undefined;
@@ -44,7 +66,9 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
   return {
     async signUpOwner(ws: WorkspaceId, b: { email: string; name: string; password: string }): Promise<UserId | Refusal> {
       const ctx = await auth.$context;
-      if (b.password.length < ctx.password.config.minPasswordLength) return refuse("weak_password", "the password is too short");
+      if (!z.email().safeParse(b.email).success) return refuse("invalid_email", "that is not an email address");
+      const { minPasswordLength: min, maxPasswordLength: max } = ctx.password.config;
+      if (b.password.length < min || b.password.length > max) return refuse("weak_password", `the password must be ${min} to ${max} characters`);
       const hash = await ctx.password.hash(b.password);
       try {
         return await store.tx(async (tx) => {
@@ -62,9 +86,10 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
 
     // Starts enrolment; the first signIn with a code from this authenticator confirms it. Refused once one is confirmed.
     async enrollTotp(b: { email: string; password: string }): Promise<{ uri: string } | Refusal> {
+      if (locked(b.email)) return tooMany();
       const p = await password(b.email, b.password);
-      if (!p) return bad();
-      if (p.enrolled) return refuse("totp_enrolled", "this account already has an authenticator");
+      // An enrolled account answers like a wrong password, so enrolment is no password oracle.
+      if (!p || p.enrolled) return fail(b.email);
       try {
         const r = await auth.api.enableTwoFactor({ body: { password: b.password }, headers: new Headers({ cookie: p.cookie }) });
         return { uri: z.object({ totpURI: z.string() }).parse(r).totpURI };
@@ -74,18 +99,20 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     },
 
     async signIn(b: { email: string; password: string; totp: string }): Promise<{ cookie: string } | Refusal> {
+      if (locked(b.email)) return tooMany();
       const p = await password(b.email, b.password);
-      if (!p) return bad();
+      if (!p) return fail(b.email);
       // Enrolled: the cookie is the two-factor challenge. Not yet: it is a session that exists only to confirm enrolment.
       const r = await auth.api.verifyTOTP({ body: { code: b.totp }, headers: new Headers({ cookie: p.cookie }), returnHeaders: true }).catch(refused);
       if (!p.enrolled) await signOut(p.cookie);
-      if (!r) return bad();
+      if (!r) return fail(b.email);
       const cookie = cookiesOf(r.headers);
       const u = SignIn.parse(r.response).user;
-      if (!u || (await userRow(u.id))?.live !== true) {
+      if (!u || (await userRow(u.id))?.live !== true || !(await spend(u.id, b.totp))) {
         await signOut(cookie);
-        return bad();
+        return fail(b.email);
       }
+      fails.delete(b.email.toLowerCase());
       return { cookie };
     },
 

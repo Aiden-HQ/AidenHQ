@@ -40,11 +40,16 @@ test("owner signs in with password and TOTP", async () => {
 
     expect(await id.signIn({ ...owner, totp: "000000" })).toMatchObject({ kind: "refused" });
     expect(await id.signIn({ ...owner, password: "wrong password!", totp: await codeFrom(enrolled.uri) })).toMatchObject({ kind: "refused" });
-    const first = await id.signIn({ ...owner, totp: await codeFrom(enrolled.uri) });
+    const code = await codeFrom(enrolled.uri);
+    const first = await id.signIn({ ...owner, totp: code });
     if (!("cookie" in first)) throw new Error(first.why);
+    // The confirming code just used cannot open a second session.
+    expect(await id.signIn({ ...owner, totp: code })).toMatchObject({ kind: "refused" });
     expect(await id.session(first.cookie)).toEqual({ user, workspace: ws, role: "owner" });
 
-    expect(await id.enrollTotp(owner)).toMatchObject({ kind: "refused", code: "totp_enrolled" });
+    // Re-enrolling a confirmed authenticator is refused exactly like a wrong password.
+    expect(await id.enrollTotp(owner)).toEqual(await id.enrollTotp({ ...owner, password: "wrong password!" }));
+    expect(await id.enrollTotp(owner)).toMatchObject({ kind: "refused", code: "invalid_credentials" });
     expect(await id.signIn({ ...owner, totp: "000000" })).toMatchObject({ kind: "refused" });
     // Only sessions from a completed sign-in exist: the failed attempts left none behind.
     const sessions = await db.owner.tx((tx) => tx.query(`select count(*)::int as n from auth.session`));
@@ -72,8 +77,21 @@ test("a user without a confirmed authenticator gets no session", async () => {
 test("one owner per workspace", async () => {
   const { db, ws, id } = await setup();
   try {
+    expect(await id.signUpOwner(ws, { ...owner, email: "not-an-email" })).toMatchObject({ kind: "refused", code: "invalid_email" });
+    expect(await id.signUpOwner(ws, { ...owner, password: "x".repeat(129) })).toMatchObject({ kind: "refused", code: "weak_password" });
     await id.signUpOwner(ws, owner);
     expect(await id.signUpOwner(ws, { ...owner, email: "second@example.com" })).toMatchObject({ kind: "refused", code: "owner_exists" });
+  } finally {
+    await db.drop();
+  }
+});
+
+test("password guesses are limited", async () => {
+  const { db, ws, id } = await setup();
+  try {
+    await id.signUpOwner(ws, owner);
+    for (let i = 0; i < 10; i++) expect(await id.signIn({ ...owner, password: `wrong password ${i}`, totp: "000000" })).toMatchObject({ code: "invalid_credentials" });
+    expect(await id.enrollTotp(owner)).toMatchObject({ kind: "refused", code: "locked" });
   } finally {
     await db.drop();
   }
