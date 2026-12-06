@@ -76,24 +76,25 @@ Not moved:
   the apps.
 - **One-time: remove the warehouse's retired backup sidecar and volume** (since #2898, before step 6 copies the app
   volumes, so the old dumps are not carried over). Check the retired volume first. The default `ops/warehouse-dump.sh`
-  publishes and rotates, deleting the older `warehouse*.dump` files, so on a host where the volume is already gone it
-  would replace the local recovery point for nothing (and even on a host that still has the volume it would replace
-  the pre-upgrade dump this migration may need). Only a host that still has `app-warehouse_backups` takes a fresh dump
-  in the script's non-rotating `take` mode, keeps it in `data/dumps/`, then stops the sidecar and removes its volume:
+  publishes and rotates, deleting every older `warehouse*.dump`, so on a host whose volume is already gone it would
+  replace the local recovery point for nothing, and on any host it would replace the pre-upgrade dump this migration
+  may need. Only a host that still has `app-warehouse_backups` takes a fresh dump in the script's non-rotating `take`
+  mode, keeps it in the data dir's `dumps/` under a name the rotation does not match, then stops the sidecar and
+  removes its volume:
 
   ```sh
   cd ~/aidenhq
   set -a; . ./.env; set +a   # a bare shell has not exported AIDENHQ_SECRETS_DIR
   if docker volume inspect app-warehouse_backups >/dev/null 2>&1; then
-    part="data/dumps/.warehouse-cleanup.$$.part"
-    dump="data/dumps/warehouse-cleanup.$$.dump"
-    if ops/warehouse-dump.sh take "$part" && [ -s "$part" ]; then
-      mv -- "$part" "$dump"
+    dumps="${AIDENHQ_DATA_DIR:-data}/dumps"
+    part="$dumps/.migration-warehouse.$$.part"
+    dump="$dumps/migration-warehouse-$(date -u +%Y%m%dT%H%M%SZ)-$$.dump"
+    if ops/warehouse-dump.sh take "$part" && [ -s "$part" ] && mv -- "$part" "$dump"; then
       docker rm -f app-warehouse-backup-1
       docker volume rm app-warehouse_backups
     else
       rm -f -- "$part"
-      echo "no fresh dump in data/dumps/: not removing the retired backups" >&2
+      echo "no fresh dump in $dumps: not removing the retired backups" >&2
     fi
   else
     echo "app-warehouse_backups is already gone: no cleanup dump taken"
@@ -382,7 +383,9 @@ On the new host:
    ```
 
    For a Postgres app, also take a logical dump as a second copy before stopping it in step 6.1. `ops/warehouse-dump.sh`
-   dumps the warehouse (`modules/warehouse/apps/warehouse/AGENTS.md`); the apply's last dump is in `data/dumps/`, which moves with the data dir.
+   dumps the warehouse (`modules/warehouse/apps/warehouse/AGENTS.md`); run it in `take` mode to a named file, because
+   its default publish rotates away the older `warehouse*.dump` copies, including the ones section 0 kept. The dumps
+   are in the data dir's `dumps/`, which moves with the data dir.
 6. Write the host-specific files on the new host:
    - **`.env`.** Copy it from the old host, then change:
      - `DOCKER_GID`: set it to `getent group docker | cut -d: -f3`;
