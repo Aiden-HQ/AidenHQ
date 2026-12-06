@@ -1,0 +1,60 @@
+import type { HostApi } from "@aidenhq/core-sdk";
+import { record } from "./record.ts";
+import { parseResult } from "./result.ts";
+
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const SEVERITIES: readonly string[] = ["critical", "high", "medium", "low"];
+const VERDICTS: readonly string[] = ["confirmed", "not-affected"];
+
+function only(input: unknown, allowed: readonly string[], what: string): Record<string, unknown> {
+  if (!isMap(input)) throw new Error(`${what} takes an object`);
+  const extra = Object.keys(input).filter((k) => !allowed.includes(k));
+  if (extra.length) throw new Error(`${what} takes only ${allowed.join(", ")}: not ${extra.join(", ")}`);
+  return input;
+}
+function need(o: Record<string, unknown>, key: string, max: number): string {
+  const v = o[key];
+  if (typeof v !== "string" || !v.trim() || v.length > max) throw new Error(`${key} is required text of at most ${max} characters`);
+  return v;
+}
+
+/** Records one pass of the scan recipe: settles it, writes it, and announces `security.scan_done` once when it wrote anything. */
+export async function recordScan(input: unknown, ctx: HostApi): Promise<{ written: number; failure: string | null; notes: number }> {
+  const result = parseResult(isMap(input) && "result" in input ? input.result : input);
+  const now = new Date();
+  const r = await ctx.db.tx(({ query }) => record(query, result, now));
+  if (r.written > 0) await ctx.events.append({ kind: "security.scan_done", sourceId: `scan:${result.finishedAt ?? now.toISOString()}`, body: { resource: "scan", at: now.toISOString(), written: r.written } });
+  return { written: r.written, failure: r.failure, notes: r.plan.unverified.length + r.plan.skipped.length };
+}
+
+export async function scanStatus(_input: unknown, ctx: HostApi): Promise<unknown> {
+  const pass = (await ctx.db.query("select recorded_at, finished_at, written, failure, notes from passes order by id desc limit 1")).rows[0];
+  const counts = (await ctx.db.query("select severity, count(*)::int as n from findings where present and out_of_scope_reason is null and (verdict is distinct from 'not-affected') group by severity order by severity")).rows;
+  return { last_pass: pass ? { recorded_at: pass.recorded_at, finished_at: pass.finished_at, written: pass.written, failure: pass.failure, notes: pass.notes } : null, open: Object.fromEntries(counts.map((c) => [String(c.severity), c.n])) };
+}
+
+/** Security Watch's verdict on one finding as it stands now; it lapses when the finding changes. */
+export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ finding_id: string; verdict: string }> {
+  const a = only(input, ["finding_id", "verdict", "reason"], "finding_verdict");
+  const id = need(a, "finding_id", 64);
+  const verdict = need(a, "verdict", 20);
+  if (!VERDICTS.includes(verdict)) throw new Error(`verdict is ${VERDICTS.join(" or ")}`);
+  const reason = need(a, "reason", 2000);
+  const by = ctx.call.ref?.agent ?? "unknown";
+  const r = await ctx.db.query(
+    `update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq') where finding_id=$1`,
+    [id, verdict, reason, String(by)],
+  );
+  if (!r.rowCount) throw new Error(`no finding ${id}`);
+  return { finding_id: id, verdict };
+}
+
+/** The Red Teamer's report: the finding and its proof of concept. It takes no patch and writes to no code. */
+export async function securityReport(input: unknown, ctx: HostApi): Promise<{ report: number }> {
+  const a = only(input, ["target", "severity", "title", "proof", "impact", "suggested_fix"], "security_report");
+  const severity = need(a, "severity", 10);
+  if (!SEVERITIES.includes(severity)) throw new Error(`severity is ${SEVERITIES.join(", ")}`);
+  const fix = typeof a.suggested_fix === "string" && a.suggested_fix.trim() ? a.suggested_fix.slice(0, 4000) : null;
+  const r = await ctx.db.query("insert into reports (target, severity, title, proof, impact, suggested_fix) values ($1,$2,$3,$4,$5,$6) returning id", [need(a, "target", 200), severity, need(a, "title", 300), need(a, "proof", 20_000), need(a, "impact", 4000), fix]);
+  return { report: Number(r.rows[0]?.id) };
+}

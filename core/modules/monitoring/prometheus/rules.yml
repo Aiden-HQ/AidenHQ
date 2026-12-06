@@ -1,0 +1,175 @@
+# Alerts. Alertmanager holds them and the monitoring module files one task per alert for Aiden (a critical one also tells the owner once).
+# Disk is never critical: the kernel's disk sweep tightens itself over 80% and Aiden works the rest. Names are identifiers (the board shows no other).
+groups:
+  - name: host
+    rules:
+      - alert: DiskSpaceLow
+        expr: |
+          (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|fuse.*"} / node_filesystem_size_bytes) > 0.80
+          or (predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|fuse.*"}[6h], 24 * 3600) < 0
+              and node_filesystem_avail_bytes / node_filesystem_size_bytes < 0.5)
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "filesystem {{ $labels.mountpoint }} is over 80% full or on course to fill within 24 hours ({{ $value | humanize }})"
+      - alert: DiskNearlyFull
+        expr: (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|fuse.*"} / node_filesystem_size_bytes) > 0.95
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "filesystem {{ $labels.mountpoint }} is over 95% full"
+      - alert: MemoryPressure
+        expr: |
+          node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10
+          or rate(node_pressure_memory_waiting_seconds_total[5m]) > 0.10
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "memory pressure on the host: under 10% available, or tasks stalled on memory over 10% of the time"
+      - alert: OomKill
+        expr: increase(node_vmstat_oom_kill[10m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "the kernel killed {{ $value | humanize }} process(es) for memory in the last 10 minutes"
+      - alert: HostMetricsStale
+        expr: time() - node_textfile_mtime_seconds{file!~".*/units\\.prom"} > 300
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "textfile {{ $labels.file }} not rewritten for over 5 minutes (the runner or the gateway)"
+      # ops/host-metrics.sh is the only source of the unit series. When it dies or its file goes stale a frozen snapshot would read as a
+      # failed fleet, so the unit alerts below are gated on the same freshness: absent data is unknown, never "0 active". It runs every 30s; 3 minutes is six misses.
+      - alert: HostMetricsExporterStale
+        expr: |
+          absent(node_textfile_mtime_seconds{file=~".*/units\\.prom"})
+          or absent(aidenhq_unit_active{scope="user"})
+          or (time() - node_textfile_mtime_seconds{file=~".*/units\\.prom"} > 180)
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "aidenhq-host-metrics has not written units.prom for over 3 minutes, or wrote no unit at all: unit state is unknown, not 0 active"
+  - name: services
+    rules:
+      - alert: ContainerRestarting
+        expr: increase(aidenhq_container_restarts[30m]) >= 2 or aidenhq_container_unhealthy == 1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "container {{ $labels.name }} ({{ $labels.project }}/{{ $labels.service }}) is restarting or unhealthy"
+      - alert: CoreServiceDown
+        expr: |
+          aidenhq_container_running{project="aidenhq",service!="ci-runner"} == 0
+          or aidenhq_unit_active{scope="user",unit=~"aidenhq-(kernel|computers)\\.service"} == 0
+          or (absent(aidenhq_unit_active{scope="user",unit="aidenhq-kernel.service"})
+              unless on() (absent(aidenhq_unit_active{scope="user"}) or (time() - node_textfile_mtime_seconds{file=~".*/units\\.prom"} > 180)))
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.service }}{{ $labels.unit }}{{ $labels.job }} has been down for over 5 minutes"
+      # A planned drain (scripts/fleet-pause.ts) writes no aidenhq_unit_failed for the units it stopped, so this fires on a crash only.
+      # ApplyFailed: a failed health check (the host stays on the last known good until the instance's main moves) or a refusal at validation, from generations.jsonl.
+      - alert: ApplyFailed
+        expr: aidenhq_apply_failed == 1
+        labels: { severity: critical }
+        annotations:
+          summary: "apply generation {{ $labels.n }} {{ $labels.health }}: {{ $labels.reason }} (log {{ $labels.log }}); the host runs the last known good until the instance's main moves"
+      - alert: UnitFailed
+        expr: |
+          aidenhq_unit_failed == 1
+          and on() (time() - node_textfile_mtime_seconds{file=~".*/units\\.prom"} < 180)
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "systemd unit {{ $labels.unit }} ({{ $labels.scope }}) has failed (CI runners, aidenhq-ci-net, timers)"
+      - alert: CiRunnersDown
+        expr: |
+          count(aidenhq_unit_active{scope="user",unit=~"aidenhq-ci-runner@.+"}) > 0
+          and sum(aidenhq_unit_active{scope="user",unit=~"aidenhq-ci-runner@.+"}) == 0
+          and on() aidenhq_fleet_draining == 0
+          and on() (time() - node_textfile_mtime_seconds{file=~".*/units\\.prom"} < 180)
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "no CI runner unit is active"
+      # Restart=always with RestartSec=1 never makes UnitFailed, so a runner whose registration token is refused is a silent one-second loop.
+      # A looping unit changes active state again and again and spends real time out of it; a runner going job to job changes twice per job and
+      # is otherwise active (the average gate). A refusal that backs off (ops/ci-runner-backoff.sh) is activating for nearly the whole 60s wait,
+      # so 30s snapshots can miss every active interval: CiRunnerBackoff below reads the wait itself. Gated: no planned drain, a fresh units.prom.
+      - alert: CiRunnerRestartLooping
+        expr: |
+          changes(aidenhq_unit_active{scope="user",unit=~"aidenhq-ci-runner@.+"}[10m]) > 4
+          and on (unit) avg_over_time(aidenhq_unit_active{scope="user",unit=~"aidenhq-ci-runner@.+"}[10m]) < 0.8
+          and on() aidenhq_fleet_draining == 0
+          and on() (time() - node_textfile_mtime_seconds{file=~".*/units\\.prom"} < 180)
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "CI runner unit {{ $labels.unit }} keeps restarting and isn't staying up: its registration token is probably refused"
+      # aidenhq_unit_backoff is the wait ops/ci-runner.sh persisted before its last attempt (absent once a token mints or the marker is stale).
+      # Fires on the wait sitting at the 60s cap for ten minutes: a first refusal (1s, 2s, 4s, ...) is short of it, and a gap in the series
+      # clears the alert instead of counting as time at the cap, as a window function would. One unit among healthy ones, which CiRunnersDown
+      # cannot see. Gated: no planned drain, a fresh units.prom.
+      - alert: CiRunnerBackoff
+        expr: |
+          aidenhq_unit_backoff{scope="user",unit=~"aidenhq-ci-runner@.+"} >= 60
+          and on() aidenhq_fleet_draining == 0
+          and on() (time() - node_textfile_mtime_seconds{file=~".*/units\\.prom"} < 180)
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "CI runner unit {{ $labels.unit }} has been backing off a refused registration token for over 10 minutes: the sign-in may be missing admin:org, or the code host is refusing for another reason (rate limit, outage)"
+      # Expected units come from the series themselves (reported within the last day), not a fixed list. A dead exporter is HostMetricsExporterStale's.
+      # A unit stopped and disabled in one step is retired, so only a unit systemd still has enabled (aidenhq_unit_declared) alerts;
+      # that guard is silent when the declared series is absent altogether.
+      - alert: CiRunnerUnitMissing
+        expr: |
+          (count_over_time(aidenhq_unit_active{scope="user",unit=~"aidenhq-ci-runner@.+"}[1d]) > 0
+           unless on (unit) last_over_time(aidenhq_unit_active{scope="user",unit=~"aidenhq-ci-runner@.+"}[2m]))
+          and on (unit) aidenhq_unit_declared{scope="user"} == 1
+          and on() aidenhq_fleet_draining == 0
+          and on() (time() - node_textfile_mtime_seconds{file=~".*/units\\.prom"} < 180)
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "CI runner unit {{ $labels.unit }} stopped reporting (it was in units.prom within the last day)"
+  - name: fleet
+    rules:
+      # An app container's own cgroup waits over 20% while the host waits over 15% (an app at its own CPU limit alone does not fire).
+      # Host pressure alone is not an app alert: this rule never matches the host series.
+      - alert: AppsCpuStarved
+        expr: |
+          rate(container_pressure_cpu_waiting_seconds_total[5m])
+            * on (id) group_left (project, service) max by (id, project, service) (aidenhq_container_running{project=~"app-.+"}) > 0.20
+          and on () rate(node_pressure_cpu_waiting_seconds_total[5m]) > 0.15
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "deployed apps are starved of CPU ({{ $labels.project }}): CPU waiting {{ $value | humanizePercentage }} of the time for over 5 minutes (CPU by source dashboard)"
+  # Host-side sources come from cAdvisor's raw cgroups: the runner's service cgroup holds the Engineer jobs, dockerd and containerd the Docker builds.
+  # "other" is the host total less the rest (core services, anything too short-lived for containers.prom to name).
+  - name: cpu
+    rules:
+      - record: aidenhq:container_cpu_cores
+        expr: |
+          sum by (name, project, service) (
+            rate(container_cpu_usage_seconds_total{id=~"/system.slice/docker-.+"}[2m])
+              * on (id) group_left (name, project, service) max by (id, name, project, service) (aidenhq_container_running)
+          )
+      - record: aidenhq:cpu_cores:by_source
+        labels: { source: ci_runners }
+        expr: sum(aidenhq:container_cpu_cores{name=~"aidenhq-ci-runner.*"}) or vector(0)
+      - record: aidenhq:cpu_cores:by_source
+        labels: { source: computer_boxes }
+        expr: sum(aidenhq:container_cpu_cores{name=~"aidenhq-computer-.*"}) or vector(0)
+      - record: aidenhq:cpu_cores:by_source
+        labels: { source: paperclip }
+        expr: sum(aidenhq:container_cpu_cores{service="paperclip"}) or vector(0)
+      - record: aidenhq:cpu_cores:by_source
+        labels: { source: apps }
+        expr: sum(aidenhq:container_cpu_cores{project=~"app-.+"}) or vector(0)
+      - record: aidenhq:cpu_cores:by_source
+        labels: { source: builds_dockerd }
+        expr: sum(rate(container_cpu_usage_seconds_total{id=~"/system.slice/(docker|containerd).service"}[2m])) or vector(0)
+      - record: aidenhq:cpu_cores:by_source
+        labels: { source: other }
+        expr: clamp_min(sum(rate(container_cpu_usage_seconds_total{id="/"}[2m])) - sum(aidenhq:cpu_cores:by_source{source!="other"}), 0)

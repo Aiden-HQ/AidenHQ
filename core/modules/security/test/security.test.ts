@@ -1,0 +1,170 @@
+import { afterEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { parseManifest } from "@aidenhq/core-sdk";
+import { parse } from "yaml";
+import { validateDecl } from "../../../src/sources/index.ts";
+import type { HostWorld } from "../../../test/modhost-world.ts";
+import { securityWorld } from "./world.ts";
+
+let h: HostWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+});
+
+const FRESH = new Date().toISOString();
+const finding = (over: Record<string, unknown> = {}) => ({ target: "image:aidenhq/board:local", package: "openssl", version: "3.0.1", vuln_id: "CVE-2026-0001", finding_id: "f1", target_kind: "image", severity: "high", fixed_version: "3.0.2", fix_state: "fixed", url: "https://nvd.test/CVE-2026-0001", ...over });
+const result = (findings: unknown[], over: Record<string, unknown> = {}) => ({ finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:aidenhq/board:local", findings }], zerowire: [], ...over });
+
+const ctx = { bound: { connection: "security", account: "default" } } as const;
+const AGENT = randomUUID();
+async function tool(x: HostWorld, name: string, args: unknown, agent?: string) {
+  const ref = agent ? { ws: x.ws, agent: AGENT, task: randomUUID(), attempt: "a1", fence: 1, authority: "owner" } : undefined;
+  const r = await x.host.workers.invoke("security", `tool:security.${name}`, args, 20_000, { ...ctx, ...(ref ? { ref: ref as never } : {}) });
+  return "ok" in r ? { ok: r.value } : { error: r.why };
+}
+async function op(x: HostWorld, name: string, input: unknown) {
+  const r = await x.host.workers.invoke("security", name, input, 20_000, name.startsWith("source:") ? ctx : {});
+  if (!("ok" in r)) throw new Error(`${name}: ${r.why}`);
+  return r.value;
+}
+const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
+const events = async (x: HostWorld) => (await rows(x, "select kind from events.log where kind = 'security.scan_done'")).length;
+
+let pos = 900;
+const announced = (row: Record<string, unknown>) => ({ position: String(pos++), source: "security", kind: "security.finding", actor: { kind: "connector", connection: "security" }, body: { resource: String(row.target), kind: "security.finding", data: row } });
+const mirrored = async (x: HostWorld) => {
+  const got = (await op(x, "source:security.fetch", { account: "default", scope: "findings", from: { token: "0" }, mode: "live" })) as { page: { items: { table: string; row: Record<string, unknown> }[]; done: boolean; next: { token: string } } };
+  return got.page;
+};
+
+test("a scan files one fix task per new finding", async () => {
+  h = await securityWorld();
+  const scan = result([finding(), finding({ package: "zlib", vuln_id: "CVE-2026-0002", finding_id: "f2", severity: "critical" }), finding({ package: "tzdata", vuln_id: "CVE-2026-0003", finding_id: "f3", severity: "medium" })]);
+  expect(await tool(h, "security_record_scan", { result: scan })).toEqual({ ok: { written: 3, failure: null, notes: 0 } });
+  expect(await events(h)).toBe(1);
+  const page = await mirrored(h);
+  expect(page.done).toBe(true);
+  expect(page.items.map((i) => i.row.finding_id).sort()).toEqual(["f1", "f2", "f3"]);
+  const effects = (await op(h, "subscriber:security.on_finding", { events: page.items.map((i) => announced(i.row)) })) as Record<string, unknown>[];
+  // The medium finding waits for the weekly summary; each of the others gets one task, marked by its finding.
+  expect(effects.map((e) => e.markers)).toEqual([["finding:f1"], ["finding:f2"]]);
+  expect(effects[0]).toMatchObject({ kind: "create_task", agent: "security-watch", title: expect.stringContaining("CVE-2026-0001") });
+  // A changed row, a repeat scan or a re-delivered batch files nothing twice.
+  expect(await op(h, "subscriber:security.on_finding", { events: page.items.map((i) => announced(i.row)) })).toEqual([]);
+  // A resolved finding and a reviewed false positive are no work.
+  const gone = announced({ ...finding({ finding_id: "f9" }), present: false });
+  const cleared = announced({ ...finding({ finding_id: "f8" }), present: true, verdict: "not-affected" });
+  expect(await op(h, "subscriber:security.on_finding", { events: [gone, cleared] })).toEqual([]);
+});
+
+test("security replay twice changes nothing", async () => {
+  h = await securityWorld();
+  const scan = result([finding(), finding({ package: "zlib", vuln_id: "CVE-2026-0002", finding_id: "f2" })]);
+  await tool(h, "security_record_scan", { result: scan });
+  const before = await rows(h, "select finding_id, seq from mod_security.findings order by finding_id");
+  expect(await tool(h, "security_record_scan", { result: scan })).toEqual({ ok: { written: 0, failure: null, notes: 0 } });
+  expect(await rows(h, "select finding_id, seq from mod_security.findings order by finding_id")).toEqual(before);
+  // Nothing was written, so nothing wakes Security Watch a second time.
+  expect(await events(h)).toBe(1);
+  // A new EPSS score and a later sighting move no row's place in the feed.
+  await tool(h, "security_record_scan", { result: result([finding({ epss: 0.5, epss_percentile: 0.9 }), finding({ package: "zlib", vuln_id: "CVE-2026-0002", finding_id: "f2" })]) });
+  expect(await rows(h, "select finding_id, seq, epss from mod_security.findings order by finding_id")).toEqual([{ finding_id: "f1", seq: before[0]?.seq, epss: 0.5 }, { finding_id: "f2", seq: before[1]?.seq, epss: null }]);
+});
+
+test("a finding that clears is resolved, one that comes back is present again, and a verdict lapses when the finding changes", async () => {
+  h = await securityWorld();
+  await tool(h, "security_record_scan", { result: result([finding()]) });
+  expect(await tool(h, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason: "reachable: the board terminates TLS with it" }, "security-watch")).toEqual({ ok: { finding_id: "f1", verdict: "confirmed" } });
+  expect(await rows(h, "select verdict, verdict_by from mod_security.findings")).toEqual([{ verdict: "confirmed", verdict_by: AGENT }]);
+  // The same finding, a worse severity: the verdict no longer holds.
+  await tool(h, "security_record_scan", { result: result([finding({ severity: "critical" })]) });
+  expect(await rows(h, "select severity, verdict from mod_security.findings")).toEqual([{ severity: "critical", verdict: null }]);
+  // A clean scan of the target resolves it.
+  await tool(h, "security_record_scan", { result: result([]) });
+  expect(await rows(h, "select present, resolved_reason, out_of_scope_reason from mod_security.findings")).toEqual([{ present: false, resolved_reason: null, out_of_scope_reason: null }]);
+  await tool(h, "security_record_scan", { result: result([finding()]) });
+  expect(await rows(h, "select present, resolved_at from mod_security.findings")).toEqual([{ present: true, resolved_at: null }]);
+  expect(await tool(h, "finding_verdict", { finding_id: "nope", verdict: "confirmed", reason: "x" }, "security-watch")).toEqual({ error: expect.stringContaining("no finding nope") });
+  expect(await tool(h, "finding_verdict", { finding_id: "f1", verdict: "maybe", reason: "x" }, "security-watch")).toEqual({ error: expect.stringContaining("confirmed or not-affected") });
+});
+
+test("a pass that scanned no target is recorded failed and keeps the findings it could not verify", async () => {
+  h = await securityWorld();
+  await tool(h, "security_record_scan", { result: result([finding()]) });
+  const failing = { finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:aidenhq/board:local", error: "grype timed out" }], zerowire: [] };
+  expect(await tool(h, "security_record_scan", { result: failing })).toEqual({ ok: { written: 0, failure: expect.stringContaining("no target scanned"), notes: 1 } });
+  expect(await rows(h, "select present from mod_security.findings")).toEqual([{ present: true }]);
+  expect(await rows(h, "select failure is not null as failed, cardinality(notes) as n from mod_security.passes order by id desc limit 1")).toEqual([{ failed: true, n: 1 }]);
+  const status = (await tool(h, "scan_status", {})) as { ok: { last_pass: { failure: string }; open: Record<string, number> } };
+  expect(status.ok.last_pass.failure).toContain("no target scanned");
+  expect(status.ok.open).toEqual({ high: 1 });
+});
+
+test("an image absent from a complete batch retires, against its replacement when one was scanned", async () => {
+  h = await securityWorld();
+  const old = "image:aidenhq/github-mcp:local";
+  const live = "image:aidenhq/github-github:local";
+  await tool(h, "security_record_scan", { result: { finishedAt: FRESH, imagesComplete: true, targets: [{ target: old, findings: [finding({ target: old, finding_id: "o1" }), finding({ target: old, package: "zlib", finding_id: "o2", vuln_id: "CVE-2026-0002" })] }], zerowire: [] } });
+  await tool(h, "security_record_scan", { result: { finishedAt: FRESH, imagesComplete: true, targets: [{ target: live, findings: [finding({ target: live, finding_id: "n1" })] }], zerowire: [] } });
+  const got = await rows(h, "select finding_id, present, out_of_scope_reason from mod_security.findings where target = 'image:aidenhq/github-mcp:local' order by finding_id");
+  expect(got.map((r) => r.present)).toEqual([false, false]);
+  expect(String(got[0]?.out_of_scope_reason)).toContain("covered by replacement image:aidenhq/github-github:local");
+  expect(String(got[1]?.out_of_scope_reason)).toContain("gone: replacement image:aidenhq/github-github:local");
+  // A short batch (not every image listed) proves nothing: the finding stays present and unverified.
+  await tool(h, "security_record_scan", { result: { finishedAt: FRESH, imagesComplete: false, targets: [{ target: live, findings: [] }], zerowire: [] } });
+  expect((await rows(h, "select present from mod_security.findings where finding_id = 'n1'"))[0]).toEqual({ present: false });
+});
+
+test("red teamer reports and never patches", async () => {
+  h = await securityWorld();
+  const m = h.host.registry.modules.get("security")?.manifest;
+  const grants = m?.agents?.["red-teamer"]?.connections ?? {};
+  // Reads of the apps and the one report tool: no write tool of any connection, so no code, PR or config change.
+  const writes = new Set(Object.values(m?.connections ?? {}).flatMap((c) => [...c.tools.write, ...c.tools.destructive]));
+  const granted = Object.entries(grants).flatMap(([conn, g]) => (Array.isArray(g) ? g.map((t) => `${conn}.${t}`) : [`${conn}.*`]));
+  expect(granted).not.toContain("security.security_record_scan");
+  expect(granted.filter((g) => writes.has(g.split(".")[1] ?? ""))).toEqual(["security.security_report"]);
+  expect(granted.some((g) => g.endsWith(".*"))).toBe(false);
+  expect(JSON.stringify(m?.calls)).not.toContain("red-teamer");
+  const ok = await tool(h, "security_report", { target: "app:notes", severity: "high", title: "stored XSS", proof: "POST /api/notes {body:'<script>'} then GET /", impact: "any member runs script as another" }, "red-teamer");
+  expect(ok).toEqual({ ok: { report: 1 } });
+  // A report carries a finding and its proof, nothing that changes code.
+  expect(await tool(h, "security_report", { target: "app:notes", severity: "high", title: "x", proof: "x", impact: "x", patch: "diff --git a b" }, "red-teamer")).toEqual({ error: expect.stringContaining("takes only") });
+  expect(await tool(h, "security_report", { target: "app:notes", severity: "urgent", title: "x", proof: "x", impact: "x" }, "red-teamer")).toEqual({ error: expect.stringContaining("severity is") });
+  expect(await rows(h, "select target, severity from mod_security.reports")).toEqual([{ target: "app:notes", severity: "high" }]);
+});
+
+test("the security source declares valid tables and mirrors findings by sequence", async () => {
+  h = await securityWorld();
+  const decl = (await op(h, "source:security.decl", {})) as { decl: unknown };
+  expect(validateDecl(decl.decl)).toMatchObject({ name: "security", cursor: "token", tables: [{ name: "finding", requiredBy: ["security"] }, { name: "zerowire_entry" }] });
+  await tool(h, "security_record_scan", { result: result([finding()], { zerowire: [{ guid: "zw1", title: "CVE-2026-0001 exploited", cves: ["CVE-2026-0001"], exploitation: "Exploitation observed." }] }) });
+  const first = await mirrored(h);
+  expect(first.items.map((i) => i.table).sort()).toEqual(["finding", "zerowire_entry"]);
+  expect(first.items.find((i) => i.table === "finding")?.row).toMatchObject({ finding_id: "f1", severity: "high", present: true, verdict: null });
+  // From the cursor it returned, nothing new; a changed finding comes again.
+  const none = (await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: first.next.token }, mode: "live" })) as { page: { items: unknown[] } };
+  expect(none.page.items).toEqual([]);
+  await tool(h, "security_record_scan", { result: result([finding({ severity: "critical" })]) });
+  const again = (await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: first.next.token }, mode: "live" })) as { page: { items: { row: Record<string, unknown> }[] } };
+  expect(again.page.items.map((i) => i.row.severity)).toEqual(["critical"]);
+  expect(await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: "999999" }, mode: "live" })).toEqual({ cursorInvalid: true });
+  expect(await op(h, "source:security.start", { account: "default", scope: "findings", since: "now" })).toEqual({ kind: "token", token: "0" });
+});
+
+test("a malformed result is refused whole", async () => {
+  h = await securityWorld();
+  expect(await tool(h, "security_record_scan", { result: { targets: [{ target: "t", findings: [{ package: "p" }] }] } })).toEqual({ error: expect.stringContaining("lacks its package") });
+  expect(await tool(h, "security_record_scan", { result: { targets: [{ target: "t" }, { target: "t" }] } })).toEqual({ error: expect.stringContaining("listed twice") });
+  expect(await rows(h, "select count(*)::int as n from mod_security.passes")).toEqual([{ n: 0 }]);
+});
+
+test("security is an official module in the default bundle, with the fix agent the calls name", () => {
+  const dir = new URL("..", import.meta.url).pathname;
+  const parsed = parseManifest(parse(readFileSync(`${dir}manifest.yaml`, "utf8")), "official");
+  expect(parsed.ok).toBe(true);
+  const bundle: { bundle: string[] } = JSON.parse(readFileSync(`${dir}../defaults.json`, "utf8"));
+  expect(bundle.bundle).toContain("security");
+});

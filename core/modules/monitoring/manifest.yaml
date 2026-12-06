@@ -1,0 +1,99 @@
+# Ported from modules/monitoring/module.yaml (phase 3b Task 8). Every container is an official foreign-runtime service the
+# release places (`foreign_enabled`): the images below are the published ones, and the release rebuilds `prometheus` and
+# `alertmanager` from this module's folder (their config changed: no board scrape, no Fleet Steward webhook) and re-pins
+# them. What the release defines and this manifest cannot say: node-exporter and cAdvisor's read-only host mounts (`/`, `/sys`,
+# `/proc`), Grafana's published loopback port and admin password file, the service-name aliases Prometheus's targets use on the
+# module network, and the node-exporter textfile directory.
+protocol: 2
+name: monitoring
+title: Monitoring
+description: Keeps an eye on this server and your agents. Every alert opens a task for Aiden; critical ones also tell you in one line.
+requires:
+  - chief-of-staff
+settings:
+  # Grafana's https address on the tailnet, e.g. https://host.tailnet.ts.net:8444. Links in Grafana use it; empty = http://localhost:3131.
+  grafana_root_url:
+    title: Grafana address
+    default: ""
+    type: url
+connections:
+  monitoring:
+    transport: { kind: worker }
+    returns: trusted
+    tools:
+      # The alerts Alertmanager holds now; a PromQL instant query; the owner's approval-card counts (what the board's
+      # `/internal/metrics` served from `core.decisions`).
+      read: [alerts, prometheus_query, metrics]
+# Alerts are filed as Aiden's work: one task per alert, and one owner notice for a critical one.
+calls:
+  as: chief-of-staff
+  core: [notify]
+migrations: true
+worker: { entry: src/worker.ts }
+# Alertmanager's own API is read each minute (it cannot sign a webhook, and a poll needs no credential): one row per
+# alert that is firing, which announces `monitoring.alert` once when it first appears.
+sources:
+  alerts: { connection: monitoring, reads: [alerts] }
+subscribes:
+  monitoring:
+    handler: on_alert
+    filter: { kind: [monitoring.alert] }
+services:
+  prometheus:
+    image: ghcr.io/aiden-hq/monitoring-prometheus@sha256:99ce6eca8c46c3bc4eb67336a7315de8ad28c944e154c0faf49d38d9cae21ff0
+    port: 9090
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --web.listen-address=:9090
+    volume: true
+    limits: { memory: 1g, cpus: 1 }
+  node-exporter:
+    image: ghcr.io/aiden-hq/monitoring-node-exporter@sha256:c64813deb96799a16c747330ff24280733d12f30166ab76f4a22edfe24493f80
+    port: 9100
+    command:
+      - --path.rootfs=/host
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --collector.textfile.directory=/textfile
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|run|sys|var/lib/docker/.+|var/lib/containerd/.+|home/.+/\.config/aidenhq)($|/)
+    limits: { memory: 128m, cpus: 0.5 }
+  cadvisor:
+    image: ghcr.io/aiden-hq/monitoring-cadvisor@sha256:dd6539635934799a0a4e6e3039286b8079d2ac5cd2465a7046cab7d08e28f9da
+    port: 8080
+    command:
+      - --docker_only=false
+      - --raw_cgroup_prefix_whitelist=/system.slice/docker-,/system.slice/docker.service,/system.slice/containerd.service,/user.slice
+      - --housekeeping_interval=30s
+      - --store_container_labels=false
+      - --enable_metrics=cpu,memory,diskIO,pressure
+    limits: { memory: 512m, cpus: 1 }
+  alertmanager:
+    image: ghcr.io/aiden-hq/monitoring-alertmanager@sha256:867414c6a2d022e7106ed9bd1e0f4fb8dd5328be6ea0defd7cd86e8882925204
+    port: 9093
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    volume: true
+    limits: { memory: 128m, cpus: 0.5 }
+  grafana:
+    image: ghcr.io/aiden-hq/monitoring-grafana@sha256:647f8a6456250cc8b843198d3d6b4547fca0e33f3cea051e3b9b6416bd69b84c
+    port: 3000
+    env:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_AUTH_DISABLE_SIGNOUT_MENU: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SERVER_ROOT_URL: ${settings.grafana_root_url}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PATHS_PROVISIONING: /etc/grafana/provisioning
+    volume: true
+    limits: { memory: 512m, cpus: 1 }

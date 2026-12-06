@@ -1,0 +1,110 @@
+// The `security` source: a read model of mod_security.findings and zerowire in src_security, which agents query with
+// source_new and warehouse_query. The module's rows carry a sequence; the cursor is the highest one delivered.
+import type { HostApi } from "@aidenhq/core-sdk";
+
+type Row = Record<string, unknown>;
+const PAGE = 500;
+
+const FINDING_COLS = {
+  target: "text", package: "text", version: "text", vuln_id: "text", finding_id: "text", target_kind: "text", tool: "text", pkg_type: "text", purl: "text", locations: "text[]", severity: "text", cvss: "real",
+  fixed_version: "text", fix_state: "text", aliases: "text[]", title: "text", description: "text", url: "text", present: "boolean", resolved_at: "timestamptz", resolved_reason: "text", last_seen: "timestamptz",
+  kev: "boolean", kev_added: "date", epss: "real", epss_percentile: "real", out_of_scope_reason: "text", verdict: "text", verdict_reason: "text", verdict_by: "text", verdict_at: "timestamptz",
+};
+
+const FINDINGS_VIEW = `select finding_id, target, target_kind, tool, package, version, pkg_type, purl, locations, vuln_id, aliases, severity, cvss, fixed_version, fix_state, title, description, url, present, resolved_at, last_seen,
+  first_seen_at as first_seen, baseline, ingested_at, seq, tsv, verdict, verdict_reason, verdict_by, verdict_at, resolved_reason, kev, kev_added, epss, epss_percentile, out_of_scope_reason from finding`;
+
+export const DECL = {
+  name: "security",
+  tables: [
+    {
+      name: "finding",
+      key: ["target", "package", "version", "vuln_id"],
+      cols: FINDING_COLS,
+      tracked: ["severity", "fixed_version", "fix_state", "present", "kev", "out_of_scope_reason", "verdict"],
+      scope: "target",
+      url: "url",
+      search: ["package", "vuln_id", "title", "description"],
+      // One event per new or changed finding: the module's subscriber files its fix task from it.
+      announce: { kind: "security.finding", resource: "target" },
+      requiredBy: ["security"],
+    },
+    {
+      name: "zerowire_entry",
+      key: ["guid"],
+      cols: { guid: "text", title: "text", url: "text", published: "timestamptz", summary: "text", cves: "text[]", exploitation: "text" },
+      tracked: [],
+      url: "url",
+      search: ["title", "summary", "exploitation"],
+      requiredBy: ["security"],
+    },
+  ],
+  views: [
+    {
+      name: "findings",
+      select: FINDINGS_VIEW,
+      comment:
+        "Vulnerabilities in what we run, one row per (target, package, version, vuln_id). target: host (the VM's OS packages), image:<ref> (a running container image), repo:product, repo:instance, app:<name>. tool grype = a known CVE or GHSA matched against the inventory (severity critical|high|medium|low|negligible|unknown; fixed_version and fix_state fixed|not-fixed|wont-fix|unknown); tool app-auditor = AppSec's App Auditor audit of an app repo. finding_id = the stable short id (use it in task markers). present false = no longer found by a scan of that target, or settled when the target was retired; out_of_scope_reason names why a target left the scan batch (retired with no replacement, covered by a replacement, gone from a replacement, or a product target this install does not scan) and such a row is NOT resolved even though present is false; present false with out_of_scope_reason null is resolved. verdict (confirmed|not-affected, with verdict_reason, verdict_by, verdict_at) = Security Watch's review of this finding as it stands now; null = not reviewed, or the finding changed since, or a not-affected verdict is over 30 days old. kev = CISA lists it as exploited in the wild; epss = FIRST's probability (0 to 1) it is exploited in the next 30 days, an epss of 0.1 or more is high. Changes: src_security.changes.",
+    },
+    { name: "changes", select: "select seq, entity, entity_id, scope, field, old_value, new_value, url, observed_at, false as baseline from change", comment: "Finding changes after first sight: field severity, fixed_version, fix_state, kev, present, out_of_scope_reason or verdict. scope = the target; entity_id = target/package/version/vuln_id." },
+    { name: "zerowire", select: "select guid, title, url, published, summary, cves, exploitation, baseline, first_seen_at, ingested_at, seq, tsv from zerowire_entry", comment: "Cloudflare Zero Wire briefings on critical CVEs, one row per briefing. cves = the CVE ids it names; exploitation = its sentences about exploitation or CISA KEV. Join cves to src_security.findings (vuln_id, aliases)." },
+  ],
+  cursor: "token",
+  historyDays: 0,
+  everyMs: 300_000,
+};
+
+const iso = (v: unknown): string => (v instanceof Date ? v.toISOString() : new Date(String(v)).toISOString());
+const day = (v: unknown): string | null => (v instanceof Date ? v.toISOString().slice(0, 10) : typeof v === "string" ? v : null);
+
+function findingRow(r: Row): Row {
+  const out: Row = {};
+  for (const c of Object.keys(FINDING_COLS)) {
+    const v = r[c];
+    out[c] = v instanceof Date ? (c === "kev_added" ? day(v) : iso(v)) : (v ?? null);
+  }
+  return out;
+}
+const zerowireRow = (r: Row): Row => ({ guid: r.guid, title: r.title ?? null, url: r.url ?? null, published: r.published ? iso(r.published) : null, summary: r.summary ?? null, cves: r.cves ?? [], exploitation: r.exploitation ?? null });
+
+async function latest(q: HostApi["db"]["query"]): Promise<number> {
+  const { rows } = await q("select greatest((select coalesce(max(seq), 0) from findings), (select coalesce(max(seq), 0) from zerowire)) as top");
+  return Number(rows[0]?.top ?? 0);
+}
+
+/** Rows past `after`, oldest first, from both tables (one sequence orders them). */
+async function since(q: HostApi["db"]["query"], after: number) {
+  const f = (await q(`select *, 'finding' as _t from findings where seq > $1 order by seq limit ${PAGE + 1}`, [after])).rows;
+  const z = (await q(`select *, 'zerowire' as _t from zerowire where seq > $1 order by seq limit ${PAGE + 1}`, [after])).rows;
+  const merged = [...f, ...z].sort((a, b) => Number(a.seq) - Number(b.seq));
+  return { all: merged.slice(0, PAGE), more: merged.length > PAGE };
+}
+
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Promise<unknown> {
+  const op = rest.slice(rest.indexOf(".") + 1);
+  if (op === "decl") return { decl: DECL, listen: false };
+  if (op === "scopes") return [{ scope: "findings", retire: "keep", requiredBy: ["security"] }];
+  if (op === "start") {
+    const since = isMap(input) && typeof input.since === "string" && input.since !== "now" ? input.since : undefined;
+    // From now: today's rows are the baseline the first pass reads once, so nothing already known reads as news.
+    return since ? { kind: "token", token: "0", repair: { since } } : { kind: "token", token: "0" };
+  }
+  if (op === "fetch") {
+    const from = isMap(input) && isMap(input.from) ? input.from : {};
+    const repair = isMap(from.repair) ? from.repair : undefined;
+    const token = typeof from.token === "string" ? from.token : "0";
+    const after = Number(repair ? (typeof repair.page === "string" ? repair.page : "0") : token);
+    if (!Number.isFinite(after) || !Number.isFinite(Number(token)) || Number(token) > (await latest(ctx.db.query))) return { cursorInvalid: true };
+    const { all, more } = await since(ctx.db.query, after);
+    const items = all.map((r) => (r._t === "zerowire" ? { at: iso(r.published ?? new Date()), table: "zerowire_entry", row: zerowireRow(r) } : { at: iso(r.last_seen), table: "finding", row: findingRow(r) }));
+    const lastSeq = all.length ? String(Number(all[all.length - 1]?.seq)) : String(after);
+    if (repair) {
+      const since = typeof repair.since === "string" ? repair.since : "";
+      return { page: { items, done: !more, next: more ? { kind: "token", token, repair: { since, page: lastSeq } } : { kind: "token", token } } };
+    }
+    return { page: { items, done: !more, next: { kind: "token", token: lastSeq } } };
+  }
+  throw new Error(`security has no source op ${op}`);
+}

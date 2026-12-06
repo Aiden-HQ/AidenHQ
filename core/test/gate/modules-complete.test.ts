@@ -120,6 +120,11 @@ const LANDED = new Set<string>([
   "standup-draft",
   "topic-watch",
   "weekly-review",
+  // Task 8
+  "security",
+  "ci",
+  "monitoring",
+  "server-manager",
   // Task 10
   "voice",
 ]);
