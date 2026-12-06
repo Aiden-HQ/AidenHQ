@@ -384,6 +384,8 @@ const names = (x: unknown, key: string): string[] => (Nodes.safeParse(x).data?.n
 const FieldName = z.object({ name: z.string() });
 const RepoName = z.object({ nameWithOwner: z.string() });
 const PROJECT_BUDGET = 12_000;
+const FIELDS_BUDGET = 4_000;
+const clipText = (v: unknown) => (typeof v === "string" && v.length > 300 ? `${v.slice(0, 300)}…` : v);
 
 function projectItem(n: ProjectNode) {
   const c = n.content ?? {};
@@ -391,11 +393,11 @@ function projectItem(n: ProjectNode) {
   for (const v of n.fieldValues.nodes) {
     const name = FieldName.safeParse(v.field).data?.name;
     if (!name) continue;
-    values[name] = String(v.__typename).includes("Iteration") ? { title: v.title, start: v.startDate } : (v.name ?? v.date ?? v.text ?? v.number);
+    values[name] = String(v.__typename).includes("Iteration") ? { title: clipText(v.title), start: v.startDate } : clipText(v.name ?? v.date ?? v.text ?? v.number);
   }
   return {
     type: c.__typename ?? null,
-    title: c.title ?? null,
+    title: clipText(c.title) ?? null,
     url: c.url ?? null,
     repo: RepoName.safeParse(c.repository).data?.nameWithOwner ?? null,
     state: c.state ?? null,
@@ -415,12 +417,20 @@ async function projectRead(a: { org: string; number: number; query?: string | un
     return p;
   };
   const p = await gql(a.cursor ?? null, Math.min(100, a.limit));
-  const fields = p.fields.nodes.flatMap((f) =>
-    f?.name ? [{ name: f.name, type: f.dataType, ...(f.options ? { options: f.options.map((o) => o.name) } : {}), ...(f.configuration ? { iterations: f.configuration.iterations.map((i) => `${i.title} (${i.startDate})`) } : {}) }] : [],
-  );
+  // The board's own fields are held to a part of the budget too, so the items and the cursor always fit.
+  const fields: unknown[] = [];
+  let fieldsLeft = 0;
+  let fieldsUsed = 0;
+  for (const f of p.fields.nodes) {
+    if (!f?.name) continue;
+    const field = { name: f.name.slice(0, 200), type: f.dataType, ...(f.options ? { options: f.options.slice(0, 30).map((o) => o.name.slice(0, 100)) } : {}), ...(f.configuration ? { iterations: f.configuration.iterations.slice(0, 12).map((i) => `${i.title.slice(0, 100)} (${i.startDate})`) } : {}) };
+    const size = JSON.stringify(field).length + 1;
+    if (fieldsUsed + size > FIELDS_BUDGET) fieldsLeft++;
+    else (fields.push(field), (fieldsUsed += size));
+  }
   const q = a.query?.toLowerCase();
   const matches = (i: ReturnType<typeof projectItem>) => !q || `${String(i.title)} ${Object.values(i.fields).map((v) => (typeof v === "object" ? JSON.stringify(v) : String(v))).join(" ")}`.toLowerCase().includes(q);
-  const head = { notice: UNTRUSTED, project: { title: p.title, url: p.url, closed: p.closed, total_items: p.items.totalCount }, fields };
+  const head = { notice: UNTRUSTED, project: { title: p.title.slice(0, 300), url: p.url, closed: p.closed, total_items: p.items.totalCount }, fields, ...(fieldsLeft ? { fields_note: `${fieldsLeft} more fields not listed` } : {}) };
   const items: ReturnType<typeof projectItem>[] = [];
   let used = JSON.stringify(head).length;
   let page = p;

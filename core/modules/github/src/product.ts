@@ -50,16 +50,19 @@ function reportBody(a: Report): string {
   return `${a.body}\n\n**Module:** ${e.module}@${e.version}\n\n**Reproduction**\n\n${e.reproduction}\n\n**Evidence**\n\n${fence}text\n${e.log}\n${fence}`;
 }
 
-/** Whether text carries this fingerprint as the tool's own marker: the last line of its last paragraph, or of the one before
- *  it (the agent signature, whatever its wording, is one closing paragraph), is exactly the fingerprint or
- *  `Fingerprint: <fingerprint>`. A prose mention or a quoted log line elsewhere never claims it, and `product-bug:a` never
- *  matches `product-bug:a-b`. */
+const ORIGIN = /^Origin: instance=(?:[0-9a-f]{12}|unknown) agent=(?:[0-9a-f]{12}|unknown)$/;
+
+/** Whether text carries this fingerprint as the tool's own marker. A report this module writes ends `Origin: …`, then the
+ *  fingerprint as its own paragraph, then the agent signature (whatever its wording); the legacy service wrote the
+ *  fingerprint (or `Fingerprint: <fingerprint>`, from a link) as the last line. A prose mention or a quoted log line never
+ *  claims it, and `product-bug:a` never matches `product-bug:a-b`. */
 export function carriesFingerprint(text: unknown, fingerprint: string): boolean {
-  const paragraphs = String(text ?? "").trim().split(/\n[ \t]*\n/);
-  return paragraphs.slice(-2).some((p) => {
-    const last = (p.trim().split("\n").at(-1) ?? "").trim();
-    return last === fingerprint || last === `Fingerprint: ${fingerprint}`;
-  });
+  const full = String(text ?? "").trim();
+  const last = (full.split("\n").at(-1) ?? "").trim();
+  if (last === fingerprint || last === `Fingerprint: ${fingerprint}`) return true;
+  const paragraphs = full.split(/\n[ \t]*\n/).map((p) => p.trim());
+  const at = paragraphs.length - 2;
+  return at >= 1 && paragraphs[at] === fingerprint && ORIGIN.test((paragraphs[at - 1]?.split("\n").at(-1) ?? "").trim());
 }
 
 type Hit = { number: number; html_url: string; state: string; state_reason?: string | null; body?: string | null };
