@@ -21,13 +21,14 @@ const toolInput = (tool: z.infer<typeof Tool> | undefined) => ({
 // A tool the vendor changed under its declaration is held off until the vendor or the module catches up.
 const disabledTool = (why: string): Refused => ({ kind: "refused", code: "tool_refuses", why });
 const stale: Refused = { kind: "refused", code: "stale_authority", why: "this attempt no longer holds the task" };
-const off: Refused = { kind: "refused", code: "not_granted", why: "the owner disabled this connection or its module" };
+const off: Refused = { kind: "refused", code: "not_granted", why: "the owner disabled this connection" };
+const moduleOff: Refused = { kind: "refused", code: "not_granted", why: "the module is switched off" };
 // The owner's off switch on a connection, or on the module that owns it, holds for every grant on it.
 // The row is locked whatever its status, so a disable that races a claim waits for it or is seen.
-const disabled = async (tx: Tx, ws: WorkspaceId, connection: string) => {
+const disabled = async (tx: Tx, ws: WorkspaceId, connection: string): Promise<Refused | undefined> => {
   const { rows } = await tx.query("select status, module from core.connections where workspace_id = $1 and name = $2 for share", [ws, connection]);
-  if (rows[0]?.status === "disabled") return true;
-  return !(await moduleOn(tx, ws, rows[0] ? z.string().parse(rows[0].module) : null));
+  if (rows[0]?.status === "disabled") return off;
+  return (await moduleOn(tx, ws, rows[0] ? z.string().parse(rows[0].module) : null)) ? undefined : moduleOff;
 };
 
 // The only caller of `check`: everything it decides on is read fresh and share-locked in the caller's transaction, so a
@@ -35,7 +36,8 @@ const disabled = async (tx: Tx, ws: WorkspaceId, connection: string) => {
 export async function authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string }, limits: Limits): Promise<Authorized | Refused> {
   const r = await held(tx, ref);
   if (!r) return stale;
-  if (await disabled(tx, ref.ws, call.connection)) return off;
+  const shut = await disabled(tx, ref.ws, call.connection);
+  if (shut) return shut;
   const grant = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4 for share", [ref.ws, r.agent_id, call.connection, call.tool]);
   const toolRow = await tx.query("select access, signs, needs_owner, review, sends, drift from core.tools where workspace_id = $1 and connection = $2 and tool = $3 for share", [ref.ws, call.connection, call.tool]);
   const tool = toolRow.rows[0] ? Tool.parse(toolRow.rows[0]) : undefined;
@@ -69,7 +71,9 @@ export async function authorizeAgent(tx: Tx, ws: WorkspaceId, by: { module: stri
   if (rows[0].module !== by.module) return { kind: "refused", code: "not_granted", why: `agent ${by.agent} is not module ${by.module}'s own agent` };
   const agent = AgentId.parse(rows[0].id);
   // A switched-off module makes no calls, whatever its worker still has in flight.
-  if (!(await moduleOn(tx, ws, by.module)) || (await disabled(tx, ws, call.connection))) return off;
+  if (!(await moduleOn(tx, ws, by.module))) return moduleOff;
+  const shut = await disabled(tx, ws, call.connection);
+  if (shut) return shut;
   const grant = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4 for share", [ws, agent, call.connection, call.tool]);
   const toolRow = await tx.query("select access, signs, needs_owner, review, sends, drift from core.tools where workspace_id = $1 and connection = $2 and tool = $3 for share", [ws, call.connection, call.tool]);
   const tool = toolRow.rows[0] ? Tool.parse(toolRow.rows[0]) : undefined;
