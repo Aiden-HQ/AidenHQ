@@ -33,8 +33,10 @@ const secret = (name: string): string => {
 const version = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
 const excluded = new Set((process.env.TELEGRAM_EXCLUDE_CHATS ?? "").split(",").map((s) => s.trim()).filter((s) => /^-?\d{1,20}$/.test(s)).map(Number));
 
-const bearer = secret("adapter_telegram_key");
-if (!bearer) throw new Error(`${join(secretsDir, "adapter_telegram_key")} is missing: the kernel's bearer for this adapter`);
+// The kernel's bearer for this adapter is the vault's `adapter_<service>_key`, the service the manifest's `transport` names.
+const bearerFile = `adapter_${process.env.SERVICE ?? "telegram-live"}_key`;
+const bearer = secret(bearerFile);
+if (!bearer) throw new Error(`${join(secretsDir, bearerFile)} is missing: the kernel's bearer for this adapter`);
 const guard = adapterGuard({
   workspace: must("WORKSPACE"),
   connection: process.env.CONNECTION ?? "telegram_account",

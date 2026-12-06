@@ -112,7 +112,7 @@ test("every write tool the server registers is in the guarded table, and none ru
   const w = world();
   const c = await w.client();
   const { tools } = await c.listTools();
-  const reads = ["telegram_owner", "telegram_list_chats", "telegram_read_chat", "telegram_search", "telegram_get_message", "telegram_chat_info", "telegram_health", STATUS_TOOL];
+  const reads = ["telegram_owner", "telegram_list_chats", "telegram_read_chat", "telegram_search", "telegram_get_message", "telegram_chat_info", STATUS_TOOL];
   const signin = tools.map((t) => t.name).filter((n) => n.startsWith("telegram_signin_") || n === "telegram_disconnect");
   const writes = tools.map((t) => t.name).filter((n) => ![...reads, ...signin].includes(n));
   expect(writes.sort()).toEqual(["telegram_block_user", "telegram_delete_incoming", "telegram_delete_own", "telegram_edit_own", "telegram_forward", "telegram_react", "telegram_reply", "telegram_save_draft", "telegram_send"]);
@@ -159,10 +159,15 @@ test("aidenhq_status answers from the ledger", async () => {
   expect(z.object({ state: z.string() }).parse(await status("never-seen")).state).toBe("failed");
 });
 
-test("telegram_health fails while the account is not signed in", async () => {
+test("telegram_owner, the connection's health read, fails while the account is not signed in or was revoked", async () => {
   const keys = generateKeyPairSync("ed25519");
-  const auth = { td: () => undefined, me: () => undefined, status: () => ({ state: "missing", configured: false, since: "" }) } as unknown as Auth;
   const guard = adapterGuard({ workspace: WS, connection: "telegram_account", publicKey: keys.publicKey, ledger: effectLedger(tmp("e.sqlite")) });
-  const c = await connect(buildServer({ auth, guard, send: sender({ td: () => undefined, me: () => undefined, excluded: new Set(), confirmations: confirmations() }) }));
-  expect(await c.callTool({ name: "telegram_health", arguments: {} })).toMatchObject({ isError: true });
+  const owner = async (state: string) => {
+    const auth = { td: () => new FakeTd(), me: () => ME, status: () => ({ state, configured: true, since: "" }) } as unknown as Auth;
+    const c = await connect(buildServer({ auth, guard, send: sender({ td: () => undefined, me: () => undefined, excluded: new Set(), confirmations: confirmations() }) }));
+    return (await c.callTool({ name: "telegram_owner", arguments: {} })) as { isError?: boolean };
+  };
+  expect((await owner("ok")).isError).toBeFalsy();
+  expect((await owner("missing")).isError).toBe(true);
+  expect((await owner("expired")).isError).toBe(true);
 });
