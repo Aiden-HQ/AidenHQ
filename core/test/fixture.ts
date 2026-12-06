@@ -32,12 +32,15 @@ type WorldOpts = {
   // The agent loop instead of scripted bodies.
   loop?: (x: { store: Store; billing: Billing }) => { body: AttemptBody; failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>; review?: ReviewHook };
   leaseSeconds?: number;
+  // A fixed start for the injected clock (ms), so recorded requests that carry times match.
+  epoch?: number;
   modules?: Omit<ModuleHostOpts, "ws">;
   sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
   http?: { port: number };
   board?: Omit<BoardOpts, "ws">;
 };
 export async function world(o: WorldOpts = {}) {
+  const base = () => o.epoch ?? Date.now();
   const db = await withDb();
   const ws = WorkspaceId.parse(randomUUID());
   const clock = { offsetMs: 0 };
@@ -55,7 +58,7 @@ export async function world(o: WorldOpts = {}) {
   const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
     body,
     secret: () => "test-secret-0123456789-0123456789-0123456789",
-    now: () => new Date(Date.now() + clock.offsetMs),
+    now: () => new Date(base() + clock.offsetMs),
     attests: o.attests ?? ((c) => c === "attesting"),
     leaseSeconds: o.leaseSeconds ?? 30,
     ...(o.loop ? { loop: o.loop } : {}),
@@ -77,7 +80,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.board ? { board: { ...o.board, ws } } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
-    core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(Date.now() + clock.offsetMs), attests: o.attests ?? ((c) => c === "attesting") }));
+    core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(base() + clock.offsetMs), attests: o.attests ?? ((c) => c === "attesting") }));
   const q = async (sql: string, params: unknown[] = []) => (await core.store.pool.query(sql, params)).rows;
   const user: UserId = (await db.owner.tx((t) => t.query("insert into core.users (workspace_id, email, name, role) values ($1, 'o@x.test', 'Owner', 'owner') returning id", [ws]))).rows[0].id;
   return {

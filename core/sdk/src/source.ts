@@ -149,3 +149,12 @@ export type FetchResult = { page: Page } | { cursorInvalid: true } | { rateLimit
 
 export const StartResult = z.union([Cursor, WindowExpired]);
 export type StartResult = Cursor | WindowExpired;
+
+// What a polling source's module code implements (the dynamic half; `SourceDecl` is the static one). Vendor calls go
+// through the invoke's host `http.fetch`, so the module holds no credential and issues only reads.
+export type SourceImpl = {
+  decl: SourceDecl;
+  scopes(account: string): Promise<ScopeDecl[]>;
+  start(account: string, scope: string, since: Date | "now"): Promise<StartResult>;
+  fetch(account: string, scope: string, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>): Promise<FetchResult>;
+};
