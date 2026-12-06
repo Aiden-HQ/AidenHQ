@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { NAME, Refused, request, type GitHub } from "./client.ts";
 import { ownerTerms, scrubProblems, scrubText } from "./scrub.ts";
@@ -97,12 +97,17 @@ function commentsOnTarget(owner: string, repo: string, raw: string): number {
   return Number(m[2]);
 }
 
-/** Opaque, stable ids for the instance and agent: hashes of the workspace and agent ids (random uuids), never the ids. */
-const originOf = (ctx: HostApi) => {
-  const id = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 12);
+/** Opaque, stable ids for the instance and agent: HMACs of the workspace and agent ids under the module's own random salt
+ *  (made once, on first use), so a public report can't be linked to the workspace id an instance serves. */
+async function originOf(ctx: HostApi): Promise<string> {
   const r = ctx.call.ref;
-  return r ? `instance=${id(`aidenhq-instance:${r.ws}`)} agent=${id(`aidenhq-agent:${r.ws}:${r.agent}`)}` : "instance=unknown agent=unknown";
-};
+  if (!r) return "instance=unknown agent=unknown";
+  await ctx.db.query("insert into origin (salt) values ($1) on conflict (id) do nothing", [randomBytes(32).toString("hex")]);
+  const salt = String((await ctx.db.query("select salt from origin")).rows[0]?.salt ?? "");
+  if (!salt) throw new Error("the origin salt could not be read: nothing is filed");
+  const id = (s: string) => createHmac("sha256", salt).update(s).digest("hex").slice(0, 12);
+  return `instance=${id(`aidenhq-instance:${r.ws}`)} agent=${id(`aidenhq-agent:${r.agent}`)}`;
+}
 
 const MAX_LINK = 7000;
 const TRIM_NOTE = "\n\n[trimmed to fit a link]";
@@ -148,7 +153,7 @@ export const productWrites: Record<string, Write> = {
     // The text the reviewer approves and the kernel signs is the whole report as it will be posted, scrubbed whole.
     async (a, { ctx }) => {
       const { repo, terms } = await product(ctx);
-      const body = `${reportBody(a)}\n\nOrigin: ${originOf(ctx)}\n\n${a.fingerprint}`;
+      const body = `${reportBody(a)}\n\nOrigin: ${await originOf(ctx)}\n\n${a.fingerprint}`;
       const hits = scrubProblems([a.fingerprint, a.title, body].join("\n"), terms);
       if (hits.length) throw new Refused(`owner data can't go into a public issue; redact these and file again: ${hits.join("; ")}`);
       if (a.comments_on !== undefined) commentsOnTarget(repo[0], repo[1], a.comments_on);

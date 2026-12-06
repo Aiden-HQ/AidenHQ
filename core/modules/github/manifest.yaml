@@ -11,6 +11,7 @@ requires:
   - board
 worker:
   entry: src/main.ts
+migrations: true
 # A job log's pre-signed download (fetched with no credential), and GitHub's GraphQL reads as the module's own documents.
 http:
   hosts:
