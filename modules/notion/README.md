@@ -18,7 +18,7 @@ edits need a Business or Enterprise plan.
 
 The `notion` connection, granted to no agent until one names it.
 
-- Read: search, fetch, comments, users and teams, data-source queries, meeting notes, page versions and backlinks.
+- Read: search, comments, users and teams, data-source queries, meeting notes, page versions and backlinks.
   `notion-fetch` (its options open your memories and signed file links), cross-app search (`notion-ai-search`, `notion-connector-search`), personal memories, calendars, file links, Skills and Custom Agent
   sessions are `named`: only a grant naming them reaches them.
 - Destructive (reviewed, named grants only): every write, including page and database changes, suggested
