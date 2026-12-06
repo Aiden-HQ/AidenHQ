@@ -14,9 +14,11 @@ const STUBS: Record<string, { manifest: string; skills?: string[]; main?: string
     manifest: `connections:
   slack:
     transport: { kind: worker }
-    tools: { read: [slack_history] }
+    attests: true
+    tools: { read: [slack_history], write: [slack_react] }
+    sends: { slack_react: { none: "adds a reaction to a message" } }
 sources:
-  slack: { connection: slack, reads: [slack_history] }
+  slack: { connection: slack, reads: [slack_history], summon: { react: slack_react } }
 worker: { entry: src/main.ts }`,
     main: `const decl = {
   name: "slack",
@@ -37,13 +39,15 @@ const webhook = (input) => {
   return { account: p.account, scope: p.channel, items: [{ at, table: p.table ?? "message", row, events: [event] }] };
 };
 export default {
-  tools: { slack: { slack_history: () => [] } },
+  tools: { slack: { slack_history: () => [], slack_react: () => ({ ok: true }) } },
   ops: {
     source: (rest, input) => {
       const op = rest.slice(rest.indexOf(".") + 1);
       if (op === "decl") return { decl, listen: false };
       if (op === "scopes") return [];
       if (op === "webhook") return webhook(input);
+      // The summoned teammate's chat is excluded here, so every summons is released.
+      if (op === "summon_check") return "excluded";
       throw new Error("no op " + op);
     },
   },

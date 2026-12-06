@@ -1,0 +1,10 @@
+# Alertmanager only holds and groups the alerts: the monitoring module's worker reads them from its API
+# (/api/v2/alerts) and files the tasks, so nothing is pushed anywhere and this config carries no webhook or token.
+route:
+  receiver: module
+  group_by: [ alertname, mountpoint, service, unit, job, agent ]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+receivers:
+  - name: module

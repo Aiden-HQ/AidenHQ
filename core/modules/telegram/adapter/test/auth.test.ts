@@ -126,6 +126,39 @@ describe("auth", () => {
     expect(tds[0]!.closed).toBe(true);
   });
 
+  it("a sign-out Telegram made is a notice under a key of its own, until the owner signs in again", async () => {
+    const td = new FakeTd();
+    td.on("getMe", user);
+    const { a } = auth(td);
+    td.emit(state({ _: "authorizationStateReady" }));
+    expect(a.notices()).toEqual([]);
+    td.emit({ _: "error", code: 401, message: "AUTH_KEY_UNREGISTERED" });
+    td.emit({ _: "error", code: 401, message: "AUTH_KEY_UNREGISTERED" });
+    const seen = a.notices();
+    expect(seen).toHaveLength(1);
+    const key = seen[0]!.key;
+    expect(key).toMatch(/^telegram:session:20/);
+    expect(seen[0]).toMatchObject({ kind: "alert", text: expect.stringContaining("signed AidenHQ out") });
+    expect(a.notices()[0]!.key).toBe(key); // stable: a retry of the notice tells the owner once
+    td.emit(state({ _: "authorizationStateReady" }));
+    expect(a.notices()).toEqual([]);
+  });
+
+  it("a client that is ready but has not said who it is names no account, so a write bound to an account is refused", async () => {
+    const td = new FakeTd();
+    td.on("getMe", user);
+    const { a } = auth(td);
+    td.emit(state({ _: "authorizationStateReady" }));
+    await new Promise((r) => setImmediate(r));
+    expect(a.me()?.user_id).toBe(42);
+    td.on("getMe", () => {
+      throw new TdError(500, "no answer");
+    });
+    td.emit(state({ _: "authorizationStateReady" })); // a replacement client is ready; its getMe fails
+    await new Promise((r) => setImmediate(r));
+    expect(a.me()).toBeUndefined();
+  });
+
   it("a revoked session reads as expired; our own close is no revoke", async () => {
     const td = new FakeTd();
     td.on("getMe", user);

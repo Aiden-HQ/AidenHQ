@@ -1,7 +1,7 @@
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import { GENERATION, OPENROUTER, ZDR_ROUTING, type CatalogModel } from "../models/index.ts";
-import { chargeChild, releaseChild, settleChild, stampChild, type Limits, type SpendRef, type TrueUp } from "../policy/index.ts";
+import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 
 // A box's harness calls, passed through to OpenRouter with ZDR forced and billed as children of the session's spend
@@ -11,7 +11,7 @@ import type { Store } from "../store/index.ts";
 export type ModelRoute = "responses" | "chat/completions" | "messages";
 export type GatewayDeps = {
   store: Store;
-  limits(): Limits;
+  limits: LimitsOf;
   // OpenRouter's list price for a model: `cold` before the list loads (the dear default is reserved), `unlisted` for
   // one the loaded list lacks.
   price(model: string): CatalogModel | "cold" | "unlisted";
@@ -166,7 +166,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const { body, usd } = prepared;
   const sse = body["stream"] === true;
 
-  const child = await chargeChild(d.store, env, usd, model, d.limits());
+  const child = await chargeChild(d.store, env, usd, model, d.limits);
   if ("kind" in child) return error(child.code === "envelope_closed" ? 409 : 402, child.code, child.why);
   const c: SpendRef = { ws: env.ws, id: child.id };
   const key = d.openrouterKey();

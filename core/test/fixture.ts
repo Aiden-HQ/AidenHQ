@@ -36,8 +36,11 @@ export type WorldOpts = {
   sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
   sourceNeeds?: Parameters<typeof startCore>[1]["sourceNeeds"];
   http?: { port: number };
+  probeKey?: string;
   consumer?: Parameters<typeof startCore>[1]["consumer"];
   board?: Omit<BoardOpts, "ws">;
+  sandbox?: Parameters<typeof startCore>[1]["sandbox"];
+  trueUp?: (gen: string) => Promise<number | undefined>;
   // A restart: the core starts again on an earlier world's database and workspace (after that world's `stop()`).
   restart?: { db: Awaited<ReturnType<typeof withDb>>; ws: WorkspaceId; ownerId: UserId };
 };
@@ -83,8 +86,11 @@ export async function world(o: WorldOpts = {}) {
     ...(o.sources ? { sources: { ...o.sources, ws } } : {}),
     ...(o.sourceNeeds ? { sourceNeeds: o.sourceNeeds } : {}),
     ...(o.http ? { http: o.http } : {}),
+    ...(o.probeKey ? { probeKey: o.probeKey } : {}),
     ...(o.consumer ? { consumer: o.consumer } : {}),
     ...(o.board ? { board: { ...o.board, ws } } : {}),
+    ...(o.sandbox ? { sandbox: o.sandbox } : {}),
+    ...(o.trueUp ? { trueUp: o.trueUp } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
     core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now, attests: o.attests ?? ((c) => c === "attesting") }));

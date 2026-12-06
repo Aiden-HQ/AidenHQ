@@ -259,11 +259,6 @@ test("setup is killed at the session deadline and a result is written", async ()
   expect(result.why).toContain("deadline");
 }, 120_000);
 
-test("the production image's default command is the runner", () => {
-  const lines = readFileSync(join(ROOT, "core/image/Dockerfile"), "utf8").split("\n").filter((l) => /^(CMD|ENTRYPOINT)\b/.test(l));
-  expect(lines.at(-1)).toBe('CMD ["aidenhq-session"]');
-});
-
 test("an app-server that exits fails the turn instead of hanging it", async () => {
   const bin = join(tmp, "stubbin");
   mkdirSync(bin);

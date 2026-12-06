@@ -2,14 +2,14 @@
 // `SendAuth` for exactly that write, signed with the vault's `send_auth_key`; adapters hold only the public key. Every
 // call carries the adapter's own bearer (`adapter_<service>_key`). The client is an `Executor` for `transport.kind:
 // "adapter"` connections: `execute` sends a recorded write once, and `status` asks the adapter's ledger.
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { argsDigest, AUTH_META, canonicalJson, SEND_AUTH_TTL_MS, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer } from "@aidenhq/core-sdk/adapter";
+import { ACCOUNT_TOOL, AccountAnswer, argsDigest, AUTH_META, SEND_AUTH_TTL_MS, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer, writeDigest } from "@aidenhq/core-sdk/adapter";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { agentSignature, SYSTEM_SIGNER, type Executor } from "../writes/index.ts";
+import type { Executor } from "../writes/index.ts";
 import type { Vault } from "./moddb.ts";
 
 /** Where a connection's adapter listens; the updater places adapters in phase 7, tests and the dev host pass their own. */
@@ -26,13 +26,13 @@ export type AdapterClientOpts = {
   ws: WorkspaceId;
   vault: Vault;
   locate(connection: string): AdapterAt | undefined;
-  // The signature template, per workspace (the live `agent_signature` setting).
-  signature(ws: WorkspaceId): string;
   call?: AdapterCall;
   timeoutMs?: number;
   now?: () => number;
 };
 export type AdapterClient = Executor & {
+  /** The account the adapter is signed in as now, or undefined when it is signed out or cannot be reached. */
+  account(connection: string): Promise<string | undefined>;
   status: NonNullable<Executor["status"]>;
   /** The files an adapter for `service` is given (phase 7 mounts them read-only); created at first use. */
   keys(service: string): { publicKey: string; bearer: string };
@@ -54,8 +54,9 @@ const WriteRow = z.object({
   digest: z.string(),
   effect_key: z.string(),
   state: z.string(),
-  origin: z.object({ kind: z.string(), module: z.string().optional() }).nullable(),
-  agent: z.string().nullable(),
+  origin: z.object({ kind: z.string() }).loose().nullable(),
+  // The signature recorded at intent, which the executor checked: a rename since never changes what the adapter checks.
+  signed: z.object({ field: z.string(), signature: z.string() }).nullable(),
 });
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -130,18 +131,12 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
     if (!row || row.state !== "sending" || row.connection !== w.connection || row.tool !== w.tool || row.effect_key !== w.effectKey) {
       return { error: "the write is not the one being sent: nothing was sent" };
     }
-    // An adapter holds one session; a write naming an account has no session to choose.
-    if (row.account !== null) return { error: `${w.connection} serves one account: a write naming account ${row.account} is not sent` };
     // The adapter runs the logical args itself; a write approved as a rendered request would run something else.
     if (row.rendered !== null) return { error: `${w.connection} sends the signed args, not a rendered request: nothing was sent` };
-    const digest = createHash("sha256")
-      .update(canonicalJson({ connection: row.connection, tool: row.tool, account: undefined, args: row.args, rendered: undefined }))
-      .digest("hex");
-    if (digest !== row.digest) return { error: "the write changed after it was recorded: nothing was sent" };
-    // The signer the write was signed as (writes' `request`), so the adapter checks the signed field independently; an
-    // owner's own action carries the owner's words unsigned (writes' `unattended`), and its token says so.
-    const owner = row.agent === null && row.origin?.kind === "owner";
-    const name = row.agent ?? (row.origin?.kind === "module" && row.origin.module ? row.origin.module : SYSTEM_SIGNER);
+    if (writeDigest(row) !== row.digest) return { error: "the write changed after it was recorded: nothing was sent" };
+    // The signature the write was signed with (writes' `request`), so the adapter checks the signed field independently;
+    // an owner's own action carries the owner's words unsigned (writes' `unattended`), and its token says so.
+    const owner = row.origin?.kind === "owner";
     const token = signSendAuth(privateKey(), {
       workspace: o.ws,
       writeId: w.writeId,
@@ -150,7 +145,9 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
       tool: row.tool,
       digest: argsDigest(row.args),
       exp: now() + SEND_AUTH_TTL_MS,
-      signature: agentSignature(o.signature(o.ws), name),
+      // The account the write was approved for (fixed at intent): the adapter refuses it once it is signed in as another.
+      ...(row.account !== null ? { account: row.account } : {}),
+      signature: row.signed?.signature ?? "",
       ...(owner ? { owner: true } : {}),
     });
     return { at, row, token, bearer: bearer(at.service) };
@@ -182,15 +179,21 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
 
   async function loadWrite(writeId: string) {
     const { rows } = await o.store.pool.query(
-      `select w.connection, w.tool, w.account, w.args, w.rendered, w.digest, w.effect_key, w.state, w.origin, g.name as agent
-       from core.writes w left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
-       where w.workspace_id = $1 and w.id = $2`,
+      "select connection, tool, account, args, rendered, digest, effect_key, state, origin, signed from core.writes where workspace_id = $1 and id = $2",
       [o.ws, writeId],
     );
     return rows[0] === undefined ? undefined : WriteRow.parse(rows[0]);
   }
 
   return {
+    async account(connection) {
+      const at = o.locate(connection);
+      if (!at) return undefined;
+      const r = await call({ url: at.url, bearer: bearer(at.service), tool: ACCOUNT_TOOL, args: {}, timeoutMs: 10_000 });
+      if (!("result" in r)) return undefined;
+      const a = AccountAnswer.safeParse(answerText(r.result));
+      return a.success ? (a.data.account ?? undefined) : undefined;
+    },
     keys: (service) => {
       privateKey();
       return { publicKey: z.string().parse(o.vault.get(SEND_AUTH_PUB)), bearer: bearer(service) };
