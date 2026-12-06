@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { allowInsecureRequests } from "openid-client";
-import { authRoutes, boardHttp, DEVICE_HEADER, NO_SIGNIN, type AnyRoute, type RawRoute } from "../../src/board/index.ts";
+import { authRoutes, boardHttp, DEVICE_HEADER, NO_SIGNIN, sseRoutes, startHub, type AnyRoute, type RawRoute } from "../../src/board/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeIssuer } from "../fakes/oidc-issuer.ts";
 import { fakeSignin } from "../fakes/signin.ts";
@@ -19,7 +19,8 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
-async function setup(o: { origin?: string } = {}) {
+// `sse`: the live streams on the listener, pinging at `pingMs`, with the listener's idle cut at `idleTimeout` seconds.
+async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?: number } } = {}) {
   const w: World = await world();
   cleanups.push(() => w.close());
   // The fixture's owner has no password; this one signs in for real.
@@ -34,6 +35,11 @@ async function setup(o: { origin?: string } = {}) {
     { id: "glean", callbackPath: "/callback" },
   ]);
   const extra: AnyRoute[] = [mcp];
+  if (o.sse) {
+    const hub = startHub(w.core.store, { pingMs: o.sse.pingMs });
+    cleanups.push(() => hub.close());
+    extra.push(...sseRoutes(w.core.store, hub, { subscribe: () => () => undefined }, w.core.identity));
+  }
   const http = boardHttp({
     store: w.core.store,
     identity: w.core.identity,
@@ -45,7 +51,7 @@ async function setup(o: { origin?: string } = {}) {
     signin,
     routes: extra,
     oidcExecute: [allowInsecureRequests],
-    listen: { port: 0, hostname: "127.0.0.1" },
+    listen: { port: 0, hostname: "127.0.0.1", ...(o.sse?.idleTimeout ? { idleTimeout: o.sse.idleTimeout } : {}) },
     ...(o.origin ? { origin: o.origin } : {}),
   });
   cleanups.push(() => http.stop());
@@ -357,4 +363,52 @@ test("a malformed decision id is not found, not a failure", async () => {
   if (!("deviceKey" in paired)) throw new Error(paired.why);
   const r = await b.at("/api/decisions/not-a-uuid", { method: "POST", headers: { [DEVICE_HEADER]: paired.deviceKey, "content-type": "application/json" }, body: JSON.stringify({ digest: "d", decision: "approve" }) });
   expect(r.status).toBe(404);
+});
+
+// Reads a live stream until a ping arrives or it ends.
+async function nextPing(res: Response): Promise<"ping" | "ended"> {
+  const reader = res.body?.getReader();
+  if (!reader) return "ended";
+  const dec = new TextDecoder();
+  let text = "";
+  for (;;) {
+    const r = await reader.read().catch(() => ({ done: true, value: undefined }));
+    if (r.done) return "ended";
+    text += dec.decode(r.value);
+    if (text.includes("event: ping")) {
+      reader.releaseLock();
+      return "ping";
+    }
+  }
+}
+
+test("a quiet event stream outlives the listener's idle cut", async () => {
+  // Bun checks idle sockets on a coarse tick: a 1 s cut fires well before a ping 9 s out.
+  const b = await setup({ sse: { pingMs: 9000, idleTimeout: 1 } });
+  const cookie = await b.signIn();
+  const res = await b.at("/api/events", { headers: { cookie } });
+  expect(res.headers.get("content-type")).toStartWith("text/event-stream");
+  expect(await nextPing(res)).toBe("ping");
+}, 20_000);
+
+test("a revoked session ends its live task stream", async () => {
+  const b = await setup({ sse: { pingMs: 300 } });
+  const cookie = await b.signIn();
+  const task = await b.w.task(await b.w.agent("scout"));
+  const res = await b.at(`/api/tasks/${task}/stream`, { headers: { cookie } });
+  expect(res.status).toBe(200);
+  expect(await nextPing(res)).toBe("ping");
+  const [{ id }] = (await (await b.at("/api/sessions", { headers: { cookie } })).json()).sessions;
+  expect((await b.post(`/api/sessions/${id}`, cookie, {}, "DELETE")).status).toBe(200);
+  expect(await nextPing(res)).toBe("ended");
+});
+
+test("an attachment larger than ordinary bodies reaches its route; other routes keep the small bound", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const big = JSON.stringify({ name: "a.bin", mime: "application/octet-stream", data: "A".repeat(2 * 1024 * 1024) });
+  const upload = await b.post(`/api/tasks/${crypto.randomUUID()}/attachments`, cookie, JSON.parse(big));
+  // Past the listener: no such route here (Task 7's), so the gate answers, not the 1 MiB bound.
+  expect(upload.status).not.toBe(413);
+  expect((await b.post("/api/sign-out", cookie, JSON.parse(big))).status).toBe(413);
 });

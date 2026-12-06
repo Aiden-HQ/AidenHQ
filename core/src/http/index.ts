@@ -7,6 +7,10 @@ export type HttpOptions = {
   webDir?: string;
   // Request bodies above this many bytes are refused before the handler reads them.
   maxBodyBytes?: number;
+  // Paths that take a larger body (uploads), each with its own bound.
+  largeBodies?: { path: RegExp; maxBytes: number }[];
+  // Seconds a quiet connection is kept (Bun's default 10); an event stream is never cut for being quiet.
+  idleTimeout?: number;
   // Added to every static file's response (the handler sets its own).
   headers?: Record<string, string>;
 };
@@ -15,6 +19,21 @@ export type Handler = (req: Request) => Promise<Response>;
 
 const MAX_BODY = 1024 * 1024;
 const NOT_STATIC = /^\/(?:api|v1|mcp|oauth2|\.well-known|c)\//;
+
+// The request with its body read up to `max` bytes, or undefined past it. A declared length is checked unread.
+async function within(req: Request, max: number): Promise<Request | undefined> {
+  const declared = req.headers.get("content-length");
+  if (declared !== null) return Number(declared) <= max ? req : undefined;
+  if (!req.body) return req;
+  const chunks: Uint8Array[] = [];
+  let n = 0;
+  for await (const c of req.body) {
+    n += c.byteLength;
+    if (n > max) return undefined;
+    chunks.push(c);
+  }
+  return new Request(req, { body: Buffer.concat(chunks) });
+}
 
 // The kernel's one listener: the web's static files first (`index.html` for `/`), then the handler for everything else.
 export function startHttp(o: HttpOptions, handler: Handler): Http {
@@ -33,13 +52,22 @@ export function startHttp(o: HttpOptions, handler: Handler): Http {
     const f = Bun.file(file);
     return (await f.exists()) ? new Response(f, { headers: o.headers ?? {} }) : undefined;
   };
+  const small = o.maxBodyBytes ?? MAX_BODY;
+  const large = o.largeBodies ?? [];
   const server = Bun.serve({
     port: o.port,
     hostname: o.hostname,
-    maxRequestBodySize: o.maxBodyBytes ?? MAX_BODY,
-    async fetch(req) {
+    maxRequestBodySize: Math.max(small, ...large.map((l) => l.maxBytes)),
+    ...(o.idleTimeout === undefined ? {} : { idleTimeout: o.idleTimeout }),
+    async fetch(req, srv) {
       try {
-        return (await asset(req)) ?? (await handler(req));
+        const path = new URL(req.url).pathname;
+        const bounded = await within(req, large.find((l) => l.path.test(path))?.maxBytes ?? small);
+        if (!bounded) return Response.json({ code: "too_large", why: "the request body is too large" }, { status: 413 });
+        const res = (await asset(bounded)) ?? (await handler(bounded));
+        // Its own pings keep it alive; the listener's idle cut would end it before the first.
+        if (res.headers.get("content-type")?.startsWith("text/event-stream")) srv.timeout(req, 0);
+        return res;
       } catch (err) {
         console.error("http: request failed", err instanceof Error ? err.message : err);
         return Response.json({ code: "internal", why: "the kernel failed to answer" }, { status: 500 });

@@ -11,6 +11,9 @@ export type BoardHttpDeps = Omit<AuthDeps, "origin"> & {
   routes?: AnyRoute[];
 };
 
+// A task attachment: 25 MiB decoded, sent base64 inside JSON (4/3 of it, plus the fields).
+const UPLOADS = { path: /^\/api\/tasks\/[^/]+\/attachments$/, maxBytes: 34 * 1024 * 1024 };
+
 /** The kernel's one listener serving the Board: the web, the API, the owner MCP's OAuth server and the sign-in callbacks. */
 export function boardHttp(d: BoardHttpDeps): Http {
   let origin = d.origin;
@@ -20,7 +23,7 @@ export function boardHttp(d: BoardHttpDeps): Http {
   };
   const auth = authRoutes({ ...d, origin: own });
   const handler = serveBoard({ identity: d.identity, ws: d.ws, origin: own, late: auth.late, closed: auth.closed }, [...auth.routes, ...(d.routes ?? [])]);
-  const http = startHttp({ ...d.listen, headers: { ...SECURITY_HEADERS, ...d.listen.headers } }, handler);
+  const http = startHttp({ ...d.listen, largeBodies: [UPLOADS, ...(d.listen.largeBodies ?? [])], headers: { ...SECURITY_HEADERS, ...d.listen.headers } }, handler);
   origin ??= http.url.origin;
   return http;
 }
