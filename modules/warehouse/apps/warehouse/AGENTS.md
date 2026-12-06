@@ -31,9 +31,10 @@ apps-mcp's `sql/sources.sql` (idempotent; it runs it from each source module's `
 - No scheduled dumps. `ops/warehouse-dump.sh` takes a `pg_dump -Fc` from the host: before every apply that moves the product
   (the copy its migrations stand behind: `data/dumps/warehouse*.dump`, only the newest kept) and into every `scripts/backup.sh`
   backup as `warehouse.dump`.
-- A warehouse deployed before the scheduled dumps were removed keeps its `backup` container until its next approved redeploy.
-  Take a fresh dump first (`ops/warehouse-dump.sh`; confirm its file is in `data/dumps/`), then
-  `docker rm -f app-warehouse-backup-1` stops it and `docker volume rm app-warehouse_backups` frees its old dumps.
+- A warehouse deployed before the scheduled dumps were removed keeps its `backup` container and its old dumps until its
+  next approved redeploy. The old sidecar and its volume are retired once a fresh dump is confirmed: take one with
+  `ops/warehouse-dump.sh`, check that its file is in `data/dumps/`, then follow the one-time cleanup in
+  `docs/operations/migrate-host.md` (section 0).
 - Restore (stateful; needs the owner's "apply"). Dump first, then from the checkout:
   first start the warehouse once on the new host (init creates the base roles) and let apps-mcp's first tick run, so each
   source's writer and each app's login exist (a dump carries no cluster roles), then

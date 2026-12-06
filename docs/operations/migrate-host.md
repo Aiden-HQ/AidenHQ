@@ -74,6 +74,18 @@ Not moved:
   window, pre-seed again just before the window.
 - **Pick the window.** Pick a time when no long Engineer job or app deploy is expected, and tell the people who use
   the apps.
+- **One-time: remove the warehouse's retired backup sidecar and volume** (since #2898, before step 6 copies the app
+  volumes, so the old dumps are not carried over). Take a fresh dump first and confirm its file is in `data/dumps/`, then
+  stop the sidecar and remove its volume:
+
+  ```sh
+  cd ~/aidenhq && ops/warehouse-dump.sh && ls -l data/dumps/
+  docker rm -f app-warehouse-backup-1
+  docker volume rm app-warehouse_backups
+  ```
+
+  A warehouse deployed since #2898 has neither; if neither `docker ps -a` nor `docker volume ls` names them, there is
+  nothing to remove.
 
 ## 1. The new host: operating system
 
