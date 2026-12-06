@@ -167,7 +167,7 @@ export function ownerTool<S extends z.ZodObject>(d: { name: OwnerToolName; descr
 const unwired = (what: string) => refuse("not_wired", `${what} is not available in this build`);
 const cursorIn = { cursor: z.string().regex(/^\d{1,9}$/).optional().describe("next_cursor from the previous call"), limit: z.number().int().min(1).max(100).default(25) };
 const TaskRefIn = z.string().regex(/^(?:T-\d{1,12}|[0-9a-f-]{36})$/i).describe("A task id or identifier, like T-12");
-const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const Day = z.iso.date();
 const Recurring = z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60) }).describe("A cron line (no more often than every 15 minutes) and its IANA timezone");
 const page = <T>(all: T[], cursor: string | undefined, limit: number) => {
   const at = Number(cursor ?? 0);

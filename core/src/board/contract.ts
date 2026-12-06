@@ -36,12 +36,12 @@ export const SearchQuery = z.object({ q: z.string().trim().min(1).max(200), limi
 // Each field present is changed; `null` clears the bucket, the planned day or the rank.
 export const TaskPlan = z.object({
   bucket: Bucket.nullable().optional(),
-  planOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  planOn: z.iso.date().nullable().optional(),
   rank: z.number().nullable().optional(),
   labels: z.array(z.string().max(60)).max(20).optional(),
   priority: Priority.optional(),
   // The day a moved task entered its bucket: only Undo sends it, so a task returned to Today keeps its carried-over count.
-  since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  since: z.iso.date().nullable().optional(),
 });
 // The values `plan` replaced: Undo is one more plan with them.
 export const Planned = z.object({ undo: z.object({ bucket: Bucket.nullable(), planOn: z.string().nullable(), rank: z.number().nullable(), labels: z.array(z.string()), priority: Priority, since: z.string().nullable() }) });

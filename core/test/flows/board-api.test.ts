@@ -468,6 +468,7 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
   expect(await row(a)).toMatchObject({ bucket: "triage", priority: "none", labels: [] });
   expect((await x.q("select bucket_since::text as since from core.tasks where id = $1", [a]))[0].since).toBe("2026-12-01");
   expect((await x.call("POST", "/api/tasks/:id/plan", { params: { id: randomUUID() }, input: { bucket: "today" } })).status).toBe(404);
+  expect(await x.call("POST", "/api/tasks/:id/plan", { params: { id: a }, input: { planOn: "2026-02-30" } })).toMatchObject({ status: 422, body: { code: "bad_day" } });
 
   // Merge moves the thread and closes the from task as merged.
   await x.call("POST", "/api/tasks/:id/comments", { params: { id: a }, input: { body: "Venue shortlist attached" } });
