@@ -90,10 +90,11 @@ export class Feeds {
 
   /** The account and the sign-in a pass runs for; a pass whose sign-in changed before it saves writes nothing (`same`). */
   private async ready(): Promise<{ account: string; same: () => boolean } | undefined> {
-    const account = await this.account();
-    if (!account || !(await this.o.scope([account]))) return undefined;
     const n = this.signIn();
-    return { account, same: () => this.signIn() === n && this.o.state.data.account === account };
+    const account = await this.account();
+    const same = () => this.signIn() === n && this.o.state.data.account === account;
+    if (!account || !same() || !(await this.o.scope([account])) || !same()) return undefined;
+    return { account, same };
   }
 
   /** Every page from `link` to its delta link: the items, and the link to save. */
@@ -155,15 +156,17 @@ export class Feeds {
     try {
       m = await this.o.call(`/me/messages/${encodeURIComponent(id)}?$select=${SELECT}`);
     } catch (err) {
-      // Gone meanwhile, or refused for good (a 4xx other than throttling): skipped, so one message never blocks the folder.
-      if (err instanceof GraphError && err.status >= 400 && err.status < 500 && err.status !== 429) {
+      // Gone meanwhile, or refused for good: skipped, so one message never blocks the folder. Anything else is retried next poll.
+      if (err instanceof GraphError && [400, 403, 404, 410].includes(err.status)) {
         if (err.status !== 404) this.o.log.warn({ status: err.status }, "an Outlook message could not be read; skipped");
         return undefined;
       }
       throw err;
     }
-    const at = String((folder === "sentitems" ? m?.sentDateTime : m?.receivedDateTime) ?? "");
-    if (m?.isDraft || !(Date.parse(at) >= Date.parse(cutoff))) return undefined;
+    // The cutoff is by arrival in the folder; Intake orders asks and replies by when each was sent.
+    const arrived = String((folder === "sentitems" ? m?.sentDateTime : m?.receivedDateTime) ?? "");
+    if (m?.isDraft || !(Date.parse(arrived) >= Date.parse(cutoff))) return undefined;
+    const at = String(m?.sentDateTime ?? arrived);
     const headers = (Array.isArray(m.internetMessageHeaders) ? m.internetMessageHeaders : []) as { name?: string; value?: string }[];
     const h = (name: string) => headers.find((x) => x.name?.toLowerCase() === name.toLowerCase())?.value;
     const token = h(SEND_HEADER);

@@ -109,7 +109,7 @@ export function tools(o: { call: GraphCall; auth: Auth; state: State; fetchImpl?
           out.push(m);
           used += n;
         }
-        return { conversation_id: conv, total: list.length, messages: out, ...(i < list.length ? { next_offset: i, more: "call again with this next_offset as offset" } : {}) };
+        return { conversation_id: conv, total: list.length, messages: out, ...(i < list.length ? { next_offset: i, more: "call again with this next_offset as offset" } : {}), ...(r?.["@odata.nextLink"] ? { note: "longer than 200 messages: the newest are not listed; search for them with outlook_search" } : {}) };
       }),
     tool("calendar_list_events", "The owner's Outlook calendar between two instants (recurring events expanded), times in UTC.", CAL_READ,
       { start: S, end: S, max_results: N, cursor: S }, ["start", "end"], async (a) => {
