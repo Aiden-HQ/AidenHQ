@@ -31,7 +31,7 @@
     {"name":"primer_resolve_thread","inputSchema":{"type":"object"}},
     {"name":"primer_send_events","inputSchema":{"type":"object"}},
     {"name":"primer_apply_ops","inputSchema":{"type":"object"}},
-    {"name":"primer_create_thread","inputSchema":{"type":"object"}},
+    {"name":"primer_create_thread","inputSchema":{"type":"object","properties":{"body":{"type":"string"}}}},
     {"name":"primer_reanchor_thread","inputSchema":{"type":"object"}},
     {"name":"primer_update_run","inputSchema":{"type":"object"}},
     {"name":"primer_withdraw_suggestion","inputSchema":{"type":"object"}},

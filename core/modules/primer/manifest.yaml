@@ -115,7 +115,7 @@ connections:
       primer_apply_ops:
         none: changes a document, thread or record in the owner's Primer, where its history shows the change; it is not a message to a person
       primer_create_thread:
-        none: "opens a comment thread: its text field is signed once a real capture shows it"
+        signs: body
       primer_reanchor_thread:
         none: changes a document, thread or record in the owner's Primer, where its history shows the change; it is not a message to a person
       primer_update_run:

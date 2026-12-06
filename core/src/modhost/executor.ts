@@ -1,4 +1,4 @@
-import { endsSigned, type Connection } from "@aidenhq/core-sdk";
+import { endsSigned, fieldAt, type Connection } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AgentId, AttemptId, Authority, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
@@ -93,7 +93,7 @@ function unsound(r: Row): string | undefined {
   if (digest !== r.digest) return "the stored request no longer matches what was authorized";
   const field = r.origin?.kind === "owner" ? null : (r.signs ?? r.signed?.field ?? null);
   if (field === null) return undefined;
-  const text = isMap(r.args) ? r.args[field] : undefined;
+  const text = fieldAt(r.args, field);
   if (!r.signed || r.signed.field !== field || typeof text !== "string" || !endsSigned(r.signed.signature, text)) return `${field} does not end with the signature it was signed with`;
   return undefined;
 }

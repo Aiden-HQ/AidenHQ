@@ -73,6 +73,14 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // the auth kind. Every saved token carries it.
   const binding = (borrower: string): Binding => {
     const connection = lender(borrower);
+    const own = destination(connection);
+    const others = borrowers(connection).slice(1);
+    if (!others.length || !own.endpoint) return own;
+    // The token goes to every borrower's destination too: a borrower added or moved needs a new sign-in.
+    const where = others.map((n) => [n, destination(n).endpoint ?? "", destination(n).tenant ?? ""]).sort();
+    return { ...own, tenant: createHash("sha256").update(JSON.stringify([own.tenant ?? "", where])).digest("hex") };
+  };
+  const destination = (connection: string): Binding => {
     const c = connOf(connection);
     if (c?.transport.kind !== "mcp" && c?.transport.kind !== "http") return {};
     const auth = c.transport.auth;

@@ -64,7 +64,9 @@ describe("ported connection modules", () => {
       expect(c).toBeDefined();
       if (!c) continue;
       expect(fx.tools.map((t) => t.name).sort()).toEqual(toolsOf(c).map((t) => t.tool).sort());
-      for (const t of toolsOf(c)) if (t.signs) expect(Object.keys(fx.tools.find((x) => x.name === t.tool)?.inputSchema.properties ?? {})).toContain(t.signs);
+      // A dotted signed field (`body.value`) names a property inside an object argument.
+      const at = (schema: unknown, path: string[]): unknown => (path.length === 0 ? schema : at(typeof schema === "object" && schema !== null && "properties" in schema && typeof schema.properties === "object" && schema.properties !== null ? Reflect.get(schema.properties, path[0] ?? "") : undefined, path.slice(1)));
+      for (const t of toolsOf(c)) if (t.signs) expect(at(fx.tools.find((x) => x.name === t.tool)?.inputSchema, t.signs.split("."))).toMatchObject({ type: "string" });
     }
   });
 });

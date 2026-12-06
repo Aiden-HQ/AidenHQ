@@ -8,7 +8,7 @@ import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./render-check.ts";
-import type { LoadedModule, Registry } from "./registry.ts";
+import type { LoadedModule, Registry, SettingsView } from "./registry.ts";
 import { normaliseToolSchema } from "./tool-schema.ts";
 import type { InvokeResult, LiveCall, Workers } from "./workers.ts";
 
@@ -36,7 +36,9 @@ type ToolHost = {
   refresh(o?: { live: boolean }): Promise<void>;
   stop(): Promise<void>;
 };
-type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number };
+// `settings`: a module's declared settings as the install holds them now, handed to its `hook:args` and `hook:result`
+// (Jira pins every call to the owner's site).
+type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; timeoutOf(connection: string): number; settings: SettingsView };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
@@ -82,6 +84,13 @@ function argsError(schema: unknown, args: unknown): string | undefined {
   return r.success ? undefined : r.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ");
 }
 
+// The schema of a signed field's path (`body.value`: the `value` property of `body`'s object schema).
+function schemaAt(schema: unknown, field: string): unknown {
+  let at = schema;
+  for (const key of field.split(".")) at = isMap(at) && isMap(at.properties) ? at.properties[key] : undefined;
+  return at;
+}
+
 // Whether a schema takes text: `type: string` (alone or in a list), a string branch of `anyOf`/`oneOf`, or a local
 // `$ref` to one.
 function takesText(field: unknown, root: unknown, depth = 0): boolean {
@@ -108,8 +117,7 @@ function drift(c: Connection, t: { tool: string; access: string; signs: string |
   const sticky = t.access === "read" && c.read_hint === "trust" && (before?.annotations?.readOnlyHint === true || Boolean(held?.includes(READS)));
   if (!up) return sticky ? `tool ${t.tool} is gone upstream, and must say again that it ${READS}` : `tool ${t.tool} is gone upstream`;
   if (t.signs) {
-    const props = isMap(up.inputSchema) && isMap(up.inputSchema.properties) ? up.inputSchema.properties : {};
-    if (!takesText(props[t.signs], up.inputSchema)) return `tool ${t.tool} signs ${t.signs}, which upstream no longer takes as text`;
+    if (!takesText(schemaAt(up.inputSchema, t.signs), up.inputSchema)) return `tool ${t.tool} signs ${t.signs}, which upstream no longer takes as text`;
   }
   if (t.access === "read" && c.read_hint === "trust") {
     const hint = up.annotations?.readOnlyHint;
@@ -127,6 +135,11 @@ const isSelector = (schema: unknown) => isMap(schema) && isMap(schema.properties
 type Bounds = { deadline: number; signal: AbortSignal };
 
 export function createToolHost(d: Deps): ToolHost {
+  const settingsOf = (m: LoadedModule): Record<string, string> =>
+    Object.fromEntries(Object.keys(m.manifest.settings ?? {}).flatMap((k) => {
+      const v = d.settings.get(m.name, k);
+      return v === undefined ? [] : [[k, v]];
+    }));
   const owner = (connection: string): { m: LoadedModule; c: Connection } | undefined => {
     const m = d.registry.ownerOf(connection);
     const c = m?.manifest.connections?.[connection];
@@ -172,7 +185,7 @@ export function createToolHost(d: Deps): ToolHost {
     if (bad) return refuse("bad_args", bad);
     if (o.m.bundle) {
       if (over(b)) return cancelled();
-      const r = await d.workers.invoke(o.m.name, "hook:args", { connection: c.connection, tool: c.tool, args, ...(account ? { account } : {}) }, left(b, c.connection), {
+      const r = await d.workers.invoke(o.m.name, "hook:args", { connection: c.connection, tool: c.tool, args, ...(account ? { account } : {}), settings: settingsOf(o.m) }, left(b, c.connection), {
         ...(ref ? { ref } : {}),
         bound: { connection: c.connection, account: account ?? "default" },
         ...(b ? { signal: b.signal } : {}),
@@ -226,7 +239,7 @@ export function createToolHost(d: Deps): ToolHost {
     let result = out.result;
     if (o.m.bundle) {
       if (over(b)) return cancelled();
-      const r = await d.workers.invoke(o.m.name, "hook:result", { connection: c.connection, tool: c.tool, args: p.args, result }, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...signal });
+      const r = await d.workers.invoke(o.m.name, "hook:result", { connection: c.connection, tool: c.tool, args: p.args, result, settings: settingsOf(o.m) }, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...signal });
       if ("ok" in r && isMap(r.value) && "result" in r.value) result = r.value.result;
       else if (!("ok" in r) && r.error !== "no_handler") return { kind: "failed", error: `${c.connection}'s hook:result: ${r.why}` };
     }

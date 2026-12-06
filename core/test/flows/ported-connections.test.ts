@@ -42,8 +42,8 @@ test("every ported connection module loads and publishes its tools and connectio
   // The agent signature goes on the declared field of every message a connection sends.
   const signed = Object.fromEntries(published.filter((r) => r.signs).map((r) => [String(r.t).split(":")[0], String(r.signs)]));
   expect(signed).toEqual({ "google_workspace.gmail_send": "body", "google_workspace.calendar_create_event": "description", "google_workspace.calendar_update_event": "description", "linear.save_comment": "body", "slack.slack_send_message": "message", "slack.slack_schedule_message": "message", "slack_bot.slack_post": "text",
-    "jira.addOrEditJiraIssueComment": "commentBody",
-    "primer.primer_create_document": "content", "primer.primer_add_version": "content", "primer.primer_reply_to_thread": "body",
+    "jira.addOrEditJiraIssueComment": "commentBody", "jira.createConfluenceComment": "body.value", "jira.updateConfluenceComment": "body.value",
+    "primer.primer_create_document": "content", "primer.primer_add_version": "content", "primer.primer_reply_to_thread": "body", "primer.primer_create_thread": "body",
     "microsoft_365.outlook_send": "body", "microsoft_365.calendar_create_event": "description", "microsoft_365.calendar_update_event": "description",
     "github.github_issue_comment": "body", "github.github_issue_create": "body", "github.github_pr_review": "body", "github.github_pr_thread_reply": "body", "github.github_product_issue": "body",
     "telegram_account.telegram_save_draft": "text", "telegram_account.telegram_send": "text", "telegram_account.telegram_reply": "text", "telegram_account.telegram_edit_own": "text",
@@ -104,6 +104,32 @@ test("ClickHouse holds a query to one read inside the database before it leaves,
     expect(ok).toMatchObject({ kind: "ok", result: expect.stringContaining("[AidenHQ cut this answer at 200000 characters") });
     // An untagged tool, and anything that changes ClickHouse, is never offered.
     expect(await h.host.tools.read(ref, { connection: "clickhouse", tool: "delete_service", args: {} })).toMatchObject({ kind: "refused" });
+  } finally {
+    await vendor.close();
+  }
+}, 60_000);
+
+test("every Jira call goes to the owner's Atlassian site, whatever cloudId the agent passes", async () => {
+  const vendor = await fakeMcp({ tools: [{ name: "getJiraIssue", inputSchema: { type: "object", properties: { cloudId: { type: "string" }, issueIdOrKey: { type: "string" } }, required: ["cloudId", "issueIdOrKey"] }, annotations: { readOnlyHint: true } }] });
+  try {
+    let site: string | undefined;
+    h = await hostWorld({
+      dirs: { official: modules },
+      livenessMs: 10_000,
+      net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }),
+      settings: { get: (m, k) => (m === "jira" && k === "atlassian_mcp_url" ? vendor.url : m === "jira" && k === "jira_site" ? site : undefined) },
+      credentials: { "jira/default": { authorization: "Bearer test-key-not-real" } },
+    });
+    await h.q("update core.connections set status = 'connected' where name = 'jira'");
+    await h.host.refresh();
+    const ref = { ws: h.ws, agent: AgentId.parse(randomUUID()), task: TaskId.parse(randomUUID()), attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" as const };
+    const read = () => h?.host.tools.read(ref, { connection: "jira", tool: "getJiraIssue", args: { cloudId: "https://other.atlassian.net", issueIdOrKey: "APP-1" } });
+    expect(await read()).toMatchObject({ kind: "refused", why: expect.stringContaining("site isn't set") });
+    expect(vendor.calls).toHaveLength(0);
+    site = "https://acme.atlassian.net";
+    vendor.state.answer = () => ({ result: vendor.text("APP-1") });
+    expect(await read()).toMatchObject({ kind: "ok" });
+    expect(vendor.calls.map((c) => c.arguments)).toEqual([{ cloudId: "https://acme.atlassian.net", issueIdOrKey: "APP-1" }]);
   } finally {
     await vendor.close();
   }

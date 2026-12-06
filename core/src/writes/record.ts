@@ -6,6 +6,7 @@ import { AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, Wri
 import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { canonical, writeStep, type WriteEvent, type WriteState } from "./decide.ts";
+import { fieldAt, withField } from "@aidenhq/core-sdk";
 import { agentSignature, signText, SYSTEM_SIGNER } from "./signature.ts";
 import { defaultPorts, type Executor, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
 
@@ -180,9 +181,9 @@ const recordOf = (w: WriteRow): WriteRecord => ({
 function signed(args: unknown, field: string | null, template: string, agent: string): { kind: "signed"; args: unknown; signed: Signed | null } | Refusal {
   if (!field) return { kind: "signed", args, signed: null };
   if (args === null || typeof args !== "object" || Array.isArray(args)) return refuse("bad_args", `the tool signs ${field}: pass an object`);
-  const text: unknown = Object.getOwnPropertyDescriptor(args, field)?.value;
+  const text = fieldAt(args, field);
   if (typeof text !== "string" || !text.trim()) return refuse("bad_args", `${field} is empty: write the message`);
-  return { kind: "signed", args: { ...args, [field]: signText(template, agent, text) }, signed: { field, signature: agentSignature(template, agent) } };
+  return { kind: "signed", args: withField({ ...args }, field, signText(template, agent, text)), signed: { field, signature: agentSignature(template, agent) } };
 }
 
 function actorOf(o: Owner): Actor {

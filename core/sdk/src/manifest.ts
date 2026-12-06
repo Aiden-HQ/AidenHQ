@@ -421,8 +421,9 @@ export const Manifest = z.strictObject({
     const t = def.transport;
     if ((t.kind !== "mcp" && t.kind !== "http") || typeof t.auth !== "object" || !("credential" in t.auth)) continue;
     const from = m.connections?.[t.auth.credential]?.transport;
-    const lends = from && (from.kind === "mcp" || from.kind === "http") && typeof from.auth === "object" && !("credential" in from.auth) && !("pairing" in from.auth);
-    if (!lends) fail(["connections", c, "transport", "auth", "credential"], `${t.auth.credential} is not another connection of this module with a sign-in or key of its own`);
+    // A bearer or header credential, the kinds a request header carries to the borrower's own destination.
+    const lends = from && (from.kind === "mcp" || from.kind === "http") && typeof from.auth === "object" && ("oauth" in from.auth || "header" in from.auth);
+    if (!lends) fail(["connections", c, "transport", "auth", "credential"], `${t.auth.credential} is not another connection of this module with an OAuth sign-in or header key of its own`);
   }
   once("prompts", (m.prompts ?? []).map((p) => p.id));
   once("labels", (m.labels ?? []).map((l) => l.name));

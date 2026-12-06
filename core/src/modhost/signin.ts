@@ -339,7 +339,10 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     },
 
     async disconnect(connection, which) {
-      if (!d.registry.ownerOf(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);
+      const m = d.registry.ownerOf(connection);
+      if (!m) return refuse("unknown_connection", `no loaded module serves ${connection}`);
+      const t = m.manifest.connections?.[connection]?.transport;
+      if ((t?.kind === "mcp" || t?.kind === "http") && typeof t.auth === "object" && "credential" in t.auth) return refuse("no_signin", `${connection} signs in through ${t.auth.credential}: disconnect that one`);
       const account = await accountFor(connection, which);
       if (typeof account !== "string") return account;
       devices.get(`${connection}/${account}`)?.cancel();

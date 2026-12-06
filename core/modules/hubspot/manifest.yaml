@@ -81,15 +81,15 @@ connections:
       manage_campaign_objects:
         none: changes the owner's HubSpot marketing setup; it is not a message to a person
       manage_landing_page:
-        refuse: "publishes marketing text to the public or a mailing list, whose text field is not captured yet, so it cannot be signed: held until a real capture shows the field"
+        none: publishes the company's own marketing content, not a message from a person; destructive, so the AI reviewer decides each call
       manage_onboarding:
         none: changes the owner's HubSpot marketing setup; it is not a message to a person
       manage_marketing_email:
-        refuse: "publishes marketing text to the public or a mailing list, whose text field is not captured yet, so it cannot be signed: held until a real capture shows the field"
+        none: publishes the company's own marketing content, not a message from a person; destructive, so the AI reviewer decides each call
       manage_segment:
         none: changes the owner's HubSpot marketing setup; it is not a message to a person
       manage_social_posts:
-        refuse: "publishes marketing text to the public or a mailing list, whose text field is not captured yet, so it cannot be signed: held until a real capture shows the field"
+        none: publishes the company's own marketing content, not a message from a person; destructive, so the AI reviewer decides each call
       submit_feedback:
         none: sends product feedback to HubSpot itself, not to a person the owner works with
 settings:
