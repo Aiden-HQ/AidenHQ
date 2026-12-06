@@ -1,0 +1,212 @@
+import { createHash } from "node:crypto";
+import type { Connection } from "@aidenhq/core-sdk";
+import { z } from "zod";
+import type { WorkspaceId } from "../kinds/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+import type { Credentials } from "./host-api.ts";
+import type { Vault } from "./moddb.ts";
+import type { NetPolicy } from "./netpolicy.ts";
+import { refresh, StoredToken } from "./oauth.ts";
+import type { Registry } from "./registry.ts";
+
+// The one credential store (spec 4.13). Tokens are vault files `connections/<connection>/<account>.json` (0600, written
+// in place); which accounts exist, and the one default, are `core.connection_accounts` rows. Only the kernel reads them.
+
+export type Credential = { kind: "bearer" | "header" | "path_token"; value: string; expiresAt?: Date; account: string; scopes: string[] };
+export type CredentialStore = Credentials & {
+  // `account` absent or "default": the connection's default account. A named account uses only its own credential;
+  // an unknown one is undefined, never another account's.
+  get(connection: string, account?: string): Promise<Credential | undefined>;
+  // Saves a sign-in or a pasted key (replacing the account's token) and marks the connection connected.
+  // `still`, when given, runs under the account's lock in the same transaction; false saves nothing (a disconnect
+  // landed meanwhile).
+  put(connection: string, account: string, token: StoredToken, still?: (tx: Tx) => Promise<boolean>): Promise<boolean>;
+  // Whether the default account's token no longer matches the connection's destination.
+  unbound(connection: string): Promise<boolean>;
+  remove(connection: string, account: string): Promise<void>;
+  accounts(connection: string): Promise<{ account: string; isDefault: boolean }[]>;
+  // The destination a token for this connection is bound to; `put` stamps it on every token.
+  binding(connection: string): Binding;
+  setStatus(connection: string, status: "connected" | "needs_connect", tx?: Tx): Promise<void>;
+};
+
+type Binding = Pick<StoredToken, "endpoint" | "resource" | "tenant" | "auth">;
+export const ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+// A token due within this window is refreshed before use.
+const REFRESH_AHEAD_MS = 60_000;
+
+// Under the workspace, so two workspaces on one vault never share a token.
+export const connectionDir = (ws: WorkspaceId, connection: string) => `connections/${ws}/${connection}`;
+const lockKey = (ws: WorkspaceId, ...parts: string[]) => `core.credentials:${ws}:${parts.join("/")}`;
+const lock = (tx: Tx, key: string) => tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
+const Row = z.object({ account: z.string(), is_default: z.boolean() });
+
+export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy }): CredentialStore {
+  const tokenPath = (connection: string, account: string) => `${connectionDir(d.ws, connection)}/${account}.json`;
+  const connOf = (connection: string): Connection | undefined => d.registry.ownerOf(connection)?.manifest.connections?.[connection];
+  const authOf = (c: Connection) => (c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none");
+
+  const read = (connection: string, account: string): StoredToken | undefined => {
+    const raw = d.vault.get(tokenPath(connection, account));
+    if (!raw) return undefined;
+    try {
+      const t = StoredToken.safeParse(JSON.parse(raw));
+      return t.success ? t.data : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  // The destination a token is for: the MCP address or API base, the RFC 8707 resource, the tenant headers' hash and
+  // the auth kind. Every saved token carries it.
+  const binding = (connection: string): Binding => {
+    const c = connOf(connection);
+    if (c?.transport.kind !== "mcp" && c?.transport.kind !== "http") return {};
+    const auth = c.transport.auth;
+    const kind = typeof auth === "string" ? auth : Object.keys(auth)[0];
+    if (c.transport.kind === "http") return { endpoint: c.transport.base, ...(kind ? { auth: kind } : {}) };
+    const u = new URL(c.transport.url);
+    const resource = typeof auth === "object" && "oauth" in auth && auth.oauth.resource !== false ? u.origin + u.pathname : undefined;
+    const h = c.transport.headers;
+    const tenant = h && Object.keys(h).length ? createHash("sha256").update(JSON.stringify(Object.entries(h).map(([k, v]) => [k.toLowerCase(), v]).sort())).digest("hex") : undefined;
+    return { endpoint: c.transport.url, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}), ...(kind ? { auth: kind } : {}) };
+  };
+  // A token saved for another destination or auth kind reads as signed out: it never reaches an endpoint it wasn't
+  // issued for.
+  const bound = (connection: string, t: StoredToken) => {
+    const b = binding(connection);
+    return t.endpoint === b.endpoint && t.resource === b.resource && t.tenant === b.tenant && t.auth === b.auth;
+  };
+
+  const setStatus = async (connection: string, status: "connected" | "needs_connect", tx?: Tx) => {
+    await (tx ?? d.store.pool).query("update core.connections set status = $3, problem = null where workspace_id = $1 and name = $2 and status <> 'disabled'", [d.ws, connection, status]);
+  };
+
+  // The account a call means, or undefined when there is none by that name.
+  const resolve = async (connection: string, account?: string): Promise<string | undefined> => {
+    const { rows } = await d.store.pool.query("select account, is_default from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
+    const all = rows.map((r) => Row.parse(r));
+    if (account === undefined || account === "default") return all.find((r) => r.is_default)?.account;
+    return all.find((r) => r.account === account)?.account;
+  };
+
+  // One refresh per (connection, account): one in flight in this process, and across processes the advisory lock with
+  // the file re-read under it, so a refresh never races another or overwrites a newer sign-in.
+  const flights = new Map<string, Promise<StoredToken | undefined>>();
+  const refreshOnce = (connection: string, account: string): Promise<StoredToken | undefined> => {
+    const key = lockKey(d.ws, connection, account);
+    const running = flights.get(key);
+    if (running) return running;
+    const p = d.store
+      .tx(async (tx) => {
+        await lock(tx, key);
+        const t = read(connection, account);
+        if (!t || !bound(connection, t)) return undefined;
+        if (!t.expires_at || t.expires_at - REFRESH_AHEAD_MS > Date.now()) return t;
+        // No refresh token: the access token serves until it runs out, then the owner connects again.
+        if (!t.refresh_token) {
+          if (t.expires_at > Date.now()) return t;
+          await setStatus(connection, "needs_connect", tx);
+          return undefined;
+        }
+        let next;
+        try {
+          next = await refresh({ net: d.net }, t);
+        } catch (err) {
+          // A vendor failure that may pass (a 5xx, a timeout) leaves the sign-in alone; a token not yet expired is used.
+          console.error(`credentials: refreshing ${connection}/${account} failed: ${err instanceof Error ? err.message : String(err)}`);
+          return t.expires_at > Date.now() ? t : undefined;
+        }
+        if ("refused" in next) {
+          await setStatus(connection, "needs_connect", tx);
+          return undefined;
+        }
+        // The answer replaces the expiry too: one it omits is no longer the old token's.
+        const { expires_at: _old, ...kept } = t;
+        const saved: StoredToken = { ...kept, ...next };
+        d.vault.put(tokenPath(connection, account), JSON.stringify(saved));
+        return saved;
+      })
+      .finally(() => flights.delete(key));
+    flights.set(key, p);
+    return p;
+  };
+
+  const get = async (connection: string, account?: string): Promise<Credential | undefined> => {
+    const c = connOf(connection);
+    if (!c) return undefined;
+    const auth = authOf(c);
+    if (auth === "none" || "pairing" in auth) return undefined;
+    const name = await resolve(connection, account);
+    if (!name) return undefined;
+    let t = read(connection, name);
+    if (!t || !bound(connection, t)) return undefined;
+    if ("oauth" in auth) {
+      if (t.expires_at && t.expires_at - REFRESH_AHEAD_MS <= Date.now()) t = await refreshOnce(connection, name);
+      if (!t) return undefined;
+    }
+    const kind = "oauth" in auth ? "bearer" : "path_token" in auth ? "path_token" : "header";
+    return { kind, value: t.access_token, account: name, scopes: t.scope ? t.scope.split(/[\s,]+/).filter(Boolean) : [], ...(t.expires_at ? { expiresAt: new Date(t.expires_at) } : {}) };
+  };
+
+  return {
+    get,
+    binding,
+    setStatus,
+    async headers(b) {
+      const c = connOf(b.connection);
+      const cred = await get(b.connection, b.account);
+      if (!c || !cred) return undefined;
+      const auth = authOf(c);
+      if (cred.kind === "bearer") return { authorization: `Bearer ${cred.value}` };
+      if (cred.kind === "header" && typeof auth === "object" && "header" in auth) return { [auth.header]: `${auth.prefix ?? ""}${cred.value}` };
+      return undefined;
+    },
+    async put(connection, account, token, still) {
+      if (!ACCOUNT.test(account)) throw new Error(`bad account name ${account}`);
+      const c = connOf(connection);
+      if (!c) throw new Error(`no loaded module serves ${connection}`);
+      return d.store.tx(async (tx) => {
+        await lock(tx, lockKey(d.ws, connection));
+        await lock(tx, lockKey(d.ws, connection, account));
+        if (still && !(await still(tx))) return false;
+        const { rows } = await tx.query("select account, is_default from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
+        const all = rows.map((r) => Row.parse(r));
+        // A connection with one account holds exactly one: a new sign-in replaces it.
+        if (c.accounts === "one") for (const r of all) if (r.account !== account) {
+          await tx.query("delete from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, r.account]);
+          d.vault.remove(tokenPath(connection, r.account));
+        }
+        const isDefault = c.accounts === "one" || !all.some((r) => r.is_default && r.account !== account);
+        await tx.query(
+          `insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, $2, $3, $4)
+           on conflict (workspace_id, connection, account) do update set connected_at = now(), is_default = excluded.is_default`,
+          [d.ws, connection, account, isDefault],
+        );
+        await setStatus(connection, "connected", tx);
+        // The file last, so a refused row leaves no token behind.
+        d.vault.put(tokenPath(connection, account), JSON.stringify({ ...token, ...binding(connection) }));
+        return true;
+      });
+    },
+    async unbound(connection) {
+      const account = await resolve(connection);
+      const t = account ? read(connection, account) : undefined;
+      return Boolean(account) && (!t || !bound(connection, t));
+    },
+    async remove(connection, account) {
+      await d.store.tx(async (tx) => {
+        await lock(tx, lockKey(d.ws, connection));
+        await lock(tx, lockKey(d.ws, connection, account));
+        await tx.query("delete from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, account]);
+        d.vault.remove(tokenPath(connection, account));
+        const left = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
+        if (!left.rowCount) await setStatus(connection, "needs_connect", tx);
+      });
+    },
+    async accounts(connection) {
+      const { rows } = await d.store.pool.query("select account, is_default from core.connection_accounts where workspace_id = $1 and connection = $2 order by account", [d.ws, connection]);
+      return rows.map((r) => Row.parse(r)).map((r) => ({ account: r.account, isDefault: r.is_default }));
+    },
+  };
+}
