@@ -316,11 +316,16 @@ test("a push is classified and reviewed against the default branch, with its dif
   await git(r.work, "push", "-q", join(r.remotes, "demo.git"), "topic:refs/heads/topic");
   const from = await git(r.work, "rev-parse", "HEAD");
   const branch = `agent/${p.number}/on-topic`;
-  await session(r, { id: "sbx_inh", task: p.task, agent: p.agent, branch, from, files: { "NOTES": "x\n" } });
+  await session(r, { id: "sbx_inh", task: p.task, agent: p.agent, branch, from, files: { "NOTES": "x\n", "logo.png": "\u0000\u0001png" } });
   await p.push({ name: "a", session: "sbx_inh" }, { name: "b", tool: "push_reviewed", session: "sbx_inh" });
   expect(code(p.got.get("a"))).toBe("needs_review");
   expect(r.reviews).toEqual(["push_reviewed"]);
-  expect(r.reviewed[0]).toMatchObject({ reviewed: true, diff: expect.stringContaining(".github/workflows/ci.yml") });
+  const seen = r.reviewed[0] as { reviewed: boolean; diff: string };
+  expect(seen.reviewed).toBe(true);
+  expect(seen.diff).toContain(".github/workflows/ci.yml");
+  // A binary file reaches the reviewer whole and NUL-free.
+  expect(seen.diff).toContain("GIT binary patch");
+  expect(seen.diff.includes("\u0000")).toBe(false);
   expect(await tip(r, branch)).toBeNull();
 }, 60_000);
 
@@ -355,4 +360,17 @@ test("a change to the branch's own tip is reviewed even when it matches the defa
   await p.push({ name: "a", session: "sbx_back" });
   expect(code(p.got.get("a"))).toBe("needs_review");
   expect(await tip(r, branch)).toBe(from);
+}, 60_000);
+
+test("a PR opened while the push waits in the queue stops it", async () => {
+  // Prepare and execute see no PR; the last look inside the push queue sees one opened meanwhile.
+  let n = 0;
+  const r = await setup({ facts: { facts: async () => (++n >= 3 ? { ship: { number: 9, generation: 0, expected: "", branch: "x" } } : {}) } });
+  const p = await pusher(r);
+  const branch = `agent/${p.number}/late-pr`;
+  await session(r, { id: "sbx_late", task: p.task, agent: p.agent, branch });
+  await p.push({ name: "p1", session: "sbx_late" });
+  expect(p.got.get("p1")).toMatchObject({ kind: "failed", error: expect.stringContaining("no longer allowed") });
+  expect(n).toBe(3);
+  expect(await tip(r, branch)).toBeNull();
 }, 60_000);

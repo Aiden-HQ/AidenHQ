@@ -105,7 +105,8 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
 
   // Everything the push decision reads, fresh: the repo still in scope, the session's head, the branch's tip, and the
   // publish rules over what the push changes, against the default branch (legacy's publish base) and the branch's tip.
-  type Plan = { remoteBefore: string | null; bases: (string | null)[]; files: string[]; diff: string; cut: boolean; parts: Part[] };
+  // `rules`: the same rules over fresh ownership facts, for the last look inside the push queue.
+  type Plan = { remoteBefore: string | null; bases: (string | null)[]; files: string[]; diff: string; cut: boolean; parts: Part[]; rules(facts: Awaited<ReturnType<PublishFacts["facts"]>>): Part[] };
   async function plan(id: string, s: { spec: SessionSpec; checkpoint: number; number: number; task: TaskId }, head: string, agent: string): Promise<Plan | Refusal> {
     const { repo, branch, base } = s.spec;
     if (!(await repoScope(repo, { codeHost: d.codeHost, listed: d.scope.listed }))) return refuse("repo_out_of_scope", `${repo} is no longer in this install's repositories`);
@@ -122,16 +123,16 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     const mb = await git.mergeBase(repo, head, defaultBranch);
     const bases = [mb, ...(remoteBefore && remoteBefore !== mb ? [remoteBefore] : [])];
     const [changes, defaultTip] = await Promise.all([git.publishes(repo, head, bases, DIFF_MAX), git.resolve(repo, `refs/heads/${defaultBranch}`)]);
-    const b: Branch = { repo, branch, files: changes.files, defaultBranch, empty: defaultTip === undefined, ...facts };
     const instanceRepo = d.scope.instanceRepo(), productRepo = d.scope.productRepo();
-    const parts = publishParts(b, {
+    const state = {
       agentsOrgs: d.scope.agentsOrgs(),
       ...(instanceRepo ? { instanceRepo } : {}),
       ...(productRepo ? { productRepo } : {}),
       requester: { platform: d.scope.platform(agent) },
       namespace: String(s.number),
-    });
-    return { remoteBefore, bases, ...changes, parts };
+    };
+    const rules = (f: typeof facts): Part[] => publishParts({ repo, branch, files: changes.files, defaultBranch, empty: defaultTip === undefined, ...f }, state);
+    return { remoteBefore, bases, ...changes, parts: rules(facts), rules };
   }
 
   // The session as it may be pushed now, and the security rule over its task: read again at the send boundary.
@@ -205,7 +206,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     async execute(w) {
       const notAfter = Date.now() + PREFLIGHT_MS;
       // Until git.push runs nothing can have reached the remote, so any refusal or error before it is a definite failure.
-      let ready: { p: z.infer<typeof Prepared>; task: string; token: string; owner: { task: string; agent: string } };
+      let ready: { p: z.infer<typeof Prepared>; task: string; token: string; owner: { task: string; agent: string }; rules: Plan["rules"] };
       try {
         // The stored request, as authorized: its tool and digest, then its own arguments (never the caller's copy).
         const { rows } = await store.pool.query("select task_id, agent_id, connection, tool, account, args, rendered, digest from core.writes where workspace_id = $1 and id = $2", [w.ws, w.writeId]);
@@ -217,6 +218,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
         if (!p.success) return { outcome: "failed", error: "the write's arguments are not a prepared push" };
         const { session: id, repo, branch, head, remoteBefore } = p.data;
         const owner = { task: r.task_id, agent: r.agent_id };
+        let rules: Plan["rules"] | undefined;
         try {
           const s = await standing(w.ws, id, owner);
           if ("kind" in s) return { outcome: "failed", error: s.why };
@@ -229,12 +231,14 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
           if (again.parts.some((x) => x.tier === 1) !== p.data.reviewed) return { outcome: "failed", error: "the push's review tier changed since it was prepared: push again" };
           if (again.remoteBefore !== remoteBefore) return { outcome: "failed", error: `branch moved: ${branch} is at ${again.remoteBefore ?? "nothing"}, not ${remoteBefore ?? "nothing"}: continue the session from the remote head` };
           if (JSON.stringify(again.bases) !== JSON.stringify(p.data.bases)) return { outcome: "failed", error: "what the push changes moved since it was prepared (the default branch moved): push again" };
+          rules = again.rules;
         } finally {
           await git.dropRef(repo, id).catch(() => undefined);
         }
         const { token } = await d.codeHost.token(repo, p.data.workflows ? "workflows" : "write");
         if (Date.now() > notAfter) return { outcome: "failed", error: "the checks before sending took too long, so nothing was pushed: push again" };
-        ready = { p: p.data, task: r.task_id, token, owner };
+        if (!rules) return { outcome: "failed", error: "the push was not checked, so nothing was pushed" };
+        ready = { p: p.data, task: r.task_id, token, owner, rules };
       } catch (e) {
         return { outcome: "failed", error: `nothing was pushed: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}` };
       }
@@ -243,7 +247,12 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       // reads the task's provenance and the security rule once more inside the repo's queue, just before git runs.
       const gate = async () => {
         const s = await standing(w.ws, id, ready.owner);
-        return "kind" in s ? s.why : undefined;
+        if ("kind" in s) return s.why;
+        // Who owns the branch's open PRs, read again: a PR opened while the push waited is never pushed onto unverified.
+        const parts = ready.rules(await d.facts.facts(repo, branch, TaskId.parse(ready.task)));
+        const refused = parts.find((x) => x.reject);
+        if (refused) return `the push is no longer allowed: ${refused.reason}`;
+        return parts.some((x) => x.tier === 1) !== ready.p.reviewed ? "the push's review tier changed since it was prepared: push again" : undefined;
       };
       const out = await git.push(repo, head, branch, ready.token, remoteBefore, notAfter, gate);
       if (out !== "pushed") {

@@ -30,7 +30,7 @@ export type GitCache = {
   // The merge base of `head` and the cached branch `onto`, or null when the branch does not exist or shares nothing.
   mergeBase(repo: string, head: string, onto: string): Promise<string | null>;
   // What `head` changes against each of `from` (commits; null: the empty tree): the paths, and the unified diff with
-  // every file's content (`--text`), cut past `max` characters and never buffered past that. A failed diff throws.
+  // every file's content (a binary one as a base85 patch), cut past `max` characters and never buffered past that. A failed diff throws.
   publishes(repo: string, head: string, from: (string | null)[], max: number): Promise<{ files: string[]; diff: string; cut: boolean }>;
   // The remote's tip of exactly this branch, null when it has none.
   remoteTip(repo: string, branch: string): Promise<string | null>;
@@ -246,7 +246,9 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         for (const p of (await ok(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", f ?? EMPTY_TREE, head])).split("\0")) if (p) files.add(p);
         if (cut) continue;
         const room = max - diff.length;
-        const d = await capped(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--text", f ?? EMPTY_TREE, head], room);
+        // `--binary`: a binary file travels whole as a base85 patch, so the diff stays lossless and NUL-free (it is stored
+        // in the write's jsonb args).
+        const d = await capped(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--binary", f ?? EMPTY_TREE, head], room);
         diff += d.text;
         cut = d.cut;
       }
