@@ -61,6 +61,8 @@ type CoreDeps = {
   // The reopen gate: a kernel on a release that has not reopened is held, so the claim loop, the scheduler, the subscription
   // consumer and every ingress door wait for `whenOpen()`. Absent, the core is open from the start.
   reopen?: { whenOpen(): Promise<void>; isOpen(): boolean };
+  // The secret the updater sends to read the sign-in callback inventory (`AIDENHQ_PROBE_KEY`); absent, that route answers nothing.
+  probeKey?: string;
   // The migrations directory (default: the package's own); the lifecycle's `migrate` entry may add a test-only one.
   migrations?: URL;
   // The Board on that same listener (it brings its own listen options, so not beside `http`); absent, no Board runs.
@@ -332,7 +334,10 @@ export async function startCore(
       : undefined;
   if (host) await syncSubscribers(store, host.registry.ws, host);
   const router = startRouter({ ...work, store, summonOf, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE) });
+  // The lease keeper starts a source's `listen`, which takes vendor traffic: a held kernel starts none (it opens with the writers).
+  const gatedListeners = sd ? gateListeners(sd) : undefined;
   const startWriters = () => {
+    gatedListeners?.open();
     const scheduler = startScheduler(store, work, {
       reconcile: async () => {
         await reconcileSpend(store, deps.trueUp);
@@ -385,7 +390,7 @@ export async function startCore(
   else writers = startWriters();
   const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
   const http = listen ? startHttp({ ...listen, ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}) }) : undefined;
-  if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session });
+  if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session, ...(deps.probeKey ? { probeKey: deps.probeKey } : {}) });
   if (http && host) {
     const ws = host.registry.ws;
     mountAppCalls(http, {
@@ -407,7 +412,7 @@ export async function startCore(
     });
   }
   const reader = runSources && schemaDeps ? sourceReader(schemaDeps) : undefined;
-  const listeners = sd ? startListeners(sd) : undefined;
+  const listeners = gatedListeners?.listeners;
   if (sd && runSources && listeners && reader) {
     if (host) bindSourceHostFns(host, { ...sd, ws: runSources.ws, holder: listeners.holder, reader });
     if (http) mountWebhooks(http, { ...sd, ws: runSources.ws, vault: runSources.vault });
@@ -477,6 +482,18 @@ type SubscriptionsApi = { replay(ws: WorkspaceId, sub: string, position: bigint,
 // The source runner's entries for connection lifecycle and the owner's resync (phase 5's Board and 3a's sign-ins call
 // these).
 type SourcesApi = ReturnType<typeof sourcesApi>;
+/** The listener lease keeper, created now but started by `open()`: the same handle serves before and after (its holder is fixed). */
+function gateListeners(sd: SourcesDeps): { listeners: Listeners; open(): void } {
+  const holder = crypto.randomUUID();
+  let live: Listeners | undefined;
+  return {
+    listeners: { holder, pass: async () => void (await live?.pass()), stop: async () => void (await live?.stop()) },
+    open() {
+      live ??= startListeners(sd, { holder });
+    },
+  };
+}
+
 function sourcesApi(d: SourcesDeps, listeners: Listeners) {
   return {
     connect: (ws: WorkspaceId, source: string, account: string) => connectAccount(d, ws, source, account),

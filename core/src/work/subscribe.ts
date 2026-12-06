@@ -11,7 +11,7 @@ import { applyPending, authorityFor, comment, createTask, emit, enqueue, type W,
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
 // pending event (a summoned conversation's) is flagged for module subscribers, which still see it.
 // A module selector naming connection `core` reads the kernel's own events (`task.done`, `task.cancelled`, …).
-export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: Actor; body: unknown; at: string; taskId?: string; route?: "held" | "pending" };
+export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: Actor; body: unknown; at: string; taskId?: string; route?: "held" | "pending"; released?: true };
 
 // The ports runtime binds: module subscriber code in workers, a module's own write as its `calls.as` agent, the module's
 // `calls` list, and each source connection's designated read tools (absent: not a source connection).
@@ -168,15 +168,16 @@ async function routesOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map<bi
 }
 
 // A released copy reaches a reader as its original's sender, with the authority that sender has.
-async function originalsOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map<bigint, Actor>> {
+// It carries the original's time too: the message arrived then, not when its summons was released.
+async function originalsOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map<bigint, { actor: Actor; at: Date }>> {
   const copies = rows.filter((e) => e.source.startsWith(RELEASE));
   if (!copies.length) return new Map();
   const { rows: r } = await tx.query(
-    `select r.copy_position, l.actor from core.summon_releases r join events.log l on l.workspace_id = r.workspace_id and l.position = r.original_position
+    `select r.copy_position, l.actor, l.at from core.summon_releases r join events.log l on l.workspace_id = r.workspace_id and l.position = r.original_position
      where r.workspace_id = $1 and r.copy_position = any($2::bigint[])`,
     [ws, copies.map((e) => e.position.toString())],
   );
-  return new Map(r.map((x) => [z.coerce.bigint().parse(x.copy_position), Actor.parse(x.actor)]));
+  return new Map(r.map((x) => [z.coerce.bigint().parse(x.copy_position), { actor: Actor.parse(x.actor), at: z.date().parse(x.at) }]));
 }
 
 export async function subscriptionDisposition(tx: Tx, ws: WorkspaceId, sub: string, d: { outcome: string; why: string; position?: bigint; sourceId?: string; detail?: Record<string, unknown> }) {
@@ -273,14 +274,14 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         if (!canRead.get(connection)) continue;
       }
       const copy = e.source.startsWith(RELEASE);
-      const sender: Actor = copy ? (originals.get(e.position) ?? { kind: "system" }) : e.actor;
+      const sender: Actor = copy ? (originals.get(e.position)?.actor ?? { kind: "system" }) : e.actor;
       const body = { kind: "event", position: e.position.toString(), source: connection ?? e.source, event: e.kind, body: strip(e.body, connection !== undefined && deps.attests(connection)), ...(copy ? { released: true } : {}) };
       out.push({ position: e.position, agent: s.agent_id, input: { sender, authority: await authorityFor(w, sender), body }, ...(s.due_at ? { due: s.due_at } : {}), ...(s.tools ? { tools: s.tools } : {}) });
     }
     return out;
   };
 
-  // What a module subscription is handed: its selector's events, held ones flagged, no hand-back copies.
+  // What a module subscription is handed: its selector's events, held ones flagged, and a released summons' hand-back.
   // Module code's read gate, [R:core.routed-before-delivered]: the owning module, or its own enabled `calls.as` agent.
   const owns = (module: string) => (connection: string) => ports.ownerOf?.(connection) === module;
   const moduleReads = async (tx: Tx, ws: WorkspaceId, module: string, connection: string): Promise<boolean> => {
@@ -292,11 +293,14 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
 
   const moduleEvents = async (tx: Tx, ws: WorkspaceId, s: { filter: Selector; module: string }, rows: Logged[]): Promise<Delivered[]> => {
     const routes = await routesOf(tx, ws, rows);
+    const originals = await originalsOf(tx, ws, rows);
     const events: Delivered[] = [];
     const canRead = new Map<string, boolean>();
     for (const e of rows) {
-      // Code readers saw the held original, flagged; its hand-back would be a second copy.
-      if (e.source.startsWith(RELEASE)) continue;
+      // A summons released without a task hands its held lines back once, as their original sender's: code readers get
+      // that copy like any other event of its connection, flagged `released`. Only the host's release row makes a copy.
+      const copy = e.source.startsWith(RELEASE);
+      if (copy && routes.get(e.position) !== "released") continue;
       if (receipt(e) && e.source !== s.module) continue;
       // Kernel events reach only a subscription that names `core`, and only the task lifecycle with its public body.
       const kernel = e.source === "core";
@@ -317,11 +321,12 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         source: e.source,
         connection,
         kind: e.kind,
-        actor: e.actor,
+        actor: copy ? (originals.get(e.position)?.actor ?? { kind: "system" }) : e.actor,
         body: kernel ? e.body : strip(e.body, source !== undefined && deps.attests(source)),
-        at: e.at.toISOString(),
+        at: ((copy ? originals.get(e.position)?.at : undefined) ?? e.at).toISOString(),
         ...(e.taskId ? { taskId: e.taskId } : {}),
         ...(route === "held" || route === "pending" ? { route } : {}),
+        ...(copy ? { released: true as const } : {}),
       });
     }
     return events;

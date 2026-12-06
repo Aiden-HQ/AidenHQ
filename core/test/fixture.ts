@@ -35,6 +35,7 @@ export type WorldOpts = {
   modules?: Omit<ModuleHostOpts, "ws">;
   sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
   http?: { port: number };
+  probeKey?: string;
   consumer?: Parameters<typeof startCore>[1]["consumer"];
   board?: Omit<BoardOpts, "ws">;
   sandbox?: Parameters<typeof startCore>[1]["sandbox"];
@@ -81,6 +82,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.modules ? { modules: { ...o.modules, ws } } : {}),
     ...(o.sources ? { sources: { ...o.sources, ws } } : {}),
     ...(o.http ? { http: o.http } : {}),
+    ...(o.probeKey ? { probeKey: o.probeKey } : {}),
     ...(o.consumer ? { consumer: o.consumer } : {}),
     ...(o.board ? { board: { ...o.board, ws } } : {}),
     ...(o.sandbox ? { sandbox: o.sandbox } : {}),
