@@ -14,8 +14,9 @@ import { isMap, type Row } from "./store.ts";
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const arg = (input: unknown, k: string): unknown => (isMap(input) ? input[k] : undefined);
 
-/** How long `maintenance_run` waits for the service before it answers "still running": the call's own bound, less a margin. */
+/** How long `maintenance_run` waits for the service before it answers "still running": the call's own bound less a margin, and never past a minute (well inside an attempt's lease). */
 const WAIT_MARGIN_MS = 15_000;
+const WAIT_MAX_MS = 60_000;
 const POLL_MS = 2_000;
 
 export function summaryOf(m: Machine): string {
@@ -51,18 +52,20 @@ function shown(m: Machine, r: Row): Row {
   };
 }
 
-/** Folds the outcome of every run the service has finished into its row, and the pending reboot and slot it concerns. */
+/** Applies a finished run's outcome, the pending reboot it concerns and its slot in one transaction, guarded by the run's move out of `running`: a second settle changes nothing. */
 async function settle(ctx: HostApi, run: db.RunRow, outcome: Row): Promise<void> {
-  const q = ctx.db.query;
-  await db.finishRun(q, run.id, "done", outcome);
-  const machine = run.machine;
-  const pending = str(outcome.pending_id);
-  if (run.action === "reboot" && outcome.ok === true) await db.dropPending(q, machine);
-  else if (pending && (outcome.ok === true || outcome.refused === "deferred")) await db.notePending(q, machine, pending, str(outcome.fingerprint) ?? null);
-  if (run.slot) {
-    const [kind, slot] = run.slot.split("|");
-    if (kind && slot) await db.finishSlot(q, { machine, kind, slot }, outcome.ok === true, str(outcome.text)?.split("\n")[0] ?? "run finished");
-  }
+  await ctx.db.tx(async ({ query: q }) => {
+    if (!(await db.finishRun(q, run.id, "done", outcome))) return;
+    const machine = run.machine;
+    const pending = str(outcome.pending_id);
+    if (run.action === "reboot" && outcome.ok === true) await db.dropPending(q, machine);
+    // A deferred run keeps its pending id and fingerprint and its expiry, but is offered again when the next window opens.
+    else if (pending && (outcome.ok === true || outcome.refused === "deferred")) await db.notePending(q, machine, pending, { fingerprint: str(outcome.fingerprint) ?? null, reoffer: outcome.refused === "deferred" });
+    if (run.slot) {
+      const [kind, slot] = run.slot.split("|");
+      if (kind && slot) await db.finishSlot(q, { machine, kind, slot }, outcome.ok === true, str(outcome.text)?.split("\n")[0] ?? "run finished");
+    }
+  });
 }
 
 /** Asks the service about every run still marked running and records the ones that finished. */
@@ -156,7 +159,8 @@ const due = async (_input: unknown, ctx: HostApi): Promise<Row> => {
           : slot.kind === "security" && !inWin ? `${count} security update(s) wait for the quiet window`
           : "";
         if (why) await db.finishSlot(q, slot, true, `checked: ${why}`);
-        else items.push({ action: "maintenance_run", machine: m.name, run: { machine: m.name, action: "patch", mode: slot.kind, hash: plan.hash, fingerprint: r.fingerprint ?? undefined, slot: `${slot.kind}|${slot.slot}` }, count });
+        else if (typeof r.fingerprint !== "string") await db.finishSlot(q, slot, false, "checked: the host presented no key to bind a run to");
+        else items.push({ action: "maintenance_run", machine: m.name, run: { machine: m.name, action: "patch", mode: slot.kind, hash: plan.hash, fingerprint: r.fingerprint, slot: `${slot.kind}|${slot.slot}` }, count });
       }
     }
     const p = await db.pendingReboot(q, m.name);
@@ -169,9 +173,10 @@ const due = async (_input: unknown, ctx: HostApi): Promise<Row> => {
       notes.push(`${m.name}: a reboot is pending and this machine asks before it reboots: tell the owner, and run it only when he says so.`);
     } else {
       const id = rebootDue(m, p, now, f.timeZone);
-      if (id) {
+      const fingerprint = p.fingerprint ?? (await db.allStatus(q)).find((e) => e.machine === m.name)?.fingerprint ?? null;
+      if (id && fingerprint) {
         await db.markOffered(q, m.name);
-        items.push({ action: "maintenance_run", machine: m.name, run: { machine: m.name, action: "reboot", pending_id: id, ...(p.fingerprint ? { fingerprint: p.fingerprint } : {}) } });
+        items.push({ action: "maintenance_run", machine: m.name, run: { machine: m.name, action: "reboot", pending_id: id, fingerprint } });
       }
     }
   }
@@ -184,6 +189,9 @@ const maintenanceRun = async (input: unknown, ctx: HostApi): Promise<Row> => {
   const mode = str(arg(input, "mode"));
   if (!machine) throw new Error("machine names the server");
   if (action !== "patch" && action !== "reboot") throw new Error("action is patch or reboot");
+  if (!str(arg(input, "fingerprint"))) throw new Error("fingerprint is the host key a check showed");
+  if (action === "patch" && (!mode || !str(arg(input, "hash")))) throw new Error("a patch names its mode and the package-set hash a check showed");
+  if (action === "reboot" && !str(arg(input, "pending_id"))) throw new Error("a reboot names the pending id a check showed");
   const slot = str(arg(input, "slot")) ?? null;
   const q = ctx.db.query;
   // The run's identity is the write's effect key: asked again after a restart it is the same run, never a second one.
@@ -194,10 +202,12 @@ const maintenanceRun = async (input: unknown, ctx: HostApi): Promise<Row> => {
     ...(str(arg(input, "hash")) ? { hash: str(arg(input, "hash")) } : {}),
     ...(str(arg(input, "fingerprint")) ? { fingerprint: str(arg(input, "fingerprint")) } : {}),
     ...(str(arg(input, "pending_id")) ? { pending_id: str(arg(input, "pending_id")) } : {}),
+    // A slot the schedule offered for a security patch installs only inside the quiet window.
+    ...(slot?.startsWith("security|") ? { windowed: true } : {}),
   };
   await db.putRun(q, { id, machine, action, mode: action === "patch" ? (mode ?? null) : null, slot });
   let r = ok(await svc(ctx, "POST", "/runs", body), `starting the ${action} on ${machine}`);
-  const pollBound = ctx.call.deadline() - WAIT_MARGIN_MS;
+  const pollBound = Math.min(ctx.call.deadline() - WAIT_MARGIN_MS, Date.now() + WAIT_MAX_MS);
   while (r.state === "running" && Date.now() + POLL_MS < pollBound) {
     await new Promise((done) => setTimeout(done, POLL_MS));
     r = ok(await svc(ctx, "GET", `/runs/${id}`), `reading the run on ${machine}`);

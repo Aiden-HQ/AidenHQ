@@ -88,13 +88,13 @@ export async function pendingReboot(q: Query, machine: string): Promise<(Pending
 }
 
 /** A new pending id starts its own 12 hours; the same one keeps its clock and its offered mark. */
-export async function notePending(q: Query, machine: string, pending: string, fingerprint: string | null): Promise<void> {
+export async function notePending(q: Query, machine: string, pending: string, o: { fingerprint: string | null; reoffer?: boolean }): Promise<void> {
   await q(
     `insert into reboots (machine, pending, fingerprint) values ($1, $2, $3)
      on conflict (machine) do update set pending = excluded.pending, fingerprint = excluded.fingerprint,
        noted_at = case when reboots.pending = excluded.pending then reboots.noted_at else now() end,
-       offered_at = case when reboots.pending = excluded.pending then reboots.offered_at else null end`,
-    [machine, pending, fingerprint],
+       offered_at = case when reboots.pending = excluded.pending and not $4 then reboots.offered_at else null end`,
+    [machine, pending, o.fingerprint, o.reoffer === true],
   );
 }
 
@@ -130,8 +130,10 @@ export async function getRun(q: Query, id: string): Promise<RunRow | undefined> 
   return r ? asRun(r) : undefined;
 }
 
-export async function finishRun(q: Query, id: string, state: "done" | "interrupted", outcome: Row | null): Promise<void> {
-  await q("update runs set state = $2, outcome = $3, finished_at = now() where id = $1 and state = 'running'", [id, state, outcome === null ? null : JSON.stringify(outcome)]);
+/** True when this call moved the run out of `running`; false when something else already had. */
+export async function finishRun(q: Query, id: string, state: "done" | "interrupted", outcome: Row | null): Promise<boolean> {
+  const r = await q("update runs set state = $2, outcome = $3, finished_at = now() where id = $1 and state = 'running'", [id, state, outcome === null ? null : JSON.stringify(outcome)]);
+  return r.rowCount === 1;
 }
 
 export async function runningRuns(q: Query): Promise<RunRow[]> {

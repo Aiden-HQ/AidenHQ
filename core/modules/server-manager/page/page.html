@@ -2,8 +2,8 @@
 <!-- The Servers page (server-manager): a view the frame serves as ui://server-manager/page, copied from the legacy module. Its own
      parts only: the shared kit is inlined where the markers sit. It calls the module's owner tools (server_manager_config,
      server_manager_status, server_manager_check, maintenance_run, server_manager_host_key_reset, server_manager_key_set and
-     server_manager_key_clear). The frame that serves it and the draft-and-Save settings flow land with the Board's page frames; until
-     then the settings edit (the `edits` draft) and the key form are the parts still to rewire. -->
+     server_manager_key_clear). The frame that serves it lands with the Board's page frames; until then the page is read-only for
+     settings (they are saved through the settings API) and the key form is still to wire. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -53,7 +53,7 @@
 <div class="wrap">
   <div class="bar">
     <p class="intro">The servers this module keeps patched. It checks and patches over SSH inside each machine's quiet window, and asks you before it reboots one you set to "ask me first".</p>
-    <button type="button" class="primary" id="addbtn" aria-expanded="false" aria-controls="adder" disabled>+ Add server</button>
+    <button type="button" class="primary" id="addbtn" aria-expanded="false" aria-controls="adder" disabled title="Servers are listed in Settings">+ Add server</button>
   </div>
   <div class="card adder" id="adder" hidden></div>
   <div id="rows"><div class="card"><div class="empty">Loading the servers…</div></div></div>
@@ -106,52 +106,11 @@
     });
     return out;
   }
-  // The draft, whole, as the owner's one settings change: the module checks each entry and returns the change the board's bar saves.
-  function propose(live) {
-    const entry = (m) => { const e = drafts[m.name] ?? saved(m.name); const out = { name: m.name }; for (const k of Object.keys(e)) if (k !== "name" && e[k] !== "" && e[k] != null) out[k] = e[k]; return out; };
-    // A new server stays a local draft in its editor until it is complete and valid: only then does it join the proposal. An
-    // unfinished one is never sent, never refused and never rolled away; the owner is told what it still needs.
-    const unfinished = [];
-    const list = machines().filter((m) => !removing.has(m.name)).map(entry).filter((e) => {
-      if (!added.includes(e.name)) return true;
-      const bad = problemsOf([e]);
-      if (bad.length) unfinished.push(`${e.name}: ${bad[0].replace(/^Servers\[0\]: /, "")}`);
-      return !bad.length;
-    });
-    // Back to the last accepted draft for saved servers; the new servers' drafts and the list of them stay as typed.
-    const rollback = () => { const keep = Object.fromEntries(added.map((n) => [n, drafts[n]]).filter(([, d]) => d)); drafts = structuredClone(lastGood.drafts); Object.assign(drafts, keep); removing = new Set(lastGood.removing); redraw(); };
-    const hint = unfinished.length ? ` ${unfinished[0]}; a new server is proposed once it is complete.` : "";
-    // A draft that breaks a rule is not proposed: the bar keeps the last draft the module accepted, and the owner is told which
-    // value to fix. A committed edit (blur, Enter) drops back to that last draft, so what the bar carries is what the screen shows.
-    const local = problemsOf(list);
-    if (local.length) {
-      if (!live) rollback();
-      say(`${local[0]}. ${live ? "" : "The last good draft is what Save carries; "}Fix it to update the proposal.${hint}`, true);
-      return;
-    }
-    const changed = removing.size || list.some((e) => added.includes(e.name) || dirty(e.name));
-    // Nothing differs from what is saved (an unfinished new server alone): no proposal, so the bar offers no Save.
-    if (!changed && !proposedBefore) { say(hint.trim()); return; }
-    // Set when a change is sent, not when it is acknowledged: a discard right after must still send the withdrawal.
-    if (changed) proposedBefore = true;
-    const sent = { drafts: structuredClone(drafts), removing: new Set(removing), added: [...added] }, rev = ++sentRev;
-    inOrder(async () => {
-      try {
-        const out = await tool("server_manager_config", { edits: { machines: list } });
-        // A draft the module refuses comes back with its problems and no change: drop back to the last draft it accepted (so the
-        // bar's proposal is what is on screen) and say what is wrong. Never claim a refused draft is proposed.
-        if (out && Array.isArray(out.problems) && out.problems.length) {
-          if (rev === sentRev) { rollback(); say(`${out.problems[0].field} ${out.problems[0].message}. The last good draft is what Save carries.`, true); }
-          return;
-        }
-        lastGood = sent;
-        const any = changed;
-        say(`${any ? "Changes are proposed: Save in the bar above applies them." : ""}${hint}`, !any && !!hint);
-      } catch (e) {
-        if (rev === sentRev) rollback();
-        say(e.message, true);
-      }
-    });
+  // Settings edits are not sent from this page: the module's config tool takes no draft, and the servers are saved through the
+  // settings API (servers_machines, writer: owner). Wiring this page to that API is the handoff for the Board's page frames; until
+  // then the page is read-only for settings, and Add, Edit and Remove do not propose anything.
+  function propose() {
+    say("Servers are edited in Settings; this page shows them and runs checks and maintenance.");
   }
   const change = (name, patch, live) => { Object.assign(draft(name), patch); if (!live) soon(redraw); propose(live); };
 
@@ -293,6 +252,13 @@
     finally { checking.delete(name); redraw(); }
   }
 
+  // What a run is bound to: a fresh check of the machine (the package set's hash, the pending reboot and the host key).
+  async function shownBy(name) {
+    const out = await tool("server_manager_check", { name });
+    const c = out && out.checked && out.checked[0];
+    if (!c || !c.fingerprint || !c.plan) throw new Error(`${name}: the check did not read the machine (${(c && (c.detail || c.state)) || "no answer"}), so nothing was asked for.`);
+    return c;
+  }
   // Install now: asks for one patch run on this machine, security only or full. The owner approves it before it runs, and the SSH service
   // runs only its fixed steps. Nothing is installed from this frame.
   async function patchNow(name, mode) {
@@ -300,7 +266,9 @@
     if (acting.has(key)) return;
     acting.add(key); redraw();
     try {
-      const out = await tool("maintenance_run", { machine: name, action: "patch", mode });
+      // The run names what a fresh check showed: the exact set's hash and the host key. A set that moves before it runs is refused.
+      const seen = await shownBy(name);
+      const out = await tool("maintenance_run", { machine: name, action: "patch", mode, hash: seen.plan[mode].hash, fingerprint: seen.fingerprint });
       say(out && out.text ? out.text.split("\n")[0] : `${name}: the ${mode} patch was asked for.`, !(out && out.ok));
       await refreshStatus();
     } catch (e) { say(e.message, true); }
@@ -312,7 +280,9 @@
     if (acting.has(key)) return;
     acting.add(key); redraw();
     try {
-      const out = await tool("maintenance_run", { machine: name, action: "reboot" });
+      const seen = await shownBy(name);
+      if (!seen.reboot || !seen.reboot.pending_id) throw new Error(`${name}: no reboot is pending, so there is nothing to reboot.`);
+      const out = await tool("maintenance_run", { machine: name, action: "reboot", pending_id: seen.reboot.pending_id, fingerprint: seen.fingerprint });
       say(out && out.text ? out.text.split("\n")[0] : `${name}: the reboot was asked for.`, !(out && out.ok));
     } catch (e) { say(e.message, true); }
     finally { acting.delete(key); redraw(); }
@@ -375,7 +345,6 @@
       let status = { servers: [] };
       try { status = await tool("server_manager_status", {}); } catch { /* the config still draws; a status read that fails says so below */ }
       stateOf = Object.fromEntries((status.servers ?? []).map((s) => [s.name, s]));
-      $("addbtn").disabled = false;
       drafts = {}; added = []; lastGood = { drafts: {}, removing: new Set(), added: [] }; removing = new Set(); proposedBefore = false; draw();
       if (saved.length) say(`One saved server has a problem and isn't listed: ${saved[0].field} ${saved[0].message}. Fix it in the instance settings, or remove it there; this page won't drop it.`, true);
     } catch (e) { say(e.message, true); }

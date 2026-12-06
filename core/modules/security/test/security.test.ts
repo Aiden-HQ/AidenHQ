@@ -47,11 +47,13 @@ test("a scan files one fix task per new finding", async () => {
   const page = await mirrored(h);
   expect(page.done).toBe(true);
   expect(page.items.map((i) => i.row.finding_id).sort()).toEqual(["f1", "f2", "f3"]);
-  const effects = (await op(h, "subscriber:security.on_finding", { events: page.items.map((i) => announced(i.row)) })) as Record<string, unknown>[];
+  const batch = page.items.map((i) => announced(i.row));
+  const effects = (await op(h, "subscriber:security.on_finding", { events: batch })) as Record<string, unknown>[];
   // The medium finding waits for the weekly summary; each of the others gets one task, marked by its finding.
   expect(effects.map((e) => e.markers)).toEqual([["finding:f1"], ["finding:f2"]]);
   expect(effects[0]).toMatchObject({ kind: "create_task", agent: "security-watch", title: expect.stringContaining("CVE-2026-0001") });
-  // A changed row, a repeat scan or a re-delivered batch files nothing twice.
+  // A batch delivered again returns the same effects; a changed row or a repeat scan under new positions files nothing twice.
+  expect(await op(h, "subscriber:security.on_finding", { events: batch })).toEqual(effects);
   expect(await op(h, "subscriber:security.on_finding", { events: page.items.map((i) => announced(i.row)) })).toEqual([]);
   // A resolved finding and a reviewed false positive are no work.
   const gone = announced({ ...finding({ finding_id: "f9" }), present: false });
@@ -169,7 +171,7 @@ test("security is an official module in the default bundle, with the fix agent t
   expect(bundle.bundle).toContain("security");
 });
 
-test("the App Auditor step collects a finished audit, starts at most one new one per step, and audits only the fleet org's repos", async () => {
+test("the App Auditor step collects finished audits, names one repo to start, and audits only the fleet org's repos", async () => {
   h = await securityWorld();
   const pool = h.db.owner.pool;
   await pool.query("set search_path to mod_security");
@@ -177,28 +179,53 @@ test("the App Auditor step collects a finished audit, starts at most one new one
   const { auditStep, auditorRows } = await import("../src/auditor.ts");
   const calls: string[] = [];
   let status = "running";
+  let readable = true;
   const call = async (tool: string, args: Record<string, unknown>): Promise<unknown> => {
-    calls.push(`${tool}:${String(args.git_url ?? args.job_id)}`);
-    if (tool === "start_vibe_audit") return { structuredContent: { job_id: `job-${calls.length}` } };
+    calls.push(`${tool}:${String(args.job_id)}`);
     if (tool === "get_job_status") return { content: [{ type: "text", text: JSON.stringify({ status }) }] };
+    if (!readable) return { isError: true, content: [{ type: "text", text: "try later" }] };
     return { structuredContent: { result: { findings: [{ id: "A1", severity: "P1", title: "Open redirect", component: "login", description: "d", impact: "i", remediation: "r", location: "src/login.ts:4" }, { severity: "P0" }] } } };
   };
   const apps = [{ name: "notes", repo: "fleet/notes" }, { name: "notes-copy", repo: "fleet/notes" }, { name: "crm", repo: "fleet/crm" }, { name: "theirs", repo: "other/app" }];
   const t0 = new Date("2026-12-06T10:00:00Z");
-  // First step: one job starts (the cap), for the first repo only; another org's repo is never sent.
-  expect((await auditStep(q, call, { apps, org: "fleet", now: t0 })).started).toEqual(["fleet/notes"]);
-  expect(calls).toEqual(["start_vibe_audit:https://github.com/fleet/notes"]);
-  // notes is still running (nothing collected); the next repo gets its one new job.
-  expect(await auditStep(q, call, { apps, org: "fleet", now: t0 })).toMatchObject({ collected: [], started: ["fleet/crm"] });
-  // Both complete: their findings land as app-auditor rows, and neither is started again within the week.
+  const step = () => auditStep(q, call, { apps, org: "fleet", now: t0 });
+  // Never audited: one repo is due (the cap), the first; another org's repo is never named, and the module starts nothing itself.
+  expect(await step()).toMatchObject({ due: ["fleet/notes"], collected: [] });
+  expect(calls).toEqual([]);
+  // The agent started it and recorded the job. While it runs, the next repo is due.
+  await q("insert into auditor (repo, job) values ('fleet/notes', 'job-1')");
+  expect(await step()).toMatchObject({ due: ["fleet/crm"], collected: [] });
+  await q("insert into auditor (repo, job) values ('fleet/crm', 'job-2')");
+  // Completed, but the findings cannot be read: the job stays pending and nothing is lost.
   status = "completed";
-  const done = await auditStep(q, call, { apps, org: "fleet", now: t0 });
-  expect(done).toMatchObject({ collected: ["fleet/notes", "fleet/crm"], written: 2, started: [] });
+  readable = false;
+  const held = await step();
+  expect(held.collected).toEqual([]);
+  expect(held.notes.length).toBe(2);
+  expect(await rows(h, "select repo, job from mod_security.auditor order by repo")).toEqual([{ repo: "fleet/crm", job: "job-2" }, { repo: "fleet/notes", job: "job-1" }]);
+  // Readable: both are collected as app-auditor rows, and neither is due again within the week.
+  readable = true;
+  expect(await step()).toMatchObject({ collected: ["fleet/notes", "fleet/crm"], written: 2, due: [] });
   expect(await rows(h, "select target, tool, severity, vuln_id, version from mod_security.findings order by target")).toEqual([
     { target: "app:crm", tool: "app-auditor", severity: "high", vuln_id: "app-auditor:A1", version: "" },
     { target: "app:notes", tool: "app-auditor", severity: "high", vuln_id: "app-auditor:A1", version: "" },
   ]);
-  // Audited within the week: no new job for notes.
-  expect(calls.filter((c) => c.includes("fleet/notes")).length).toBe(1);
   expect(auditorRows("x", [{ id: "Z", severity: "P9" }])[0]?.severity).toBe("unknown");
+  // The agent's own record of a started job.
+  expect(await tool(h, "security_audit_started", { repo: "fleet/new", job_id: "j9" }, "security-watch")).toEqual({ ok: { repo: "fleet/new" } });
+  expect(await tool(h, "security_audit_started", { repo: "not a repo", job_id: "j9" }, "security-watch")).toEqual({ error: expect.stringContaining("owner/name") });
+});
+
+test("a stale inventory resolves only present rows, and never revives a row settled out of scope", async () => {
+  h = await securityWorld();
+  const STALE = new Date(Date.now() - 5 * 86_400_000).toISOString();
+  await tool(h, "security_record_scan", { result: result([finding(), finding({ package: "zlib", vuln_id: "CVE-2026-0002", finding_id: "f2" })]) });
+  // An out-of-scope settlement (the target was left out on purpose), then a stale clean scan of it that reports nothing.
+  await tool(h, "security_record_scan", { result: { finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:aidenhq/board:local", outOfScope: "product: fixes arrive by upgrading" }], zerowire: [] } });
+  await tool(h, "security_record_scan", { result: { finishedAt: STALE, imagesComplete: true, targets: [{ target: "image:aidenhq/board:local", findings: [] }], zerowire: [] } });
+  const got = await rows(h, "select present, out_of_scope_reason is not null as scoped from mod_security.findings order by finding_id");
+  expect(got).toEqual([{ present: false, scoped: true }, { present: false, scoped: true }]);
+  // A fresh clean scan of the same target is proof, and resolves them.
+  await tool(h, "security_record_scan", { result: result([]) });
+  expect((await rows(h, "select out_of_scope_reason is null as resolved from mod_security.findings")).every((r) => r.resolved === true)).toBe(true);
 });

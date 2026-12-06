@@ -44,7 +44,7 @@ export async function upsertFinding(q: Query, f: Finding, o: { tool: string; cur
   return wrote;
 }
 
-async function syncTarget(q: Query, t: { target: string; findings: Finding[] }, now: Date): Promise<number> {
+async function syncTarget(q: Query, t: { target: string; findings: Finding[]; fresh: boolean }, now: Date): Promise<number> {
   let written = 0;
   const existing = new Map((await q("select * from findings where target = $1 and tool = 'grype'", [t.target])).rows.map((r) => [keyOf({ package: String(r.package), version: String(r.version), vuln_id: String(r.vuln_id) }), r]));
   const seen = new Set<string>();
@@ -53,7 +53,8 @@ async function syncTarget(q: Query, t: { target: string; findings: Finding[] }, 
     written += await upsertFinding(q, f, { tool: "grype", cur: existing.get(keyOf(f)), now });
   }
   for (const [k, r] of existing) {
-    if (seen.has(k) || (r.present !== true && r.out_of_scope_reason === null)) continue;
+    // A stale inventory settles only present rows: a row settled out of scope is revived only by a fresh clean scan.
+    if (seen.has(k) || (r.present !== true && (!t.fresh || r.out_of_scope_reason === null))) continue;
     await q("update findings set present=false, resolved_at=$5, resolved_reason=null, out_of_scope_reason=null, seq=nextval('seq') where target=$1 and package=$2 and version=$3 and vuln_id=$4", [r.target, r.package, r.version, r.vuln_id, now]);
     written++;
   }
@@ -99,6 +100,8 @@ export type Recorded = { written: number; failure: string | null; plan: Plan };
 
 /** Settles a pass against what is held, writes it and records the pass; one transaction, so a failed write changes nothing. */
 export async function record(q: Query, result: ScanResult, now: Date): Promise<Recorded> {
+  // One writer at a time, so sequence numbers commit in order and a cursor never skips a row.
+  await q("select pg_advisory_xact_lock(hashtext('security.seq'))");
   const plan = settle(result, await knownRows(q), now.getTime());
   let written = 0;
   for (const t of plan.sync) written += await syncTarget(q, t, now);

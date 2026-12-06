@@ -35,11 +35,16 @@ async function sync(input: unknown, ctx: HostApi) {
   if (!last) return [];
   const want = await desired(ctx);
   return ctx.db.tx(async ({ query }) => {
+    // A position already delivered returns the effects it returned before.
+    const prior = (await query("select effects from deliveries where position = $1", [last.position])).rows[0];
+    if (prior && Array.isArray(prior.effects)) return prior.effects;
     const plan = changes(want.orgs, await recorded(query));
     for (const org of plan.remove) await query("update runners set state = 'removed', changed_at = now() where org = $1", [org]);
     for (const org of plan.request) await query("insert into runners (org, state, requested_at) values ($1, 'requested', now()) on conflict (org) do update set state = 'requested', requested_at = now(), changed_at = now()", [org]);
     // Keyed to the event that caused it, so a re-run of the batch asks for the same registrations.
-    return plan.request.map((org) => ({ position: last.position, kind: "call", connection: GITHUB, tool: TOOL, args: { org, ...(want.group ? { runner_group: want.group } : {}) } }));
+    const effects = plan.request.map((org) => ({ position: last.position, kind: "call", connection: GITHUB, tool: TOOL, args: { org, ...(want.group ? { runner_group: want.group } : {}) } }));
+    await query("insert into deliveries (position, effects) values ($1, $2)", [last.position, JSON.stringify(effects)]);
+    return effects;
   });
 }
 

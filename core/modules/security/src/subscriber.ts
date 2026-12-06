@@ -26,19 +26,36 @@ function taskFor(d: Record<string, unknown>): { title: string; body: string } {
   };
 }
 
+function asEffect(x: Record<string, unknown>): Effect[] {
+  return x.kind === "create_task" && typeof x.position === "string" && typeof x.agent === "string" && typeof x.title === "string" && typeof x.body === "string" && Array.isArray(x.markers)
+    ? [{ position: x.position, kind: "create_task", agent: x.agent, title: x.title, body: x.body, markers: x.markers.filter((m): m is string => typeof m === "string") }]
+    : [];
+}
+
 export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   return ctx.db.tx(async ({ query }) => {
     const out: Effect[] = [];
     for (const e of events) {
+      // A position already delivered returns the effects it returned before (rows and effects commit together).
+      const prior = (await query("select effects from deliveries where position = $1", [e.position])).rows[0];
+      if (prior) {
+        out.push(...(Array.isArray(prior.effects) ? prior.effects.filter(isMap).flatMap((x) => asEffect(x)) : []));
+        continue;
+      }
+      const mine: Effect[] = [];
       const d = isMap(e.body) && isMap(e.body.data) ? e.body.data : {};
       const id = text(d.finding_id);
       // A resolved finding needs no task, and a reviewed false positive is not new work.
-      if (!id || d.present !== true || !URGENT.has(text(d.severity)) || d.verdict === "not-affected") continue;
-      const claimed = await query("insert into filed (finding_id) values ($1) on conflict do nothing returning finding_id", [id]);
-      if (!claimed.rowCount) continue;
-      const t = taskFor(d);
-      out.push({ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`finding:${id}`] });
+      if (id && d.present === true && URGENT.has(text(d.severity)) && d.verdict !== "not-affected") {
+        const claimed = await query("insert into filed (finding_id) values ($1) on conflict do nothing returning finding_id", [id]);
+        if (claimed.rowCount) {
+          const t = taskFor(d);
+          mine.push({ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`finding:${id}`] });
+        }
+      }
+      await query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(mine)]);
+      out.push(...mine);
     }
     return out;
   });

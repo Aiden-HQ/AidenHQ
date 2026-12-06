@@ -12,8 +12,8 @@ afterEach(async () => {
 
 let pos = 100;
 const changed = () => ({ position: String(pos++), source: "core", kind: "settings.changed", actor: { kind: "owner" }, body: { subjects: ["ci_runners"] } });
-async function sync(x: CiWorld) {
-  const r = await x.host.workers.invoke("ci", "subscriber:ci.sync", { events: [changed()] }, 20_000);
+async function sync(x: CiWorld, event = changed()) {
+  const r = await x.host.workers.invoke("ci", "subscriber:ci.sync", { events: [event] }, 20_000);
   if (!("ok" in r)) throw new Error(`subscriber failed: ${r.why}`);
   return Array.isArray(r.value) ? r.value : [];
 }
@@ -30,7 +30,10 @@ test("runner registers for a listed repo and is removed when unlisted", async ()
   expect(await runners(h)).toEqual([]);
 
   h.settings.ci_runners = 2;
-  const first = await sync(h);
+  const delivered = changed();
+  const first = await sync(h, delivered);
+  // The same delivery again (a crash before the checkpoint) returns the same requests.
+  expect(await sync(h, delivered)).toEqual(first);
   expect(first.map((e) => e.args)).toEqual([
     { org: "aidenhq-alpha", runner_group: "aidenhq" },
     { org: "Aiden-HQ", runner_group: "aidenhq" },

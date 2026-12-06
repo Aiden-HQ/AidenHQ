@@ -29,7 +29,9 @@ function service(h: Host, machines: Record<string, unknown>[] = [ONE], withKey =
   };
   // A run is started, then read until it is done.
   const run = async (body: Record<string, unknown>) => {
-    const started = await call("POST", "/runs", { id: `run-${Math.random().toString(36).slice(2, 12)}`, machine: "vm-one", ...body });
+    // The values a check would have shown: the security set's hash, the host key, the pending reboot.
+    const shown = body.action === "patch" ? { hash: listHash(["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4", "tzdata=2024b-1ubuntu1.1"]) } : { pending_id: pendingId(REBOOT_STATE) };
+    const started = await call("POST", "/runs", { id: `run-${Math.random().toString(36).slice(2, 12)}`, machine: "vm-one", fingerprint: PIN, ...shown, ...body });
     assert.ok(started.status === 202 || started.status === 200, JSON.stringify(started.body));
     const id = String(started.body.id);
     for (let i = 0; i < 4000; i++) {
@@ -138,7 +140,7 @@ test("a run is idempotent by its id: asking again returns the record and runs no
   const s = service(h);
   const first = await s.run({ id: "same-run-id-1", action: "patch", mode: "security" });
   const before = h.read().length;
-  const again = await s.call("POST", "/runs", { id: "same-run-id-1", machine: "vm-one", action: "patch", mode: "security" });
+  const again = await s.call("POST", "/runs", { id: "same-run-id-1", machine: "vm-one", action: "patch", mode: "security", hash: listHash(["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4", "tzdata=2024b-1ubuntu1.1"]), fingerprint: PIN });
   assert.equal(again.body.state, "done");
   assert.deepEqual(again.body.outcome, first.outcome);
   assert.equal(h.read().length, before);
@@ -159,6 +161,32 @@ test("a set that moved since the caller read it is refused before anything is in
   assert.equal(out.refused, "stale");
   assert.match(out.text, /package set changed/);
   assert.equal(realInstalls(h).length, 0);
+});
+
+test("a run must name what the check showed: a patch its hash and host key, a reboot its pending id and host key", async () => {
+  const h = fakeHost();
+  const s = service(h);
+  const base = { id: "run-dddddddd", machine: "vm-one" };
+  const hash = listHash(["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4", "tzdata=2024b-1ubuntu1.1"]);
+  for (const body of [
+    { ...base, action: "patch", mode: "security", fingerprint: PIN },
+    { ...base, action: "patch", mode: "security", hash },
+    { ...base, action: "reboot", fingerprint: PIN },
+    { ...base, action: "reboot", pending_id: pendingId(REBOOT_STATE) },
+  ]) assert.equal((await s.call("POST", "/runs", body)).status, 400, JSON.stringify(body));
+  assert.equal(h.read().length, 0, "no host was reached");
+});
+
+test("a scheduled security patch rechecks the quiet window when it runs, and is deferred outside it", async () => {
+  const h = fakeHost();
+  const now = new Date();
+  const at = (plus: number) => { const t = new Date(now.getTime() + plus * 60_000); return `${String(t.getUTCHours()).padStart(2, "0")}:${String(t.getUTCMinutes()).padStart(2, "0")}`; };
+  const s = service(h, [{ ...ONE, quiet_start: at(120), quiet_end: at(180) }]);
+  const out = (await s.run({ action: "patch", mode: "security", windowed: true })).outcome;
+  assert.equal(out.refused, "deferred");
+  assert.equal(realInstalls(h).length, 0);
+  // The owner's own patch (not windowed) is not held to the window.
+  assert.equal((await s.run({ action: "patch", mode: "security" })).outcome.ok, true);
 });
 
 test("a patch that names another host key refuses before anything is installed", async () => {

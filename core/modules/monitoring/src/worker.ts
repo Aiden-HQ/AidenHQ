@@ -84,15 +84,26 @@ async function onAlert(input: unknown, ctx: HostApi) {
   return ctx.db.tx(async ({ query }) => {
     const out: Record<string, unknown>[] = [];
     for (const e of events) {
+      // A position already delivered returns the effects it returned before (rows and effects commit together).
+      const prior = (await query("select effects from deliveries where position = $1", [e.position])).rows[0];
+      if (prior) {
+        out.push(...(Array.isArray(prior.effects) ? prior.effects.filter(isMap) : []));
+        continue;
+      }
+      const mine: Record<string, unknown>[] = [];
       const a = alertOf(e);
       // A suppressed (silenced or inhibited) alert is the owner's own choice to hear nothing.
-      if (!a || a.status !== "firing") continue;
-      const key = alertKey(a);
-      const claimed = await query("insert into filed (alert, critical) values ($1, $2) on conflict (alert) do nothing returning alert", [key, isCritical(a)]);
-      if (!claimed.rowCount) continue;
-      const t = taskFor(a);
-      out.push({ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`alert:${key}`] });
-      if (isCritical(a)) out.push({ position: e.position, kind: "call", connection: "core", tool: "notify", args: { text: noticeFor(a), urgency: "high" } });
+      if (a && a.status === "firing") {
+        const key = alertKey(a);
+        const claimed = await query("insert into filed (alert, critical) values ($1, $2) on conflict (alert) do nothing returning alert", [key, isCritical(a)]);
+        if (claimed.rowCount) {
+          const t = taskFor(a);
+          mine.push({ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`alert:${key}`] });
+          if (isCritical(a)) mine.push({ position: e.position, kind: "call", connection: "core", tool: "notify", args: { text: noticeFor(a), urgency: "high" } });
+        }
+      }
+      await query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(mine)]);
+      out.push(...mine);
     }
     return out;
   });

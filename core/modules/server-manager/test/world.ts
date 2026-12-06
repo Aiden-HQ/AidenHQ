@@ -4,7 +4,9 @@
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { fileVault, type ModuleHost } from "../../../src/modhost/index.ts";
+import { world } from "../../../test/fixture.ts";
+import type { HostWorld } from "../../../test/modhost-world.ts";
 import { createApi } from "../service/src/api.ts";
 import { KeyFiles } from "../service/src/keys.ts";
 import { fakeHost, KEY } from "../service/test/host.ts";
@@ -33,6 +35,27 @@ function root(): string {
     }
   }
   return dir;
+}
+
+// The shared host world with a long attempt lease: a maintenance run is a call that legitimately takes longer than the harness's 30 s.
+async function hostWorld(o: { dirs: { official: string }; livenessMs: number; serviceUrl: () => string }): Promise<HostWorld> {
+  const vaultDir = mkdtempSync(join(tmpdir(), "ahq-vault-"));
+  writeFileSync(join(vaultDir, "agent_token_key"), "k".repeat(48), { mode: 0o600 });
+  writeFileSync(join(vaultDir, "send_auth_key"), "send-auth-key-0123456789-0123456789", { mode: 0o600 });
+  const w = await world({
+    leaseSeconds: 300,
+    modules: {
+      dirs: o.dirs,
+      runDir: mkdtempSync(join(tmpdir(), "ahq-run-")),
+      vault: fileVault(vaultDir),
+      livenessMs: o.livenessMs,
+      serviceUrl: o.serviceUrl,
+      credentials: { headers: async () => undefined },
+    },
+  });
+  const host: ModuleHost | undefined = w.core.modules;
+  if (!host) throw new Error("the module host did not start");
+  return { ...w, host, vault: { dir: vaultDir, vault: fileVault(vaultDir), put: () => undefined }, runDir: "" };
 }
 
 export type Seen = { method: string; path: string; fields: string[] };

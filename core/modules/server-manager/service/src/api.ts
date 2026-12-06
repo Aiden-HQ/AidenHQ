@@ -153,14 +153,19 @@ export function createApi(d: ApiDeps): (method: string, path: string, body: stri
     }
   }
 
-  type RunReq = { id: string; machine: string; action: "patch" | "reboot"; mode?: "security" | "full"; hash?: string; fingerprint?: string; pending_id?: string };
+  /** A patch names the package set and host key it was shown (`hash`, `fingerprint`); a reboot names the pending state and host key (`pending_id`, `fingerprint`). `windowed`: a scheduled security patch, which installs only inside the quiet window. */
+  type RunReq = { id: string; machine: string; action: "patch" | "reboot"; mode?: "security" | "full"; hash?: string; fingerprint: string; pending_id?: string; windowed: boolean };
 
   async function patch(m: Machine, q: RunReq): Promise<RunOutcome> {
     const mode = q.mode ?? "security";
     try {
       return await withConnection(d.transport, targetOf(m), d.keys.keysFor(m.key), async (c, pin) => {
         // A pin that changed since the caller read the host is a different identity: an older approval never patches the host behind a new key.
-        if (q.fingerprint && q.fingerprint !== pin.fingerprint) return hostKeyRefusal("patch", m, q.fingerprint, pin.fingerprint);
+        if (q.fingerprint !== pin.fingerprint) return hostKeyRefusal("patch", m, q.fingerprint, pin.fingerprint);
+        // A scheduled security patch installs only inside the quiet window, judged now and not when it was offered.
+        if (q.windowed && mode === "security" && !inWindow(m.quiet_start, m.quiet_end, new Date(), d.timeZone())) {
+          return { ok: false, action: "patch" as const, machine: m.name, refused: "deferred", fingerprint: pin.fingerprint, text: `${m.name}: outside its quiet window ${m.quiet_start}–${m.quiet_end} (${d.timeZone()}): the security patch is deferred, and nothing on the host was touched.` };
+        }
         const out = await runPatch(c, m, { mode, fingerprint: pin.fingerprint, ...(q.hash ? { hash: q.hash } : {}) });
         const pending = out.ok && out.reboot_needed ? pendingId(await readRebootState(c)) : undefined;
         return {
@@ -183,7 +188,7 @@ export function createApi(d: ApiDeps): (method: string, path: string, body: stri
     const refuse = (refused: string, text: string): RunOutcome => ({ ok: false, action: "reboot", machine: m.name, refused, text: `${m.name}: ${text}` });
     try {
       return await withConnection(d.transport, targetOf(m), d.keys.keysFor(m.key), async (c, pin) => {
-        if (q.fingerprint && q.fingerprint !== pin.fingerprint) return hostKeyRefusal("reboot", m, q.fingerprint, pin.fingerprint);
+        if (q.fingerprint !== pin.fingerprint) return hostKeyRefusal("reboot", m, q.fingerprint, pin.fingerprint);
         // State is read first and the clock sampled after, so the window is judged by a time taken once the reads are done. The final read takes the dpkg lock non-blocking: an active package writer is a refusal.
         let st: Awaited<ReturnType<typeof readRebootState>>;
         try {
@@ -194,9 +199,9 @@ export function createApi(d: ApiDeps): (method: string, path: string, body: stri
         }
         const now = new Date();
         const id = pendingId(st);
-        if (q.pending_id && q.pending_id !== id) return refuse("pending-changed", `this reboot was asked for against another pending state (what the host needs now hashes to ${id.slice(0, 12)}…, the request to ${q.pending_id.slice(0, 12)}…): nothing was rebooted.`);
+        if (q.pending_id !== id) return refuse("pending-changed", `this reboot was asked for against another pending state (what the host needs now hashes to ${id.slice(0, 12)}…, the request to ${(q.pending_id ?? "").slice(0, 12)}…): nothing was rebooted.`);
         // Outside the window nothing on the host is touched: the reboot waits for the next one.
-        if (!inWindow(window.start, window.end, now, zone)) return { ...refuse("deferred", `outside its quiet window ${window.start}–${window.end} (${zone}): the reboot is deferred to the next window, and nothing on the host was touched.`), pending_id: id };
+        if (!inWindow(window.start, window.end, now, zone)) return { ...refuse("deferred", `outside its quiet window ${window.start}–${window.end} (${zone}): the reboot is deferred to the next window, and nothing on the host was touched.`), pending_id: id, fingerprint: pin.fingerprint };
         const r = await rebootAndProve(c, { before: st.boot_id, window, timeZone: zone, at: now });
         if (!r.ok) return refuse(/held the dpkg lock/.test(r.reason) ? "package-manager-busy" : "reboot-not-proven", r.reason);
         return { ok: true, action: "reboot", machine: m.name, fingerprint: pin.fingerprint, text: `${m.name} rebooted inside its quiet window ${window.start}–${window.end}: the boot ID changed from ${st.boot_id.slice(0, 8)}… to ${r.boot_id_after.slice(0, 8)}…, which is the proof.` };
@@ -227,23 +232,28 @@ export function createApi(d: ApiDeps): (method: string, path: string, body: stri
   }
 
   function runRequest(body: Dict): RunReq | Reply {
-    const extra = onlyFields(body, ["id", "machine", "action", "mode", "hash", "fingerprint", "pending_id"]);
+    const extra = onlyFields(body, ["id", "machine", "action", "mode", "hash", "fingerprint", "pending_id", "windowed"]);
     if (extra) return bad(extra);
-    const { id, machine, action, mode, hash, fingerprint, pending_id } = body;
+    const { id, machine, action, mode, hash, fingerprint, pending_id, windowed } = body;
     if (typeof id !== "string" || !RUN_ID.test(id)) return bad("id is 8 to 64 letters, digits, - and _");
     if (typeof machine !== "string" || !NAME.test(machine)) return bad("machine is a machine name");
     if (action !== "patch" && action !== "reboot") return bad("action is patch or reboot");
     if (action === "patch" && mode !== "security" && mode !== "full") return bad("a patch names its mode: security or full");
     if (action === "reboot" && mode !== undefined) return bad("a reboot takes no mode");
+    if (action === "patch" && hash === undefined) return bad("a patch names the package-set hash a check showed");
+    if (action === "reboot" && pending_id === undefined) return bad("a reboot names the pending id a check showed");
+    if (typeof fingerprint !== "string") return bad("a run names the host-key fingerprint a check showed");
+    if (windowed !== undefined && typeof windowed !== "boolean") return bad("windowed is true or false");
+    if (windowed === true && !(action === "patch" && mode === "security")) return bad("only a security patch is windowed");
     if (hash !== undefined && (typeof hash !== "string" || !HASH.test(hash))) return bad("hash is a package-set hash from a check");
     if (hash !== undefined && action !== "patch") return bad("only a patch names a package-set hash");
-    if (fingerprint !== undefined && (typeof fingerprint !== "string" || !FINGERPRINT.test(fingerprint))) return bad("fingerprint is SHA256:<43 characters>");
+    if (!FINGERPRINT.test(fingerprint)) return bad("fingerprint is SHA256:<43 characters>");
     if (pending_id !== undefined && (typeof pending_id !== "string" || !HASH.test(pending_id))) return bad("pending_id is a pending-reboot id from a check");
     if (pending_id !== undefined && action !== "reboot") return bad("only a reboot names a pending id");
     return {
-      id, machine, action,
+      id, machine, action, fingerprint, windowed: windowed === true,
       ...(mode === "security" || mode === "full" ? { mode } : {}),
-      ...(typeof hash === "string" ? { hash } : {}), ...(typeof fingerprint === "string" ? { fingerprint } : {}), ...(typeof pending_id === "string" ? { pending_id } : {}),
+      ...(typeof hash === "string" ? { hash } : {}), ...(typeof pending_id === "string" ? { pending_id } : {}),
     };
   }
 

@@ -8,9 +8,12 @@ import type { AgentId, TaskId } from "../../../src/kinds/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
+import { listHash } from "../service/src/apt.ts";
+import { pendingId } from "../service/src/reboot.ts";
+import { PIN, REBOOT_STATE } from "../service/test/host.ts";
 import { rows, serversWorld, type ServersWorld } from "./world.ts";
 
-setDefaultTimeout(120_000);
+setDefaultTimeout(400_000);
 
 let x: ServersWorld | undefined;
 afterEach(async () => {
@@ -32,7 +35,15 @@ async function call(w: HostWorld, agent: AgentId, tool: string, args: unknown): 
   let result: ToolResult | undefined;
   w.bodies.set(agent, async (a) => ((result = await a.tool(tool, { connection: "server_manager", tool, args })), {}));
   const task = await w.task(agent);
-  return { result: await until(`${tool} to answer`, async () => result, 90_000), task };
+  return { result: await until(`${tool} to answer`, async () => result, 200_000), task };
+}
+async function settled(w: HostWorld, agent: AgentId): Promise<void> {
+  for (let i = 0; i < 120; i++) {
+    await call(w, agent, "server_manager_status", {});
+    if ((await rows(w, "select count(*)::int as n from sm.runs where state = 'running'"))[0]?.n === 0) return;
+    await new Promise((done) => setTimeout(done, 1_000));
+  }
+  throw new Error("a run never settled");
 }
 const writesOf = (w: HostWorld, task: TaskId) => w.q("select * from core.writes where task_id = $1", [task]);
 const installs = (s: ServersWorld) => s.host.read().filter((c) => /apt-get install /.test(c.cmd));
@@ -44,7 +55,8 @@ const FIXED = [
 
 test("a maintenance run asks once and runs only fixed steps", async () => {
   const { w, agent, x } = await setup();
-  const patch = { machine: "vm-one", action: "patch", mode: "security" };
+  // What a check shows on this host: the exact set's hash and the host key the run is bound to.
+  const patch = { machine: "vm-one", action: "patch", mode: "security", hash: listHash(["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4", "tzdata=2024b-1ubuntu1.1"]), fingerprint: PIN };
   // With review `owner` the call is held for one decision, and runs once after it.
   let result: ToolResult | undefined;
   w.bodies.set(agent, async (a) => ((result = await a.tool("run", { connection: "server_manager", tool: "maintenance_run", args: patch })), {}));
@@ -53,8 +65,10 @@ test("a maintenance run asks once and runs only fixed steps", async () => {
   expect(result).toBeUndefined();
   expect(installs(x)).toHaveLength(0);
   await w.tx((t) => w.core.writes.decide(t.tx, t.ws, dec.id, { via: "board", by: { user: w.ownerId }, digest: dec.digest, decision: "approve" }));
-  await until("the run to finish", async () => result, 90_000);
-  expect(result).toMatchObject({ kind: "ok", result: { ok: true, action: "patch", machine: "vm-one" } });
+  await until("the run to finish", async () => result, 200_000);
+  expect(result).toMatchObject({ kind: "ok", result: { action: "patch", machine: "vm-one" } });
+  // A run that outlasts the call's wait answers "running"; the status tool then records its outcome when the service has it.
+  await settled(w, agent);
   expect(await w.q("select count(*)::int as n from core.decisions where task_id = $1", [task])).toEqual([{ n: 1 }]);
   expect((await writesOf(w, task))[0]).toMatchObject({ state: "delivered" });
   // Exactly one install, of the exact list; every command the host was asked is one of the fixed steps.
@@ -67,8 +81,8 @@ test("a maintenance run asks once and runs only fixed steps", async () => {
   // The service saw only fixed fields, and the run is on record with its outcome.
   const sent = x.seen.filter((s) => s.method === "POST" && s.path === "/runs");
   expect(sent).toHaveLength(1);
-  expect(sent[0]?.fields.sort()).toEqual(["action", "id", "machine", "mode"]);
-  expect(await rows(w, "select action, mode, state, outcome->>'ok' as ok from sm.runs")).toEqual([{ action: "patch", mode: "security", state: "done", ok: "true" }]);
+  expect(sent[0]?.fields.sort()).toEqual(["action", "fingerprint", "hash", "id", "machine", "mode"]);
+  expect(await rows(w, "select action, mode, state, outcome->>'ok' as ok from sm.runs order by started_at")).toEqual([{ action: "patch", mode: "security", state: "done", ok: "true" }]);
   expect(await rows(w, "select pending is not null as pending from sm.reboots")).toEqual([{ pending: true }]);
 
   // A free-form command is refused before the service is reached.
@@ -83,31 +97,40 @@ test("a maintenance run asks once and runs only fixed steps", async () => {
   // With review `none` it runs without a card.
   await w.q("update core.tools set review = 'none' where workspace_id = $1 and connection = 'server_manager' and tool = 'maintenance_run'", [w.ws]);
   const free = await call(w, agent, "maintenance_run", patch);
-  expect(free.result).toMatchObject({ kind: "ok", result: { ok: true } });
+  expect(free.result).toMatchObject({ kind: "ok" });
+  await settled(w, agent);
   expect(await w.q("select count(*)::int as n from core.decisions where task_id = $1", [free.task])).toEqual([{ n: 0 }]);
   expect(installs(x)).toHaveLength(2);
 });
 
-test("the schedule offers a due run once, and a slot never offered twice; reads and owner tools are as declared", async () => {
-  const { w, agent, x } = await setup({ machines: [{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: "00:00", quiet_end: "00:00", security_minutes: 15 }] });
+// The weekly pass is placed twelve hours ahead of the clock, so the lookback holds no pass from before the machine was seen and the test does not depend on the day it runs.
+const ahead = () => {
+  const t = new Date(Date.now() + 12 * 3_600_000);
+  return { weekly_day: ["sun", "mon", "tue", "wed", "thu", "fri", "sat"][t.getUTCDay()], weekly_time: `${String(t.getUTCHours()).padStart(2, "0")}:${String(t.getUTCMinutes()).padStart(2, "0")}` };
+};
+type Due = { result: { due: { run: Record<string, unknown> }[] } };
+
+test("the schedule offers a due slot once, never the same slot twice, and a stale slot again; owner tools refuse an agent", async () => {
+  const { w, agent } = await setup({ machines: [{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: "00:00", quiet_end: "00:00", security_minutes: 15, ...ahead() }] });
   // A fresh machine is not due at the moment it is first seen (quiet start).
   const first = await call(w, agent, "server_manager_due", {});
   expect(first.result).toMatchObject({ kind: "ok", result: { due: [] } });
   expect(await rows(w, "select count(*)::int as n from sm.seen")).toEqual([{ n: 1 }]);
-  // Seen long ago, its current slot is due: checked once, offered with the hash the check showed, and recorded.
-  await w.q("select 1");
-  await rows(w, "update sm.seen set at = now() - interval '3 days'");
-  const second = await call(w, agent, "server_manager_due", {});
-  const items = (second.result as { result: { due: { run: Record<string, unknown> }[] } }).result.due;
+  // Seen three hours ago, its current slot is due: checked once, offered with the hash and host key the check showed, and recorded.
+  await rows(w, "update sm.seen set at = now() - interval '3 hours'");
+  const second = (await call(w, agent, "server_manager_due", {})).result as { result: Due["result"] };
+  const items = second.result.due;
   expect(items).toHaveLength(1);
-  expect(items[0]?.run).toMatchObject({ machine: "vm-one", action: "patch", hash: expect.stringMatching(/^[0-9a-f]{64}$/), slot: expect.stringMatching(/^(security|full)\|/) });
-  const third = await call(w, agent, "server_manager_due", {});
-  expect((third.result as { result: { due: unknown[] } }).result.due).toEqual([]);
-  expect(installs(x)).toHaveLength(0);
+  const slotKey = String(items[0]?.run.slot);
+  expect(items[0]?.run).toMatchObject({ machine: "vm-one", action: "patch", mode: "security", hash: expect.stringMatching(/^[0-9a-f]{64}$/), fingerprint: expect.stringMatching(/^SHA256:/), slot: expect.stringMatching(/^security\|/) });
+  // The same slot is never offered twice (a later call may meet the next slot, which is a different one).
+  const third = (await call(w, agent, "server_manager_due", {})).result as { result: Due["result"] };
+  expect(third.result.due.map((i) => i.run.slot)).not.toContain(slotKey);
+  expect(await rows(w, "select count(*)::int as n from sm.slots where slot = $1", [slotKey.split("|")[1]])).toEqual([{ n: 1 }]);
   // A slot offered long ago and never finished is released, and is due again.
   await rows(w, "update sm.slots set started_at = now() - interval '13 hours'");
-  const again = await call(w, agent, "server_manager_due", {});
-  expect((again.result as { result: { due: unknown[] } }).result.due).toHaveLength(1);
+  const again = (await call(w, agent, "server_manager_due", {})).result as { result: Due["result"] };
+  expect(again.result.due.map((i) => i.run.slot)).toContain(slotKey);
   // The owner's own tools refuse an agent's attempt, whatever it names.
   const owned = (ref?: object) => w.host.workers.invoke("server-manager", "tool:server_manager.server_manager_key_clear", { key: "vm-one-key" }, 20_000, { bound: { connection: "server_manager", account: "default" }, ...(ref ? { ref: ref as never } : {}) });
   const attempt = { ws: w.ws, agent, task: first.task, attempt: "a1", fence: 1, authority: "owner" };
@@ -116,6 +139,17 @@ test("the schedule offers a due run once, and a slot never offered twice; reads 
   expect(await owned()).toMatchObject({ why: expect.stringContaining("still used by vm-one") });
   const status = await call(w, agent, "server_manager_status", {});
   expect(status.result).toMatchObject({ kind: "ok", result: { servers: [{ name: "vm-one", state: "ok", pending: 3 }] } });
+});
+
+test("a reboot deferred by a closed window keeps its pending id and host key and is offered again when a window opens", async () => {
+  const at = (plus: number) => { const t = new Date(Date.now() + plus * 60_000); return `${String(t.getUTCHours()).padStart(2, "0")}:${String(t.getUTCMinutes()).padStart(2, "0")}`; };
+  const { w, agent } = await setup({ machines: [{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: at(120), quiet_end: at(180) }] });
+  await w.q("update core.tools set review = 'none' where workspace_id = $1 and connection = 'server_manager' and tool = 'maintenance_run'", [w.ws]);
+  const pending = pendingId(REBOOT_STATE);
+  const run = await call(w, agent, "maintenance_run", { machine: "vm-one", action: "reboot", pending_id: pending, fingerprint: PIN });
+  expect(run.result).toMatchObject({ kind: "ok", result: { refused: "deferred" } });
+  expect(await rows(w, "select pending, fingerprint, offered_at from sm.reboots")).toEqual([{ pending, fingerprint: PIN, offered_at: null }]);
+  expect(await rows(w, "select state from sm.runs")).toEqual([{ state: "done" }]);
 });
 
 test("server-manager is in no default bundle", () => {

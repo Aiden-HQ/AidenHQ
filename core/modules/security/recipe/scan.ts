@@ -2,7 +2,7 @@
 // the module's `security_record_scan` settles. It holds no credential and writes nothing but that file. The inventory
 // itself (syft over the host, each running image and each repo) is the step before it and fills SBOM_DIR.
 //   SBOM_DIR    the batch directory (targets.tsv and one SBOM per target), default /sbom/current
-//   OUT_FILE    where the result goes, default ./result.json
+//   OUT_FILE    where the result goes, default /aidenhq-out/result.json (the launcher collects results from there)
 import { execFile } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { promisify } from "node:util";
@@ -76,7 +76,7 @@ async function main(): Promise<void> {
       const { stdout } = await run("grype", [`sbom:${file}`, "-o", "json", "-q"], { env, timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024 });
       return JSON.parse(stdout);
     };
-    writeFileSync(process.env.OUT_FILE ?? "./result.json", JSON.stringify(await scanBatch(batch, { grype, now: Date.now }, briefings)));
+    writeFileSync(process.env.OUT_FILE ?? "/aidenhq-out/result.json", JSON.stringify(await scanBatch(batch, { grype, now: Date.now }, briefings)));
   } finally {
     batch.close?.();
   }

@@ -43,7 +43,7 @@ export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ fi
   const reason = need(a, "reason", 2000);
   const by = ctx.call.ref?.agent ?? "unknown";
   const r = await ctx.db.query(
-    `update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq') where finding_id=$1`,
+    `with l as (select pg_advisory_xact_lock(hashtext('security.seq'))) update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq') from l where finding_id=$1`,
     [id, verdict, reason, String(by)],
   );
   if (!r.rowCount) throw new Error(`no finding ${id}`);
@@ -66,8 +66,19 @@ export async function securityAppAudit(input: unknown, ctx: HostApi): Promise<St
   if (!Array.isArray(a.apps) || a.apps.length > 200) throw new Error("apps is a list of at most 200 { name, repo }");
   const apps = a.apps.flatMap((x): App[] => (isMap(x) && typeof x.name === "string" && typeof x.repo === "string" ? [{ name: x.name, repo: x.repo }] : []));
   const [url, org] = await Promise.all([ctx.host("settings.get", { key: "app_auditor_url" }), ctx.host("settings.get", { key: "github_fleet_org" })]);
-  if (typeof url !== "string" || !url) return { written: 0, started: [], collected: [], notes: ["the App Auditor address is not set: the pass is off"] };
+  if (typeof url !== "string" || !url) return { written: 0, due: [], collected: [], notes: ["the App Auditor address is not set: the pass is off"] };
   const call: Call = (tool, args) => ctx.tools.call("app_auditor", tool, args);
-  // Not one transaction: a started job is recorded at once, so a failure later in the step never loses its id.
-  return auditStep(ctx.db.query, call, { apps, org: typeof org === "string" ? org : "", now: new Date() });
+  return ctx.db.tx(async ({ query }) => {
+    await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
+    return auditStep(query, call, { apps, org: typeof org === "string" ? org : "", now: new Date() });
+  });
+}
+
+/** The job an agent's `start_vibe_audit` returned for a repo, recorded so the next step collects it. */
+export async function securityAuditStarted(input: unknown, ctx: HostApi): Promise<{ repo: string }> {
+  const a = only(input, ["repo", "job_id"], "security_audit_started");
+  const repo = need(a, "repo", 200);
+  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo)) throw new Error("repo is owner/name");
+  await ctx.db.query("insert into auditor (repo, job) values ($1, $2) on conflict (repo) do update set job = excluded.job", [repo, need(a, "job_id", 200)]);
+  return { repo };
 }

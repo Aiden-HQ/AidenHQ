@@ -8,7 +8,7 @@ export type Known = { target: string; package: string; version: string; vuln_id:
 export type Retire = { target: string; replacement: string | null; reason: string; carried: string[] };
 export type Plan = {
   /** Targets scanned clean: their findings are present, and every other known row of the target is resolved gone. */
-  sync: { target: string; findings: Finding[]; resolveGone: boolean }[];
+  sync: { target: string; findings: Finding[]; fresh: boolean }[];
   retire: Retire[];
   /** A target the pass could not verify: its findings stay present, with the reason in the pass record. */
   unverified: { target: string; why: string }[];
@@ -67,7 +67,7 @@ export function settle(result: ScanResult, known: Known[], nowMs: number): Plan 
     }
     clean.set(t.target, t.findings);
     // A fresh clean scan is proof for every row it does not report, including one an earlier pass settled out of scope; a stale one settles only present rows.
-    plan.sync.push({ target: t.target, findings: t.findings, resolveGone: true });
+    plan.sync.push({ target: t.target, findings: t.findings, fresh });
   }
 
   if (fresh) {

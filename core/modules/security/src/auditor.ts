@@ -2,7 +2,8 @@
 // auditor diffs against its prior audit itself). Its findings are rows of tool `app-auditor` on target `app:<name>`. The
 // connection is `app_auditor`: its address and Cloudflare Access client id are settings and the client secret is the
 // connection's own credential, so this module never holds the token. At most one new job per step (the auditor's cap is 2
-// jobs, shared with people's /audit runs). Only repos of the agents org go to it: its token can read every team's reports.
+// jobs, shared with people's /audit runs); a write is the agent's own call (`start_vibe_audit`, then `security_audit_started`),
+// never this module's. Only repos of the agents org go to it: its token can read every team's reports.
 import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { upsertFinding } from "./record.ts";
@@ -52,15 +53,14 @@ export function auditorRows(app: string, findings: unknown[]): Finding[] {
   });
 }
 
-export type Step = { written: number; started: string[]; collected: string[]; notes: string[] };
+export type Step = { written: number; due: string[]; collected: string[]; notes: string[] };
 
-/** One App Auditor step per app: collect a finished job, else start one when never audited or the last audit is a week old. Apps sharing a repo are audited once, under the first app's name. */
+/** One App Auditor step: collect each finished job, and name the one repo (at most) to start an audit for: never audited, or the last audit a week old. Apps sharing a repo are audited once, under the first app's name. */
 export async function auditStep(q: Query, call: Call, o: { apps: App[]; org: string; now: Date }): Promise<Step> {
   const { apps, org, now } = o;
-  const out: Step = { written: 0, started: [], collected: [], notes: [] };
+  const out: Step = { written: 0, due: [], collected: [], notes: [] };
   const byRepo = new Map<string, App>();
   for (const a of apps) if (agentsOrgRepo(a.repo, org) && !byRepo.has(a.repo)) byRepo.set(a.repo, a);
-  let started = false;
   for (const app of byRepo.values()) {
     const st = (await q("select job, done_at, failed_at from auditor where repo = $1", [app.repo])).rows[0];
     const job = typeof st?.job === "string" ? st.job : null;
@@ -68,8 +68,13 @@ export async function auditStep(q: Query, call: Call, o: { apps: App[]; org: str
       const s = bodyOf(await call("get_job_status", { job_id: job }));
       if (s.status === "completed") {
         const found = bodyOf(await call("get_findings", { job_id: job, min_severity: "P3" }));
+        // A refusal or a malformed answer keeps the job pending: the report is not lost, and the next step asks again.
+        if (!Array.isArray(found.findings)) {
+          out.notes.push(`App Auditor job ${job} for ${app.repo} is completed but its findings could not be read: asking again next step`);
+          continue;
+        }
         // Upserts only: a delta audit may not list what it didn't re-check, so nothing is resolved from here.
-        for (const f of auditorRows(app.name, Array.isArray(found.findings) ? found.findings : [])) {
+        for (const f of auditorRows(app.name, found.findings)) {
           const cur = (await q("select * from findings where target = $1 and package = $2 and version = $3 and vuln_id = $4", [f.target, f.package, f.version, f.vuln_id])).rows[0];
           out.written += await upsertFinding(q, f, { tool: "app-auditor", cur, now });
         }
@@ -82,15 +87,8 @@ export async function auditStep(q: Query, call: Call, o: { apps: App[]; org: str
       continue;
     }
     const last = Math.max(st?.done_at instanceof Date ? st.done_at.getTime() : 0, st?.failed_at instanceof Date ? st.failed_at.getTime() : 0);
-    if (started || now.getTime() - last < WEEK) continue;
-    const j = bodyOf(await call("start_vibe_audit", { git_url: `https://github.com/${app.repo}`, mode: "auto" }));
-    if (!text(j.job_id)) {
-      out.notes.push(`App Auditor start for ${app.repo} returned no job_id`);
-      continue;
-    }
-    started = true;
-    await q("insert into auditor (repo, job) values ($1, $2) on conflict (repo) do update set job = excluded.job", [app.repo, text(j.job_id)]);
-    out.started.push(app.repo);
+    if (out.due.length || now.getTime() - last < WEEK) continue;
+    out.due.push(app.repo);
   }
   return out;
 }

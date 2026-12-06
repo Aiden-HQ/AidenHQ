@@ -1,10 +1,10 @@
 import { defineModule } from "@aidenhq/core-sdk";
 import { sourceOp } from "./source.ts";
 import { onFinding } from "./subscriber.ts";
-import { findingVerdict, recordScan, scanStatus, securityAppAudit, securityReport } from "./tools.ts";
+import { findingVerdict, recordScan, scanStatus, securityAppAudit, securityAuditStarted, securityReport } from "./tools.ts";
 
 export default defineModule({
-  tools: { security: { scan_status: scanStatus, security_record_scan: recordScan, finding_verdict: findingVerdict, security_report: securityReport, security_app_audit: securityAppAudit } },
+  tools: { security: { scan_status: scanStatus, security_record_scan: recordScan, finding_verdict: findingVerdict, security_report: securityReport, security_app_audit: securityAppAudit, security_audit_started: securityAuditStarted } },
   ops: {
     source: sourceOp,
     subscriber: (rest, input, ctx) => {

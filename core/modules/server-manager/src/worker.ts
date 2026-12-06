@@ -15,10 +15,10 @@ const DECLARED = {
     server_manager_check: { description: "Checks one server now, over SSH, and changes nothing: distro, upgradable and security counts with the hash of the set each patch mode would install, whether a reboot is needed and its pending id, disk, running services and the host-key fingerprint. Pass { name } for one machine, or nothing for every enabled machine.", input_schema: obj({ name: NAME }) },
     server_manager_due: { description: "What the schedule says to run now: it checks each machine that is due and returns the maintenance runs to ask for (each item's `run` is the exact maintenance_run input) and notes to tell the owner. Nothing due returns an empty list.", input_schema: obj({}) },
     maintenance_run: {
-      description: "Runs one maintenance step on one server through fixed steps only, never a command: a patch (mode security installs the security updates, full every upgrade; the run installs exactly the set whose `hash` you pass, from a check or from server_manager_due) or a reboot inside the machine's quiet window (bound to the `pending_id` a check or patch named). The owner approves each run. Pass `slot` exactly as server_manager_due gave it.",
+      description: "Runs one maintenance step on one server through fixed steps only, never a command: a patch (mode security installs the security updates, full every upgrade; `hash` is required and names the exact set a check showed, and the run refuses if the host's set moved) or a reboot inside the machine's quiet window (`pending_id` is required and names the pending state a check or patch showed). Every run names the host-key `fingerprint` the check showed. The owner approves each run. Pass `slot` exactly as server_manager_due gave it.",
       input_schema: obj(
         { machine: NAME, action: { enum: ["patch", "reboot"] }, mode: { enum: ["security", "full"] }, hash: HASH, fingerprint: FINGERPRINT, pending_id: HASH, slot: { type: "string", pattern: "^(security|full)\\|\\d{4}-\\d{2}-\\d{2}@\\d{2}:\\d{2}$" } },
-        ["machine", "action"],
+        ["machine", "action", "fingerprint"],
       ),
     },
     server_manager_host_key_reset: { description: "The owner's own action: re-pins a machine's changed SSH host key, only when the host presents the fingerprint the owner was shown. A different key is refused.", input_schema: obj({ machine: NAME, fingerprint: FINGERPRINT }, ["machine", "fingerprint"]) },

@@ -3,6 +3,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 
 type Row = Record<string, unknown>;
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const PAGE = 500;
 
 const FINDING_COLS = {
@@ -55,13 +56,13 @@ export const DECL = {
 };
 
 const iso = (v: unknown): string => (v instanceof Date ? v.toISOString() : new Date(String(v)).toISOString());
-const day = (v: unknown): string | null => (v instanceof Date ? v.toISOString().slice(0, 10) : typeof v === "string" ? v : null);
+const day = (v: unknown): string | null => (v instanceof Date ? v.toISOString().slice(0, 10) : typeof v === "string" ? v.slice(0, 10) : null);
 
 function findingRow(r: Row): Row {
   const out: Row = {};
-  for (const c of Object.keys(FINDING_COLS)) {
+  for (const [c, type] of Object.entries(FINDING_COLS)) {
     const v = r[c];
-    out[c] = v instanceof Date ? (c === "kev_added" ? day(v) : iso(v)) : (v ?? null);
+    out[c] = v === null || v === undefined ? null : type === "timestamptz" ? iso(v) : type === "date" ? day(v) : v;
   }
   return out;
 }
@@ -74,13 +75,19 @@ async function latest(q: HostApi["db"]["query"]): Promise<number> {
 
 /** Rows past `after`, oldest first, from both tables (one sequence orders them). */
 async function since(q: HostApi["db"]["query"], after: number) {
-  const f = (await q(`select *, 'finding' as _t from findings where seq > $1 order by seq limit ${PAGE + 1}`, [after])).rows;
-  const z = (await q(`select *, 'zerowire' as _t from zerowire where seq > $1 order by seq limit ${PAGE + 1}`, [after])).rows;
-  const merged = [...f, ...z].sort((a, b) => Number(a.seq) - Number(b.seq));
-  return { all: merged.slice(0, PAGE), more: merged.length > PAGE };
+  // One statement, so one snapshot: a pass that commits between two reads can never split a page.
+  const { rows } = await q(
+    `select * from (
+       select 'finding' as _t, seq, to_jsonb(f) as j from findings f where seq > $1
+       union all
+       select 'zerowire' as _t, seq, to_jsonb(z) as j from zerowire z where seq > $1
+     ) u order by seq limit ${PAGE + 1}`,
+    [after],
+  );
+  const all = rows.slice(0, PAGE).map((r): Row => ({ ...(isMap(r.j) ? r.j : {}), _t: r._t, seq: r.seq }));
+  return { all, more: rows.length > PAGE };
 }
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Promise<unknown> {
   const op = rest.slice(rest.indexOf(".") + 1);

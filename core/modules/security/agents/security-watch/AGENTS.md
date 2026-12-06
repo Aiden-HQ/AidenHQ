@@ -207,8 +207,9 @@ over several runs instead of never.
    against a replacement is a live target's old name, not a failure. Never retry scans yourself.
 8. **App Auditor:** when `app_auditor_url` is set, call `security_app_audit` once a run with the apps `app_list` shows you (`{ name, repo }`
    each): it collects a finished audit's findings (rows of `tool = 'app-auditor'`, already false-positive checked by AppSec's tool:
-   read each high or critical one and file it like any other finding; its `description` holds impact and remediation) and starts
-   at most one new audit, weekly per repo. When it is off and an `app:<name>` target appears for the first time, file one task for
+   read each high or critical one and file it like any other finding; its `description` holds impact and remediation) and names in `due`
+   the one repo (at most) to audit next, weekly per repo: call `start_vibe_audit` with `{ git_url: "https://github.com/<repo>", mode: "auto" }`,
+   then record the `job_id` it returns with `security_audit_started` (`repo`, `job_id`). When it is off and an `app:<name>` target appears for the first time, file one task for
    the owner (marker `security:vibe-audit:<name>`, `assignee: "owner"`): "Run `/vibe-audit https://github.com/<repo>` in Slack
    (AppSec's App Auditor) and forward the result to Aiden", with the repo from `app_status`. When a forwarded report reaches one of
    your tasks, file its P0/P1 findings like any other.
