@@ -12,8 +12,7 @@ const latch = () => Promise.withResolvers<void>();
 const Said = z.object({ kind: z.literal("comment"), body: z.string() });
 const said = (a: AttemptCtx) => a.inputs.flatMap((n) => (Said.safeParse(n.body).success ? [Said.parse(n.body).body] : []));
 const assigned = (a: AttemptCtx) => a.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success);
-const say = (task: TaskId, body: string, by: Actor = w.owner, authority: "owner" | "external" = "owner") =>
-  w.tx((x) => comment(x, task, { body, by, authority }));
+const say = (task: TaskId, body: string, by: Actor = w.owner) => w.tx((x) => comment(x, task, { body, by }));
 const status = async (task: TaskId) => (await w.q("select status from core.tasks where id = $1", [task]))[0].status;
 const waiting = (task: TaskId) => until("the task waits on its owner", async () => (await status(task)) === "waiting_owner");
 const DAY = 86_400_000;
@@ -58,7 +57,7 @@ test("owner reply resumes the same attempt; nobody else's words do", async () =>
     await waiting(task);
     const before = (await w.pending(a, task)).revision;
     if (intruder) {
-      await say(task, "not you", intruder, intruder.kind === "agent" ? "owner" : "external");
+      await say(task, "not you", intruder);
       await Bun.sleep(150);
       expect([name, await status(task), (await w.pending(a, task)).revision]).toEqual([name, "waiting_owner", String(BigInt(before) + 1n)]);
     }
@@ -120,24 +119,36 @@ test("an unanswered question expires once, for every replay", async () => {
 
 test("a retry starts with the authority a reply lowered", async () => {
   w = await world({ attempts: 1 });
+  const r = await w.agent("r");
   const a = await w.agent("a");
   const seen: string[] = [];
   let failing = true;
+  let child: TaskId | undefined;
+  let needed = false;
+  // The requester answers only from an attempt that external input lowered, so its reply carries external authority.
+  w.bodies.set(r, async (ctx) => {
+    child ??= await ctx.createTask("child", { title: "c", assignee: { agent: a } });
+    needed ||= ctx.inputs.some((n) => z.object({ kind: z.literal("child.needs") }).safeParse(n.body).success);
+    if (needed && ctx.authority === "external") await ctx.comment("answer", "answer", child);
+    return {};
+  });
   w.bodies.set(a, async (ctx) => {
     seen.push(ctx.authority);
     await ctx.ask("q", "?");
     if (failing) throw new Error("boom");
     return {};
   });
-  const task = await w.task(a);
-  await waiting(task);
-  await say(task, "answer", w.owner, "external");
-  await w.settled(task);
+  const parent = await w.task(r);
+  const kid = await until("the child task", async () => child);
+  await waiting(kid);
+  await w.settled(parent, 2);
+  await say(parent, "from outside", external);
+  await w.settled(kid);
   failing = false;
-  await w.tx((x) => retry(x, a, task, w.owner));
+  await w.tx((x) => retry(x, a, kid, w.owner));
   w.clock.offsetMs += 61_000;
   await w.core.pass();
-  await w.settled(task, 2);
+  await w.settled(kid, 2);
   expect([seen[0], seen.at(-1)]).toEqual(["owner", "external"]);
 });
 
@@ -152,7 +163,7 @@ test("input during a suspension stays owed", async () => {
   });
   const task = await w.task(a);
   await waiting(task);
-  await say(task, "meanwhile", external, "external");
+  await say(task, "meanwhile", external);
   await Bun.sleep(150);
   expect((await w.attempts(task)).length).toBe(1);
   await say(task, "answer");

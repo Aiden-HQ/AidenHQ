@@ -121,7 +121,7 @@ describe("shells", () => {
     const before = [(await w.pending(a, task)).revision, (await w.events("comment.added")).length];
     await w
       .tx(async (x) => {
-        await comment(x, task, { body: "rolled back", by: w.owner, authority: "owner" });
+        await comment(x, task, { body: "rolled back", by: w.owner });
         throw new Error("rollback");
       })
       .catch(() => undefined);
@@ -155,7 +155,7 @@ describe("shells", () => {
       seen.push(...ctx.inputs.map((n) => n.body));
       return {};
     });
-    await w.tx((x) => comment(x, task, { body: "fresh", by: w.owner, authority: "owner" }));
+    await w.tx((x) => comment(x, task, { body: "fresh", by: w.owner }));
     await w.settled(task, 4);
     const runs = await w.attempts(task);
     expect(runs.at(-1)?.spawn_key).toBe(`attempt:${a}:${task}:3`);
