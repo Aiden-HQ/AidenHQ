@@ -151,10 +151,11 @@ function folders(dirs: ModuleDirs): { dir: string; tier: Tier }[] {
   ];
 }
 
-const transportStatus = (t: Manifest["connections"] extends Record<string, infer C> | undefined ? C : never): "connected" | "needs_connect" => {
-  if (t.transport.kind === "worker") return "connected";
-  if ((t.transport.kind === "mcp" || t.transport.kind === "http") && t.transport.auth === "none") return "connected";
-  return "needs_connect";
+// A worker connection is served by the module's own code: declared without a worker, it stays visibly unavailable.
+const transportStatus = (m: LoadedModule, t: Connection): { status: "connected" | "needs_connect" | "problem"; problem: string | null } => {
+  if (t.transport.kind === "worker") return m.manifest.worker ? { status: "connected", problem: null } : { status: "problem", problem: `module ${m.name} has no worker yet: these tools are not implemented` };
+  if ((t.transport.kind === "mcp" || t.transport.kind === "http") && t.transport.auth === "none") return { status: "connected", problem: null };
+  return { status: "needs_connect", problem: null };
 };
 
 // One transaction per module revision: every check first (a connection, agent, setting, label or contribution another
@@ -192,15 +193,19 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     await upsertModule(tx, ws, m.name, { tier: m.tier, digest: m.digest, why: null, later: m.later, services: m.manifest.services ?? {} });
     for (const [name, c] of declared) {
       // Ownership is the upsert's own condition, so a racing publisher of the same name loses here, not silently.
-      // A problem the loader set (a refusal, hanging) clears with a good revision; an owner's `disabled` stays.
+      // A problem the loader set (a refusal, hanging) clears with a good revision, and one this revision has replaces
+      // the state; an owner's `disabled` stays.
+      const state = transportStatus(m, c);
       const up = await tx.query(
-        `insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, $4, $5)
+        `insert into core.connections (workspace_id, name, module, transport, status, problem) values ($1, $2, $3, $4, $5, $6)
          on conflict (workspace_id, name) do update set transport = excluded.transport,
-           status = case when core.connections.status = 'problem' then excluded.status else core.connections.status end,
-           problem = case when core.connections.status = 'problem' then null else core.connections.problem end
+           status = case when core.connections.status = 'disabled' then 'disabled'
+             when core.connections.status = 'problem' or excluded.status = 'problem' then excluded.status else core.connections.status end,
+           problem = case when core.connections.status = 'disabled' then core.connections.problem
+             when core.connections.status = 'problem' or excluded.status = 'problem' then excluded.problem else core.connections.problem end
          where core.connections.module = excluded.module
          returning (xmax = 0) as created`,
-        [ws, name, m.name, JSON.stringify(c.transport), transportStatus(c)],
+        [ws, name, m.name, JSON.stringify(c.transport), state.status, state.problem],
       );
       if (!up.rowCount) throw new Taken(name);
       // A connection (re)created here starts ungranted: grants left from a module that gave the name up never carry over.

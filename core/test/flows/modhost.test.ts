@@ -30,6 +30,38 @@ test("one bad manifest never stops the others", async () => {
   expect(await probe(h, [])).toEqual({ ok: true, value: [] });
 }, 30_000);
 
+test("a published revision's code answers once its worker runs it, and code that does not start changes nothing", async () => {
+  h = await hostWorld();
+  const m = h.host.registry.modules.get("probe");
+  if (!m) throw new Error("probe did not load");
+  const peek = async () => {
+    const r = await h?.host.workers.invoke("probe", "tool:probe.peek", { x: 1 }, 10_000, { bound: { connection: "probe", account: "default" } });
+    return r && "ok" in r ? r.value : r;
+  };
+  expect(await peek()).toEqual({ peeked: { x: 1 } });
+  const dir = mkdtempSync(join(tmpdir(), "ahq-rev-"));
+  const write = (name: string, code: string) => (writeFileSync(join(dir, name), code), join(dir, name));
+  // Code that throws while loading: the publish is refused and the running revision keeps answering.
+  const broken = { ...m, digest: "broken", bundle: write("broken.js", 'throw new Error("boom");\n') };
+  expect(await h.host.publish(broken)).toEqual({ refused: expect.stringContaining("boom") });
+  expect(await peek()).toEqual({ peeked: { x: 1 } });
+  // A changed handler answers as soon as its revision is published.
+  const changed = { ...m, digest: "changed", bundle: write("changed.js", "export default { tools: { probe: { peek: () => ({ revision: 2 }) } } };\n") };
+  expect(await h.host.publish(changed)).toEqual({ ok: true });
+  expect(await peek()).toEqual({ revision: 2 });
+}, 60_000);
+
+test("a worker connection declared with no worker stays visibly unavailable", async () => {
+  h = await hostWorld();
+  const m = h.host.registry.modules.get("probe");
+  if (!m) throw new Error("probe did not load");
+  const { worker: _worker, ...manifest } = m.manifest;
+  const { bundle: _bundle, ...rest } = m;
+  expect(await h.host.publish({ ...rest, digest: "declared", manifest })).toEqual({ ok: true });
+  expect(await h.q("select status, problem from core.connections where name = 'probe'")).toEqual([{ status: "problem", problem: expect.stringContaining("not implemented") }]);
+  expect(await probe(h, [])).toEqual({ error: "refused", why: "module probe has no running code" });
+}, 30_000);
+
 const callIdStep = { fn: "db.query", args: { sql: "insert into notes (id, body) values (1, $1)", params: ["call"] } };
 
 test("capabilities are bound to a live call", async () => {

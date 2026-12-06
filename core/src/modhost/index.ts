@@ -177,17 +177,22 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // Each loaded module's skills loaded at its publish, so the whole index builds.
   const skillIndex = () => loadSkills([...registry.modules.values()].map((m) => ({ module: m.name, dir: m.dir })));
   let skills = skillIndex();
-  // Revisions publish one at a time, each against the live revisions, and a published one replaces its predecessor
-  // in the registry and the skill index (a refused one changes nothing). Restarting its worker on the new bundle is
-  // phase 5's `module.changed` handling.
+  // Revisions publish one at a time, each against the live revisions. A revision's code is running in a worker before
+  // its rows commit, and a published one replaces its predecessor in the registry, the worker's routing and the skill
+  // index; a refused one, or one whose code does not start, changes nothing.
   let publishing: Promise<unknown> = Promise.resolve();
   const publish = (m: LoadedModule) => {
-    const run = publishing.then(async () => {
+    const run = publishing.then(async (): Promise<{ ok: true } | { refused: string }> => {
+      const code = await workers.stage(m);
+      if ("refused" in code) return code;
       const r = await publishModule(store, o.ws, m, { ...decl, all: registry.modules, admitted: registry.modules, settled: true });
-      if ("ok" in r) {
-        registry.modules.set(m.name, m);
-        skills = skillIndex();
+      if (!("ok" in r)) {
+        await code.abort();
+        return r;
       }
+      code.commit();
+      registry.modules.set(m.name, m);
+      skills = skillIndex();
       return r;
     });
     publishing = run.catch(() => undefined);
