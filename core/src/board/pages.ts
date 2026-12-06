@@ -44,7 +44,7 @@ export type PagesDeps = {
   modules: SettingsPorts["modules"];
   writes: Pick<Writes, "ownerWrite">;
   secrets: SecretsPort;
-  // Under the listener's 10 s idle timeout, so a hung page answers before the connection is dropped.
+  // How long a page's view and a page's read tool may take; the module host's own tool timeout is 60 s.
   frameMs?: number;
   toolMs?: number;
 };
@@ -90,8 +90,8 @@ const answer = (value: unknown) => {
 /** The page routes: the frame, the page's tool calls and its secret maps, all from the owner's session. */
 export function pageRoutes(d: PagesDeps): AnyRoute[] {
   d.pages.registerOpNamespace?.("page", z.string().regex(PAGE_ID));
-  const frameMs = d.frameMs ?? 8_000;
-  const toolMs = d.toolMs ?? 9_000;
+  const frameMs = d.frameMs ?? 10_000;
+  const toolMs = d.toolMs ?? 60_000;
   const pageOf = (ws: WorkspaceId, id: string) => d.pages.pages(ws).find((p) => p.id === id);
 
   // The host returns a timeout at the deadline; this one holds even if it doesn't, so a hung module never holds a request.
@@ -147,6 +147,8 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
         const r = await invoke(page.module, `tool:${page.connection}.${name}`, ctx.input.arguments, toolMs);
         return "ok" in r ? answer(r.value) : failed(r);
       }
+      // The executor dispatches by connection, so a write must be the page module's own: never another module's tool.
+      if (!d.modules(ctx.ws).some((m) => m.name === page.module && m.writeTools.includes(`${page.connection}.${name}`))) return refuse("not_declared", `${name} isn't a write tool of ${page.module}`);
       // A write is the owner's own action on the write record, keyed by the press, so a retry applies once and has a receipt.
       if (!ctx.input.request) return refuse("needs_request", "a page's write carries the request id of its press");
       if (!ctx.user) return refuse("not_owner", "only the owner's own session calls a page's write");
@@ -224,8 +226,11 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
         // A new entry only for a key the setting names; a clear works for any stored key.
         if (!mapKeys(sm.keys_from, await secretValue(ctx.ws, sm.keys_from)).includes(key)) return refuse("invalid", "that isn't one of the keys this page lists");
       }
-      // The declared shape and the module's own check, before anything is stored; the value is checked as a map holding this entry.
-      const bad = await d.settings.checkSecret(ctx.ws, { module: page.module, name: sm.secret, key, op: entry ? "set" : "clear", ...(entry ? { value: JSON.stringify({ [key]: entry }) } : {}) });
+      // The declared shape and the module's own check, before anything is stored. A shape with fields describes one entry;
+      // a pattern describes the whole map's text, so the entry is checked as a map holding just this key.
+      const fields = d.modules(ctx.ws).find((m) => m.name === page.module)?.secrets[sm.secret]?.shape?.fields;
+      const value = entry && (fields ? entry : JSON.stringify({ [key]: entry }));
+      const bad = await d.settings.checkSecret(ctx.ws, { module: page.module, name: sm.secret, key, op: entry ? "set" : "clear", ...(value ? { value } : {}) });
       if (bad) return bad;
       return d.secrets.put(ctx.ws, page.module, sm.secret, key, entry);
     },

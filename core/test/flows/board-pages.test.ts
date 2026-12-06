@@ -72,7 +72,7 @@ async function setup(o: { frameMs?: number } = {}) {
   await x.addModule(moduleFacts("dep", { settings: { dep_mode: { title: "Mode", default: "a" } } }), true);
   await x.addModule(moduleFacts("other", { settings: { other_mode: { title: "Mode", default: "a" } } }), true);
   await x.addModule(
-    moduleFacts("kit", { requires: ["dep"], validates: true, secrets: { kit_keys: {} }, settings: { kit_mode: { title: "Mode", default: "a" }, kit_hosts: { title: "Hosts", type: "array", entry: "name", default: [] } } }),
+    moduleFacts("kit", { requires: ["dep"], writeTools: ["kit.kit_save", "kit.kit_delete"], validates: true, secrets: { kit_keys: {} }, settings: { kit_mode: { title: "Mode", default: "a" }, kit_hosts: { title: "Hosts", type: "array", entry: "name", default: [] } } }),
     true,
   );
   for (const [tool, access] of [["kit_status", "read"], ["kit_save", "write"], ["kit_delete", "destructive"], ["kit_undeclared", "read"]] as const) await x.tool("kit", tool, access);
@@ -105,8 +105,17 @@ async function setup(o: { frameMs?: number } = {}) {
   const post = (path: string, body: unknown, c = cookie) => at(path, { method: "POST", headers: { cookie: c, origin: base, "content-type": "application/json" }, body: JSON.stringify(body) });
   const get = (path: string, c = cookie) => at(path, { headers: { cookie: c } });
   const writes = () => x.q("select origin, connection, tool, state from core.writes where workspace_id = $1", [x.ws]);
-  return { x, user, host, secrets, at, post, get, writes, executed: () => executed };
+  return { x, user, host, secrets, routes, at, post, get, writes, executed: () => executed };
 }
+
+test("no session, no page route", async () => {
+  const b = await setup();
+  for (const r of b.routes) {
+    const res = await b.at(r.path.replace(":id", "kit").replace(":tool", "kit_status"), { method: r.method, headers: { "content-type": "application/json", origin: "http://x" }, ...(r.method === "GET" ? {} : { body: "{}" }) });
+    expect([r.method, r.path, res.status]).toEqual([r.method, r.path, 401]);
+  }
+  expect(b.host.calls).toEqual([]);
+});
 
 test("frame CSP is exact", async () => {
   const b = await setup();
@@ -142,6 +151,11 @@ test("undeclared tool refused and destructive tool refused", async () => {
   b.host.pages.push(page("core-page", { module: "kit", connection: "core", tools: ["change_settings"] }));
   await b.x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'core', 'change_settings', 'write') on conflict do nothing", [b.x.ws]);
   expect((await (await b.post("/api/pages/core-page/tools/change_settings", { arguments: {}, request: "req-00000001" })).json()).code).toBe("not_declared");
+  // Nor a write of another module's connection, even one its page lists.
+  b.host.pages.push(page("thief", { module: "kit", connection: "other", tools: ["other_send"] }));
+  await b.x.tool("other", "other_send", "write");
+  b.x.facts.find((m) => m.name === "other")?.writeTools.push("other.other_send");
+  expect((await (await b.post("/api/pages/thief/tools/other_send", { arguments: {}, request: "req-00000001" })).json()).code).toBe("not_declared");
   expect(b.host.calls).toEqual([]);
   expect(b.executed()).toBe(0);
   expect(await b.writes()).toEqual([]);
@@ -241,6 +255,16 @@ test("a cleared secret key goes to validate and fails closed", async () => {
   b.x.setValidator(async () => ({ ok: true }));
   expect((await put({ secret: "kit_keys", key: "web-1", values: null })).status).toBe(200);
   expect(b.secrets.puts.at(-1)).toEqual({ key: "web-1", entry: null });
+  expect((await put({ secret: "other_keys", key: "web-1", values: null })).status).toBe(404);
+  // A secret whose shape declares fields is checked entry by entry; the refusal names the field, never the value.
+  await b.x.addModule(moduleFacts("design", { secrets: { logins: { shape: { fields: [{ name: "username", pattern: "^[a-z]+$" }, { name: "password" }] } } }, settings: { design_apps: { title: "Apps", type: "array", entry: "name", default: [{ name: "acme" }] } } }), true);
+  b.host.pages.push(page("design", { secret_maps: [{ secret: "logins", keys_from: "design_apps[].name", fields: [{ name: "username", label: "Username", kind: "text" }, { name: "password", label: "Password", kind: "password" }] }] }));
+  const login = (username: string) => b.post("/api/pages/design/secret-maps", { secret: "logins", key: "acme", values: { username, password: SENTINEL } });
+  const badLogin = await login("Bad User");
+  bodies.push(await badLogin.clone().text());
+  expect([badLogin.status, (await badLogin.json()).errors]).toEqual([422, [{ field: "username", message: "doesn't have the expected format" }]]);
+  expect((await login("ok")).status).toBe(200);
+  expect(b.secrets.puts.at(-1)).toEqual({ key: "acme", entry: { username: "ok", password: SENTINEL } });
   expect(bodies.some((t) => t.includes("SENTINEL"))).toBe(false);
 });
 
