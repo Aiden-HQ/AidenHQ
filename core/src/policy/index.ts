@@ -7,6 +7,7 @@ export {
   closeEnvelope,
   envelopeStepUsd,
   envelopeUsd,
+  isEnvelope,
   modelStep,
   PolicyRefused,
   reconcileSpend,

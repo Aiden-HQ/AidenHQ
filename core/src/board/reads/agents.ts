@@ -45,7 +45,7 @@ function stateOf(r: z.infer<typeof Roster>): RosterAgent["state"] {
 
 export async function roster(tx: Tx, ws: WorkspaceId, only?: string): Promise<RosterAgent[]> {
   const { rows } = await tx.query(`${ROSTER} and ($2::text is null or g.key = $2) order by g.name`, [ws, only ?? null]);
-  const sched = await tx.query("select s.id, s.agent_id, s.task_template->>'title' as title, s.paused, s.next_at from core.schedules s where s.workspace_id = $1 order by s.next_at", [ws]);
+  const sched = await tx.query("select s.id, s.agent_id, s.task_template->>'title' as title, s.paused, s.next_at from core.schedules s where s.workspace_id = $1 and s.cron is not null order by s.next_at", [ws]);
   const schedules = sched.rows.map((s) => z.object({ id: z.string(), agent_id: z.string(), title: z.string().nullable(), paused: z.boolean(), next_at: z.date() }).parse(s));
   return rows.map((x) => {
     const r = Roster.parse(x);

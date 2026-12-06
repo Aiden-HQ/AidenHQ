@@ -268,17 +268,23 @@ test("Run now is idempotent per click", async () => {
 test("a scoped task repeats with its tools, Run now keeps them, a schedule that never runs is refused, and a one-off routine stays off the board", async () => {
   const x = await open();
   const agent = await x.agent("reporter");
-  const scoped = await x.tx((t) => createTask(t, { title: "Scoped report", assignee: { agent }, by: x.owner, authority: "owner", tools: ["chat.read"] }));
+  // Made from an outside sender's words: its runs keep that authority, never the owner's.
+  const scoped = await x.tx((t) => createTask(t, { title: "Scoped report", body: "Report for {{date}}", assignee: { agent }, by: x.owner, authority: "external", tools: ["chat.read"] }));
   expect((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: scoped }, input: { cron: "0 9 31 2 *", tz: "UTC" } })).body).toMatchObject({ code: "invalid" });
   const schedule = z.object({ schedule: z.string() }).parse((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: scoped }, input: { cron: "0 9 * * *", tz: "UTC" } })).body).schedule;
   expect((await x.q("select task_template->'tools' as tools from core.schedules where id = $1", [schedule]))[0]?.tools).toEqual(["chat.read"]);
   const run = z.object({ task: z.string() }).parse((await x.call("POST", "/api/schedules/:id/run", { params: { id: schedule }, input: { request: randomUUID() } })).body).task;
-  expect((await x.q("select tools from core.tasks where id = $1", [run]))[0]?.tools).toEqual(["chat.read"]);
+  const filed = (await x.q("select tools, body, created_authority from core.tasks where id = $1", [run]))[0];
+  expect(filed).toMatchObject({ tools: ["chat.read"], created_authority: "external" });
+  // Run now renders the template as the scheduler does.
+  expect(filed?.body).toMatch(/^Report for \d{4}-\d{2}-\d{2}$/);
   // A routine with only a one-off run has no cron: it isn't a recurring row, and the board still answers.
   await x.q("insert into core.schedules (workspace_id, agent_id, task_template, next_at, after_setup) values ($1, $2, $3, 'infinity', true)", [x.ws, agent, JSON.stringify({ title: "Welcome" })]);
   const board = await x.call("GET", "/api/board");
   expect(board.status).toBe(200);
   expect(z.object({ schedules: z.array(z.object({ id: z.string() })) }).parse(board.body).schedules.map((r) => r.id)).toEqual([schedule]);
+  const roster = z.object({ roster: z.array(z.object({ key: z.string(), schedules: z.array(z.object({ id: z.string() })) })) }).parse((await x.call("GET", "/api/agents")).body).roster;
+  expect(roster.find((r) => r.key === "reporter")?.schedules.map((r) => r.id)).toEqual([schedule]);
 
   // Each schedule field carries its revision, the base a save sends: Pause bumps only `paused`.
   const revsOf = async () => z.object({ schedules: z.array(z.object({ paused: z.boolean(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number() }) })) }).parse((await x.call("GET", "/api/board")).body).schedules[0];
@@ -592,18 +598,24 @@ test("a merge locks both tasks in one order, never the source first", async () =
   const [lo, hi] = [await made("One"), await made("Two")].sort();
   // Another transaction holds the lower task, as an opposite merge would after taking it first.
   const holder = await x.db.owner.pool.connect();
-  await holder.query("begin");
-  await holder.query("select 1 from core.tasks where id = $1 for no key update", [lo]);
-  const merging = x.call("POST", "/api/tasks/:id/merge", { params: { id: hi ?? "" }, input: { into: lo } });
-  await until("the merge waiting on the lower task", async () => ((await x.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%core.tasks%'")).rowCount ?? 0) > 0);
-  // While it waits, it holds nothing on the higher task, so the opposite merge can take both in turn.
   const probe = await x.db.owner.pool.connect();
-  await probe.query("begin");
-  const free = await probe.query("select 1 from core.tasks where id = $1 for no key update nowait", [hi]).then(() => true, () => false);
-  await probe.query("rollback");
-  probe.release();
-  await holder.query("rollback");
-  holder.release();
+  let merging: ReturnType<typeof x.call> | undefined;
+  let free = false;
+  // Both clients go back to the pool whatever fails, so a failed wait never leaves the merge blocked or teardown hung.
+  try {
+    await holder.query("begin");
+    await holder.query("select 1 from core.tasks where id = $1 for no key update", [lo]);
+    merging = x.call("POST", "/api/tasks/:id/merge", { params: { id: hi ?? "" }, input: { into: lo } });
+    await until("the merge waiting on the lower task", async () => ((await x.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%core.tasks%'")).rowCount ?? 0) > 0);
+    // While it waits, it holds nothing on the higher task, so the opposite merge can take both in turn.
+    await probe.query("begin");
+    free = await probe.query("select 1 from core.tasks where id = $1 for no key update nowait", [hi]).then(() => true, () => false);
+  } finally {
+    await probe.query("rollback").catch(() => undefined);
+    probe.release();
+    await holder.query("rollback").catch(() => undefined);
+    holder.release();
+  }
   expect(await merging).toMatchObject({ status: 200 });
   expect(free).toBe(true);
 });

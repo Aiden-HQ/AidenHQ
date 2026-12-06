@@ -3,7 +3,7 @@ import { z } from "zod";
 import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
-import { assign, attach, authorityFor, close, comment, createTask, markRead, merge, plan, recur, reopen, retry, seen, snooze, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, close, comment, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, snooze, type Plan, type W } from "../work/index.ts";
 import {
   Agents, AgentPage as AgentPageOut, Board, ChatMessage, HomeSeen, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
@@ -334,15 +334,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
           const sid = uuid(ctx.params.id);
-          const { rows } = sid ? await tx.query("select agent_id, task_template from core.schedules where workspace_id = $1 and id = $2", [ctx.ws, sid]) : { rows: [] };
-          // A recipe's routine carries its tools: the run is held to them, as the scheduler's runs are.
-          const s = z.object({ agent_id: AgentId, task_template: z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional() }) }).safeParse(rows[0]);
-          if (!s.success) return notFound("schedule");
-          const key = `run:${sid}:${ctx.input.request}`;
-          const x = w(tx, ctx.ws);
-          const { title, body, tools } = s.data.task_template;
-          const task = await createTask(x, { title, body, ...(tools ? { tools } : {}), assignee: { agent: s.data.agent_id }, by: o.by, authority: await authorityFor(x, o.by), effect: { key, item: key }, input: { key, body: { kind: "run_now" } } });
-          return { task };
+          const task = sid ? await runNow(w(tx, ctx.ws), sid, { request: ctx.input.request, by: o.by }) : undefined;
+          return task ? { task } : notFound("schedule");
         }),
     }),
   ];
@@ -524,7 +517,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       method: "GET",
       path: "/api/costs",
       auth: "session",
-      input: z.object({ days: z.coerce.number().int().min(1).max(90).default(30) }),
+      // The window reaches no further than spend is kept, so a total never silently misses pruned days.
+      input: z.object({ days: z.coerce.number().int().min(1).max(RECORD_DAYS).default(30) }),
       output: CostLedger,
       handle: (ctx) => reading(ctx, (tx, i) => costLedger(tx, ctx.ws, { now: i.now, days: ctx.input.days, limits: i.limits, tz: i.tz })),
     }),

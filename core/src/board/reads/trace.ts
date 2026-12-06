@@ -32,7 +32,7 @@ export async function trace(tx: Tx, ws: WorkspaceId, id: string): Promise<RunTra
   const writes = await tx.query("select id, connection, tool, state from core.writes where workspace_id = $1 and attempt_id = $2 order by created_at", [ws, id]);
   const spend = await tx.query(
     `select s.at, s.step, s.model, s.status, coalesce((s.tokens->>'input')::numeric, 0) as input, coalesce((s.tokens->>'cached')::numeric, 0) as cached, coalesce((s.tokens->>'output')::numeric, 0) as output,
-       case when s.status = 'reserved' then s.reserved_usd else s.cost_usd end as usd from core.spend s where s.workspace_id = $1 and s.attempt_id = $2 order by s.at`,
+       l.usd from core.spend s join core.ledger l on l.workspace_id = s.workspace_id and l.id = s.id where s.workspace_id = $1 and s.attempt_id = $2 order by s.at`,
     [ws, id],
   );
   const ledger = spend.rows.map((x) => {
