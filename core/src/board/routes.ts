@@ -439,7 +439,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           const { rows } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2", [ctx.ws, ctx.params.key ?? ""]);
           if (!rows[0]) return notFound("agent");
           const chat = await chatTask(w(tx, ctx.ws), AgentId.parse(rows[0].id), o.by);
-          const t = chat ? await taskIn(tx, ctx.ws, chat) : undefined;
+          if (!chat) return refuse("agent_off", "this teammate is turned off");
+          const t = await taskIn(tx, ctx.ws, chat);
           return t ? { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by }) } : notFound("chat");
         }),
     }),

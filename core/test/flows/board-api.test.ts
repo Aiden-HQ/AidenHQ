@@ -492,6 +492,11 @@ test("task mutations: create, comment, close, reopen, attach, retry, chat; only 
   const chat = z.object({ task: z.string() }).parse(first.body).task;
   expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "again" } })).body).toMatchObject({ task: chat });
   expect((await x.call("GET", "/api/agents/:key/chats", { params: { key: "helper" } })).body).toMatchObject({ current: chat, earlier: [] });
+  // A turned-off teammate gets no chat.
+  const off = await x.agent("napping");
+  await x.q("update core.agents set enabled = false where id = $1", [off]);
+  expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "napping" }, input: { body: "hi" } })).body).toMatchObject({ code: "agent_off" });
+  expect(await x.q("select chat_task from core.agents where id = $1", [off])).toEqual([{ chat_task: null }]);
 
   // Every mutation is the owner's.
   const member = (await x.q("insert into core.users (workspace_id, email, name, role) values ($1, 'm@x.test', 'M', 'member') returning id", [x.ws]))[0].id;
