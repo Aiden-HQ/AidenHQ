@@ -1,0 +1,59 @@
+// A scriptable fake box for the launcher tests. It reads /aidenhq-out/session.json and runs the `;`-separated steps of its
+// `prompt`: progress, checkpoint, model, connect=host:port,.., listen=port, symlink, sleep=seconds, result. Steps run in order;
+// a prompt without `result` exits without one. The default is `progress;checkpoint;result`.
+import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
+
+const out = "/aidenhq-out";
+const spec = JSON.parse(readFileSync(`${out}/session.json`, "utf8"));
+const base = process.env.AIDENHQ_GATEWAY_URL ?? "";
+
+const tryConnect = (target: string) =>
+  new Promise<boolean>((resolve) => {
+    const [host = "", port = ""] = target.split(":");
+    const s = connect({ host, port: Number(port), timeout: 3000 });
+    s.on("connect", () => (s.destroy(), resolve(true)));
+    s.on("timeout", () => (s.destroy(), resolve(false)));
+    s.on("error", () => resolve(false));
+  });
+
+const steps: Record<string, (arg: string) => Promise<void> | void> = {
+  progress: () => appendFileSync(`${out}/progress.jsonl`, `${JSON.stringify({ at: new Date().toISOString(), step: "hello" })}\n`),
+  checkpoint: () => {
+    mkdirSync(`${out}/checkpoint/1`, { recursive: true });
+    writeFileSync(`${out}/checkpoint/1/manifest.json`, JSON.stringify({ n: 1, at: new Date().toISOString(), head: "0".repeat(40), base: spec.base, dirtyHash: "none" }));
+  },
+  model: async () => {
+    const r = await fetch(`${base}/api/v1/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${process.env.AIDENHQ_SANDBOX_TOKEN}` },
+      body: JSON.stringify({ model: spec.model, input: "hi" }),
+    });
+    writeFileSync(`${out}/model.json`, JSON.stringify({ status: r.status, body: await r.text() }));
+  },
+  connect: async (arg) => {
+    const found: Record<string, boolean> = {};
+    for (const t of arg.split(",")) found[t] = await tryConnect(t);
+    writeFileSync(`${out}/connect.json`, JSON.stringify(found));
+  },
+  listen: (arg) => void createServer((s) => s.end()).listen(Number(arg), "0.0.0.0"),
+  symlink: () => {
+    symlinkSync("/etc/hostname", `${out}/escape-file`);
+    symlinkSync("/etc", `${out}/escape-dir`);
+  },
+  sleep: (arg) => new Promise((r) => setTimeout(r, Number(arg) * 1000)),
+  result: () =>
+    writeFileSync(
+      `${out}/result.json`,
+      JSON.stringify({ exit: "done", base: spec.base, head: null, dirty: false, commits: 0, diffstat: { files: 0, added: 0, removed: 0 }, final: "ok", evidence: [], checkpoint: 1, harnessSession: null, steered: [] }),
+    ),
+};
+
+for (const step of String(spec.prompt || "progress;checkpoint;result").split(";")) {
+  const [name = "", arg = ""] = step.trim().split("=");
+  const run = steps[name];
+  if (!run) throw new Error(`unknown step ${name}`);
+  await run(arg);
+}
+// A listening step keeps the process alive only through a following sleep.
+process.exit(0);

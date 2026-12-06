@@ -11,7 +11,9 @@
     "db": "docker compose -f compose.dev.yaml up -d --wait",
     "dev:board": "bun scripts/dev-board.ts",
     "test:restart": "bun test --timeout 120000 ./test/restart/",
-    "test:sdk": "bun test ./sdk/test/"
+    "test:sdk": "bun test ./sdk/test/",
+    "launcher": "bun launcher/main.ts",
+    "test:sandbox": "bun test --timeout 180000 ./test/sandbox/"
   },
   "dependencies": {
     "@aidenhq/core-sdk": "workspace:*",

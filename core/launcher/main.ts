@@ -1,0 +1,87 @@
+import { spawn } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { z } from "zod";
+import { controlServer } from "./api.ts";
+import { loadConfig, type Config } from "./config.ts";
+import { boxes, docker } from "./docker.ts";
+import { boxServer } from "./forward.ts";
+import { Hint, LABEL, LAUNCHER_HEADER } from "./protocol.ts";
+
+const SWEEP_MS = 5000;
+
+async function runtimeOf(cfg: Config) {
+  if (cfg.runtime) return cfg.runtime;
+  const r = await docker(["info", "--format", "{{json .Runtimes}}"]);
+  if (r.exitCode !== 0) throw new Error(`docker is not reachable: ${r.stderr.trim()}`);
+  return "runsc" in z.record(z.string(), z.unknown()).parse(JSON.parse(r.stdout)) ? "runsc" : "runc";
+}
+
+// Boxes sit on the network computer-net.sh makes (no box-to-box traffic); without it nothing is safe to start.
+async function checkNetwork(cfg: Config) {
+  const r = await docker(["network", "inspect", cfg.network, "-f", "{{json .Options}}"]);
+  const icc = r.exitCode === 0 ? z.record(z.string(), z.string()).parse(JSON.parse(r.stdout))["com.docker.network.bridge.enable_icc"] : undefined;
+  if (icc !== "false") throw new Error(`network ${cfg.network} is missing or has other settings than core/launcher/computer-net.sh makes: run that script`);
+}
+
+// A dying box is a hint to the kernel to look now; a failed POST is dropped, the reconciler's backstop finds the exit.
+function followExits(cfg: Config, stopped: () => boolean) {
+  const Event = z.object({ Actor: z.object({ Attributes: z.record(z.string(), z.string()) }) });
+  const start = () => {
+    const p = spawn("docker", ["events", "--filter", `label=${LABEL.sandbox}`, "--filter", "event=die", "--format", "{{json .}}"], { stdio: ["ignore", "pipe", "ignore"] });
+    createInterface({ input: p.stdout }).on("line", (line) => {
+      const a = Event.safeParse(JSON.parse(line)).data?.Actor.Attributes;
+      const hint = Hint.safeParse({ id: a?.[LABEL.sandbox], gen: Number(a?.[LABEL.gen]), exitCode: a?.exitCode === undefined ? null : Number(a.exitCode) });
+      if (!hint.success) return;
+      fetch(`${cfg.kernelUrl}/sandbox/hint`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${cfg.key}`, [LAUNCHER_HEADER]: cfg.key },
+        body: JSON.stringify(hint.data),
+        signal: AbortSignal.timeout(5000),
+      }).catch(() => undefined);
+    });
+    p.on("close", () => !stopped() && setTimeout(start, 1000));
+    return p;
+  };
+  return start();
+}
+
+// A check or build past its time limit is killed; timedOut is read back from when it finished.
+const sweep = async () => {
+  for (const b of await boxes()) if (b.state === "running" && b.deadline !== null && b.deadline < Date.now()) await docker(["kill", b.name]);
+};
+
+async function main() {
+  const cfg = loadConfig(process.env);
+  const runtime = await runtimeOf(cfg);
+  await checkNetwork(cfg);
+  // Docker's embedded DNS fails under gVisor, so boxes resolve through public resolvers.
+  mkdirSync(cfg.state, { recursive: true });
+  writeFileSync(join(cfg.state, "resolv.conf"), "nameserver 1.1.1.1\nnameserver 8.8.8.8\n");
+  // There is no state to load: the scan only proves Docker answers before anything listens.
+  const found = await boxes();
+
+  const control = controlServer(cfg, runtime), box = boxServer({ kernelUrl: cfg.kernelUrl, key: cfg.key });
+  let done = false;
+  const events = followExits(cfg, () => done);
+  const timer = setInterval(() => void sweep().catch(() => undefined), SWEEP_MS);
+  await Promise.all([
+    new Promise<void>((r) => control.listen(cfg.control.port, cfg.control.host, r)),
+    new Promise<void>((r) => box.listen(cfg.box.port, cfg.box.host, r)),
+  ]);
+  console.log(`launcher: ${found.length} boxes found, runtime ${runtime}, control ${cfg.control.host}:${cfg.control.port}, boxes ${cfg.box.host}:${cfg.box.port}`);
+  const stop = () => {
+    done = true;
+    clearInterval(timer);
+    events.kill();
+    control.close();
+    box.close();
+    control.closeAllConnections();
+    box.closeAllConnections();
+  };
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+}
+
+await main();

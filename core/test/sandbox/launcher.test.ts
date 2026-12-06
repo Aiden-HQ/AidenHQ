@@ -1,0 +1,264 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { type AddressInfo, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { Hint, LAUNCHER_HEADER, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
+import { until } from "../until.ts";
+
+// Real Docker, runc, the fake box (test/sandbox/fake), the launcher as its own process and a stub kernel. Everything this file
+// makes carries the run prefix and is removed at the end. On Linux the launcher runs as on the release topology: a host-network
+// process on the computers network's gateway address behind computer-net.sh. A Docker VM (macOS) has no such host, so there boxes
+// reach the launcher through the VM's host address on a plain network, and the one test that proves the firewall needs Linux.
+const linux = process.platform === "linux";
+const core = join(import.meta.dir, "../..");
+const RUN = `t${Math.random().toString(36).slice(2, 8)}`;
+const KEY = "launcher-key-0123456789-0123456789";
+const IMAGE = `aidenhq-sandbox-fake:${RUN}`;
+const NETWORK = linux ? "aidenhq-computers" : `ahq-test-${RUN}`;
+const GATEWAY = "10.231.2.1";
+
+const boundPort = (a: string | AddressInfo | null) => (a && typeof a === "object" ? a.port : 0);
+const freePort = () =>
+  new Promise<number>((resolve) => {
+    const s = createServer().listen(0, "127.0.0.1", () => {
+      const p = boundPort(s.address());
+      s.close(() => resolve(p));
+    });
+  });
+
+const sh = (cmd: string, args: string[], env: Record<string, string> = {}) => execFileSync(cmd, args, { encoding: "utf8", env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+
+// The stub kernel: what the launcher forwards to. `/sandbox/*` without the launcher's key is refused, as the real listener does.
+function stubKernel() {
+  const seen: { url: string; headers: http.IncomingHttpHeaders; body: string }[] = [];
+  let server: http.Server | undefined;
+  return {
+    seen,
+    start: (port: number) =>
+      new Promise<void>((resolve) => {
+        server = http.createServer(async (req, res) => {
+          let body = "";
+          for await (const c of req) body += c;
+          if (req.headers[LAUNCHER_HEADER] !== KEY) return void res.writeHead(401).end("{}");
+          seen.push({ url: req.url ?? "", headers: req.headers, body });
+          if (req.url === "/sandbox/hint") return void res.writeHead(204).end();
+          res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
+        });
+        server.listen(port, "127.0.0.1", resolve);
+      }),
+    stop: () =>
+      new Promise<void>((resolve) => {
+        server?.closeAllConnections();
+        server ? server.close(() => resolve()) : resolve();
+      }),
+  };
+}
+
+const kernel = stubKernel();
+const state = mkdtempSync(join(tmpdir(), "ahq-launcher-"));
+let kernelPort = 0, controlPort = 0, boxPort = 0, hostIp = "", proc: ReturnType<typeof Bun.spawn> | undefined;
+
+const env = () => ({
+  ...process.env,
+  LAUNCHER_STATE: state,
+  LAUNCHER_KEY_FILE: join(state, "key"),
+  KERNEL_URL: `http://127.0.0.1:${kernelPort}`,
+  LAUNCHER_LISTEN: `127.0.0.1:${controlPort}`,
+  LAUNCHER_NETWORK: NETWORK,
+  SANDBOX_RUNTIME: "runc",
+  ...(linux ? {} : { LAUNCHER_BOX_LISTEN: `0.0.0.0:${boxPort}`, LAUNCHER_BOX_URL: `http://${hostIp}:${boxPort}` }),
+});
+
+const api = (path: string, init: RequestInit = {}) => fetch(`http://127.0.0.1:${controlPort}${path}`, { ...init, headers: { authorization: `Bearer ${KEY}`, ...init.headers } });
+const put = (id: string, body: unknown) => api(`/runs/${id}`, { method: "PUT", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+const runs = async () => RunView.array().parse(await (await api("/runs")).json());
+const view = async (id: string) => (await runs()).find((r) => r.id === id);
+const resultOf = async (id: string) => RunResult.parse(await (await api(`/runs/${id}/result`)).json());
+const file = async (id: string, name: string) => api(`/runs/${id}/files/${name}`);
+
+async function startLauncher() {
+  proc = Bun.spawn(["bun", "launcher/main.ts"], { cwd: core, env: env(), stdout: "ignore", stderr: "inherit" });
+  await until("the launcher's health", async () => (await fetch(`http://127.0.0.1:${controlPort}/health`).catch(() => undefined))?.ok, 30_000);
+}
+
+// SIGKILL leaves the launcher's `docker events` child behind: end it too.
+function killHard() {
+  if (!proc) return;
+  const kids = sh("pgrep", ["-P", String(proc.pid)]).split("\n").filter(Boolean);
+  proc.kill(9);
+  for (const k of kids) process.kill(Number(k), "SIGKILL");
+  proc = undefined;
+}
+
+const iso = () => new Date(Date.now() + 3_600_000).toISOString();
+const session = (id: string, prompt: string, gen = 1) =>
+  PutRun.parse({
+    gen,
+    spec: {
+      kind: "session", image: IMAGE, token: `token-${id}`, limits: { memoryMb: 256, cpus: 1, pids: 256 }, deadlineAt: iso(),
+      sessionJson: {
+        sandbox: id, repo: "o/r", branch: "b", base: "a".repeat(40), also: [], prompt, preamble: "", harness: "codex", model: "m", effort: "high",
+        models: ["m"], skills: [], computer: {}, computerFrom: "b".repeat(40), declared: [], deadlineAt: iso(), kernelUrl: "http://kernel.invalid",
+      },
+    },
+  });
+const check = (command: string[], o: { readOnly: boolean; timeoutMs?: number }) =>
+  PutRun.parse({ gen: 1, spec: { kind: "check", image: IMAGE, command, timeoutMs: o.timeoutMs ?? 60_000, readOnly: o.readOnly } });
+
+const names = () => sh("docker", ["ps", "-a", "--format", "{{.Names}}", "--filter", `name=aidenhq-sbx-${RUN}`]).split("\n").filter(Boolean).sort();
+const exited = (id: string) => until(`${id} to exit`, async () => ((await view(id))?.state === "exited" ? await view(id) : undefined), 60_000);
+const tarOf = (dir: string) => {
+  const tar = join(dir, "..", `${RUN}.tar`);
+  sh("tar", ["-cf", tar, "-C", dir, "."], { COPYFILE_DISABLE: "1" });
+  return Bun.file(tar);
+};
+
+beforeAll(async () => {
+  [kernelPort, controlPort, boxPort] = [await freePort(), await freePort(), await freePort()];
+  writeFileSync(join(state, "key"), KEY);
+  if (linux) sh("sudo", ["-n", "bash", join(core, "launcher/computer-net.sh")]);
+  else sh("docker", ["network", "create", "-o", "com.docker.network.bridge.enable_icc=false", NETWORK]);
+  sh("docker", ["build", "-q", "-t", IMAGE, join(core, "test/sandbox/fake")]);
+  // Boxes resolve through public resolvers, so the VM's host name is dialled by address.
+  if (!linux) hostIp = sh("docker", ["run", "--rm", "--entrypoint", "getent", IMAGE, "hosts", "host.docker.internal"]).split(/\s+/)[0] ?? "";
+  await kernel.start(kernelPort);
+  await startLauncher();
+}, 240_000);
+
+afterAll(async () => {
+  proc?.kill();
+  await kernel.stop();
+  for (const n of names()) sh("docker", ["rm", "-f", "-v", n]);
+  sh("docker", ["rmi", "-f", IMAGE]);
+  if (!linux) sh("docker", ["network", "rm", NETWORK]);
+  rmSync(state, { recursive: true, force: true });
+});
+
+test("put is idempotent per generation", async () => {
+  const a = `${RUN}a`;
+  const first = RunView.parse(await (await put(a, session(a, "sleep=60"))).json());
+  expect(first).toMatchObject({ id: a, gen: 1, state: "running" });
+  expect(await (await put(a, session(a, "sleep=60"))).json()).toEqual(first);
+  expect(names()).toEqual([`aidenhq-sbx-${a}-g1`]);
+  expect((await put(a, session(a, "sleep=60", 2))).status).toBe(200);
+  expect(names()).toEqual([`aidenhq-sbx-${a}-g2`]);
+  const stale = await put(a, session(a, "sleep=60", 1));
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({ error: "stale_gen" });
+  await api(`/runs/${a}?gen=2&purge=1`, { method: "DELETE" });
+  expect(names()).toEqual([]);
+});
+
+test("launcher restart forgets nothing it needs", async () => {
+  const id = `${RUN}b`;
+  await put(id, session(id, "sleep=10;progress;checkpoint;result"));
+  killHard();
+  await startLauncher();
+  expect(await view(id)).toMatchObject({ state: "running", hasResult: false });
+  const done = await exited(id);
+  expect(done).toMatchObject({ exitCode: 0, hasResult: true });
+  const r = await resultOf(id);
+  expect(r.result).toMatchObject({ exit: "done" });
+  expect(r.checkpoint).toMatchObject({ n: 1 });
+  const progress = z.object({ lines: z.array(z.string()), next: z.number() }).parse(await (await api(`/runs/${id}/progress?after=0`)).json());
+  expect(progress).toMatchObject({ next: 1 });
+});
+
+test("exit is hinted and listed", async () => {
+  const hinted = `${RUN}c`, quiet = `${RUN}d`;
+  await put(hinted, session(hinted, "progress;result"));
+  const hint = await until("a hint", async () => kernel.seen.find((s) => s.url === "/sandbox/hint" && s.body.includes(hinted)));
+  expect(Hint.parse(JSON.parse(hint.body))).toEqual({ id: hinted, gen: 1, exitCode: 0 });
+  await kernel.stop();
+  await put(quiet, session(quiet, "result"));
+  expect(await exited(quiet)).toMatchObject({ exitCode: 0, hasResult: true });
+  await kernel.start(kernelPort);
+});
+
+test("forwarder holds through a kernel restart", async () => {
+  const id = `${RUN}e`;
+  await kernel.stop();
+  const before = kernel.seen.length;
+  await put(id, session(id, "model"));
+  await Bun.sleep(20_000);
+  expect(kernel.seen.length).toBe(before);
+  await kernel.start(kernelPort);
+  expect(await exited(id)).toMatchObject({ exitCode: 0 });
+  const calls = kernel.seen.slice(before).filter((s) => s.url === "/sandbox/api/v1/responses");
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.headers.authorization).toBe(`Bearer token-${id}`);
+  expect(await (await file(id, "model.json")).json()).toMatchObject({ status: 200 });
+}, 120_000);
+
+test("files never escape the run folder", async () => {
+  const id = `${RUN}f`;
+  await put(id, session(id, "progress;symlink;result"));
+  await exited(id);
+  writeFileSync(join(state, "runs", id, "secret.txt"), "secret");
+  expect((await file(id, "progress.jsonl")).status).toBe(200);
+  expect((await file(id, "escape-file")).status).toBe(404);
+  expect((await file(id, "escape-dir/hostname")).status).toBe(404);
+  // fetch would normalise `..`: send the raw path.
+  for (const path of ["../secret.txt", "%2e%2e/secret.txt", "..%2fsecret.txt"]) {
+    const status = await new Promise<number>((resolve) => http.get({ host: "127.0.0.1", port: controlPort, path: `/runs/${id}/files/${path}`, headers: { authorization: `Bearer ${KEY}` } }, (r) => (r.resume(), resolve(r.statusCode ?? 0))));
+    expect(status).toBe(404);
+  }
+});
+
+test("only the launcher speaks for boxes", async () => {
+  const id = `${RUN}g`;
+  await put(id, session(id, "model"));
+  await exited(id);
+  const call = kernel.seen.filter((s) => s.url === "/sandbox/api/v1/responses").at(-1);
+  expect(call?.headers[LAUNCHER_HEADER]).toBe(KEY);
+  expect((await fetch(`http://127.0.0.1:${kernelPort}/sandbox/api/v1/responses`, { method: "POST", body: "{}" })).status).toBe(401);
+  // The launcher's control API refuses a caller without its key, too.
+  expect((await fetch(`http://127.0.0.1:${controlPort}/runs`)).status).toBe(401);
+});
+
+test.skipIf(!linux)("boxes reach the launcher and nothing else on the host", async () => {
+  // Needs the host firewall and a host that has the gateway address: Linux only (the Docker VM has neither).
+  const other = `${RUN}h`, probe = `${RUN}i`;
+  const decoy = createServer((s) => s.end()).listen(0, "0.0.0.0");
+  await until("the decoy to listen", async () => decoy.listening || undefined);
+  const decoyPort = boundPort(decoy.address());
+  await put(other, session(other, "listen=9999;sleep=60"));
+  const otherIp = await until("the other box's address", async () => sh("docker", ["inspect", "-f", `{{(index .NetworkSettings.Networks "${NETWORK}").IPAddress}}`, `aidenhq-sbx-${other}-g1`]).trim() || undefined);
+  const targets = [`${GATEWAY}:8200`, `${otherIp}:9999`, `${GATEWAY}:${decoyPort}`, "10.0.0.1:80", "192.168.1.1:80"];
+  await put(probe, session(probe, `model;connect=${targets.join(",")}`));
+  await exited(probe);
+  decoy.close();
+  expect(await (await file(probe, "model.json")).json()).toMatchObject({ status: 200 });
+  expect(await (await file(probe, "connect.json")).json()).toEqual({ [targets[0] ?? ""]: true, [targets[1] ?? ""]: false, [targets[2] ?? ""]: false, [targets[3] ?? ""]: false, [targets[4] ?? ""]: false });
+}, 120_000);
+
+test("a check writes its verdict", async () => {
+  const id = `${RUN}j`;
+  const ctx = mkdtempSync(join(tmpdir(), "ahq-ctx-"));
+  mkdirSync(join(ctx, "ws"));
+  writeFileSync(join(ctx, "ws", "verdict.in"), '{"pass":true}');
+  expect((await api(`/runs/${id}/context`, { method: "PUT", body: tarOf(ctx) })).status).toBe(200);
+  const script = "cp /workspace/verdict.in /aidenhq-out/verdict.json && ! touch /workspace/new";
+  expect((await put(id, check(["sh", "-c", script], { readOnly: true }))).status).toBe(200);
+  expect(await exited(id)).toMatchObject({ exitCode: 0, hasResult: true });
+  const r = await resultOf(id);
+  expect(r.result).toMatchObject({ exitCode: 0, timedOut: false, verdict: { pass: true } });
+  expect(await (await file(id, "verdict.json")).json()).toEqual({ pass: true });
+  rmSync(ctx, { recursive: true, force: true });
+});
+
+test("a check past its time limit is killed, and a context with a link is refused", async () => {
+  const id = `${RUN}k`;
+  await put(id, check(["sleep", "600"], { readOnly: true, timeoutMs: 1000 }));
+  await exited(id);
+  expect((await resultOf(id)).result).toMatchObject({ timedOut: true, exitCode: null });
+  const ctx = mkdtempSync(join(tmpdir(), "ahq-ctx-"));
+  symlinkSync("/etc", join(ctx, "link"));
+  const refused = await api(`/runs/${id}/context`, { method: "PUT", body: tarOf(ctx) });
+  expect(refused.status).toBe(400);
+  rmSync(ctx, { recursive: true, force: true });
+});

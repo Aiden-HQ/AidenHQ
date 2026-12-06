@@ -167,6 +167,10 @@ export const RunResult = z
   .strict();
 export type RunResult = z.infer<typeof RunResult>;
 
+// What the launcher POSTs to the kernel's `/sandbox/hint` when a container dies: a hint to look now, never the record.
+export const Hint = z.object({ id: RunId, gen: z.number().int().positive(), exitCode: z.number().int().nullable() }).strict();
+export type Hint = z.infer<typeof Hint>;
+
 // Header names on the box route: the launcher's key proves the request came through the launcher.
 export const LAUNCHER_HEADER = "x-aidenhq-launcher";
 // Label names: the launcher's only memory.
