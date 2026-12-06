@@ -16,6 +16,8 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   timezone: {
     title: "Timezone",
     doc: "The instance's timezone (schedules and the owner's day).",
+    // It sets the spend day's midnight, so an agent's change is the owner's.
+    writers: ["owner"],
     required: true,
     apply: "host",
   },
