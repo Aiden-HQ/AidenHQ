@@ -3,7 +3,7 @@ import { append } from "../events/index.ts";
 import { AgentId, TaskId, type Actor, type WorkspaceId } from "../kinds/index.ts";
 import { conversationKey, eventSourceId, spawnSettle } from "../sources/index.ts";
 import type { Tx } from "../store/index.ts";
-import { comment } from "../work/index.ts";
+import { comment, enqueue } from "../work/index.ts";
 import { claimState, routeOfLegacy, type SeqMap } from "./decide.ts";
 import { KIND, listed, mapped, upsertMapped } from "./idmap.ts";
 import { legacyTime, openSqlite } from "./legacy.ts";
@@ -139,6 +139,8 @@ const Summons = z.object({
   task: z.string().nullable(),
   reacted: z.number(),
   posted: z.number(),
+  owner: z.number(),
+  author: z.string().nullable(),
   events: z.string().transform((s) => z.array(z.looseObject({ id: z.string(), revision: z.string().optional() })).parse(JSON.parse(s))),
   at: legacyTime,
   entry: z.string().nullable(),
@@ -218,7 +220,7 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
   let summons: z.infer<typeof Summons>[];
   let lines: z.infer<typeof Line>[];
   try {
-    summons = db.rows(Summons, "select id, connection, conv, resource, thread, message, agent, state, task, reacted, posted, events, at, entry, closed_at from summons order by id");
+    summons = db.rows(Summons, "select id, connection, conv, resource, thread, message, agent, state, task, reacted, posted, owner, author, events, at, entry, closed_at from summons order by id");
     lines = db.rows(Line, "select id, connection, conv, owner, author, text, event, at from summon_lines where state = 'pending' order by id");
   } finally {
     db.close();
@@ -249,7 +251,9 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
       const positions: bigint[] = [];
       // Outstanding work recovers a line the log lacks; finished history never recreates an event retention removed.
       for (const e of s.events) {
-        const at = state === "pending" ? await ensureOriginal(tx, ws, s.connection, acct, e, s.at) : await positionOf(tx, ws, s.connection, eventSourceId(acct, Payload.parse(e)));
+        // A refused claim's retained hand-back still needs its original, for the sender it hands back.
+        const copy = state === "released" && (await positionOf(tx, ws, `release:${s.connection}`, eventSourceId(acct, Payload.parse(e)))) !== undefined;
+        const at = state === "pending" || copy ? await ensureOriginal(tx, ws, s.connection, acct, e, s.at) : await positionOf(tx, ws, s.connection, eventSourceId(acct, Payload.parse(e)));
         if (at !== undefined) positions.push(at);
       }
       const agentId = AgentId.parse(agent.rows[0]?.id);
@@ -276,7 +280,7 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
       byConv.set(s.conv, [...(byConv.get(s.conv) ?? []), { id: made.id, task, state: ending, agent: s.agent, key: String(s.id) }]);
       if (ending === "pending" || ending === "filed") open.set(slot, made.id);
       // A superseded pending claim's unsettled lines go to the claim that replaced it, so none is lost with its settle run.
-      if (superseded && final === "pending" && winner) await tx.query("update core.summon_claims set events = (select array_agg(distinct p order by p) from unnest(events || $3::bigint[]) p) where workspace_id = $1 and id = $2 and state = 'pending'", [ws, winner, owed.map(String)]);
+      if (superseded && final === "pending" && winner && owed.length) await tx.query("update core.summon_claims set events = (select array_agg(distinct p order by p) from unnest(events || $3::bigint[]) p) where workspace_id = $1 and id = $2 and state = 'pending'", [ws, winner, owed.map(String)]);
       // The conversation's task by the marker a settle run files under: a claim that already made its task reuses it.
       if (task && (final === "pending" || final === "filed")) await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `summon:${s.connection}:${conversation}:${s.agent}`, task]);
       // Routes: a pending claim's lines are the claim's own, a filed claim's are its task's.
@@ -289,6 +293,11 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
           if (original !== undefined && copy !== undefined)
             await tx.query("insert into core.summon_releases (workspace_id, claim_id, original_position, copy_position) values ($1, $2, $3, $4) on conflict do nothing", [ws, made.id, original.toString(), copy.toString()]);
         }
+      }
+      // The ask is on the task but legacy froze before it was made runnable: wake the assignee once, with no second comment.
+      if (ending === "pending" && landed && task) {
+        const by: Actor = { kind: "connector", connection: s.connection, externalId: s.author ?? "", attestedOwner: s.owner === 1 };
+        await enqueue({ ...work, tx, ws }, { agent: agentId, task: TaskId.parse(task), key: `import:summon-ask:${s.id}`, input: { sender: by, authority: s.owner === 1 ? "owner" : "external", body: { kind: "import.wake", cause: "summons" } } });
       }
       if (ending === "pending") {
         // Once: a re-run finds the claim in the idmap, so no second run is spawned (its key is the claim's).

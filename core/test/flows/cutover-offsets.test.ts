@@ -332,6 +332,7 @@ describe("cutover offsets", () => {
     s.mini.insert(KERNEL, "summon_lines", { id: 1, connection: CONN, conv: "legacy-2", owner: 0, author: "U9", text: "too late", event: JSON.stringify({ id: "m5", connection: CONN, resource: "D2", kind: "message" }), state: "pending", at: Date.now() });
     await tail(s);
     expect((await s.w.q("select events from core.summon_claims where state = 'pending'"))[0].events).toEqual([]);
+    expect((await s.w.q("select 1 from core.pending where task_id = $1", [task])).length).toBe(1);
     expect((await s.w.q("select 1 from core.comments where task_id = $1", [closed])).length).toBe(0);
     expect((await s.w.q("select route from core.event_routes r join events.log l on l.position = r.position where l.source like 'release:%'")).map((r) => r.route)).toEqual(["released"]);
   });
