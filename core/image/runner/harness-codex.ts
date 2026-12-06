@@ -56,15 +56,26 @@ export const codex: Harness = {
         else if (m.method === "item/completed" && m.params?.item?.type === "agentMessage" && m.params.item.text?.trim()) said = m.params.item.text.trim();
       },
     });
+    // Every call is answered, rejected when the app-server exits or breaks its pipe: the runner always reaches result.json.
+    let gone: string | null = null;
+    const lost = (why: string) => {
+      gone ??= why;
+      for (const c of calls.values()) c.no(new Error(why));
+      calls.clear();
+    };
+    proc.child.stdin?.on("error", (e) => lost(`codex app-server pipe: ${e.message}`));
+    proc.child.on("error", (e) => lost(`codex app-server failed to start: ${e.message}`));
+    void proc.exited.then((code) => lost(`codex app-server exited (${code})`));
     const call = (method: string, params: unknown) =>
       new Promise<unknown>((ok, no) => {
+        if (gone) return no(new Error(gone));
         calls.set(++seq, { ok, no });
         proc.child.stdin?.write(`${JSON.stringify({ id: seq, method, params })}\n`);
       });
     let session: string | null = o.resume;
     const end = proc.exited.then((code) => ({ exited: code }));
     try {
-      await Promise.race([call("initialize", { clientInfo: { name: "aidenhq", title: "AidenHQ", version: "1" }, capabilities: { experimentalApi: true } }), end.then(() => Promise.reject(new Error("codex app-server exited")))]);
+      await call("initialize", { clientInfo: { name: "aidenhq", title: "AidenHQ", version: "1" }, capabilities: { experimentalApi: true } });
       proc.child.stdin?.write(`${JSON.stringify({ method: "initialized", params: {} })}\n`);
       const base = { cwd: o.workdir, approvalPolicy: "never", sandbox: "danger-full-access", model: spec.model };
       const started = await call(o.resume ? "thread/resume" : "thread/start", o.resume ? { ...base, threadId: o.resume, excludeTurns: true } : base);

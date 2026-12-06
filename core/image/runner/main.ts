@@ -1,16 +1,17 @@
 // aidenhq-session: the one process a session box runs. It reads session.json, syncs the repo, runs the harness, checkpoints while
 // it works, gathers the declared evidence and writes result.json on every exit path.
 import { spawn } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { SessionResult, SessionSpec } from "../../launcher/protocol.ts";
 import { checkpointer, restore } from "./checkpoint.ts";
 import { gatherEvidence } from "./evidence.ts";
 import { CONTINUE, installSkills, isHarness, loadSession, runHarness, type Harness, type HarnessResult } from "./harness.ts";
 import { claude } from "./harness-claude.ts";
 import { codex } from "./harness-codex.ts";
+import { ensureIdentity, seedHome } from "./home.ts";
 import { git, killGroup, run } from "./proc.ts";
 
 const env = process.env;
@@ -28,6 +29,10 @@ const CKPT_MAX_MS = num(env.AIDENHQ_CHECKPOINT_MAX_MS, 5 * 60_000);
 const READY_MS = num(env.AIDENHQ_SERVICE_READY_MS, 120_000);
 
 class Failed extends Error {}
+
+// The one absolute deadline for the whole session, set once the spec is read.
+let DEADLINE = new Date(0);
+const budget = () => Math.max(1000, DEADLINE.getTime() - Date.now() - 5_000);
 
 // The seam: the image's own adapters, or the module a deployment names (the sandbox tests' fake).
 async function loadHarness(spec: SessionSpec, module: string | undefined): Promise<Harness> {
@@ -64,34 +69,45 @@ async function syncRepo(spec: SessionSpec) {
   const remote = `refs/remotes/kernel/${spec.branch}`;
   const exists = (await run(["git", "rev-parse", "--verify", "-q", remote], { cwd: REPO })).code === 0;
   await git(REPO, ["checkout", "-q", "-f", "-B", spec.branch, exists ? remote : spec.base]);
-  for (const other of spec.also) {
-    const dir = join(WS, "also", other.split("/").pop() ?? other);
-    if (existsSync(dir)) continue;
-    const b = join(OUT, `also-${randomBytes(4).toString("hex")}.bundle`);
-    await download(spec, other, b);
-    await git(WS, ["clone", "-q", b, dir]);
-    await run(["chmod", "-R", "a-w", dir]);
-  }
+  for (const other of spec.also) await syncAlso(spec, other);
 }
 
-// Setup runs when no earlier run left its marker, when a cache_key file differs from the marked commit's, or (with no cache_key)
-// when the marked commit is not HEAD. It comes from spec.computer only, never from the working tree.
+// A read-only copy under /workspace/also/<owner>/<repo>, keyed by the full identity and brought to the requested bundle on reuse.
+async function syncAlso(spec: SessionSpec, other: string) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(other) || other.split("/").includes("..")) throw new Failed(`also: ${other} is not owner/repo`);
+  const dir = join(WS, "also", other);
+  mkdirSync(dir, { recursive: true });
+  await run(["chmod", "-R", "u+w", dir]);
+  const have = existsSync(join(dir, ".git")) ? await git(dir, ["rev-parse", "HEAD"]).catch(() => undefined) : undefined;
+  if (!have) await git(dir, ["init", "-q"]);
+  const file = join(OUT, `also-${createHash("sha1").update(other).digest("hex").slice(0, 8)}.bundle`);
+  await download(spec, other, file, have);
+  await git(dir, ["fetch", "-q", file, "+HEAD:refs/remotes/kernel/HEAD"]);
+  await git(dir, ["checkout", "-q", "-f", "--detach", "refs/remotes/kernel/HEAD"]);
+  await run(["chmod", "-R", "a-w", dir]);
+}
+
+// Setup runs when no earlier run left its marker, when the effective declaration (setup command and cache_key list) is not the
+// marked one, when a cache_key file differs from the marked commit's, or (with no cache_key) when the marked commit is not HEAD. It
+// comes from spec.computer only, never from the working tree. The marker is `<commit> <declaration hash>`.
 async function setup(spec: SessionSpec) {
   const cmd = spec.computer.setup;
   if (!cmd) return;
   const head = await git(REPO, ["rev-parse", "HEAD"]);
-  const marked = existsSync(MARKER) ? readFileSync(MARKER, "utf8").trim() : "";
-  let needed = marked === "";
+  const keys = spec.computer.cache_key;
+  const decl = createHash("sha1").update(JSON.stringify([cmd, keys ?? null])).digest("hex");
+  const [marked = "", markedDecl = ""] = existsSync(MARKER) ? readFileSync(MARKER, "utf8").trim().split(" ") : [];
+  let needed = marked === "" || markedDecl !== decl;
   if (!needed) {
-    const keys = spec.computer.cache_key;
     const same = keys ? (await run(["git", "diff", "--quiet", marked, head, "--", ...keys], { cwd: REPO })).code === 0 : marked === head;
     needed = !same;
   }
-  if (!needed) return progress("setup skipped: its cache key is unchanged");
+  if (!needed) return progress("setup skipped: its declaration and cache key are unchanged");
   progress("setup");
-  const r = await bash(cmd, { cwd: REPO, log: "setup.log" });
+  const r = await bash(cmd, { cwd: REPO, log: "setup.log", timeoutMs: budget() });
+  if (r.timedOut) throw new Failed("setup ran into the session deadline");
   if (r.code !== 0) throw new Failed(`setup failed (exit ${r.code})`);
-  writeFileSync(MARKER, head);
+  writeFileSync(MARKER, `${head} ${decl}`);
 }
 
 async function services(spec: SessionSpec, children: number[]) {
@@ -101,7 +117,7 @@ async function services(spec: SessionSpec, children: number[]) {
     const child = spawn("bash", ["-lc", s.start], { cwd: REPO, detached: true, stdio: ["ignore", "ignore", "ignore"] });
     writeFileSync(log, "");
     if (child.pid) children.push(child.pid);
-    const giveUpAt = Date.now() + READY_MS;
+    const giveUpAt = Date.now() + Math.min(READY_MS, budget());
     for (;;) {
       if ((await bash(s.ready, { cwd: REPO, log: `service-${s.name}.log`, timeoutMs: 10_000 })).code === 0) break;
       if (Date.now() > giveUpAt) throw new Failed(`service ${s.name} not ready`);
@@ -147,6 +163,10 @@ async function main() {
     const why = `session.json: ${e instanceof Error ? e.message : e}`;
     return writeResult({ exit: "harness_failed", base: "", head: null, dirty: false, commits: 0, diffstat: { files: 0, added: 0, removed: 0 }, final: "", evidence: [], checkpoint: 0, harnessSession: null, steered: [], why });
   }
+  env.HOME ??= "/tmp";
+  mkdirSync(env.HOME, { recursive: true });
+  ensureIdentity(env.HOME);
+  seedHome(env.HOME);
   const agent = spec.agent;
   env.AIDENHQ_AGENT_NAME = agent;
   env.GIT_AUTHOR_NAME ??= `AidenHQ ${agent}`;
@@ -158,6 +178,7 @@ async function main() {
   process.on("SIGTERM", () => abort.abort());
   const children: number[] = [];
   const deadline = new Date(spec.deadlineAt);
+  DEADLINE = deadline;
   const margin = Math.min(MARGIN_MS, Math.max(0, deadline.getTime() - Date.now()) / 4);
   let harness: HarnessResult = { exit: "failed", final: "", session: null };
   let why: string | undefined;
@@ -197,10 +218,16 @@ async function main() {
   }
   await ticking;
   const stopped = abort.signal.aborted;
-  try {
-    if (existsSync(join(REPO, ".git"))) await cp.tick({ final: true });
-  } catch (e) {
-    progress(`final checkpoint failed: ${e instanceof Error ? e.message : e}`);
+  // A failed final checkpoint fails the completion unless the latest saved one already holds the final head and dirty hash.
+  if (why === undefined && !stopped && existsSync(join(REPO, ".git"))) {
+    try {
+      await cp.tick({ final: true });
+    } catch (e) {
+      progress(`final checkpoint failed: ${e instanceof Error ? e.message : e}`);
+      if (!(await cp.holdsCurrent().catch(() => false))) why = `the final checkpoint failed: ${e instanceof Error ? e.message : e}`;
+    }
+  } else if (existsSync(join(REPO, ".git"))) {
+    await cp.tick({ final: true }).catch((e) => progress(`final checkpoint failed: ${e instanceof Error ? e.message : e}`));
   }
   const state = await summary(spec.base);
   const evidence = !stopped && why === undefined && state.head && harness.exit !== "failed" ? await gatherEvidence({ spec, repo: REPO, head: state.head, out: OUT, scratch: WS, deadline }) : [];

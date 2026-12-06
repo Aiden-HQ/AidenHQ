@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionResult, SessionSpec } from "../../launcher/protocol.ts";
+import { codex } from "../../image/runner/harness-codex.ts";
 import { until } from "../until.ts";
 
 // The real runner on the fake harness, in real Docker, through plain `docker run` with a host folder at /aidenhq-out and a stub
@@ -61,11 +62,12 @@ beforeAll(() => {
 afterAll(() => {
   for (const c of containers) spawnSync("docker", ["rm", "-f", c]);
   void kernel.stop(true);
+  spawnSync("chmod", ["-R", "u+w", tmp]); // the also repos are read-only
   rmSync(tmp, { recursive: true, force: true });
 });
 
 type Box = { name: string; out: string; ws: string; in: string };
-type Opts = { baseSha?: string; branch?: string; script?: object[]; computer?: object; declared?: string[]; deadlineMs?: number; resumeFrom?: { sandbox: string; checkpoint: number }; box?: Box; env?: Record<string, string> };
+type Opts = { also?: string[]; baseSha?: string; branch?: string; script?: object[]; computer?: object; declared?: string[]; deadlineMs?: number; resumeFrom?: { sandbox: string; checkpoint: number }; box?: Box; env?: Record<string, string> };
 
 let counter = 0;
 function newBox(): Box {
@@ -79,7 +81,7 @@ function newBox(): Box {
 function start(o: Opts): Box {
   const box = o.box ?? newBox();
   const spec = SessionSpec.parse({
-    sandbox: box.name, repo: "acme/demo", branch: o.branch ?? "agent/t1", base: o.baseSha ?? base, also: [],
+    sandbox: box.name, repo: "acme/demo", branch: o.branch ?? "agent/t1", base: o.baseSha ?? base, also: o.also ?? [],
     prompt: `SCRIPT:${JSON.stringify(o.script ?? [])}`, preamble: "", agent: "Engineer", harness: "codex", model: "fake-model", effort: "high", models: ["fake-model"], skills: [],
     computer: o.computer ?? {}, computerFrom: base, declared: o.declared ?? [], deadlineAt: new Date(Date.now() + (o.deadlineMs ?? 120_000)).toISOString(),
     ...(o.resumeFrom ? { resumeFrom: o.resumeFrom } : {}), kernelUrl: `http://host.docker.internal:${kernel.port}`,
@@ -123,6 +125,11 @@ test("evidence is bound to the head", async () => {
   const failing = await run({ computer, declared: ["test"], branch: "agent/t2", script: [{ do: "commit", file: "VERSION", content: "bad\n" }, { do: "write", file: "VERSION", content: "v2\n" }] });
   expect(failing.result.dirty).toBe(true);
   expect(failing.result.evidence[0]).toMatchObject({ at: git(repoOf(failing.box), "rev-parse", "HEAD"), exitCode: 1 });
+
+  // A check that changes the tree it measured is not bound to the head, whatever its exit code.
+  const mutating = await run({ computer: { evidence: { test: "echo changed >> VERSION" } }, declared: ["test"], branch: "agent/t3", script: [{ do: "commit", file: "VERSION", content: "v1\n" }] });
+  expect(mutating.result.evidence[0]).toMatchObject({ exitCode: 1 });
+  expect(mutating.result.evidence[0]?.output).toContain("not bound");
 }, 180_000);
 
 // Waits until the fake has made its changes and a checkpoint has followed them, then kills the container.
@@ -206,6 +213,11 @@ test("setup reruns only when the cache key changed", async () => {
   const changed = await run({ computer, branch: "agent/s3", baseSha: later, box: { ...newBox(), ws: first.box.ws } });
   expect(changed.result.exit).toBe("done");
   expect(count(changed.box)).toBe(2);
+
+  // A changed declaration is not the marked one, whatever the files say.
+  const redeclared = await run({ computer: { ...computer, setup: `${computer.setup} # again` }, branch: "agent/s4", baseSha: later, box: { ...newBox(), ws: first.box.ws } });
+  expect(redeclared.result.exit).toBe("done");
+  expect(count(redeclared.box)).toBe(3);
 }, 240_000);
 
 test("service never ready fails loudly", async () => {
@@ -221,5 +233,54 @@ test("commits carry the trailer and the repo's pre-commit hook runs", async () =
   expect(commits[1].code).not.toBe(0);
   expect(commits[1].out).toContain("BLOCK is not allowed");
   expect(result.commits).toBe(1);
-  expect(git(repoOf(box), "log", "-1", "--format=%B")).toContain("Co-authored-by: AidenHQ agent <noreply@aidenhq.ai>");
+  expect(git(repoOf(box), "log", "-1", "--format=%B")).toContain("Co-authored-by: AidenHQ Engineer <noreply@aidenhq.ai>");
 }, 120_000);
+
+test("a uid with no passwd entry gets a name and the image's package defaults", async () => {
+  const { box, result } = await run({ computer: { setup: 'id -un > /workspace/whoami && cat "$HOME/.npmrc" > /workspace/seeded' } });
+  expect(result.exit).toBe("done");
+  expect(readFileSync(join(box.ws, "whoami"), "utf8").trim()).toBe("aidenhq");
+  expect(readFileSync(join(box.ws, "seeded"), "utf8")).toBe("min-release-age=7\n");
+}, 120_000);
+
+test("also repos live under their full identity and are read-only", async () => {
+  const first = await run({ also: ["acme/demo"] });
+  expect(first.result.exit).toBe("done");
+  expect(readFileSync(join(first.box.ws, "also", "acme", "demo", "VERSION"), "utf8")).toBe("v0\n");
+  const again = await run({ also: ["acme/demo"], branch: "agent/t2", box: { ...newBox(), ws: first.box.ws } });
+  expect(again.result.exit).toBe("done");
+  const refused = await run({ also: ["../escape"] });
+  expect(refused.result.why).toContain("not owner/repo");
+}, 180_000);
+
+test("setup is killed at the session deadline and a result is written", async () => {
+  const { result } = await run({ deadlineMs: 20_000, computer: { setup: "sleep 600" } });
+  expect(result.exit).toBe("harness_failed");
+  expect(result.why).toContain("deadline");
+}, 120_000);
+
+test("the production image's default command is the runner", () => {
+  const lines = readFileSync(join(ROOT, "core/image/Dockerfile"), "utf8").split("\n").filter((l) => /^(CMD|ENTRYPOINT)\b/.test(l));
+  expect(lines.at(-1)).toBe('CMD ["aidenhq-session"]');
+});
+
+test("an app-server that exits fails the turn instead of hanging it", async () => {
+  const bin = join(tmp, "stubbin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "codex"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    const spec = SessionSpec.parse({
+      sandbox: "x", repo: "a/b", branch: "b", base: base, also: [], prompt: "", preamble: "", agent: "Engineer", harness: "codex", model: "m", effort: "high", models: ["m"], skills: [],
+      computer: {}, computerFrom: base, declared: [], deadlineAt: new Date(Date.now() + 60_000).toISOString(), kernelUrl: "http://127.0.0.1:1",
+    });
+    const state = join(tmp, "codex-state");
+    mkdirSync(state);
+    const r = await codex.run(spec, { workdir: tmp, stateDir: state, resume: null, prompt: "go", deadline: new Date(Date.now() + 30_000), token: TOKEN, abort: new AbortController().signal, progress() {}, log() {} });
+    expect(r.exit).toBe("failed");
+    expect(r.final).toContain("exited");
+  } finally {
+    process.env.PATH = path;
+  }
+}, 60_000);

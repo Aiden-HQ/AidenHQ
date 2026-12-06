@@ -9,13 +9,16 @@ RUN npm install -g npm@12.2.3 && npm --version | grep -qx 12.2.3
 FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
 LABEL aidenhq.keep=true
 # glibc >= 2.43-8 (CVE-2026-84243) is a floor: the build fails below it.
+# apt-source: debian sid
 RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 || apt-get upgrade -y libc6 libc-bin; } \
  && for p in libc6 libc-bin libc-gconv-modules-extra; do \
       v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 2.43-8 || { echo "glibc: $p is ${v:-not installed}, need >= 2.43-8" >&2; exit 1; }; \
     done \
  && rm -rf /var/lib/apt/lists/*
 # Every system package in one layer. Floors (naming an installed package upgrades it): openssl 3.6.5-2, krb5 1.22.3-1, ffmpeg 7:9.1.
-# Postgres 18 server binaries (spike S2, assumed) let a repo's computer.yaml start its own database; tmux and ttyd exact.
+# Postgres 18 server binaries (spike S2, assumed) let a repo's computer.yaml start its own database. bubblewrap (the module host's
+# sandbox) and libnss-wrapper (a name for the launcher's uid, which has no passwd entry) are exact, with tmux and ttyd.
+# apt-source: debian sid
 RUN apt-get update && apt-get install -y --no-install-recommends \
       libssl3t64 openssl openssl-provider-legacy libkrb5-3 libgssapi-krb5-2 libkrb5support0 libk5crypto3 \
       ca-certificates curl unzip \
@@ -28,7 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       yq postgresql-client postgresql-18 fd-find tree zip xz-utils \
       python3-yaml python3-pil xxd shellcheck imagemagick \
       build-essential pkg-config libssl-dev python3-pip python3-dev golang-go make gnupg openssh-client \
-      tmux=3.8-1 ttyd=1.7.7-8 \
+      bubblewrap=0.13.1-1 libnss-wrapper=1.1.16-5+b2 tmux=3.8-1 ttyd=1.7.7-8 \
  && for p in libssl3t64 openssl openssl-provider-legacy; do \
       v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 3.6.5-2 || { echo "openssl: $p is ${v:-not installed}, need >= 3.6.5-2" >&2; exit 1; }; \
     done \
@@ -36,7 +39,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 1.22.3-1 || { echo "krb5: $p is ${v:-not installed}, need >= 1.22.3-1" >&2; exit 1; }; \
     done \
  && fv="$(dpkg-query -W -f='${Version}' ffmpeg)" && { dpkg --compare-versions "${fv:-0}" ge 7:9.1 || { echo "ffmpeg: ${fv:-not installed}, need >= 7:9.1" >&2; exit 1; }; } \
- && tmux -V | grep -q 3.8 && ttyd --version | grep -q 1.7.7 && /usr/lib/postgresql/18/bin/postgres --version | grep -q ' 18\.' \
+ && bwrap --version | grep -q 0.13.1 && tmux -V | grep -q 3.8 && ttyd --version | grep -q 1.7.7 && /usr/lib/postgresql/18/bin/postgres --version | grep -q ' 18\.' \
  && rm -rf /var/lib/apt/lists/*
 ENV PATH=/usr/lib/postgresql/18/bin:$PATH
 COPY --from=node /usr/local /usr/local
@@ -84,9 +87,8 @@ RUN case "$(dpkg --print-architecture)" in \
  && chmod +x /tmp/rustup-init && CARGO_HOME=/opt/rust/cargo /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.91.0 && rm /tmp/rustup-init \
  && chmod -R a+rX /opt/rust && /opt/rust/cargo/bin/rustc --version
 ENV PATH=/opt/rust/cargo/bin:$PATH
-# gitleaks 8.30.1, built with the image's Go from the module with its vulnerable dependencies lifted (go.mod beside the legacy
-# image); a check run's secret scan. Non-zero on a finding, zero on a clean tree.
-COPY services/computer/image/gitleaks/go.mod services/computer/image/gitleaks/go.sum /opt/gitleaks/
+# gitleaks 8.30.1, built with the image's Go from the module with its vulnerable dependencies lifted (core/image/gitleaks/go.mod); a check run's secret scan. Non-zero on a finding, zero on a clean tree.
+COPY core/image/gitleaks/go.mod core/image/gitleaks/go.sum /opt/gitleaks/
 RUN cd /opt/gitleaks \
  && GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-mod=readonly GOPATH=/opt/gitleaks/cache GOCACHE=/opt/gitleaks/cache/build go mod download all \
  && GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-mod=readonly GOPATH=/opt/gitleaks/cache GOCACHE=/opt/gitleaks/cache/build go build -trimpath \
@@ -137,8 +139,11 @@ RUN { echo 'case ":$PATH:" in *:/opt/aidenhq/bin:*) ;; *) PATH="/opt/aidenhq/bin
       echo 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$PATH:$HOME/.local/bin:$HOME/.bun/bin:$HOME/go/bin" ;; esac'; } > /etc/profile.d/aidenhq-path.sh
 RUN mkdir -p /opt/aidenhq/bin && for c in chromium google-chrome; do printf '#!/bin/sh\nexec /opt/chrome/chrome --headless=new --disable-dev-shm-usage --disable-gpu "$@"\n' > /opt/aidenhq/bin/$c && chmod 755 /opt/aidenhq/bin/$c; done \
  && printf '#!/bin/sh\nexec node /opt/aidenhq/ui-review/main.ts "$@"\n' > /usr/local/bin/ui-review && chmod 755 /usr/local/bin/ui-review
+# Writable by any uid, and inherited by a fresh named volume: the box runs as the launcher's uid.
+RUN mkdir -p /workspace && chmod 1777 /workspace
 WORKDIR /workspace
 # ---- Lockfile installs (only each manifest, lockfile and bunfig, so a source change re-runs none) ----
+# ui-review stays in the legacy tree: phase 3b ports it with the UI testing module, and this COPY moves then.
 COPY services/computer/image/ui-review/package.json services/computer/image/ui-review/bun.lock services/computer/image/ui-review/bunfig.toml /opt/aidenhq/ui-review/
 RUN cd /opt/aidenhq/ui-review && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm
 # The runner's one dependency, zod: /opt/aidenhq mirrors core/ (image/runner, launcher/protocol.ts), so the runner's imports resolve unchanged.
@@ -146,7 +151,7 @@ COPY core/image/runtime/package.json core/image/runtime/bun.lock core/image/runt
 RUN cd /opt/aidenhq && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm
 # ---- The files that change often ----
 COPY services/computer/image/ui-review /opt/aidenhq/ui-review
-COPY --chmod=755 services/computer/image/bin/sleep services/computer/image/bin/aidenhq-browse /opt/aidenhq/bin/
+COPY --chmod=755 core/image/bin/sleep core/image/bin/aidenhq-browse /opt/aidenhq/bin/
 COPY core/launcher/protocol.ts /opt/aidenhq/launcher/protocol.ts
 COPY core/image/runner /opt/aidenhq/image/runner
 COPY core/image/preamble.md /opt/aidenhq/image/preamble.md
@@ -156,12 +161,12 @@ RUN printf '#!/bin/sh\nexec bun /opt/aidenhq/image/runner/main.ts "$@"\n' > /usr
 # npm, pnpm and bun read their config from HOME (the session's own), so the image keeps them in /etc/aidenhq/home and the launcher's
 # box copies each missing one into HOME; uv and pip read theirs from /etc.
 COPY core/image/gitconfig /etc/gitconfig
-COPY services/computer/image/uv.toml /etc/uv/uv.toml
-COPY services/computer/image/pip.conf /etc/pip.conf
-COPY services/computer/image/home/npmrc /etc/aidenhq/home/.npmrc
-COPY services/computer/image/home/bunfig.toml /etc/aidenhq/home/.bunfig.toml
-COPY services/computer/image/home/pnpm-config.yaml /etc/aidenhq/home/.config/pnpm/config.yaml
-COPY services/computer/image/home/pnpm-rc /etc/aidenhq/home/.config/pnpm/rc
+COPY core/image/uv.toml /etc/uv/uv.toml
+COPY core/image/pip.conf /etc/pip.conf
+COPY core/image/home/npmrc /etc/aidenhq/home/.npmrc
+COPY core/image/home/bunfig.toml /etc/aidenhq/home/.bunfig.toml
+COPY core/image/home/pnpm-config.yaml /etc/aidenhq/home/.config/pnpm/config.yaml
+COPY core/image/home/pnpm-rc /etc/aidenhq/home/.config/pnpm/rc
 RUN chmod -R a+rX /etc/aidenhq /etc/uv /etc/pip.conf /opt/aidenhq
 # The checks, writing nothing: the tools exist and Chrome launches.
 RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sqlite3 curl ffmpeg convert shellcheck xxd node bun pnpm python3 uv go cargo make tmux ttyd gitleaks codex claude agent-browser chromium ui-review initdb; do \
@@ -170,3 +175,5 @@ RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sq
  && node -e 'require("/opt/aidenhq/ui-review/node_modules/playwright-core").chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH }).then((b) => b.close())' \
  && ui-review --help >/dev/null
 RUN rm -rf /tmp/* /root/.cache
+# The launcher passes no command: the runner is the default.
+CMD ["aidenhq-session"]

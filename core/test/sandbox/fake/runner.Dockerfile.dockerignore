@@ -8,3 +8,4 @@
 !core/image/gitconfig
 !core/image/hooks
 !core/test/sandbox/fake/harness.ts
+!core/test/sandbox/fake/home-seed

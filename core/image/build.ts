@@ -5,10 +5,9 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const ROOT = join(import.meta.dirname, "..", "..");
-// What core/image/Dockerfile COPYs, as repository paths (services/computer/image holds the shared pieces until the cutover).
+// What core/image/Dockerfile COPYs, as repository paths (ui-review stays in the legacy tree until phase 3b ports it).
 const INPUTS = [
-  "core/image", "core/launcher/protocol.ts", "services/computer/image/ui-review", "services/computer/image/gitleaks", "services/computer/image/home",
-  "services/computer/image/bin/sleep", "services/computer/image/bin/aidenhq-browse", "services/computer/image/uv.toml", "services/computer/image/pip.conf",
+  "core/image", "core/launcher/protocol.ts", "services/computer/image/ui-review",
 ];
 
 function files(path: string): string[] {
