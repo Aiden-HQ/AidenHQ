@@ -18,6 +18,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
   const inWs = <T>(ws: WorkspaceId, fn: (w: W) => Promise<T>) => store.tx((tx) => fn({ ...deps, tx, ws }));
   let lastRetention = 0;
   let lastReconcile = 0;
+  let reconciling: Promise<void> | undefined;
 
   const due = async () => {
     const now = deps.now();
@@ -103,9 +104,15 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     async () => {
       await due();
       await schedules();
-      if (o.reconcile && Date.now() - lastReconcile >= 60_000) {
+      // Reconciliation waits on vendors, so it runs beside the pass: a slow vendor never holds up due work or routines.
+      if (o.reconcile && !reconciling && Date.now() - lastReconcile >= 60_000) {
         lastReconcile = Date.now();
-        await o.reconcile();
+        reconciling = o
+          .reconcile()
+          .catch((err: unknown) => console.error("scheduler: reconcile failed", err))
+          .finally(() => {
+            reconciling = undefined;
+          });
       }
       if (Date.now() - lastRetention >= 3_600_000) {
         lastRetention = Date.now();
@@ -114,7 +121,14 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     },
     o.backstopMs ?? 1000,
   );
-  return { pass: loop.run, retention, close: loop.close };
+  return {
+    pass: loop.run,
+    retention,
+    async close() {
+      await loop.close();
+      await reconciling;
+    },
+  };
 }
 
 // Only for a partitioned queue: next week's partitions exist before rollover, and detaching runs outside a transaction

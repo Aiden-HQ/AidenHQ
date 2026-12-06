@@ -35,8 +35,9 @@ cite them) for any change under `core/`.
   the first result.
 - **[R:core.policy-one-check]** Every tool call goes through `policy.authorize`, the only caller of `check`, inside the
   transaction that acts on it: fence and assignment, then the grant, then owner authority, then spend, all read fresh from
-  the attempt, task, agent, grant, tool and spend rows. A write rechecks at its intent and again at its claim. Every model
-  call reserves spend against the install-wide limit before it runs (`ModelStep`). Enforced by: `core/test/flows/policy.test.ts`.
+  the attempt, task, agent, grant, tool and spend rows. A write rechecks at its intent and again at its claim; a read's
+  result is released only if authority still holds after it returns. Every model call reserves spend against the
+  install-wide limit before it runs (`ModelStep`). Enforced by: `core/test/flows/policy.test.ts`.
 - **[R:core.authority-from-sender]** Authority follows the verified sender (`authorityOf`): the owner's own session, or a
   connector that attests the owner; an agent carries the authority of the attempt that acted. An attempt runs with the
   lowest authority among its inputs, a reply only lowers it, and the stored attempt row is never raised by its caller. Enforced by: `core/test/flows/policy.test.ts`.
@@ -47,4 +48,6 @@ cite them) for any change under `core/`.
   the digest is taken, so review, the owner's decision and the vendor see the same text; empty text is refused. Enforced by: `core/test/flows/writes.test.ts`.
 - **[R:core.delivery-unknown]** A write is an intent row under its effect key, then one claim to `sending`, then the vendor
   call. A process that dies after the claim leaves the write `unknown` unless the executor's `status` proves the outcome;
-  nothing re-sends, and only the owner resolves `unknown`. Sending again is a new write. Enforced by: `core/test/restart/gate.test.ts`.
+  a claim no run will replay (any origin) is reconciled once it is older than any vendor call, and a retry that is not
+  the claim's own run leaves a recent claim alone. Nothing re-sends, and only the owner resolves `unknown`. Sending
+  again is a new write. Enforced by: `core/test/restart/gate.test.ts`.

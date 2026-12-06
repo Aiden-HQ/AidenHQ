@@ -38,6 +38,8 @@ export type ToolAttempt = AttemptRef & {
 export type Decider = { user: UserId } | { device: string };
 
 const SYSTEM_SIGNER = "AidenHQ";
+// Longer than any vendor call: a `sending` claim untouched this long has no live sender.
+const ABANDONED_MS = 15 * 60_000;
 
 const WriteRow = z.object({
   id: WriteId,
@@ -52,6 +54,7 @@ const WriteRow = z.object({
   authority: Authority,
   state: z.enum(["intent", "awaiting_decision", "sending", "delivered", "failed", "unknown", "refused", "cancelled"]),
   outcome: z.unknown(),
+  updated_at: z.date(),
 });
 type WriteRow = z.infer<typeof WriteRow>;
 const DecisionRow = z.object({
@@ -86,7 +89,7 @@ const lockTask = (tx: Tx, ws: WorkspaceId, task: TaskId) => tx.query("select 1 f
 
 async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow> {
   const { rows } = await tx.query(
-    "select id, task_id, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome from core.writes where workspace_id = $1 and id = $2",
+    "select id, task_id, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at from core.writes where workspace_id = $1 and id = $2",
     [ws, id],
   );
   return WriteRow.parse(rows[0]);
@@ -165,8 +168,11 @@ export function createWrites(d: WriteDeps) {
     const account = prepared.account;
     const rendered = ports.render ? await ports.render(ref, { connection: call.connection, tool: call.tool, args: s.args, ...(account ? { account } : {}) }) : undefined;
     if (rendered && "kind" in rendered) return rendered;
-    const digest = sha256(canonical({ connection: call.connection, tool: call.tool, account, args: s.args, rendered: rendered?.rendered }));
-    return { kind: "request", call, account, args: s.args, rendered: rendered?.rendered, digest };
+    // Hashed in the form it is stored and sent, so the digest names exactly the request that executes.
+    const args: unknown = JSON.parse(JSON.stringify(s.args));
+    const sent: unknown = rendered === undefined ? undefined : JSON.parse(JSON.stringify(rendered.rendered));
+    const digest = sha256(canonical({ connection: call.connection, tool: call.tool, account, args, rendered: sent }));
+    return { kind: "request", call, account, args, rendered: sent, digest };
   }
 
   // Inserts the intent or retrieves it by its effect key, so a replay finds the same write and a different request is refused.
@@ -202,7 +208,8 @@ export function createWrites(d: WriteDeps) {
 
   // Keyed on the row's state, not a journal: `sending` means a process died after its claim, so it never sends again.
   // `recheck` runs in the claim's transaction, so the authority it checks is the authority the claim commits under.
-  async function send(ws: WorkspaceId, id: string, actor: Actor, recheck: (tx: Tx, w: WriteRow) => Promise<Refusal | undefined>): Promise<ToolResult> {
+  // `liveClaims`: a caller that is not the claim's own run (an unattended retry) leaves a recent claim to its sender.
+  async function send(ws: WorkspaceId, id: string, actor: Actor, recheck: (tx: Tx, w: WriteRow) => Promise<Refusal | undefined>, liveClaims = false): Promise<ToolResult> {
     const w = await store.tx((tx) => loadWrite(tx, ws, id));
     if (w.state === "intent") {
       const refused = await store.tx(async (tx) => {
@@ -232,6 +239,7 @@ export function createWrites(d: WriteDeps) {
         return result(await loadWrite(tx, ws, id));
       });
     }
+    if (w.state === "sending" && liveClaims && Date.now() - w.updated_at.getTime() < ABANDONED_MS) return refuse("in_flight", "this write is being sent right now");
     if (w.state === "sending") {
       const status = d.executor.status ? await d.executor.status({ connection: w.connection, effectKey: w.effect_key }) : "unknown";
       return store.tx(async (tx) => {
@@ -253,7 +261,12 @@ export function createWrites(d: WriteDeps) {
       a.step(name, async (): Promise<First> => {
         const v = await store.tx(async (tx) => (await lockTask(tx, ref.ws, ref.task), d.authorize(tx, ref, call)));
         if (v.kind === "refused") return v;
-        if (v.access === "read") return { kind: "read", result: await ports.read(ref, call) };
+        if (v.access === "read") {
+          const result = await ports.read(ref, call);
+          // A revocation that commits while the read runs withholds its data: the result is released only under authority.
+          const after = await store.tx(async (tx) => (await lockTask(tx, ref.ws, ref.task), d.authorize(tx, ref, call)));
+          return after.kind === "refused" ? after : { kind: "read", result };
+        }
         const r = await request(ref, call, v.signs, a.agentName);
         if (r.kind === "refused") return r;
         // The ports ran outside any transaction, so the intent is recorded only under the same authority and rules.
@@ -399,7 +412,7 @@ export function createWrites(d: WriteDeps) {
     // The owner check runs again where the intent is recorded, so a session revoked meanwhile records nothing.
     const rec = await store.tx(async (tx) => (await check(tx)) ?? record(tx, ws, owner, key, r));
     if (rec.kind === "refused") return rec;
-    return send(ws, rec.id, actorOf(owner), check);
+    return send(ws, rec.id, actorOf(owner), check, true);
   }
 
   // A kernel-composed receipt: only tools on the runtime's allow-list; its args come from kernel code, never from a model.
@@ -521,8 +534,9 @@ export function createWrites(d: WriteDeps) {
   // process may still be awaiting the vendor, so only a claim untouched for longer than any vendor call is abandoned.
   async function reconcileSends(): Promise<void> {
     const { rows } = await store.pool.query(
-      `select w.workspace_id, w.id from core.writes w join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
-       where w.state = 'sending' and a.state <> 'running' and w.updated_at < now() - interval '15 minutes'`,
+      `select w.workspace_id, w.id from core.writes w left join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
+       where w.state = 'sending' and a.state is distinct from 'running' and w.updated_at < now() - make_interval(secs => $1)`,
+      [ABANDONED_MS / 1000],
     );
     for (const r of rows) {
       const ws = WorkspaceId.parse(r.workspace_id);

@@ -9,7 +9,12 @@ export type TrueUp = (generationId: string) => Promise<number | undefined>;
 export type Receipt = { generationId?: string; costUsd?: number; model: string; tokens: object };
 export type ModelStep = <T>(
   name: string,
-  o: { schema: z.ZodType<T>; estimateUsd: number; call: (signal: AbortSignal, effectKey: string) => Promise<{ value: T; receipt: Receipt }> },
+  o: {
+    schema: z.ZodType<T>;
+    estimateUsd: number;
+    // `generation` records the provider's id as soon as it is known, so an interrupted call can still be priced.
+    call: (signal: AbortSignal, effectKey: string, generation: (id: string) => Promise<void>) => Promise<{ value: T; receipt: Receipt }>;
+  },
 ) => Promise<T>;
 // The engine's journaled step, passed in so policy stays below the engine.
 type Step = <T>(name: string, fn: () => Promise<T>) => Promise<T>;
@@ -91,7 +96,10 @@ export function modelStep(store: Store, a: ModelAttempt, d: { limits(): Limits; 
       );
       await close(store, earlier.rows.map((r) => Reserved.parse(r)), d.trueUp);
       const id = await reserve(store, a, name, key, o.estimateUsd, d.limits());
-      const out = await o.call(new AbortController().signal, key);
+      const generation = async (gen: string) => {
+        await store.tx((tx) => tx.query("update core.spend set generation_id = $3 where workspace_id = $1 and id = $2 and status = 'reserved'", [ws, id, gen]));
+      };
+      const out = await o.call(new AbortController().signal, key, generation);
       const r = out.receipt;
       // An output that fails its schema still costs money: the receipt settles first, and only a valid output is kept.
       const valid = o.schema.safeParse(out.value);
