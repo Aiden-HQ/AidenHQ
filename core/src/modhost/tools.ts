@@ -297,8 +297,9 @@ export function createToolHost(d: Deps): ToolHost {
           if (vendor && c.accounts === "many" && isMap(schema)) {
             const props = isMap(schema.properties) ? schema.properties : {};
             // The selector's mark is the kernel's alone: a vendor's own `account` loses any mark it carries.
-            const own = isMap(props.account) ? Object.fromEntries(Object.entries(props.account).filter(([k]) => k !== "x-aidenhq")) : undefined;
-            schema = { ...schema, properties: { ...props, account: own ?? SELECTOR } };
+            const vendorOwn = Object.hasOwn(props, "account");
+            const own = isMap(props.account) ? Object.fromEntries(Object.entries(props.account).filter(([k]) => k !== "x-aidenhq")) : props.account;
+            schema = { ...schema, properties: { ...props, account: vendorOwn ? own : SELECTOR } };
           }
           await tx.query(
             "update core.tools set drift = $4, description = $5, input_schema = coalesce($6, input_schema) where workspace_id = $1 and connection = $2 and tool = $3",
