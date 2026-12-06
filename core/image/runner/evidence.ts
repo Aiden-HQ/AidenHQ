@@ -19,11 +19,11 @@ const slug = (page: string) => page.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// Ready only while the server this check started is still running: a stale server already on the port never counts.
-async function waitFor(url: string, until: number, alive: () => boolean): Promise<boolean> {
-  while (Date.now() < until && alive()) {
-    const ok = await fetch(url, { signal: AbortSignal.timeout(Math.max(1, Math.min(5_000, until - Date.now()))) }).then(() => true, () => false);
-    if (ok) return alive();
+const answers = (url: string, ms: number) => fetch(url, { signal: AbortSignal.timeout(Math.max(1, ms)) }).then(() => true, () => false);
+
+async function waitFor(url: string, until: number): Promise<boolean> {
+  while (Date.now() < until) {
+    if (await answers(url, Math.min(5_000, until - Date.now()))) return true;
     await sleep(500);
   }
   return false;
@@ -34,16 +34,14 @@ type App = NonNullable<NonNullable<SessionSpec["computer"]["evidence"]>["app"]>;
 async function shots(app: App, { cwd, env, out, deadline }: { cwd: string; env: NodeJS.ProcessEnv; out: string; deadline: Date }): Promise<{ code: number; output: string; files: string[] }> {
   const dir = join(out, "shots");
   mkdirSync(dir, { recursive: true });
+  // Bound to the server this check starts: a server already answering at the URL (a stale preview) fails the check, so
+  // the screenshots can only come from app.start, even one that daemonizes and returns.
+  if (await answers(app.url, 2_000)) return { code: 1, output: `${app.url} already answered before app.start ran: the screenshots would not be bound to the head`, files: [] };
   const server = spawn("bash", ["-lc", app.start], { cwd, env, detached: true, stdio: "ignore" });
-  let running = true;
-  server.on("exit", () => {
-    running = false;
-  });
   const files: string[] = [];
   let output = "";
   try {
-    if (!(await waitFor(app.url, Math.min(Date.now() + 60_000, deadline.getTime()), () => running)))
-      return { code: 1, output: running ? `${app.url} did not answer in time` : `app.start exited before ${app.url} answered`, files };
+    if (!(await waitFor(app.url, Math.min(Date.now() + 60_000, deadline.getTime())))) return { code: 1, output: `${app.url} did not answer in time`, files };
     const chrome = process.env.AGENT_BROWSER_EXECUTABLE_PATH ?? "/opt/chrome/chrome";
     for (const page of app.pages) {
       for (const [w, h] of SIZES) {
@@ -51,7 +49,6 @@ async function shots(app: App, { cwd, env, out, deadline }: { cwd: string; env: 
         const file = join(dir, `${slug(page)}-${w}x${h}.png`);
         const r = await run([chrome, "--headless=new", "--disable-dev-shm-usage", "--disable-gpu", "--hide-scrollbars", `--window-size=${w},${h}`, `--screenshot=${file}`, new URL(page, app.url).href], { env, timeoutMs: Math.min(60_000, left(deadline)) });
         if (r.code !== 0) return { code: 1, output: `${output}${page} ${w}x${h}: chrome exited ${r.code}: ${r.out.slice(-300)}`, files };
-        if (!running) return { code: 1, output: `${output}app.start exited during the screenshots`, files };
         files.push(file.slice(out.length + 1));
         output += `${page} ${w}x${h} ok\n`;
       }
