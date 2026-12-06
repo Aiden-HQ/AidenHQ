@@ -194,14 +194,21 @@ async function settle(tx: Tx, p: SearchPorts, at: { ws: WorkspaceId; key: string
 // Embeds rows whose text changed. The reservation commits before the provider is called and the vector lands with the
 // settlement. A failed call leaves the row keyword-only and retries after a backoff (a minute, doubling, to an hour), each
 // retry under its own spend key; a spend refusal leaves it stale, and the pass tries again after a cooldown.
-async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId): Promise<"refused" | undefined> {
-  const embed = p.embed;
-  if (!embed) return;
-  // A vector of another model is stale: its row is hashed again for this model and marked unembedded, so the pass below re-embeds it.
+// A vector of another model is stale: its row is hashed again for this model and marked unembedded, so the stale pass
+// re-embeds it. The model is fixed for the process, so each workspace is swept once, a batch per pass, until none is left.
+async function rehashPass(store: Store, p: SearchPorts, ws: WorkspaceId, swept: Set<WorkspaceId>): Promise<void> {
+  if (swept.has(ws)) return;
   const old = await store.pool.query("select task_id, content_hash, doc from core.task_search where workspace_id = $1 and embed_hash = content_hash and model is distinct from $2 limit $3", [ws, p.model, EMBED_BATCH]);
   for (const r of old.rows.map((x) => Stale.pick({ task_id: true, content_hash: true, doc: true }).parse(x))) {
     await store.pool.query("update core.task_search set content_hash = $4, embed_hash = null, embed_tries = 0, embed_after = null where workspace_id = $1 and task_id = $2 and content_hash = $3", [ws, r.task_id, r.content_hash, contentHash(r.doc, p.model)]);
   }
+  if (old.rows.length < EMBED_BATCH) swept.add(ws);
+}
+
+async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId, swept: Set<WorkspaceId>): Promise<"refused" | undefined> {
+  const embed = p.embed;
+  if (!embed) return;
+  await rehashPass(store, p, ws, swept);
   const { rows } = await store.pool.query(
     "select task_id, content_hash, doc, embed_tries from core.task_search where workspace_id = $1 and embed_hash is distinct from content_hash and (embed_after is null or embed_after <= now()) order by updated_at limit $2",
     [ws, EMBED_BATCH],
@@ -249,6 +256,7 @@ const AGENT_NAME = /^agent:([0-9a-f-]{36}):name$/;
 // transaction, then the embedder runs.
 export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs?: number } = {}) {
   let coolUntil = 0;
+  const swept = new Set<WorkspaceId>();
   const indexWorkspace = async (ws: WorkspaceId) => {
     let more = true;
     while (more) {
@@ -283,7 +291,7 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
   // Embedding waits on a vendor, so it runs beside the event reader: a slow provider never holds up keyword indexing.
   const embed = async () => {
     const wss = (await store.pool.query("select id from core.workspaces")).rows.map((r) => WorkspaceId.parse(r.id));
-    for (const ws of wss) if (Date.now() >= coolUntil && (await embedPass(store, p, ws)) === "refused") coolUntil = Date.now() + REFUSED_COOLDOWN_MS;
+    for (const ws of wss) if (Date.now() >= coolUntil && (await embedPass(store, p, ws, swept)) === "refused") coolUntil = Date.now() + REFUSED_COOLDOWN_MS;
   };
   const backstopMs = o.backstopMs ?? 5000;
   const embeds = serialPass("search-embed", embed, backstopMs);

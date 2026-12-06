@@ -16,7 +16,7 @@ const M = z.object({ usd: Num, calls: Num, input: Num, cached: Num, output: Num 
 export async function costLedger(tx: Tx, ws: WorkspaceId, o: { now: Date; days: number; limits: Limits | undefined; tz: string }): Promise<CostLedger> {
   const from = new Date(o.now.getTime() - o.days * Day);
   // The cap meters first, in policy's own zone, before the ledger's zone is set.
-  const limits = o.limits ? await spendNow(tx, ws, o.limits) : null;
+  const limits = o.limits ? await spendNow(tx, ws, o.limits, o.now) : null;
   // Days are cut from each row's time in the zone the daily cap resets in (the database's when the limits name none), as
   // policy cuts them, so the total and its cap agree and a zone change re-buckets past spend.
   const zone = o.limits ? o.limits.timezone : validZone(o.tz) ? o.tz : "UTC";

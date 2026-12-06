@@ -277,15 +277,19 @@ async function supersede(w: W, run: string, why = "reassigned or closed") {
 /**
  * The owner stops the task's live run: it ends as superseded (A7, with its open decisions and parked writes), its wait on
  * the owner goes with it, and its owed input is acked, so nothing runs again until new input (the owner's next word).
- * Its in-flight spend settles the way every superseded run's does. False when nothing was running.
+ * Its in-flight spend settles the way every superseded run's does. False when nothing was running; refused while the
+ * run waits on a delivery.
  */
-export async function stop(w: W, task: TaskId, by: Actor): Promise<boolean> {
+export async function stop(w: W, task: TaskId, by: Actor): Promise<boolean | Refusal> {
   const t = await loadTask(w, task);
   const agent = agentOf(t.assignee);
   if (!agent || !t.run) return false;
+  // A delivery the run waits on is the owner's to resolve first: stopping would hide a send whose outcome is unknown.
+  if (t.waiting?.kind === "delivery") return refuse("delivery_pending", "resolve the delivery this task waits on first");
   await supersede(w, t.run, "stopped by the owner");
+  // Its question to the owner goes with it (a decision's card is cancelled with the run).
   await w.tx.query(
-    "update core.tasks set waiting_on = null, status = case when status = 'waiting_owner' then 'open' else status end, updated_at = now() where workspace_id = $1 and id = $2 and waiting_on->>'run' = $3",
+    "update core.tasks set waiting_on = null, status = case when status = 'waiting_owner' then 'open' else status end, updated_at = now() where workspace_id = $1 and id = $2 and waiting_on->>'run' = $3 and waiting_on->>'kind' in ('reply', 'decision')",
     [w.ws, task, t.run],
   );
   await applyPending(w, { agent, task }, { kind: "retire" });

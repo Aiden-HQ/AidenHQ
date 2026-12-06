@@ -244,3 +244,16 @@ test("a standing task only ends the turn", async () => {
   await w.settled(ordinary);
   expect((await w.q("select status from core.tasks where id = $1", [ordinary]))[0]?.status).toBe("done");
 });
+
+test("an ask with choices carries them as the Board's form, one line that can't close the comment", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("asker");
+  const questions = [{ question: "Which vendor?", options: ["Acme --> best", "Globex"] }];
+  w.replyAs(agent, { events: calls(call("a1", "core__ask", { question: "Which vendor?", questions })) });
+  const task = await w.task(agent, { title: "Pick" });
+  await until("the ask", async () => (await w?.q("select status from core.tasks where id = $1", [task]))?.[0]?.status === "waiting_owner" || undefined);
+  const body = (await w.comments(task)).find((c) => c.author.kind === "agent")?.body ?? "";
+  const m = /^Which vendor\?\n<!-- aidenhq-questions:(\[[^\n]*?\]) -->$/.exec(body);
+  expect(m?.[1] && JSON.parse(m[1])).toEqual(questions);
+  expect(body.match(/-->/g)?.length).toBe(1);
+});

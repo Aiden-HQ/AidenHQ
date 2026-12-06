@@ -266,7 +266,9 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          return t ? { stopped: await stop(w(tx, ctx.ws), t.id, o.by) } : notFound("task");
+          if (!t) return notFound("task");
+          const stopped = await stop(w(tx, ctx.ws), t.id, o.by);
+          return typeof stopped === "boolean" ? { stopped } : stopped;
         }),
     }),
     route({

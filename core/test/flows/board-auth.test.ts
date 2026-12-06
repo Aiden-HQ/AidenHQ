@@ -432,6 +432,9 @@ test("an account of another workspace signs in only on its own listener", async 
   const stranger = { email: "stranger@example.com", name: "Stranger", password: "another horse battery" };
   const made = await b.w.core.identity.signUp(other, stranger);
   if (typeof made !== "string") throw new Error(made.why);
+  // Nor does it enrol here: the answer is a wrong password's, and its own listener still enrols it.
+  const here = await b.at("/api/sign-in/enroll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: stranger.email, password: stranger.password }) });
+  expect([here.status, (await here.json()).code]).toEqual([401, "invalid_credentials"]);
   const enrolled = await b.w.core.identity.enrollTotp(stranger);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
   const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
@@ -559,6 +562,9 @@ test("the owner adds a member, who enrols, signs in, and is shown nothing the bo
   // A member holds a session, but the board is the owner's until roles grant more.
   for (const path of ["/api/session", "/api/people", "/api/sessions"]) expect((await b.at(path, { headers: { cookie: theirs } })).status).toBe(403);
   expect((await b.post("/api/people", theirs, { email: "x@example.com", name: "X", password: "yet another password" })).status).toBe(403);
+  // They can still end their own session.
+  expect((await b.post("/api/sign-out", theirs)).status).toBe(200);
+  expect(await b.w.core.identity.session(theirs)).toBeUndefined();
 });
 
 test("sessions mark this browser, the session names its build, and a new password ends other sessions", async () => {

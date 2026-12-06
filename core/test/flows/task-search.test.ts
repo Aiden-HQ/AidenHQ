@@ -257,11 +257,17 @@ test("a change of embedding model re-embeds every row through the same pass", as
   await s.indexer.pass();
   await s.indexer.close();
   // The install now embeds with another model: the next pass hashes the row again for it and embeds it anew.
-  const next = startSearchIndexer(w.core.store, { ...s.ports, model: "next/embedder" }, { backstopMs: 3_600_000 });
+  const embedded: string[] = [];
+  const embed = s.ports.embed;
+  if (!embed) throw new Error("the setup embeds");
+  const next = startSearchIndexer(w.core.store, { ...s.ports, model: "next/embedder", embed: (texts, x) => (embedded.push(...texts), embed(texts, x)) }, { backstopMs: 3_600_000 });
   closers.push(() => next.close());
   const before = s.fake.requests.length;
   await next.pass();
+  // The replacement embedder made the vector, under a spend key of the new model's hash.
+  expect(embedded).toHaveLength(1);
   expect(s.fake.requests.length).toBe(before + 1);
+  expect((await w.q("select count(*)::int as n from core.spend where component = 'search'"))[0].n).toBe(2);
   expect((await w.q("select model, embed_hash = content_hash as settled from core.task_search where task_id = $1", [t]))[0]).toEqual({ model: "next/embedder", settled: true });
   // Unchanged rows of the current model are left alone.
   await next.pass();

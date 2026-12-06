@@ -148,6 +148,16 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     return { cookie };
   };
 
+  const bounded = async <T>(fn: () => Promise<T | Refusal>): Promise<T | Refusal> => {
+    if (checking >= MAX_CHECKS) return refuse("rate_limited", "too many sign-ins at once; try again in a moment");
+    checking++;
+    try {
+      return await fn();
+    } finally {
+      checking--;
+    }
+  };
+
   const oauths = new Map<string, Oauth>();
   // One authorization server per board origin (its issuer and the /mcp resource are that origin's).
   const oauthFor = (origin: string): Oauth => {
@@ -181,32 +191,36 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     },
 
     // Starts enrolment; the first signIn with a code from this authenticator confirms it. Refused once one is confirmed.
-    enrollTotp: (b: { email: string; password: string }): Promise<{ uri: string } | Refusal> => serial(b.email, bad(), async (key) => {
+    // `admit` runs with the account's workspace once the password is checked, as sign-in's does; its password checks share
+    // sign-in's cap on checks in flight.
+    enrollTotp: (b: { email: string; password: string }, admit: (ws: WorkspaceId) => Promise<Refusal | undefined> = async () => undefined): Promise<{ uri: string } | Refusal> => serial(b.email, bad(), (key) => bounded(async () => {
       // A locked account answers like a wrong password, so the limit reveals nothing about which addresses exist.
       if (!(await begin(key, b.password))) return bad();
       const p = await password(b.email, b.password);
       // An enrolled account answers like a wrong password, so enrolment is no password oracle.
-      if (!p || p.enrolled) return bad();
+      if (!p || p.enrolled) {
+        if (p) await signOut(p.cookie);
+        return bad();
+      }
+      const own = await store.pool.query("select workspace_id from core.users where email = $1", [key]);
+      const no = await admit(WorkspaceId.parse(own.rows[0]?.workspace_id));
+      if (no) {
+        await signOut(p.cookie);
+        return no;
+      }
       try {
         const r = await auth.api.enableTwoFactor({ body: { password: b.password }, headers: new Headers({ cookie: p.cookie }) });
         return { uri: z.object({ totpURI: z.string() }).parse(r).totpURI };
       } finally {
         await signOut(p.cookie);
       }
-    }),
+    })),
 
     // The second step is a TOTP code or one of the owner's single-use backup codes. `admit` runs once the session exists
     // and before it is handed out, with the account's workspace: a refusal there signs it out (the account is another
     // workspace's, or the login policy changed since the request was routed).
-    signIn: (b: SignInBody, admit: (ws: WorkspaceId) => Promise<Refusal | undefined> = async () => undefined): Promise<{ cookie: string } | Refusal> => serial(b.email, bad(), async (key) => {
-      if (checking >= MAX_CHECKS) return refuse("rate_limited", "too many sign-ins at once; try again in a moment");
-      checking++;
-      try {
-        return await signInOnce(key, b, admit);
-      } finally {
-        checking--;
-      }
-    }),
+    signIn: (b: SignInBody, admit: (ws: WorkspaceId) => Promise<Refusal | undefined> = async () => undefined): Promise<{ cookie: string } | Refusal> =>
+      serial(b.email, bad(), (key) => bounded(() => signInOnce(key, b, admit))),
 
 
     async session(cookie: string): Promise<Session | undefined> {

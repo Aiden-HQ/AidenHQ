@@ -83,6 +83,9 @@ test("since offers reopen on an owner task an agent closed, and Home names today
   await x.call("POST", "/api/tasks", { input: { title: "Brief, Monday", assignee: "me", labels: ["daily-brief"] } });
   const made = z.object({ id: z.string(), identifier: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title: "Brief, Tuesday", assignee: "me", labels: ["daily-brief"] } })).body);
   expect((await x.call("GET", "/api/home")).body).toMatchObject({ brief: { task: made.id, identifier: made.identifier } });
+  // Read and closed, a brief is no longer offered.
+  for (const t of await x.q("select id from core.tasks where 'daily-brief' = any(labels)")) await x.call("POST", "/api/tasks/:id/close", { params: { id: z.string().parse(t.id) }, input: {} });
+  expect("brief" in z.object({}).loose().parse((await x.call("GET", "/api/home")).body)).toBe(false);
 });
 
 test("Get started: a step skipped and brought back, per user, and the teammate's first look", async () => {
@@ -102,13 +105,16 @@ test("Get started: a step skipped and brought back, per user, and the teammate's
   // Its first look: running, then failed.
   const g = Promise.withResolvers<void>();
   gates.push(g.resolve);
+  // An ordinary run of the teammate is not its first look.
+  x.bodies.set(mailer, async () => ({}));
+  await x.settled(await x.task(mailer));
+  expect(await started()).toMatchObject({ steps: [{}, { state: "done" }, {}], teammate: { look: "none" } });
   x.bodies.set(mailer, async () => {
     await g.promise;
     throw new Error("no inbox");
   });
-  const t = await x.task(mailer);
+  const t = await x.tx((c) => createTask(c, { title: "First look", assignee: { agent: mailer }, by: x.owner, authority: "owner", markers: ["run:trial:mail.triage"] }));
   await until("running", async () => (await started()).teammate?.look === "running");
-  expect((await started()).steps.find((s) => s.id === "teammate")?.state).toBe("done");
   g.resolve();
   await x.settled(t);
   expect((await started()).teammate?.look).toBe("failed");
@@ -142,6 +148,15 @@ test("Stop ends a running run and a run parked on an ask, and nothing reruns unt
   expect((await x.q("select status, waiting_on from core.tasks where id = $1", [task]))[0]).toEqual({ status: "open", waiting_on: null });
   expect(runs).toBe(2);
   expect((await x.call("POST", "/api/tasks/:id/stop", { params: { id: randomUUID() } })).status).toBe(404);
+
+  // A run waiting on a delivery is not stopped: the owner resolves the delivery first.
+  const held = Promise.withResolvers<void>();
+  gates.push(held.resolve);
+  x.bodies.set(agent, async () => (await held.promise, {}));
+  await x.call("POST", "/api/tasks/:id/comments", { params: { id: task }, input: { body: "once more" } });
+  await until("running again", async () => (await x.attempts(task)).length === 3);
+  await x.q(`update core.tasks set status = 'waiting_owner', waiting_on = jsonb_build_object('kind', 'delivery', 'wait', 'w:delivery', 'write', $2::text, 'run', 'r') where id = $1`, [task, randomUUID()]);
+  expect((await x.call("POST", "/api/tasks/:id/stop", { params: { id: task } })).body).toMatchObject({ code: "delivery_pending" });
 });
 
 test("Not right files a correction tied to the reply, as the owner's word on the task", async () => {

@@ -23,7 +23,7 @@ import {
   SignInOptions,
   Ok,
 } from "./contract.ts";
-import { refused } from "./http.ts";
+import { refused, sameOrigin } from "./http.ts";
 import { NoInput, route, type AnyRoute, type RawRoute } from "./route.ts";
 
 export type AuthDeps = {
@@ -139,11 +139,13 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       method: "POST",
       path: "/api/sign-in/enroll",
       auth: "none",
-      raw: async (req) => {
+      raw: async (req, { ws }) => {
         const b = await bodyOf(req, EnrollInput);
         if (!b) return bad();
-        const r = await d.identity.enrollTotp(b);
-        return "kind" in r ? answer(401, { code: r.code, why: r.why }) : answer(200, Enrolled.parse(r));
+        // An account of another workspace answers like a wrong password; the committed login policy is read again.
+        const r = await d.identity.enrollTotp(b, async (own) => (own !== ws ? refuse("invalid_credentials", "the email, password or code is wrong") : (await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined));
+        if (!("kind" in r)) return answer(200, Enrolled.parse(r));
+        return answer(r.code === OIDC_ONLY.code ? OIDC_ONLY.status : r.code === "rate_limited" ? 429 : 401, { code: r.code, why: r.why }, [], r.code === "rate_limited" ? { "retry-after": "1" } : {});
       },
     },
     {
@@ -186,10 +188,13 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       },
     }),
     {
+      // Any signed-in person ends their own session here, a member too (the session gate admits only the owner), with the
+      // same check the gate makes on a mutation that it came from the board's own page.
       method: "POST",
       path: "/api/sign-out",
-      auth: "session",
+      auth: "none",
       raw: async (req) => {
+        if (!sameOrigin(req, d.origin())) return answer(403, { code: "cross_site", why: "this request didn't come from the board's own page" });
         const cookie = req.headers.get("cookie") ?? "";
         await d.identity.signOut(cookie);
         return answer(200, { ok: true }, cleared(cookie));

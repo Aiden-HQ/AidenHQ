@@ -142,29 +142,31 @@ async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since
 
 const Look = z.enum(["none", "running", "done", "failed"]);
 async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts): Promise<GetStarted> {
-  // The recommended teammate is the first enabled agent that holds a tool on a source the owner has connected; its first
-  // look is its latest run.
+  // The recommended teammate is the first enabled agent that holds a tool on a source the owner has connected. Its step is
+  // done once it has run; its first look is the latest run of the trial its setup filed (marker `run:trial:<routine>`).
   const { rows } = await tx.query(
-    `select g.key, g.name, coalesce((select case a.state when 'running' then 'running' when 'done' then 'done' else 'failed' end from core.attempts a
-       where a.workspace_id = g.workspace_id and a.agent_id = g.id order by a.started_at desc limit 1), 'none') as look from core.agents g
+    `select g.key, g.name, exists (select 1 from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id) as ran,
+       coalesce((select case a.state when 'running' then 'running' when 'done' then 'done' else 'failed' end from core.attempts a
+         join core.task_markers m on m.workspace_id = a.workspace_id and m.task_id = a.task_id and m.marker like 'run:trial:%'
+         where a.workspace_id = g.workspace_id and a.agent_id = g.id order by a.started_at desc limit 1), 'none') as look from core.agents g
      where g.workspace_id = $1 and g.enabled and exists (select 1 from core.grants x where x.workspace_id = g.workspace_id and x.agent_id = g.id and x.connection = any($2)) order by g.key limit 1`,
     [ws, f.connected],
   );
-  const t = z.object({ key: z.string(), name: z.string(), look: Look }).safeParse(rows[0]);
+  const t = z.object({ key: z.string(), name: z.string(), ran: z.boolean(), look: Look }).safeParse(rows[0]);
   const skipped = new Set(z.array(z.string()).catch([]).parse((await tx.query("select skipped from core.get_started where workspace_id = $1 and user_id = $2", [ws, user])).rows[0]?.skipped));
   const state = (done: boolean, id: string) => (done ? ("done" as const) : skipped.has(id) ? ("skipped" as const) : ("todo" as const));
   const steps = [
     { id: "model" as const, state: f.model.ready ? ("done" as const) : ("todo" as const) },
-    { id: "teammate" as const, state: state(t.success && t.data.look !== "none", "teammate") },
+    { id: "teammate" as const, state: state(t.success && t.data.ran, "teammate") },
     { id: "reach" as const, state: state(f.reach.set, "reach") },
   ];
   const finished = (await tx.query("select onboarded_at is not null as done from core.workspaces where id = $1", [ws])).rows[0]?.done === true;
-  return { phase: finished || steps.every((s) => s.state !== "todo") ? "done" : "open", steps, model: f.model, teammate: t.success ? t.data : null, reach: f.reach };
+  return { phase: finished || steps.every((s) => s.state !== "todo") ? "done" : "open", steps, model: f.model, teammate: t.success ? { key: t.data.key, name: t.data.name, look: t.data.look } : null, reach: f.reach };
 }
 
-// Today's brief: the newest task carrying the board's `daily-brief` label.
+// Today's brief: the newest open task carrying the board's `daily-brief` label (marking it read closes it).
 async function brief(tx: Tx, ws: WorkspaceId): Promise<Home["brief"]> {
-  const { rows } = await tx.query("select id, number from core.tasks where workspace_id = $1 and 'daily-brief' = any(labels) and merged_into is null order by created_at desc limit 1", [ws]);
+  const { rows } = await tx.query("select id, number from core.tasks where workspace_id = $1 and 'daily-brief' = any(labels) and status not in ('done', 'cancelled') and merged_into is null order by created_at desc limit 1", [ws]);
   const r = z.object({ id: z.string(), number: Num }).safeParse(rows[0]);
   return r.success ? { task: r.data.id, identifier: identifier(r.data.number) } : undefined;
 }

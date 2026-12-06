@@ -57,7 +57,7 @@ function match(routes: AnyRoute[], method: string, path: string): Hit | undefine
 
 // A cookie can ride a request another site makes, so a cookie mutation must prove it came from this origin's own page:
 // a JSON body (a cross-site form can't send one without a preflight) and this Origin, or same-origin fetch metadata.
-function sameOrigin(req: Request, origin: string): boolean {
+export function sameOrigin(req: Request, origin: string): boolean {
   const type = (req.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
   if (type !== "application/json") return false;
   const from = req.headers.get("origin");

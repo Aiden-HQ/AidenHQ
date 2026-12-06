@@ -118,15 +118,17 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       // Adding, moving and removing are saves of the `marketplace` subject through POST /api/settings.
       async handle(ctx) {
         if (!owner(ctx.user)) return noOwner;
+        // The pin and its revision in one statement, so a save based on what this shows never passes over a newer move.
         const { rows } = await store.pool.query(
-          `select m.name, m.url, m.sha, coalesce(array_agg(d.name order by d.name) filter (where d.name is not null), '{}') as used_by from core.marketplaces m
+          `select m.name, m.url, m.sha, coalesce(r.rev, 0) as rev,
+             coalesce(array_agg(d.name order by d.name) filter (where d.name is not null), '{}') as used_by from core.marketplaces m
+           left join core.subject_revs r on r.workspace_id = m.workspace_id and r.subject_key = 'marketplace:' || m.name
            left join core.modules d on d.workspace_id = m.workspace_id and d.enabled and d.source->>'marketplace' = m.name
-           where m.workspace_id = $1 group by m.name, m.url, m.sha order by m.name`,
+           where m.workspace_id = $1 group by m.name, m.url, m.sha, r.rev order by m.name`,
           [ctx.ws],
         );
-        const list = rows.map((r) => z.object({ name: z.string(), url: z.string(), sha: z.string(), used_by: z.array(z.string()) }).parse(r));
-        const revs = new Map((await settings.read(ctx.ws, list.map((m) => ({ kind: "marketplace" as const, name: m.name })))).map((r) => [r.key, r.rev]));
-        return { marketplaces: list.map((m) => ({ name: m.name, url: m.url, sha: m.sha, rev: revs.get(`marketplace:${m.name}`) ?? 0, usedBy: m.used_by })) };
+        const list = rows.map((r) => z.object({ name: z.string(), url: z.string(), sha: z.string(), rev: z.coerce.number(), used_by: z.array(z.string()) }).parse(r));
+        return { marketplaces: list.map((m) => ({ name: m.name, url: m.url, sha: m.sha, rev: m.rev, usedBy: m.used_by })) };
       },
     }),
     route({
