@@ -1,7 +1,7 @@
 // src_linear writer: reads Linear through the connection's own tools (the kernel's proxy as this module, `calls:` in module.yaml), never Linear's
 // API: the connector's OAuth token is bound to the MCP address. Issues updated since the cursor are re-read with a two-hour overlap (an unchanged row
 // is a no-op); the first pass is baseline rows (30 days) and posts nothing. News is only what involves the owner: an issue newly assigned to them
-// and comments by others on issues they own or created. A comment is new when its row is, so the overlap never posts one twice.
+// and comments by others on issues they own or created. A comment is new when its row is and it was made inside the window, so the overlap never posts one twice and an old discussion never floods Intake.
 import type { Logger } from "pino";
 import { SourceStore, tableDdl, USERS, type Row, type Table } from "@aidenhq/sdk/source-store";
 import { assignedEvent, commentEvent } from "./events.js";
@@ -96,10 +96,13 @@ export async function syncLinear(store: SourceStore, call: Call, post: Post, log
     if (Date.parse(i.source_updated_at) > Date.parse(newest)) newest = i.source_updated_at;
   }
 
-  for (const i of mine.slice(0, COMMENT_READS)) {
+  // Every owned issue changed in this window is scanned (a cap would let later ones age out of the overlap unread); only the baseline's history is bounded.
+  const fromTime = since - LATE_WINDOW_H * 3_600_000;
+  for (const i of baseline ? mine.slice(0, COMMENT_READS) : mine) {
     for (const c of await all(async (cursor) => page("list_comments", jsonOf("list_comments", await call("list_comments", { issueId: i.issue_id, ...(cursor ? { cursor } : {}) })), "comments", (x, n) => comment("list_comments", x, n)))) {
       const known = await store.pool.query(`SELECT 1 FROM src_linear.comment WHERE comment_id = $1`, [c.comment_id]);
-      if (!baseline && !known.rowCount && c.author_id !== me.id) post(commentEvent(i, c, me));
+      // News is a comment made inside the window: an issue newly assigned to the owner brings its older discussion to the warehouse alone.
+      if (!baseline && !known.rowCount && c.author_id !== me.id && Date.parse(c.created_at) >= fromTime) post(commentEvent(i, c, me));
       await put(COMMENT, { comment_id: c.comment_id, issue_id: i.issue_id, identifier: i.identifier, team: i.team, author_id: c.author_id, author: c.author, body: c.body, created_at: c.created_at, url: c.url });
     }
   }

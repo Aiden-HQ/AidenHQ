@@ -70,7 +70,11 @@ export async function syncNotion(store: SourceStore, call: Call, post: Post, log
   const edited = parseHits("notion-search", jsonOf("notion-search", await call("notion-search", { query: "", filters: { edited_by_user_ids: ["me"] }, sort: "last_edited", page_size: WATCH })));
   // A plan without editor filters or date sorting drops them and answers a notice: not a failure, but visible in the pass record.
   if (edited.notices.length) await store.gap("notion", "pages", `notion-search dropped options: ${edited.notices.join("; ")}`);
-  const recent = parseHits("notion-list-recent-pages", jsonOf("notion-list-recent-pages", await call("notion-list-recent-pages", { limit: WATCH })));
+  // A workspace-owned connection's admin may leave this tool out: the edited pages are still watched, and the pass record says what is missing.
+  const recent = await call("notion-list-recent-pages", { limit: WATCH }).then((r) => parseHits("notion-list-recent-pages", jsonOf("notion-list-recent-pages", r)), async (e) => {
+    await store.gap("notion", "pages", `notion-list-recent-pages unavailable: ${String((e as Error).message).slice(0, 200)}`);
+    return { hits: [] as Hit[], notices: [] };
+  });
   for (const h of [...edited.hits, ...recent.hits]) if (!watched.has(h.id)) watched.set(h.id, h);
 
   let reads = 0;
@@ -79,10 +83,11 @@ export async function syncNotion(store: SourceStore, call: Call, post: Post, log
     if (h.type === "database" || reads >= COMMENT_READS) continue;
     reads++;
     const text = textOf("notion-get-comments", await call("notion-get-comments", { page_id: h.id }));
-    const sig = commentSignal(text, self.userId);
-    const prior = await store.pool.query(`SELECT comments_hash FROM src_notion.page_comments WHERE page_id = $1`, [h.id]);
-    // The event first (its id names this state of the comments, so a repeat is a duplicate the kernel drops), then the row that remembers it.
-    if (!baseline && prior.rows[0]?.comments_hash !== sig.hash && (sig.mentionsMe || sig.ownerIn)) post(commentsEvent(self, h, sig));
+    const prior = (await store.pool.query(`SELECT comments_hash, comments_text FROM src_notion.page_comments WHERE page_id = $1`, [h.id])).rows[0] as { comments_hash: string; comments_text: string | null } | undefined;
+    const sig = commentSignal(text, self.userId, prior?.comments_text ?? undefined);
+    // News only against a snapshot we already hold: a page first watched after the baseline (opened for the first time) puts its history in the warehouse alone.
+    // The event goes first (its id names this state of the comments, so a repeat is a duplicate the kernel drops), then the row that remembers it.
+    if (!baseline && prior && prior.comments_hash !== sig.hash && (sig.mentionsMe || sig.ownerIn)) post(commentsEvent(self, h, sig));
     await put(COMMENTS, { page_id: h.id, title: h.title, url: h.url, comments_hash: sig.hash, comments_text: capText(text).text, mentions_me: sig.mentionsMe, owner_in: sig.ownerIn, workspace: self.workspaceId });
   }
   await store.saveScope("pages", new Date().toISOString(), true);

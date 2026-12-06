@@ -1,11 +1,20 @@
 // Linear's tool answers as this service reads them. Linear's docs list no tools or shapes: these come from public repos that call the hosted
 // server, so an answer that doesn't have the shape throws ShapeError, which fails the pass loudly (ingest_run.error), never skips.
+import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/sdk/fence";
+
 export class ShapeError extends Error {}
+/** The kernel's proxy fences an untrusted connection's text for agents (kernel/src/proxy.ts); this service is code, so it reads the body inside the fence (the ops-mcp drive reader does the same). */
+export function unfence(s: string): string {
+  const open = s.indexOf(FENCE_OPEN);
+  const start = open < 0 ? -1 : s.indexOf(">\n", open);
+  const end = s.lastIndexOf(`\n${FENCE_CLOSE}`);
+  return start >= 0 && end > start ? s.slice(start + 2, end) : s;
+}
 export type ToolResult = { content?: unknown; structuredContent?: unknown; isError?: boolean };
 
 /** A tool answer's JSON (an object, or a bare list as `{ items }`); an error answer or anything else throws. */
 export function jsonOf(tool: string, r: ToolResult): Record<string, unknown> {
-  const text = (Array.isArray(r.content) ? r.content : []).filter((c: any) => c?.type === "text").map((c: any) => String(c.text)).join("\n");
+  const text = (Array.isArray(r.content) ? r.content : []).filter((c: any) => c?.type === "text").map((c: any) => unfence(String(c.text))).join("\n");
   if (r.isError) throw new Error(`${tool} failed: ${text.slice(0, 300)}`);
   const v = r.structuredContent ?? (() => { try { return JSON.parse(text); } catch { return undefined; } })();
   if (Array.isArray(v)) return { items: v };

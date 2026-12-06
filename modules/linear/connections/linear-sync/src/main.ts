@@ -37,4 +37,6 @@ else {
     return store.run("linear", "issues", () => syncLinear(store, call, (e) => { queue.push(e); drain.kick(); }, log));
   }, { everyMs: 5 * 60_000, firstMs: 30_000, log });
 }
-for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => { drain.stop(); process.exit(0); });
+// The schedule and the drain loop's timers are unref'd: this one keeps the process alive between polls.
+const alive = setInterval(() => undefined, 60_000);
+for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => { clearInterval(alive); drain.stop(); process.exit(0); });

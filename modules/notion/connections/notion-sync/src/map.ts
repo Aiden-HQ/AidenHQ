@@ -2,12 +2,21 @@
 // live answer: an answer that doesn't have the shape throws ShapeError, which fails the pass loudly (ingest_run.error), never skips.
 import { createHash } from "node:crypto";
 
+import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/sdk/fence";
+
 export class ShapeError extends Error {}
+/** The kernel's proxy fences an untrusted connection's text for agents (kernel/src/proxy.ts); this service is code, so it reads the body inside the fence (the ops-mcp drive reader does the same). */
+export function unfence(s: string): string {
+  const open = s.indexOf(FENCE_OPEN);
+  const start = open < 0 ? -1 : s.indexOf(">\n", open);
+  const end = s.lastIndexOf(`\n${FENCE_CLOSE}`);
+  return start >= 0 && end > start ? s.slice(start + 2, end) : s;
+}
 export type ToolResult = { content?: unknown; structuredContent?: unknown; isError?: boolean };
 
 /** A tool answer's text blocks joined; an error answer or one with no text throws. */
 export function textOf(tool: string, r: ToolResult): string {
-  const text = (Array.isArray(r.content) ? r.content : []).filter((c: any) => c?.type === "text").map((c: any) => String(c.text)).join("\n");
+  const text = (Array.isArray(r.content) ? r.content : []).filter((c: any) => c?.type === "text").map((c: any) => unfence(String(c.text))).join("\n");
   if (r.isError) throw new Error(`${tool} failed: ${text.slice(0, 300)}`);
   if (!text) throw new ShapeError(`${tool}: no text in the answer`);
   return text;
@@ -62,13 +71,22 @@ export function parseUsers(j: Record<string, unknown>): User[] {
   });
 }
 
-export type CommentSignal = { hash: string; mentionsMe: boolean; ownerIn: boolean };
+export type CommentSignal = { hash: string; mentionsMe: boolean; ownerIn: boolean; fresh: boolean };
 /**
- * What a page's comments mean to the owner, read from the answer's text without parsing its markup: the owner's id appears when they
- * are mentioned (`user://<id>`), and `by-you="true"` marks a comment the connected user wrote (documented), so the discussion is theirs.
- * The hash names this state of the comments: a new comment changes it.
+ * What a page's comments now mean to the owner, read from the answer's text without parsing its markup. The owner's id appears when they
+ * are mentioned (`user://<id>`); `by-you="true"` marks a comment the connected user wrote (documented), so a discussion holding one is theirs.
+ * `fresh`: lines the previous snapshot didn't have; a mention counts only in those, so an old mention in one discussion never makes another
+ * discussion's new comment a mention. The hash names this state of the comments.
  */
-export function commentSignal(text: string, ownerId: string): CommentSignal {
-  const mentionsMe = bare(text).includes(bare(ownerId));
-  return { hash: createHash("sha256").update(text).digest("hex").slice(0, 16), mentionsMe, ownerIn: /by-you="true"/.test(text) };
+export function commentSignal(text: string, ownerId: string, previous?: string): CommentSignal {
+  const before = new Set((previous ?? "").split("\n"));
+  const added = text.split("\n").filter((l) => !before.has(l)).join("\n");
+  const ownerWrote = /by-you="true"/.test(added);
+  return {
+    hash: createHash("sha256").update(text).digest("hex").slice(0, 16),
+    mentionsMe: Boolean(added) && bare(added).includes(bare(ownerId)),
+    // New words from others in a discussion the owner wrote in; the owner's own new comment is not news to them.
+    ownerIn: Boolean(added) && !ownerWrote && /by-you="true"/.test(text),
+    fresh: Boolean(added),
+  };
 }
