@@ -66,8 +66,10 @@ export function auditorRows(app: string, findings: unknown[]): Finding[] {
 export type Step = { written: number; due: string[]; collected: string[]; notes: string[] };
 
 /** One App Auditor step: collect each finished job, and name the one repo (at most) to start an audit for: never audited, or the last audit a week old. Apps sharing a repo are audited once, under the first app's name. */
-export async function auditStep(q: Query, call: Call, o: { apps: App[]; org: string; now: Date }): Promise<Step> {
+/** Every remote read comes first, with no lock held; the writes follow after `lock` (the finding sequence's lock), so a slow auditor never stalls other Security writes. */
+export async function auditStep(q: Query, call: Call, o: { apps: App[]; org: string; now: Date; lock?: () => Promise<void> }): Promise<Step> {
   const { apps, org, now } = o;
+  const writes: (() => Promise<void>)[] = [];
   const out: Step = { written: 0, due: [], collected: [], notes: [] };
   const byRepo = new Map<string, App>();
   for (const a of apps) if (agentsOrgRepo(a.repo, org) && !byRepo.has(a.repo)) byRepo.set(a.repo, a);
@@ -83,15 +85,18 @@ export async function auditStep(q: Query, call: Call, o: { apps: App[]; org: str
           out.notes.push(`App Auditor job ${job} for ${app.repo} is completed but its findings could not be read: asking again next step`);
           continue;
         }
-        // Upserts only: a delta audit may not list what it didn't re-check, so nothing is resolved from here.
-        for (const f of auditorRows(app.name, found.findings)) {
-          const cur = (await q("select * from findings where target = $1 and package = $2 and version = $3 and vuln_id = $4", [f.target, f.package, f.version, f.vuln_id])).rows[0];
-          out.written += await upsertFinding(q, f, { tool: "app-auditor", cur, now });
-        }
-        await q("update auditor set job = null, done_at = $2 where repo = $1", [app.repo, now]);
+        const rows = auditorRows(app.name, found.findings);
+        writes.push(async () => {
+          // Upserts only: a delta audit may not list what it didn't re-check, so nothing is resolved from here.
+          for (const f of rows) {
+            const cur = (await q("select * from findings where target = $1 and package = $2 and version = $3 and vuln_id = $4", [f.target, f.package, f.version, f.vuln_id])).rows[0];
+            out.written += await upsertFinding(q, f, { tool: "app-auditor", cur, now });
+          }
+          await q("update auditor set job = null, done_at = $2 where repo = $1 and job = $3", [app.repo, now, job]);
+        });
         out.collected.push(app.repo);
       } else if (s.status === "failed" || s.status === "cancelled") {
-        await q("update auditor set job = null, failed_at = $2 where repo = $1", [app.repo, now]);
+        writes.push(async () => void (await q("update auditor set job = null, failed_at = $2 where repo = $1 and job = $3", [app.repo, now, job])));
         out.notes.push(`App Auditor job ${job} for ${app.repo} ${text(s.status)}: ${text(s.error).slice(0, 300)}`);
       }
       continue;
@@ -101,6 +106,10 @@ export async function auditStep(q: Query, call: Call, o: { apps: App[]; org: str
     const last = Math.max(ms(st?.done_at), ms(st?.failed_at));
     if (out.due.length || now.getTime() - last < WEEK) continue;
     out.due.push(app.repo);
+  }
+  if (writes.length) {
+    await o.lock?.();
+    for (const w of writes) await w();
   }
   return out;
 }

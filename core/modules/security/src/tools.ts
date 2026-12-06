@@ -68,10 +68,7 @@ export async function securityAppAudit(input: unknown, ctx: HostApi): Promise<St
   const [url, org] = await Promise.all([ctx.host("settings.get", { key: "app_auditor_url" }), ctx.host("settings.get", { key: "github_fleet_org" })]);
   if (typeof url !== "string" || !url) return { written: 0, due: [], collected: [], notes: ["the App Auditor address is not set: the pass is off"] };
   const call: Call = (tool, args) => ctx.tools.call("app_auditor", tool, args);
-  return ctx.db.tx(async ({ query }) => {
-    await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
-    return auditStep(query, call, { apps, org: typeof org === "string" ? org : "", now: new Date() });
-  });
+  return ctx.db.tx(({ query }) => auditStep(query, call, { apps, org: typeof org === "string" ? org : "", now: new Date(), lock: async () => void (await query("select pg_advisory_xact_lock(hashtext('security.seq'))")) }));
 }
 
 /** The job an agent's `start_vibe_audit` returned for a repo, recorded so the next step collects it. */
