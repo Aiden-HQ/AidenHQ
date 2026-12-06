@@ -496,3 +496,25 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
   // Only the owner.
   expect((await x.call("POST", "/api/home/seen", { input: { position: "1" }, user: null })).body).toMatchObject({ code: "not_owner" });
 });
+
+test("a merge locks both tasks in one order, never the source first", async () => {
+  const x = await open();
+  const made = async (title: string) => z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title, assignee: "me", bucket: "triage" } })).body).id;
+  const [lo, hi] = [await made("One"), await made("Two")].sort();
+  // Another transaction holds the lower task, as an opposite merge would after taking it first.
+  const holder = await x.db.owner.pool.connect();
+  await holder.query("begin");
+  await holder.query("select 1 from core.tasks where id = $1 for no key update", [lo]);
+  const merging = x.call("POST", "/api/tasks/:id/merge", { params: { id: hi ?? "" }, input: { into: lo } });
+  await until("the merge waiting on the lower task", async () => (await x.db.owner.pool.query("select 1 from pg_stat_activity where wait_event_type = 'Lock' and query like '%core.tasks%'")).rowCount === 1);
+  // While it waits, it holds nothing on the higher task, so the opposite merge can take both in turn.
+  const probe = await x.db.owner.pool.connect();
+  await probe.query("begin");
+  const free = await probe.query("select 1 from core.tasks where id = $1 for no key update nowait", [hi]).then(() => true, () => false);
+  await probe.query("rollback");
+  probe.release();
+  await holder.query("rollback");
+  holder.release();
+  expect(await merging).toMatchObject({ status: 200 });
+  expect(free).toBe(true);
+});

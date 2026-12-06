@@ -223,10 +223,10 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: TaskMerge,
       output: Ok,
       handle: (ctx) =>
+        // `merge` locks both tasks in id order; locking the source here first could deadlock an opposite merge.
         asOwner(ctx, async (tx, o) => {
-          const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          if (!t) return notFound("task");
-          return merge(w(tx, ctx.ws), t.id, TaskId.parse(ctx.input.into), o.by);
+          const id = TaskId.safeParse(ctx.params.id);
+          return id.success ? merge(w(tx, ctx.ws), id.data, TaskId.parse(ctx.input.into), o.by) : notFound("task");
         }),
     }),
     route({
