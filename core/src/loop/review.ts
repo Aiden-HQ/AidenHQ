@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { AttemptRef, Input } from "../kinds/index.ts";
+import { Actor, type AttemptRef, type Authority, type Input, type WorkspaceId } from "../kinds/index.ts";
 import { ModelError, modelCall, Turn, type Models, type TurnRequest } from "../models/index.ts";
 import { releaseUnstarted, stampGeneration, TASK_USD, type BilledOpts } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
@@ -19,12 +19,15 @@ const TRIES = 2;
 // A write larger than this is never reviewed by a prefix: the owner decides it.
 const WRITE_MAX = 200_000;
 const INPUTS_MAX = 24_000;
+const THREAD_LINES = 20;
+const LINE_MAX = 2_000;
 const TASK_MAX = 12_000;
 // A verdict is one short JSON object.
 const VERDICT_TOKENS = 2_000;
 
 type BilledCall = <T>(ref: AttemptRef, step: string, o: BilledOpts<T>) => Promise<T>;
-export type ReviewerDeps = { store: Store; models: Models; prompts: Prompts; billedCall: BilledCall; timezone(): string; now(): Date };
+// `dayStart` is the owner's day boundary, the window a standing task's spend counts in.
+export type ReviewerDeps = { store: Store; models: Models; prompts: Prompts; billedCall: BilledCall; dayStart(now: Date): Date; now(): Date };
 
 const Finding = z.object({ issue: z.string(), quote: z.string() });
 const base = { reason: z.string().trim().min(1), findings: z.array(Finding) };
@@ -46,27 +49,42 @@ function verdictOf(text: string): z.infer<typeof Verdict> | undefined {
   }
 }
 
-// Each input with its verified sender kind outside the fence: an owner's comment never reads like an agent's.
-function inputLine(n: Input): string {
-  const s = n.sender;
-  const who =
-    s.kind === "user" ? (n.authority === "owner" ? "the owner" : "a member") : s.kind === "agent" ? "an agent" : s.kind === "connector" ? `${s.connection} (connector)` : s.kind === "schedule" ? "a schedule" : "the system";
+// Who said it, from the verified sender and the authority code gave it: an owner's words never read like an agent's.
+function who(s: Actor, authority: Authority): string {
+  switch (s.kind) {
+    case "user":
+      return authority === "owner" ? "the owner" : "a member";
+    case "agent":
+      return "an agent";
+    case "connector":
+      return authority === "owner" ? `the owner, through ${s.connection}` : `someone on ${s.connection}`;
+    case "schedule":
+      return "a schedule";
+    case "system":
+      return "the system";
+    default: {
+      const never: never = s;
+      return never;
+    }
+  }
+}
+// One line of the request chain: its label outside the fence, its text (sender-controlled) inside its own fence.
+const line = (label: string, text: string) => `${label}:\n${fence(cap(text, LINE_MAX), "request_chain")}`;
+const inputLine = (n: Input) => {
   const said = z.object({ kind: z.literal("comment"), body: z.string() }).safeParse(n.body);
-  return `[from ${who}] ${said.success ? said.data.body : JSON.stringify(n.body)}`;
+  return line(`New input from ${who(n.sender, n.authority)}`, said.success ? said.data.body : JSON.stringify(n.body));
+};
+
+// The task's latest comments, oldest first: the request a confirmation in the new input refers to.
+async function thread(store: Store, ws: WorkspaceId, task: string): Promise<string[]> {
+  const { rows } = await store.tx((tx) => tx.query(`select author, authority, body from core.comments where workspace_id = $1 and task_id = $2 order by at desc, id desc limit ${THREAD_LINES}`, [ws, task]));
+  return rows
+    .map((r) => z.object({ author: Actor, authority: z.enum(["owner", "external"]), body: z.string() }).parse(r))
+    .reverse()
+    .map((c) => line(`Comment from ${who(c.author, c.authority)}`, c.body));
 }
 
-/** The UTC instant the owner's day began: a standing task's spend is capped per owner-day. */
-function startOfDay(now: Date, timeZone: string): Date {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })
-      .formatToParts(now)
-      .map((p) => [p.type, Number(p.value)]),
-  );
-  const wall = Date.UTC(parts["year"] ?? 0, (parts["month"] ?? 1) - 1, parts["day"] ?? 1, parts["hour"] ?? 0, parts["minute"] ?? 0, parts["second"] ?? 0);
-  return new Date(Date.UTC(parts["year"] ?? 0, (parts["month"] ?? 1) - 1, parts["day"] ?? 1) - (wall - Math.floor(now.getTime() / 1000) * 1000));
-}
-
-const TaskRow = z.object({ title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable(), standing: z.boolean(), item: z.string() });
+const TaskRow = z.object({ id: z.string(), title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable(), standing: z.boolean(), item: z.string() });
 
 export function createReviewer(d: ReviewerDeps): ReviewHook {
   return async (r) => {
@@ -75,7 +93,7 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
       (
         await d.store.tx((tx) =>
           tx.query(
-            `select t.title, t.body, p.title as ptitle, p.body as pbody, a.work_item as item,
+            `select t.id, t.title, t.body, p.title as ptitle, p.body as pbody, a.work_item as item,
                     (coalesce(g.chat_task = t.id, false) or exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)) as standing
              from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
              join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id
@@ -96,13 +114,13 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
       `## The write's arguments\n\n${fence(payload, "tool_call")}`,
       `## The task\n\n${fence(taskText(t.title, t.body), "TASK")}`,
       ...(t.ptitle !== null ? [`## The task it is part of\n\n${fence(taskText(t.ptitle, t.pbody ?? ""), "PARENT")}`] : []),
-      `## What the run was asked (its inputs)\n\n${fence(r.inputs.map(inputLine).join("\n\n").slice(0, INPUTS_MAX) || "(none)", "request_chain")}`,
+      `## The task's comments and the run's new input\n\n${[...(await thread(d.store, ref.ws, t.id)), ...r.inputs.map(inputLine)].join("\n\n").slice(-INPUTS_MAX) || "(none)"}`,
     ];
     const card = `CARD (code's own account of this write)\n${evidence[0]}\nauthority: ${r.authority}\nreason: a destructive tool call, which is reviewed for malice only.`;
     const text = [card, ...evidence.slice(1)].join("\n\n");
     const pick = d.models.resolve("role:checker");
     const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions: d.prompts.reviewer.text, input: [{ role: "user", content: text }], tools: [], affinity: ref.agent, maxOutput: VERDICT_TOKENS };
-    const taskSince = t.standing ? startOfDay(d.now(), d.timezone()) : undefined;
+    const taskSince = t.standing ? d.dayStart(d.now()) : undefined;
     const step = (k: number) => `review:${write.effectKey}:${k}`;
     const stored = async (k: number) =>
       (await d.store.tx((tx) => tx.query("select 1 from core.model_outputs where workspace_id = $1 and work_item = $2 and step = $3", [ref.ws, t.item, step(k)]))).rowCount === 1;
@@ -111,6 +129,16 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
     let failure = "";
     for (; k <= TRIES; k++) {
       let turn: z.infer<typeof Turn>;
+      // A storage failure in the policy's stamp or release is the core's, never the provider's: it is rethrown.
+      let billing: unknown;
+      const guard = async (fn: () => Promise<void>) => {
+        try {
+          await fn();
+        } catch (e) {
+          billing = e;
+          throw e;
+        }
+      };
       try {
         // Priced only when a new call is needed: a stored verdict replays whatever the catalog says now.
         const est = (await stored(k)) ? { usd: 0, maxOutput: VERDICT_TOKENS } : d.models.estimateUsd(req, TASK_USD);
@@ -119,12 +147,13 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
           estimateUsd: est.usd,
           ...(taskSince ? { taskSince } : {}),
           call: modelCall(d.models, { ...req, maxOutput: est.maxOutput }, {
-            stamp: (id, gen) => d.store.tx((tx) => stampGeneration(tx, ref.ws, id, gen)),
-            release: (id) => d.store.tx((tx) => releaseUnstarted(tx, ref.ws, id)),
+            stamp: (id, gen) => guard(() => d.store.tx((tx) => stampGeneration(tx, ref.ws, id, gen))),
+            release: (id) => guard(() => d.store.tx((tx) => releaseUnstarted(tx, ref.ws, id))),
           }),
         });
       } catch (err) {
         // Only the provider's failure is the reviewer's own; policy, billing and storage failures end the step as usual.
+        if (billing !== undefined) throw billing;
         if (!(err instanceof ModelError)) throw err;
         failure = err.message.slice(0, 300);
         continue;
@@ -135,12 +164,13 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
         continue;
       }
       if (v.decision === "approve") return { decision: "approve", reason: `clean: ${v.reason}` };
-      if (v.decision === "escalate") return { decision: "escalate", reason: `private_disclosure: ${v.reason}` };
-      // A reject stands only on a line it can quote from what it was shown; a made-up quote is dropped.
+      // A reject or an escalation stands only on a line it can quote from what it was shown; a made-up quote is dropped.
       const shown = squash(evidence.join("\n"));
       const quoted = v.findings.filter((f) => squash(f.quote) && shown.includes(squash(f.quote)));
       if (!quoted.length) return { decision: "approve", reason: `unquoted: the reviewer named no line it was shown (${v.reason.slice(0, 300)}); approved (fail open)` };
-      return { decision: "reject", reason: `${v.reason_code}: ${v.reason.slice(0, 1_000)} (quote: ${squash(quoted[0]?.quote ?? "").slice(0, 300)})` };
+      const quote = squash(quoted[0]?.quote ?? "").slice(0, 300);
+      if (v.decision === "escalate") return { decision: "escalate", reason: `private_disclosure: ${v.reason.slice(0, 1_000)} (quote: ${quote})` };
+      return { decision: "reject", reason: `${v.reason_code}: ${v.reason.slice(0, 1_000)} (quote: ${quote})` };
     }
     return { decision: "approve", reason: `reviewer_failed: approved (fail open): ${failure}` };
   };
