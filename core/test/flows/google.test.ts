@@ -114,3 +114,25 @@ test("a share mails no one: a person's grant carries sendNotificationEmail=false
   expect(grant?.path).toContain("sendNotificationEmail=false");
   expect(json(grant)).toMatchObject({ type: "user", emailAddress: "ann@example.test", role: "reader" });
 }, 60_000);
+
+test("a new Doc keeps the Markdown's hyphens and list items", async () => {
+  g = await googleWorld();
+  g.vendor.state.answer = (r) => ({ status: 200, body: r.path.endsWith("/v1/documents") ? { documentId: "doc1" } : {} });
+  expect(await g.call("docs_write", { change: { op: "create", title: "Plan", markdown: "Plan\n- well-known risk, due 2026-12-02" } })).toMatchObject({ kind: "ok" });
+  const fill = writes(g).at(-1);
+  expect(path(fill!)).toBe("/v1/documents/doc1:batchUpdate");
+  const sent = JSON.stringify(json(fill));
+  expect(sent).toContain("well-known risk, due 2026-12-02");
+  expect(sent).toContain("createParagraphBullets");
+}, 60_000);
+
+test("a whole tab read by name continues where its page stopped", async () => {
+  g = await googleWorld();
+  const rows = Array.from({ length: 3000 }, (_, i) => [`row ${i + 1}`, "x".repeat(20)]);
+  g.vendor.state.answer = (r) => (r.path.includes("/values/") ? { status: 200, body: { range: "'Pricing'!A1:B3000", values: rows } } : { status: 200, body: { spreadsheetId: "s1", sheets: [] } });
+  const r = await g.call("sheets_read", { spreadsheet: "sheet-0001", range: "'Pricing'" });
+  if (r.kind !== "ok") throw new Error(JSON.stringify(r));
+  const page = r.kind === "ok" ? (r.result as { values: string[][]; next_range?: string; truncated: boolean }) : undefined;
+  expect(page?.truncated).toBe(true);
+  expect(page?.next_range).toBe(`'Pricing'!A${(page?.values.length ?? 0) + 1}:B3000`);
+}, 60_000);

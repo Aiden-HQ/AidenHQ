@@ -244,11 +244,12 @@ async function readDoc(g: Google, a: z.infer<typeof DocsRead>) {
 // ---------------------------------------------------------------- sheets_read
 
 const CELL_CHARS = 2_000;
-const NEXT_RANGE_CHARS = 100;
 const SHEET_REPLY_CHARS = 8_000;
 const cutCell = (c: string, cap: number) => (c.length > cap ? `${c.slice(0, cap)} [cut: ${c.length - cap} more chars]` : c);
 
 /** The range after the first `rows` rows of `range`, or none when that was all of it. */
+// `range` is the one Google answered with, always tab-qualified A1 (a bare tab name the agent asked for comes back as
+// `'Tab'!A1:Z3000`), so the next page is always expressible.
 function nextRange(range: string, rows: number): { next_range?: string } {
   const whole = /^(.*)!\$?(\d+):\$?(\d+)$/.exec(range);
   if (whole) return Number(whole[3]) <= Number(whole[2]) + rows - 1 ? {} : { next_range: `${whole[1]}!${Number(whole[2]) + rows}:${whole[3]}` };
@@ -278,8 +279,9 @@ async function readSheet(g: Google, a: z.infer<typeof SheetsRead>) {
     return { id: s.spreadsheetId, title: s.properties?.title ?? "", tabs: (s.sheets ?? []).map(({ properties: p }) => ({ title: p.title, sheet_id: p.sheetId, rows: p.gridProperties?.rowCount ?? 0, columns: p.gridProperties?.columnCount ?? 0 })) };
   }
   const r = await g.get(ValueRange, `${url}/values/${encodeURIComponent(range)}`, { valueRenderOption: "FORMATTED_VALUE" });
-  const reply = (values: string[][], more: boolean, rows: number) => ({ id, range: r.range, values, truncated: more, ...(more ? nextRange(range, rows) : {}) });
-  const size = (values: string[][], more: boolean) => REPLY_ENVELOPE + JSON.stringify(reply(values, false, 0), null, 2).length + (more ? NEXT_RANGE_CHARS : 0);
+  const reply = (values: string[][], more: boolean, rows: number) => ({ id, range: r.range, values, truncated: more, ...(more ? nextRange(r.range, rows) : {}) });
+  // Sized as sent: a truncated page with its real continuation range.
+  const size = (values: string[][], more: boolean) => REPLY_ENVELOPE + JSON.stringify(reply(values, more, values.length), null, 2).length;
   const values: string[][] = [];
   const rows = r.values ?? [];
   for (const [i, row] of rows.entries()) {

@@ -89,7 +89,7 @@ function sectionRequests(index: number, blocks: SectionBlock[], tabId?: string):
   let at = index;
   for (const block of blocks) {
     // Docs strips control and private-use characters on insert, which would shift every later range.
-    if (/[\u0000-\u001F-]/.test(block.text)) throw new Refused("a block's text is one line with no tabs or control characters: use one block per paragraph");
+    if (/[\u0000-\u001F\uE000-\uF8FF]/.test(block.text)) throw new Refused("a block's text is one line with no tabs or control characters: use one block per paragraph");
     spans.push({ start: at, end: at + block.text.length + 1, block });
     at += block.text.length + 1;
   }
@@ -116,7 +116,7 @@ function sectionRequests(index: number, blocks: SectionBlock[], tabId?: string):
 function markdownBlocks(markdown: string): SectionBlock[] {
   const blocks: SectionBlock[] = [];
   for (const raw of markdown.split(/\r?\n/)) {
-    const line = raw.replace(/[\u0000-\u001F-]/g, " ").trimEnd();
+    const line = raw.replace(/[\u0000-\u001F\uE000-\uF8FF]/g, " ").trimEnd();
     if (!line.trim()) continue;
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     const item = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/.exec(line);
