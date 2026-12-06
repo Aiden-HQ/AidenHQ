@@ -1,4 +1,5 @@
 import { createHmac, createSign, randomUUID } from "node:crypto";
+import { createParser } from "eventsource-parser";
 import type pg from "pg";
 import { z } from "zod";
 import { append } from "../events/index.ts";
@@ -248,26 +249,22 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       if (streams.get(call) === slot) streams.delete(call);
       e.done();
     };
-    let buf = "";
-    let cr = false;
+    // The cap counts what arrived since the last whole event, before the parser buffers it.
+    let pending = 0;
+    const parser = createParser({
+      onEvent: (m) => {
+        pending = 0;
+        if (m.data) call.data(m.data);
+      },
+    });
     const sse = (chunk: string) => {
       if (call.ended) return;
-      // A CR at a chunk's end may be half of a CRLF: it waits for the next chunk before it counts as a line end.
-      let text = (cr ? "\r" : "") + chunk;
-      cr = text.endsWith("\r");
-      if (cr) text = text.slice(0, -1);
-      buf = buf + text.replace(/\r\n?/g, "\n");
-      if (buf.length > MAX_EVENT) {
+      pending += chunk.length;
+      if (pending > MAX_EVENT) {
         ctrl.abort();
         return;
       }
-      let i = buf.indexOf("\n\n");
-      while (i >= 0) {
-        const data = buf.slice(0, i).split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).replace(/^ /, "")).join("\n");
-        buf = buf.slice(i + 2);
-        if (data) call.data(data);
-        i = buf.indexOf("\n\n");
-      }
+      parser.feed(chunk);
     };
     const status = await new Promise<number>((resolve, reject) => {
       d.net
