@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import type { Seen } from "../fakes/http-vendor.ts";
-import { carriesFingerprint } from "../../modules/github/src/product.ts";
 import { CONN, githubWorld, type GithubWorld } from "../github-world.ts";
 
 // The github module on the new core, through its real worker code against a fake GitHub: reads use the connection's
@@ -128,9 +127,14 @@ test("a product bug refuses owner data before anything is sent, and a known fing
   const text = String(json(comment).body);
   expect(text.startsWith("The kernel restarts in a loop after update.\n\n**Module:** kernel@abc1234")).toBe(true);
   expect(text).toMatch(/Origin: instance=[0-9a-f]{12} agent=[0-9a-f]{12}\n\nproduct-bug:boot-loop\n\nSent by assistant/);
-  // The report as posted carries its fingerprint; a person's text that only mentions it, then goes on, does not.
-  expect(carriesFingerprint(text, "product-bug:boot-loop")).toBe(true);
-  expect(carriesFingerprint("See this:\n\nproduct-bug:boot-loop\n\nIt happens daily.", "product-bug:boot-loop")).toBe(false);
+  // The report as posted carries its fingerprint; a person's issue that only mentions it, then goes on, does not.
+  g.vendor.state.answer = (r) =>
+    path(r) === "/search/issues"
+      ? { status: 200, body: { items: [{ number: 41, html_url: "u41", state: "open", body: text }, { number: 42, html_url: "u42", state: "open", body: "See this:\n\nproduct-bug:boot-loop\n\nIt happens daily." }] } }
+      : { status: 200, body: [] };
+  expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [{ number: 41 }] } });
+  const status = await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] });
+  expect(status.kind === "ok" ? (status.result as { issues: unknown[] }).issues : []).toHaveLength(1);
 }, 60_000);
 
 test("a thread is resolved by its GraphQL id, found from the comment the agent named", async () => {
