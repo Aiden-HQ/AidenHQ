@@ -16,6 +16,8 @@
     "launcher": "bun launcher/main.ts",
     "test:sandbox": "bun test --timeout 180000 ./test/sandbox/",
     "test:modules": "bun test ./scripts/ ./test/gate/",
+    "build:image": "docker build -f Dockerfile -t aidenhq:dev ..",
+    "test:image": "bun test --timeout 900000 ./test/image/",
     "bench": "bun test ./test/bench/",
     "eval": "bun run evals/run.ts",
     "parity": "bun run evals/parity.ts"
@@ -44,6 +46,7 @@
     "yaml": "2.9.1"
   },
   "workspaces": [
-    "sdk"
+    "sdk",
+    "modules/*/adapter"
   ]
 }

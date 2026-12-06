@@ -219,7 +219,7 @@ export function numberProblem(value: unknown, b: NumberBounds): string | null {
 
 // First path segments the kernel's own listener serves (the Board's API, its sign-in and OAuth, the owner MCP, the
 // first run, 3a's `/c/`): a sign-in's callback outside them can never shadow one of their routes.
-const RESERVED_SEGMENTS = new Set(["c", "api", "auth", "oauth2", "mcp", "v1"]);
+const RESERVED_SEGMENTS = new Set(["c", "api", "apps", "auth", "oauth2", "mcp", "v1"]);
 const Signin = z.strictObject({
   id: name,
   label: text,
@@ -364,9 +364,70 @@ const Service = z.strictObject({
   ),
 });
 
+// An app the module declares (the apps platform runs it), open to every tier. Ported from the legacy registry entry
+// (apps-mcp registry.ts) less what the compiler or the owner set: its name is also its database schema `app_<name>`.
+const PLAIN_PATH = /^\/[A-Za-z0-9._~/-]*$/;
+const plainPath = (p: string) => PLAIN_PATH.test(p) && !p.includes("//") && !p.split("/").some((s) => s === "." || s === "..");
+const ROUTE_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+// `METHOD /path` with `{name}` for one whole segment; never a traversal.
+const isRoute = (entry: string) => {
+  const [method = "", path = "", ...rest] = entry.split(" ");
+  return !rest.length && ROUTE_METHODS.has(method) && path.startsWith("/") && path.slice(1).split("/").every((s) => /^(?:[A-Za-z0-9._~-]+|\{[a-z][a-z0-9_]*\})$/.test(s) && s !== "." && s !== "..");
+};
+const Prefix = z.string().refine(plainPath, "a plain absolute path prefix, like /api/agent");
+const CallerPath = z.string().refine((p) => plainPath(p) || isRoute(p), "a plain absolute path prefix, or one exact route as 'METHOD /path' with {name} for one segment");
+const Repo = z.string().regex(/^[\w.-]+\/[\w.-]+$/, "a repository as <owner>/<repo>");
+const APP_NAME = /^[a-z][a-z0-9-]{1,30}$/;
+const App = z
+  .strictObject({
+    name: z.string().regex(APP_NAME, "an app name is 2-31 lowercase letters, digits and -, starting with a letter").refine((n) => !/-pr-\d+$/.test(n), "names ending -pr-<number> are previews'"),
+    title: z.string().min(1).max(80).optional(),
+    description: text,
+    // The agent the app acts as and that answers its Ask: any agent key, this module's or another's.
+    owner: name,
+    // Where its code lives: its own repository (agent-maintained), another repository, or a folder of this module.
+    own_repo: Repo.optional(),
+    repo: Repo.optional(),
+    path: z.string().refine((p) => !p.startsWith("/") && !p.split(/[\\/]/).includes(".."), "a folder relative to the repository or module, without ..").optional(),
+    branch: z.string().min(1).optional(),
+    port: z.number().int().min(1024).max(65535).optional(),
+    expose: z.boolean().optional(),
+    health: z.strictObject({ url: z.url().optional(), grace_sec: z.number().int().positive().optional() }).optional(),
+    database: z.literal("warehouse").optional(),
+    stateful: z.boolean().optional(),
+    secrets: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/, "a secret name is env-style (A-Z, 0-9, _)").refine((k) => !k.startsWith("AIDENHQ_"), "AIDENHQ_* names are the platform's")).optional(),
+    // The `src_<source>` sources its own database login reads (USAGE and SELECT on their views, nothing else).
+    sources: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, "a source is named as its src_<name> schema, without src_")).optional(),
+    // Connection tools the app's own code calls as its owner agent: connection -> tool names.
+    calls: z.record(name, z.array(ToolName).min(1)).optional(),
+    actions: z
+      .array(z.strictObject({ name: z.string().regex(/^[a-z][a-z0-9_]{1,40}$/, "an action name is 2-41 lowercase letters, digits and _"), inputs: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,40}$/)).default([]), does: z.string().min(1).max(200) }))
+      .optional(),
+    api: z
+      .strictObject({
+        callers: z.array(z.union([name, z.strictObject({ agent: name, paths: z.array(CallerPath).min(1) })])).min(1),
+        paths: z.array(Prefix).min(1),
+        member_paths: z.array(Prefix).optional(),
+        reads: z.array(Prefix).optional(),
+      })
+      .optional(),
+    limits: z.strictObject({ memory: z.string().regex(/^[1-9][0-9]{0,5}[mg]$/, "memory like 512m or 2g"), cpus: z.number().positive().max(64), pids: z.number().int().min(16).max(32768) }).optional(),
+    // Official and local modules only: third-party code is the sandboxed tier.
+    caps: z.array(z.string().regex(/^[A-Z_]+$/, "a capability name like NET_ADMIN")).optional(),
+    isolation: z.enum(["trusted", "untrusted"]).optional(),
+  })
+  .superRefine((a, ctx) => {
+    const fail = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
+    if (a.own_repo && a.repo) fail("repo", "give own_repo or repo, not both");
+    if (a.sources?.length && !a.database) fail("sources", "sources are read through the app's own database login: set database: warehouse");
+    if (a.api && !a.health?.url) fail("api", "api needs health.url: its origin is where agents' calls go");
+    const actions = (a.actions ?? []).map((x) => x.name);
+    if (new Set(actions).size !== actions.length) fail("actions", "action names are unique");
+  });
+
 // Keys a later phase owns: accepted typed-loose until its owner replaces each with a strict schema.
 const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
-const laterShape = { pages: Later, teammate: Later, subscribes: Later, summon: Later, apps: Later, provides: Later };
+const laterShape = { pages: Later, teammate: Later, subscribes: Later, summon: Later, provides: Later };
 // Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
 const portShape = { checks: Later, journeys: Later, codehost: Later, isolation: Later };
 const LATER_KEYS = Object.keys({ ...laterShape, ...portShape });
@@ -406,6 +467,7 @@ export const Manifest = z.strictObject({
   sample: z.string().max(400).optional(),
   sources: z.record(z.string(), SourceEntry).optional(),
   services: z.record(name, Service).optional(),
+  apps: z.array(App).optional(),
   ...laterShape,
   ...portShape,
 }).superRefine((m, ctx) => {
@@ -433,6 +495,7 @@ export const Manifest = z.strictObject({
       }
     }
   }
+  once("apps", (m.apps ?? []).map((a) => a.name));
   once("prompts", (m.prompts ?? []).map((p) => p.id));
   once("labels", (m.labels ?? []).map((l) => l.name));
   once("default_grants", (m.default_grants ?? []).map((g) => g.id));
@@ -481,6 +544,11 @@ function tierErrors(m: Manifest, tier: Tier): string[] {
     for (const use of productOnlyUses(m)) errors.push(`${use} is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it`);
   }
   if (tier === "third-party") {
+    for (const a of m.apps ?? []) {
+      for (const k of ["caps", "isolation"] as const) if (a[k] !== undefined) errors.push(`apps.${a.name}.${k} is not open to third-party modules: their code runs in the sandboxed tier, so remove it`);
+      // An app acts as its owner: a third-party app may act only as its own module's agent, never borrow another's grants.
+      if (!m.agents || !Object.hasOwn(m.agents, a.owner)) errors.push(`apps.${a.name}.owner: a third-party app's owner is one of its own module's agents, and ${a.owner} is not: declare it under agents`);
+    }
     for (const [c, def] of Object.entries(m.connections ?? {})) {
       if (def.transport.kind === "adapter") errors.push(`connections.${c}.transport.kind: adapter is not open to third-party modules: use an mcp, http or worker transport`);
     }

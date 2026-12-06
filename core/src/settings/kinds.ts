@@ -3,6 +3,7 @@ import { z } from "zod";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
+import { resumeRoutineSubscriptions } from "../work/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
 import { ModuleValue, validateValue, type Subject } from "./decide.ts";
 
@@ -155,6 +156,11 @@ const SCHEDULE_SCHEMA = {
   tz: z.string().max(64).refine(validTz, "not a time zone"),
   paused: z.boolean(),
 };
+/** Why a cron or time zone can't be a schedule's (the rules a save of the schedule subject applies), or undefined. */
+export const scheduleProblem = (field: "cron" | "tz", value: string): string | undefined => {
+  const r = SCHEDULE_SCHEMA[field].safeParse(value);
+  return r.success ? undefined : r.error.issues.map((i) => i.message).join("; ");
+};
 const SCHEDULE_COLUMN: Record<keyof typeof SCHEDULE_SCHEMA, string> = { cron: "cron", tz: "tz", paused: "paused" };
 const ScheduleRow = z.object({ cron: z.string(), tz: z.string(), paused: z.boolean() });
 
@@ -174,7 +180,12 @@ const schedule: SubjectKind = {
   // A new cron or zone, or a resumed schedule, runs from now: the next slot is recomputed here and missed ones are not owed.
   async effect(tx, ws, s, before, after, ctx) {
     if (s.kind !== "schedule" || (s.field === "paused" && !(before === true && after === false))) return;
-    const r = ScheduleRow.parse(await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]));
+    if (s.field === "paused") await resumeRoutineSubscriptions(tx, ws, s.schedule);
+    const row = await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]);
+    // Resuming a routine with no cron line (an event routine, one-off runs) has no slot to move; any other edit of one
+    // still needs both a cron and a zone, and is refused here.
+    if (s.field === "paused" && row?.cron === null) return;
+    const r = ScheduleRow.parse(row);
     const next = new Cron(r.cron, { timezone: r.tz, paused: true }).nextRun(ctx.now) ?? new Date(8.64e15);
     await tx.query("update core.schedules set next_at = $3, last_slot = null where workspace_id = $1 and id = $2", [ws, s.schedule, next]);
   },
@@ -204,6 +215,8 @@ const module: SubjectKind = {
     if (s.kind !== "module") return;
     const m = ModuleValue.parse(v);
     await tx.query("update core.modules set enabled = $3, source = $4 where workspace_id = $1 and name = $2", [ws, s.module, m.on, m.source ? JSON.stringify(m.source) : null]);
+    // Switching a module off retires its apps' caller credentials at once; switched on, each app gets a fresh one.
+    if (!m.on) await tx.query("delete from core.app_tokens t using core.apps a where a.workspace_id = $1 and a.module = $2 and t.workspace_id = a.workspace_id and t.app = a.name", [ws, s.module]);
   },
 };
 

@@ -1,0 +1,28 @@
+protocol: 2
+name: app-local-api
+title: App local API
+description: A local app module whose app another module's agent runs, with per-agent api paths and member paths (synthetic).
+agents:
+  planner:
+    name: Planner
+    description: Keeps the plan board current through its narrow app API.
+    skills: [app-local.score]
+apps:
+  - name: planner-board
+    own_repo: example-org/planner-board
+    branch: main
+    owner: tracker-analyst
+    description: A plan board with its own data, people's intake and a narrow agent API.
+    port: 8080
+    expose: true
+    health: { url: "http://app:8080/api/health" }
+    database: warehouse
+    secrets: [BOARD_DATABASE_URL, PUBLIC_INTAKE_SALT]
+    api:
+      callers:
+        - planner
+        - agent: tracker-analyst
+          paths: ["GET /api/agent/intake", "POST /api/agent/intake/{reference}/decision"]
+      paths: [/api/agent/plan, /api/agent/intake]
+      member_paths: [/intake, /intake/feedback]
+    isolation: trusted
