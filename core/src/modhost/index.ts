@@ -15,11 +15,13 @@ import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
-import { loadModules, publishModule, type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
+import { loadModules, publishModule, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
 import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
+import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
@@ -33,11 +35,14 @@ export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { ceilingOf, seedGrants, WEB_SEARCH, writeHome, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
 export { publishModule, treeDigest, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
+export { KERNEL_DIGEST, loadModules, seedKernelModule, type PinnedDir } from "./registry.ts";
+export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, marketplacesOf, pinnedRoots, savedMarketplaces, SHA, sourceOf, THIRD_PARTY_HOSTS, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
 export { moduleServices } from "./services.ts";
 export { mountSignin, type Signin } from "./signin.ts";
 export { exportTree, MODULE_LIMITS, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
+export { reportModuleStatus, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
 export { HostRefused, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
@@ -62,6 +67,9 @@ export type ModuleHostOpts = {
   seed?: Seed;
   // The instance's own rules per agent key (its `agents/<key>.md`), appended to that agent's handbook.
   instance?: { agentRules: Record<string, string> };
+  // Where pinned modules are fetched to (`data/modules`) and how: each enabled module with a saved source loads from its
+  // pin, or is refused, never from an unpinned folder of the same name. Absent, saved pins are not resolved here.
+  pins?: { root: string; fetch: FetchOpts; instance?: Instance };
   // The install's time zone for routines that name none; default UTC (phase 5 makes it a live setting).
   timezone?: string;
   now?(): Date;
@@ -197,7 +205,24 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
   };
   let modules: Map<string, LoadedModule> | undefined;
-  const registry = await loadModules(store, o.ws, o.dirs, {
+  // A saved pin decides its module: it loads from its pinned source or is refused, ahead of any folder of the same name.
+  // A third-party pin whose folder is gone is fetched again through its saved marketplace.
+  const marketplaces = async (): Promise<Marketplace[]> => {
+    try {
+      return marketplacesOf(await savedMarketplaces(store, o.ws));
+    } catch (e) {
+      console.error("modhost: the saved marketplaces can't be read", e);
+      return [];
+    }
+  };
+  const pinned: PinnedDir[] = o.pins
+    ? await pinnedRoots(store, o.ws, { ...o.pins, marketplaces: await marketplaces() })
+    : (await store.pool.query("select name, tier from core.modules where workspace_id = $1 and enabled and source is not null order by name", [o.ws])).rows.map((r) => ({
+        name: String(r.name),
+        tier: r.tier === "local" ? ("local" as const) : ("third-party" as const),
+        refused: "its pinned source can't be fetched: this install has no module fetch configured",
+      }));
+  const registry = await loadModules(store, o.ws, { ...o.dirs, pinned: [...pinned, ...(o.dirs.pinned ?? [])] }, {
     settings: o.settings ?? declared,
     bundles: { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname },
     sandbox,
@@ -225,6 +250,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         skills = skillIndex();
         await apps.provision(m.name);
         await apps.reconcile();
+        // A revision may move a connection's endpoint: its saved accounts are checked against the new destination.
+        await reconcileBindings();
       }
       return r;
     });
@@ -278,6 +305,25 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const net = o.net ?? netPolicy();
   // The kernel's store; a caller's own headers port, when given, is what every vendor call signs with.
   const creds = credentialStore({ store, ws: o.ws, vault: o.vault, registry, net });
+  // A connection whose saved accounts no longer fit its destination (a setting or a new revision moved its endpoint or
+  // tenant) can't be used: the status record says so, so every surface shows the reconnect. One signed out only for
+  // that is connected again once its accounts fit once more.
+  const reconcileBindings = async () => {
+    const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and (status = 'connected' or (status = 'needs_connect' and unbound)) and module = any($2)", [o.ws, [...registry.modules.keys()]]);
+    for (const r of rows) {
+      const name = String(r.name);
+      if (!(await creds.accounts(name)).length) continue;
+      const fits = !(await creds.unbound(name));
+      // Checked again under the row's lock: a sign-in or sign-out that finished meanwhile stands.
+      await store.tx(async (tx) => {
+        const now = await tx.query("select status, unbound from core.connections where workspace_id = $1 and name = $2 for update", [o.ws, name]);
+        const row = now.rows[0];
+        if (row?.status === "connected" && !fits) await reportStatus(tx, o.ws, name, { status: "needs_connect", unbound: true });
+        else if (row?.status === "needs_connect" && row.unbound === true && fits) await reportStatus(tx, o.ws, name, { status: "connected" });
+      });
+    }
+  };
+  await reconcileBindings();
   const credentials: Credentials = o.credentials ?? creds;
   for (const [k, f] of hostFns({
     store,
@@ -316,8 +362,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     ops,
     hung: (module, kills) => {
       if (kills < HUNG_KILLS) return;
-      void store.pool
-        .query("update core.connections set status = 'problem', problem = 'keeps hanging' where workspace_id = $1 and module = $2 and status <> 'disabled'", [o.ws, module])
+      void store
+        .tx((tx) => reportModuleStatus(tx, o.ws, module, { status: "problem", problem: "keeps hanging" }))
         .catch((err: unknown) => console.error("modhost: recording a hanging module failed", err));
     },
   });
@@ -362,6 +408,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     settingsChanged: async () => {
       mcp.reset();
       await toolHost.refresh();
+      await reconcileBindings();
     },
     credentials: creds,
     signin,
