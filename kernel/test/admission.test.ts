@@ -289,3 +289,59 @@ test("the platform's pause stops admission and the running jobs (ops.ts)", async
   held = ops.paused();
   await assert.rejects(adm.admit("acme-dispatch", req(wake("w2", "task-2", "agent-1"))), (e) => e.code === "provider-paused" && /instance is paused by the platform/.test(e.message));
 });
+
+// The start answer tells its dispatcher the task's armed agent wait ended with this job, so a run a notice woke learns it must re-arm.
+// Derived at the start from the fact log by task state's one rule (task-state.ts endsWaitAtJobStart), never written as a fact.
+const armedWait = (facts, task, at, version = "w1") => facts.record({ type: "work.waiting", subject: `wait:${task}`, version, at, actor: "agent:acme-crew", task, data: { reason: "agent_wait", note: "PR acme/x#1", until: "2026-12-20T00:00:00.000Z" } });
+const waitFact = (facts, task, type, at) => facts.record({ type, subject: `wait:${task}`, version: `${type}@${at}`, at, actor: "kernel", task, data: {} });
+// A start's fact is subject `job:<id>` with the task beside it (jobs.ts), never on the wait's subject.
+const jobStarted = (facts, task, at, id = "j-old") => facts.record({ type: "job.started", subject: `job:${id}`, version: "started", at, actor: "agent:acme-crew", task, data: {} });
+
+test("the start answer says an armed agent wait ended for a notice-woken job, and not after work.resumed or a fresh wait", async () => {
+  // Starts leave their jobs live (the fake launch starts nothing more): each agent's max_parallel is lifted to make room.
+  const { adm, wake, facts, db } = setup({ grants: { "agent-1": { key: "acme-crew", tools: {}, models: ["acme/m1"], max_parallel: 5 }, "agent-2": { key: "acme-engineer", tools: {}, models: ["acme/m1"], max_parallel: 5 }, "agent-4": { key: "engineer", profile: "engineer", roles: ["kernel.platform-engineer"], tools: {}, max_parallel: 5 } } });
+  const older = "2026-11-01T00:00:00.000Z";
+  // Armed before this job's start: the answer says it ended.
+  armedWait(facts, "task-1", older);
+  assert.equal((await adm.admit("acme-dispatch", req(wake("w1", "task-1", "agent-1")))).wait_ended, true, "a notice-woken job ends the armed wait");
+
+  // A wait ended by work.resumed (the owner moved the task to todo) no longer stands: the next start says nothing.
+  armedWait(facts, "task-2", older);
+  waitFact(facts, "task-2", "work.resumed", "2026-11-01T00:00:01.000Z");
+  assert.equal((await adm.admit("acme-dispatch", req(wake("w2", "task-2", "agent-1")))).wait_ended, undefined, "a wait work.resumed ended is not ended again");
+
+  // A fresh wait armed after a job start stands again: the next start says it ended.
+  armedWait(facts, "task-3", older, "w-old");
+  jobStarted(facts, "task-3", "2026-11-01T00:00:02.000Z");
+  // Ended by that start (its fact is on the task, not the wait): the next start says nothing.
+  assert.equal((await adm.admit("acme-dispatch", req(wake("w3", "task-3", "agent-2")))).wait_ended, undefined, "a job start on the task ended the older wait");
+  armedWait(facts, "task-3", "2026-11-01T00:00:03.000Z", "w-new");
+  assert.equal((await adm.admit("acme-dispatch", req(wake("w5", "task-5", "agent-2")))).wait_ended, undefined);
+  // A fresh wait (a new episode, version keyed by its instant) on a free task: its notice-started job ends it too.
+  armedWait(facts, "task-7", "2026-11-01T00:00:04.000Z", "w-later");
+  assert.equal((await adm.admit("acme-dispatch", req(wake("w6", "task-7", "agent-4")))).wait_ended, true, "a wait armed after an earlier start stands again");
+
+  // No wait at all: nothing to end.
+  assert.equal((await adm.admit("acme-dispatch", req(wake("w4", "task-4", "agent-2")))).wait_ended, undefined);
+});
+
+test("the wait verdict is the start's, not the admission's: a wait armed while a box is got still counts", async () => {
+  // A launch stands for boxes.ts: it gets the box, and only then does the start read the fact log. A comment's `task_wait` that
+  // lands while the box is got must still end this start's wait, or the run is woken by a notice and never told to re-arm.
+  const { adm, wake, facts } = setup();
+  const job = adm.admit("acme-dispatch", { ...req(wake("w1", "task-1", "agent-1")), prompt: "plain", notice_prompt: "with the notice" });
+  armedWait(facts, "task-1", "2026-11-01T00:00:05.000Z", "w-late");
+  assert.equal((await job).wait_ended, true, "the wait armed before the start is ended by it, and the answer says so");
+});
+
+test("the dispatcher's notice prompt is passed to the launch, and the answer carries the launch's own wait verdict", async () => {
+  // The verdict is the start's (`jobs.runAdmitted`, read inside the transaction that writes `job.started`); admission only hands
+  // the launch both prompts and reports what the launch found. The start's own pick is proved where a real run starts (jobs.test.ts).
+  const seen = [];
+  const { adm, wake } = setup({ launch: async (job) => { seen.push({ noticePrompt: job.noticePrompt, noticeFullPrompt: job.noticeFullPrompt }); job.waitEnded = job.task === "task-1"; } });
+  const job = await adm.admit("acme-dispatch", { ...req(wake("w1", "task-1", "agent-1")), prompt: "plain", notice_prompt: "with the notice", notice_full_prompt: "with the notice, full" });
+  assert.deepEqual(seen, [{ noticePrompt: "with the notice", noticeFullPrompt: "with the notice, full" }], "the launch gets the notice variant too");
+  assert.equal(job.wait_ended, true, "what the launch's start found is on the answer");
+  const plain = await adm.admit("acme-dispatch", { ...req(wake("w2", "task-5", "agent-2")), prompt: "plain none", notice_prompt: "with the notice" });
+  assert.equal(plain.wait_ended, undefined, "a start that found no armed wait answers nothing");
+});

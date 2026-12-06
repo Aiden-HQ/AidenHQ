@@ -356,10 +356,16 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
       // Any fresh Engineer session on a task with a landed publish (after one, the 20th turn, a reset, a stale resume's retry) leads with the handoff.
       const full = pubs.length ? `${handoff(job.task, pubs)}\n\n${job.fullPrompt ?? job.prompt}` : job.fullPrompt ?? job.prompt;
       const prompt = withNotes(session ? job.prompt : full);
+      // The notice variant gets the same prefix: a fresh run woken by a notice on a task with a landed publish still starts with
+      // the record of what was pushed and where it landed. The first-turn notice is the full one unless the dispatcher sent none.
+      const noticeFull = job.noticePrompt === undefined ? undefined : pubs.length ? `${handoff(job.task, pubs)}\n\n${job.noticeFullPrompt ?? job.noticePrompt}` : job.noticeFullPrompt ?? job.noticePrompt;
+      const noticePrompt = job.noticePrompt === undefined ? undefined : withNotes(session ? job.noticePrompt : noticeFull!);
       // Frozen only by a launch about to start its run (still admitted, nothing awaited from here), so a refused or stopped launch never
       // overwrites the previous session's copy. A failed write fails the launch.
       if (freeze && (db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id) as { state?: string } | undefined)?.state === "admitted") writeFrozen(stateRoot, frozenName, book);
-      jobs.runAdmitted(job.id, { box: spec as Box, worktree: workspace, prompt, session, fullPrompt: withNotes(full), label: job.identifier });
+      // The start's own verdict on the armed wait, taken as its run starts (`wait_ended`): admission hands it back on the answer.
+      const started = jobs.runAdmitted(job.id, { box: spec as Box, worktree: workspace, prompt, session, fullPrompt: withNotes(full), label: job.identifier, ...(noticePrompt ? { noticePrompt } : {}), ...(noticeFull ? { noticeFullPrompt: withNotes(noticeFull) } : {}) });
+      job.waitEnded = started.wait_ended === true;
     } catch (e) {
       // ignore: releasing the box is best effort; the error thrown next is the one that matters
       await release(job.id).catch(() => {});

@@ -117,7 +117,8 @@ modules with a role (`kernel.flow-read`):
 **Idle and its reason.** A task is idle while a task fact shows it open, no job of its own is queued or running, and no stage
 of it is open (other than a wait). A stage a module's fact opened counts as work for 24 hours; after that the task is idle as
 `stage_open:<name>`. The reason, in order: the latest unexpired `work.waiting` (an agent's own `task_wait` wait also ends when
-the task's next job starts); an open record (`owner`, else `reviewer`); a `blocked_by` task not done (`blocked_on: WOR-n`); an
+the task's next job starts, whatever woke that job: a run started by a notice or another agent's comment is told its wait ended
+and must re-arm, since a comment or a notice never keeps a wait armed); an open record (`owner`, else `reviewer`); a `blocked_by` task not done (`blocked_on: WOR-n`); an
 open child task (`delegated`); a future scheduled wake (`scheduled`); then, with nothing running, filed or waiting and no wake
 pending, `orphaned`; otherwise `unknown`. A wake the kernel knows of counts as pending until bound or dropped, until a job on
 the task is queued after it, or until it ages out (2.5 hours past its due time, unless admission holds it with `job.held`).

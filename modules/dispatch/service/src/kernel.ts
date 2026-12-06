@@ -11,7 +11,7 @@ export interface Wake { key: string; task: string; agent: string; cause: string;
 export interface Left { key: string; task: string; agent: string; cause: string; reason: "undispatched" | "task-started" | "batch-full" }
 /** A job as the kernel shows it (jobs.ts JobView, the fields dispatch reads). */
 /** `refused`, and a coded refusal's rule code with the kind asked for and that kind's module (kernel/src/jobs.ts JobView. `refusedKind` is the kind, not the module: another of the module's kinds could return the same code). */
-export interface JobView { id: string; task: string; agent: string; state: string; exit: number | null; final: string; session: string | null; /** Its profile, frozen at admission (a `session` lives on). */ profile?: string | null; timedOut: boolean; cancelled: boolean; /** The account that stopped it (the owner's Stop); null when the machinery stopped it (or it wasn't stopped). */ stoppedBy: string | null; /** Its own `task_finish` closed its task `done` (jobs.ts): the run is left to end, not stopped. */ selfFinished?: boolean; at: number; ended: number | null; acked: boolean; refused?: string; refusedCode?: string; refusedKind?: string; refusedSource?: string; progress?: { steps?: Step[]; stepCount?: number; replies?: { id: string; text: string; start?: number; reads?: string[] }[]; finalTurn?: { start?: number; reads?: string[] } } }
+export interface JobView { id: string; task: string; agent: string; state: string; exit: number | null; final: string; session: string | null; /** Its profile, frozen at admission (a `session` lives on). */ profile?: string | null; timedOut: boolean; cancelled: boolean; /** The account that stopped it (the owner's Stop); null when the machinery stopped it (or it wasn't stopped). */ stoppedBy: string | null; /** Its own `task_finish` closed its task `done` (jobs.ts): the run is left to end, not stopped. */ selfFinished?: boolean; at: number; ended: number | null; acked: boolean; refused?: string; refusedCode?: string; refusedKind?: string; refusedSource?: string; /** This start ended an armed agent wait, so the run must re-arm before it ends (kernel jobs.ts). Only the start's answer carries it. */ wait_ended?: boolean; progress?: { steps?: Step[]; stepCount?: number; replies?: { id: string; text: string; start?: number; reads?: string[] }[]; finalTurn?: { start?: number; reads?: string[] } } }
 
 /** A connection the owner has to fix (kernel connection-state.ts): `connection` is the agent-facing key, `module` the one the owner connects. */
 export interface Down { connection: string; module: string; cause: string; account?: string; since: string }
@@ -25,8 +25,9 @@ export interface Kernel {
   comments(task: string, after?: string): Promise<Comment[]>;
   agent(id: string): Promise<Agent | undefined>;
   directory(): Promise<Directory>;
-  /** Admission (F3): one job for the claimed wake (`full_prompt`: what runs when no session is resumed), or busy (429: the wake stays claimed and comes back). */
-  start(req: { wake: string; prompt: string; full_prompt?: string; saw?: string }): Promise<{ job: JobView } | { busy: true }>;
+  /** Admission (F3): one job for the claimed wake (`full_prompt`: what runs when no session is resumed), or busy (429: the wake stays claimed and comes back).
+   *  `notice_prompt`/`notice_full_prompt`: the same prompts with the ended-wait notice, taken when the kernel's verdict at the start is that it ends an armed wait. */
+  start(req: { wake: string; prompt: string; full_prompt?: string; saw?: string; notice_prompt?: string; notice_full_prompt?: string }): Promise<{ job: JobView } | { busy: true }>;
   /** This module's jobs the kernel keeps open for it: live, or ended and not yet acknowledged. */
   open(): Promise<JobView[]>;
   /** This module's jobs on a task, newest first. */

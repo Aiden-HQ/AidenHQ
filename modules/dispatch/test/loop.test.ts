@@ -7,10 +7,10 @@ import { createDispatch } from "../service/src/loop.ts";
 import { KernelError } from "../service/src/kernel.ts";
 
 function fake({ task, comments = [], directory = {}, tasks = {}, paused = [] }) {
-  const k = { inbox: [], left: [], facts: [], jobs: new Map(), started: [], inputs: [], posts: [], notes: [], dropped: [], wakes: [], routed: [], filed: [], commented: [], notified: [], stopped: [], scheduled: [], busy: 0, defer: 0, failPost: 0, n: 0, takes: true, pending: new Set(), unavailable: false };
+  const k = { inbox: [], left: [], facts: [], jobs: new Map(), started: [], inputs: [], posts: [], notes: [], dropped: [], wakes: [], routed: [], filed: [], commented: [], notified: [], stopped: [], scheduled: [], busy: 0, defer: 0, failPost: 0, n: 0, takes: true, pending: new Set(), armed: new Set(), causes: new Map(), unavailable: false };
   const all = { [task.id]: task, ...tasks };
   k.kernel = {
-    claim: async () => ({ wakes: k.inbox.splice(0), left: k.left.splice(0) }),
+    claim: async () => { const wakes = k.inbox.splice(0); for (const w of wakes) k.causes.set(w.key, w.cause); return { wakes, left: k.left.splice(0) }; },
     fact: async (f) => void k.facts.push(f),
     drop: async (key, why) => void k.dropped.push({ key, why }),
     task: async (id) => all[id] ?? (() => { throw new KernelError(404, "no task"); })(),
@@ -56,9 +56,14 @@ function fake({ task, comments = [], directory = {}, tasks = {}, paused = [] }) 
     start: async (req) => {
       if (k.busy) return (k.busy--, { busy: true });
       if (k.defer) return (k.defer--, { job: { id: "deferred", task: task.id, state: "deferred" } });
-      const job = { id: `j${++k.n}`, task: task.id, agent: task.assigneeAgentId, state: "running", exit: null, final: "", session: null, timedOut: false, cancelled: false, stoppedBy: null, selfFinished: false, at: k.n, ended: null, acked: false };
+      // As the kernel's start does (jobs.runAdmitted): a task with an armed wait, started by any wake but that wait's own due one,
+      // has the wait ended by this job; a session's start ends none. Then it takes the notice variant of the prompt it was sent.
+      const cause = k.causes.get(req.wake) ?? "";
+      const armed = k.armed.has(task.id) && !/^(wait|hold)(:|$)/.test(cause) && (directory[task.assigneeAgentId]?.profile ?? "crew") !== "session";
+      const start = armed && req.notice_prompt ? { ...req, prompt: req.notice_prompt, ...(req.notice_full_prompt ? { full_prompt: req.notice_full_prompt } : {}) } : req;
+      const job = { id: `j${++k.n}`, task: task.id, agent: task.assigneeAgentId, state: "running", exit: null, final: "", session: null, timedOut: false, cancelled: false, stoppedBy: null, selfFinished: false, at: k.n, ended: null, acked: false, ...(armed ? { wait_ended: true } : {}) };
       k.jobs.set(job.id, job);
-      k.started.push({ ...req, job: job.id });
+      k.started.push({ ...start, job: job.id });
       return { job };
     },
     // One job read fresh: the kernel's own row, never the snapshot `open()` handed this tick.
@@ -722,4 +727,63 @@ test("a stopped task with no open parent reaches the settler route", async () =>
   assert.equal(k.routed.length, 1, "the settler route hears the stop");
   assert.match(k.routed[0].body, /^\*\*WOR-4 stopped:\*\*/);
   assert.deepEqual([k.filed.length, k.notified.length], [0, 0]);
+});
+
+// A run's start ends an armed `task_wait` (kernel task-state.ts's rule). A run any other wake started — a related task's notice, an
+// agent's comment — must be told, or it ends believing the wait stands and the task is left idle · orphaned with nothing to wake it.
+const NOTICE = /Your armed wait ended when this job started; re-arm with `task_wait` before this run ends — a comment or a notice never keeps it armed\./;
+
+test("a notice-woken run on an armed wait is told it ended and must re-arm", async () => {
+  const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Ship the fix", description: "Fix it.", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" } });
+  k.armed.add("t1");
+  k.inbox.push(wake("notice:related:1", "scheduled: a related task has finished a run"));
+  await k.dispatch.tick();
+  assert.equal(k.started.length, 1);
+  assert.match(k.started[0].prompt, NOTICE);
+  assert.doesNotMatch(k.started[0].prompt, /## Your wait is over/, "the wait's own due wake says that; this one did not come from it");
+});
+
+test("the wait's own due wake says it is over, never that it must re-arm", async () => {
+  const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Ship the fix", description: "Fix it.", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" } });
+  // The task has run before (it armed the wait), so this wake is the wait coming due, not the task's first words.
+  k.jobs.set("j0", { id: "j0", task: "t1", agent: "eng", state: "done", exit: 0, final: "Waiting on acme/app#7.", session: null, timedOut: false, at: 0, ended: 0, acked: true });
+  k.armed.add("t1");
+  k.inbox.push(wake("wait:t1:123", "wait: PR acme/app#7 through deployed"));
+  await k.dispatch.tick();
+  assert.equal(k.started.length, 1);
+  assert.match(k.started[0].prompt, /## Your wait is over/);
+  assert.doesNotMatch(k.started[0].prompt, /Your armed wait ended when this job started/, "this run is the wait coming due");
+});
+
+test("a session's own waits survive its jobs, so its run is never told to re-arm", async () => {
+  const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Watch acme/widgets#1", description: "When it merges, merge #2.", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" }, directory: { eng: { profile: "session" } } });
+  // The kernel's read would say the wait stands; a session's jobs keep it (admission `endWaits` keep), so dispatch ignores it.
+  k.armed.add("t1");
+  k.inbox.push(wake("notice:related:1", "scheduled: a related task has finished a run"));
+  await k.dispatch.tick();
+  assert.equal(k.started.length, 1);
+  assert.doesNotMatch(k.started[0].prompt, /Your armed wait ended when this job started/);
+});
+
+test("a Steward's hold release keeps its reason and resumes the task even beside a fresh owner comment", async () => {
+  // The hold was lifted for a reason of its own. A comment left while it was held is the task's words, never a replacement for
+  // why the Steward resumed it: without it the run would be told nothing about the release.
+  const comments = [{ id: "c1", authorType: "user", body: "Any progress?", createdAt: "2026-11-18T10:00:00Z" }];
+  const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Retest the deploy", description: "Do it.", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" }, comments });
+  k.jobs.set("j0", { id: "j0", task: "t1", agent: "eng", state: "done", exit: 0, final: "Deployed.", session: null, timedOut: false, at: 0, ended: 0, acked: true });
+  k.inbox.push(wake("hold:t1:9", "hold: PR merged, redeploy", { at: 5 }));
+  await k.dispatch.tick();
+  assert.equal(k.started.length, 1, "the release starts the promised run");
+  assert.match(k.started[0].prompt, /## A Fleet Steward's hold on this task was released/);
+  assert.match(k.started[0].prompt, /<<<HOLD\nPR merged, redeploy\nHOLD>>>/, "the Steward's reason is shown fenced as data");
+  assert.match(k.started[0].prompt, /Any progress\?/, "the fresh comment comes with it");
+});
+
+test("a task parked in backlog with work outstanding is told it is quiet and must re-arm", async () => {
+  const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Ship the fix", description: "Fix it.", status: "backlog", assigneeAgentId: "eng", createdByUserId: "u1" } });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  assert.equal(k.started.length, 1);
+  assert.match(k.started[0].prompt, /This task is parked in the backlog/);
+  assert.match(k.started[0].prompt, /nothing wakes it[^]*re-arm it with `task_wait` before this run ends/);
 });

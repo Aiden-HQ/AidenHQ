@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { boxFailure, createJobs, firstError, logTail, stripSentinels, writeLastMessage } from "../src/jobs.ts";
+import { openFacts } from "../src/facts.ts";
+import { createWakes } from "../src/wakes.ts";
 import { hasToolMarkup, sanitizeReply, sanitizeToolText } from "../sdk/src/model-text.ts";
 import { quietRun } from "../src/quiet.ts";
 import { until, sandbox, inProcess, finished } from "./jobs-rig.ts";
@@ -481,4 +483,51 @@ test("a session engine's own turn boundary: an idle run reads as idle and a busy
   await finished(jobs, j.id);
   // The engine's own last boundary is on the row, so a watcher adopted after a restart starts idle, never assuming a turn.
   assert.equal((await jobs.get("acme-dispatch", j.id)).progress.turn, false);
+});
+
+test("a start picks the notice prompt from its own verdict at job.started: a wait armed after admission still counts, a session's or a due wake's does not", async () => {
+  const sb = sandbox();
+  // A job admitted for a wake (the box is got after admission: the test arms the wait just before the start, as a comment's
+  // task_wait would while the launch was in flight). The spec the engine gets carries the prompt it actually starts with.
+  const startOf = (id, { profile = "crew", wake } = {}) => {
+    const db = new DatabaseSync(":memory:");
+    const facts = openFacts(db);
+    const jobs = createJobs({ db, cfg: sb.cfg, boxWrap: 'exec "$@"', log: () => {}, mayDispatch: () => true, facts, cp: { task: async (t) => ({ id: t, identifier: "PEN-1", assigneeAgentId: "agent-1", status: "todo" }) } });
+    // The wake table (wakes.ts): the row this job is bound to, whose cause the start reads.
+    createWakes({ db, owner: async () => ({}), dispatches: { may: () => true, agents: () => [] } });
+    const key = wake ?? `wake:${id}`;
+    db.prepare("INSERT INTO wakes (key, task, agent, cause, at, state, claimed_by, until) VALUES (?, 'task-1', 'agent-1', ?, ?, 'claimed', 'acme-dispatch', ?)").run(key, /^wait:/.test(key) ? "wait: PR acme/x#1 through deployed" : "assigned", Date.now(), Date.now() + 60_000);
+    db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, profile, wake, authority, identifier) VALUES (?, 'acme-dispatch', 'agent-1', 'task-1', 'echo', 0, '', '', ?, '[]', 0, 0, 'admitted', ?, ?, ?, 'PEN-1')").run(id, Date.now(), profile, key, JSON.stringify({ engine: "echo", model: "", effort: "", web: true }));
+    return { facts, jobs, db, id };
+  };
+  const wait = (facts) => facts.record({ type: "work.waiting", subject: "wait:task-1", version: "w1", at: "2026-11-01T00:00:00.000Z", actor: "agent:acme-crew", task: "task-1", data: { reason: "agent_wait", note: "PR acme/x#1", until: "2026-12-20T00:00:00.000Z" } });
+  const run = ({ jobs, id }) => jobs.runAdmitted(id, { box: sb.box("echo"), worktree: join(sb.cfg.workDir, "tasks", "PEN-1"), prompt: "plain", noticePrompt: "with the notice", label: "PEN-1" });
+  const sent = (job) => JSON.parse(readFileSync(join(job.dir, "job.json"), "utf8")).prompt;
+
+  const early = startOf("j-1");
+  wait(early.facts);
+  const earlyJob = run(early);
+  assert.equal(earlyJob.wait_ended, true, "the start ends the armed wait and says so on the run");
+  assert.equal(sent(earlyJob), "with the notice", "the run starts with the notice variant the kernel's own verdict picked");
+  const kept = early.db.prepare("SELECT full_prompt FROM jobs WHERE id = ?").get("j-1") as { full_prompt?: string };
+  assert.equal(kept.full_prompt, "with the notice", "a kernel restart reruns the turn from the notice prompt too");
+
+  // Nothing armed when it starts: the plain prompt, no verdict.
+  const noneJob = run(startOf("j-2"));
+  assert.equal(noneJob.wait_ended, undefined);
+  assert.equal(sent(noneJob), "plain");
+
+  // A session keeps its own waits across jobs: its start ends none, and it gets the plain prompt.
+  const session = startOf("j-3", { profile: "session" });
+  wait(session.facts);
+  const sessionJob = run(session);
+  assert.equal(sessionJob.wait_ended, undefined, "a session's start ends no wait");
+  assert.equal(sent(sessionJob), "plain");
+
+  // The wait's own due wake says it is over: the kernel's start does not tell it to re-arm.
+  const due = startOf("j-4", { wake: "wait:task-1:9:1" });
+  wait(due.facts);
+  const dueJob = run(due);
+  assert.equal(dueJob.wait_ended, undefined, "the due wake already says the wait is over");
+  assert.equal(sent(dueJob), "plain");
 });

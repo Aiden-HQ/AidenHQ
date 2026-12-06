@@ -496,14 +496,32 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
     // A module's scheduled wake with a note (kernel wakes.ts schedule: cause `scheduled: <note>`): the note is the notice the agent is woken with.
     const note = /^scheduled: (.+)$/s.exec(w.cause)?.[1];
     if (note && !RESUME[w.cause]) words.notice.unshift(note);
+    // A Fleet Steward's hold released (`hold: <reason>`): the reason is the run's words, but only on an already-run task whose request
+    // is not this reason; a first run reads the task it was asked for, as any task does.
+    const held = /^hold:\s*(.+)$/s.exec(w.cause)?.[1];
     if (first && ownRequest(task)) words.task = "owner";
     else if (first && agentMade(task) && stripHidden(task.description).trim()) words.task = "agent";
     else if (first && moduleMade(task)) words.task = "module";
     else if (!first && !fresh.length && RESUME[w.cause]) { words.task = "resume"; words.resume = RESUME[w.cause]; }
     else if (scheduled && !fresh.length) words.task = "scheduled";
-    // The kernel's idle sweep, or the agent's own wait coming due (kernel idle.ts): a run with its fixed words.
+    // The kernel's idle sweep: a run with its fixed words.
     else if (w.cause === "idle" && !fresh.length) words.task = "idle";
-    else if (/^wait(:|$)/.test(w.cause) && !fresh.length) Object.assign(words, { task: "wait", waited: w.cause.replace(/^wait:\s*/, "") });
+    // The agent's own wait coming due (kernel idle.ts): its reason is said even beside fresh comments and beside a first run's own
+    // request, so a progress note in the thread never hides that the deploy (or what it waited on) is what woke this run.
+    const due = /^wait(:|$)/.test(w.cause) ? w.cause.replace(/^wait:\s*/, "") : undefined;
+    if (due !== undefined) { words.dueWait = due; words.waited = due; if (!words.task) words.task = "wait"; }
+    // A task parked in the backlog is quiet and nothing wakes it: whatever it waits on must be re-armed by this run. Never for a
+    // session's run: its own waits survive its jobs (kernel admission's `keep`), so a backlog beside one is no lost wait.
+    if (String(task.status) === "backlog" && dir[w.agent]?.profile !== "session") words.backlog = true;
+    // A hold's release is not the assignee's own due wait (which says "Your wait is over"): it resumes an already-run task with the
+    // Steward's reason fenced as data (prompt.ts), and nothing about it asks the run to re-arm a wait it never held. Said beside
+    // any fresh comments: those are the task's words, never a replacement for why the hold was lifted.
+    if (held !== undefined && !first) { words.hold = held; words.task = "resume"; }
+    // This job's start ends an armed wait the kernel recorded, unless the run is the wait's own due wake (`wait:`) — which already
+    // says "Your wait is over" — or a session, whose own waits survive its jobs (kernel admission's `keep`). The kernel decides it
+    // at the start, inside the transaction that writes `job.started` (`jobs.runAdmitted`), by task state's one rule; dispatch builds
+    // the prompt both ways and the kernel takes the notice variant when its own verdict asks for it (`notice_prompt`), so nothing
+    // read here decides it.
 
     if (!words.task && !fresh.length) {
       if (!first) return kernel.drop(w.key, "nothing new to act on");
@@ -528,7 +546,11 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
     // A hint, never a gate: a failed read lists nothing.
     const down = await kernel.connectionsDown(w.agent).catch(() => []);
     const build = (resumed: boolean) => buildPrompt({ user: owner, task, parent, down, profile: dir[w.agent]?.profile ?? "crew", agentName: assignee?.name, thread: threadSection(owner, entries, { resumed }), words, resumed });
-    const r = await kernel.start({ wake: w.key, saw: comments.at(-1)?.id ?? "opening", prompt: build(ran), ...(ran ? { full_prompt: build(false) } : {}) });
+    // The same words with the ended-wait notice, for a start the kernel's own verdict says ended an armed wait. Nothing here
+    // decides that: the prompt sent is the kernel's answer to the fact log at the start.
+    const notice = { ...words, waitEnded: true };
+    const told = (resumed: boolean) => buildPrompt({ user: owner, task, parent, down, profile: dir[w.agent]?.profile ?? "crew", agentName: assignee?.name, thread: threadSection(owner, entries, { resumed }), words: notice, resumed });
+    const r = await kernel.start({ wake: w.key, saw: comments.at(-1)?.id ?? "opening", prompt: build(ran), notice_prompt: told(ran), ...(ran ? { full_prompt: build(false), notice_full_prompt: told(false) } : {}) });
     // Busy (429), or admitted but deferred for want of a computer (the kernel handed the wake back): nothing ran, so nothing is seen.
     if ("busy" in r || r.job.state === "deferred") {
       const ms = deferred.fail(w.key);

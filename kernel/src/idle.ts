@@ -2,7 +2,8 @@
 // recorded. Both halves run on the wake inbox (wakes.ts) and the kernel's task state (task-state.ts):
 // - wait(): an agent's wait on its job's task (or another open task it holds) is a `work.waiting` fact plus a wake at `until` (max 7 days;
 //   24 h when it names only an event), so flow names it instead of `orphaned` and the task resumes by itself. The task's next job ends the
-//   wait; a new wait replaces the last. A wait `for` the owner or delegator lasts until the answer wakes the task, and its `question` goes
+//   wait; a new wait replaces the last. A run a notice or another's comment started ends the wait too, so its prompt says so and it must
+//   re-arm with `task_wait` before ending: a comment or a notice never keeps a wait armed. A wait `for` the owner or delegator lasts until the answer wakes the task, and its `question` goes
 //   once to whoever settles it (escalate.ts). The steward raises either left too long.
 // - sweep(): every few minutes, an open task an agent holds that the task state reports idle (`orphaned`, `unknown`, `history_expired`;
 //   `unpolled` is skipped, its wake would never be taken) for 15 minutes gets one `idle` wake for its holder, at most 3 per rolling 24 h
