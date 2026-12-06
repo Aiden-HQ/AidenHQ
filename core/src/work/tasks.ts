@@ -1,8 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { Cron } from "croner";
 import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
 import { append, lockHead } from "../events/index.ts";
-import { AgentId, Authority, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input } from "../kinds/index.ts";
+import { AgentId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
@@ -408,6 +409,7 @@ async function userRole(w: W, user: UserId) {
   return z.enum(["owner", "member"]).optional().parse(rows[0]?.role);
 }
 
+export const reopen = (w: W, task: TaskId, b: { by: Actor; authority: Authority }) => applyTask(w, task, { kind: "reopen", ...b }, b.by);
 export const assign = (w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority }) => applyTask(w, task, { kind: "assign", ...b }, b.by);
 // Closes a task and supersedes its live run (A7). With `effect`, a rerun of the same step changes nothing.
 export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Actor, effect?: { key: string; item: string }): Promise<void> {
@@ -531,14 +533,14 @@ export async function importHistory(tx: Tx, ws: WorkspaceId, h: HistoricalTask):
   );
   const task = TaskId.parse(rows[0]?.id);
   const refs: Record<string, string> = {};
-  const attach = async (a: HistoricalAttachment, comment: string | null) => {
+  const put = async (a: HistoricalAttachment, comment: string | null) => {
     const { rows } = await tx.query(
       "insert into core.attachments (workspace_id, task_id, comment_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, $6, $7) returning id",
       [ws, task, comment, a.name, a.mime, Buffer.from(a.bytes), a.sha256],
     );
     refs[a.ref] = z.string().parse(rows[0]?.id);
   };
-  for (const a of h.attachments ?? []) await attach(a, null);
+  for (const a of h.attachments ?? []) await put(a, null);
   const question: HistoricalComment[] = h.status === "waiting_owner" ? [{ ref: `question:${h.number}`, body: h.waitingOn.question, by: h.waitingOn.requester, authority: "external", at: h.waitingOn.at }] : [];
   // One insert for the whole thread, ids made here so each comment's attachments can name it.
   const thread = [...h.comments, ...question].map((c) => ({ ...c, id: randomUUID() }));
@@ -549,7 +551,38 @@ export async function importHistory(tx: Tx, ws: WorkspaceId, h: HistoricalTask):
   );
   for (const c of thread) {
     refs[c.ref] = c.id;
-    for (const a of c.attachments ?? []) await attach(a, c.id);
+    for (const a of c.attachments ?? []) await put(a, c.id);
   }
   return { task, refs };
+}
+
+// A file on a task, kept in Postgres (at most 25 MB, the column's check).
+export async function attach(w: W, task: TaskId, b: { name: string; mime: string; bytes: Buffer; by: Actor }): Promise<string> {
+  const { rows } = await w.tx.query(
+    "insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, $6) returning id",
+    [w.ws, task, b.name, b.mime, b.bytes, createHash("sha256").update(b.bytes).digest("hex")],
+  );
+  const id = z.string().parse(rows[0]?.id);
+  await emit(w, "attachment.added", { actor: b.by, task, body: { attachment: id }, sourceId: `attachment:${id}` });
+  return id;
+}
+
+// A recurring task: the schedule files the task's agent a copy of the template (with the task's tools and the authority it
+// was made with) on its cron, and
+// the task points at it. The first slot is found the way the scheduler finds each next one.
+export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; by: Actor }): Promise<string | Refusal> {
+  const { rows } = await w.tx.query("select title, body, assignee_agent_id, schedule_id, tools, created_authority from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
+  const t = z.object({ title: z.string(), body: z.string(), assignee_agent_id: AgentId.nullable(), schedule_id: z.string().nullable(), tools: z.array(z.string()).nullable(), created_authority: Authority }).parse(rows[0]);
+  if (!t.assignee_agent_id) throw new Error("recur: only an agent's task repeats");
+  if (t.schedule_id) return t.schedule_id;
+  const next = new Cron(b.cron, { timezone: b.tz, domAndDow: true, paused: true }).nextRun(w.now());
+  if (!next) return refuse("invalid", "that schedule never runs");
+  const made = await w.tx.query(
+    "insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, $4, $5, $6) returning id",
+    [w.ws, t.assignee_agent_id, JSON.stringify({ title: t.title, body: t.body, authority: t.created_authority, ...(t.tools ? { tools: t.tools } : {}) }), b.cron, b.tz, next],
+  );
+  const id = z.string().parse(made.rows[0]?.id);
+  await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2", [w.ws, task, id]);
+  await emit(w, "task.recurring", { actor: b.by, task, body: { schedule: id } });
+  return id;
 }

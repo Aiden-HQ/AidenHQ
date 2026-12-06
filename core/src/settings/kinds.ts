@@ -156,6 +156,11 @@ const SCHEDULE_SCHEMA = {
   tz: z.string().max(64).refine(validTz, "not a time zone"),
   paused: z.boolean(),
 };
+/** Why a cron or time zone can't be a schedule's (the rules a save of the schedule subject applies), or undefined. */
+export const scheduleProblem = (field: "cron" | "tz", value: string): string | undefined => {
+  const r = SCHEDULE_SCHEMA[field].safeParse(value);
+  return r.success ? undefined : r.error.issues.map((i) => i.message).join("; ");
+};
 const SCHEDULE_COLUMN: Record<keyof typeof SCHEDULE_SCHEMA, string> = { cron: "cron", tz: "tz", paused: "paused" };
 const ScheduleRow = z.object({ cron: z.string(), tz: z.string(), paused: z.boolean() });
 
@@ -210,6 +215,8 @@ const module: SubjectKind = {
     if (s.kind !== "module") return;
     const m = ModuleValue.parse(v);
     await tx.query("update core.modules set enabled = $3, source = $4 where workspace_id = $1 and name = $2", [ws, s.module, m.on, m.source ? JSON.stringify(m.source) : null]);
+    // Switching a module off retires its apps' caller credentials at once; switched on, each app gets a fresh one.
+    if (!m.on) await tx.query("delete from core.app_tokens t using core.apps a where a.workspace_id = $1 and a.module = $2 and t.workspace_id = a.workspace_id and t.app = a.name", [ws, s.module]);
   },
 };
 
