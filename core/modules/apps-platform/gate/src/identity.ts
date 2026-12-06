@@ -43,6 +43,8 @@ const keysOf = (url: string) => {
   return k;
 };
 
+const TOKEN_ERRORS = new Set(["ERR_JWT_CLAIM_VALIDATION_FAILED", "ERR_JWT_EXPIRED", "ERR_JWT_INVALID", "ERR_JWS_INVALID", "ERR_JWS_SIGNATURE_VERIFICATION_FAILED", "ERR_JOSE_ALG_NOT_ALLOWED", "ERR_JWKS_NO_MATCHING_KEY", "ERR_JWKS_MULTIPLE_MATCHING_KEYS", "ERR_JOSE_NOT_SUPPORTED"]);
+
 export type FrontDoor = { issuer: string; jwksUrl: string; alg: "RS256" | "ES256"; authMethod?: string };
 /** The verified email in a front door's token for `aud`, or throws (KeysUnavailable when its keys can't be fetched). */
 export async function verifyFront(token: string, aud: string, f: FrontDoor, keys: JWTVerifyGetKey = keysOf(f.jwksUrl)): Promise<string> {
@@ -50,8 +52,9 @@ export async function verifyFront(token: string, aud: string, f: FrontDoor, keys
   try {
     ({ payload } = await jwtVerify(token, keys, { issuer: f.issuer, audience: aud, algorithms: [f.alg], requiredClaims: ["exp"] }));
   } catch (e) {
-    if (e instanceof errors.JWKSTimeout || e instanceof errors.JWKSInvalid || (e instanceof Error && !(e instanceof errors.JOSEError))) throw new KeysUnavailable(String(e));
-    throw e;
+    // A token that is wrong is refused; anything else (the keys unreachable, a JWKS answering an error) is no verdict at all.
+    if (e instanceof errors.JOSEError && TOKEN_ERRORS.has(e.code)) throw e;
+    throw new KeysUnavailable(String(e));
   }
   if (f.authMethod && payload.auth_method !== f.authMethod) throw new Error(`auth_method ${String(payload.auth_method)} is not allowed`);
   const email = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";

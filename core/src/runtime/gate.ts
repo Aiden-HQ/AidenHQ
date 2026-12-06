@@ -21,16 +21,16 @@ export function appSessionRoute(d: { store: Store; ws: WorkspaceId; gate: Gate }
     async handle({ user, params, input }) {
       const app = params.app ?? "";
       const { rows } = await d.store.pool.query(
-        `select u.email, u.name, a.address is not null as running from core.users u
+        `select u.id, u.email, u.name, a.address is not null as running from core.users u
            join core.apps a on a.workspace_id = u.workspace_id and a.name = $3 and a.enabled
          where u.workspace_id = $1 and u.id = $2 and u.role = 'owner'`,
         [d.ws, user, app],
       );
-      const r = z.object({ email: z.string(), name: z.string(), running: z.boolean() }).optional().parse(rows[0]);
+      const r = z.object({ id: z.string(), email: z.string(), name: z.string(), running: z.boolean() }).optional().parse(rows[0]);
       if (!r) return refuse("not_found", `no app ${app}: list the apps for their names`);
       if (!r.running) return refuse("not_running", `${app} isn't running: deploy or restart it first`);
       const role = input.role ?? "admin";
-      return { ...d.gate.appSession({ email: r.email, name: r.name, app, role }), role };
+      return { ...d.gate.appSession({ user: r.id, email: r.email, name: r.name, app, role }), role };
     },
   });
 }

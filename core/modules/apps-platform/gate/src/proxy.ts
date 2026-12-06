@@ -25,7 +25,7 @@ export function forwardable(h: IncomingHttpHeaders, upgrade: boolean): OutgoingH
   const out: OutgoingHttpHeaders = {};
   for (const [k, v] of Object.entries(h)) {
     if (v === undefined) continue;
-    if (upgrade ? ["proxy-connection", "keep-alive"].includes(k) : HOP.includes(k)) continue;
+    if (upgrade ? ["proxy-connection", "keep-alive", "proxy-authorization", "proxy-authenticate", "te", "trailer", "transfer-encoding"].includes(k) : HOP.includes(k)) continue;
     out[k] = v;
   }
   return out;

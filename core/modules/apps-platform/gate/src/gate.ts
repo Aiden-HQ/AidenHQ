@@ -64,7 +64,9 @@ export const localPath = (p: unknown) => {
   if (typeof p !== "string" || /[\x00-\x20\x7f\\]/.test(p)) return "/";
   try {
     const u = new URL(p, "https://x");
-    return u.origin === "https://x" ? u.pathname + u.search + u.hash : "/";
+    const out = u.pathname + u.search + u.hash;
+    // `//host` would be another origin once the browser reads the Location.
+    return u.origin === "https://x" && !out.startsWith("//") ? out : "/";
   } catch {
     return "/";
   }
@@ -99,6 +101,16 @@ export function upstreamHeaders(req: IncomingMessage, token: string, o: { upgrad
   else delete h.cookie;
   return { ...h, host: o.host, [IDENTITY_HEADER]: token, "x-forwarded-proto": o.proto, "x-forwarded-host": o.host };
 }
+
+/** The kernel's app caller namespace, as any server behind the gate would normalise the path (or a path that won't parse). */
+const callerPath = (url: string) => {
+  try {
+    const p = new URL(`http://gate${url.startsWith("/") ? url : `/${url}`}`).pathname;
+    return p === "/apps/v1" || p.startsWith("/apps/v1/");
+  } catch {
+    return true;
+  }
+};
 
 type Refusal = { status: number; msg: string; location?: string; cookies?: string[] };
 type Pass = { app: string; at: { host: string; port: number }; token: string; host: string; proto: string; strip?: string };
@@ -185,6 +197,7 @@ export function createGate(d: GateDeps): Server {
       return no(who.status, who.why);
     }
 
+    if (who.app !== site.app) return no(503, "unavailable: this host changed apps: reload");
     if (under(norm, raw, "aidenhq")) return no(404, "not found"); // the gate's own paths on an app host (the app's intake joins in E2c)
     if ((upgrade || !read) && !sameOrigin(req, origin)) return no(403, "forbidden: cross-origin");
     const at = Object.hasOwn(t.apps, site.app) ? target(t.apps[site.app]?.address ?? null, d.pool) : undefined;
@@ -202,7 +215,7 @@ export function createGate(d: GateDeps): Server {
     if ((r.upgrade || !r.read) && req.headers.origin !== undefined && req.headers.origin !== s.origin) return no(403, "forbidden: cross-origin");
     const at = Object.hasOwn(t.apps, app) ? target(t.apps[app]?.address ?? null, d.pool) : undefined;
     if (!at) return no(404, "not found: the app isn't running");
-    return { pass: { app, at, token: await signFor(app, s, "app-session"), host: new URL(s.origin).host, proto: "https" } };
+    return { pass: { app, at, token: await signFor(app, s, "app-session"), host: new URL(s.origin).host, proto: "https", ...(t.identity ? { strip: t.identity.header } : {}) } };
   }
 
   const plain = (res: ServerResponse, status: number, msg: string, headers: OutgoingHttpHeaders = {}) =>
@@ -216,7 +229,8 @@ export function createGate(d: GateDeps): Server {
     const mine = cookies(req).filter((c) => cookieName(c) === STATE_COOKIE).map((c) => c.slice(STATE_COOKIE.length + 1).trim());
     if (mine.length !== 1 || !safeEqual(mine[0] ?? "", state)) {
       log({ msg: "handoff refused", host: hostOf(req), why: "state mismatch" });
-      return plain(res, 403, mine.length ? "forbidden: this sign-in didn't start in this browser; open the app again" : "forbidden: this browser kept no sign-in cookie for this app (Safari keeps none on http://localhost: use Chrome or Firefox)", clear);
+      // The state cookie stays: it may be another tab's sign-in, still on its way back.
+      return plain(res, 403, mine.length ? "forbidden: this sign-in didn't start in this browser; open the app again" : "forbidden: this browser kept no sign-in cookie for this app (Safari keeps none on http://localhost: use Chrome or Firefox)");
     }
     const token = await d.kernel.redeem({ code, host: hostOf(req), state });
     if (!token || !TOKEN.test(token)) return plain(res, 403, "forbidden: this sign-in link is used or expired; open the app again", clear);
@@ -233,10 +247,10 @@ export function createGate(d: GateDeps): Server {
     plain(res, r.status, r.msg, { ...(r.location ? { location: r.location } : {}), ...(r.cookies ? { "set-cookie": r.cookies } : {}) });
 
   async function serve(req: IncomingMessage, res: ServerResponse) {
+    if (inPool(peerOf(req), d.pool)) return plain(res, 403, "forbidden: apps call the gate on its app door");
     const path = String(req.url ?? "").split("?")[0];
     if (path === LIVE) return plain(res, 200, "aidenhq-gate");
-    if (inPool(peerOf(req), d.pool)) return plain(res, 403, "forbidden: apps call the gate on its app door");
-    if (path === "/apps/v1" || path?.startsWith("/apps/v1/")) return plain(res, 404, "not found");
+    if (callerPath(String(req.url ?? ""))) return plain(res, 404, "not found");
     if (path === DOOR_ASK && req.method === "GET") {
       // Caddy's on-demand TLS asks before ordering a certificate: only for a host the table names.
       const domain = (new URL(`http://gate${req.url}`).searchParams.get("domain") ?? "").toLowerCase();
@@ -263,8 +277,7 @@ export function createGate(d: GateDeps): Server {
   async function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
     socket.on("error", () => socket.destroy());
     if (inPool(peerOf(req), d.pool)) return refuseSocket(socket, 403, "forbidden");
-    const path = String(req.url ?? "").split("?")[0];
-    if (path === "/apps/v1" || path?.startsWith("/apps/v1/")) return refuseSocket(socket, 404, "not found");
+    if (callerPath(String(req.url ?? ""))) return refuseSocket(socket, 404, "not found");
     const a = await authorize(req, true);
     if (!("pass" in a)) return refuseSocket(socket, "refuse" in a ? a.refuse.status : 404, "refuse" in a ? a.refuse.msg : "not found");
     const p = a.pass;

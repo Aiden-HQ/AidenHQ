@@ -8,7 +8,8 @@ export const GATE_HEADER = "x-aidenhq-gate";
 const TABLE_MS = 5000;
 // A table the kernel last served this long ago is still used while the kernel restarts; past it, every request refuses.
 const TABLE_STALE_MS = 60_000;
-const WHO_MS = 15_000;
+// A role change or a revoked session reaches the gate within this.
+const WHO_MS = 5000;
 const WHO_MAX = 1000;
 
 const Site = z.object({ app: z.string(), origin: z.string(), aud: z.string().optional(), door: z.literal(true).optional() });
@@ -23,7 +24,8 @@ export const Table = z.object({
 });
 export type Table = z.infer<typeof Table>;
 export type Site = z.infer<typeof Site>;
-const Who = z.object({ email: z.string(), name: z.string(), role: z.string() });
+// The kernel's one decision: who, their role, and on which app (so a host moved to another app can't carry a cached role).
+const Who = z.object({ email: z.string(), name: z.string(), role: z.string(), app: z.string() });
 export type Who = z.infer<typeof Who>;
 const Refused = z.object({ why: z.string() }).catch({ why: "forbidden" });
 type WhoAnswer = Who | { status: 401 | 403; why: string };

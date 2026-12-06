@@ -24,6 +24,11 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   (`docker buildx build --file core/modules/<m>/adapter/Dockerfile core`). It depends on `core/sdk` as a workspace package, every write
   goes through `adapterGuard` ([R:core.adapter-signed-sends]), and it holds only its vendor session: secrets arrive as files under
   `SECRETS_DIR`. Telegram (TDLib) is the first; its tests run against a scripted TDLib, never the network.
+- `core/modules/apps-platform/gate/` is the apps gate: its own package and image (like an adapter: `bun run test` and
+  `bun run typecheck` in its folder; `docker buildx build --file core/modules/apps-platform/gate/Dockerfile core`), the compose
+  service `gate`. Its visitor door (:3130) is Caddy's target for app hosts; its app door (:3131) is the only way an app reaches
+  the kernel (`/apps/v1/*`, with the gate secret). It holds no state: the route table, who a visitor is, handoffs and app
+  sessions are the kernel's (`src/modhost/gate.ts`, every route behind the vault's `gate/secret`).
 - A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` and
   local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by
   `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`.

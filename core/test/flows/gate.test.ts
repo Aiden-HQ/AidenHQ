@@ -75,17 +75,17 @@ test("a visitor's role: the owner is admin, then the email's role, the app's def
   await g.share("alpha", "alpha.team.example.com");
   await g.q(`update core.apps set decl = decl || '{"expose": true}' where workspace_id = $1 and name = 'beta'`, [g.ws]);
   const who = (host: string, email: string) => g.post("/v1/gate/who", { host, email });
-  expect(await who("alpha.team.example.com", "O@X.test")).toEqual({ status: 200, body: { email: "o@x.test", name: "Owner", role: "admin" } });
+  expect(await who("alpha.team.example.com", "O@X.test")).toEqual({ status: 200, body: { email: "o@x.test", name: "Owner", role: "admin", app: "alpha" } });
   expect((await who("alpha.team.example.com", "stranger@x.test")).status).toBe(403);
   await g.q("insert into core.app_roles (workspace_id, app, email, role) values ($1, 'alpha', 'stranger@x.test', 'member')", [g.ws]);
-  expect((await who("alpha.team.example.com", "stranger@x.test")).body).toEqual({ email: "stranger@x.test", name: "", role: "member" });
+  expect((await who("alpha.team.example.com", "stranger@x.test")).body).toEqual({ email: "stranger@x.test", name: "", role: "member", app: "alpha" });
   await g.q("update core.app_access set default_role = 'viewer' where workspace_id = $1 and app = 'alpha'", [g.ws]);
-  expect((await who("alpha.team.example.com", "anyone@x.test")).body).toEqual({ email: "anyone@x.test", name: "", role: "viewer" });
+  expect((await who("alpha.team.example.com", "anyone@x.test")).body).toEqual({ email: "anyone@x.test", name: "", role: "viewer", app: "alpha" });
   // A disabled account gets nothing, whatever the app's default.
   await g.q("insert into core.users (workspace_id, email, name, role, disabled_at) values ($1, 'gone@x.test', 'Gone', 'member', now())", [g.ws]);
   expect((await who("alpha.team.example.com", "gone@x.test")).status).toBe(403);
   // A door opens for the owner alone, and an unknown host is no app's.
-  expect((await who("beta.apps.example.com", "o@x.test")).body).toEqual({ email: "o@x.test", name: "Owner", role: "admin" });
+  expect((await who("beta.apps.example.com", "o@x.test")).body).toEqual({ email: "o@x.test", name: "Owner", role: "admin", app: "beta" });
   expect((await who("beta.apps.example.com", "stranger@x.test")).status).toBe(403);
   expect((await who("nobody.example.com", "o@x.test")).status).toBe(403);
   expect((await g.post("/v1/gate/who", { host: "alpha.team.example.com", email: "o@x.test" }, "wrong")).status).toBe(404);
@@ -119,7 +119,7 @@ test("the Board hands a signed-in person one code for one host and browser, rede
   expect((await g.post("/v1/gate/handoff", { code: fresh, host: "alpha.team.example.com", state })).status).toBe(403);
   const session = String(redeemed.body.token);
   expect(await g.q("select count(*)::int as n from core.gate_sessions where token_hash = $1", [session])).toEqual([{ n: 0 }]);
-  expect((await g.post("/v1/gate/who", { host: "alpha.team.example.com", session })).body).toEqual({ email: "o@x.test", name: "Owner", role: "admin" });
+  expect((await g.post("/v1/gate/who", { host: "alpha.team.example.com", session })).body).toEqual({ email: "o@x.test", name: "Owner", role: "admin", app: "alpha" });
   // Bound to its host: the same token names nobody on another app's host.
   await g.share("beta", "beta.team.example.com", "member");
   expect((await g.post("/v1/gate/who", { host: "beta.team.example.com", session })).status).toBe(401);
@@ -127,9 +127,9 @@ test("the Board hands a signed-in person one code for one host and browser, rede
   expect((await g.post("/v1/gate/who", { host: "alpha.team.example.com", session })).status).toBe(401);
 });
 
-test("an app session reaches one app as one role, for its hour", async () => {
+test("an app session reaches one app as one role, while its owner is live", async () => {
   const g = await gateWorld();
-  const s = g.gate.appSession({ email: "o@x.test", name: "Owner", app: "alpha", role: "member" });
+  const s = g.gate.appSession({ user: await ownerId(g), email: "o@x.test", name: "Owner", app: "alpha", role: "member" });
   expect(s.token).toMatch(/^ahqs_[A-Za-z0-9_-]{43}$/);
   expect(s.origin).toBe("https://alpha.app-session.invalid");
   const check = (token: string, app: string) => g.post("/v1/gate/app-session", { token, app });
@@ -137,6 +137,33 @@ test("an app session reaches one app as one role, for its hour", async () => {
   expect((await check(s.token, "beta")).status).toBe(401);
   expect((await check(`ahqs_${"x".repeat(43)}`, "alpha")).status).toBe(401);
   expect((await g.post("/v1/gate/app-session", { token: s.token, app: "alpha" }, "wrong")).status).toBe(404);
+  await g.q("update core.users set disabled_at = now() where workspace_id = $1 and role = 'owner'", [g.ws]);
+  expect((await check(s.token, "alpha")).status).toBe(401);
+});
+
+test("the app-session relay needs its header, reaches only the gate, and keeps app pages off the Board's origin", async () => {
+  const g = await gateWorld();
+  const seen: { host: string | null; url: string; session: string | null; auth: string | null }[] = [];
+  const fakeGate = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => (seen.push({ host: req.headers.get("host"), url: new URL(req.url).pathname + new URL(req.url).search, session: req.headers.get("x-aidenhq-app-session"), auth: req.headers.get("x-aidenhq-gate") }), new Response("<p>app</p>", { headers: { "content-type": "text/html" } })) });
+  try {
+    if (!extra) throw new Error("no listener");
+    g.gate.relay(extra, `http://127.0.0.1:${fakeGate.port}`);
+    const relay = (path: string, headers: Record<string, string> = {}) => fetch(`${g.url}${path}`, { headers });
+    expect((await relay("/mcp/apps/alpha/x")).status).toBe(401);
+    const ok = await relay("/mcp/apps/alpha/x/y?z=1", { "x-aidenhq-app-session": "ahqs_t", "x-aidenhq-gate": "forged" });
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("content-security-policy")).toBe("sandbox");
+    // A path that reads as another authority still goes to the gate, as a path.
+    expect((await relay("/mcp/apps/alpha//evil.example.com/z", { "x-aidenhq-app-session": "ahqs_t" })).status).toBe(200);
+    expect((await relay("/mcp/apps/alpha", { "x-aidenhq-app-session": "ahqs_t" })).status).toBe(200);
+    expect(seen).toEqual([
+      { host: "alpha.app-session.internal", url: "/x/y?z=1", session: "ahqs_t", auth: null },
+      { host: "alpha.app-session.internal", url: "/evil.example.com/z", session: "ahqs_t", auth: null },
+      { host: "alpha.app-session.internal", url: "/", session: "ahqs_t", auth: null },
+    ]);
+  } finally {
+    await fakeGate.stop(true);
+  }
 });
 
 test("the app caller route answers only the gate's app door, never a public host", async () => {

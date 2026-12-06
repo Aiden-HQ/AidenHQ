@@ -81,7 +81,7 @@ beforeEach(() => {
   seen = [];
   kernelSeen = [];
   appCookies = [];
-  whoAnswer = { status: 200, body: { email: "o@x.test", name: "Owner", role: "admin" } };
+  whoAnswer = { status: 200, body: { email: "o@x.test", name: "Owner", role: "admin", app: "alpha" } };
   table = {
     login: "password",
     signin: "https://board.example.com",
@@ -136,6 +136,9 @@ test("a handoff sets the host's own session only in the browser that started it"
   const q = (code: string, s = state) => `/.auth/handoff?code=${code}&state=${s}&next=${encodeURIComponent("/back?y=2")}`;
   expect((await hit({ host: "alpha.example.com", path: q("good"), headers: { cookie: `__Host-aidenhq-gate.state=${"f".repeat(32)}` } })).status).toBe(403);
   expect((await hit({ host: "alpha.example.com", path: q("used"), headers: { cookie: `__Host-aidenhq-gate.state=${state}` } })).status).toBe(403);
+  // `next` that a browser would read as another host goes home instead.
+  const away = await hit({ host: "alpha.example.com", path: `/.auth/handoff?code=good&state=${state}&next=${encodeURIComponent("/.//evil.example.com")}`, headers: { cookie: `__Host-aidenhq-gate.state=${state}` } });
+  expect(away.headers.location).toBe("/");
   const ok = await hit({ host: "alpha.example.com", path: q("good"), headers: { cookie: `__Host-aidenhq-gate.state=${state}` } });
   expect(ok.status).toBe(302);
   expect(ok.headers.location).toBe("/back?y=2");
@@ -174,6 +177,10 @@ test("writes and upgrades need the app's own origin; a blocked visitor and a sto
   whoAnswer = { status: 403, body: { why: "forbidden: this app isn't shared with you" } };
   clock += 120_000; // past the gate's short cache of the kernel's answer
   expect(await hit({ host: "alpha.example.com", headers: session })).toMatchObject({ status: 403, body: "forbidden: this app isn't shared with you\n" });
+  // A host the table moved to another app never carries the kernel's answer for the old one.
+  whoAnswer = { status: 200, body: { email: "o@x.test", name: "Owner", role: "admin", app: "beta" } };
+  clock += 120_000;
+  expect((await hit({ host: "alpha.example.com", headers: session })).status).toBe(503);
   // An ended session goes back to sign in, its cookie cleared.
   whoAnswer = { status: 401, body: { why: "sign in again" } };
   clock += 120_000;
@@ -186,6 +193,8 @@ test("an app can't use the visitor door, and no visitor reaches the kernel's app
   expect((await hit({ host: "alpha.example.com", headers: session, from: "app" })).status).toBe(403);
   expect(seen).toEqual([]);
   expect((await hit({ host: "alpha.example.com", path: "/apps/v1/c/notes/mcp", method: "POST", headers: session })).status).toBe(404);
+  expect((await hit({ host: "alpha.example.com", path: "/x/../apps/v1/records/1", headers: session })).status).toBe(404);
+  expect((await hit({ host: "alpha.example.com", path: "/x/%2e%2e/apps/v1/records/1", headers: session })).status).toBe(404);
   expect(kernelSeen.filter((k) => k.path.startsWith("/apps/v1"))).toEqual([]);
 });
 
@@ -196,7 +205,7 @@ test("Access: the token for the host's audience names the visitor; anything else
   expect((await hit({ host: "beta.example.com", headers: { "cf-access-jwt-assertion": await token("aud-alpha") } })).status).toBe(403);
   // A host with no audience tag can't be checked in access mode: refused.
   expect((await hit({ host: "alpha.example.com", headers: { "cf-access-jwt-assertion": await token("aud-beta") } })).status).toBe(403);
-  whoAnswer = { status: 200, body: { email: "ann@x.test", name: "", role: "member" } };
+  whoAnswer = { status: 200, body: { email: "ann@x.test", name: "", role: "member", app: "beta" } };
   const ok = await hit({ host: "beta.example.com", headers: { "cf-access-jwt-assertion": await token("aud-beta") } });
   expect(ok.status).toBe(200);
   expect(kernelSeen.find((k) => k.path === "/v1/gate/who")?.body).toEqual({ host: "beta.example.com", idp: "access", email: "ann@x.test" });
@@ -204,6 +213,7 @@ test("Access: the token for the host's audience names the visitor; anything else
 });
 
 test("a password host with an audience needs Access first, then the session names the person", async () => {
+  whoAnswer = { status: 200, body: { email: "ann@x.test", name: "Ann", role: "member", app: "beta" } };
   const token = await new SignJWT({ email: "ann@x.test" }).setProtectedHeader({ alg: "RS256", kid: "a1" }).setIssuer("https://acme.cloudflareaccess.com").setAudience("aud-beta").setExpirationTime("5m").sign(access.privateKey);
   expect((await hit({ host: "beta.example.com", headers: session })).status).toBe(403);
   expect((await hit({ host: "beta.example.com", headers: { ...session, "cf-access-jwt-assertion": token } })).status).toBe(200);
@@ -212,6 +222,7 @@ test("a password host with an audience needs Access first, then the session name
 
 test("header-jwt: a front door's ES256 token for the host's audience, with the configured sign-in method", async () => {
   table.login = "header-jwt";
+  whoAnswer = { status: 200, body: { email: "ann@x.test", name: "", role: "member", app: "beta" } };
   table.identity = { header: "x-front-identity", issuer: "https://front.example.com", jwks_url: `http://127.0.0.1:${kernel.port}/certs`, auth_method: "sso" };
   const token = (method: string) => new SignJWT({ email: "ann@x.test", auth_method: method }).setProtectedHeader({ alg: "ES256", kid: "f1" }).setIssuer("https://front.example.com").setAudience("aud-beta").setExpirationTime("5m").sign(front.privateKey);
   expect((await hit({ host: "beta.example.com", headers: { "x-front-identity": await token("magic-link") } })).status).toBe(401);
