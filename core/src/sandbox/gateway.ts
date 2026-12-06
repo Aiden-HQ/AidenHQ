@@ -97,6 +97,8 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>) {
       parser.feed(text);
       while (pending.length) await take(pending.shift() ?? "");
     },
+    // A stream's final usage has arrived (the answer's billing is known before its last event goes on).
+    reported: () => usage !== undefined,
     end(): Promise<{ gen: string | undefined; usage: Usage | undefined }> {
       return (ended ??= (async () => {
         if (!sse) await take(body + dec.decode(), true);
@@ -246,12 +248,14 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       // An answer that reported its usage is settled before the box sees its end, so its next call is judged on the real
       // cost; one that did not settles beside it (a true-up may take a while).
       if (done) {
-        const reported = (await tap.end()).usage !== undefined;
+        const reported = (await tap.end().catch(() => ({ usage: undefined }))).usage !== undefined;
         const s = settle();
         if (reported) await s;
         return undefined;
       }
       await tap.feed(value);
+      // The chunk that carries final usage goes on only once it is settled.
+      if (sse && tap.reported()) await settle();
       return value;
     } catch (e) {
       void settle();
