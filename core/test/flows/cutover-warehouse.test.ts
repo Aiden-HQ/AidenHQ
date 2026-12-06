@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { importLegacy, warehouseDiff, type DumpSchema } from "../../src/cutover/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
+import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { tableDdl } from "../../src/sources/index.ts";
 import { emptyDb, withDb } from "../harness.ts";
 
@@ -34,7 +35,7 @@ async function sides() {
   const ws = WorkspaceId.parse(randomUUID());
   await next.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
   const src = { root: mkdtempSync(join(tmpdir(), "legacy-")), pcSchema: "cutover_pc", warehouseUrl: legacy.url };
-  const stage = (s: "pre" | "tail") => importLegacy(next.store, next.owner, src, s, { now: () => new Date(), dumpSchema: dockerDump });
+  const stage = (s: "pre" | "tail") => importLegacy(next.store, next.owner, src, s, { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump });
   return { legacy, next, ws, src, stage };
 }
 

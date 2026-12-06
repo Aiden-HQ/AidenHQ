@@ -20,14 +20,9 @@ const BY = { kind: "system" } as const;
 const empty = (): Counts => ({ legacy: 0, imported: 0, dropped: {} });
 const dropped = (c: Counts, why: string) => void (c.dropped[why] = (c.dropped[why] ?? 0) + 1);
 
-function settingsOf(ctx: StepCtx): Settings {
-  if (!ctx.settings) throw new Error("the settings steps need the settings entry (importLegacy's `settings` option)");
-  return ctx.settings;
-}
-
 /** Saves `value` for one subject when it differs from what the new core holds now; returns whether a revision was written. */
 async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unknown): Promise<"saved" | "same" | { refused: string } | { missing: true }> {
-  const s = settingsOf(ctx);
+  const s = ctx.settings;
   const [cur] = await s.read(ctx.ws, [subject]);
   if (!cur) return { missing: true };
   if (isDeepStrictEqual(cur.value, value)) return "same";
@@ -59,7 +54,7 @@ function instanceDir(root: string): string | undefined {
 
 export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   const { owner, ws, src } = ctx;
-  const s = settingsOf(ctx);
+  const s = ctx.settings;
   const counts = empty();
   const issues: { kind: string; ref: string; why: string }[] = [];
   const list = (kind: string, ref: string, why: string, drop: string) => (issues.push({ kind, ref, why }), dropped(counts, drop));
@@ -133,7 +128,6 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
   const counts = empty();
   const legacy = readJson(join(src.root, "config/grants/grants.json"), GrantsJson);
   if (!legacy) return counts;
-  settingsOf(ctx);
 
   const { known, agents, held } = await owner.tx(async (tx) => {
     const tools = new Map<string, Set<string>>();
