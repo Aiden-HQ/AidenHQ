@@ -20,7 +20,7 @@ export type AttemptCtx = {
   model: ModelStep;
   tool: ToolStep;
   comment(name: string, body: string, on?: TaskId): Promise<void>;
-  createTask(name: string, b: NewTask): Promise<TaskId>;
+  createTask(name: string, b: Omit<NewTask, "parent">): Promise<TaskId>;
   assign(name: string, task: TaskId, to: AgentId): Promise<void>;
   ask(name: string, question: string): Promise<{ reply: string } | "expired">;
   sleepUntil(name: string, at: Date): Promise<void>;
@@ -98,7 +98,13 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
       const entry = await tx(async (w) => {
         await lockTask(w.tx, ref);
         // A new row starts at its snapshot's lowest authority; an existing row keeps its own, which only ever goes down.
-        const sent = await w.tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2`, [w.ws, i.item]);
+        // Replies the item already took count too, so a retry or successor never regains authority a reply lowered.
+        const sent = await w.tx.query(
+          `${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2
+           union all select null, r.payload->>'authority', null, null from core.wait_results r
+           where r.workspace_id = $1 and starts_with(r.wait, $3 || ':') and r.payload ? 'authority'`,
+          [w.ws, i.item, ctx.origKey],
+        );
         const up = await w.tx.query(
           `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $2, $3, $4, $5, $6, $7, $8)
            on conflict (workspace_id, id) do update set fence = greatest(core.attempts.fence, excluded.fence) where core.attempts.state = 'running'
@@ -159,7 +165,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           comment: async (name, text, on) =>
             void (await local(`comment:${name}`, (w) => comment(w, on ?? i.task, { body: text, by: actor, authority: ref.authority, effect: key(`comment:${name}`) }))),
           createTask: (name, b) =>
-            local(`createTask:${name}`, (w) => createTask(w, { ...b, parent: b.parent ?? i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`) })),
+            local(`createTask:${name}`, (w) => createTask(w, { ...b, parent: i.task, by: actor, authority: ref.authority, effect: key(`createTask:${name}`) })),
           assign: async (name, task, to) =>
             void (await local(`assign:${name}`, async (w) => {
               const k = key(`assign:${name}`);

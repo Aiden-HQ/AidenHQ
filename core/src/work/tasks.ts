@@ -216,12 +216,12 @@ export async function createTask(
 }
 
 export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; authority: Authority; effect?: { key: string; item: string } }): Promise<string> {
-  // The task lock comes before the event head's, the order every attempt transaction takes.
-  await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
   if (b.effect) {
     const c = await claimEffect(w, b.effect.key, b.effect.item, "comment");
     if (!c.fresh) return c.ref;
   }
+  // The task lock comes before the event head's, the order every attempt transaction takes.
+  await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
   const { rows } = await w.tx.query(
     "insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, $4, $5) returning id",
     [w.ws, task, JSON.stringify(b.by), b.authority, b.body],
