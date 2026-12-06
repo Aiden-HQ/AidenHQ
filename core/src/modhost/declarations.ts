@@ -8,6 +8,7 @@ import { z } from "zod";
 import { AgentId, type WorkspaceId } from "../kinds/index.ts";
 import { applies, loadSkills, type SkillIndex } from "../loop/index.ts";
 import type { Tx } from "../store/index.ts";
+import { retractRoutineSubscriptions, Selector, syncRoutineSubscription } from "../work/index.ts";
 import type { LoadedModule } from "./module.ts";
 
 // The loader of a module's declarations (agents, grants, routines, recipes, skills, prompts, labels, points), the same
@@ -305,6 +306,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
   const { tx, ws } = c;
   const man = m.manifest;
   const keys: string[] = [];
+  const events: string[] = [];
   const needs = await recipeNeeds(c, man);
   for (const [rkey, r] of Object.entries(man.routines ?? {})) {
     const at = `routine ${rkey}`;
@@ -338,6 +340,9 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     if (gap !== null && gap < 15) refuse(`${at}: its schedules together run ${gap === 0 ? "twice at one instant" : `${gap} minutes apart`}; a routine runs at most every 15 minutes`);
     // A routine with no schedule line still has its row, for its one-off runs (and phase 4's event).
     if (!lines.length) lines.push({ cron: null, tz: null });
+    // An `event:` block is the routine's selector (a legacy one-kind string becomes a list); `history` starts it at the
+    // oldest retained event instead of the head.
+    const event = r.event ? routineEvent(r.event, at) : undefined;
     // A third-party module's routines start paused until its Library install resumes them.
     const paused = r.status === "paused" || m.tier === "third-party";
     for (const [i, line] of lines.entries()) {
@@ -358,6 +363,10 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
           first ? (r.after_connect ?? null) : null, first && r.after_setup === true, first && r.trial === true, r.model ?? null, paused],
       );
       const row = z.object({ id: z.string(), created: z.boolean(), cron: z.string().nullable(), tz: z.string().nullable() }).parse(up.rows[0] ?? refuse(`schedule ${key} belongs to another module`));
+      if (first && event) {
+        await syncRoutineSubscription(tx, ws, { routine: key, agent: AgentId.parse(agentId), filter: event.filter, schedule: row.id, ...(event.history ? { history: true } : {}) });
+        events.push(key);
+      }
       const moved = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "cron" }, line.cron)) === "written" && row.cron !== line.cron;
       const rezoned = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "tz" }, line.tz)) === "written" && row.tz !== line.tz;
       if (tools) await narrowOpen(c, row.id, tools);
@@ -371,6 +380,15 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     }
   }
   await tx.query("delete from core.schedules where workspace_id = $1 and module = $2 and not (key = any($3))", [ws, m.name, keys]);
+  await retractRoutineSubscriptions(tx, ws, m.name, events);
+}
+
+function routineEvent(raw: Record<string, unknown>, at: string): { filter: Selector; history: boolean } {
+  const { history, ...rest } = raw;
+  const parsed = Selector.safeParse(typeof rest.kind === "string" ? { ...rest, kind: [rest.kind] } : rest);
+  if (!parsed.success) return refuse(`${at}: its event selector ${parsed.error.issues.map((i) => `${i.path.join(".") || "event"}: ${i.message}`).join("; ")}`);
+  if (history !== undefined && typeof history !== "boolean") return refuse(`${at}: event history is true or false`);
+  return { filter: parsed.data, history: history === true };
 }
 
 // ---- Points ----

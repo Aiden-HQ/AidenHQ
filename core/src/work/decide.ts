@@ -118,7 +118,8 @@ export type PendingState = {
   atCap?: boolean;
 };
 export type PendingEvent =
-  | { kind: "enqueue"; due: Date; now: Date }
+  // `hold`: record the input without spawning; the caller sends `due` once its whole batch is in.
+  | { kind: "enqueue"; due: Date; now: Date; hold?: boolean }
   | { kind: "due"; now: Date }
   | { kind: "finished"; run: string; now: Date }
   | { kind: "failed"; run: string; now: Date }
@@ -164,7 +165,8 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
       // Owed input keeps the earliest due time; the first input after everything was acked sets its own.
       const owed = p.revision > p.acked;
       const next = { ...p, revision: p.revision + 1n, dueAt: owed && p.dueAt < e.due ? p.dueAt : e.due };
-      return spawnIfDue(abandonFailed(next, effects), e.now, effects);
+      const kept = abandonFailed(next, effects);
+      return e.hold ? { state: kept, effects } : spawnIfDue(kept, e.now, effects);
     }
     case "due":
       return spawnIfDue(p, e.now, effects);

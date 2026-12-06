@@ -221,6 +221,9 @@ export async function replayCapture(cap: Capture, o: { faults: Faults; mid?: boo
     scopes: (src, ...a) => feed(src.decl.name).vendor.calls.scopes(src, ...a),
     start: (src, ...a) => feed(src.decl.name).vendor.calls.start(src, ...a),
     fetch: (src, ...a) => feed(src.decl.name).vendor.calls.fetch(src, ...a),
+    summonCheck: (src, ...a) => feed(src.decl.name).vendor.calls.summonCheck(src, ...a),
+    webhook: (src, ...a) => feed(src.decl.name).vendor.calls.webhook(src, ...a),
+    listen: (src, ...a) => feed(src.decl.name).vendor.calls.listen(src, ...a),
   };
 
   const w = await world({ sources: { loaded, calls, vault: memVault(), needs: { bulkIngest: async () => true, enabled: async () => ({ features: [], appSources: [] }) } } });
