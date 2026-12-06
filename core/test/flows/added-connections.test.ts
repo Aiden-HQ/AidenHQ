@@ -83,7 +83,7 @@ test("an owner-added MCP server: try, save its tools, serve them, refresh, and r
   expect(list.tiles.find((t) => t.name === "notes")).toBeUndefined();
 
   // Served like any connection, its schemas read at save: an agent's read reaches the vendor.
-  expect((await w.q("select input_schema from core.tools where connection = 'notes' and tool = 'search'"))[0]?.input_schema).toEqual({ type: "object" });
+  await until("its tool list to be read", async () => (await w.q("select 1 from core.connections where name = 'notes' and checked_at is not null"))[0]);
   expect(await w.host.tools.read(ref, { connection: "notes", tool: "search", args: { q: "x" } })).toMatchObject({ kind: "ok" });
   expect(vendor.calls.map((c) => c.name)).toEqual(["search"]);
   const refreshed = await call("POST", "/api/connections/added/:name/refresh", { params: { name: "notes" } });

@@ -237,8 +237,8 @@ export function addedConnections(d: Deps): Added {
         if (moved) await d.store.tx((tx) => reportStatus(tx, d.ws, name, def.auth.mode === "none" ? { status: "connected", forget: true } : { status: "needs_connect", forget: true }));
         // A pasted key is the connection's credential, bound to its address like any sign-in.
         if (def.auth.mode === "header" && secrets.value) await d.creds.put(name, "default", { access_token: secrets.value });
-        // Its tools' descriptions, schemas and drift before anyone uses them.
-        await d.refreshTools(name);
+        // Its tools' descriptions, schemas and drift, read in the background so the save never waits on other vendors.
+        void d.refreshTools(name);
         return { revision: saved };
       }),
     remove: (name, revision) =>

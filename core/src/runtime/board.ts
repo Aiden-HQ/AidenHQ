@@ -78,16 +78,18 @@ function setupPort(m: ModuleHost, settings: Settings): SetupPort {
     async run(ws, module, flow, step, input) {
       const s = flowsOf(module)?.find((f) => f.id === flow)?.steps.find((x) => x.id === step);
       if (!s) return refuse("not_found", `${module} has no setup step ${flow}.${step}`);
-      if (s.op) {
+      // A pasted value is the kernel's alone: it never reaches module code, whatever the step declares.
+      if (s.kind !== "paste") {
+        if (!s.op) return refuse("invalid", `${flow}.${step} has nothing to run here`);
         const r = await m.workers.invoke(module, s.op, input, SETUP_MS);
         return "ok" in r ? { ok: true, value: r.value } : refuse(r.error === "no_handler" ? "not_found" : "refused", r.why);
       }
-      if (s.kind !== "paste" || !s.secret) return refuse("invalid", `${flow}.${step} has nothing to run here`);
+      if (!s.secret) return refuse("invalid", `${flow}.${step} names no secret to store`);
       const value = typeof input.value === "string" ? input.value : "";
       if (!value) return refuse("invalid", `paste the ${s.secret} as value`);
       const bad = await settings.checkSecret(ws, { module, name: s.secret, op: "set", value });
       if (bad) return bad;
-      const saved = m.saveSecret(module, s.secret, value);
+      const saved = await m.saveSecret(module, s.secret, value);
       return "kind" in saved ? saved : { ok: true, value: { saved: s.secret } };
     },
   };
@@ -127,7 +129,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       connections: { decls: () => (m ? declsOf(m.registry, https) : []) },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider } : {}),
-      ...(m ? { added: m.added, setup: setupPort(m, settings), secrets: { save: async (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
+      ...(m ? { added: m.added, setup: setupPort(m, settings), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
     }),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];

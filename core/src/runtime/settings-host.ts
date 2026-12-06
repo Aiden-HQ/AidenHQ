@@ -32,7 +32,7 @@ function factsOf(m: LoadedModule): ModuleFacts {
     serviceSettings: serviceSettings(m.manifest.services),
     validates: m.bundle !== undefined,
     // Every secret the owner may paste: shapes come from the host-bound declarations.
-    secrets: Object.fromEntries(pasteableSecrets(m).map((k) => { const shape = m.manifest.secrets?.[k]?.shape; return [k, shape ? { shape } : {}]; })),
+    secrets: Object.fromEntries(pasteableSecrets(m).map((k) => [k, m.manifest.secrets?.[k]?.shape ? { shape: m.manifest.secrets[k].shape } : {}])),
   };
 }
 
