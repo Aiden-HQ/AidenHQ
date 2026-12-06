@@ -8,3 +8,5 @@ export { DEVICE_HEADER, SECURITY_HEADERS, serveBoard, type Gate } from "./http.t
 export { boardListen, mountBoard, type BoardMountDeps } from "./serve.ts";
 export { buildDoc, indexTask, queryVector, search, searchTasks, startSearchIndexer, type Embedded, type SearchPorts, type SearchRow } from "./search.ts";
 export { SearchResult, type WhyHit } from "./contract.ts";
+export { allowedKeysOf, pageRoutes, type PageDecl, type PagesDeps, type PagesPort, type SecretMapDecl, type SecretsPort } from "./pages.ts";
+export { OWNER_TOOLS, VIEW_MIME, ownerMcp, ownerTool, type ConnectPort, type ConnectRow, type McpPage, type McpPagesPort, type McpPorts, type ModuleRow, type ModulesPort, type OwnerMcpDeps, type OwnerTool, type OwnerToolName, type PageAnswer, type PageContent, type TeammateRow, type TeammatesPort, type ToolCtx, type ToolOut, type UpdaterPort } from "./mcp.ts";

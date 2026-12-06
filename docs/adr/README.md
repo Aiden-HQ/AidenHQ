@@ -27,3 +27,4 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0018](0018-settings-authority-and-autonomy.md) Settings authority and autonomy ride the write record
 - [0019](0019-signed-write-executor.md) One signed write executor, the kernel's MCP client and the tool catalog
 - [0020](0020-workload-models.md) Models per workload are chosen by evals on recorded tasks
+- [0021](0021-board-on-the-kernel.md) The Board on the kernel: one origin, one session class, one live stream
