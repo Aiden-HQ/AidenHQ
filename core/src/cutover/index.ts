@@ -2,23 +2,28 @@ import { z } from "zod";
 import { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { LegacySources } from "./legacy.ts";
+import { pgDumpSchema, warehousePre, warehouseTail, type DumpSchema } from "./warehouse.ts";
 
 export { census, type Census, type Owed, type Unclassified } from "./census.ts";
 export { checkRelease, taskStatus } from "./decide.ts";
 export { LEGACY_RELEASE, STORES, TOOL_RENAMES, type Fate } from "./map.ts";
 export type { LegacySources } from "./legacy.ts";
+export { pgDumpSchema, warehouseDiff, type DumpSchema } from "./warehouse.ts";
 
 export type Stage = "pre" | "final" | "tail";
 export type Counts = { legacy: number; imported: number; dropped: Record<string, number> };
 export type ImportReport = { stage: Stage; counts: Record<string, Counts>; listed: { kind: string; ref: string; why: string }[] };
 
 /** What every import step gets: the app store (product entries), the owner store (bulk copies), the frozen sources. */
-export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: LegacySources; stage: Stage; now(): Date };
+export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: LegacySources; stage: Stage; now(): Date; dumpSchema: DumpSchema };
 export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promise<Counts> };
 
 // The import steps, in order within each stage: identity and agents before the tasks that name them, history before
 // the obligations that act on it.
-const STEPS: ImportStep[] = [];
+const STEPS: ImportStep[] = [
+  { name: "warehouse", stage: "pre", run: (ctx) => warehousePre(ctx, ctx.dumpSchema) },
+  { name: "warehouse", stage: "tail", run: (ctx) => warehouseTail(ctx, ctx.dumpSchema) },
+];
 
 const Workspace = z.object({ id: WorkspaceId });
 const Listed = z.object({ kind: z.string(), ref: z.string(), why: z.string() });
@@ -28,7 +33,7 @@ const Listed = z.object({ kind: z.string(), ref: z.string(), why: z.string() });
  * again changes nothing; `pre` runs while legacy is live and reads only the warehouse, `final` and `tail` read the
  * stopped state (plan Decision 4).
  */
-export async function importLegacy(store: Store, owner: Store, src: LegacySources, stage: Stage, o: { now(): Date }): Promise<ImportReport> {
+export async function importLegacy(store: Store, owner: Store, src: LegacySources, stage: Stage, o: { now(): Date; dumpSchema?: DumpSchema }): Promise<ImportReport> {
   const ws = await owner.tx(async (tx) => {
     const { rows } = await tx.query("select id from core.workspaces");
     if (rows.length !== 1) throw new Error(`the import needs exactly one workspace, found ${rows.length}`);
@@ -36,7 +41,7 @@ export async function importLegacy(store: Store, owner: Store, src: LegacySource
   });
   const run = await owner.tx(async (tx) => z.string().parse((await tx.query("insert into cutover.runs (workspace_id, stage) values ($1, $2) returning id", [ws, stage])).rows[0]?.id));
   const counts: Record<string, Counts> = {};
-  for (const step of STEPS.filter((s) => s.stage === stage)) counts[step.name] = await step.run({ store, owner, ws, src, stage, now: o.now });
+  for (const step of STEPS.filter((s) => s.stage === stage)) counts[step.name] = await step.run({ store, owner, ws, src, stage, now: o.now, dumpSchema: o.dumpSchema ?? pgDumpSchema });
   return owner.tx(async (tx) => {
     await tx.query("update cutover.runs set ended_at = now(), counts = $3 where workspace_id = $1 and id = $2", [ws, run, JSON.stringify(counts)]);
     const listed = (await tx.query("select kind, ref, why from cutover.report where workspace_id = $1 and stage = $2 order by kind, ref", [ws, stage])).rows.map((r) => Listed.parse(r));

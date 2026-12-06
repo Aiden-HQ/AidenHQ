@@ -1,0 +1,104 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { execFile } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { importLegacy, warehouseDiff, type DumpSchema } from "../../src/cutover/index.ts";
+import { WorkspaceId } from "../../src/kinds/index.ts";
+import { tableDdl } from "../../src/sources/index.ts";
+import { emptyDb, withDb } from "../harness.ts";
+
+const run = promisify(execFile);
+// The release's pg_dump, here the dev Postgres container's own (local and CI start the same compose file).
+const dockerDump: DumpSchema = async (url, schema) => {
+  const db = new URL(url).pathname.slice(1);
+  const compose = join(import.meta.dirname, "../../compose.dev.yaml");
+  const out = await run("docker", ["compose", "-f", compose, "exec", "-T", "postgres", "pg_dump", "-U", "postgres", "-d", db, "--schema-only", "--no-owner", "--no-privileges", "--schema", schema], { maxBuffer: 64 << 20 });
+  return out.stdout;
+};
+
+const cleanups: (() => Promise<unknown>)[] = [];
+afterEach(async () => {
+  for (const c of cleanups.splice(0).reverse()) await c();
+});
+
+async function sides() {
+  const legacy = await emptyDb();
+  const next = await withDb();
+  cleanups.push(() => legacy.drop(), () => next.drop());
+  const ws = WorkspaceId.parse(randomUUID());
+  await next.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
+  const src = { root: mkdtempSync(join(tmpdir(), "legacy-")), pcSchema: "cutover_pc", warehouseUrl: legacy.url };
+  const stage = (s: "pre" | "tail") => importLegacy(next.store, next.owner, src, s, { now: () => new Date(), dumpSchema: dockerDump });
+  return { legacy, next, ws, src, stage };
+}
+
+const rowsOf = async (s: { store: { pool: { query(q: string): Promise<{ rows: unknown[] }> } } }, q: string) => (await s.store.pool.query(q)).rows;
+
+describe("warehouse", () => {
+  test("warehouse reconciliation catches late and deleted rows", async () => {
+    const { legacy, next, ws, src, stage } = await sides();
+    await legacy.store.tx((tx) =>
+      tx.query(`create schema src_meta; create sequence src_meta.seq;
+        create schema src_tst; create table src_tst.item (id text primary key, body text, seq bigint not null default nextval('src_meta.seq'));
+        insert into src_tst.item (id, body, seq) select 'i' || g, 'text ' || g, g from generate_series(1, 100) g;
+        select setval('src_meta.seq', 100)`),
+    );
+    await next.owner.pool.query("create schema src_tst");
+    for (const sql of tableDdl("src_tst", { name: "item", cols: { id: "text", body: "text" }, key: ["id"] })) await next.owner.pool.query(sql);
+
+    await stage("pre");
+    expect(await rowsOf({ store: next.owner }, "select count(*)::int n, bool_and(baseline) b from src_tst.item")).toEqual([{ n: 100, b: true }]);
+
+    // A transaction that took seq 50 before the watermark but committed after the copy, a new row, an update, a delete,
+    // and a redaction that cleared text without bumping seq.
+    await legacy.store.tx((tx) =>
+      tx.query(`insert into src_tst.item (id, body, seq) values ('late', 'late row', 50), ('new', 'new row', 120);
+        update src_tst.item set body = 'changed', seq = 121 where id = 'i7';
+        delete from src_tst.item where id = 'i8';
+        update src_tst.item set body = null where id = 'i9';
+        select setval('src_meta.seq', 121)`),
+    );
+    expect((await warehouseDiff(next.owner, ws, src.warehouseUrl)).map((d) => d.table)).toEqual(["src_tst.item"]);
+
+    await stage("tail");
+    const want = await rowsOf(legacy, "select id, body, seq from src_tst.item order by id");
+    expect(await rowsOf({ store: next.owner }, "select id, body, seq from src_tst.item order by id")).toEqual(want);
+    expect(await warehouseDiff(next.owner, ws, src.warehouseUrl)).toEqual([]);
+    const [seq] = await rowsOf({ store: next.owner }, "select last_value::int v from src_meta.seq");
+    expect(seq).toEqual({ v: 121 });
+
+    // A re-run changes nothing.
+    await stage("tail");
+    expect(await rowsOf({ store: next.owner }, "select id, body, seq from src_tst.item order by id")).toEqual(want);
+  });
+
+  test("app data survives the cutover", async () => {
+    const { legacy, next, ws, src, stage } = await sides();
+    const app = `app_t${randomBytes(4).toString("hex")}`;
+    cleanups.push(() => next.owner.pool.query(`drop schema if exists ${app} cascade; drop role if exists ${app}`));
+    await legacy.store.tx((tx) =>
+      tx.query(`create schema ${app};
+        create table ${app}.feedback (id bigserial primary key, note text not null, at timestamptz not null default now());
+        create table ${app}.ci_run (repo text, ms int);
+        create view ${app}.recent as select id, note from ${app}.feedback order by id desc;
+        insert into ${app}.feedback (note) select 'note ' || g from generate_series(1, 30) g;
+        insert into ${app}.ci_run values ('a', 1), ('b', 2)`),
+    );
+
+    await stage("pre");
+    await legacy.store.pool.query(`insert into ${app}.feedback (note) values ('after pre'); delete from ${app}.ci_run where repo = 'a'`);
+    await stage("tail");
+
+    for (const q of [`select id, note, at from ${app}.feedback order by id`, `select * from ${app}.recent`, `select * from ${app}.ci_run order by repo`])
+      expect(await rowsOf({ store: next.owner }, q)).toEqual(await rowsOf(legacy, q));
+    const [owner] = await rowsOf({ store: next.owner }, `select pg_get_userbyid(nspowner) as o from pg_namespace where nspname = '${app}'`);
+    expect(owner).toEqual({ o: app });
+    // The sequence continues after legacy's last id, so the app's next insert does not collide.
+    const [nextId] = await rowsOf({ store: next.owner }, `insert into ${app}.feedback (note) values ('new core') returning id::int`);
+    expect(nextId).toEqual({ id: 32 });
+    expect(await warehouseDiff(next.owner, ws, src.warehouseUrl)).toEqual([{ table: `${app}.feedback`, missing: 0, changed: 0, extra: 1 }]);
+  });
+});

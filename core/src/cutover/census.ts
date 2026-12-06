@@ -79,12 +79,12 @@ async function warehouseCensus(url: string): Promise<Unclassified[]> {
     const out: Unclassified[] = schemas
       .filter((s) => !WAREHOUSE_SCHEMAS.test(s.name) && !WAREHOUSE_IGNORED.some((i) => i === s.name))
       .map((s) => ({ store: "warehouse", table: `schema:${s.name}` }));
-    // The reconciliation is keyed by primary key, so a copied table without one cannot be carried.
+    // The reconciliation is keyed by primary key, so a `src_*` table without one cannot be carried (an `app_*` one is
+    // copied whole).
     const keyless = await wh.rows(
       Name,
       `select n.nspname || '.' || c.relname as name from pg_class c join pg_namespace n on n.oid = c.relnamespace
-       where c.relkind in ('r', 'p') and n.nspname ~ $1 and not exists (select 1 from pg_constraint k where k.conrelid = c.oid and k.contype = 'p')`,
-      [WAREHOUSE_SCHEMAS.source],
+       where c.relkind in ('r', 'p') and n.nspname ~ '^src_[a-z0-9_]+$' and not exists (select 1 from pg_constraint k where k.conrelid = c.oid and k.contype = 'p')`,
     );
     return [...out, ...keyless.map((k) => ({ store: "warehouse", table: `no-primary-key:${k.name}` }))];
   } finally {

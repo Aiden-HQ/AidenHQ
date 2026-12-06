@@ -91,9 +91,13 @@ export function sqliteFiles(root: string): string[] {
 
 export type ReadOnlyPg = { rows<T>(schema: z.ZodType<T>, sql: string, params?: unknown[]): Promise<T[]>; end(): Promise<void> };
 
-/** A read-only Postgres reader: every transaction it opens is read-only, so nothing it runs can write legacy. */
-export function readOnlyPg(url: string): ReadOnlyPg {
-  const pool = new pg.Pool({ connectionString: url, max: 2, options: "-c default_transaction_read_only=on" });
+/**
+ * A read-only Postgres reader: every transaction it opens is read-only, so nothing it runs can write legacy. `settings`
+ * are extra session settings (the warehouse fixes one text form for hashing); values must hold no spaces.
+ */
+export function readOnlyPg(url: string, settings: Record<string, string> = {}): ReadOnlyPg {
+  const extra = Object.entries({ default_transaction_read_only: "on", ...settings }).map(([k, v]) => `-c ${k}=${v}`);
+  const pool = new pg.Pool({ connectionString: url, max: 2, options: extra.join(" ") });
   return {
     async rows<T>(schema: z.ZodType<T>, sql: string, params: unknown[] = []): Promise<T[]> {
       const { rows } = await pool.query(sql, params);
