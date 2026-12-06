@@ -1,15 +1,12 @@
 import { randomBytes } from "node:crypto";
 import {
   buildDiscoveryUrls,
-  discoverOAuthProtectedResourceMetadata,
-  exchangeAuthorization,
   extractWWWAuthenticateParams,
-  refreshAuthorization,
   registerClient,
   startAuthorization,
 } from "@modelcontextprotocol/sdk/client/auth.js";
 import { OAuthError, ServerError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
-import { OAuthMetadataSchema, OAuthTokensSchema, OpenIdProviderDiscoveryMetadataSchema, type AuthorizationServerMetadata, type OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
+import type { AuthorizationServerMetadata } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -51,6 +48,8 @@ export type Endpoints = { authorize: string; token: string; registration?: strin
 export type Client = { id: string; secret?: string };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+const strings = (v: unknown): string[] | undefined => (Array.isArray(v) && v.every((x) => typeof x === "string") ? v : undefined);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sameIssuer = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
 const Obj = z.record(z.string(), z.unknown());
 
@@ -96,27 +95,6 @@ function tracked(net: NetPolicy): { fetchFn: FetchLike; status(): number } {
   return { fetchFn: policyFetch(net, (s) => (last = s)), status: () => last };
 }
 
-// Metadata for a token request whose endpoint is already known (the fixed one, or the one a sign-in or token saved):
-// the SDK posts to `token_endpoint` and reads nothing else here.
-const tokenOnly = (token: string): AuthorizationServerMetadata => ({ issuer: new URL(token).origin, authorization_endpoint: token, token_endpoint: token, response_types_supported: ["code"] });
-
-// Client credentials ride in the form body, as every connected vendor takes them.
-const formAuth = (c: Client) => (_h: Headers, params: URLSearchParams) => {
-  params.set("client_id", c.id);
-  if (c.secret) params.set("client_secret", c.secret);
-};
-
-function pairOf(t: OAuthTokens, now = Date.now()): Pair {
-  if (!t.access_token) throw new SignInError("the vendor's answer had no access token");
-  const expiresIn = Number(t.expires_in);
-  return {
-    access_token: t.access_token,
-    ...(t.refresh_token ? { refresh_token: t.refresh_token } : {}),
-    ...(Number.isFinite(expiresIn) && expiresIn > 0 ? { expires_at: now + expiresIn * 1000 } : {}),
-    ...(t.scope ? { scope: t.scope } : {}),
-  };
-}
-
 // The vendor's endpoints and scopes: the MCP server's 401 names its resource metadata, else the well-known paths.
 export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Record<string, string>; resource: boolean; endpoints?: { authorize: string; token: string; device?: string | undefined } }): Promise<Endpoints> {
   if (o.endpoints) {
@@ -135,19 +113,26 @@ export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Reco
   }).catch(() => undefined);
   const named = probe ? extractWWWAuthenticateParams(probe).resourceMetadataUrl : undefined;
   if (named && !secureUrl(d.net, named.href)) throw new SignInError(`the resource metadata isn't on https (${named.href.slice(0, 100)})`);
-  const prm = async (resourceMetadataUrl?: URL) => {
-    const r = await discoverOAuthProtectedResourceMetadata(o.mcpUrl ?? "", resourceMetadataUrl ? { resourceMetadataUrl } : {}, fetchFn).catch(() => undefined);
-    return r?.authorization_servers?.[0] ? { r, server: r.authorization_servers[0] } : undefined;
+  // A protected-resource document, read only for the fields used. Read leniently rather than with the SDK's strict schema:
+  // a document without `resource` or with a scope list it doesn't use must still name its authorization server.
+  const prm = async (u: URL) => {
+    const r = await fetchFn(u, { headers: { accept: "application/json", "mcp-protocol-version": LATEST_PROTOCOL_VERSION } }).catch(() => undefined);
+    const raw = r?.ok ? Obj.safeParse(await r.json().catch(() => undefined)) : undefined;
+    if (!raw?.success) return undefined;
+    const server = strings(raw.data.authorization_servers)?.[0];
+    return server ? { raw: raw.data, server } : undefined;
   };
   // The named document, then the SDK's path-aware lookup, then the origin's own: a catch-all page at the path is a miss.
-  const found = (named ? await prm(named) : undefined) ?? (await prm()) ?? (await prm(new URL("/.well-known/oauth-protected-resource", mcp.origin)));
+  const base = new URL("/.well-known/oauth-protected-resource", mcp.origin);
+  const found = (named ? await prm(named) : undefined) ?? (await prm(new URL(base.pathname + mcp.pathname.replace(/\/$/, ""), base.origin))) ?? (await prm(base));
   let issuer = mcp.origin;
   let resourceScopes: string[] | undefined;
   if (found) {
-    if (o.resource && (!URL.canParse(found.r.resource) || new URL(found.r.resource).origin !== mcp.origin)) throw new SignInError(`the resource metadata names another resource (${found.r.resource.slice(0, 100)})`);
+    const said = str(found.raw.resource);
+    if (o.resource && said !== undefined && (!URL.canParse(said) || new URL(said).origin !== mcp.origin)) throw new SignInError(`the resource metadata names another resource (${said.slice(0, 100)})`);
     if (!secureUrl(d.net, found.server)) throw new SignInError(`the sign-in server isn't on https (${found.server.slice(0, 100)})`);
     issuer = found.server.replace(/\/$/, "");
-    resourceScopes = found.r.scopes_supported;
+    resourceScopes = strings(found.raw.scopes_supported);
   }
   // The SDK's RFC 8414 and OpenID candidates, then the origin's RFC 8414 document for a path issuer. A candidate that
   // fails or isn't valid metadata of its kind (a catch-all page) is a miss. The device endpoint is read from the same
@@ -155,28 +140,45 @@ export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Reco
   const is = new URL(issuer);
   const root = new URL("/.well-known/oauth-authorization-server", is.origin);
   const candidates = [...buildDiscoveryUrls(issuer), ...(is.pathname.replace(/\/$/, "") ? [{ url: root, type: "oauth" as const }] : [])];
-  let metadata: AuthorizationServerMetadata | undefined;
-  let device: string | undefined;
+  // RFC 8414 and OpenID documents carry more than this reads (response_types_supported, jwks_uri, subject_types_supported,
+  // ...). Only the fields a sign-in needs are read, so a vendor document missing a field it never uses still connects.
+  type Server = { authorize: string; token: string; registration?: string; device?: string };
+  let server: Server | undefined;
+  let scopes: string[] | undefined;
   for (const c of candidates) {
     const r = await fetchFn(c.url, { headers: { accept: "application/json", "mcp-protocol-version": LATEST_PROTOCOL_VERSION } }).catch(() => undefined);
     const raw: unknown = r?.ok ? await r.json().catch(() => undefined) : undefined;
-    const m = (c.type === "oauth" ? OAuthMetadataSchema : OpenIdProviderDiscoveryMetadataSchema).safeParse(raw);
-    if (!m.success) continue;
-    metadata = m.data;
-    device = str(Obj.safeParse(raw).data?.device_authorization_endpoint);
+    if (!isRecord(raw)) continue;
+    const said = str(raw.issuer);
+    const authorize = str(raw.authorization_endpoint);
+    const token = str(raw.token_endpoint);
+    if (!said || !authorize || !token) continue;
+    // RFC 8414 §3.3: the metadata names the issuer it was asked for.
+    if (!sameIssuer(said, issuer)) throw new SignInError(`the sign-in server doesn't name its issuer ${issuer.slice(0, 100)}`);
+    const registration = str(raw.registration_endpoint);
+    const deviceEndpoint = str(raw.device_authorization_endpoint);
+    server = { authorize, token, ...(registration ? { registration } : {}), ...(deviceEndpoint ? { device: deviceEndpoint } : {}) };
+    scopes = strings(raw.scopes_supported);
     break;
   }
-  if (!metadata) throw new SignInError(`couldn't find the sign-in server for ${o.mcpUrl}`);
-  // RFC 8414 §3.3: the metadata names the issuer it was asked for, and every endpoint is https.
-  if (!sameIssuer(metadata.issuer, issuer)) throw new SignInError(`the sign-in server doesn't name its issuer ${issuer.slice(0, 100)}`);
-  const registration = metadata.registration_endpoint;
-  for (const e of [metadata.authorization_endpoint, metadata.token_endpoint, ...(registration ? [registration] : []), ...(device ? [device] : [])]) if (!secureUrl(d.net, e)) throw new SignInError(`sign-in endpoints must be https (got ${e.slice(0, 100)})`);
-  const offered = metadata.scopes_supported ?? [];
+  if (!server) throw new SignInError(`couldn't find the sign-in server for ${o.mcpUrl}`);
+  for (const e of [server.authorize, server.token, ...(server.registration ? [server.registration] : []), ...(server.device ? [server.device] : [])]) if (!secureUrl(d.net, e)) throw new SignInError(`sign-in endpoints must be https (got ${e.slice(0, 100)})`);
+  // The metadata the SDK's authorization request and registration read: the three they require, built from what the
+  // vendor said (registration and scopes carried only when present).
+  const metadata: AuthorizationServerMetadata = {
+    issuer,
+    authorization_endpoint: server.authorize,
+    token_endpoint: server.token,
+    response_types_supported: ["code"],
+    ...(server.registration ? { registration_endpoint: server.registration } : {}),
+    ...(scopes ? { scopes_supported: scopes } : {}),
+  };
+  const offered = scopes ?? [];
   return {
-    authorize: metadata.authorization_endpoint,
-    token: metadata.token_endpoint,
-    ...(registration ? { registration } : {}),
-    ...(device ? { device } : {}),
+    authorize: server.authorize,
+    token: server.token,
+    ...(server.registration ? { registration: server.registration } : {}),
+    ...(server.device ? { device: server.device } : {}),
     issuer,
     supported: (resourceScopes?.length ? resourceScopes : offered).filter((s) => s !== "offline_access"),
     // Without offline_access there may be no refresh token, and the sign-in would end with the first access token.
@@ -228,87 +230,67 @@ export async function authorize(ep: Endpoints, o: { client: string; redirectUri:
   }
 }
 
-// A token answer in the standard shape; a refusal or an answer without a token throws. `tokenIn` names a vendor that
-// nests its user token (Slack's `authed_user`), which the SDK's schema won't accept, so its answer is read directly.
-function parsePair(raw: Record<string, unknown>, tokenIn?: "authed_user", now = Date.now()): Pair {
+// A token answer read leniently, as the pre-SDK code did: only `access_token` is required (a number or a numeric string
+// `expires_in`), and `token_type` is never asked for. `tokenIn` names a vendor that nests its user token (Slack's
+// `authed_user`). A non-JSON body is "not a valid OAuth answer" with its text kept out of the message.
+function parsePair(raw: unknown, tokenIn?: "authed_user", now = Date.now()): Pair {
+  if (!isRecord(raw)) throw new SignInError("its answer was not a valid OAuth answer");
   if (typeof raw.error === "string") throw new SignInError(`the vendor refused: ${String(raw.error_description ?? raw.error).slice(0, 200)}`);
   const nested = tokenIn ? raw[tokenIn] : undefined;
-  const from: Record<string, unknown> = tokenIn ? (typeof nested === "object" && nested !== null && !Array.isArray(nested) ? Object.fromEntries(Object.entries(nested)) : {}) : raw;
+  const from: Record<string, unknown> = tokenIn ? (isRecord(nested) ? nested : {}) : raw;
   const access = str(from.access_token);
-  if (!access) throw new SignInError("the vendor's answer had no access token");
+  if (!access) throw new SignInError("its answer was not a valid OAuth answer: no access token");
   const expiresIn = Number(from.expires_in ?? raw.expires_in);
   const refresh = str(from.refresh_token);
   const scope = str(from.scope) ?? str(raw.scope);
   return { access_token: access, ...(refresh ? { refresh_token: refresh } : {}), ...(Number.isFinite(expiresIn) && expiresIn > 0 ? { expires_at: now + expiresIn * 1000 } : {}), ...(scope ? { scope } : {}) };
 }
 
-export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: string; verifier: string; redirectUri: string; client: Client; resource?: string; tokenIn?: "authed_user" }): Promise<Pair> {
-  // A vendor that nests its user token reads its answer directly; every other vendor takes the SDK's strict token answer.
-  if (o.tokenIn) {
-    const form = new URLSearchParams({ grant_type: "authorization_code", code: o.code, client_id: o.client.id, code_verifier: o.verifier, redirect_uri: o.redirectUri, ...(o.resource ? { resource: o.resource } : {}) });
-    if (o.client.secret) form.set("client_secret", o.client.secret);
-    const r = await postForm(d, tokenEndpoint, form);
-    if (!r.ok && typeof r.body.error !== "string") throw new SignInError(`the vendor refused the sign-in (${r.status})`);
-    return parsePair(r.body, o.tokenIn);
-  }
-  const tr = tracked(d.net);
-  try {
-    const t = await exchangeAuthorization(tokenEndpoint, {
-      metadata: tokenOnly(tokenEndpoint),
-      clientInformation: { client_id: o.client.id },
-      addClientAuthentication: formAuth(o.client),
-      authorizationCode: o.code,
-      codeVerifier: o.verifier,
-      redirectUri: o.redirectUri,
-      ...(o.resource ? { resource: o.resource } : {}),
-      fetchFn: tr.fetchFn,
-    });
-    return pairOf(t);
-  } catch (err) {
-    throw new SignInError(vendorWords(err, tr.status()));
-  }
+// A refused grant: a 4xx answer carrying an OAuth error code, with its description but never the raw body. A 2xx answer
+// that fails to parse is not a refusal (it may pass and is thrown); a 5xx, a rate limit or a timeout also may pass.
+const refusal = (status: number, raw: Record<string, unknown>): string | undefined =>
+  status >= 400 && status < 500 && typeof raw.error === "string" ? `${raw.error}${typeof raw.error_description === "string" ? `: ${raw.error_description}` : ""}`.slice(0, 200) : undefined;
+
+// A token request posted through the net policy with the client in the form body, as every connected vendor takes it.
+async function tokenRequest(d: OAuthNet, endpoint: string, form: URLSearchParams): Promise<{ status: number; body: Record<string, unknown> | undefined }> {
+  const r = await policyFetch(d.net)(endpoint, { method: "POST", headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" }, body: form });
+  const body = (await r.json().catch(() => undefined)) as unknown;
+  return { status: r.status, body: isRecord(body) ? body : undefined };
 }
 
-// A refresh: the new pair, `refused` when the vendor said no (the owner must connect again), or a throw for a failure
-// that may pass (a 5xx, a rate limit, a timeout).
+export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: string; verifier: string; redirectUri: string; client: Client; resource?: string; tokenIn?: "authed_user" }): Promise<Pair> {
+  const form = new URLSearchParams({ grant_type: "authorization_code", code: o.code, client_id: o.client.id, code_verifier: o.verifier, redirect_uri: o.redirectUri, ...(o.resource ? { resource: o.resource } : {}) });
+  if (o.client.secret) form.set("client_secret", o.client.secret);
+  const r = await tokenRequest(d, tokenEndpoint, form);
+  const said = r.body ? refusal(r.status, r.body) : undefined;
+  if (said) throw new SignInError(`the vendor refused the sign-in: ${said}`);
+  // A 4xx carrying no error field is still a refusal; any other non-2xx (a 5xx) may pass and is thrown with its status.
+  if (r.status >= 400 && r.status < 500) throw new SignInError(`the vendor refused the sign-in (${r.status})`);
+  return parsePair(r.body, o.tokenIn);
+}
+
+// A refresh: the new pair, `refused` when the vendor said the grant is dead (the owner must connect again), or a throw
+// for a failure that may pass (a 5xx, a rate limit, a timeout, an answer that fails to parse).
 export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_user"): Promise<Pair | { refused: string }> {
   if (!t.refresh_token || !t.token_endpoint || !t.client_id) return { refused: "the sign-in has no refresh token" };
   // A refresh token goes only to an https token endpoint (one saved before this check included).
   if (!secureUrl(d.net, t.token_endpoint)) return { refused: "the saved token endpoint isn't https" };
-  // A vendor that nests its user token is read directly; the answer's shape is not one the SDK's schema takes.
-  if (tokenIn) {
-    const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: t.client_id });
-    if (t.client_secret) form.set("client_secret", t.client_secret);
-    if (t.resource) form.set("resource", t.resource);
-    const r = await postForm(d, t.token_endpoint, form);
-    // A 5xx or a rate limit may pass: neither says the grant was revoked.
-    if (r.status >= 500 || r.status === 429) throw new SignInError(`the token endpoint answered ${r.status}`);
-    try {
-      if (!r.ok && typeof r.body.error !== "string") return { refused: `the token endpoint answered ${r.status}` };
-      const p = parsePair(r.body, tokenIn);
-      return { ...p, refresh_token: p.refresh_token ?? t.refresh_token, scope: p.scope ?? t.scope };
-    } catch (err) {
-      return { refused: err instanceof Error ? err.message : String(err) };
-    }
+  const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: t.client_id });
+  if (t.client_secret) form.set("client_secret", t.client_secret);
+  if (t.resource) form.set("resource", t.resource);
+  const r = await tokenRequest(d, t.token_endpoint, form).catch(() => undefined);
+  // No answer, a 5xx or a rate limit may pass: none says the grant was revoked.
+  if (!r || r.status === 0 || r.status >= 500 || r.status === 429) throw new SignInError(`the token endpoint answered ${r?.status || "nothing"}`);
+  // Any other non-2xx (a 4xx refusal, a 3xx redirect never followed) is the vendor saying no: the owner must connect again.
+  if (r.status < 200 || r.status >= 300) {
+    const said = r.body ? refusal(r.status, r.body) : undefined;
+    return { refused: said ?? `the token endpoint answered ${r.status}` };
   }
-  const tr = tracked(d.net);
-  try {
-    const n = await refreshAuthorization(t.token_endpoint, {
-      metadata: tokenOnly(t.token_endpoint),
-      clientInformation: { client_id: t.client_id },
-      addClientAuthentication: formAuth({ id: t.client_id, ...(t.client_secret ? { secret: t.client_secret } : {}) }),
-      refreshToken: t.refresh_token,
-      ...(t.resource ? { resource: t.resource } : {}),
-      fetchFn: tr.fetchFn,
-    });
-    const p = pairOf(n);
-    return { ...p, refresh_token: p.refresh_token ?? t.refresh_token, scope: p.scope ?? t.scope };
-  } catch (err) {
-    // No answer, a 5xx or a rate limit may pass: none says the grant was revoked.
-    const status = tr.status();
-    if (status === 0 || status >= 500 || status === 429) throw new SignInError(`the token endpoint failed (${status || vendorWords(err, 0)})`);
-    return { refused: vendorWords(err, status) };
-  }
+  // A 2xx that still names an error is a refusal too (some vendors answer 200 with `{error: "invalid_grant"}`).
+  if (r.body && typeof r.body.error === "string") return { refused: `${r.body.error}${typeof r.body.error_description === "string" ? `: ${r.body.error_description}` : ""}`.slice(0, 200) };
+  // Otherwise a 2xx answer is read as the pre-SDK code read it: a bad body throws so the sign-in is kept and retried.
+  const p = parsePair(r.body, tokenIn);
+  return { ...p, refresh_token: p.refresh_token ?? t.refresh_token, scope: p.scope ?? t.scope };
 }
 
 // A form POST through the same policy, for the device flow: the status and the JSON object answered.
@@ -344,7 +326,9 @@ export async function devicePoll(d: OAuthNet, tokenEndpoint: string, deviceCode:
   if (err === "expired_token") return { kind: "ended", why: "the code expired before it was entered" };
   if (err === "access_denied") return { kind: "ended", why: "access was denied on the vendor's page" };
   if (err) return { kind: "ended", why: `the vendor refused: ${String(r.body.error_description ?? err).slice(0, 200)}` };
-  const t = OAuthTokensSchema.safeParse(r.body);
-  if (!r.ok || !t.success || !t.data.access_token) return { kind: "ended", why: "the vendor's answer had no access token" };
-  return { kind: "done", pair: pairOf(t.data) };
+  try {
+    return { kind: "done", pair: parsePair(r.body) };
+  } catch (e) {
+    return { kind: "ended", why: e instanceof Error ? e.message : String(e) };
+  }
 }

@@ -5,7 +5,10 @@ import { createHash, randomBytes } from "node:crypto";
 // flow. It records what it was asked so tests can count vendor calls.
 // `openid`: the RFC 8414 address serves a catch-all HTML page and the metadata is only at the OpenID address.
 // `nested`: token answers nest the user's token under `authed_user`, as Slack's user sign-in does.
-export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: boolean } = {}) {
+// `sparse`: the authorization-server metadata omits response_types_supported (a field a sign-in never needs).
+// `noTokenType`: token answers omit token_type (what some vendors leave out).
+// `revoked200`: a revoked refresh answers HTTP 200 with `{error}` (rather than a 400), as some vendors do.
+export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean } = {}) {
   const clients = new Map<string, string[]>();
   const codes = new Map<string, { client: string; redirect: string; challenge: string; scope: string }>();
   const refreshes = new Map<string, string>();
@@ -20,7 +23,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
     n += 1;
     const refresh = `rt-${n}-${randomBytes(4).toString("hex")}`;
     refreshes.set(refresh, client);
-    const token = { access_token: `at-${n}`, refresh_token: refresh, token_type: "Bearer", expires_in: cfg.expiresIn, scope: "read" };
+    const token = { access_token: `at-${n}`, refresh_token: refresh, ...(o.noTokenType ? {} : { token_type: "Bearer" }), expires_in: cfg.expiresIn, scope: "read" };
     // Slack's dialect: the user's token nested under authed_user.
     return o.nested ? { ok: true, authed_user: token } : token;
   };
@@ -40,7 +43,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
         case "/.well-known/oauth-authorization-server":
         case "/.well-known/openid-configuration":
           if (Boolean(o.openid) !== (url.pathname === "/.well-known/openid-configuration")) return new Response("<html>app</html>", { headers: { "content-type": "text/html" } });
-          return json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`, device_authorization_endpoint: `${base}/device`, scopes_supported: ["read", "write", "offline_access"], response_types_supported: ["code"], ...(o.openid ? { jwks_uri: `${base}/jwks`, subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"] } : {}) });
+          return json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`, device_authorization_endpoint: `${base}/device`, scopes_supported: ["read", "write", "offline_access"], ...(o.sparse ? {} : { response_types_supported: ["code"] }), ...(o.openid ? { jwks_uri: `${base}/jwks`, subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"] } : {}) });
         case "/register": {
           stats.register += 1;
           const b: unknown = await req.json();
@@ -88,7 +91,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
             await cfg.hold;
             const rt = form?.get("refresh_token") ?? "";
             const client = refreshes.get(rt);
-            if (cfg.revoked || !client) return json({ error: "invalid_grant", error_description: "Token has been expired or revoked" }, 400);
+            if (cfg.revoked || !client) return json({ error: "invalid_grant", error_description: "Token has been expired or revoked" }, o.revoked200 ? 200 : 400);
             refreshes.delete(rt);
             return json(issue(client));
           }
