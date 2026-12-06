@@ -116,12 +116,14 @@ bw("the kernel process reads the vault and connects to the updater socket; the o
   expect(kernel.environLeak).toBe("leak");
 
   const argv = z.array(z.string()).parse(JSON.parse((await inKernel(["aidenhq", "sandbox-args", "official", "--", "/bun", "-e", code])).trim()));
-  const out = Out.parse(JSON.parse((await inKernel(argv)).trim()));
+  // The module host starts the sandbox with an empty environment (spawnArgs' `env: {}`, which proc passes whole); `docker exec`
+  // would hand bwrap the container's, so the test starts it the way the host does.
+  const out = Out.parse(JSON.parse((await inKernel(["env", "-i", ...argv])).trim()));
   for (const k of ["vault", "viaProc", "kernelEnv", "optEnv", "socket", "postgres", "internet"] as const) expect([k, out[k]]).toEqual([k, expect.stringMatching(/^error:/)]);
   expect(out.environLeak).toBe("none");
   // The sandbox's own mount table may be read, and the vault and the updater's directory are not in it.
   expect(out.mounts).toStartWith("read");
-  const mounts = await inKernel([...argv.slice(0, argv.indexOf("--")), "--", "/bun", "-e", 'console.log(require("node:fs").readFileSync("/proc/self/mountinfo", "utf8"))']);
+  const mounts = await inKernel(["env", "-i", ...argv.slice(0, argv.indexOf("--")), "--", "/bun", "-e", 'console.log(require("node:fs").readFileSync("/proc/self/mountinfo", "utf8"))']);
   expect(mounts).not.toContain(paths.secrets);
   expect(mounts).not.toContain("updater");
 }, 120_000);
