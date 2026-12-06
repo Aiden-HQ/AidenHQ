@@ -157,6 +157,10 @@ describe("phase 3b completeness gate", () => {
     for (const m of PHASE_9_FOLDERS) expect(INVENTORY[m]?.dispositions).toEqual(["retired"]);
   });
 
+  test("every landed name is a 3b row", () => {
+    for (const m of LANDED) expect({ ...INVENTORY, ...NEW_MODULES }[m]?.dispositions).toContain("3b");
+  });
+
   test("a landed row has a loading manifest and a pending row has none", () => {
     for (const [m, r] of Object.entries({ ...INVENTORY, ...NEW_MODULES })) {
       if (!r.dispositions.includes("3b")) continue;

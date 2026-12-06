@@ -310,18 +310,19 @@ contributes:
   test("a service runs on its last Dockerfile stage, and an unresolvable one is left for a person", () => {
     const yaml = (svc: string) => `name: svc\ndescription: S.\nservices:\n  run:\n    ${svc}: { build: ./${svc} }\n`;
     const root = checkout(
-      { svc: `${yaml("runner")}    helper: { build: ./helper }\n    weird: { build: ./weird }\n` },
+      { svc: `${yaml("runner")}    helper: { build: ./helper }\n    weird: { build: ./weird }\n    node: { build: ./node }\n` },
       {
         "svc/runner/Dockerfile": "FROM node:24 AS build\nRUN x\nFROM ghcr.io/actions/actions-runner:2.1\nCOPY --from=build /a /a\n",
         "svc/helper/Dockerfile": "FROM python:3 AS base\nFROM base\n",
         "svc/weird/Dockerfile": "ARG BASE\nFROM ${BASE}\n",
+        "svc/node/Dockerfile": "ARG BASE=aidenhq/service-base\nFROM node:24 AS build\nFROM ${BASE}\n",
       },
     );
     const r = portModule({ root, module: "svc" });
     const m = manifestOf(root, "svc");
     expect(Object.keys(get(m, "services") as object).sort()).toEqual(["helper", "runner", "weird"]);
+    expect(get(m, "worker", "entry")).toContain("write the worker");
     expect(get(m, "services", "weird", "image")).toContain("does not name its runtime image");
-    expect(get(m, "worker")).toBeUndefined();
     expect(exitCode([r])).toBe(2);
   });
 
@@ -334,6 +335,18 @@ contributes:
     const r = portModule({ root, module: "link" });
     expect(r.status).toBe("refused");
     expect(r.message).toContain("is a link");
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  test("a link inside the destination is refused before a missing asset is copied", () => {
+    const root = checkout({ inner: "name: inner\ndescription: I.\nprompts:\n  - { id: p, file: prompts/p.md }\n" }, { "inner/prompts/p.md": "x\n" });
+    portModule({ root, module: "inner" });
+    const outside = join(tmp, "outside2");
+    mkdirSync(outside, { recursive: true });
+    rmSync(join(root, "core/modules/inner/prompts"), { recursive: true });
+    symlinkSync(outside, join(root, "core/modules/inner/prompts"));
+    const r = portModule({ root, module: "inner" });
+    expect(r.status).toBe("refused");
     expect(readdirSync(outside)).toEqual([]);
   });
 

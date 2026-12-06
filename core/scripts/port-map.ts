@@ -84,7 +84,8 @@ const SERVICE_DROPPED: Record<string, string> = {
 };
 const CHECK_JOB_KEYS = ["argv", "timeout_min", "title", "spec", "judged", "model", "cwd_from", "result", "keep", "declares"] as const;
 const SELECTOR_KEYS = new Set(["kind", "resource", "author", "label", "contains", "bot", "data", "history"]);
-const NODE_BASE = /(^|\/)(node|bun|deno)(:|$)|oven\/bun/i;
+// aidenhq/service-base is the Node runtime image every service Dockerfile ends on (services/service-base).
+const NODE_BASE = /(^|\/)(node|bun|deno)(:|$)|oven\/bun|service-base/i;
 
 class Findings {
   readonly all: Finding[] = [];
@@ -143,13 +144,14 @@ function classify(src: Source, f: Findings): Map<string, Svc> {
   return out;
 }
 
-function mapServices(services: Map<string, Svc>, f: Findings, out: Obj): void {
+function mapServices(services: Map<string, Svc>, conns: Obj, moduleName: string, f: Findings, out: Obj): void {
   const foreign: Obj = {};
   let node = false;
   for (const [name, { kind, spec }] of services) {
     const at = ["services", "run", name];
     if (kind === "unknown") {
-      foreign[name] = { image: todo(`${name}'s Dockerfile does not name its runtime image: if it is Node code, port it to worker tools and remove this entry, else write the image digest (repo@sha256:...)`) };
+      const used = Object.entries(conns).filter(([, c]) => isObj(c) && typeof c.url === "string" && ownService(c.url, services, moduleName) === name).map(([n]) => n);
+      foreign[name] = { image: todo(`${name}'s Dockerfile does not name its runtime image: if it is Node code, port it to worker tools and remove this entry, else write the image digest (repo@sha256:...) and set transport { kind: adapter, service: ${name} } on ${used.join(", ") || "its connections"}`) };
       continue;
     }
     if (kind === "node") {
@@ -557,7 +559,7 @@ export function mapModule(src: Source): Mapped {
     if (isObj(e) && key !== undefined) signinOf.set(key, e);
   }
   for (const [name, c] of Object.entries(connInput)) if (isObj(c)) conns[name] = mapConnection(name, c, { src, services, f }, signinOf.get(name));
-  mapServices(services, f, mapped);
+  mapServices(services, connInput, src.moduleName, f, mapped);
   mapSecrets(L, conns, f, mapped);
   mapContributes(L, conns, src.moduleName, f, mapped);
   mapSettings(L, roles, f, mapped);
