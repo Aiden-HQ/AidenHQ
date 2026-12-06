@@ -201,15 +201,23 @@ export async function startCore(
   const sd = sourcesDeps;
   let lastSourcesReconcile = 0;
   let lastAppsReconcile = Date.now();
+  let modulesSeen: string | undefined;
   let sourcesReconciling: Promise<void> | undefined;
   const scheduler = startScheduler(store, work, {
     reconcile: async () => {
       await reconcileSpend(store, deps.trueUp);
       await w.reconcileSends();
-      // A module the owner switched off loses its apps' source grants within the hour (its app calls stop at once).
-      if (host && Date.now() - lastAppsReconcile >= SOURCES_RECONCILE_MS) {
-        lastAppsReconcile = Date.now();
-        await host.apps.reconcile().catch((err: unknown) => console.error("apps: reconcile failed", err));
+      // A module the owner switched off or on: its apps' source grants and credentials follow on this pass (its app
+      // calls stopped at once); hourly as well, as a backstop.
+      if (host) {
+        const { rows } = await store.pool.query("select coalesce(string_agg(name || ':' || enabled, ',' order by name), '') as f from core.modules where workspace_id = $1", [host.registry.ws]);
+        const seen = String(rows[0]?.f);
+        if (seen !== modulesSeen || Date.now() - lastAppsReconcile >= SOURCES_RECONCILE_MS) {
+          const first = modulesSeen === undefined;
+          modulesSeen = seen;
+          lastAppsReconcile = Date.now();
+          if (!first) await host.apps.reconcile().catch((err: unknown) => console.error("apps: reconcile failed", err));
+        }
       }
       // Vendor listings run on their own, so a slow vendor never holds up spend and send recovery.
       if (sd && !sourcesReconciling && Date.now() - lastSourcesReconcile >= SOURCES_RECONCILE_MS) {

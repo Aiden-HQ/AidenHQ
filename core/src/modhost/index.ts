@@ -179,7 +179,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     decl,
     prepare: async (m) => {
       const r = await db.provision(m);
-      if ("ok" in r) await apps.provision(m);
+      if ("ok" in r) await apps.provision(m.name);
       return r;
     },
   });
@@ -198,7 +198,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if ("ok" in r) {
         registry.modules.set(m.name, m);
         skills = skillIndex();
-        await apps.provision(m);
+        await apps.provision(m.name);
         await apps.reconcile();
       }
       return r;

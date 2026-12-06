@@ -129,8 +129,8 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     login: loginOf,
     password,
     /** After a module's publish: each enabled app's login and schema, and a credential for each app that calls connections. */
-    async provision(m: Declaring): Promise<void> {
-      for (const a of await rows("and module = $2 and enabled", [m.name])) {
+    async provision(module: string): Promise<void> {
+      for (const a of await rows("and module = $2 and enabled", [module])) {
         if (a.decl.database === "warehouse") await provisionDb(a.name);
         if (!Object.keys(callsOf(a.decl)).length) {
           o.vault.remove(appTokenSecret(a.name));
@@ -164,6 +164,14 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
       } finally {
         await admin.close();
       }
+      // An app of a module switched back on gets a fresh credential (switching it off retired the old one).
+      const missing = await o.store.pool.query(
+        `select a.name from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+         where a.workspace_id = $1 and a.enabled and a.decl->'calls' <> '{}'::jsonb
+           and not exists (select 1 from core.app_tokens t where t.workspace_id = a.workspace_id and t.app = a.name)`,
+        [o.ws],
+      );
+      for (const r of missing.rows) await mint(String(r.name));
     },
     /**
      * Who an `ahqa_` credential is, read live: an enabled app of a loaded module whose credential this is, its owner agent

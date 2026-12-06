@@ -42,6 +42,15 @@ export function checkLocalModules(localDir: string, officialDir: string): { modu
   const agents = new Set(all.flatMap((m) => Object.keys(m.manifest.agents ?? {})));
   const sources = new Set(all.flatMap((m) => Object.keys(m.manifest.sources ?? {})));
   const skills = new Set(all.flatMap((m) => (existsSync(join(m.dir, "skills")) ? readdirSync(join(m.dir, "skills")).filter((s) => existsSync(join(m.dir, "skills", s, "SKILL.md"))).map((s) => `${m.name}.${s}`) : [])));
+  // An app name is claimed by one module only: the loader refuses a second module declaring it.
+  const appOwner = new Map<string, string>();
+  for (const m of all) {
+    for (const a of m.manifest.apps ?? []) {
+      const first = appOwner.get(a.name);
+      if (first && first !== m.name) problems.push(`${m.name}: app ${a.name} is already module ${first}'s: give it another name`);
+      else appOwner.set(a.name, m.name);
+    }
+  }
   for (const m of local) {
     for (const [key, a] of Object.entries(m.manifest.agents ?? {})) {
       if (!existsSync(join(m.dir, "agents", key, "AGENTS.md"))) problems.push(`${m.name}: agent ${key} has no agents/${key}/AGENTS.md`);

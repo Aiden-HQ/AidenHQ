@@ -380,7 +380,7 @@ const App = z
     // The `src_<source>` sources its own database login reads (USAGE and SELECT on their views, nothing else).
     sources: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, "a source is named as its src_<name> schema, without src_")).optional(),
     // Connection tools the app's own code calls as its owner agent: connection -> tool names.
-    calls: z.record(z.string().regex(/^[a-z][a-z0-9_]*$/, "a connection name is lowercase letters, digits and _"), z.array(ToolName).min(1)).optional(),
+    calls: z.record(name, z.array(ToolName).min(1)).optional(),
     actions: z
       .array(z.strictObject({ name: z.string().regex(/^[a-z][a-z0-9_]{1,40}$/, "an action name is 2-41 lowercase letters, digits and _"), inputs: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,40}$/)).default([]), does: z.string().min(1).max(200) }))
       .optional(),

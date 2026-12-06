@@ -165,6 +165,19 @@ test("an app reads only the sources it declares, and only while it declares them
     await a.republish("apptwo", (apps) => apps.map((x) => (x.name === "beta" ? { ...x, sources: [] } : x)));
     await expect(pool.query("select count(*) from src_test.messages")).rejects.toThrow(/permission denied/);
     expect(await a.tx(async (w) => appSources(w.tx, a.ws))).toEqual([]);
+    // Its module switched off: the reconcile that follows revokes the read; switched on, it comes back.
+    await a.republish("apptwo", (apps) => apps.map((x) => (x.name === "beta" ? { ...x, sources: ["test"] } : x)));
+    await a.db.owner.pool.query("update core.modules set enabled = false where workspace_id = $1 and name = 'apptwo'", [a.ws]);
+    await a.host.apps.reconcile();
+    await expect(pool.query("select count(*) from src_test.messages")).rejects.toThrow(/permission denied/);
+    await a.db.owner.pool.query("update core.modules set enabled = true where workspace_id = $1 and name = 'apptwo'", [a.ws]);
+    await a.db.owner.pool.query("delete from core.app_tokens where workspace_id = $1 and app = 'beta'", [a.ws]);
+    const retired = a.token("beta");
+    await a.host.apps.reconcile();
+    expect((await pool.query("select count(*)::int as n from src_test.messages")).rows).toEqual([{ n: 0 }]);
+    // The retired credential stays retired; the app holds a fresh one.
+    expect(a.token("beta")).not.toBe(retired);
+    expect((await a.call("beta", "notes_add", { t: 1 }, "x", retired)).status).toBe(401);
     // Granted again, then the app drops its database altogether: the login keeps no read.
     await a.republish("apptwo", (apps) => apps.map((x) => (x.name === "beta" ? { ...x, sources: ["test"] } : x)));
     expect((await pool.query("select count(*)::int as n from src_test.messages")).rows).toEqual([{ n: 0 }]);
