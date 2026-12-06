@@ -85,12 +85,21 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
       if (!wa) return failed(NOT_CONNECTED);
       const mid = id();
       if (action === "notice") {
-        // The notice is an action on the account like any other: it counts against the same pace, on the Aiden chat (one chat, named
-        // before it exists), and before anything is created or sent.
-        const slowNotice = d.pacer?.take("aiden-chat", d.me() ? `whatsapp:${stripDevice(d.me()!.jid)}` : "");
-        if (slowNotice) return failed(slowNotice);
+        // The notice is an action on the account like any other, paced by the destination's own chat id (the one an ordinary send to that
+        // group uses). Creating the group is the action before it exists (counted before anything is created); once it exists the notice is
+        // counted after its membership check, so a refused notice takes no place.
+        const account = d.me() ? `whatsapp:${stripDevice(d.me()!.jid)}` : "";
+        const existing = d.store.getKv("aiden_chat");
+        if (!existing) {
+          const slowCreate = d.pacer?.take("aiden-chat", account);
+          if (slowCreate) return failed(slowCreate);
+        }
         const target = await aidenChat(wa);
         if ("outcome" in target) return target;
+        if (existing) {
+          const slowNotice = d.pacer?.take(target.chat, account);
+          if (slowNotice) return failed(slowNotice);
+        }
         try {
           await wa.call("send", { chat: target.chat, id: mid, text: `${PREFIX}${renderWhatsapp(a.text ?? "")}` });
           return { outcome: "delivered", result: { message_id: mid } };

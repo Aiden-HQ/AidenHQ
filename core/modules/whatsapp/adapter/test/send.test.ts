@@ -115,7 +115,15 @@ test("an account's actions keep their pace: 30 an hour and one per chat per 10 s
   const notice = world({ answers: { group_create: () => ({ jid: "999-1@g.us" }), group_info: () => ({ members }) } });
   const paced = sender({ wa: () => notice.wa.client, store: notice.store, aliases: notice.names, excluded: notice.excluded, me: () => ME, pacer: sendPacer(tmp("p2.sqlite"), { capPerHour: 30, gapMs: 10_000, now: () => t }) });
   expect((await paced.dispatch("notice", { text: "one" })).outcome).toBe("delivered");
-  expect(await paced.dispatch("notice", { text: "two" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("one action per chat") });
+  t += 11_000;
+  // Once the group exists, a notice and an ordinary send to it share one chat's pace, and a notice refused for the group's members takes no place.
+  expect((await paced.dispatch("notice", { text: "two" })).outcome).toBe("delivered");
+  expect(await paced.dispatch("send", { chat_id: "999-1@g.us", text: "x" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("one action per chat") });
+  t += 11_000;
+  members.push({ jid: "5551@s.whatsapp.net" });
+  expect((await paced.dispatch("notice", { text: "three" })).outcome).toBe("failed"); // someone else is in the group: refused, and it took no place
+  members.pop();
+  expect((await paced.dispatch("notice", { text: "four" })).outcome).toBe("delivered");
   for (let i = 0; i < 29; i++) {
     t += 11_000;
     expect((await s.dispatch("send", { chat_id: `${1000 + i}@s.whatsapp.net`, text: "x" })).outcome, `action ${i}`).toBe("delivered");

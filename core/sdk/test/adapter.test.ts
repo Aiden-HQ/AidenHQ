@@ -48,6 +48,7 @@ test("a pacing file written before pacing was kept per account opens in place an
   old.exec("create table sends (at integer not null, chat text not null)");
   old.prepare("insert into sends (at, chat) values (?, 'a')").run(t - 1_000);
   old.close();
-  const p = sendPacer(path, { capPerHour: 30, gapMs: 10_000, now: () => t });
-  expect(p.take("b")).toBeUndefined();
+  const p = sendPacer(path, { capPerHour: 2, gapMs: 10_000, now: () => t });
+  expect(p.take("b", "acct")).toBeUndefined(); // the unnamed row counts against every account until the hour is out
+  expect(p.take("c", "acct")).toContain("2 an hour");
 });

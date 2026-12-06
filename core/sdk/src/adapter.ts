@@ -245,13 +245,13 @@ export function adapterGuard(o: { workspace: string; connection: string; publicK
 export function sendPacer(path: string, o: { capPerHour: number; gapMs: number; now?: () => number }) {
   const db = new DatabaseSync(path);
   db.exec("pragma journal_mode = wal; create table if not exists sends (at integer not null, chat text not null, account text not null default '')");
-  // A file written before pacing was kept per account: its rows belong to the account that sent them, unnamed here, and are kept for the hour.
+  // A file written before pacing was kept per account: its rows have no account and count against every account until the hour is out.
   if (!z.array(z.object({ name: z.string() })).parse(db.prepare("pragma table_info(sends)").all()).some((c) => c.name === "account")) db.exec("alter table sends add column account text not null default ''");
   const now = o.now ?? Date.now;
   const q = {
     prune: db.prepare("delete from sends where at <= ?"),
-    recent: db.prepare("select at from sends where account = ? order by at"),
-    last: db.prepare("select max(at) as at from sends where account = ? and chat = ?"),
+    recent: db.prepare("select at from sends where account in (?, '') order by at"),
+    last: db.prepare("select max(at) as at from sends where account in (?, '') and chat = ?"),
     add: db.prepare("insert into sends (at, chat, account) values (?, ?, ?)"),
   };
   const when = (t: number) => new Date(t).toISOString();
