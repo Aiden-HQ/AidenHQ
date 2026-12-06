@@ -25,11 +25,12 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean } = {},
+  o: { restart?: Parameters<typeof world>[0] extends infer W ? (W extends { restart?: infer R } ? R : never) : never; dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
   const w = await world({
+    ...(o.restart ? { restart: o.restart } : {}),
     ...(o.attempts ? { attempts: o.attempts } : {}),
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
