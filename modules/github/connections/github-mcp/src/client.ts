@@ -1,5 +1,5 @@
 // The one client for every GitHub call in this process (docs/design/github-identity.md). Every write names its actor, chosen by `actorFor(target, op)`: the instance's App where installed on the target with every permission the op needs accepted (OPS), else the owner's sign-in; nothing else switches it (no fallback on an error or rate limit; a broken App throws). A write with no actor, or a GraphQL mutation outside MUTATIONS, is refused. Reads go as the App where its installation holds the read's permission (readerFor), else the owner.
-// One rate limiter: an interactive call (a tool) fails at once as a typed `rate_limited` need when a limit blocks it, since a tool can't sleep past its timeout; a background call (a job) waits while REST or GraphQL is below a 20% reserve and keeps waiting a limit out. Content-creating writes go one at a time per identity (the owner, or one App installation: separate limits and queues), at least a second apart, waiting out GitHub's secondary limit only inside the write's budget: one tool invocation's writes share one 240 s budget fixed at its start (so its reads spend it too; below the kernel's 300 s allowance), and a write that can't start in what is left fails at once as `rate_limited` (with `until`) or `write_busy` (queue too deep).
+// One rate limiter: an interactive call (a tool) fails at once as a typed `rate_limited` need when a limit blocks it, since a tool can't sleep past its timeout; a background call (a job) waits while REST or GraphQL is below a 20% reserve (the warehouse ingest below half, so its backfills never hold the other jobs) and keeps waiting a limit out. Content-creating writes go one at a time per identity (the owner, or one App installation: separate limits and queues), at least a second apart, waiting out GitHub's secondary limit only inside the write's budget: one tool invocation's writes share one 240 s budget fixed at its start (so its reads spend it too; below the kernel's 300 s allowance), and a write that can't start in what is left fails at once as `rate_limited` (with `until`) or `write_busy` (queue too deep).
 // Typed needs name the cause and the one fix: an owner-fixable refusal (connect, reconnect, a scope, an org's SSO or app restriction) is needs_owner (vendor/needs.ts), routed by the kernel. The token never leaves this process: token() is for git children only.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { needsOwner } from "@aidenhq/sdk/vendor/needs";
@@ -172,6 +172,9 @@ export interface GitHubAccess {
   onWrite(fn: (method: string, path: string, status: number, body: any) => void): void;
   /** Runs `fn` with every GitHub call it makes counted under `caller` in the hourly count (a call's own `caller` wins). */
   withCaller<T>(caller: string, fn: () => T): T;
+  /** Runs `fn` with `deadline` on every read it makes that names none: a read whose rate-limit wait would pass it refuses at once
+   * (rate_limited, with `until`) instead of sleeping. For a caller that answers someone waiting on it (ship's round decision). */
+  withReadDeadline<T>(deadline: number, fn: () => T): T;
 }
 
 const IMPLIES: Record<string, string[]> = {
@@ -234,6 +237,12 @@ type Sleep = (ms: number) => Promise<void>;
 type Timer = (ms: number, fire: () => void) => () => void;
 
 const FEED_FLOOR = 100;
+/** The share of a limit the warehouse ingest (caller "sync": its backfills read until a reserve stops them) leaves for the other
+ * background jobs, above the 20% they leave for tools: a backfill that ran each hour down to 20% held every other job's read (ship's
+ * merge decision) until the reset. */
+const BULK_RESERVE = 0.5;
+type Tier = "feed" | "bulk" | "job";
+const tierOf = (caller: string | undefined, context: string | undefined): Tier => (caller === "feed" ? "feed" : (caller ?? context) === "sync" ? "bulk" : "job");
 /** GitHub: content-creating requests go serially, at least this far apart (its secondary-limit guidance). */
 const WRITE_GAP_MS = 1000;
 /** A secondary-limit refusal without retry-after waits this long, doubling per refusal in a row. */
@@ -251,6 +260,7 @@ const REQUEST_FAILURE = new Set([408, 500, 502, 503, 504]);
 const SECONDARY = /secondary rate limit|abuse detection|submitted too quickly/i;
 const invocation = new AsyncLocalStorage<{ deadline: number; owner: boolean }>();
 const callers = new AsyncLocalStorage<string>();
+const readDeadlines = new AsyncLocalStorage<number>();
 
 /** Runs `fn` as one tool invocation (main.ts's tool wrapper): its writes share one 240 s budget fixed at the start, so a preflight read and a later write spend the same budget and no write is sent after it. */
 export function withWriteBudget<T>(fn: () => Promise<T>, at: () => number = Date.now): Promise<T> {
@@ -330,18 +340,19 @@ export function createAccess(o: {
   }
 
   /** When `admit` would sleep to before the request can go out: a blocked identity, or a background read's depleted reserve. 0 when it wouldn't wait. */
-  const admissionUntil = (p: Pace, resource: string, background: boolean, feed: boolean): number => {
+  const admissionUntil = (p: Pace, resource: string, background: boolean, tier: Tier): number => {
     const t = now();
     const r = p.rates.get(resource);
-    const low = r && r.limit > 0 && r.remaining < (feed ? Math.min(FEED_FLOOR, r.limit * reserve) : r.limit * reserve) && r.reset > t ? r.reset : 0;
+    const floor = r ? (tier === "feed" ? Math.min(FEED_FLOOR, r.limit * reserve) : r.limit * (tier === "bulk" ? Math.max(reserve, BULK_RESERVE) : reserve)) : 0;
+    const low = r && r.limit > 0 && r.remaining < floor && r.reset > t ? r.reset : 0;
     const until = Math.max(p.blockedUntil > t ? p.blockedUntil : 0, background ? low : 0);
     return until > t ? until : 0;
   };
 
   /** Waits out a rate-limit refusal (background) or refuses (interactive: a tool can't sleep past its timeout). A background call sleeps on the reserve and on a refusal alike, only where a write can still see its attempt through inside its budget; anything it can't wait out is the same typed need. A read's `deadline` bounds the wait, never the attempt. */
-  async function admit(p: Pace, resource: string, background: boolean, deadline?: number, read = false, feed = false): Promise<void> {
+  async function admit(p: Pace, resource: string, background: boolean, deadline?: number, read = false, tier: Tier = "job"): Promise<void> {
     for (;;) {
-      const until = admissionUntil(p, resource, background, feed);
+      const until = admissionUntil(p, resource, background, tier);
       if (!until) return;
       const canWait = read ? deadline === undefined || until <= deadline : fits(deadline, until);
       if (!background || (deadline !== undefined && !canWait)) fail({ cause: "rate_limited", until: new Date(until).toISOString() });
@@ -450,7 +461,7 @@ export function createAccess(o: {
     return installationOf(app, inst, r);
   }
 
-  async function read(method: string, path: string, body: unknown, resource: string, background: boolean, accept?: string, as?: Identity, etag?: string, deadline?: number, caller?: string, ownerOnly = false) {
+  async function read(method: string, path: string, body: unknown, resource: string, background: boolean, accept?: string, as?: Identity, etag?: string, deadline = readDeadlines.getStore(), caller?: string, ownerOnly = false) {
     const who = as ?? (ownerOnly ? undefined : await readerFor(method, path));
     return cached(method, path, body, resource, background, accept, who, etag, deadline, caller);
   }
@@ -591,7 +602,8 @@ export function createAccess(o: {
     if (!path.startsWith("/") || new URL(path, API).pathname !== path.split("?")[0]) throw new Error(`refused a GitHub path that resolves elsewhere: ${path.slice(0, 200)}`);
     // A read's `deadline` bounds only its rate-limit wait (admit); the attempt has its own timeout, and a read creates nothing, so nothing lands after a caller was told it failed.
     const read = !createsContent(method, path, body);
-    await admit(p, resource, background, deadline, read, caller === "feed");
+    const tier = tierOf(caller, callers.getStore());
+    await admit(p, resource, background, deadline, read, tier);
     // A retry was captured under `since`; if another account signed in while admission waited, the retry would carry the new account's
     // token and return its private data to the caller who asked under the old one, so it is refused instead of sent.
     if (since !== undefined && o.auth.signInCount?.() !== since) throw new GitHubSignInChanged("the GitHub sign-in changed while a retry waited to be admitted");
@@ -604,7 +616,17 @@ export function createAccess(o: {
     // Never a fetch once the write's budget has run out: nothing lands after the caller was told it failed.
     if (!read && deadline !== undefined && !fits(deadline)) noBudget(p);
     const slot = read && background && caller !== "feed";
-    if (slot && p.reading >= READ_SLOTS) await new Promise<void>((go) => p.readQueue.push(go));
+    // Under withReadDeadline a read waits for a slot only until the deadline: its caller stops waiting there.
+    const scoped = readDeadlines.getStore();
+    if (slot && p.reading >= READ_SLOTS) await new Promise<void>((go, no) => {
+      let cancel = () => {};
+      const turn = () => { cancel(); go(); };
+      p.readQueue.push(turn);
+      if (scoped !== undefined) cancel = timer(Math.max(scoped - now(), 0), () => {
+        const i = p.readQueue.indexOf(turn);
+        if (i >= 0) { p.readQueue.splice(i, 1); no(new Error("the caller's deadline passed while this GitHub read waited for a slot")); }
+      });
+    });
     else if (slot) p.reading++;
     // The token above was taken before the wait: another account signing in meanwhile must not have this read sent with the old one.
     if (slot && signedInAt !== undefined && o.auth.signInCount?.() !== signedInAt) {
@@ -612,9 +634,14 @@ export function createAccess(o: {
       throw new GitHubSignInChanged("the GitHub sign-in changed while a read waited for a slot");
     }
     // A response that came in while this read waited may have used up the reserve or set a hold: the read is admitted again, not sent.
-    if (slot && admissionUntil(p, resource, background, false)) {
+    if (slot && admissionUntil(p, resource, background, tier)) {
       release(p);
       return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, since ?? signedInAt, failures);
+    }
+    // The caller that set a read deadline (withReadDeadline) has stopped waiting: nothing further is read for it.
+    if (read && scoped !== undefined && now() >= scoped) {
+      if (slot) release(p);
+      throw new Error("the caller's deadline passed before this GitHub read was sent");
     }
     let res: Response;
     let text: string;
@@ -649,7 +676,7 @@ export function createAccess(o: {
       const wait = Math.round(backoff / 2 + (Math.random() * backoff) / 2);
       // The next attempt sleeps this backoff and then, inside `attempt`, may still have to wait out a rate limit before it can be sent
       // (a 5xx can carry depleted rate-limit headers): both waits count against the caller's deadline.
-      const sendAt = Math.max(now() + wait, admissionUntil(p, resource, background, caller === "feed"));
+      const sendAt = Math.max(now() + wait, admissionUntil(p, resource, background, tier));
       // A different account signing in during the wait is a new identity: resending would answer the caller who asked under the old
       // one with the new account's private data (as the 401 path refuses), so the failure is refused as that identity change instead.
       const sameSignIn = signedInAt === undefined || o.auth.signInCount?.() === signedInAt;
@@ -797,6 +824,7 @@ export function createAccess(o: {
     connected,
     onWrite: (fn) => void writeListeners.push(fn),
     withCaller: (caller, fn) => callers.run(caller, fn),
+    withReadDeadline: (deadline, fn) => readDeadlines.run(deadline, fn),
     token: () => token(),
     scopes,
     actorFor,

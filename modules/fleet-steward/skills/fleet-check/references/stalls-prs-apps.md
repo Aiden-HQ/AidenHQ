@@ -18,6 +18,9 @@ Continues "Settling each kind" in SKILL.md; the same rules hold.
   then wake or re-brief the app builder with `task_route` on its incident task, or delegate. Flapping or still open after its run: own it as "Owning an incident" says. `quality:<app>:<check>`:
   `task_create` once to the app's owner (else the app builder), same marker, done when the check passes.
 - Source down: a source or scope that "Owner decisions" skips is no item: the setting that still lists it is the repair. Otherwise `src_meta.ingest_run`; "not connected", "sign in" is the owner's. Otherwise one Fleet issues comment `ingest · src_<source> · stale`. A flag keyed `<source>:<scope>` (one scope failing a day while the rest work): same handling, comment key `ingest · src_<source> · <scope> · failing`. `source:<source>:<scope>:incomplete` (its last two complete passes fetched fewer rows than its own total): route a writer fix to the source module's owner.
+- A degraded module (`module:<name>`): the module is up but its own work keeps failing (its health detail names the latest error,
+  e.g. every PR pass of Ship timing out). It explains its stale PRs, so own it as one incident: find the failing call in the
+  module's logs and route the fix to the Engineer (module code) or the Maintainer (product bug); it recovers once a pass succeeds.
 - `alert:…` and a component down: name the rule and container, never the label text; `query_prometheus` with a `grafana`
   grant; restore service (`restart_service`) when it is a module service, and route the repair to the Engineer (host), an
   app owner or a product bug.

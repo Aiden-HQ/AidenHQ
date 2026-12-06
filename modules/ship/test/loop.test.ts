@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { followFeed, RETRY_MS, startLoop, watchSet } from "../service/src/loop.ts";
+import { followFeed, healthOf, RETRY_MS, startLoop, watchSet } from "../service/src/loop.ts";
 import { adoptedPass } from "../service/src/adopted.ts";
 import { ciRecover } from "../service/src/ci-recover.ts";
 import { PRESETS } from "../service/src/settings.ts";
@@ -1159,4 +1159,15 @@ test("the daily branch sweep runs once a day across restarts, for the repos ship
   assert.deepEqual(swept, []);
   await mk().sweepDaily(t + 25 * 3_600_000);
   assert.equal(swept.length, 2, "due again after a day");
+});
+
+test("healthOf: a PR whose passes failed for 15 minutes reads as degraded with its latest error; a blip reads ok", () => {
+  const now = Date.parse("2026-12-06T09:00:00Z");
+  const pr = "https://github.com/acme/widget/pull/7";
+  assert.deepEqual(healthOf(new Map(), now), { ok: true });
+  assert.deepEqual(healthOf(new Map([[pr, { since: now - 5 * 60_000, count: 5, err: "timeout" }]]), now), { ok: true });
+  const h = healthOf(new Map([["acme/widget", { since: now - 5 * 60_000, count: 2, err: "x" }], [pr, { since: now - 20 * 60_000, count: 20, err: "The operation was aborted due to timeout" }]]), now);
+  assert.equal(h.ok, true);
+  assert.equal(h.state, "degraded");
+  assert.match(String(h.detail), /^1 failing for 15\+ min; https:\/\/github.com\/acme\/widget\/pull\/7: 20 passes failed since 2026-12-06T08:40:00.000Z, the latest: The operation was aborted/);
 });
