@@ -43,4 +43,19 @@ export const SearchResult = z.object({ rows: z.array(SearchHit), semantic: z.boo
 
 // --- Module pages (Task 10) ---
 
+// `request`: the client's id for one press, so a retried write applies once.
+export const PageToolInput = z.object({ arguments: z.record(z.string(), z.unknown()).default({}), request: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional() });
+// `proposal`: the tool's settings change, shown on the bar outside the frame and saved only by the owner's click.
+export const PageToolAnswer = z.object({ result: z.unknown(), proposal: z.array(z.unknown()).optional() });
+const SecretField = z.object({ name: z.string(), label: z.string(), kind: z.enum(["text", "password", "key", "totp"]), maxLength: z.number().int().positive().optional() });
+export const SecretMaps = z.object({
+  maps: z.array(z.object({ secret: z.string(), fields: z.array(SecretField), keys: z.array(z.object({ key: z.string(), set: z.boolean(), listed: z.boolean() })) })),
+});
+// `values` null clears the key; otherwise it is the whole entry (Set and Replace are the same write).
+export const SecretMapInput = z.object({
+  secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/),
+  key: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
+  values: z.record(z.string().max(64), z.string().max(65536)).nullable(),
+});
+
 export const Ok = z.object({ ok: z.literal(true) });

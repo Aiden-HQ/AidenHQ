@@ -6,3 +6,4 @@ export { authRoutes, type AuthDeps } from "./auth-routes.ts";
 export { DEVICE_HEADER, SECURITY_HEADERS, serveBoard, type Gate } from "./http.ts";
 export { NO_SIGNIN, type SigninPort, type SigninStart } from "./signin-port.ts";
 export { boardHttp, type BoardHttpDeps } from "./serve.ts";
+export { allowedKeysOf, pageRoutes, type InvokeResult, type PageDecl, type PagesDeps, type PagesPort, type SecretMapDecl, type SecretsPort } from "./pages.ts";
