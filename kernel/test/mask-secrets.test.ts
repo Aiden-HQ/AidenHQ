@@ -46,3 +46,20 @@ test("normal text, hashes, ids and short values pass untouched", () => {
     "sk-learn and ask-anything are fine",
   ]) assert.equal(maskSecrets(t), t);
 });
+
+test("code references and placeholders stay as typed; a real value in the same slot is still masked", () => {
+  // An owner asking for `token: ${process.env.GITHUB_TOKEN}` is quoting code, not handing over a credential.
+  for (const t of [
+    "please use token: ${process.env.GITHUB_TOKEN} in the snippet",
+    "please use token: process.env.GITHUB_TOKEN",
+    'password: "import.meta.env.PASSWORD"',
+    "api_key: config.apiKey",
+    "secret: <your-secret-here>",
+    "token: {{ .Values.token }}",
+    "token: $GITHUB_TOKEN_LONG_NAME",
+    "api_key: %GITHUB_TOKEN%",
+  ]) assert.equal(maskSecrets(t), t, t);
+  // The guard never hides a value: an assignment whose value is a real key is still masked.
+  assert.equal(maskSecrets("token=abcdefghijklmnopqrst"), `token=${MASK}`);
+  assert.equal(maskSecrets("password: hunter2hunter2hunter2"), `password: ${MASK}`);
+});

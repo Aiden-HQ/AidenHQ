@@ -77,6 +77,16 @@ describe("PATCH /api/issues/:ref with an assignee", () => {
     expect(calls).toEqual([`patch ${JSON.stringify({ assigneeAgentId: P, assigneeUserId: null, assigneeAdapterOverrides: null })}`, `stop ${JSON.stringify({ task: issue.id, agent: R })} by owner`, "comment as owner: Use the smaller room"]);
   });
 
+  it("masks a key the owner types into the hand-off note", async () => {
+    const token = ["gh", "p_abcdefghijklmnopqrstuvwxyz0123456789"].join("");
+    const r = await patch({ assignee: P, note: `use ${token}` });
+    expect(r.status).toBe(200);
+    const comment = calls.find((c) => c.startsWith("comment as owner"))!;
+    expect(comment).toBe("comment as owner: use [secret masked]");
+    expect(comment).not.toContain(token);
+    expect(store.meta(`handoff:${TASK}`)).toBeUndefined();
+  });
+
   it("refuses a finished task, a note to the owner and a note without a hand-off", async () => {
     issue = fresh({ status: "done" });
     expect((await patch({ assignee: P })).status).toBe(409);
