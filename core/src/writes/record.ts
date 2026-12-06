@@ -115,7 +115,11 @@ const Resumable = z.discriminatedUnion("kind", [
   Refused,
   z.object({ kind: z.literal("done"), result: z.unknown() }),
   z.object({ kind: z.literal("go"), access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable() }),
+  // An imported write the legacy reviewer had not yet decided: the AI reads it now, as for any write without an attempt.
+  z.object({ kind: z.literal("review"), access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable() }),
 ]);
+const ToolResultOut = ToolResultRow.or(Refused);
+const Verdict = z.object({ decision: z.enum(["approve", "escalate", "reject"]), reason: z.string() });
 // `signed`: the field signed and the exact signature appended, recorded so the executor checks the text it sends against
 // the signature it was signed with, whatever the template is by then.
 type Signed = { field: string; signature: string };
@@ -551,7 +555,12 @@ export function createWrites(d: WriteDeps) {
             if (w.state === "sending") return refuse("in_flight", "this write is being sent right now");
             if (w.state !== "intent") return { kind: "done", result: result(w) };
             const ok = await tx.query("select 1 from core.decisions where workspace_id = $1 and write_id = $2 and digest = $3 and state = 'approved'", [a.ws, id, w.digest]);
-            if (!ok.rowCount) return refuse("not_approved", "the owner has not approved this write");
+            if (!ok.rowCount) {
+              const asked = await tx.query("select 1 from core.decisions where workspace_id = $1 and write_id = $2", [a.ws, id]);
+              const unreviewed = imported && (w.origin as { request?: { state?: unknown } } | null)?.request?.state === "review" && !asked.rowCount;
+              if (!unreviewed) return refuse("not_approved", "the owner has not approved this write");
+              return { kind: "review", ...(w.rules ?? { access: v.access, review: v.review, ...(v.rule ? { rule: v.rule } : {}), signs: v.signs }) };
+            }
             // A carried approval keeps its original deadline: past it, the owner is asked again on the same request.
             if (imported) {
               const asked = await tx.query(
@@ -571,6 +580,45 @@ export function createWrites(d: WriteDeps) {
       );
       if (f.kind === "refused") return f;
       if (f.kind === "done") return ToolResultRow.parse(f.result);
+      if (f.kind === "review") {
+        // The write itself, its task's words and the legacy reviewer's reason: what the reviewer reads for an imported write.
+        const said = Verdict.parse(
+          await a.step(`${name}:review`, () =>
+            store.tx(async (tx) => {
+              const w = await loadWrite(tx, a.ws, id);
+              const t = await tx.query("select title, body from core.tasks where workspace_id = $1 and id = $2", [a.ws, w.task_id]);
+              const reason = (w.origin as { request?: { reviewReason?: unknown } } | null)?.request?.reviewReason;
+              return { w, task: t.rows[0], reason };
+            }).then(({ w, task, reason }) =>
+              d.review({ write: recordOf(w), authority: w.authority, inputs: [{ sender: { kind: "system" }, authority: w.authority, body: { kind: "import.review", task, ...(typeof reason === "string" ? { legacyReason: reason } : {}) } }], ref }),
+            ),
+          ),
+        );
+        if (said.decision !== "approve") {
+          const outcome = await a.step(`${name}:${said.decision}`, () =>
+            store.tx(async (tx): Promise<ToolResult> => {
+              await lockTask(tx, a.ws, a.task);
+              if (!(await holds(tx, ref))) return refuse("stale_authority", "this attempt no longer holds the task");
+              const w = await loadWrite(tx, a.ws, id);
+              if (w.state !== "intent") return result(w);
+              if (said.decision === "reject") {
+                await move(tx, a.ws, w, { kind: "refuse" }, agent, said.reason);
+                return { kind: "refused", code: "rejected", why: said.reason };
+              }
+              const decision = randomUUID();
+              await tx.query(
+                `insert into core.decisions (workspace_id, id, task_id, write_id, origin_key, digest, reason, expires_at) values ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8))`,
+                [a.ws, decision, a.task, id, a.origKey, w.digest, said.reason, d.decisionExpiry],
+              );
+              await move(tx, a.ws, w, { kind: "escalate" }, agent);
+              await d.taskWaits.hold(tx, a.ws, a.task, { kind: "decision", wait: waitName(a.origKey, "decision", decision), decision, write: WriteId.parse(id) });
+              await event(tx, a.ws, "decision.opened", decision, agent, a.task, { write: id, reason: said.reason });
+              return refuse("awaiting_owner", said.reason);
+            }),
+          );
+          return ToolResultOut.parse(outcome);
+        }
+      }
       const out = await a.step(`${name}:effect`, () => send(a.ws, id, agent, recheck(f, false), a.attempt));
       if (out.kind === "decision") throw new Error(`write ${id} was escalated again after the owner approved it`);
       if (out.kind !== "unknown") return out;

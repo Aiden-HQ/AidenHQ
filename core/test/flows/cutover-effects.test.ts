@@ -2,7 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { importObligations, pgDumpSchema, type StepCtx } from "../../src/cutover/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import type { Executor, ToolPorts } from "../../src/writes/index.ts";
+import type { Executor, ReviewHook, ToolPorts } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
 import { until } from "../until.ts";
@@ -22,13 +22,13 @@ afterEach(async () => {
 });
 
 // A held core with one agent that may send through `chat.send`, one legacy task, and synthetic legacy stores.
-async function setup(o: { ports?: ToolPorts } = {}): Promise<Setup> {
+async function setup(o: { ports?: ToolPorts; review?: ReviewHook } = {}): Promise<Setup> {
   const calls: unknown[] = [];
   const executor: Executor = { execute: async (c) => (calls.push(c.args), { outcome: "delivered", result: { id: "m1" } }) };
   let opened = false;
   let release: () => void = () => undefined;
   const gate = new Promise<void>((r) => (release = r));
-  const w = await world({ reopen: { whenOpen: () => gate, isOpen: () => opened }, executor, review: async () => ({ decision: "approve", reason: "fine" }), ...(o.ports ? { tools: o.ports } : {}) });
+  const w = await world({ reopen: { whenOpen: () => gate, isOpen: () => opened }, executor, review: o.review ?? (async () => ({ decision: "approve", reason: "fine" })), ...(o.ports ? { tools: o.ports } : {}) });
   const ada = await w.agent("ada");
   await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'chat', 'send', 'write', 'text')", [w.ws]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, ada]);
@@ -81,6 +81,29 @@ describe("cutover effects", () => {
     // Only the owner's word moves it, and the self-task reports it.
     await s.w.tx((x) => s.w.core.writes.resolveUnknown(x.tx, x.ws, w.id, "failed", { user: s.w.ownerId }));
     await until("the self-task closes", async () => (await s.w.q("select 1 from core.tasks where id = $1 and status = 'done'", [w.wait_task])).length === 1);
+    expect(s.calls).toEqual([]);
+  });
+
+  test("a record the reviewer had not decided is reviewed by the AI on resume", async () => {
+    const s = await setup();
+    rec(s, { id: "rv", state: "review" });
+    await importObligations(s.ctx);
+    const w = await writeOf(s, "rv");
+    expect(w.state).toBe("intent");
+    expect(await s.w.q("select 1 from core.decisions where write_id = $1", [w.id])).toEqual([]);
+    await s.reopen();
+    await until("sent after the AI approved", async () => (await writeOf(s, "rv")).state === "delivered");
+    expect(s.calls).toHaveLength(1);
+  });
+
+  test("a review that escalates asks the owner, and a rejection sends nothing", async () => {
+    const s = await setup({ review: async (r) => (r.write.args as { text: string }).text.includes("no") ? { decision: "reject", reason: "no" } : { decision: "escalate", reason: "unsure" } });
+    rec(s, { id: "e", state: "review" });
+    rec(s, { id: "n", state: "review", args: { text: `no\n\nSent by ada from [AidenHQ](https://aidenhq.ai)` } });
+    await importObligations(s.ctx);
+    await s.reopen();
+    await until("asked and rejected", async () => (await writeOf(s, "e")).state === "awaiting_decision" && (await writeOf(s, "n")).state === "refused");
+    expect((await s.w.q("select state from core.decisions where write_id = $1", [(await writeOf(s, "e")).id]))[0].state).toBe("pending");
     expect(s.calls).toEqual([]);
   });
 
@@ -192,7 +215,13 @@ describe("cutover effects", () => {
     const chat = await s.w.task(s.ada, { title: "chat" });
     await s.w.q("update core.agents set chat_task = $2 where id = $1", [s.ada, chat]);
     s.mini.insert(LANE, "lane_wakes", { agent: "ada", due_at: Date.now() + 86_400_000, note: "call back", task: null, created_at: 1, fired_at: null, done_at: null });
+    s.mini.insert(LANE, "lane_owed", { agent: "ada", kind: "deliver", ask: "9am digest", due_at: Date.now() + 86_400_000, created_at: 1, done_at: null, task: null } as never);
+    s.mini.insert(LANE, "lane_owed", { agent: "ada", kind: "deliver", ask: "already due", due_at: Date.now() - 1000, created_at: 1, done_at: null, task: null } as never);
     await importObligations(s.ctx);
+    // A scheduled message keeps its time; one already due is told now.
+    const [timed] = await s.w.q("select due_at from core.wakes where note like '%9am digest'");
+    expect(timed.due_at.getTime()).toBeGreaterThan(Date.now() + 80_000_000);
+    expect((await s.w.q("select 1 from events.log where kind = 'notice.owner' and body->>'text' = 'already due'")).length).toBe(1);
     const [self] = await s.w.q("select parent_id, due from (select t.parent_id, p.due_at due from core.tasks t join core.pending p on p.task_id = t.id where t.title like 'call back%') x");
     expect(self.parent_id).toBe(chat);
     expect(self.due.getTime()).toBeGreaterThan(Date.now() + 80_000_000);

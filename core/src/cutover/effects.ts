@@ -36,6 +36,7 @@ const Record = z.object({
   requester: json(Requester),
   task: z.string(),
   state: z.string(),
+  review: z.string().nullable(),
   decided_by: z.string().nullable(),
   via: z.string().nullable(),
   outcome: z.string().nullable().transform((s) => (s === null ? null : z.looseObject({ ok: z.boolean().optional(), text: z.string().optional() }).parse(JSON.parse(s)))),
@@ -88,7 +89,7 @@ const historyRequest = (connection: string, tool: string, r: LegacyRecord): Prep
 
 const LAST_TERMINAL = new Set(["done", "failed", "rejected", "stale", "cancelled"]);
 
-const WRITE_TITLES = { decision: "Decide on", delivery: "Confirm whether", resume: "Resume" } as const;
+const WRITE_TITLES = { decision: "Decide on", delivery: "Confirm whether", resume: "Resume", review: "Review" } as const;
 
 /**
  * One open record as a write on its own self-task, which the held kernel runs once after reopen (an approved one), leaves
@@ -134,7 +135,8 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
   if (prep.kind === "refused") return void (await store.tx((tx) => drop(tx, prep.why, lost(prep.why))()));
   const carries = r.state === "approved" ? approvalCarries({ tool: r.kind, args: r.args, account: r.targets.account, expiresAt: expires }, { tool: `${call.connection}.${call.tool}`, args: prep.args, account: prep.account }, now, TOOL_RENAMES) : undefined;
   // `claimed` and `unknown` may have reached the vendor: never sent again. Everything the owner was asked about stays asked; an approval carries only when it provably covers this request.
-  const plan = r.state === "claimed" || r.state === "unknown" ? ("delivery" as const) : carries === true ? ("resume" as const) : ("decision" as const);
+  // A record the legacy reviewer had not decided is reviewed now by the AI, like any write without an attempt; one the owner was asked about stays asked.
+  const plan = r.state === "claimed" || r.state === "unknown" ? ("delivery" as const) : r.state === "review" ? ("review" as const) : carries === true ? ("resume" as const) : ("decision" as const);
   const id = WriteId.parse(randomUUID());
   const decisionId = randomUUID();
   const freshAsk = r.state === "approved" || expires.getTime() <= now.getTime();
@@ -154,7 +156,7 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
       ...(wait ? { waiting: wait } : { input: { key, body: { kind: "import.resume" } } }),
     });
     const decision =
-      plan === "delivery"
+      plan === "delivery" || plan === "review"
         ? undefined
         : plan === "resume"
           ? { id: decisionId, state: "approved" as const, decidedBy: { imported: r.decided_by ?? "" }, ...(r.via ? { via: r.via } : {}), expiresAt: expires, originKey: key }
@@ -168,9 +170,9 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
       request: prep,
       effectKey: key,
       authority,
-      state: plan === "delivery" ? "unknown" : plan === "resume" ? "intent" : "awaiting_decision",
+      state: plan === "delivery" ? "unknown" : plan === "resume" || plan === "review" ? "intent" : "awaiting_decision",
       ...(decision ? { decision } : {}),
-      legacyRequest: { kind: r.kind, account: r.targets.account, decidedBy: r.decided_by, via: r.via, expiresAt: expires.toISOString(), state: r.state, carried: carries === undefined ? undefined : carries === true ? true : carries.why },
+      legacyRequest: { kind: r.kind, ...(r.review ? { reviewReason: r.review } : {}), account: r.targets.account, decidedBy: r.decided_by, via: r.via, expiresAt: expires.toISOString(), state: r.state, carried: carries === undefined ? undefined : carries === true ? true : carries.why },
       at: r.created_at,
     });
     await obligation(tx, ws, { key, store: KERNEL, state: `records.${r.state}`, disposition: "imported", task: self, payload: { kind: "write", plan, write: id } });
@@ -196,7 +198,7 @@ async function kernelRecord(ctx: StepCtx, r: LegacyRecord): Promise<void> {
 }
 
 async function importRecords(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<void> {
-  const rows = db.rows(Record, "select id, kind, args, targets, requester, task, state, decided_by, via, outcome, created_at, updated_at from records order by created_at, id");
+  const rows = db.rows(Record, "select id, kind, args, targets, requester, task, state, review, decided_by, via, outcome, created_at, updated_at from records order by created_at, id");
   counts.legacy += rows.length;
   for (const r of rows) {
     if (isKernelRecord(r.requester)) await kernelRecord(ctx, r);
@@ -307,8 +309,14 @@ async function importLanes(ctx: StepCtx, counts: Counts): Promise<void> {
         const key = `import:lane-owed:${n}:${o.id}`;
         await store.tx(async (tx) => {
           if (o.kind === "deliver") {
-            await recordNotice(tx, ws, { source: "import", key: `lane:${n}:${o.id}`, actor: SYSTEM, notice: { kind: "info", text: (o.ask ?? "").slice(0, 4_000) || "A message from before the cutover" } });
-            await obligation(tx, ws, { key, store: rel, state: "lane_owed.open", disposition: "imported" });
+            const text = (o.ask ?? "").slice(0, 4_000) || "A message from before the cutover";
+            // A scheduled message keeps its time: the agent is woken at `due_at` to say it. One already due is sent now.
+            const agent = await agentOf(tx, ws, o.agent);
+            const chat = agent ? (await tx.query("select chat_task from core.agents where workspace_id = $1 and id = $2", [ws, agent])).rows[0]?.chat_task : undefined;
+            if (agent && chat && o.due_at && o.due_at.getTime() > now.getTime())
+              await wake({ ...needWork(ctx), tx, ws }, { agent, task: TaskId.parse(chat), due: o.due_at, note: `Tell the owner now, exactly as written, with core__notify: ${text}`, key, sender: SYSTEM, authority: "owner" });
+            else await recordNotice(tx, ws, { source: "import", key: `lane:${n}:${o.id}`, actor: SYSTEM, notice: { kind: "info", text } });
+            await obligation(tx, ws, { key, store: rel, state: "lane_owed.open", disposition: "imported", payload: { due: o.due_at?.toISOString() ?? null } });
             counts.imported++;
           } else await remindOn(tx, key, o.agent, o.due_at, o.ask ?? "A follow-up from before the cutover", o.kind === "task" ? o.task : null);
         });

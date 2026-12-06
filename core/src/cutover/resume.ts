@@ -9,7 +9,7 @@ import type { ToolResult } from "../writes/index.ts";
 // record's own steps (the decision, the effect claim, the unknown-delivery wait), reports the outcome on the legacy task and
 // closes. Any other input that reaches it changes nothing.
 
-const Payload = z.object({ write: z.uuid(), plan: z.enum(["resume", "decision", "delivery"]) });
+const Payload = z.object({ write: z.uuid(), plan: z.enum(["resume", "decision", "delivery", "review"]) });
 const MARKER = "import:write:";
 
 const say = (out: ToolResult): string => {
