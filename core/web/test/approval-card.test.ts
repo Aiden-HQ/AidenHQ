@@ -51,3 +51,23 @@ it("keeps Approve off when the request shown is only a preview", async () => {
   await release();
   expect(approve().disabled).toBe(true);
 });
+
+it("turns Approve off again when the request is hidden and reopened, until it shows once more", async () => {
+  let calls = 0;
+  stubGlobal("fetch", vi.fn(async () => {
+    calls++;
+    // The second read never answers: the reopened panel is still loading.
+    if (calls > 1) await new Promise(() => undefined);
+    return { ok: true, status: 200, text: async () => JSON.stringify(explanation(false)) };
+  }));
+  const el = document.createElement("div");
+  document.body.append(el);
+  root = createRoot(el);
+  await act(async () => root!.render(createElement("ul", null, createElement(ApprovalCard, { d, open: () => {}, inline: true }))));
+  await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+  const button = (text: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.startsWith(text))!;
+  expect(button("Approve").disabled).toBe(false);
+  await act(async () => button("Hide").click());
+  await act(async () => button("Explain").click());
+  expect(button("Approve").disabled).toBe(true);
+});

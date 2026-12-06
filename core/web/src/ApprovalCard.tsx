@@ -163,7 +163,7 @@ export function ApprovalCard({ d, open, inline, unfold, hold }: { d: DecisionRow
           {d.reason && <p className="home-muted">{d.reason}</p>}
         </div>
       )}
-      <button type="button" className="link-btn small approval-explain" onClick={() => setExplained(!explained)} aria-expanded={explained}>
+      <button type="button" className="link-btn small approval-explain" onClick={() => (setRequest(null), setExplained(!explained))} aria-expanded={explained}>
         {explained ? "Hide the explanation" : forOwner(d) ? "Explain: who decides this, and why" : "Explain this decision"}
       </button>
       {explained && <ExplainPanel write={d.id} onShown={setRequest} />}
