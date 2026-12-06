@@ -124,7 +124,8 @@ export function createTeammates(d: TeammatesDeps) {
         module: m.name, id, ref: `${id}:${t.key}`, marketplace: from(m), browse: Boolean(m.browse), onTeam: onTeam(compiled, m, t.key), pending: Boolean(d.store.meta(`${PENDING}${id}:${t.key}`)) && !d.store.meta(`${STARTED}${id}:${t.key}`),
         face: faceOf(t.key, t.face, Boolean(m.browse)), requires: m.requires ?? [],
         connections: closureOf(catalog, m).map((x) => x.name).filter((n) => open.has(n)),
-        sources: closureOf(catalog, m).map((x) => x.name).filter((n) => withFlow.has(n)),
+        // A required module that is off has no live flow yet, so what the teammate reads isn't known: none counts as ready.
+        sources: closureOf(catalog, m).slice(1).every((x) => x.enabled) ? closureOf(catalog, m).map((x) => x.name).filter((n) => withFlow.has(n)) : [],
         ...(t.first ? { first: t.first } : {}),
       } as HireRow & { first?: number };
     }));
@@ -267,15 +268,17 @@ export function createTeammates(d: TeammatesDeps) {
     },
   ];
 
-  /** The teammate Get started offers first: `prefer` (the one the owner started), else the lowest `first` (hired or not), else the first by job of
-   * those not on the team; only one that reads something and has every source connected (null: none yet, so Get started asks to connect
+  /** The teammate Get started offers first: `prefer` (the one the owner started), else the lowest `first` (hired or not), else the first by job;
+   * only one that reads something and has every source connected (null: none yet, so Get started asks to connect
    * a source). Listed modules only: a marketplace's browse row is the owner's choice on the hiring page. */
   async function recommended(prefer?: string): Promise<HireRow | null> {
     const list = (await rows()).filter((r) => !r.browse) as (HireRow & { first?: number })[];
     const chosen = prefer ? list.find((r) => r.ref === prefer) : undefined;
     const ready = list.filter((r) => r.sources.length > 0 && r.connections.length === 0);
     const ranked = ready.filter((r) => r.first).sort((a, b) => a.first! - b.first!);
-    const row = chosen ?? ranked[0] ?? ready.filter((r) => !r.onTeam).sort((a, b) => a.job.localeCompare(b.job))[0];
+    // Else the first by job whose start hasn't run (hired or not), else one that did: the step is done then.
+    const byJob = [...ready].sort((a, b) => a.job.localeCompare(b.job));
+    const row = chosen ?? ranked[0] ?? byJob.find((r) => !startedOf(r.ref)) ?? byJob[0];
     return row ? (({ first: _f, ...r }) => r)(row) : null;
   }
   /** Whether the teammate's start ran to the end (its trial launched or none to run): Get started's item is done then;

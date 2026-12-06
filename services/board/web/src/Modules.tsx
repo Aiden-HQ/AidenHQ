@@ -87,7 +87,12 @@ function ModulesList({ onSignIn, can }: { onSignIn: () => void; can: Can }) {
     );
 
   // One filled button on the page: the first module that needs something (the list puts those first); the rest stay quiet.
-  const firstNeeding = shown.find((m) => !m.browse && (needsSetup.has(m.name) || needsPairing.has(m.name) || (needsConnect.get(m.name) && !needsConnect.get(m.name)!.connected) || advisoryOf.has(m.name)))?.id;
+  const firstNeeding = shown.find((m) => {
+    if (m.browse) return false;
+    const c = needsConnect.get(m.name);
+    // The tile's own action order (ModuleTile): setup, then a sign-in still owed, then a security fix; a connected sign-in shows only a quiet Reconnect.
+    return needsSetup.has(m.name) || Boolean(c && !c.connected) || Boolean(!c?.connected && advisoryOf.has(m.name));
+  })?.id;
   const grid = (list: ModuleRow[]) => (
     <TileGrid>
       {list.map((m) => (

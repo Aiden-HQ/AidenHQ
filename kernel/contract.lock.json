@@ -84,6 +84,7 @@
     "manifest key stages": {"state":"experimental","fp":""},
     "manifest key subscribes": {"state":"experimental","fp":""},
     "manifest key summon": {"state":"experimental","fp":""},
+    "manifest key title": {"state":"experimental","fp":""},
     "manifest key uses": {"state":"experimental","fp":""},
     "manifest key validate": {"state":"experimental","fp":""},
     "manifest key web_search": {"state":"experimental","fp":""},

@@ -63,6 +63,8 @@ function AskPanel({ mobile, crew, faces, prefix, go, onSignIn, toast }: Props) {
   // Undefined while the first read of Aiden's chats is on its way (an unreadable list shows a new chat).
   const current = store.chat ?? (active.data || active.error ? active.data?.chats.find((c) => c.open)?.identifier ?? "" : undefined);
   const reloadLists = useCallback(() => Promise.all([active.reload(), list.reload()]), [active.reload, list.reload]);
+  // A chat opened from elsewhere (Home's Connect your email) shows over the history list.
+  useEffect(() => setHistory(false), [store.chat]);
   const pick = (chat: string) => ((store.chat = chat), setHistory(false), emit());
   const close = useCallback(() => {
     store.open = false;

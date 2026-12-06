@@ -1,14 +1,14 @@
 /* The setup flow page (SetupFlow.tsx): a full-screen sheet over the board, on the app's tokens. Numbered stages: the
    instructions on the left, the details to paste and the Connect (or pairing) beside them on a wide screen, one column on
    a narrow one; Later or Done in the foot. */
-/* Fills the page column (not the window), so Ask Aiden beside it never covers the steps being followed. */
-.app-main:has(> .setup-overlay) { overflow: hidden; }
-.setup-overlay { position: absolute; inset: 0; z-index: 40; overflow: auto; background: var(--bg); }
+/* Stops where Ask Aiden's panel begins and below the top bar (shell.css .topnav, .ask-aiden), so the panel never covers the steps being followed; its columns follow the sheet's own width. */
+.setup-overlay { position: fixed; inset: 0; z-index: 40; overflow: auto; background: var(--bg); container-type: inline-size; }
+@media (width > 1000px) { .app:has(.ask-aiden > .ui-side) .setup-overlay { top: 52px; right: clamp(25rem, 28vw, 32.5rem); } }
 .setup-page { margin: 0 auto; width: 100%; max-width: 1680px; }
 .setup-effort { font-size: var(--text-xs); font-weight: 600; letter-spacing: 0.02em; color: var(--accent); background: var(--accent-soft); padding: 3px 8px; border-radius: var(--radius-sm); }
 .setup-grid { display: grid; gap: var(--stack); align-items: start; }
 .setup-side { display: grid; gap: var(--stack); min-width: 0; }
-@media (width >= 1000px) {
+@container (width >= 1000px) {
   .setup-grid { grid-template-columns: minmax(0, 3fr) minmax(340px, 2fr); }
   .setup-side { position: sticky; top: var(--page-top); }
 }

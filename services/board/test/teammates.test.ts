@@ -107,6 +107,10 @@ describe("teammates", () => {
     expect(gs.teammate).toBeNull();
     expect(gs.steps.find((s: { id: string }) => s.id === "teammate").state).toBe("todo");
 
+    // The `first` teammate still needs a source: a hired teammate whose sources are connected is offered instead.
+    flows = [{ module: "intake", done: true }, { module: "open-loops", done: false }];
+    expect((await fresh.recommended())?.ref).toBe("intake:notes");
+
     // Fresh: no model, the key waits, the lowest-`first` teammate whose sources are connected is the one offered, no channel chosen.
     flows = [{ module: "intake", done: true }];
     gs = await read();
