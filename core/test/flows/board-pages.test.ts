@@ -46,6 +46,12 @@ function fakeHost(pages: PageDecl[]) {
   const port: PagesPort = {
     pages: () => host.pages,
     invoke: (module, op, input) => (calls.push({ module, op, input }), host.serve(module, op, input)),
+    // The host's read path, scripted by the same `serve` (a test page's module and connection share a name).
+    async read(connection, tool, input) {
+      calls.push({ module: connection, op: `read:${connection}.${tool}`, input });
+      const r = await host.serve(connection, `tool:${connection}.${tool}`, input);
+      return "ok" in r ? { kind: "ok", result: r.value } : { kind: "failed", error: r.why };
+    },
     registerOpNamespace: (prefix, schema) => void ops.set(prefix, schema),
   };
   return { host, port };
@@ -163,12 +169,12 @@ test("undeclared tool refused and destructive tool refused", async () => {
   expect(await b.writes()).toEqual([]);
 });
 
-test("a read tool invokes directly and its proposal is never stored", async () => {
+test("a read tool runs through the host's read path and its proposal is never stored", async () => {
   const b = await setup();
   const r = await b.post("/api/pages/kit/tools/kit_status", { arguments: { full: true } });
   expect(r.status).toBe(200);
   expect(await r.json()).toMatchObject({ proposal: [{ key: "kit_mode", value: "b" }] });
-  expect(b.host.calls).toEqual([{ module: "kit", op: "tool:kit.kit_status", input: { full: true } }]);
+  expect(b.host.calls).toEqual([{ module: "kit", op: "read:kit.kit_status", input: { full: true } }]);
   expect(await b.x.rev("setting:kit_mode")).toBe(0);
   expect(await b.x.value("kit_mode")).toBe("a");
 });

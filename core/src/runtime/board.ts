@@ -93,8 +93,17 @@ export function startBoard(http: Http, p: Parts, o: BoardOpts): { close(): Promi
   const m = p.modules;
   // Pages wait on the manifest's strict `pages` schema (a key later phases own): none are offered yet.
   const pages: PagesPort = m
-    ? { pages: () => [], invoke: (module, op, input, ms) => m.workers.invoke(module, op, input, ms), registerOpNamespace: (prefix, schema) => m.registerOpNamespace(prefix, schema) }
-    : { pages: () => [], invoke: async () => ({ error: "refused", why: "no module host runs in this build" }) };
+    ? {
+        pages: () => [],
+        invoke: (module, op, input, ms) => m.workers.invoke(module, op, input, ms),
+        read: (connection, tool, args) => m.readOwner({ connection, tool, args }),
+        registerOpNamespace: (prefix, schema) => m.registerOpNamespace(prefix, schema),
+      }
+    : {
+        pages: () => [],
+        invoke: async () => ({ error: "refused", why: "no module host runs in this build" }),
+        read: async () => ({ kind: "refused", code: "not_wired", why: "no module host runs in this build" }),
+      };
   const pageOf = (ws: WorkspaceId, id: string): PageDecl | undefined => pages.pages(ws).find((x) => x.id === id);
   // A JSON-map secret has no writer in the module host yet: page secret maps refuse.
   const secrets: SecretsPort = { keys: async () => [], put: async () => refuse("not_wired", "page secret maps aren't available on this install") };

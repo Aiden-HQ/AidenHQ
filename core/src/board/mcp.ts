@@ -9,6 +9,7 @@ import { AgentState, Bucket, DecisionState, Explanation, Lane, Priority, Setting
 import { refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { FENCE_CLOSE, FENCE_OPEN } from "../loop/index.ts";
 import { scheduleProblem, Subject, type Settings } from "../settings/index.ts";
+import { RECORD_DAYS } from "../work/index.ts";
 import type { Store } from "../store/index.ts";
 import { InputError, isRaw, isRefusal, refusalBody, type AnyRoute, type Method, type RawRoute, type Route } from "./route.ts";
 
@@ -126,6 +127,13 @@ function fenceOpaque(v: unknown, source: string): unknown {
   if (v && typeof v === "object") return fenceText(JSON.stringify(v), source);
   return v;
 }
+// Every string fenced where it stands, the shape kept.
+function fenceStrings(v: unknown, source: string): unknown {
+  if (typeof v === "string") return v ? fenceText(v, source) : v;
+  if (Array.isArray(v)) return v.map((x) => fenceStrings(x, source));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fenceStrings(x, source)]));
+  return v;
+}
 const Obj = z.record(z.string(), z.unknown());
 
 // --- Tools ---
@@ -173,6 +181,9 @@ const Recurring = z.object({ cron: z.string().min(1).max(100), tz: z.string().mi
 const PREVIEW_CHARS = 1500;
 const THREAD_CHARS = 5000;
 const PART_CHARS = 6000;
+// The most hits a search ranks, and the most writes one approvals read lists (the routes' own bounds).
+const SEARCH_MAX = 100;
+const WRITES_MAX = 200;
 // Up to `limit` items from `cursor`, fewer once they pass the list's share; at least one, so the cursor always moves.
 const page = <T>(all: T[], cursor: string | undefined, limit: number) => {
   const at = Number(cursor ?? 0);
@@ -201,7 +212,7 @@ const fail = (r: unknown): r is Refusal => isRefusal(r);
 // The routes' answers, read back as the contract made them (each was parsed by its route's own output schema).
 const RosterRow = z.object({ id: z.string(), key: z.string(), name: z.string(), reportsTo: z.string().nullable(), hasChat: z.boolean() });
 const AgentsOut = z.object({ roster: z.array(RosterRow.loose()) }).loose();
-const Comment = z.object({ id: z.string(), body: z.string(), author: z.object({ kind: z.string() }) }).loose();
+const Comment = z.object({ id: z.string(), body: z.string(), kind: z.string(), author: z.object({ kind: z.string() }) }).loose();
 const Issue = z.object({ id: z.string(), identifier: z.string(), comments: z.array(Comment) }).loose();
 const BoardOut = z.object({ buckets: z.record(z.string(), z.array(Obj)), work: z.array(z.object({ assignee: z.string().nullable() }).loose()) }).loose();
 const Created = z.object({ id: z.string(), identifier: z.string() });
@@ -280,7 +291,8 @@ function boardTools(): OwnerTool[] {
           if (fail(r)) return r;
           const t = Issue.parse(r);
           const mine = t.comments.findIndex((m) => m.id === comment);
-          const after = mine < 0 ? [] : t.comments.slice(mine + 1).filter((m) => m.author.kind === "agent");
+          // An agent's notice (the "I'll follow up here" acknowledgement) is no reply: keep waiting for its comment.
+          const after = mine < 0 ? [] : t.comments.slice(mine + 1).filter((m) => m.author.kind === "agent" && m.kind === "comment");
           if (after.length) return { text: `Reply in ${t.identifier}.`, data: { chat: t.identifier, replied: true, reply: after.map((m) => m.body).join("\n\n") } };
           if (Date.now() >= deadline) return { text: `${t.identifier}: still working. Read the reply later with get_task.`, data: { chat: t.identifier, replied: false, reply: null } };
           await sleep(Math.min(500, Math.max(0, deadline - Date.now())));
@@ -294,10 +306,14 @@ function boardTools(): OwnerTool[] {
       access: "read",
       async run(c, a) {
         if (a.text) {
-          const r = await c.call("GET", "/api/search", { input: { q: a.text, limit: String(a.limit) } });
+          // Search ranks its best SEARCH_MAX: one more than this page shows says whether another page exists.
+          const at = Number(a.cursor ?? 0);
+          const r = at >= SEARCH_MAX ? { rows: [], semantic: true } : await c.call("GET", "/api/search", { input: { q: a.text, limit: String(Math.min(SEARCH_MAX, at + a.limit + 1)) } });
           if (fail(r)) return r;
           const s = z.object({ rows: z.array(Obj), semantic: z.boolean() }).parse(r);
-          return { text: `${s.rows.length} tasks${s.semantic ? "" : " (keyword results only)"}.`, data: { tasks: s.rows, semantic: s.semantic, next_cursor: null } };
+          const rows = s.rows.slice(at, at + a.limit);
+          const next = s.rows.length > at + a.limit ? String(at + a.limit) : null;
+          return { text: `${rows.length} tasks${s.semantic ? "" : " (keyword results only)"}.`, data: { tasks: rows, semantic: s.semantic, next_cursor: next } };
         }
         const agent = a.agent ? await agentOf(c, a.agent) : undefined;
         if (fail(agent)) return agent;
@@ -471,10 +487,13 @@ function boardTools(): OwnerTool[] {
           const text = Explanation.parse(r).request[a.part]?.text;
           return text === undefined ? refuse("not_found", "this write has no rendered request") : partOf(a.part, text, a.offset);
         }
-        const r = await c.call("GET", "/api/writes", { input: { pending: a.state === "pending" ? "true" : "false", limit: "200" } });
+        const r = await c.call("GET", "/api/writes", { input: { pending: a.state === "pending" ? "true" : "false", limit: String(WRITES_MAX) } });
         if (fail(r)) return r;
-        const p = page(z.object({ rows: z.array(Obj) }).parse(r).rows, a.cursor, a.limit);
-        return { text: `${p.items.length} ${a.state === "pending" ? "pending" : "recent"} writes.`, data: { approvals: p.items, next_cursor: p.next_cursor } };
+        const rows = z.object({ rows: z.array(Obj) }).parse(r).rows;
+        const p = page(rows, a.cursor, a.limit);
+        // Past the newest WRITES_MAX the list says so rather than end quietly.
+        const capped = rows.length >= WRITES_MAX;
+        return { text: `${p.items.length} ${a.state === "pending" ? "pending" : "recent"} writes${capped ? ` (of the newest ${WRITES_MAX} only)` : ""}.`, data: { approvals: p.items, next_cursor: p.next_cursor, ...(capped ? { capped: true } : {}) } };
       },
     }),
     ownerTool({
@@ -509,10 +528,14 @@ function boardTools(): OwnerTool[] {
     }),
     ownerTool({
       name: "modules",
-      description: "Installed modules (name, description, tier, on or off). With `name`: that module's row and its settings, each with its declaration, current value and revision (what change_settings takes as `base`).",
-      input: z.object({ name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}(?:@[a-z0-9-]{1,63})?$/).optional() }),
+      description: "Installed modules (name, description, tier, on or off). With `name`: that module's row and its settings, each with its declaration, current value and revision (what change_settings takes as `base`); `name: \"core\"` reads the instance's own settings.",
+      input: z.object({ name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}(?:@[a-z0-9_-]{1,63})?$/).optional() }),
       access: "read",
       async run(c, a) {
+        if (a.name === "core") {
+          const s = await c.call("GET", "/api/settings", { input: { scope: "core" } });
+          return fail(s) ? s : { text: "The instance's settings.", data: { settings: Obj.parse(s) } };
+        }
         const port = c.ports.modules;
         if (!port) return unwired("the module list");
         const all = await port.list(c.ws);
@@ -538,14 +561,14 @@ function boardTools(): OwnerTool[] {
     ownerTool({
       name: "connect",
       description: "How to connect a service: each connection (or one `module`'s) with its state and the board link where the owner connects it. Secrets and vendor sign-ins never pass through a tool. `add_connection` is the board link for a system no module covers.",
-      input: z.object({ module: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).optional() }),
+      input: z.object({ module: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/).optional() }),
       access: "read",
       async run(c, a) {
         const port = c.ports.connect;
         if (!port) return unwired("connections");
-        const link = `${c.origin}/#/connections`;
-        const rows = (await port.tiles(c.ws)).filter((t) => !a.module || t.module === a.module).map((t) => ({ ...t, link }));
-        return { text: rows.length ? `${rows.length} connections.` : "No connection for that.", data: { connections: rows, add_connection: link } };
+        // Each connection's link opens its own Connect on Settings › Connections; the add link opens the Add connection form.
+        const rows = (await port.tiles(c.ws)).filter((t) => !a.module || t.module === a.module).map((t) => ({ ...t, link: `${c.origin}/#/settings/connections?connect=${encodeURIComponent(t.connection)}` }));
+        return { text: rows.length ? `${rows.length} connections.` : "No connection for that.", data: { connections: rows, add_connection: `${c.origin}/#/settings/connections/add` } };
       },
     }),
     ownerTool({
@@ -585,7 +608,7 @@ function boardTools(): OwnerTool[] {
     ownerTool({
       name: "costs",
       description: "Spend over the last `days` (default 30): today, this week and this month against the spend limits, and the totals by model, agent, feature and day.",
-      input: z.object({ days: z.number().int().min(1).max(90).default(30) }),
+      input: z.object({ days: z.number().int().min(1).max(RECORD_DAYS).default(30) }),
       access: "read",
       async run(c, a) {
         const r = await c.call("GET", "/api/costs", { input: { days: String(a.days) } });
@@ -716,9 +739,11 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
           guarded(tool, async () => {
             const r = await pages.call(ws, user, p.id, tool, args);
             if (fail(r)) return refusal(r);
-            // A module's answer is its words, keys included: text fenced, its structured answer fenced whole under `data`, images as they are.
+            // A module's answer is its words: text fenced, every string of its structured answer fenced in place (the page kit
+            // unfences strings and reads the shape the module returned), images as they are. The tool is app-only, so only the
+            // module's own view reads it.
             const content = r.content.map((x): PageContent => (x.type === "text" ? { type: "text", text: fenceText(x.text, tool) } : x));
-            return { content, ...(r.structuredContent ? { structuredContent: { data: fenceOpaque(r.structuredContent, tool) } } : {}), ...(r.isError ? { isError: true } : {}) };
+            return { content, ...(r.structuredContent ? { structuredContent: Obj.parse(fenceStrings(r.structuredContent, tool)) } : {}), ...(r.isError ? { isError: true } : {}) };
           }),
         );
       }

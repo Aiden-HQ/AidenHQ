@@ -6,7 +6,7 @@ import { z } from "zod";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { CORE_CONNECTION, moduleScope, type Catalog, type ModuleFacts, type Settings, type SettingsPorts } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
-import type { Writes } from "../writes/index.ts";
+import type { ToolResult, Writes } from "../writes/index.ts";
 import { Ok, PageToolAnswer, PageToolInput, SecretMapInput, SecretMaps } from "./contract.ts";
 import { NoInput, route, type AnyRoute, type RawRoute } from "./route.ts";
 
@@ -23,10 +23,12 @@ export type SecretMapDecl = { secret: string; keys_from: string; fields: z.infer
 /** One declared page, from its module's validated manifest; `connection` is one of that module's own connections. */
 export type PageDecl = { id: string; title: string; icon: string; order: number; module: string; connection: string; view: string; tools: string[]; settings?: string[]; secret_maps?: SecretMapDecl[] };
 
-/** Phase 3a's module host as pages use it: the pages of enabled modules, `Workers.invoke` and `registerOpNamespace`. */
+/** Phase 3a's module host as pages use it: the pages of enabled modules, `Workers.invoke` for a page's view, the host's
+ * read path for its read tools (`readOwner`) and `registerOpNamespace`. */
 export type PagesPort = {
   pages(ws: WorkspaceId): PageDecl[];
   invoke(module: string, op: string, input: unknown, deadlineMs: number): Promise<InvokeResult>;
+  read(connection: string, tool: string, args: unknown): Promise<ToolResult>;
   registerOpNamespace?(prefix: string, schema: z.ZodType): void;
 };
 /** Phase 3a's credential store for a module's JSON-map secret, one key at a time; values are never read back. */
@@ -43,9 +45,8 @@ export type PagesDeps = {
   modules: SettingsPorts["modules"];
   writes: Pick<Writes, "ownerWrite">;
   secrets: SecretsPort;
-  // How long a page's view and a page's read tool may take; the module host's own tool timeout is 60 s.
+  // How long a page's view may take; a read tool keeps its connection's own timeout.
   frameMs?: number;
-  toolMs?: number;
 };
 
 /** The keys a page may propose: its module's own, plus the page's `settings:` list within its module and those it requires. */
@@ -90,7 +91,6 @@ const answer = (value: unknown) => {
 export function pageRoutes(d: PagesDeps): AnyRoute[] {
   d.pages.registerOpNamespace?.("page", z.string().regex(PAGE_ID));
   const frameMs = d.frameMs ?? 10_000;
-  const toolMs = d.toolMs ?? 60_000;
   const pageOf = (ws: WorkspaceId, id: string) => d.pages.pages(ws).find((p) => p.id === id);
 
   // The host returns a timeout at the deadline; this one holds even if it doesn't, so a hung module never holds a request.
@@ -142,32 +142,34 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
       const access = z.enum(["read", "write", "destructive"]).safeParse(rows[0]?.access);
       if (!access.success) return refuse("not_declared", `${page.connection} serves no tool ${name}`);
       if (access.data === "destructive") return refuse("destructive", `${name} is destructive: a page never calls it`);
-      if (access.data === "read") {
-        const r = await invoke(page.module, `tool:${page.connection}.${name}`, ctx.input.arguments, toolMs);
-        return "ok" in r ? answer(r.value) : failed(r);
-      }
+      // A read runs through the module host's read path (argument checks, hooks, account binding, MCP transport).
+      if (access.data === "read") return toolAnswer(await d.pages.read(page.connection, name, ctx.input.arguments));
       // The executor dispatches by connection, so a write must be the page module's own: never another module's tool.
       if (!d.modules(ctx.ws).some((m) => m.name === page.module && m.writeTools.includes(`${page.connection}.${name}`))) return refuse("not_declared", `${name} isn't a write tool of ${page.module}`);
       // A write is the owner's own action on the write record, keyed by the press, so a retry applies once and has a receipt.
       if (!ctx.input.request) return refuse("needs_request", "a page's write carries the request id of its press");
       if (!ctx.user) return refuse("not_owner", "only the owner's own session calls a page's write");
       const out = await d.writes.ownerWrite(ctx.ws, { connection: page.connection, tool: name, args: ctx.input.arguments, user: ctx.user, key: `page:${page.id}:${name}:${ctx.input.request}` });
-      switch (out.kind) {
-        case "ok":
-          return answer(out.result);
-        case "refused":
-          return out.code === "conflict" ? refuse("duplicate", "this request id already sent different arguments") : refuse(out.code, out.why);
-        case "failed":
-          return refuse("write_failed", out.error.slice(0, 300));
-        case "unknown":
-          return refuse("delivery_unknown", "the module may or may not have acted: the owner's task view shows the write");
-        default: {
-          const never: never = out;
-          return never;
-        }
-      }
+      return out.kind === "refused" && out.code === "conflict" ? refuse("duplicate", "this request id already sent different arguments") : toolAnswer(out);
     },
   });
+
+  function toolAnswer(out: ToolResult) {
+    switch (out.kind) {
+      case "ok":
+        return answer(out.result);
+      case "refused":
+        return refuse(out.code, out.why);
+      case "failed":
+        return refuse("tool_failed", out.error.slice(0, 300));
+      case "unknown":
+        return refuse("delivery_unknown", "the module may or may not have acted: the owner's task view shows the write");
+      default: {
+        const never: never = out;
+        return never;
+      }
+    }
+  }
 
   const secretValue = async (ws: WorkspaceId, keysFrom: string) => {
     const key = keysFrom.split(/[.[]/)[0] ?? "";
