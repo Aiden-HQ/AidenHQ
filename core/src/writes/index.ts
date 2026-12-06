@@ -1,4 +1,4 @@
 export { writeStep, type WriteEvent, type WriteState } from "./decide.ts";
 export { createWrites, type Decider, type Route, type ToolAttempt, type WriteDeps, type Writes } from "./record.ts";
-export { agentSignature, DEFAULT_SIGNATURE, signText, SYSTEM_SIGNER } from "./signature.ts";
+export { agentSignature, DEFAULT_SIGNATURE, echoSigned, signText, SYSTEM_SIGNER } from "./signature.ts";
 export { defaultPorts, type DetachedWait, type Executor, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WaitOn, type WriteRecord } from "./types.ts";

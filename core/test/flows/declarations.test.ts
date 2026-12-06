@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, mkdtempSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { writeHome, type LoadedModule, type ModuleDirs, type Seed } from "../../src/modhost/index.ts";
+import { append } from "../../src/events/index.ts";
 import { runAfterSetup } from "../../src/work/index.ts";
 import { fixtures, hostWorld, linux, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -365,4 +366,30 @@ test("a skill naming an unreachable tool refuses its agent", async () => {
   const r = await h.host.publish({ ...m, manifest: { ...m.manifest, agents: { "kit-bot": { ...kitBot, connections: { kit: ["kit_note"] } } } } });
   expect(r).toEqual({ refused: "agent kit-bot lists skill kit.kit-howto, which calls kit.kit_list: grant kit-bot that tool under connections, or drop the skill" });
   expect(await grantsOf(h, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points"]);
+}, 60_000);
+
+test("a routine's event block is its agent's subscription, bound to its schedule and retracted with the routine", async () => {
+  const dir = root({ kit });
+  const file = join(dir, "kit", "manifest.yaml");
+  const events = `  kit-events:\n    title: Kit notes arrived\n    agent: kit-bot\n    description: Read the new notes.\n    event: { connection: kit, resource: "*", kind: note }\nprompts:\n`;
+  writeFileSync(file, readFileSync(file, "utf8").replace("prompts:\n", events));
+  h = await world({ local: dir });
+  const x = h;
+  const sched = (await x.q("select id from core.schedules where key = 'kit.kit-events'"))[0]?.id;
+  const [sub] = await x.q("select s.task_id, s.schedule_id, s.filter, a.key from core.subscriptions s join core.agents a on a.id = s.agent_id where s.routine = 'kit.kit-events'");
+  expect(sub).toEqual({ task_id: null, schedule_id: sched, filter: { connection: "kit", resource: "*", kind: ["note"] }, key: "kit-bot" });
+  const post = (id: string, kind: string) => x.tx((w) => append(w.tx, w.ws, { source: "kit", sourceId: id, kind, actor: { kind: "connector", connection: "kit", externalId: "u1", attestedOwner: false }, body: { id, kind, resource: "r1", connection: "kit" } }));
+  await post("n1", "note");
+  await post("o1", "other");
+  const task = await until("the standing task", async () => (await x.q("select task_id from core.subscriptions where routine = 'kit.kit-events'"))[0]?.task_id ?? undefined);
+  await until("the note's run", async () => (await x.q("select 1 from core.attempts where task_id = $1", [task])).length === 1);
+  expect((await x.q("select body from core.inputs where task_id = $1 and key like 'event:%'", [task])).map((r) => r.body.body.id)).toEqual(["n1"]);
+  // A republish keeps the subscription and its standing task.
+  const m = mod(x, "kit");
+  expect(await x.host.publish(m)).toEqual({ ok: true });
+  expect((await x.q("select task_id from core.subscriptions where routine = 'kit.kit-events'"))[0]?.task_id).toBe(task);
+  // A revision without the routine keeps no subscription.
+  const { "kit-events": _gone, ...routines } = m.manifest.routines ?? {};
+  expect(await x.host.publish({ ...m, manifest: { ...m.manifest, routines } })).toEqual({ ok: true });
+  expect(await x.q("select 1 from core.subscriptions where routine = 'kit.kit-events'")).toEqual([]);
 }, 60_000);
