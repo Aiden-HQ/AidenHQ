@@ -200,6 +200,18 @@ test("a credential spelled another way in the JSON text, or held as a number, ne
   for (const leak of ["credential-path-0123456789", "9".repeat(12), "0123456789"]) expect(text).not.toContain(leak);
 });
 
+test("a short credential under a credential-named key never reaches the tape, in a JSON or a form body", async () => {
+  const path = join(scratch(), "t.ndjson");
+  const short = ["zq", "7x"].join("");
+  const rec = openTape({ record: path });
+  const answer = async () => ({ status: 200, headers: {}, body: Buffer.from(`{"clientSecret":"${short}w","ok":true}`) });
+  await withTape(answer, rec)(new URL("https://vendor.test/json"), { method: "POST", headers: { "content-type": "application/json" }, body: Buffer.from(`{"credential":"${short}","n":1}`) });
+  await withTape(answer, rec)(new URL("https://vendor.test/form"), { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: Buffer.from(`client_secret=${short}&grant=code`) });
+  rec.close();
+  const text = readFileSync(path, "utf8");
+  expect(text).not.toContain(short);
+});
+
 test("two calls under one key replay in the order they were made", async () => {
   const path = join(scratch(), "t.ndjson");
   let n = 0;

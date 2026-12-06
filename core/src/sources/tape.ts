@@ -93,10 +93,10 @@ function scrubText(text: string, found?: Found): string {
     found?.(original);
   });
   const replaced = replaceValues(text, local);
-  // A value the text spells another way (`\/`, `\uXXXX`) survives the replacement: then the JSON is written out again,
-  // exactness yielding to the mask.
+  // A credential too short to replace safely in text, or a value the text spells another way (`\/`, `\uXXXX`), survives
+  // the replacement: then the JSON is written out again, exactness yielding to the mask.
   const left = jsonOf(replaced);
-  if (left !== undefined && survives(left, local)) return maskSecrets(JSON.stringify(scrub(inner, "", found)), found);
+  if ([...local].some((m) => m.length < TRACKED) || (left !== undefined && survives(left, local))) return maskSecrets(JSON.stringify(scrub(inner, "", found)), found);
   return maskSecrets(replaced, found);
 }
 
@@ -160,7 +160,7 @@ export function maskUrl(href: string, subst: (s: string) => string = same): stri
 function bodyText(body: Buffer, headers: Record<string, string>, f: (s: string) => string): string {
   const text = body.toString("utf8");
   const form = Object.entries(headers).some(([k, v]) => k.toLowerCase() === "content-type" && v.startsWith("application/x-www-form-urlencoded"));
-  return form ? new URLSearchParams([...new URLSearchParams(text)].map(([k, x]) => [k, f(x)])).toString() : f(text);
+  return form ? new URLSearchParams([...new URLSearchParams(text)].map(([k, x]) => [k, SECRET_KEY.test(k) ? MASK : f(x)])).toString() : f(text);
 }
 
 export function readTape(path: string): { key: string; req: Json; res: Json }[] {
