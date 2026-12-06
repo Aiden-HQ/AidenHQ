@@ -146,6 +146,10 @@
       "source": "./lightdash"
     },
     {
+      "name": "linear",
+      "source": "./linear"
+    },
+    {
       "name": "maintainer",
       "source": "./maintainer"
     },
@@ -180,6 +184,10 @@
     {
       "name": "monitoring",
       "source": "./monitoring"
+    },
+    {
+      "name": "notion",
+      "source": "./notion"
     },
     {
       "name": "one-on-one-prep",
