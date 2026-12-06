@@ -20,7 +20,7 @@ type CoreDeps = {
   modules?: ModuleHostOpts;
   // Tool ports for a build without the module host; absent, no tools are wired.
   tools?: ToolPorts;
-  // The vendor side of every write; absent, a write fails as unwired.
+  // The vendor side of every write; absent, the module host's executor, else a write fails as unwired.
   executor?: Executor;
   // The reviewer of destructive writes; absent, each escalates to the owner.
   review?: ReviewHook;
@@ -89,7 +89,7 @@ export async function startCore(
         store,
         engine,
         taskWaits: taskWaits(work),
-        executor: deps.executor ?? unwired,
+        executor: deps.executor ?? host?.executor ?? unwired,
         review: host ? host.review(deps.review ?? escalate) : (deps.review ?? escalate),
         ...(deps.gate ? { gate: deps.gate } : {}),
         ...(tools ? { ports: tools } : {}),

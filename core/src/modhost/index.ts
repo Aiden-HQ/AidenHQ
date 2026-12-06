@@ -5,19 +5,24 @@ import { append } from "../events/index.ts";
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import { authorize, authorizeAgent, holds, type Limits } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import type { ReviewHook, ToolPorts, ToolResult } from "../writes/index.ts";
+import type { Executor, ReviewHook, ToolPorts } from "../writes/index.ts";
+import { createExecutor } from "./executor.ts";
 import { hostFns, type Credentials } from "./host-api.ts";
+import { createMcp } from "./mcp.ts";
 import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadModules, type ModuleDirs, type Registry } from "./registry.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
-import { HostRefused, opNamespaces, startWorkers, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
+import { createToolHost } from "./tools.ts";
+import { HostRefused, opNamespaces, startWorkers, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
 export { hostMatches, type Credentials } from "./host-api.ts";
 export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { publishModule, type LoadedModule, type ModuleDirs, type Registry } from "./registry.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
+export { oversized } from "./tools.ts";
+export { normaliseToolSchema } from "./tool-schema.ts";
 export { HostRefused, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
 
 export type ModuleHostOpts = {
@@ -32,6 +37,8 @@ export type ModuleHostOpts = {
   livenessMs?: number;
   // Delivers an owner notice once it is recorded (Task 11 binds the owner's channels).
   deliver?(ws: WorkspaceId, n: { text: string; urgency: string; task: string }): Promise<void>;
+  // The foreign-runtime adapters' client (Task 8); absent, adapter writes fail before anything is sent.
+  adapter?: Executor;
 };
 export type ModuleHost = {
   registry: Registry;
@@ -39,6 +46,10 @@ export type ModuleHost = {
   loaded(): string[];
   workers: Workers;
   tools: ToolPorts;
+  // The one signed write executor for this workspace's connections.
+  executor: Executor;
+  // Every connection's tool list into the catalog (tools/list and the workers' hook:tools), with the drift rule.
+  refresh(): Promise<void>;
   // The runtime's review hook, with each destructive tool's declared `review` applied first.
   review(inner: ReviewHook): ReviewHook;
   registerHostFn(name: string, args: z.ZodType, run: (call: LiveCall, args: unknown) => Promise<unknown>, declared: HostFn["declared"]): void;
@@ -88,8 +99,6 @@ async function buildLib(runDir: string): Promise<{ lib: string; sdk: string }> {
   return { lib, sdk: join(lib, "sdk.js") };
 }
 
-const toolResult = (r: InvokeResult): ToolResult => ("ok" in r ? { kind: "ok", result: r.value } : r.error === "refused" ? { kind: "refused", code: "refused", why: r.why } : { kind: "failed", error: r.why });
-
 type HostWiring = { databaseUrl: string; admin(): Store; limits(): Limits; mint(worker: string, gen: number): string; verify(token: string): { worker: string; gen: number } | undefined };
 
 export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiring): Promise<ModuleHost> {
@@ -110,39 +119,16 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const ownerConn = (c: string) => registry.ownerOf(c);
   const timeoutOf = (connection: string) => (ownerConn(connection)?.manifest.connections?.[connection]?.timeout_s ?? TOOL_MS / 1000) * 1000;
 
-  // A read of a connection's tool: a module's own `worker` tools run in its worker as the attempt; vendor transports
-  // join with the MCP client and HTTP transport (Task 7).
-  const readTool = async (ref: AttemptRef | undefined, c: { connection: string; tool: string; args: unknown }, parent?: LiveCall): Promise<ToolResult> => {
-    if (ref && ref.ws !== o.ws) return { kind: "refused", code: "other_workspace", why: "this module host serves another workspace" };
-    const m = ownerConn(c.connection);
-    const conn = m?.manifest.connections?.[c.connection];
-    if (!m || !conn) return { kind: "refused", code: "unknown_connection", why: `no loaded module declares ${c.connection}` };
-    if (conn.transport.kind !== "worker") return { kind: "refused", code: "not_wired", why: `${conn.transport.kind} connections are read through the kernel's client (Task 7)` };
-    // A tool module code calls lives within its caller's call: never started after it, never past its deadline.
-    if (parent && (parent.ended || Date.now() >= parent.deadline)) return { kind: "refused", code: "cancelled", why: "the calling module's call ended" };
-    const ms = parent ? Math.min(timeoutOf(c.connection), parent.deadline - Date.now()) : timeoutOf(c.connection);
-    // The child is cancelled the moment its caller ends, however it ends.
-    const stop = new AbortController();
-    const hook = () => stop.abort();
-    parent?.cleanup.push(hook);
-    try {
-      return toolResult(await workers.invoke(m.name, `tool:${c.connection}.${c.tool}`, c.args, ms, { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: "default" }, signal: stop.signal }));
-    } finally {
-      const i = parent?.cleanup.indexOf(hook) ?? -1;
-      if (i >= 0) parent?.cleanup.splice(i, 1);
-    }
-  };
-
   // Module code calling a connection's tool: as the attempt the call carries, through `authorize`; with none, as the
   // module's `calls.as` agent. Reads run at once; a write from module code inside an attempt lands with the write arms
-  // (Task 7), and outside one it is a returned call effect (phase 4), never an inline send.
+  // effect (phase 4), and outside one it is a returned call effect (phase 4), never an inline send.
   const callTool = async (call: LiveCall, c: { connection: string; tool: string; args: unknown }): Promise<unknown> => {
     const ref = call.ref;
     if (ref) {
       const v = await store.tx((tx) => authorize(tx, ref, c, o.limits()));
       if (v.kind === "refused") return v;
-      if (v.access !== "read") return { kind: "refused", code: "not_wired", why: "a write from module code inside an attempt runs through the write arms (Task 7)" };
-      const r = await readTool(ref, c, call);
+      if (v.access !== "read") return { kind: "refused", code: "not_wired", why: "a write from module code inside an attempt is a returned call effect (phase 4), not an inline call" };
+      const r = await toolHost.readFor(ref, c, call);
       const after = await store.tx((tx) => authorize(tx, ref, c, o.limits()));
       return after.kind === "refused" ? after : r;
     }
@@ -151,7 +137,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     const v = await store.tx((tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", o.limits()));
     if (v.kind === "refused") return v;
     if (v.access !== "read") return { kind: "refused", code: "returned_effect", why: "outside an attempt a module files writes as returned call effects, never inline" };
-    const r = await readTool(undefined, c, call);
+    const r = await toolHost.readFor(undefined, c, call);
     // A grant revoked or an agent disabled while the read ran withholds its data.
     const after = await store.tx((tx) => authorizeAgent(tx, o.ws, { module: call.module.name, agent: as }, c, "external", o.limits()));
     return after.kind === "refused" ? after : r;
@@ -169,14 +155,16 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     await o.deliver?.(ref.ws, { text: n.text, urgency: n.urgency, task: ref.task });
   };
 
+  const net = o.net ?? netPolicy();
+  const credentials: Credentials = o.credentials ?? { headers: async () => undefined };
   for (const [k, f] of hostFns({
     store,
     ws: o.ws,
     registry,
     db,
     vault: o.vault,
-    net: o.net ?? netPolicy(),
-    credentials: o.credentials ?? { headers: async () => undefined },
+    net,
+    credentials,
     notify,
     callTool,
   })) fns.set(k, f);
@@ -200,22 +188,29 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
   });
 
+  const mcp = createMcp({
+    net,
+    credentials,
+    target: (connection) => {
+      const t = ownerConn(connection)?.manifest.connections?.[connection]?.transport;
+      return t?.kind === "mcp" ? { url: t.url, headers: t.headers ?? {}, credential: t.auth !== "none", timeoutMs: timeoutOf(connection) } : undefined;
+    },
+  });
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
-  const tools: ToolPorts = {
-    prepare: async (_ref, c) => {
-      if (c.ws !== o.ws) return { kind: "refused", code: "other_workspace", why: "this module host serves another workspace" };
-      if (!ownerConn(c.connection)) return { kind: "refused", code: "unavailable", why: `no loaded module serves ${c.connection}` };
-      return { args: c.args };
-    },
-    read: (ref, c) => readTool(ref, c),
-  };
+  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, credentials, timeoutOf });
+  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
+  // A drift found before applies at once; the vendors are asked again in the background, then every 10 minutes.
+  await toolHost.refresh({ live: false });
+  void toolHost.refresh();
 
   return {
     registry,
     loaded: () => [...registry.modules.keys()].sort(),
     workers,
-    tools,
+    tools: toolHost.ports,
+    executor,
+    refresh: () => toolHost.refresh(),
     review: (inner) => async (r) => {
       // This host's workspace only; a write it can't find there goes to the owner, the strictest rule.
       const { rows } = await store.pool.query(
@@ -236,6 +231,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       ops.set(prefix, rest);
     },
     async stop() {
+      await toolHost.stop();
+      mcp.reset();
       await workers.stop();
       await db.close();
     },
