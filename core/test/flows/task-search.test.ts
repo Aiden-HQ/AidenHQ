@@ -87,8 +87,10 @@ test("meaning finds a task with no shared word", async () => {
   expect(s.fake.requests.every((q) => q.model === EMBEDDING_MODEL && q.zdr === true)).toBe(true);
 });
 
-test("a changed path's segment finds its task", async () => {
-  w = await world({ executor: { execute: async () => ({ outcome: "delivered", result: { html_url: "https://github.com/acme/app/pull/7", title: "Faster jobs" } }) }, review: async () => ({ decision: "approve", reason: "fine" }) });
+test("a write's searchable paths and links find its task, whatever the code host", async () => {
+  // The tool says what it changed and made (here in an MCP result's structured part); core reads no vendor's answer shape.
+  const searchable = { paths: ["kernel/src/jobs.ts"], links: [{ title: "Faster jobs", url: "https://git.example.org/acme/app/-/merge_requests/7" }] };
+  w = await world({ executor: { execute: async () => ({ outcome: "delivered", result: { content: [], structuredContent: { id: 7, searchable } } }) }, review: async () => ({ decision: "approve", reason: "fine" }) });
   await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'git', 'commit', 'write')", [w.ws]);
   const agent = await w.agent("coder");
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'git', 'commit')", [w.ws, agent]);
@@ -102,7 +104,7 @@ test("a changed path's segment finds its task", async () => {
   closers.push(() => indexer.close());
   await indexer.pass();
   const find = (q: string) => w.core.store.tx((tx) => search(tx, w.ws, q, { limit: 10, model: EMBEDDING_MODEL }));
-  for (const q of ["jobs.ts", "kernel", "jobs", "kernel/src/jo", "acme/app"]) expect((await find(q)).rows.map((x) => x.id)).toEqual([t]);
+  for (const q of ["jobs.ts", "kernel", "jobs", "kernel/src/jo", "Faster", "git.example.org"]) expect((await find(q)).rows.map((x) => x.id)).toEqual([t]);
   expect((await find("elsewhere")).rows).toEqual([]);
 });
 

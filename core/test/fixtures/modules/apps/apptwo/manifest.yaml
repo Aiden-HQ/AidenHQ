@@ -1,0 +1,21 @@
+protocol: 2
+name: apptwo
+title: App two
+description: Two apps with different owners, one of them another module's agent.
+agents:
+  analyst:
+    name: Analyst
+    description: Owns the beta app.
+    connections:
+      notes: [notes_list, notes_add]
+apps:
+  - name: alpha
+    description: Acts as another module's agent.
+    owner: keeper
+    calls: { notes: [notes_list, notes_add, notes_owner_only] }
+  - name: beta
+    description: Acts as this module's agent and reads one source.
+    owner: analyst
+    database: warehouse
+    sources: [test]
+    calls: { notes: [notes_add] }
