@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { SHARED } from "../sync-shared.ts";
 import { check, failures, read, root } from "./lib.ts";
 
-export const AREAS = ["code", "design", "safety", "delivery"];
+const AREAS = ["code", "design", "safety", "delivery"];
 const ID = new RegExp(`^(${AREAS.join("|")})\\.[a-z0-9-]+$`);
 const WINDOW = 12;
 const TEXT = /\.(md|ts|tsx|mjs|yaml)$/;
@@ -15,11 +15,11 @@ const files = git("ls-files").split("\n").filter(Boolean);
 const docs = files.filter((f) => /^docs\/conventions-[^/]+\.md$/.test(f));
 // A synced copy of a conventions doc is the same text on purpose: sync-shared.ts is the one list of them.
 const copies = new Set(Object.entries(SHARED).filter(([from]) => docs.includes(from)).flatMap(([, to]) => to));
-const skipCites = (f: string) => !TEXT.test(f) || /^docs\/superpowers\//.test(f) || /(^|\/)(test|fixtures)\//.test(f) || copies.has(f);
+const skipCites = (f: string) => !TEXT.test(f) || f.startsWith("scripts/lint/") || /^docs\/superpowers\//.test(f) || /(^|\/)(test|fixtures)\//.test(f) || copies.has(f);
 const skipCopies = (f: string) => skipCites(f) || docs.includes(f) || f.startsWith("docs/adr/");
 
 const defined: string[] = [];
-export const ruleIds = new Map<string, string>();
+const ruleIds = new Map<string, string>();
 
 check("rule-ids: every definition is well formed and unique", () => {
   const bad: string[] = [];
