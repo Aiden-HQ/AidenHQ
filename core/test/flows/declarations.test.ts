@@ -261,8 +261,20 @@ test("a module refused for a switched-off dependency loads when the dependency i
   h = await hostWorld({ dirs: { official: root({}), local: root({ kit, peer: join(decl, "peer") }) }, off: ["kit"] });
   const x = h;
   expect(x.host.loaded()).not.toContain("peer");
-  await x.db.owner.tx((tx) => tx.query("update core.modules set enabled = true where workspace_id = $1 and name = 'kit'", [x.ws]));
-  await x.host.reconcile();
+  const turn = async (name: string, on: boolean) => {
+    await x.db.owner.tx((tx) => tx.query("update core.modules set enabled = $3 where workspace_id = $1 and name = $2", [x.ws, name, on]));
+    await x.host.reconcile();
+  };
+  await turn("kit", true);
+  expect(x.host.loaded()).toEqual(expect.arrayContaining(["kit", "peer"]));
+  // Parked, then switched off while its dependency returns: switching it on publishes it.
+  await turn("kit", false);
+  await turn("peer", false);
+  await turn("peer", true);
+  expect(x.host.loaded()).not.toContain("peer");
+  await turn("peer", false);
+  await turn("kit", true);
+  await turn("peer", true);
   expect(x.host.loaded()).toEqual(expect.arrayContaining(["kit", "peer"]));
 }, 60_000);
 

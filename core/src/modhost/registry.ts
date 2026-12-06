@@ -323,6 +323,12 @@ export async function applySwitches(store: Store, reg: Registry, o: LoadOpts): P
   const rows = await switches(store, ws);
   for (const r of rows) {
     const running = reg.modules.get(r.name);
+    // A parked module switched off waits as off, so switching it on publishes it again.
+    const parked = reg.parked.get(r.name);
+    if (!r.enabled && parked) {
+      reg.parked.delete(r.name);
+      reg.off.set(r.name, parked);
+    }
     if (r.enabled || !running) continue;
     reg.modules.delete(r.name);
     reg.off.set(r.name, running);
@@ -514,8 +520,9 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
   // Grants seeded while a module that later refused was still in the load are retracted here.
   await store.tx(async (tx) => {
     await lockDeclarations(tx, ws);
-    // A switched-off module's agents keep their grants: its declarations still count here.
-    const kept = new Map([...modules, ...off]);
+    // A switched-off module's agents keep their grants: its agents still count here, its default grants for others don't.
+    const kept = new Map<string, LoadedModule>(modules);
+    for (const [n, m] of off) kept.set(n, { ...m, manifest: { ...m.manifest, default_grants: [] } });
     const settled = { tx, ws, all: kept, admitted: kept, settled: true };
     await seedGrants(settled, o.decl.seed);
     await refreshRecipes(settled);
