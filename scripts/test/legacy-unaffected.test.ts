@@ -1,7 +1,7 @@
 // New-core files (core/) must leave today's compile and release images exactly as they were: main stays releasable for
 // installed updaters, and a port never edits what the old core reads ([R:core.side-by-side]). One copy of the tree at one
 // path is compiled and listed twice, without core/ and with it plus planted new-core files, so the check bites before any
-// real port exists. The staged compile writes the same files as the live one (config.next/, compose.modules.next.yaml).
+// real port exists. The staged compile writes the same files as the live one (config.next/, compose.modules.next.yaml); files are compared as bytes (base64).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -48,10 +48,10 @@ function compiled() {
     cwd: root, stdio: ["ignore", "pipe", "pipe"],
     env: { PATH: process.env.PATH ?? "", HOME: tmp, AIDENHQ_INSTANCE_DIR: instance, AIDENHQ_SECRETS_DIR: secrets },
   });
-  const out: Record<string, string> = { "compose.modules.next.yaml": readFileSync(join(root, "compose.modules.next.yaml"), "utf8") };
+  const out: Record<string, string> = { "compose.modules.next.yaml": readFileSync(join(root, "compose.modules.next.yaml")).toString("base64") };
   for (const f of readdirSync(join(root, "config.next"), { recursive: true, encoding: "utf8" }).sort()) {
     const p = join(root, "config.next", f);
-    if (statSync(p).isFile()) out[`config.next/${f}`] = readFileSync(p, "utf8");
+    if (statSync(p).isFile()) out[`config.next/${f}`] = readFileSync(p).toString("base64");
   }
   return out;
 }
@@ -62,6 +62,12 @@ function images() {
   const chains: Chain[][] = JSON.parse(execFileSync("node", ["scripts/release-images.ts", "list", root], { cwd: root, encoding: "utf8" }));
   const rel = (p: string) => relative(root, p) || ".";
   return chains.map((chain) => chain.map((b) => ({ ...b, context: rel(b.context), ...(b.contexts ? { contexts: Object.fromEntries(Object.entries(b.contexts).map(([n, d]) => [n, rel(d)])) } : {}) })));
+}
+
+/** A .dockerignore pattern as a regex: `*` and `?` stay inside a path segment, `**` crosses them, and nothing else is special (braces are literal, as in Docker). */
+function dockerPattern(pattern: string) {
+  const re = pattern.split(/(\*\*\/|\*\*|\*|\?)/).map((t) => t === "**/" ? "(?:.*/)?" : t === "**" ? ".*" : t === "*" ? "[^/]*" : t === "?" ? "[^/]" : t.replace(/[.+^${}()|[\]\\]/g, "\\$&")).join("");
+  return new RegExp(`^${re}$`);
 }
 
 /** Whether a Docker context's ignore file (BuildKit: `<Dockerfile>.dockerignore`, else the context's `.dockerignore`) drops `path` (relative to the context). */
@@ -77,15 +83,15 @@ function ignored(context: string, dockerfile: string | undefined, path: string) 
     const pattern = (negate ? line.slice(1) : line).replace(/^\/+/, "").replace(/\/+$/, "");
     // A pattern drops a path, or any folder above it.
     const parts = path.split("/");
-    const hit = parts.some((_, i) => new Bun.Glob(pattern).match(parts.slice(0, i + 1).join("/")));
+    const hit = parts.some((_, i) => dockerPattern(pattern).test(parts.slice(0, i + 1).join("/")));
     if (hit) drop = !negate;
   }
   return drop;
 }
 
-/** Relative specifiers a source file imports. */
-function importsOf(text: string) {
-  return [...text.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)["'](\.{1,2}\/[^"']*)["']/g)].map((m) => m[1]!);
+/** Relative specifiers a source file imports (Bun's scanner: static and dynamic imports, never comments or strings). */
+function importsOf(text: string, loader: "ts" | "tsx" | "js" = "ts") {
+  return new Bun.Transpiler({ loader }).scanImports(text.replace(/^#!.*/, "")).map((i) => i.path).filter((p) => /^\.{1,2}\//.test(p));
 }
 
 let without: ReturnType<typeof compiled>, withCore: ReturnType<typeof compiled>;
@@ -101,20 +107,21 @@ beforeAll(() => {
   without = compiled();
   imagesWithout = images();
   for (const f of listed) if (underCore(f)) put(f);
-  for (const f of planted) put(f, f.endsWith(".yaml") ? "protocol: 2\nname: slack\n" : "export const planted = 1;\n");
+  for (const f of planted.filter((f) => !listed.includes(f))) put(f, f.endsWith(".yaml") ? "protocol: 2\nname: slack\n" : "export const planted = 1;\n");
   withCore = compiled();
   imagesWith = images();
 }, 120_000);
 
 test("the legacy compile ignores new-core files", () => {
-  assert.ok(without["config.next/kernel/writes.json"], "the fixture compiles Slack's approved-write kinds");
+  const kinds = Object.keys(JSON.parse(Buffer.from(without["config.next/kernel/writes.json"]!, "base64").toString("utf8")));
+  assert.ok(kinds.some((k) => k.startsWith("slack.")), `the fixture compiles Slack's approved-write kinds (got ${kinds.join(", ")})`);
   assert.deepEqual(Object.keys(withCore), Object.keys(without));
   for (const f of Object.keys(without)) assert.equal(withCore[f], without[f], `${f} changed when core/ was added`);
 });
 
 test("release images ignore new-core files", () => {
   assert.deepEqual(imagesWith, imagesWithout);
-  const coreFiles = [...listed.filter(underCore), ...planted];
+  const coreFiles = [...new Set([...listed.filter(underCore), ...planted])];
   for (const chain of imagesWith) {
     for (const b of chain) {
       for (const [context, dockerfile] of [[b.context, b.dockerfile] as const, ...Object.values(b.contexts ?? {}).map((d) => [d, undefined] as const)]) {
@@ -125,20 +132,19 @@ test("release images ignore new-core files", () => {
   }
 });
 
-// This file spells out sample imports of core/ below.
-const SELF = "scripts/test/legacy-unaffected.test.ts";
 test("no legacy file imports new-core code", () => {
   const bad: string[] = [];
-  for (const f of listed.filter((f) => !underCore(f) && f !== SELF && /\.(ts|tsx|js|mjs|cjs)$/.test(f))) {
-    for (const spec of importsOf(readFileSync(join(product, f), "utf8"))) {
+  for (const f of listed.filter((f) => !underCore(f) && /\.(ts|tsx|js|mjs|cjs)$/.test(f))) {
+    for (const spec of importsOf(readFileSync(join(product, f), "utf8"), f.endsWith("x") ? "tsx" : /\.[cm]?js$/.test(f) ? "js" : "ts")) {
       if (underCore(relative(product, resolve(product, dirname(f), spec)))) bad.push(`${f} imports ${spec}`);
     }
   }
   assert.deepEqual(bad, []);
-  expect(importsOf(`import x from "../core/src/a.ts"; await import("./b.ts"); require("../../core/c")`)).toEqual(["../core/src/a.ts", "./b.ts", "../../core/c"]);
+  // A comment or string is not an import; a dynamic import is.
+  expect(importsOf("// import a from './x.ts'\nconst s = \"import b from './y.ts'\";\nimport c from '../core/c.ts';\nawait import('./d.ts');")).toEqual(["../core/c.ts", "./d.ts"]);
 });
 
 test("nothing new-core under modules/", () => {
-  const bad = listed.filter((f) => f.startsWith("modules/") && /\.ya?ml$/.test(f) && /^protocol:\s*2\b/m.test(readFileSync(join(product, f), "utf8")));
+  const bad = listed.filter((f) => f.startsWith("modules/") && /\.ya?ml$/.test(f) && YAML.parse(readFileSync(join(product, f), "utf8"))?.protocol === 2);
   assert.deepEqual(bad, []);
 });
