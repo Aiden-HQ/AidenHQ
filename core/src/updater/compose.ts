@@ -36,8 +36,9 @@ const RESERVED = new Set(["postgres", "kernel", "caddy", "cloudflared", "launche
 type Service = Record<string, unknown>;
 const log = { driver: "json-file", options: { "max-size": "10m", "max-file": "3" } };
 
-// A foreign-runtime module's compose fragment (voice, a TDLib session): the only module code the updater runs. Its volumes stay under
-// its own folder, it joins only the internal network, and it asks for no privilege.
+// A foreign-runtime module's compose fragment (voice, a TDLib session): the only module code the updater runs. It joins only the
+// internal network, asks for no privilege, and keeps its state in Docker named volumes (`<volume>:<absolute path in the container>`):
+// a named volume has no host path a module could redirect with a symlink, unlike a bind mount.
 const Foreign = z.strictObject({
   image: z.string(),
   service: z.strictObject({
@@ -45,19 +46,22 @@ const Foreign = z.strictObject({
     volumes: z.array(z.string()).optional(),
   }),
 });
+const VOLUME = /^([a-z][a-z0-9-]{0,40}):(\/[A-Za-z0-9._/-]*)(:ro)?$/;
 
-function foreignService(m: CoreManifest, name: string, paths: Paths): Service {
+function foreignService(m: CoreManifest, name: string): { service: Service; volumes: string[] } {
   const f = Foreign.safeParse(m.foreign[name]);
   if (!f.success) throw new Error(`foreign module ${name} has no valid service in ${m.release}: ${f.error.issues[0]?.message ?? "unknown shape"}`);
   const image = m.images[f.data.image];
   if (!image) throw new Error(`foreign module ${name} names image ${f.data.image}, which ${m.release} does not pin`);
-  const home = `${paths.data}/modules/${name}`;
-  for (const v of f.data.service.volumes ?? []) {
-    const source = v.split(":")[0] ?? "";
-    // No `..` or `.` component, so the source cannot resolve outside the module's folder by path alone.
-    if ((!source.startsWith(`${home}/`) && source !== home) || source.split("/").some((c) => c === ".." || c === ".")) throw new Error(`foreign module ${name} mounts ${v}: only paths under ${home} are allowed`);
-  }
-  return { image, ...f.data.service, restart: "unless-stopped", networks: ["internal"], logging: log };
+  const named: string[] = [];
+  const volumes = (f.data.service.volumes ?? []).map((v) => {
+    const parsed = VOLUME.exec(v);
+    if (!parsed || parsed[2]?.split("/").some((c) => c === ".." || c === ".")) throw new Error(`foreign module ${name} mounts ${v}: only a named volume (<name>:<absolute path>) is allowed, never a host path`);
+    const volume = `${name}-${parsed[1]}`;
+    named.push(volume);
+    return `${volume}:${parsed[2]}${parsed[3] ?? ""}`;
+  });
+  return { service: { image, ...f.data.service, ...(volumes.length ? { volumes } : {}), restart: "unless-stopped", networks: ["internal"], logging: log }, volumes: named };
 }
 
 function caddy(m: CoreManifest, e: Exposure, paths: Paths): Service {
@@ -134,10 +138,13 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       logging: log,
     };
   }
+  const named: Record<string, Record<string, never>> = {};
   for (const name of [...(o.foreignEnabled ?? [])].sort()) {
     if (name in services || RESERVED.has(name)) throw new Error(`foreign module ${name} would replace the release's own service ${name}`);
-    services[name] = foreignService(m, name, paths);
+    const f = foreignService(m, name);
+    services[name] = f.service;
+    for (const v of f.volumes) named[v] = {};
   }
-  const doc = { name: PROJECT, services, networks: { internal: {} } };
+  const doc = { name: PROJECT, services, networks: { internal: {} }, ...(Object.keys(named).length ? { volumes: named } : {}) };
   return `${HEADER}${JSON.stringify(doc, null, 2)}\n`;
 }

@@ -17,6 +17,8 @@ test("runsc gets --overlay2=none and every other key survives", () => {
 test("an operator's other runsc arguments survive and a different overlay setting is replaced", () => {
   const out = JSON.parse(mergeDaemon('{"runtimes": {"runsc": {"runtimeArgs": ["--debug", "--overlay2=root:self"]}}}', RUNSC));
   expect(out.runtimes.runsc.runtimeArgs).toEqual(["--debug", "--overlay2=none"]);
+  const split = JSON.parse(mergeDaemon('{"runtimes": {"runsc": {"runtimeArgs": ["--overlay2", "root:self", "--debug"]}}}', RUNSC));
+  expect(split.runtimes.runsc.runtimeArgs).toEqual(["--debug", "--overlay2=none"]);
 });
 
 test("a failed reload puts the old file back, so the next call reloads again", async () => {

@@ -3,6 +3,17 @@
 // 1.2 GB on a 200k-file write (phase 6 spike S1), and the flag applies to every runsc container on the host.
 export const RUNSC_ARGS = ["--overlay2=none"];
 
+// `--overlay2=x` and the split `--overlay2 x` both go, value included, so no orphaned value is left to read as a command.
+function withoutOverlay(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? "";
+    if (a === "--overlay2") i++;
+    else if (!a.startsWith("--overlay2=")) out.push(a);
+  }
+  return out;
+}
+
 /** The merged file text, or the same text when nothing changes. `existing` is the current file ("" when absent). */
 export function mergeDaemon(existing: string, runscPath: string): string {
   const doc: unknown = existing.trim() ? JSON.parse(existing) : {};
@@ -11,7 +22,7 @@ export function mergeDaemon(existing: string, runscPath: string): string {
   const runtimes = typeof cfg.runtimes === "object" && cfg.runtimes !== null && !Array.isArray(cfg.runtimes) ? { ...cfg.runtimes } : {};
   const prior: Record<string, unknown> = "runsc" in runtimes && typeof runtimes.runsc === "object" && runtimes.runsc !== null ? { ...runtimes.runsc } : {};
   // Other runtime arguments the operator set stay; only the overlay option is set.
-  const args = Array.isArray(prior.runtimeArgs) ? prior.runtimeArgs.filter((a): a is string => typeof a === "string" && !a.startsWith("--overlay2")) : [];
+  const args = Array.isArray(prior.runtimeArgs) ? withoutOverlay(prior.runtimeArgs.filter((a): a is string => typeof a === "string")) : [];
   const runsc: Record<string, unknown> = { ...prior, path: runscPath, runtimeArgs: [...args, ...RUNSC_ARGS] };
   const text = `${JSON.stringify({ ...cfg, runtimes: { ...runtimes, runsc } }, null, 2)}\n`;
   return text === existing ? existing : text;

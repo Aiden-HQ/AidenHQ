@@ -51,7 +51,8 @@ const ident = (s: string) => {
 const POLL_MS = 2_000;
 const MIGRATOR = "aidenhq-migrate";
 const OPENER = "aidenhq-open";
-const KEEP_LABEL = "ai.aidenhq.keep";
+// The label core/image/Dockerfile puts on the computer image (and the launcher's other locally built images).
+const KEEP_LABEL = "aidenhq.keep";
 
 function fsyncPath(path: string) {
   const fd = openSync(path, "r");
@@ -275,7 +276,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       return total;
     },
 
-    // Every image named in the current and previous manifests stays, and so does anything labelled `ai.aidenhq.keep` (the
+    // Every image named in the current and previous manifests stays, and so does anything labelled `aidenhq.keep` (the
     // launcher's warmed images); other unused images go, then the build cache over its cap.
     async prune(keep) {
       const digests = new Set(keep.flatMap((m) => Object.values(m.images).map((i) => i.slice(i.indexOf("@") + 1))));

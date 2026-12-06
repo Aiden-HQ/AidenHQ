@@ -80,19 +80,22 @@ test("the file names no setting: only digests, the release, paths and exposure p
   expect(text).not.toMatch(/openrouter|owner_email|password|token/i);
 });
 
-test("a foreign-runtime module's service is added only when enabled, and only under its own folder", () => {
+test("a foreign-runtime module's service is added only when enabled, with named volumes and no host path", () => {
   const withVoice = manifest({
     images: { ...m.images, "voice-whisper": `ghcr.io/aiden-hq/voice-whisper@sha256:${h("7")}` },
-    foreign: { voice: { image: "voice-whisper", service: { command: ["serve"], volumes: [`${Paths.data}/modules/voice/models:/models`] } } },
+    foreign: { voice: { image: "voice-whisper", service: { command: ["serve"], volumes: ["models:/models", "cache:/cache:ro"] } } },
   });
   expect(parse(renderCompose(withVoice, exposures.local!, { launcher: false })).services.voice).toBeUndefined();
-  const on = parse(renderCompose(withVoice, exposures.local!, { launcher: false, foreignEnabled: ["voice"] })).services.voice;
-  expect(on?.image).toBe(`ghcr.io/aiden-hq/voice-whisper@sha256:${h("7")}`);
-  const escape = manifest({ images: withVoice.images, foreign: { voice: { image: "voice-whisper", service: { volumes: ["/var/run/docker.sock:/s"] } } } });
-  expect(() => renderCompose(escape, exposures.local!, { launcher: false, foreignEnabled: ["voice"] })).toThrow("only paths under");
+  const text = renderCompose(withVoice, exposures.local!, { launcher: false, foreignEnabled: ["voice"] });
+  const doc = JSON.parse(text.slice(HEADER.length)) as { services: Record<string, Svc>; volumes: Record<string, unknown> };
+  expect(doc.services.voice?.image).toBe(`ghcr.io/aiden-hq/voice-whisper@sha256:${h("7")}`);
+  expect(doc.services.voice?.volumes).toEqual(["voice-models:/models", "voice-cache:/cache:ro"]);
+  expect(Object.keys(doc.volumes)).toEqual(["voice-models", "voice-cache"]);
+  const bad = (volumes: string[]) => manifest({ images: withVoice.images, foreign: { voice: { image: "voice-whisper", service: { volumes } } } });
+  for (const v of ["/var/run/docker.sock:/s", `${Paths.data}/modules/voice/models:/models`, "models:relative", "models:/a/../b", "../x:/y"]) {
+    expect(() => renderCompose(bad([v]), exposures.local!, { launcher: false, foreignEnabled: ["voice"] }), v).toThrow("only a named volume");
+  }
   expect(() => renderCompose(withVoice, exposures.local!, { launcher: false, foreignEnabled: ["nope"] })).toThrow("no valid service");
-  const dotdot = manifest({ images: withVoice.images, foreign: { voice: { image: "voice-whisper", service: { volumes: [`${Paths.data}/modules/voice/../../secrets:/s`] } } } });
-  expect(() => renderCompose(dotdot, exposures.local!, { launcher: false, foreignEnabled: ["voice"] })).toThrow("only paths under");
   const clash = manifest({ images: withVoice.images, foreign: { postgres: { image: "voice-whisper", service: {} } } });
   expect(() => renderCompose(clash, exposures.local!, { launcher: false, foreignEnabled: ["postgres"] })).toThrow("would replace");
 });
