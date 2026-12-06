@@ -43,7 +43,7 @@ export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
     if (!parts.length) parts.push("");
     const unread = Math.max(0, diff.length - MAX_PARTS * DIFF_MAX);
     let last = "";
-    let escalated: { decision: "escalate"; reason: string } | undefined;
+    let escalated: { decision: "approve" | "reject" | "escalate"; reason: string } | undefined;
     for (const [n, shown] of parts.entries()) {
       const label = parts.length > 1 ? `part ${n + 1} of ${parts.length}` : "whole";
       const input = `${card}\n\n## The release manifest (image digests, updater binaries, foreign services)\n\n${fence(cap(manifest, 20_000), "manifest")}\n\n## The change (${label})\n\n${fence(shown, "diff")}`;
