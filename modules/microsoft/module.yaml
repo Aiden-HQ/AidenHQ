@@ -4,6 +4,9 @@ requires:
   - board # its sign-in and setup flow
 # Design: docs/design/microsoft-365.md.
 contributes:
+  # How Intake names this source's items (marker prefix, label); `?`: the module never needs Intake.
+  "intake.sources?":
+    - { connection: microsoft_365, prefix: outlook, label: Email, channels: false }
   # A OneDrive file change (kind drive_file) is read by the routines that subscribe to it, never judged as mail; `?`: Microsoft never needs Intake.
   "intake.rules?":
     - { match: { connection: microsoft_365, kind: [drive_file] }, action: leave }

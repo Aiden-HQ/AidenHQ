@@ -4,11 +4,31 @@ description: "Lets your agents search and read Notion pages and databases, and m
 requires:
   - board
   - connections
+  - warehouse # its source schema lives in the shared warehouse
 # Notion's own OAuth (dynamic client registration, PKCE): the access the owner allows at sign-in is what Notion enforces, and an admin may limit the tools of a workspace-owned connection.
 contributes:
+  # How Intake names this source's items (marker prefix, label); `?`: the module never needs Intake.
+  "intake.sources?":
+    - { connection: notion, prefix: notion, label: Notion }
   board.signins:
     - { id: notion, label: Notion, connection: notion, connect_url: /notion/connect, callback: /notion/callback, redirect: register,
         missing: "Agents can't read your Notion until it is.", stopped: "Agents can't read your Notion." }
+  warehouse.sources:
+    - schema: src_notion
+      writer: notion-sync
+      about: "src_notion.pages / comments / changes / users"
+      identity: users
+      views:
+        - { name: pages, time: ingested_at, project: workspace, tsv: true }
+        - { name: comments, time: ingested_at, project: workspace, tsv: true }
+        - { name: changes, time: observed_at, project: scope }
+        - { name: users, time: ingested_at }
+# kernel.events: notion-sync posts the news that involves the owner to the kernel's event log (Intake and any routine subscribe to it).
+roles:
+  requests: [ kernel.events ]
+# notion-sync reads Notion through this connection's own tools, held like an agent's read grant (no second sign-in, no token of its own).
+calls:
+  notion: [ notion-get-self, notion-get-users, notion-search, notion-list-recent-pages, notion-get-comments ]
 setup: "Press Connect on the board (Settings, Connections) and allow access in Notion."
 connections:
   notion:
@@ -21,6 +41,8 @@ connections:
     # Every tool Notion documents (developers.notion.com/guides/mcp/tools-faqs), tagged from its docs; a tool Notion adds later reaches nobody until it is tagged here.
     # `named` reads reach only a grant naming them: `notion-fetch` (its arguments open the owner's memories and signed file links, which a tag can't restrict), the searches built to span connected apps (Slack, Drive: their own grants don't apply; plain `notion-search` stays Notion's own index, and where a workspace-owned connection adds connected results to it they are the owner's own access), personal memories, calendars, files and Custom Agent sessions.
     # Writes are all `destructive` (a plain write runs unreviewed): each is a record the AI reviewer decides first, and only a grant naming it reaches it. `notion-create-comment`, `notion-update-comment` and `notion-create-suggested-edit` (its optional `comment` starts a discussion) are left untagged on purpose: a comment lands as the owner's, and its text argument isn't documented, so it can't be named in `signed` yet. Untagged, they reach nobody; probe them on a signed-in instance, then tag them with `signed`.
+    # What notion-sync posts: comments. An agent holding one of `reads` may read these events.
+    events: { resource: "workspace id", kinds: [ comments ], filter: [ kind, label, data.page_id ], reads: [ notion-get-comments ] }
     tools:
       read: [ notion-search, notion-fetch, notion-get-self, notion-get-users, notion-get-teams, notion-get-groups, notion-get-tool-access, notion-get-comments, notion-get-suggested-edit, notion-get-version-changes, notion-view-version,
               notion-list-page-backlinks, notion-list-favorite-pages, notion-list-private-pages, notion-list-recent-pages, notion-list-shared-pages, notion-query-data-sources, notion-query-multiple-data-sources, notion-query-meeting-notes,
@@ -38,3 +60,16 @@ connections:
                      notion-calendar-create-events, notion-calendar-update-events, notion-calendar-cancel-events, notion-spawn-session, notion-send-message-to-session, notion-stop-session ]
 jobcaps:
   - { id: notion-read, connection: notion, tools: read }
+services:
+  data: true
+  run:
+    notion-sync:
+      build: ./connections/notion-sync
+      tmp: 16m
+      data: ["notion-sync:/data"]
+      env:
+        NOTION_DATA_DIR: /data
+        AIDENHQ_KERNEL_URL: http://10.231.0.1:3130
+        MODULE_TOKEN_FILE: ${secrets.notion_token}
+generated_secrets:
+  - notion_token

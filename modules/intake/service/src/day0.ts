@@ -16,6 +16,9 @@ const KEY = "day0:";
 const read = (store: Store, c: string) => { const v = store.get(KEY + c); return v ? (JSON.parse(v) as State) : undefined; };
 const write = (store: Store, c: string, s: State) => store.set(KEY + c, JSON.stringify(s));
 
+/** Every connection Intake has read an event of (the sources whose day-0 clock started). */
+export const seenConnections = (store: Store) => (store.db.prepare("SELECT k FROM meta WHERE k LIKE 'day0:%' AND k <> 'day0:init'").all() as { k: string }[]).map((r) => r.k.slice(KEY.length));
+
 /** A connection's first event starts its day-0 clock (call in the reader's transaction). */
 export function seen(store: Store, connection: string, now: number) {
   if (connection !== "intake" && !read(store, connection)) write(store, connection, { first: now });

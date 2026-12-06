@@ -8,6 +8,9 @@ requires:
 privileged: [ speaks-as-owner ]
 # Its board sign-in: a QR code to scan in WhatsApp, or (`phone`: the board is open on the same phone) a number and the 8-character code to type, and a Disconnect.
 contributes:
+  # How Intake names this source's items (marker prefix, label); `?`: the module never needs Intake.
+  "intake.sources?":
+    - { connection: whatsapp_account, prefix: whatsapp, label: WhatsApp }
   board.signins:
     - { id: whatsapp, label: WhatsApp, mode: qr, phone: true, disconnect: true, status_url: "http://whatsapp-live:8090/auth/status", connect_url: /whatsapp/connect, callback: /whatsapp/callback,
         missing: "Agents can't read your WhatsApp until it is. WhatsApp may restrict accounts that use unofficial clients.", stopped: "WhatsApp ended the link: agents can't read or send, and the Aiden chat is silent." }
