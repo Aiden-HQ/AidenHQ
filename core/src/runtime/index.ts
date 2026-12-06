@@ -1,6 +1,6 @@
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
-import { createIdentity } from "../identity/index.ts";
+import { createIdentity, type Identity } from "../identity/index.ts";
 import type { AttemptRef, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { authorize, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
@@ -59,7 +59,7 @@ export type Billing = {
 export async function startCore(
   cfg: Config,
   deps: CoreDeps,
-): Promise<{ store: Store; engine: Engine; writes: Writes; billing: Billing; settings: Settings; view: SettingsView; pass(): Promise<void>; close(): Promise<void> }> {
+): Promise<{ store: Store; identity: Identity; engine: Engine; writes: Writes; billing: Billing; settings: Settings; view: SettingsView; pass(): Promise<void>; close(): Promise<void> }> {
   const owner = openStore(cfg, { role: "owner" });
   try {
     await migrate(owner, migrations);
@@ -141,6 +141,7 @@ export async function startCore(
   };
   return {
     store,
+    identity,
     engine: started.engine,
     writes,
     billing,
