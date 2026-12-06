@@ -4,9 +4,9 @@
 import { z } from "zod";
 import { inNightWindow } from "../updater/index.ts";
 import type { HostConfig, HostResult, UpdaterClient } from "../settings/index.ts";
-import { reviewUpdate, type OwnerNotice, type UpdateReviewer } from "./review.ts";
+import { refusalId, reviewUpdate, type OwnerNotice, type UpdateReviewer } from "./review.ts";
 
-const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()) });
+const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
 const Alert = z.object({ id: z.string(), text: z.string(), at: z.string() });
 const ConfigResult = z.object({ revision: z.string(), state: z.enum(["applied", "failed"]), detail: z.string().optional() }).transform((r): HostResult => ({ revision: r.revision, state: r.state, ...(r.detail === undefined ? {} : { detail: r.detail }) }));
 export const UpdaterStatus = z.object({
@@ -46,7 +46,10 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
     },
     async config(body: HostConfig): Promise<HostResult> {
       const { revision, auto_update, timezone, exposure, domain, board_hostname, deadman_url, foreign_enabled, module_services } = body;
-      const r = await must("PUT", "/config", { revision, auto_update, timezone, exposure, domain, board_hostname, deadman_url, foreign_enabled, module_services });
+      // Module services go as identifiers only: what they run is never named over the socket.
+      const r = await must("PUT", "/config", { revision, auto_update, timezone, exposure, domain, board_hostname, deadman_url, foreign_enabled, module_services: module_services.map((s) => ({ module: s.module, service: s.service })) });
+      // Busy (an update is running): the revision stays pending and the next pass pushes it again.
+      if (r.status === 409) throw new Error("the updater is busy with an update; the settings are pushed again at the next pass");
       const parsed = ConfigResult.safeParse(r.body);
       return parsed.success ? parsed.data : { revision, state: "failed", detail: `the updater refused the settings (${r.status})` };
     },
@@ -106,9 +109,11 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     const a = s.available;
     if (!a) return "nothing available";
     if (a.upgrade === "manual") return `${a.release} needs the installer: run it again`;
-    if (refused.has(a.manifest_sha256)) return `${a.release} was refused by the review`;
+    // A refusal is remembered in memory and, across a restart, by its owner notice: a rejected release is never installed by forgetting.
+    const target = { release: a.release, manifestSha256: a.manifest_sha256 };
+    if (refused.has(a.manifest_sha256) || (await d.owner.had?.(refusalId(target)))) return `${a.release} was refused by the review`;
     if (!now && !(d.autoUpdate() && inNightWindow(d.now(), d.timezone()))) return "waiting for the night window";
-    const verdict = await reviewUpdate(d.review, d.owner, { release: a.release, manifestSha256: a.manifest_sha256, compareUrl: link(s.running_kernel, a.kernel), running: { release: s.running ?? "none", kernel: s.running_kernel ?? "none" }, kernel: a.kernel });
+    const verdict = await reviewUpdate(d.review, d.owner, { release: a.release, manifestSha256: a.manifest_sha256, compareUrl: link(s.running_kernel, a.kernel), running: { release: s.running ?? "none", kernel: s.running_kernel ?? "none" }, kernel: a.kernel, manifest: a.manifest });
     if (verdict !== "approved") {
       refused.add(a.manifest_sha256);
       return `${a.release} was refused: ${verdict.refused}`;

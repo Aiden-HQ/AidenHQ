@@ -7,7 +7,7 @@ import { append } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { modelCall, type Models } from "../models/index.ts";
-import { TASK_USD } from "../policy/index.ts";
+import { releaseUnstarted, stampGeneration, TASK_USD } from "../policy/index.ts";
 import type { Billing } from "../runtime/index.ts";
 import type { SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -27,6 +27,9 @@ export function socketClient(path: string): FullClient | undefined {
 /** An owner notice recorded once (the event's source id is the notice id), for the owner's channels to deliver. */
 export function ownerNotice(store: Store, ws: WorkspaceId): OwnerNotice {
   return {
+    async had(id) {
+      return (await store.pool.query("select 1 from events.log where workspace_id = $1 and source = 'core' and source_id = $2", [ws, `notice:${id}`])).rowCount === 1;
+    },
     async once(id, text) {
       await store.tx((tx) => append(tx, ws, { source: "core", sourceId: `notice:${id}`, kind: "notice.owner", actor: { kind: "system" }, body: { text, urgency: "normal" } }));
     },
@@ -38,16 +41,20 @@ type Deps = { store: Store; ws: WorkspaceId; models: Models; billing: Pick<Billi
 /** Starts the poll that delivers the updater's alerts and checks for updates; returns the loop (`updateNow`) and its stop. */
 export function startUpdates(d: Deps) {
   const prompts = loadPrompts(PROMPTS_DIR);
-  const ask = async (instructions: string, input: string) => {
+  // One id per process: a restart buys its own call rather than finding a reservation whose answer was lost. A refusal itself is
+  // remembered by its owner notice.
+  const boot = crypto.randomUUID();
+  const ask = async (instructions: string, input: string, attempt: number) => {
     const pick = d.models.resolve("role:checker");
     const req = { model: pick.model, effort: pick.effort, instructions, input: [{ role: "user" as const, content: input }], tools: [], affinity: "update-review", maxOutput: VERDICT_TOKENS };
     const est = d.models.estimateUsd(req, TASK_USD);
-    // Keyed by the input, so the same update is bought once.
-    const key = `update-review:${createHash("sha256").update(input).digest("hex")}`;
+    // Keyed by the input, the attempt and this process: each bounded try is its own billed call.
+    const key = `update-review:${createHash("sha256").update(`${boot}:${attempt}:${input}`).digest("hex")}`;
     const held = await d.store.tx((tx) => d.billing.reserveKeyed(tx, d.ws, { key, component: "update-review", estimateUsd: est.usd }));
     if ("kind" in held) throw new Error(held.why);
-    if (!held.fresh) throw new Error("this update was already reviewed");
-    const out = await modelCall(d.models, { ...req, maxOutput: est.maxOutput }, { stamp: async () => undefined, release: async () => undefined })(AbortSignal.timeout(120_000), key, held.id);
+    if (!held.fresh) throw new Error("this review call was already bought");
+    // The billing's own stamp and release, so a call the provider refused before it started settles at zero.
+    const out = await modelCall(d.models, { ...req, maxOutput: est.maxOutput }, { stamp: (id, gen) => d.store.tx((tx) => stampGeneration(tx, d.ws, id, gen)), release: (id) => d.store.tx((tx) => releaseUnstarted(tx, d.ws, id)) })(AbortSignal.timeout(120_000), key, held.id);
     await d.store.tx((tx) => d.billing.settleKeyed(tx, d.ws, key, out.receipt));
     const turn = Turn.parse(out.value);
     if (turn.kind !== "final") throw new Error("the reviewer's answer was not plain text");

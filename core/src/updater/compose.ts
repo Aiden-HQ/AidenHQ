@@ -15,7 +15,9 @@ export const Paths: Paths = {
 
 /** How the install is reached. `ip` of a tailscale mode is this host's tailnet address, where 443 is published. */
 export type Exposure =
-  | { mode: "local"; lan: boolean }
+  | { mode: "local"; lan: false }
+  /** The LAN variant publishes the board on this host's own LAN address as well as loopback (sign-ins there finish by paste-back). */
+  | { mode: "local"; lan: true; ip: string }
   | { mode: "public"; ip: string }
   | { mode: "tailscale"; name: string; ip: string }
   | { mode: "cloudflare"; domain: string };
@@ -66,7 +68,8 @@ function foreignService(m: CoreManifest, name: string): { service: Service; volu
 
 function caddy(m: CoreManifest, e: Exposure, paths: Paths): Service {
   const loop = (port: number) => `127.0.0.1:${port}:${port}`;
-  const ports = [e.mode === "local" && e.lan ? `${BOARD_PORT}:${BOARD_PORT}` : loop(BOARD_PORT), loop(APPS_PORT)];
+  const ports = [loop(BOARD_PORT), loop(APPS_PORT)];
+  if (e.mode === "local" && e.lan) ports.splice(1, 0, `${e.ip}:${BOARD_PORT}:${BOARD_PORT}`);
   if (e.mode === "public") ports.push("443:443");
   if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`);
   const volumes = [`${paths.opt}/Caddyfile:/etc/caddy/Caddyfile:ro`, `${paths.data}/caddy:/data`];

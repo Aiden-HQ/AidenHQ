@@ -29,7 +29,7 @@ function setup(o: { verify?: ApiDeps["verify"]; lock?: ApiDeps["lock"]; run?: ()
       await o.run?.();
       return state("good", { to: m, from: PREVIOUS, settled: true });
     },
-    check: async () => (avail = { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [] }),
+    check: async () => (avail = { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [], manifest: { release: TARGET.release } }),
     available: () => avail,
     config: async (c) => ({ revision: c.revision, state: "applied" }),
     disk: async () => ({ free: 100e9, reserve: 15e9 }),
@@ -167,4 +167,46 @@ test("foreign modules re-render only when the set changes, gateway is refused an
   expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice"]);
   expect((await a.push({ exposure: "gateway" })).detail).toContain("hosted platform");
   expect((await a.push({ exposure: "cloudflare" })).detail).toBe("cloudflare needs a domain");
+});
+
+test("a settings push waits for an update: the lock is shared, and busy leaves the revision for the next pass", async () => {
+  const busy = setup({ lock: async () => null });
+  const r = await busy.call("PUT", "/config", { revision: "r1", auto_update: true, timezone: "UTC", exposure: "local", foreign_enabled: [] });
+  expect([r.status, r.body.error]).toEqual([409, "busy"]);
+});
+
+test("module services arrive as identifiers only, and the updater refuses to claim it placed them", async () => {
+  const a = applier();
+  const named = await a.push({ module_services: [{ module: "svc", service: "echo" }] } as Partial<Config>);
+  expect(named.state).toBe("failed");
+  expect(named.detail).toContain("module services");
+  const w = setup();
+  const withImage = await w.call("PUT", "/config", { revision: "r1", auto_update: true, timezone: "UTC", exposure: "local", foreign_enabled: [], module_services: [{ module: "svc", service: "echo", image: "evil" }] });
+  expect(withImage.status).toBe(400);
+});
+
+test("a dead-man URL is a public https address", async () => {
+  const a = applier();
+  for (const url of ["http://ping.example.test/x", "https://user:pw@ping.example.test/x", "https://localhost/x", "https://10.0.0.5/x", "https://169.254.169.254/latest", "https://metadata.internal/x", "not a url"]) {
+    const r = await a.push({ deadman_url: url });
+    expect([url, r.state]).toEqual([url, "failed"]);
+  }
+  expect((await a.push({ deadman_url: "https://ping.example.test/x" })).state).toBe("applied");
+});
+
+test("a revision that fails at the exposure leaves the old settings and the old foreign set", async () => {
+  const a = applier({ verifyOk: (e) => e.mode !== "public" });
+  await a.push({ revision: "r0", auto_update: true, foreign_enabled: ["voice"] });
+  const r = await a.push({ revision: "r1", exposure: "public", auto_update: false, foreign_enabled: [] });
+  expect(r.state).toBe("failed");
+  expect(a.config.read()).toMatchObject({ revision: "r0", auto_update: true, foreign_enabled: ["voice"] });
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign ", "foreign voice"]);
+});
+
+test("an acknowledgement never overwrites an alert written meanwhile", async () => {
+  const fs = memFs([]);
+  const store = fileStore(DIR, fs);
+  await store.alert("a1", "one");
+  await Promise.all([store.ack(["a1"]), store.alert("a2", "two"), store.alert("a3", "three"), store.ack(["a2"])]);
+  expect((await store.alerts()).map((a) => `${a.id}:${a.acked === true}`).sort()).toEqual(["a1:true", "a2:true", "a3:false"]);
 });

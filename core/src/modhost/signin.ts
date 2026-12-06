@@ -395,8 +395,14 @@ export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session
     if (!b.success || !b.data.account) return json(refuse("bad_request", "disconnect takes { account }"), 400);
     return answer(await s.disconnect(c, b.data.account));
   }));
-  // The callback paths the enabled modules declare, for the updater's route check (it asks over loopback; no id or secret is listed).
-  http.route("GET", "/v1/signin/routes", async () => json({ callbacks: s.callbackPaths() }));
+  // The callback paths the enabled modules declare, for the updater route check.
+  http.route("GET", "/v1/signin/routes", async (req) => {
+    // Loopback Hosts only: the updater asks at 127.0.0.1:3121 from the host. A visitor through the front door arrives with the
+    // public name (Caddy's public sites match only those names, and the loopback sites are bound to loopback), so it learns
+    // nothing about which sign-ins this install has.
+    if (!["127.0.0.1", "localhost"].includes(new URL(req.url).hostname)) return new Response("not found", { status: 404 });
+    return json({ callbacks: s.callbackPaths() });
+  });
   // Plain text, never HTML: nothing the vendor sent is rendered as markup.
   for (const path of s.callbackPaths()) {
     http.route("GET", path, async (req) => {

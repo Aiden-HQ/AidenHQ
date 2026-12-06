@@ -16,8 +16,6 @@ export type Probe = {
   callbacks(): Promise<string[]>;
   /** Whether ufw is active, and whether it allows 443. */
   ufw(): Promise<{ active: boolean; allows443: boolean }>;
-  /** This host's LAN address (for the LAN-published 3121). */
-  lan(): Promise<string | null>;
   sleep(ms: number): Promise<void>;
   now(): number;
 };
@@ -42,6 +40,12 @@ async function callbackHop(probe: Probe, origin: string): Promise<string | null>
   return null;
 }
 
+// The board itself answers at the origin (not only the kernel's /ready): its sign-in options are a JSON document naming the login.
+async function boardHop(probe: Probe, origin: string, label: string): Promise<string | null> {
+  const r = await probe.get(`${origin}/api/sign-in`);
+  return answered(r) && r.status === 200 && r.body.includes('"login"') ? null : `${label}: the board did not answer at ${origin}`;
+}
+
 // Polls until /ready answers (a new certificate takes a while) or the wait ends; the last reply says why.
 async function waitReady(probe: Probe, url: string, ms: number): Promise<Reply> {
   const end = probe.now() + ms;
@@ -59,16 +63,18 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
   switch (e.mode) {
     case "local": {
       const open = await probe.listeners();
-      const lan = e.lan ? await probe.lan() : null;
       for (const port of [3121, 3130]) {
         const on = open.filter((l) => l.port === port).map((l) => l.addr);
-        // The LAN variant publishes 3121 on every interface; everything else stays on loopback.
-        const wide = on.filter((a) => a !== "127.0.0.1");
         if (on.length === 0) return fail(`local: nothing listens on ${port}`);
-        if (wide.length && !(port === 3121 && e.lan)) return fail(`local: ${port} is bound to ${wide[0]}, expected 127.0.0.1`);
-        if (port === 3121 && e.lan && lan && !on.some((a) => a === lan || a === "0.0.0.0" || a === "*" || a === "[::]")) return fail(`local: 3121 is not reachable on the LAN address ${lan}`);
+        // Loopback only, except the LAN variant's 3121 on the one LAN address the owner chose (never every interface).
+        const allowed = port === 3121 && e.lan ? [e.ip] : [];
+        const wide = on.filter((a) => a !== "127.0.0.1" && !allowed.includes(a));
+        if (wide.length) return fail(`local: ${port} is bound to ${wide[0]}, expected 127.0.0.1`);
+        if (port === 3121 && e.lan && !on.includes(e.ip)) return fail(`local: 3121 is not published on the LAN address ${e.ip}`);
       }
       if (!ready(await probe.get("http://127.0.0.1:3121/ready"))) return fail("local: the board did not answer on 127.0.0.1:3121");
+      const bh = await boardHop(probe, "http://127.0.0.1:3121", "local");
+      if (bh) return fail(bh);
       const cb = await callbackHop(probe, "http://localhost:3121");
       if (cb) return fail(cb);
       return { ok: true, url: "http://localhost:3121", notes: e.lan ? ["sign-ins on this address finish by paste-back"] : [] };
@@ -78,6 +84,11 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       if (ufw.active && !ufw.allows443) return fail("public: ufw is active and does not allow 443");
       const r = await waitReady(probe, `https://${e.ip}/ready`, wait);
       if (!ready(r)) return fail(answered(r) ? `public: ${e.ip}:443 answered ${r.status}` : /certificate|TLS|SSL|verify/i.test(r.error) ? `public: no certificate for ${e.ip} after ${Math.round(wait / 1000)} s (is 443 blocked upstream?)` : `public: ${e.ip}:443 not reachable from this host`);
+      const bh = await boardHop(probe, `https://${e.ip}`, "public");
+      if (bh) return fail(bh);
+      // The sign-in name has its own certificate, ordered after the IP's: it gets its own wait before a callback is judged.
+      const sr = await waitReady(probe, `https://${signinHost(e.ip)}/ready`, wait);
+      if (!ready(sr)) return fail(`public: no certificate for ${signinHost(e.ip)} after ${Math.round(wait / 1000)} s`);
       const cb = await callbackHop(probe, `https://${signinHost(e.ip)}`);
       if (cb) return fail(cb);
       return { ok: true, url: `https://${e.ip}`, notes: [] };
@@ -87,6 +98,8 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       if (!t || t.name !== e.name) return fail("tailscale: this host is not on a tailnet");
       const r = await waitReady(probe, `https://${e.name}/ready`, wait);
       if (!ready(r)) return fail(`tailscale: ${e.name} did not answer`);
+      const bh = await boardHop(probe, `https://${e.name}`, "tailscale");
+      if (bh) return fail(bh);
       const cb = await callbackHop(probe, `https://${e.name}`);
       if (cb) return fail(cb);
       return { ok: true, url: `https://${e.name}`, notes: [] };
@@ -95,6 +108,8 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       const board = `https://board.${e.domain}`;
       const r = await waitReady(probe, `${board}/ready`, wait);
       if (!ready(r)) return fail(answered(r) && (r.status === 530 || /1033|tunnel/i.test(r.body)) ? "cloudflare: tunnel not connected" : `cloudflare: board.${e.domain} did not answer`);
+      const bh = await boardHop(probe, board, "cloudflare");
+      if (bh) return fail(bh);
       const cb = await callbackHop(probe, `https://signin.${e.domain}`);
       if (cb) return fail(cb);
       return { ok: true, url: board, notes: [] };
@@ -141,23 +156,27 @@ export function hostProbe(run: (argv: string[]) => Promise<{ code: number; out: 
       const r = await this.get("http://127.0.0.1:3121/v1/signin/routes");
       if (!answered(r) || r.status !== 200) throw new Error("the kernel did not list its sign-in callbacks");
       const paths: unknown = JSON.parse(r.body).callbacks;
-      return Array.isArray(paths) ? paths.filter((p): p is string => typeof p === "string" && /^\/[a-z0-9_-]+(\/[a-z0-9_-]+)*$/.test(p)) : [];
+      // The whole list or nothing: a malformed entry fails the check instead of being skipped (a callback never tested).
+      if (!Array.isArray(paths) || paths.some((p) => typeof p !== "string" || !/^\/[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*$/.test(p))) throw new Error("the kernel's sign-in callback list is malformed");
+      return paths.map(String);
     },
     async ufw() {
       const r = await run(["ufw", "status"]);
       if (r.code !== 0 || !/^Status: active/m.test(r.out)) return ZERO;
       return { active: true, allows443: /^443(\/tcp)?\s+ALLOW/m.test(r.out) };
     },
-    async lan() {
-      const r = await run(["ip", "-4", "-j", "route", "get", "1.1.1.1"]);
-      try {
-        const src: unknown = JSON.parse(r.out)[0]?.prefsrc;
-        return typeof src === "string" ? src : null;
-      } catch {
-        return null;
-      }
-    },
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => Date.now(),
   };
+}
+
+/** This host's LAN address (the source address of its route to the internet), for the LAN variant. */
+export async function lanAddress(run: (argv: string[]) => Promise<{ code: number; out: string }>): Promise<string | null> {
+  const r = await run(["ip", "-4", "-j", "route", "get", "1.1.1.1"]);
+  try {
+    const src: unknown = JSON.parse(r.out)[0]?.prefsrc;
+    return typeof src === "string" ? src : null;
+  } catch {
+    return null;
+  }
 }

@@ -19,7 +19,7 @@ function pair(o: { applied?: Config[]; available?: Available | null; updateStart
   const fs = memFs([]);
   fs.files.set(`${DIR}/state.json`, JSON.stringify(state("good", { to: PREVIOUS, from: null, settled: true })));
   const store = fileStore(DIR, fs);
-  let avail: Available | null = o.available === undefined ? { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [] } : o.available;
+  let avail: Available | null = o.available === undefined ? { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [], manifest: { release: TARGET.release } } : o.available;
   const api = createApi({
     store,
     verify: async (release) => {
@@ -55,14 +55,15 @@ test("saving auto_update off through the revision API pushes the host config onc
   await until("the revision to settle", async () => (await w?.q("select host_state from core.revisions where id = $1", [applied[0]?.revision]))?.[0]?.host_state === "applied" || undefined);
 }, 30_000);
 
-function loop(p: ReturnType<typeof pair>, o: { auto?: boolean; now?: string; verdict?: "approve" | "reject" } = {}) {
+function loop(p: ReturnType<typeof pair>, o: { auto?: boolean; now?: string; verdict?: "approve" | "reject" } = {}, shared = new Set<string>()) {
   const told: string[] = [];
   const reviewed: UpdateTarget[] = [];
+  const seen = shared;
   const clock = { t: new Date(o.now ?? "2026-12-07T03:00:00+04:00") };
   const l = createUpdateLoop({
     client: p.client,
     review: async (t) => (reviewed.push(t), o.verdict === "reject" ? { decision: "reject", reason: "posts the vault" } : { decision: "approve", reason: "clean" }),
-    owner: { once: async (id, text) => void told.push(`${id}|${text}`) },
+    owner: { once: async (id, text) => void (told.push(`${id}|${text}`), seen.add(id)), had: async (id) => seen.has(id) },
     autoUpdate: () => o.auto ?? true,
     timezone: () => "Asia/Dubai",
     now: () => clock.t,
@@ -125,7 +126,7 @@ test("a malice verdict refuses the update, tells the owner once and is not revie
 
 test("a manual release is never run by the loop", async () => {
   const started: string[] = [];
-  const p = pair({ updateStarted: started, available: { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "manual", notes: [] } });
+  const p = pair({ updateStarted: started, available: { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "manual", notes: [], manifest: { release: TARGET.release } } });
   const x = loop(p);
   expect(await x.l.updateNow()).toContain("needs the installer");
   expect([started.length, x.reviewed.length]).toEqual([0, 0]);
@@ -136,4 +137,24 @@ test("the client reads the updater's refusal of an update it does not start", as
   const client: FullClient = p.client;
   const r = await client.update({ release: "core-2099.1.1", review: { manifest_sha256: SHA, verdict: "approved" } });
   expect(r).toEqual({ refused: "no such release" });
+});
+
+test("a refusal survives a kernel restart: the release is not reviewed, let alone installed, by a new process", async () => {
+  const started: string[] = [];
+  const p = pair({ updateStarted: started });
+  const notices = new Set<string>();
+  const first = loop(p, { verdict: "reject" }, notices);
+  await first.l.tick();
+  expect(first.told).toHaveLength(1);
+  // A new process: its in-memory refusals are gone, the owner notice is not. Even an approving reviewer is not asked.
+  const second = loop(p, { verdict: "approve" }, notices);
+  expect(await second.l.updateNow()).toContain("was refused by the review");
+  expect([second.reviewed.length, started.length]).toEqual([0, 0]);
+});
+
+test("the review is given the verified manifest", async () => {
+  const p = pair();
+  const x = loop(p);
+  await x.l.updateNow();
+  expect(x.reviewed[0]?.manifest).toEqual({ release: TARGET.release });
 });

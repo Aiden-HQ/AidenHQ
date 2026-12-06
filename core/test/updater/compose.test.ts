@@ -7,7 +7,7 @@ import { h, manifest } from "./world.ts";
 
 const exposures: Record<string, Exposure> = {
   local: { mode: "local", lan: false },
-  lan: { mode: "local", lan: true },
+  lan: { mode: "local", lan: true, ip: "192.168.1.20" },
   public: { mode: "public", ip: "203.0.113.7" },
   tailscale: { mode: "tailscale", name: "host.tailnet.ts.net", ip: "100.64.0.7" },
   cloudflare: { mode: "cloudflare", domain: "example.test" },
@@ -32,7 +32,7 @@ test("every image is pinned by digest and postgres binds no host port", () => {
 test("ports follow the exposure", () => {
   const ports = (e: Exposure) => render(e).services.caddy?.ports;
   expect(ports(exposures.local!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130"]);
-  expect(ports(exposures.lan!)).toEqual(["3121:3121", "127.0.0.1:3130:3130"]);
+  expect(ports(exposures.lan!)).toEqual(["127.0.0.1:3121:3121", "192.168.1.20:3121:3121", "127.0.0.1:3130:3130"]);
   expect(ports(exposures.public!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "443:443"]);
   expect(ports(exposures.tailscale!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "100.64.0.7:443:443"]);
   expect(ports(exposures.cloudflare!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130"]);

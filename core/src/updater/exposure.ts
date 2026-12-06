@@ -2,7 +2,8 @@
 // goes through the updater: the kernel only asks for a mode through the socket's `config` verb. The modes here are `local`,
 // `public`, `tailscale` and `cloudflare` (`gateway` runs on the hosted platform, which has no updater); the tailnet is optional,
 // and no mode depends on a hosted service.
-import { readFileSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { isIPv4 } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
 import { Paths, type Exposure } from "./compose.ts";
@@ -16,13 +17,14 @@ export const signinHost = (ip: string) => `0-signin.${dashes(ip)}.sslip.io`;
 const KERNEL = "kernel:3000";
 const CLOUDFLARE_PORT = 8080;
 
-const IPV4 = /^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/;
-const HOST = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
+// A DNS name: dot-separated labels of 1 to 63 letters, digits and inner hyphens, 253 characters at most.
+export const isHostname = (h: string) => h.length <= 253 && h.split(".").every((l) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l));
+const HOST = { test: isHostname };
 const bad = (what: string, v: string) => new Error(`${what} ${JSON.stringify(v)} is not valid`);
 
 /** The reason an address is not a public unicast IPv4 (private, carrier-grade NAT, loopback, multicast), or null. */
 export function publicIPv4Problem(ip: string): string | null {
-  if (!IPV4.test(ip) || ip.split(".").some((o) => Number(o) > 255)) return `${ip} is not an IPv4 address`;
+  if (!isIPv4(ip)) return `${ip} is not an IPv4 address`;
   const [a = 0, b = 0] = ip.split(".").map(Number);
   if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return `${ip} is a private address: the host is behind NAT`;
   if (a === 100 && b >= 64 && b <= 127) return `${ip} is a carrier-grade NAT address`;
@@ -38,8 +40,9 @@ function checked(e: Exposure): Exposure {
   }
   if (e.mode === "tailscale") {
     if (!HOST.test(e.name)) throw bad("tailnet name", e.name);
-    if (!IPV4.test(e.ip)) throw bad("tailnet address", e.ip);
+    if (!isIPv4(e.ip)) throw bad("tailnet address", e.ip);
   }
+  if (e.mode === "local" && e.lan && !isIPv4(e.ip)) throw bad("LAN address", e.ip);
   if (e.mode === "cloudflare" && !HOST.test(e.domain)) throw bad("domain", e.domain);
   return e;
 }
@@ -176,8 +179,9 @@ export function chooseDefault(f: HostFacts): Exposure["mode"] {
   return "local";
 }
 
-const Stored = z.discriminatedUnion("mode", [
-  z.object({ mode: z.literal("local"), lan: z.boolean() }),
+const Stored = z.union([
+  z.object({ mode: z.literal("local"), lan: z.literal(false) }),
+  z.object({ mode: z.literal("local"), lan: z.literal(true), ip: z.string() }),
   z.object({ mode: z.literal("public"), ip: z.string() }),
   z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string() }),
   z.object({ mode: z.literal("cloudflare"), domain: z.string() }),
@@ -213,6 +217,12 @@ export type ExposureOps = {
   vault(name: string): string | undefined;
 };
 
+const CLOUDFLARED_UID = 65532;
+// The updater is root in production; as anyone else (a test) the credentials stay with their writer.
+const asCloudflared = (path: string) => {
+  if (process.getuid?.() === 0) chownSync(path, 0, CLOUDFLARED_UID);
+};
+
 /** The Caddy config, cloudflared's, the firewall's 443 and the containers for `e`. Throws on the first failure. */
 export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void> {
   checked(e);
@@ -222,23 +232,52 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
     if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
     return r;
   };
-  writeWhole(join(paths.opt, "Caddyfile"), renderCaddy(e));
+  const dir = join(paths.opt, "cloudflared");
+  // Everything is checked before anything is written: a bad credential never leaves a copy behind.
+  let tunnel: { creds: string; id: string } | undefined;
   if (e.mode === "cloudflare") {
     const creds = ops.vault("cloudflared_credentials.json");
     if (!creds) throw new Error("cloudflare: the vault has no cloudflared_credentials.json (link the tunnel first)");
     const id = z.object({ TunnelID: z.string() }).safeParse(JSON.parse(creds));
     if (!id.success) throw new Error("cloudflare: cloudflared_credentials.json carries no TunnelID");
-    writeWhole(join(paths.opt, "cloudflared", "credentials.json"), creds, 0o644);
-    writeWhole(join(paths.opt, "cloudflared", "config.yml"), renderCloudflared(e.domain, id.data.TunnelID));
+    renderCloudflared(e.domain, id.data.TunnelID);
+    tunnel = { creds, id: id.data.TunnelID };
   }
-  // 443 only where something listens on it from outside; an inactive ufw needs nothing.
-  if (e.mode === "public") {
-    const ufw = await ops.run(["ufw", "status"]);
-    if (ufw.code === 0 && /^Status: active/m.test(ufw.out)) await ok(["ufw", "allow", "443/tcp"], "allowing 443 in ufw");
+  writeWhole(join(paths.opt, "Caddyfile"), renderCaddy(e));
+  if (e.mode === "cloudflare" && tunnel) {
+    // The credential is readable by the updater and the cloudflared runtime's group only.
+    writeWhole(join(dir, "credentials.json"), tunnel.creds, 0o640);
+    writeWhole(join(dir, "config.yml"), renderCloudflared(e.domain, tunnel.id), 0o640);
+    chmodSync(dir, 0o750);
+    for (const f of [dir, join(dir, "credentials.json"), join(dir, "config.yml")]) asCloudflared(f);
+  } else if (existsSync(dir)) {
+    // Another mode: the staged tunnel credential goes.
+    rmSync(dir, { recursive: true, force: true });
   }
+  await firewall(ops, paths, e);
   await ops.rerender(e);
   // Caddy reads its file once (admin is off): recreating it is the reload.
   await ok([...ops.compose, "up", "-d", "--force-recreate", "--remove-orphans", "caddy", ...(e.mode === "cloudflare" ? ["cloudflared"] : [])], "starting Caddy");
+}
+
+// 443 is opened in an active ufw only for public mode, and only by the updater: a marker records a rule it added, so leaving public
+// mode removes exactly that rule and never an operator's own. A host without ufw needs nothing.
+async function firewall(ops: ExposureOps, paths: Paths, e: Exposure): Promise<void> {
+  const marker = join(paths.opt, "ufw-443-added");
+  const status = await ops.run(["ufw", "status"]);
+  const active = status.code === 0 && /^Status: active/m.test(status.out);
+  if (e.mode === "public") {
+    if (!active) return;
+    if (/^443(\/tcp)?\s+ALLOW/m.test(status.out)) return;
+    const r = await ops.run(["ufw", "allow", "443/tcp"]);
+    if (r.code !== 0) throw new Error(`allowing 443 in ufw failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
+    writeWhole(marker, "443/tcp\n", 0o600);
+    return;
+  }
+  if (existsSync(marker)) {
+    if (active) await ops.run(["ufw", "delete", "allow", "443/tcp"]);
+    rmSync(marker, { force: true });
+  }
 }
 
 export type Switch = { ok: true; url: string; notes: string[] } | { ok: false; hop: string; restored: boolean };

@@ -233,6 +233,8 @@ test("the callback paths are listed for the updater's route check, and a callbac
   const { callbacks } = (await r.json()) as { callbacks: string[] };
   expect(callbacks).toContain("/callback");
   for (const path of callbacks) expect((await fetch(`${s.http.url}${path}?probe=1`)).status).toBe(400);
+  // A request that arrives under another Host (the front door's public name) is told nothing.
+  expect((await fetch(`${s.http.url}/v1/signin/routes`, { headers: { host: "board.example.test" } })).status).toBe(404);
 });
 
 test("callback state is single use", async () => {

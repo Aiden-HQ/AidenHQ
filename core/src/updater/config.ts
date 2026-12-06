@@ -2,11 +2,12 @@
 // a changed exposure goes through the verified switch (failure keeps the old mode and tells the owner once), a changed set of
 // foreign-runtime modules re-renders compose and starts or stops only those services.
 import { readFileSync } from "node:fs";
+import { isIPv4 } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Config, ConfigResult } from "./api.ts";
 import type { Exposure } from "./compose.ts";
-import { switchExposure, type exposureStore, type ExposureOps } from "./exposure.ts";
+import { publicIPv4Problem, switchExposure, type exposureStore, type ExposureOps } from "./exposure.ts";
 import { writeWhole } from "./host.ts";
 
 const Stored = z.object({
@@ -51,11 +52,32 @@ export type ApplyDeps = {
   alert(id: string, text: string): Promise<void>;
 };
 
+/** A dead-man URL is a public https address: no other scheme, no credentials, no IP literal in a private or loopback range, no
+ * `localhost`/`.internal` name. (Redirects are never followed by the ping; a name that resolves privately is the owner's own doing.) */
+export function deadmanProblem(u: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(u);
+  } catch {
+    return `${u} is not a URL`;
+  }
+  if (url.protocol !== "https:") return "the dead-man URL must be https";
+  if (url.username || url.password) return "the dead-man URL carries credentials";
+  const h = url.hostname;
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".internal") || h.endsWith(".local")) return `${h} is not a public name`;
+  if (isIPv4(h)) return publicIPv4Problem(h);
+  if (h.startsWith("[")) return "the dead-man URL names an IPv6 address";
+  return null;
+}
+
 export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> {
   return async (c) => {
     const failed = (detail: string): ConfigResult => ({ revision: c.revision, state: "failed", detail });
     const mode = typeof c.exposure === "string" ? c.exposure : "local";
     if (mode === "gateway") return failed("gateway runs on the hosted platform: it has no updater");
+    if ((c.module_services ?? []).length) return failed("module services are placed by the module host's own apply, which this updater does not run yet");
+    const dead = typeof c.deadman_url === "string" && c.deadman_url ? deadmanProblem(c.deadman_url) : null;
+    if (dead) return failed(dead);
     const cur = d.config.read();
     try {
       let next: Exposure;
@@ -65,16 +87,22 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
         return failed(e instanceof Error ? e.message : String(e));
       }
       const previous = d.exposure.read();
+      const enabled = [...c.foreign_enabled].sort();
+      const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort());
+      const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, revision: c.revision };
+      // The exposure switch is the commit point and runs last: the settings are written first and put back if it fails, so a revision
+      // that reports failed leaves neither a new route nor new settings behind.
+      if (changedForeign) await d.foreign(enabled);
+      d.config.write(stored);
       if (!sameExposure(previous, next)) {
         const r = await switchExposure(d.ops, d.verify, d.exposure, previous, next);
         if (!r.ok) {
+          d.config.write(cur);
+          if (changedForeign) await d.foreign([...cur.foreign_enabled].sort()).catch(() => undefined);
           await d.alert(`exposure:${c.revision}`, `Switching to ${next.mode} failed (${r.hop}); the board stays on ${previous.mode}${r.restored ? "" : ", and it did not come back: run the installer again to repair access"}.`);
           return failed(r.hop);
         }
       }
-      const enabled = [...c.foreign_enabled].sort();
-      if (JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort())) await d.foreign(enabled);
-      d.config.write({ auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, revision: c.revision });
       return { revision: c.revision, state: "applied" };
     } catch (e) {
       return failed(e instanceof Error ? e.message : String(e));

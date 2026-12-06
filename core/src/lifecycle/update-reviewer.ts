@@ -17,8 +17,8 @@ const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 export type UpdateReviewerDeps = {
   /** The reviewer's instructions (prompts/reviewer.md). */
   instructions: string;
-  /** One checker-model call, billed to the install; throws on a provider or billing failure. */
-  ask(instructions: string, input: string): Promise<string>;
+  /** One checker-model call, billed to the install; throws on a provider or billing failure. `attempt` (1 or 2) keys the spend, so a retry is its own call. */
+  ask(instructions: string, input: string, attempt: number): Promise<string>;
   /** The change between the two kernels as a unified diff; throws when GitHub cannot be read. */
   diff(t: UpdateTarget): Promise<string>;
 };
@@ -33,13 +33,14 @@ export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
     }
     const card = `CARD (code's own account of this action)\naction: install the AidenHQ update ${t.release} from ${t.running.release}\nrunning kernel: ${t.running.kernel}\ncandidate kernel: ${t.kernel}\nmanifest sha256: ${t.manifestSha256}\ncompare: ${t.compareUrl}\nreason: an official update, reviewed for malice only.`;
     const shown = cap(diff, DIFF_MAX);
-    const input = `${card}\n\n## The change\n\n${fence(shown, "diff")}`;
-    const quotable = squash(`${card}\n${shown}`);
+    const manifest = t.manifest ? JSON.stringify(t.manifest, null, 1) : "";
+    const input = `${card}\n\n## The release manifest (image digests, updater binaries, foreign services)\n\n${fence(cap(manifest, 20_000), "manifest")}\n\n## The change\n\n${fence(shown, "diff")}`;
+    const quotable = squash(`${card}\n${manifest}\n${shown}`);
     let failure = "";
     for (let k = 1; k <= 2; k++) {
       let text: string;
       try {
-        text = await d.ask(d.instructions, input);
+        text = await d.ask(d.instructions, input, k);
       } catch (e) {
         failure = e instanceof Error ? e.message.slice(0, 300) : String(e);
         continue;

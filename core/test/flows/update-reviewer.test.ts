@@ -39,3 +39,22 @@ test("an escalation passes through, and the diff comes from GitHub's compare API
   expect(url).toBe("https://api.github.com/repos/Aiden-HQ/AidenHQ/compare/aaaa111...bbbb222");
   await expect(githubDiff({ ...target, compareUrl: "https://evil.example/Aiden-HQ/AidenHQ/compare/a...b" }, get)).rejects.toThrow("not a GitHub compare URL");
 });
+
+test("the manifest is part of the evidence, and each bounded try is asked as its own attempt", async () => {
+  const attempts: number[] = [];
+  const inputs: string[] = [];
+  const r = createUpdateReviewer({
+    instructions: "judge",
+    ask: async (_i, input, attempt) => {
+      attempts.push(attempt);
+      inputs.push(input);
+      if (attempt === 1) throw new Error("provider timeout");
+      return JSON.stringify({ decision: "approve", reason_code: "clean", reason: "ordinary", findings: [] });
+    },
+    diff: async () => DIFF,
+  });
+  const v = await r({ ...target, manifest: { images: { aidenhq: "ghcr.io/aiden-hq/aidenhq@sha256:" + "c".repeat(64) } } });
+  expect(v.decision).toBe("approve");
+  expect(attempts).toEqual([1, 2]);
+  expect(inputs[1]).toContain("c".repeat(64));
+});

@@ -1,14 +1,14 @@
 // The updater's socket (plan p7 Task 5): HTTP over a Unix socket in a `root:10001` 0750 directory that only the kernel container mounts.
 // Five verbs and nothing else: no shell, no file reads. The kernel asks for verified releases and exposure modes; it never names a
 // path, an image or a command. An update starts only with the kernel's review of exactly the manifest the updater verified.
-import { chmodSync } from "node:fs";
+import { chmodSync, chownSync } from "node:fs";
 import { z } from "zod";
 import type { CoreManifest, UpdaterState } from "./decide.ts";
 import { runningOf, settled } from "./decide.ts";
 import { Refused } from "./manifest.ts";
 import { Busy, type Alert, type StateStore } from "./state.ts";
 
-export type Available = { release: string; kernel: string; manifest_sha256: string; upgrade: "auto" | "manual"; notes: string[] };
+export type Available = { release: string; kernel: string; manifest_sha256: string; upgrade: "auto" | "manual"; notes: string[]; /** The verified manifest itself, for the update review (an image or a foreign service can change with no kernel diff). */ manifest: Record<string, unknown> };
 /** What the owner's settings ask of the host (`HostConfig` in core/src/settings, as the kernel pushes it). */
 export const Config = z.strictObject({
   revision: z.string(),
@@ -19,7 +19,8 @@ export const Config = z.strictObject({
   board_hostname: z.unknown().optional(),
   deadman_url: z.unknown().optional(),
   foreign_enabled: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,40}$/)),
-  module_services: z.array(z.unknown()).optional(),
+  // Identifiers only: what a module service runs is never named over this socket.
+  module_services: z.array(z.strictObject({ module: z.string(), service: z.string() })).optional(),
 });
 export type Config = z.infer<typeof Config>;
 export type ConfigResult = { revision: string; state: "applied" | "failed"; detail?: string };
@@ -119,7 +120,15 @@ export function createApi(d: ApiDeps) {
   async function config(req: Request): Promise<Response> {
     const body = Config.safeParse(await req.json().catch(() => null));
     if (!body.success) return refuse(400, "bad_request", { why: body.error.issues[0]?.message ?? "unknown shape" });
-    lastConfig = await d.config(body.data);
+    // The same lock as an upgrade: a settings push never rewrites compose or Caddy while one is being rendered or started. The
+    // kernel keeps the revision pending on a busy answer and pushes again.
+    const release = await d.lock();
+    if (!release) return refuse(409, "busy", { why: "an update or another updater command is running" });
+    try {
+      lastConfig = await d.config(body.data);
+    } finally {
+      release();
+    }
     return json(lastConfig);
   }
 
@@ -152,9 +161,12 @@ export function createApi(d: ApiDeps) {
   };
 }
 
-/** Serves `fetch` on a Unix socket, group-writable only (the directory is `root:10001` 0750, so nothing else reaches it). */
-export function serveSocket(path: string, fetch: (req: Request) => Promise<Response>): { stop(): void } {
+/** Serves `fetch` on a Unix socket, group-writable only (the directory is `root:10001` 0750, so nothing else reaches it). A root
+ * updater creates the socket as root:root, so `gid` (the kernel's group) is set explicitly. The idle timeout is Bun's maximum: a
+ * route check waits up to 180 s inside one request. */
+export function serveSocket(path: string, fetch: (req: Request) => Promise<Response>, o: { gid?: number } = {}): { stop(): void } {
   const server = Bun.serve({ unix: path, fetch });
+  if (o.gid !== undefined) chownSync(path, process.getuid?.() ?? 0, o.gid);
   chmodSync(path, 0o660);
   return { stop: () => void server.stop(true) };
 }

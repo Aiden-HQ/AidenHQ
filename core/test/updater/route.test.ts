@@ -2,20 +2,20 @@ import { expect, test } from "bun:test";
 import { verifyRoute, type Exposure, type Probe, type Reply } from "../../src/updater/index.ts";
 
 const READY: Reply = { status: 200, body: "aidenhq-ready core-2026.12.20" };
-type World = { replies: Record<string, Reply>; listeners: { addr: string; port: number }[]; tailnet: { name: string; ip: string } | null; callbacks: string[]; ufw: { active: boolean; allows443: boolean }; lan: string | null };
+const BOARD: Reply = { status: 200, body: '{"login":"password","issuer":null}' };
+type World = { replies: Record<string, Reply>; listeners: { addr: string; port: number }[]; tailnet: { name: string; ip: string } | null; callbacks: string[]; ufw: { active: boolean; allows443: boolean } };
 
 function probe(over: Partial<World> = {}): Probe & { asked: string[]; clock: { t: number } } {
-  const w: World = { replies: {}, listeners: [{ addr: "127.0.0.1", port: 3121 }, { addr: "127.0.0.1", port: 3130 }], tailnet: null, callbacks: ["/google/callback", "/callback"], ufw: { active: false, allows443: false }, lan: "192.168.1.20", ...over };
+  const w: World = { replies: {}, listeners: [{ addr: "127.0.0.1", port: 3121 }, { addr: "127.0.0.1", port: 3130 }], tailnet: null, callbacks: ["/google/callback", "/callback"], ufw: { active: false, allows443: false }, ...over };
   const asked: string[] = [];
   const clock = { t: 0 };
   return {
     asked, clock,
-    get: async (url) => (asked.push(url), w.replies[url] ?? (url.includes("?probe=1") ? { status: 400, body: "Sign-in failed" } : { error: "connect ECONNREFUSED" })),
+    get: async (url) => (asked.push(url), w.replies[url] ?? (url.endsWith("/api/sign-in") ? BOARD : url.includes("?probe=1") ? { status: 400, body: "Sign-in failed" } : { error: "connect ECONNREFUSED" })),
     listeners: async () => w.listeners,
     tailnet: async () => w.tailnet,
     callbacks: async () => w.callbacks,
     ufw: async () => w.ufw,
-    lan: async () => w.lan,
     sleep: async (ms) => void (clock.t += ms),
     now: () => clock.t,
   };
@@ -39,19 +39,23 @@ test("route table: local", async () => {
   expect(await hop(local, probe())).toBe("local: the board did not answer on 127.0.0.1:3121");
 });
 
-test("route table: LAN-published 3121 says sign-ins finish by paste-back", async () => {
-  const lan: Exposure = { mode: "local", lan: true };
-  const p = probe({ listeners: [{ addr: "0.0.0.0", port: 3121 }, { addr: "127.0.0.1", port: 3130 }], replies: { "http://127.0.0.1:3121/ready": READY } });
-  expect(await verifyRoute(lan, p)).toEqual({ ok: true, url: "http://localhost:3121", notes: ["sign-ins on this address finish by paste-back"] });
-  expect(await hop(lan, probe({ listeners: [{ addr: "127.0.0.1", port: 3121 }, { addr: "127.0.0.1", port: 3130 }], replies: { "http://127.0.0.1:3121/ready": READY } }))).toBe("local: 3121 is not reachable on the LAN address 192.168.1.20");
+test("route table: LAN-published 3121 says sign-ins finish by paste-back, and never accepts every interface", async () => {
+  const lan: Exposure = { mode: "local", lan: true, ip: "192.168.1.20" };
+  const replies = { "http://127.0.0.1:3121/ready": READY };
+  const bound = (addrs: string[]) => [...addrs.map((addr) => ({ addr, port: 3121 })), { addr: "127.0.0.1", port: 3130 }];
+  expect(await verifyRoute(lan, probe({ listeners: bound(["127.0.0.1", "192.168.1.20"]), replies }))).toEqual({ ok: true, url: "http://localhost:3121", notes: ["sign-ins on this address finish by paste-back"] });
+  expect(await hop(lan, probe({ listeners: bound(["127.0.0.1"]), replies }))).toBe("local: 3121 is not published on the LAN address 192.168.1.20");
+  expect(await hop(lan, probe({ listeners: bound(["127.0.0.1", "0.0.0.0"]), replies }))).toBe("local: 3121 is bound to 0.0.0.0, expected 127.0.0.1");
+  expect(await hop(lan, probe({ listeners: bound(["127.0.0.1", "192.168.1.20", "203.0.113.9"]), replies }))).toBe("local: 3121 is bound to 203.0.113.9, expected 127.0.0.1");
 });
 
 test("route table: public", async () => {
-  const replies = { "https://203.0.113.7/ready": READY };
+  const replies = { "https://203.0.113.7/ready": READY, "https://0-signin.203-0-113-7.sslip.io/ready": READY };
   expect(await verifyRoute(pub, probe({ replies }))).toEqual({ ok: true, url: "https://203.0.113.7", notes: [] });
   const p = probe({ replies });
   await verifyRoute(pub, p);
   expect(p.asked).toContain("https://0-signin.203-0-113-7.sslip.io/google/callback?probe=1");
+  expect(await hop(pub, probe({ replies: { ...replies, "https://0-signin.203-0-113-7.sslip.io/ready": { error: "unable to verify the first certificate" } } }))).toBe("public: no certificate for 0-signin.203-0-113-7.sslip.io after 15 s");
   expect(await hop(pub, probe({ replies: { "https://203.0.113.7/ready": { error: "unable to verify the first certificate" } } }))).toBe("public: no certificate for 203.0.113.7 after 15 s (is 443 blocked upstream?)");
   expect(await hop(pub, probe())).toBe("public: 203.0.113.7:443 not reachable from this host");
   expect(await hop(pub, probe({ replies, ufw: { active: true, allows443: false } }))).toBe("public: ufw is active and does not allow 443");
@@ -59,9 +63,9 @@ test("route table: public", async () => {
   const slow = probe();
   let tries = 0;
   const get = slow.get;
-  slow.get = async (url) => (url.endsWith("/ready") && ++tries < 3 ? { error: "unable to verify the first certificate" } : url === "https://203.0.113.7/ready" ? READY : get(url));
+  slow.get = async (url) => (url.endsWith("/ready") && ++tries < 3 ? { error: "unable to verify the first certificate" } : url === "https://203.0.113.7/ready" || url === "https://0-signin.203-0-113-7.sslip.io/ready" ? READY : get(url));
   expect((await verifyRoute(pub, slow, { waitMs: 60_000 })).ok).toBe(true);
-  expect(tries).toBe(3);
+  expect(tries).toBe(4);
 });
 
 test("route table: tailscale", async () => {
@@ -83,6 +87,11 @@ test("a callback that wants a session, or is not served, fails the route naming 
   expect(await hop(local, probe({ replies: { ...base, "http://localhost:3121/google/callback?probe=1": { status: 401, body: "" } } }))).toBe("sign-in callback http://localhost:3121 requires a session");
   expect(await hop(local, probe({ replies: { ...base, "http://localhost:3121/callback?probe=1": { status: 404, body: "" } } }))).toBe("sign-in callback http://localhost:3121/callback is not served");
   expect(await hop(local, probe({ replies: { ...base, "http://localhost:3121/callback?probe=1": { status: 200, body: "" } } }))).toBe("sign-in callback http://localhost:3121/callback answered 200, expected 400");
+});
+
+test("a kernel whose board is not mounted (404 at /api/sign-in) is not a route", async () => {
+  const p = probe({ replies: { "http://127.0.0.1:3121/ready": READY, "http://127.0.0.1:3121/api/sign-in": { status: 404, body: "not found" } } });
+  expect(await hop(local, p)).toBe("local: the board did not answer at http://127.0.0.1:3121");
 });
 
 test("an unready kernel (held, 503) is not a route", async () => {

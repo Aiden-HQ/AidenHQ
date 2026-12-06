@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyExposure, chooseDefault, exposureStore, Paths, publicIPv4Problem, renderCaddy, renderCloudflared, switchExposure, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
@@ -47,7 +47,7 @@ test("tailscale serves the tailnet name", () => {
 });
 
 test("a value that is not an address or a name never reaches a config file", () => {
-  for (const e of [{ mode: "public", ip: "10.0.0.5" }, { mode: "public", ip: "1.2.3.4\n}" }, { mode: "tailscale", name: "x y", ip: "100.64.0.1" }, { mode: "cloudflare", domain: "a.test {" }] as Exposure[]) {
+  for (const e of [{ mode: "public", ip: "10.0.0.5" }, { mode: "public", ip: "1.2.3.4\n}" }, { mode: "tailscale", name: "x y", ip: "100.64.0.1" }, { mode: "tailscale", name: "h.ts.net", ip: "300.1.1.1" }, { mode: "cloudflare", domain: "a.test {" }, { mode: "cloudflare", domain: "a..test" }, { mode: "cloudflare", domain: "-a.test" }, { mode: "local", lan: true, ip: "not-an-ip" }] as Exposure[]) {
     expect(() => renderCaddy(e)).toThrow();
   }
   expect(publicIPv4Problem("100.64.1.1")).toContain("carrier-grade");
@@ -85,14 +85,37 @@ function world(o: { ufw?: string; failUp?: (e: Exposure) => boolean; vault?: Rec
   return { opt, calls, ops };
 }
 
-test("applying public writes the Caddyfile, opens 443 in an active ufw, rerenders and recreates Caddy", async () => {
-  const w = world({ ufw: "Status: active\n443/tcp ALLOW Anywhere" });
+test("applying public writes the Caddyfile, opens 443 in an active ufw only if it is closed, and rerenders and recreates Caddy", async () => {
+  const w = world({ ufw: "Status: active\n22/tcp ALLOW Anywhere" });
   await applyExposure(w.ops, modes.public!);
   expect(readFileSync(join(w.opt, "Caddyfile"), "utf8")).toContain("https://203.0.113.7");
   expect(w.calls).toEqual(["ufw status", "ufw allow 443/tcp", "rerender public", "docker compose up -d --force-recreate --remove-orphans caddy"]);
+  expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(true);
+  // The operator's own 443 rule is left alone, and an inactive ufw needs nothing.
+  const theirs = world({ ufw: "Status: active\n443/tcp ALLOW Anywhere" });
+  await applyExposure(theirs.ops, modes.public!);
+  expect(theirs.calls).not.toContain("ufw allow 443/tcp");
   const idle = world();
   await applyExposure(idle.ops, modes.public!);
   expect(idle.calls).not.toContain("ufw allow 443/tcp");
+});
+
+test("leaving public removes the rule the updater added, and only that one", async () => {
+  const w = world({ ufw: "Status: active\n22/tcp ALLOW Anywhere" });
+  await applyExposure(w.ops, modes.public!);
+  await applyExposure(w.ops, modes.local!);
+  expect(w.calls).toContain("ufw delete allow 443/tcp");
+  expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(false);
+  const theirs = world({ ufw: "Status: active\n443/tcp ALLOW Anywhere" });
+  await applyExposure(theirs.ops, modes.public!);
+  await applyExposure(theirs.ops, modes.local!);
+  expect(theirs.calls).not.toContain("ufw delete allow 443/tcp");
+});
+
+test("a host with no ufw and no tailscale reads as inactive, not as a crash", async () => {
+  const { exec } = await import("../../src/updater/index.ts");
+  const r = await exec(["/nonexistent/aidenhq-test-binary"]);
+  expect(r.code).toBe(127);
 });
 
 test("applying cloudflare reads the credentials from the vault by name and starts cloudflared", async () => {
@@ -103,6 +126,14 @@ test("applying cloudflare reads the credentials from the vault by name and start
   expect(readFileSync(join(w.opt, "cloudflared", "config.yml"), "utf8")).toContain("tunnel: 123e4567-e89b-12d3-a456-426614174000");
   expect(existsSync(join(w.opt, "cloudflared", "credentials.json"))).toBe(true);
   expect(w.calls.at(-1)).toContain("caddy cloudflared");
+  // The staged credential is private to the updater and the cloudflared group, and goes when another mode takes over.
+  expect(statSync(join(w.opt, "cloudflared", "credentials.json")).mode & 0o777).toBe(0o640);
+  await applyExposure(w.ops, modes.local!);
+  expect(existsSync(join(w.opt, "cloudflared"))).toBe(false);
+  // A credential with no tunnel id is refused before anything is written.
+  const bad = world({ vault: { "cloudflared_credentials.json": JSON.stringify({ TunnelSecret: "s" }) } });
+  await expect(applyExposure(bad.ops, modes.cloudflare!)).rejects.toThrow("no TunnelID");
+  expect(existsSync(join(bad.opt, "cloudflared"))).toBe(false);
 });
 
 test("a failed switch puts the previous mode back, verifies it, and stores nothing new", async () => {
