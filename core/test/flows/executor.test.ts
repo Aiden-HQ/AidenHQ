@@ -27,6 +27,7 @@ const str = { type: "string" };
 const TOOLS: FakeTool[] = [
   { name: "search", inputSchema: obj({ query: str }), annotations: { readOnlyHint: true } },
   { name: "send_message", description: "Send a message to a chat.", inputSchema: obj({ chat: str, message: str }) },
+  { name: "comment", inputSchema: obj({ page: str, body: obj({ format: str, value: str }) }) },
   { name: "telegram_forward", inputSchema: obj({ chat: str }) },
   { name: "delete_message", inputSchema: obj({ id: str }) },
   { name: "purge_owner", inputSchema: obj({ folder: str }) },
@@ -48,11 +49,12 @@ connections:
     no_effect: [{ error: "^no such chat", doc: "https://vendor.test/docs/errors" }]
     tools:
       read: [search]
-      write: [send_message, telegram_forward]
+      write: [send_message, comment, telegram_forward]
       destructive: [delete_message, purge_owner, purge_none]
       review: { purge_owner: owner, purge_none: none }
     sends:
       send_message: { signs: message }
+      comment: { signs: body.value }
       telegram_forward: { refuse: "a native forward sends someone else's words without the agent's signature" }
       delete_message: { none: "deletes one message; it carries no text" }
       purge_owner: { none: "purges a folder; it carries no text" }
@@ -122,7 +124,7 @@ async function setup(o: { review?: ReviewHook; credential?: boolean; sse?: boole
   const agent = await w.agent("mailer");
   const grant = (connection: string, tools: string[]) =>
     w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, $3, unnest($4::text[]) on conflict do nothing", [w.ws, agent, connection, tools]);
-  await grant("exmail", ["search", "send_message", "telegram_forward", "delete_message", "purge_owner", "purge_none"]);
+  await grant("exmail", ["search", "send_message", "comment", "telegram_forward", "delete_message", "purge_owner", "purge_none"]);
   await grant("exnotes", ["search"]);
   return { w, v: vendor, agent, grant };
 }
@@ -144,6 +146,15 @@ test("signed send reaches the vendor exactly once", async () => {
   expect(v.calls).toEqual([{ name: "send_message", arguments: { chat: "c1", message: `hello\n\n${SIGNATURE}` }, session: expect.any(String), authorization: "Bearer vendor-token" }]);
   const [row] = await writesOf(w, task);
   expect(row).toMatchObject({ state: "delivered", signed: { field: "message", signature: SIGNATURE } });
+}, 30_000);
+
+test("a signed field inside an object argument is signed there, and the rest of the object is kept", async () => {
+  const { w, v, agent } = await setup();
+  const { result, task } = await call(w, agent, { connection: "exmail", tool: "comment", args: { page: "p1", body: { format: "markdown", value: "looks good" } } });
+  expect(result).toMatchObject({ kind: "ok" });
+  expect(v.calls.map((c) => c.arguments)).toEqual([{ page: "p1", body: { format: "markdown", value: `looks good\n\n${SIGNATURE}` } }]);
+  const [row] = await writesOf(w, task);
+  expect(row).toMatchObject({ state: "delivered", signed: { field: "body.value", signature: SIGNATURE } });
 }, 30_000);
 
 test("a payload altered after intent is never sent", async () => {

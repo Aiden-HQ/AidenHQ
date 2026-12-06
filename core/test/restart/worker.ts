@@ -138,8 +138,9 @@ const scripts: Record<string, AttemptBody> = {
         Bun.sleepSync(env.BLOCK_MS);
       }
       if (env.ASYNC_MS) {
-        for (let t = 0; t < env.ASYNC_MS; t += 1000) {
-          await Bun.sleep(1000);
+        // A heartbeat several times per lease, so a loaded machine's late timer never lets the claim lapse.
+        for (let t = 0; t < env.ASYNC_MS; t += 250) {
+          await Bun.sleep(250);
           await a.heartbeat();
         }
       }

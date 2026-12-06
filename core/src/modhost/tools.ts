@@ -1,6 +1,6 @@
 import { toolsOf, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { inputValidator, refuse, toolUnavailable, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { inputValidator, refuse, TOOL_RESULT_MAX, toolUnavailable, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
 import type { CredentialStore } from "./credentials.ts";
@@ -74,6 +74,23 @@ function argsError(schema: unknown, args: unknown): string | undefined {
   return r.success ? undefined : r.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ");
 }
 
+// The schema of a signed field's path (`body.value`: the `value` property of `body`'s object schema), following a local
+// `$ref` on the way. A path through an `anyOf` reads as drift, which holds the tool off visibly.
+function schemaAt(schema: unknown, field: string): unknown {
+  const deref = (s: unknown): unknown => {
+    if (!isMap(s) || typeof s.$ref !== "string" || !s.$ref.startsWith("#/")) return s;
+    let at: unknown = schema;
+    for (const seg of s.$ref.slice(2).split("/")) at = isMap(at) ? at[seg.replace(/~1/g, "/").replace(/~0/g, "~")] : undefined;
+    return at;
+  };
+  let at = schema;
+  for (const key of field.split(".")) {
+    const obj = deref(at);
+    at = isMap(obj) && isMap(obj.properties) ? obj.properties[key] : undefined;
+  }
+  return at;
+}
+
 // Whether a schema takes text: `type: string` (alone or in a list), a string branch of `anyOf`/`oneOf`, or a local
 // `$ref` to one.
 function takesText(field: unknown, root: unknown, depth = 0): boolean {
@@ -100,8 +117,7 @@ function drift(c: Connection, t: { tool: string; access: string; signs: string |
   const sticky = t.access === "read" && c.read_hint === "trust" && (before?.annotations?.readOnlyHint === true || Boolean(held?.includes(READS)));
   if (!up) return sticky ? `tool ${t.tool} is gone upstream, and must say again that it ${READS}` : `tool ${t.tool} is gone upstream`;
   if (t.signs) {
-    const props = isMap(up.inputSchema) && isMap(up.inputSchema.properties) ? up.inputSchema.properties : {};
-    if (!takesText(props[t.signs], up.inputSchema)) return `tool ${t.tool} signs ${t.signs}, which upstream no longer takes as text`;
+    if (!takesText(schemaAt(up.inputSchema, t.signs), up.inputSchema)) return `tool ${t.tool} signs ${t.signs}, which upstream no longer takes as text`;
   }
   if (t.access === "read" && c.read_hint === "trust") {
     const hint = up.annotations?.readOnlyHint;
@@ -178,8 +194,45 @@ export function createToolHost(d: Deps): ToolHost {
     return { args, ...(account ? { account } : {}) };
   };
 
-  // The transport call, then the module's `hook:result`, then the cap.
+  // A `sweep` read with no account named runs once per connected account, each invocation bound to that account's
+  // credential by the kernel, under one shared deadline; every account answers in the merged result, a failure as its
+  // labelled error. A tool refused for every account (not offered, not connected) is that refusal.
   const readIn = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds): Promise<ToolResult> => {
+    const o = owner(c.connection);
+    const named = isMap(c.args) && c.args.account !== undefined;
+    if (!o || named || o.c.accounts !== "many" || !o.c.tools.sweep?.includes(c.tool)) return readOne(ref, c, b);
+    // A vendor tool whose own `account` is not the kernel's selector could not be pointed at each account.
+    if (o.c.transport.kind === "mcp") {
+      const { rows } = await d.store.pool.query("select input_schema from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, c.connection, c.tool]);
+      if (!isSelector(rows[0]?.input_schema)) return readOne(ref, c, b);
+    }
+    const accounts = await d.creds.accounts(c.connection).catch(() => []);
+    if (accounts.length < 2) return readOne(ref, c, b);
+    const end = new AbortController();
+    const shared: Bounds = b ?? { deadline: Date.now() + d.timeoutOf(c.connection), signal: end.signal };
+    const args = isMap(c.args) ? c.args : {};
+    const each = await Promise.all(accounts.map(async ({ account }) => ({ account, r: await readOne(ref, { ...c, args: { ...args, account } }, shared) })));
+    const first = each[0]?.r;
+    if (first?.kind === "refused" && each.every((e) => e.r.kind === "refused" && e.r.code === first.code)) return first;
+    // No account answering is a failure, so a check reading the sweep never takes all-failed as healthy.
+    if (each.every((e) => e.r.kind !== "ok")) return { kind: "failed", error: each.map(({ account, r }) => `${account}: ${r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : "unknown"}`).join("; ") };
+    const rows = each.map(({ account, r }) => (r.kind === "ok" ? { account, result: r.result } : { account, error: r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : "the answer is unknown" }));
+    // Every account keeps its label and a way to continue: past the model's share, an account's answer is replaced by how
+    // to read it alone, never cut off with the accounts after it.
+    const share = Math.floor(TOOL_RESULT_MAX / rows.length) - 200;
+    // Measured as the model reads it: serialized, escapes included.
+    const len = (v: unknown) => JSON.stringify(v ?? null).length;
+    const fit = (x: (typeof rows)[number]) => {
+      // An escape is at most 6 characters, so an eighth of the share always fits once serialized.
+      if (!("result" in x)) return len(x) > share ? { account: x.account, error: `${x.error.slice(0, Math.max(0, Math.floor(share / 8)))} [cut]` } : x;
+      return len(x) > share ? { account: x.account, more: `this account's answer is ${len(x.result)} characters, more than fits beside the others: call again with account "${x.account}" to read it` } : x;
+    };
+    const fitted = len({ accounts: rows }) <= TOOL_RESULT_MAX ? rows : rows.map(fit);
+    return { kind: "ok", result: capped({ accounts: fitted }, c) };
+  };
+
+  // The transport call, then the module's `hook:result`, then the cap.
+  const readOne = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds): Promise<ToolResult> => {
     if (ref && ref.ws !== d.ws) return refuse("other_workspace", "this module host serves another workspace");
     const p = await prepareIn(ref, { ...c, ws: d.ws }, b);
     if ("kind" in p) return p;

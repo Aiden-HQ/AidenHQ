@@ -5,7 +5,7 @@ import { createHash, createPublicKey, sign, timingSafeEqual, verify, type KeyObj
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { argsDigest } from "./json.ts";
-import { endsSigned } from "./signature.ts";
+import { endsSigned, fieldAt } from "./signature.ts";
 
 export { argsDigest, canonicalJson, writeDigest } from "./json.ts";
 
@@ -91,7 +91,7 @@ export function verifySend(pub: KeyObject, call: { tool: string; args: unknown; 
   })();
   if (digest !== a.digest) return { ok: false, why: "altered" };
   if (o.signs !== undefined && !a.owner) {
-    const signed: unknown = call.args !== null && typeof call.args === "object" ? Object.getOwnPropertyDescriptor(call.args, o.signs)?.value : undefined;
+    const signed = fieldAt(call.args, o.signs);
     if (typeof signed !== "string" || !a.signature.trim() || !endsSigned(a.signature, signed)) return { ok: false, why: "no_agent_signature" };
   }
   return { ok: true, workspace: a.workspace, effectKey: a.effectKey, writeId: a.writeId };

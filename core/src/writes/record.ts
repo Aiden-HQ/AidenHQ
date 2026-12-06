@@ -6,6 +6,7 @@ import { append } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
+import { fieldAt, withField } from "@aidenhq/core-sdk";
 import { writeStep, type WriteEvent, type WriteState } from "./decide.ts";
 import { agentSignature, signText, SYSTEM_SIGNER } from "./signature.ts";
 import { defaultPorts, type Executor, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
@@ -183,9 +184,11 @@ const recordOf = (w: WriteRow): WriteRecord => ({
 function signed(args: unknown, field: string | null, template: string, agent: string): { kind: "signed"; args: unknown; signed: Signed | null } | Refusal {
   if (!field) return { kind: "signed", args, signed: null };
   if (args === null || typeof args !== "object" || Array.isArray(args)) return refuse("bad_args", `the tool signs ${field}: pass an object`);
-  const text: unknown = Object.getOwnPropertyDescriptor(args, field)?.value;
+  // A write that leaves the signed field out sends nothing in it, so there is nothing to sign; one that sets it signs it.
+  if (fieldAt(args, field) === undefined) return { kind: "signed", args, signed: null };
+  const text = fieldAt(args, field);
   if (typeof text !== "string" || !text.trim()) return refuse("bad_args", `${field} is empty: write the message`);
-  return { kind: "signed", args: { ...args, [field]: signText(template, agent, text) }, signed: { field, signature: agentSignature(template, agent) } };
+  return { kind: "signed", args: withField({ ...args }, field, signText(template, agent, text)), signed: { field, signature: agentSignature(template, agent) } };
 }
 
 function actorOf(o: Owner): Actor {
@@ -718,7 +721,7 @@ export function createWrites(d: WriteDeps) {
     tx: Tx,
     ws: WorkspaceId,
     id: string,
-    b: { digest: string; decision: "approve" | "reject"; by: Decider; via: "board" | "telegram" | "device"; reason?: string },
+    b: { digest: string; decision: "approve" | "reject"; by: Decider; via: "board" | "mcp" | "telegram" | "device"; reason?: string },
   ): Promise<{ id: string; state: "approved" | "rejected" } | Refusal> {
     const user = await ownerOf(tx, ws, b.by);
     if (!user) return refuse("not_owner", "only the owner or the owner's paired device decides");
