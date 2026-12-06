@@ -96,9 +96,12 @@ function takesText(field: unknown, root: unknown, depth = 0): boolean {
 
 // Why a declared tool is held off against the upstream list, if it is. `before`: the tool as last listed, so a read
 // hint the vendor withdraws counts (MCP reads an absent hint as "may write").
-const HINT = "no longer says it only reads";
+// Every drift about the read-only hint says "only reads", so a withdrawn hint is remembered through the tool going
+// missing and coming back.
+const READS = "only reads";
 function drift(c: Connection, t: { tool: string; access: string; signs: string | null }, up: Listed | undefined, before: Listed | undefined, held: string | null): string | undefined {
-  if (!up) return `tool ${t.tool} is gone upstream`;
+  const sticky = t.access === "read" && c.read_hint === "trust" && (before?.annotations?.readOnlyHint === true || Boolean(held?.includes(READS)));
+  if (!up) return sticky ? `tool ${t.tool} is gone upstream, and must say again that it ${READS}` : `tool ${t.tool} is gone upstream`;
   if (t.signs) {
     const props = isMap(up.inputSchema) && isMap(up.inputSchema.properties) ? up.inputSchema.properties : {};
     if (!takesText(props[t.signs], up.inputSchema)) return `tool ${t.tool} signs ${t.signs}, which upstream no longer takes as text`;
@@ -106,8 +109,7 @@ function drift(c: Connection, t: { tool: string; access: string; signs: string |
   if (t.access === "read" && c.read_hint === "trust") {
     const hint = up.annotations?.readOnlyHint;
     // A withdrawn hint holds until the vendor says read-only again.
-    const withdrawn = before?.annotations?.readOnlyHint === true || Boolean(held?.includes(HINT));
-    if (hint === false || (hint !== true && withdrawn)) return `tool ${t.tool} is tagged read but upstream ${HINT}`;
+    if (hint === false || (hint !== true && sticky)) return `tool ${t.tool} is tagged read but upstream no longer says it ${READS}`;
   }
   return undefined;
 }
@@ -146,6 +148,7 @@ export function createToolHost(d: Deps): ToolHost {
     let args = c.args;
     let account: string | undefined;
     const selects = o.c.transport.kind !== "mcp" || isSelector(row.input_schema);
+    if (o.c.accounts === "many" && selects && isMap(args) && args.account !== undefined && typeof args.account !== "string") return refuse("bad_args", "account: name the connected account as text");
     if (o.c.accounts === "many" && selects && isMap(args) && typeof args.account === "string") {
       account = args.account;
       const credentialed = o.c.transport.kind === "mcp" || o.c.transport.kind === "http";

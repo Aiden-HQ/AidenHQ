@@ -140,14 +140,31 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       // One deadline for the whole call: opening a session, the request and a read's one retry share it.
       const deadline = Date.now() + Math.max(1, o.timeoutMs ?? target.timeoutMs);
       const t = () => ({ ...target, timeoutMs: Math.max(1, deadline - Date.now()) });
+      // Waits for `p` only until this call's deadline or end; undefined when the call ends first.
+      const bounded = async <T>(p: Promise<T>): Promise<T | undefined> => {
+        if (o.signal?.aborted || Date.now() >= deadline) return undefined;
+        let stop: () => void = () => undefined;
+        const ended = new Promise<undefined>((resolve) => (stop = () => resolve(undefined)));
+        const timer = setTimeout(stop, Math.max(1, deadline - Date.now()));
+        o.signal?.addEventListener("abort", stop, { once: true });
+        try {
+          return await Promise.race([p, ended]);
+        } finally {
+          clearTimeout(timer);
+          o.signal?.removeEventListener("abort", stop);
+        }
+      };
       let auth: Record<string, string> = {};
       if (target.credential) {
         // A credential goes only over https (tests' net policy may allow plain http).
         if (new URL(target.url).protocol !== "https:" && !d.net.allowHttp) return { kind: "not_sent", why: `${connection}'s server is not https, so its credential is not sent` };
-        const h = await d.credentials.headers({ connection, account }).catch((err: unknown) => {
-          console.error(`modhost: the credential of ${connection} could not be had`, err);
-          return undefined;
-        });
+        // The lookup (a refresh, perhaps) is held to the call's deadline and end like the exchange itself.
+        const h = await bounded(
+          d.credentials.headers({ connection, account }).catch((err: unknown) => {
+            console.error(`modhost: the credential of ${connection} could not be had`, err);
+            return undefined;
+          }),
+        );
         if (!h) return { kind: "not_sent", why: `${connection} has no credential for account ${account}: connect it in Settings → Connections` };
         auth = h;
       }
@@ -165,19 +182,8 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
           });
         }
         // A session other calls share is waited for only until this call's own deadline or end.
-        let stop: (why: string) => void = () => undefined;
-        const ended = new Promise<{ why: string }>((resolve) => (stop = (why) => resolve({ why })));
-        const timer = setTimeout(() => stop("the call ran past its deadline while opening a session"), Math.max(1, deadline - Date.now()));
-        const onAbort = () => stop("the call ended");
-        o.signal?.addEventListener("abort", onAbort, { once: true });
-        try {
-          return await Promise.race([s, ended]);
-        } catch (err) {
-          return { why: err instanceof Error ? err.message : String(err) };
-        } finally {
-          clearTimeout(timer);
-          o.signal?.removeEventListener("abort", onAbort);
-        }
+        const got = await bounded(s.then((v): Session | { why: string } => v, (err: unknown) => ({ why: err instanceof Error ? err.message : String(err) })));
+        return got ?? { why: "the call ended while its session was opening" };
       };
       const once = async (): Promise<Posted | { kind: "session_ended" }> => {
         const s = await session();
@@ -186,8 +192,11 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         const r = await post(t(), auth, s, { id: next++, method, params }, o.signal);
         // A dead session, or a request that may have died with one, starts a new session next time.
         const ended = r.kind === "answer" && r.status === 404 && s.id !== undefined;
-        if (ended || r.kind === "lost") sessions.delete(key);
-        return ended ? { kind: "session_ended" } : r;
+        // A 2xx that closed without the reply is a lost request, which a read may ask again.
+        const unanswered = r.kind === "answer" && r.status >= 200 && r.status <= 299 && !r.rpc;
+        if (ended || unanswered || r.kind === "lost") sessions.delete(key);
+        if (ended) return { kind: "session_ended" };
+        return unanswered ? { kind: "lost", why: "the server answered without a reply to the request" } : r;
       };
       let r = await once();
       // A read is asked again once on a new session. A write never is: it may already have acted.
