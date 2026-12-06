@@ -6,7 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix, relative } from "node:path";
 import { z } from "zod";
-import { MarketplacePin, type WorkspaceId } from "../kinds/index.ts";
+import { MarketplacePin, PIN_URL, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { PinnedDir } from "./registry.ts";
 
@@ -75,7 +75,7 @@ function remoteOf(src: unknown, where: string, sha?: unknown): Where {
   if (!SHA.test(at)) throw new Error(`${where}: a remote source needs a 40-character sha (a ref alone is refused)`);
   const url = (u: unknown) => {
     const s = typeof u === "string" ? u : "";
-    if (!/^https:\/\/[\w.-]+(:\d+)?\/[\w./~-]+$/.test(s) && !/^\/[\w./-]+$/.test(s)) throw new Error(`${where}: url must be https://… or an absolute local path`);
+    if (!PIN_URL.test(s)) throw new Error(`${where}: url must be https://… or an absolute local path`);
     return s;
   };
   if (src.source === "github") {
@@ -411,13 +411,13 @@ export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: stri
       // Exactly the repository, folder and commit the owner approved, never where the marketplace lists the module now.
       let dir = thirdPartyDir(o.root, name, { url: s.url, path: s.path, sha: s.sha });
       if (!existsSync(dir)) {
-        // The marketplace only says whether that repository is the owner's own (its credentials and local paths).
+        // The marketplace only says whether that repository is the owner's own (its credentials and local paths); without
+        // it, the pin recovers as any public source does.
         const m = o.marketplaces.find((x) => x.name === s.marketplace);
-        if (!m) return { refused: `${name}: no marketplace ${s.marketplace}` };
         let w: Where;
         try {
           const path = s.path === "" ? "" : relPath(s.path, name);
-          w = m.at.owned && s.url === m.at.url ? { url: s.url, path, sha: s.sha, owned: true } : { ...sourceOf({ source: "url", url: s.url, sha: s.sha }, name), path };
+          w = m?.at.owned && s.url === m.at.url ? { url: s.url, path, sha: s.sha, owned: true } : { ...sourceOf({ source: "url", url: s.url, sha: s.sha }, name), path };
         } catch (e) {
           return { refused: message(e) };
         }

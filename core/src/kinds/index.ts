@@ -88,5 +88,13 @@ export function placement(spec: Pick<ModuleServiceSpec, "tier">, host: { runsc: 
 
 // A third-party module's pin: the repository and folder its marketplace resolved at install, approved with the sha, so
 // a later fetch never asks the marketplace again.
-export const MarketplacePin = z.strictObject({ marketplace: z.string().min(1).max(200), url: z.string().min(1).max(300), path: z.string().max(300), sha: z.string().regex(/^[0-9a-f]{40}$/) });
+/** A git repository a module source may name: https, or an absolute local path (the owner's own only). */
+export const PIN_URL = /^(?:https:\/\/[\w.-]+(?::\d+)?\/[\w./~-]+|\/[\w./-]+)$/;
+const pinPath = (p: string) => p === "" || p.split("/").every((x) => /^[\w.-]+$/.test(x) && x !== "." && x !== "..");
+export const MarketplacePin = z.strictObject({
+  marketplace: z.string().min(1).max(200),
+  url: z.string().max(300).regex(PIN_URL, "an https URL or an absolute local path"),
+  path: z.string().max(300).refine(pinPath, "a relative folder inside the repository"),
+  sha: z.string().regex(/^[0-9a-f]{40}$/),
+});
 export type MarketplacePin = z.infer<typeof MarketplacePin>;

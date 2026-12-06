@@ -303,7 +303,7 @@ test("a pinned module installs from its sha", async () => {
   expect(fetched()).toEqual([expect.stringMatching(new RegExp(`^${sha}-`))]);
   rmSync(join(w.root, "third-party", "gadget"), { recursive: true });
   expect((await w.load({ pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [] }) })).modules.has("gadget")).toBe(false);
-  expect(await w.row("gadget")).toMatchObject({ state: "refused", why: expect.stringContaining("no marketplace acme") });
+  expect(await w.row("gadget")).toMatchObject({ state: "refused", why: expect.stringContaining("only at https") });
 
   // A marketplace pinned at a branch name is refused whole: nothing is listed or installed from it.
   w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: "main" }]);
@@ -409,6 +409,11 @@ test("a missing third-party folder comes back from the approved source, never th
   rmSync(join(w.root, "third-party", "gadget"), { recursive: true });
   const reg = await w.load({ pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: moved }) });
   expect(readFileSync(join(reg.modules.get("gadget")?.dir ?? "", "notes.md"), "utf8")).toBe("approved");
+
+  // With its marketplace gone the pin recovers as a public source would, so a local path is refused by the host check.
+  rmSync(join(w.root, "third-party", "gadget"), { recursive: true });
+  const orphan = await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [] });
+  expect(orphan.find((x) => x.name === "gadget")).toMatchObject({ refused: expect.stringContaining("only at https") });
 
   // Two sources at one sha never share a folder: the decoy fetched under the same name lands beside it.
   const decoy = await fetchThirdParty(w.fetch, w.root, "gadget", { url: repo.dir, path: "decoy", sha: s1, owned: true });

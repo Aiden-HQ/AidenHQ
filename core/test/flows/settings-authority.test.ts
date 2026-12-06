@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
-import type { AgentId, AttemptRef, TaskId } from "../../src/kinds/index.ts";
+import { MarketplacePin, type AgentId, type AttemptRef, type TaskId } from "../../src/kinds/index.ts";
 import { classify, type Rating, type Subject } from "../../src/settings/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { external } from "../fixture.ts";
@@ -334,4 +334,13 @@ test("a pasted secret never reaches the worker", async () => {
   expect(await x.s.checkSecret(x.ws, { module: "design", name: "login", op: "clear" })).toMatchObject({ code: "invalid", errors: [{ message: "a site still uses it" }] });
   expect(JSON.stringify(x.validateCalls)).not.toContain("hunter2");
   expect(x.validateCalls.map((c) => c.input)).toEqual([{ secret: { name: "login", op: "set" } }, { secret: { name: "login", op: "clear" } }]);
+});
+
+test("a third-party pin names an https repository or a local path and a folder inside it", () => {
+  const ok = { marketplace: "x", url: "https://github.com/acme/x.git", path: "m/sub", sha: "a".repeat(40) };
+  expect(MarketplacePin.safeParse(ok).success).toBe(true);
+  expect(MarketplacePin.safeParse({ ...ok, url: "/srv/repos/x" }).success).toBe(true);
+  expect(MarketplacePin.safeParse({ ...ok, url: "git@github.com:acme/x.git" }).success).toBe(false);
+  expect(MarketplacePin.safeParse({ ...ok, path: "../escape" }).success).toBe(false);
+  expect(MarketplacePin.safeParse({ ...ok, path: "/abs" }).success).toBe(false);
 });
