@@ -143,3 +143,48 @@ export function parentsFirst<T extends { id: string; parent: string | null }>(ro
   for (const r of rows) visit(r);
   return out;
 }
+
+// --- effects lane: unfinished writes and owed work ---
+
+
+/** JSON with sorted keys, so two equal values compare equal however their keys were ordered. */
+const canon = (v: unknown): string => {
+  if (Array.isArray(v)) return `[${v.map(canon).join(",")}]`;
+  if (v && typeof v === "object") return `{${Object.keys(v).sort().flatMap((k) => ((v as Record<string, unknown>)[k] === undefined ? [] : [`${JSON.stringify(k)}:${canon((v as Record<string, unknown>)[k])}`])).join(",")}}`;
+  return JSON.stringify(v ?? null);
+};
+
+/** The new tool a legacy write kind (`<connection>.<tool>`) maps to, through `TOOL_RENAMES`. */
+export const mappedKind = (kind: string, renames: Record<string, string>): { connection: string; tool: string } | Refusal => {
+  const to = renames[kind] ?? kind;
+  const dot = to.indexOf(".");
+  return dot > 0 ? { connection: to.slice(0, dot), tool: to.slice(dot + 1) } : refuse("unmapped_kind", `legacy write kind ${kind} names no connection and tool`);
+};
+
+type Request = { tool: string; args: unknown; targets?: unknown; account?: string | undefined };
+/**
+ * Whether a legacy approval covers the request the new core would send: the mapped tool, every argument (signed text
+ * included), the bound targets and the account all equal, and the approval not past its deadline. Where equality cannot be
+ * proved (a tool with no mapping, arguments the new tool shapes differently) the answer is no, and the owner decides afresh.
+ * Digests are not compared: the legacy digest binds the executor revision.
+ */
+export function approvalCarries(
+  legacy: Request & { expiresAt: Date },
+  prepared: Request,
+  now: Date,
+  renames: Record<string, string>,
+): true | { why: "tool" | "args" | "targets" | "account" | "expired" | "unprovable" } {
+  if (legacy.expiresAt.getTime() <= now.getTime()) return { why: "expired" };
+  if ((renames[legacy.tool] ?? legacy.tool) !== prepared.tool) return { why: legacy.tool in renames ? "tool" : "unprovable" };
+  if (canon(legacy.args ?? null) !== canon(prepared.args ?? null)) return { why: "args" };
+  // The new core binds a write's targets inside its arguments, so they are compared only when both sides name them.
+  if (legacy.targets !== undefined && prepared.targets !== undefined && canon(legacy.targets) !== canon(prepared.targets)) return { why: "targets" };
+  if ((legacy.account ?? "") !== (prepared.account ?? "")) return { why: "account" };
+  return true;
+}
+
+/** Legacy records whose requester is the kernel itself (no agent): the updater, settings, connection changes. They are never carried. */
+export const isKernelRecord = (requester: { kind?: string | undefined; agent?: string | undefined }): boolean => requester.kind === "kernel" && !requester.agent;
+
+/** A legacy record's decision was the owner's own (not the reviewer's, a stale close or the code's). */
+export const decidedByOwner = (decidedBy: string | null): boolean => decidedBy !== null && !/^(reviewer:|stale:|kernel)/.test(decidedBy);

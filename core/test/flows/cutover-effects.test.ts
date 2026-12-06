@@ -1,0 +1,200 @@
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { importObligations, pgDumpSchema, type StepCtx } from "../../src/cutover/index.ts";
+import type { AgentId, TaskId } from "../../src/kinds/index.ts";
+import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
+import type { Executor, ToolPorts } from "../../src/writes/index.ts";
+import { world, type World } from "../fixture.ts";
+import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
+import { until } from "../until.ts";
+
+setDefaultTimeout(30_000);
+const KERNEL = "data/kernel/kernel.db";
+const BOARD = "data/board/board.sqlite";
+const LANE = "data/modules/chat-lane/lane/lane.sqlite";
+const SIGNED = "hello\n\nSent by ada from [AidenHQ](https://aidenhq.ai)";
+
+type Setup = { w: World; mini: LegacyMini; ctx: StepCtx; ada: AgentId; task: TaskId; calls: unknown[]; reopen(): Promise<void> };
+let open: Setup | undefined;
+afterEach(async () => {
+  open?.mini.close();
+  await open?.w.close();
+  open = undefined;
+});
+
+// A held core with one agent that may send through `chat.send`, one legacy task, and synthetic legacy stores.
+async function setup(o: { ports?: ToolPorts } = {}): Promise<Setup> {
+  const calls: unknown[] = [];
+  const executor: Executor = { execute: async (c) => (calls.push(c.args), { outcome: "delivered", result: { id: "m1" } }) };
+  let opened = false;
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((r) => (release = r));
+  const w = await world({ reopen: { whenOpen: () => gate, isOpen: () => opened }, executor, review: async () => ({ decision: "approve", reason: "fine" }), ...(o.ports ? { tools: o.ports } : {}) });
+  const ada = await w.agent("ada");
+  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'chat', 'send', 'write', 'text')", [w.ws]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, ada]);
+  const task = await w.task(ada, { title: "legacy task" });
+  await w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'task', 'pc-task', $2), ($1, 'agent', 'pc-ada', $3)", [w.ws, task, ada]);
+  const mini = buildLegacyMini({ stores: [KERNEL, BOARD, LANE] });
+  const ctx: StepCtx = {
+    store: w.core.store,
+    owner: w.db.owner,
+    ws: w.ws,
+    src: { root: mini.root, pcSchema: "cutover_pc", warehouseUrl: w.db.url },
+    stage: "tail",
+    now: () => new Date(),
+    dumpSchema: pgDumpSchema,
+    settings: createSettings(w.core.store, NO_MODULES),
+    work: { engine: w.core.engine, now: () => new Date(), attests: () => false },
+    writes: w.core.writes,
+  };
+  const reopen = async () => {
+    opened = true;
+    release();
+    await until("the core opens", async () => (await w.core.pass(), true));
+  };
+  open = { w, mini, ctx, ada, task, calls, reopen };
+  return open;
+}
+
+const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+type Rec = { id: string; state: string; kind?: string; args?: unknown; account?: string; requester?: object; decided_by?: string; created?: string; task?: string };
+const rec = (s: Setup, r: Rec) =>
+  s.mini.insert(KERNEL, "records", {
+    id: r.id, kind: r.kind ?? "chat.send", module: "chat", args: JSON.stringify(r.args ?? { text: SIGNED }), targets: JSON.stringify(r.account ? { account: r.account } : {}), executor: "{}", policy: "p", digest: "d", tier: 1, panel: 0, card: "{}",
+    requester: JSON.stringify(r.requester ?? { kind: "run", agent: "pc-ada", key: "ada" }), task: r.task ?? "pc-task", state: r.state, decided_by: r.decided_by ?? null, via: r.state === "approved" ? "board" : null,
+    created_at: r.created ?? ago(1), updated_at: r.created ?? ago(1),
+  });
+const writeOf = async (s: Setup, id: string) => (await s.w.q("select * from core.writes where origin->>'legacy' = $1", [id]))[0];
+
+describe("cutover effects", () => {
+  test("claimed legacy write imports unknown and is never resent", async () => {
+    const s = await setup();
+    rec(s, { id: "r1", state: "claimed" });
+    await importObligations(s.ctx);
+    const w = await writeOf(s, "r1");
+    expect(w.state).toBe("unknown");
+    const [self] = await s.w.q("select status, waiting_on, parent_id from core.tasks where id = $1", [w.wait_task]);
+    expect([self.status, self.waiting_on.kind, self.parent_id]).toEqual(["waiting_owner", "delivery", s.task]);
+    await s.reopen();
+    await s.w.core.pass();
+    expect(s.calls).toEqual([]);
+    // Only the owner's word moves it, and the self-task reports it.
+    await s.w.tx((x) => s.w.core.writes.resolveUnknown(x.tx, x.ws, w.id, "failed", { user: s.w.ownerId }));
+    await until("the self-task closes", async () => (await s.w.q("select 1 from core.tasks where id = $1 and status = 'done'", [w.wait_task])).length === 1);
+    expect(s.calls).toEqual([]);
+  });
+
+  test("pending card stays the owner's", async () => {
+    const s = await setup();
+    rec(s, { id: "r2", state: "owner" });
+    await importObligations(s.ctx);
+    const w = await writeOf(s, "r2");
+    const [dec] = await s.w.q("select id, state, digest from core.decisions where write_id = $1", [w.id]);
+    expect([w.state, dec.state]).toEqual(["awaiting_decision", "pending"]);
+    await s.reopen();
+    const decide = (digest: string) => s.w.tx((x) => s.w.core.writes.decide(x.tx, x.ws, dec.id, { digest, decision: "approve", by: { user: s.w.ownerId }, via: "board" }));
+    expect(await decide("wrong")).toMatchObject({ kind: "refused", code: "digest_mismatch" });
+    expect(s.calls).toEqual([]);
+    expect(await decide(dec.digest)).toMatchObject({ state: "approved" });
+    await until("one send", async () => s.calls.length === 1);
+    await until("delivered", async () => (await writeOf(s, "r2")).state === "delivered");
+  });
+
+  test("approved record sends once on reopen", async () => {
+    const s = await setup();
+    rec(s, { id: "r3", state: "approved", decided_by: "account:owner" });
+    await importObligations(s.ctx);
+    await importObligations(s.ctx);
+    expect(s.calls).toEqual([]);
+    expect((await s.w.q("select count(*)::int n from core.writes where origin->>'legacy' = 'r3'"))[0].n).toBe(1);
+    await s.reopen();
+    await until("delivered", async () => (await writeOf(s, "r3")).state === "delivered");
+    await importObligations(s.ctx);
+    await s.reopen();
+    expect(s.calls).toHaveLength(1);
+  });
+
+  test("changed request needs a fresh decision", async () => {
+    // The ports rewrite the arguments, as a changed tool would; an account and an expiry differ in the other cases.
+    const s = await setup({ ports: { prepare: async (_ref, c) => ({ args: { text: `${(c.args as { text: string }).text} (edited)` } }), read: async () => ({ kind: "failed", error: "none" }) } });
+    rec(s, { id: "a", state: "approved", decided_by: "account:owner" });
+    rec(s, { id: "b", state: "approved", decided_by: "account:owner", created: ago(8) });
+    await importObligations(s.ctx);
+    for (const id of ["a", "b"]) {
+      const w = await writeOf(s, id);
+      const [dec] = await s.w.q("select state from core.decisions where write_id = $1", [w.id]);
+      expect([id, w.state, dec.state]).toEqual([id, "awaiting_decision", "pending"]);
+      expect(w.origin.request.carried !== true).toBe(true);
+    }
+    await s.reopen();
+    expect(s.calls).toEqual([]);
+  });
+
+  test("carried approval expires at the claim", async () => {
+    const s = await setup();
+    // Seven days less two seconds old: it carries at import and is past its deadline by the claim.
+    rec(s, { id: "e1", state: "approved", decided_by: "account:owner", created: new Date(Date.now() - 7 * 86_400_000 + 2_000).toISOString() });
+    await importObligations(s.ctx);
+    expect((await writeOf(s, "e1")).state).toBe("intent");
+    await new Promise((r) => setTimeout(r, 2_500));
+    await s.reopen();
+    await until("the owner is asked again", async () => (await writeOf(s, "e1")).state === "awaiting_decision");
+    expect(s.calls).toEqual([]);
+    expect((await s.w.q("select state from core.decisions where write_id = $1", [(await writeOf(s, "e1")).id]))[0].state).toBe("pending");
+  });
+
+  test("kernel records are never carried", async () => {
+    const s = await setup();
+    const kernel = { kind: "kernel", agent: "", key: "", name: "the release updater", roles: [] };
+    rec(s, { id: "k1", state: "owner", requester: kernel });
+    rec(s, { id: "k2", state: "unknown", requester: kernel });
+    await importObligations(s.ctx);
+    expect(await s.w.q("select 1 from core.writes where origin->>'legacy' in ('k1', 'k2')")).toEqual([]);
+    expect((await s.w.q("select disposition from cutover.obligations where key like 'import:kernel:%' order by key")).map((r) => r.disposition)).toEqual(["history", "reconcile"]);
+    expect((await s.w.q("select 1 from events.log where kind = 'notice.owner'")).length).toBe(1);
+    rec(s, { id: "k3", state: "claimed", requester: kernel });
+    await expect(importObligations(s.ctx)).rejects.toThrow("claimed");
+  });
+
+  test("stale authority still refused", async () => {
+    const s = await setup();
+    rec(s, { id: "r5", state: "approved", decided_by: "account:owner" });
+    await importObligations(s.ctx);
+    await s.w.q("update core.tasks set status = 'cancelled' where id = $1", [s.task]);
+    await s.reopen();
+    await until("the self-task finishes", async () => (await s.w.q("select 1 from core.attempts a join core.writes x on x.wait_task = a.task_id where x.origin->>'legacy' = 'r5' and a.state <> 'running'")).length > 0);
+    expect(s.calls).toEqual([]);
+    expect((await writeOf(s, "r5")).state).toBe("intent");
+  });
+
+  test("owed wakes keep their time and every obligation has a disposition", async () => {
+    const s = await setup();
+    const at = Date.now();
+    s.mini.insert(KERNEL, "wakes", { key: "w1", task: "pc-task", agent: "pc-ada", cause: "owner asked", at, state: "claimed", job: null, until: null });
+    s.mini.insert(KERNEL, "wakes", { key: "w2", task: "pc-task", agent: "pc-ada", cause: "hold:pc-task", at, state: "open", until: at + 86_400_000 });
+    s.mini.insert(KERNEL, "wakes", { key: "w3", task: "pc-task", agent: "pc-ada", cause: "done", at, state: "done" });
+    s.mini.insert(KERNEL, "wait_holds", { task: "pc-task", agent: "pc-ada", until: at + 86_400_000, at });
+    s.mini.insert(KERNEL, "owner_notify", { id: 1, msg: "heads up", at, taken: null });
+    s.mini.insert(BOARD, "scheduled_moves", { issue_id: "pc-task", date: "2026-12-20", bucket: "today", position: "1", created_at: "x", parked: 1 });
+    await importObligations(s.ctx);
+    await importObligations(s.ctx);
+    const [timed] = await s.w.q("select due_at from core.wakes where key = 'import:wake:w2'");
+    expect(timed.due_at.getTime()).toBeGreaterThan(Date.now() + 80_000_000);
+    expect((await s.w.q("select 1 from core.inputs where key = 'import:wake:w1'")).length).toBe(1);
+    expect((await s.w.q("select plan_on::text p from core.tasks where id = $1", [s.task]))[0].p).toBe("2026-12-20");
+    const rows = await s.w.q("select disposition, legacy_state from cutover.obligations order by key");
+    expect(rows.every((r) => r.disposition !== null)).toBe(true);
+    expect(rows.map((r) => r.legacy_state).sort()).toEqual(["owner_notify.unsent", "scheduled_moves", "wait_holds", "wakes.claimed", "wakes.open"]);
+  });
+
+  test("chat obligations become reminders on the chat, never early", async () => {
+    const s = await setup();
+    const chat = await s.w.task(s.ada, { title: "chat" });
+    await s.w.q("update core.agents set chat_task = $2 where id = $1", [s.ada, chat]);
+    s.mini.insert(LANE, "lane_wakes", { agent: "ada", due_at: Date.now() + 86_400_000, note: "call back", task: null, created_at: 1, fired_at: null, done_at: null });
+    await importObligations(s.ctx);
+    const [self] = await s.w.q("select parent_id, due from (select t.parent_id, p.due_at due from core.tasks t join core.pending p on p.task_id = t.id where t.title like 'call back%') x");
+    expect(self.parent_id).toBe(chat);
+    expect(self.due.getTime()).toBeGreaterThan(Date.now() + 80_000_000);
+  });
+});

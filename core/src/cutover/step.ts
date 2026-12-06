@@ -1,6 +1,8 @@
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
+import type { WorkDeps } from "../work/index.ts";
+import type { Writes } from "../writes/index.ts";
 import type { LegacySources } from "./legacy.ts";
 
 // The shape every import step shares, apart from the entry so the steps and the entry import it without a cycle.
@@ -15,5 +17,5 @@ export type ImportReport = { stage: Stage; counts: Record<string, Counts>; liste
  * What every import step gets: the app store (product entries), the owner store (bulk copies), the frozen sources.
  * `ownerEmail` is `--owner`: it only confirms the legacy account marked owner.
  */
-export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: LegacySources; stage: Stage; now(): Date; dumpSchema: DumpSchema; settings: Settings; ownerEmail?: string };
+export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: LegacySources; stage: Stage; now(): Date; dumpSchema: DumpSchema; settings: Settings; ownerEmail?: string; work?: WorkDeps; writes?: Writes };
 export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promise<Counts> };
