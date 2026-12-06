@@ -13,3 +13,9 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   (`core/web/PORTED.txt` lists every file that differs from the copy; `scripts/check-web-copy.ts` checks it). It has its own
   package, lint config and tests: `cd core/web && bun run typecheck && bun run lint && bun run test`. `bun run dev:board`
   (in `core/`) serves it on fixtures at http://localhost:5173 (`--state fresh|empty|full`, `--slow <ms>`).
+- `core/modules/<m>/manifest.yaml` is a protocol 2 module, side by side with the legacy `modules/<m>/module.yaml`. Port one with
+  `bun core/scripts/port-module.ts <module>` (`--all`, `--check`, `--force`): it writes only under `core/modules/<m>/`, keeps a
+  manifest you have edited, and prints every unmapped key, step left for a person (a `TODO(port):` value the loader refuses) and
+  retired key with the file, line and fix. `bun run test:modules` runs it and the completeness gate
+  (`test/flows/modules-complete.test.ts`: every legacy module has a row, ported, owned or retired; `core/modules/defaults.json`
+  is the default bundle).

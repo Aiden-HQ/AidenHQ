@@ -162,7 +162,9 @@ const laterShape = {
   kind: Later, needs: Later, uses: Later, web_search: Later, group: Later, sample: Later,
   pages: Later, teammate: Later, sources: Later, subscribes: Later, summon: Later, apps: Later, provides: Later,
 };
-const LATER_KEYS = Object.keys(laterShape);
+// Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
+const portShape = { checks: Later, journeys: Later, services: Later, codehost: Later, isolation: Later };
+const LATER_KEYS = Object.keys({ ...laterShape, ...portShape });
 
 export const Manifest = z.strictObject({
   protocol: z.literal(2, { error: "set protocol: 2 (a legacy module.yaml is not a protocol 2 manifest)" }),
@@ -183,6 +185,7 @@ export const Manifest = z.strictObject({
   license: text.optional(),
   replaces: z.array(name).optional(),
   ...laterShape,
+  ...portShape,
 });
 export type Manifest = z.infer<typeof Manifest>;
 
@@ -244,19 +247,19 @@ export const KEY_HOMES: Record<string, Home> = {
   data_version: { to: "migrations: true" },
   optional_secrets: { to: "secrets" },
   validate: { to: "worker hook:validate" },
-  services: { to: "worker (a foreign runtime stays official-only)" },
+  services: { to: "services (a foreign runtime, every tier) or worker code (a Node service)" },
   setup: { to: "connections.<name>.guide" },
   tool_timeout_sec: { to: "connections.<name>.timeout_s" },
   roles: { to: "grants on the module's own tools (phase 5); roles.requests are core" },
   kernel: { to: "core ReviewHook (phase 2)" },
   // Core providers and the dev-fleet ports (phase 2, phase 6), product-only as today.
   providers: { to: "core providers (phase 2)" },
-  codehost: { to: "phase 6 dev-fleet port (product-only)" },
-  check_jobs: { to: "phase 6 dev-fleet port (product-only)" },
-  checks: { to: "phase 6 dev-fleet port (product-only)" },
+  codehost: { to: "codehost (the code host tools phase 3b task 5 grants)" },
+  check_jobs: { to: "checks (the check recipes phase 6's runCheck runs)" },
+  checks: { to: "checks is now the recipe map: a write.filed or task.rubric hook becomes a merge rule or an event routine" },
   jobtools: { to: "phase 6 dev-fleet port (product-only)" },
   engines: { to: "phase 6 harness (product-only)" },
-  isolation: { to: "phase 6 dev-fleet port (product-only)" },
+  isolation: { to: "isolation (the grant ceiling phase 6 reads)" },
   // Retired with the trust model or their consumer.
   jobcaps: { retired: "phase 1 trust model" },
   model_as_caller: { retired: "phase 1 trust model" },
@@ -266,7 +269,7 @@ export const KEY_HOMES: Record<string, Home> = {
   writes: { retired: "write kinds (floor, panel, card, filer, stale, binds): phase 1 Task 8's not-ported list" },
   facts: { retired: "Flow's Stages tab (roadmap R14)" },
   stages: { retired: "Flow's Stages tab (roadmap R14)" },
-  journeys: { retired: "with facts and stages (roadmap R14)" },
+  journeys: { to: "journeys (Flow's typed journey declarations)" },
   privileged: { retired: "product-only host power with no new-core counterpart" },
   board_env: { retired: "product-only board power with no new-core counterpart" },
   generated_secrets: { retired: "no module service to authenticate" },
@@ -287,9 +290,27 @@ function issueMessages(issue: z.core.$ZodIssue): string[] {
   return [`${path}: ${issue.message}`];
 }
 
+/** What the port codemod writes where only a person can decide: a manifest holding it is refused until it is replaced. */
+export const PORT_TODO = "TODO(port):";
+
+function unfinished(v: unknown, path: string[], out: string[], seen: WeakSet<object>): void {
+  if (typeof v === "string") {
+    if (v.startsWith(PORT_TODO)) out.push(`${path.join(".") || "manifest"}: unfinished port step: ${v.slice(PORT_TODO.length).trim()}`);
+    return;
+  }
+  // A YAML alias shares one object between many places: each is walked once, so aliases nested deep cannot multiply the work.
+  if (typeof v !== "object" || v === null || seen.has(v)) return;
+  seen.add(v);
+  if (Array.isArray(v)) v.forEach((x, i) => unfinished(x, [...path, String(i)], out, seen));
+  else for (const [k, x] of Object.entries(v)) unfinished(x, [...path, k], out, seen);
+}
+
 export type ParsedManifest = { ok: true; manifest: Manifest; later: Record<string, unknown> } | { ok: false; errors: string[] };
 
 export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
+  const todo: string[] = [];
+  unfinished(raw, [], todo, new WeakSet());
+  if (todo.length) return { ok: false, errors: todo };
   const parsed = Manifest.safeParse(raw);
   if (!parsed.success) return { ok: false, errors: parsed.error.issues.flatMap(issueMessages) };
   const manifest = parsed.data;
