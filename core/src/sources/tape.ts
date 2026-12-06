@@ -68,6 +68,7 @@ export function scrub(v: Json, key = "", found?: Found): Json {
 // Every string under a credential-named member is a secret, however deep.
 function leaves(v: Json, found?: Found): void {
   if (typeof v === "string") found?.(v);
+  else if (typeof v === "number") found?.(String(v));
   else if (Array.isArray(v)) for (const x of v) leaves(x, found);
   else if (v !== null && typeof v === "object") for (const x of Object.values(v)) leaves(x, found);
 }
@@ -91,7 +92,22 @@ function scrubText(text: string, found?: Found): string {
     local.add(original);
     found?.(original);
   });
-  return maskSecrets(replaceValues(text, local), found);
+  const replaced = replaceValues(text, local);
+  // A value the text spells another way (`\/`, `\uXXXX`) survives the replacement: then the JSON is written out again,
+  // exactness yielding to the mask.
+  const left = jsonOf(replaced);
+  if (left !== undefined && survives(left, local)) return maskSecrets(JSON.stringify(scrub(inner, "", found)), found);
+  return maskSecrets(replaced, found);
+}
+
+// Whether any value of `values` (of at least TRACKED characters) is still readable in `v`.
+function survives(v: Json, values: Set<string>): boolean {
+  if (typeof v === "string" || typeof v === "number") {
+    const s = String(v);
+    return [...values].some((m) => m.length >= TRACKED && s.includes(m));
+  }
+  if (v === null || typeof v !== "object") return false;
+  return (Array.isArray(v) ? v : Object.values(v)).some((x) => survives(x, values));
 }
 
 function jsonOf(text: string): Json | undefined {

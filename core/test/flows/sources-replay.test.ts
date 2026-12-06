@@ -187,6 +187,18 @@ test("a tape keeps the vendor's numbers and ordinary values, and masks a nested 
   expect(await walk(withTape(request, openTape({ replay: path })))).toBe(live);
 });
 
+test("a credential spelled another way in the JSON text, or held as a number, never reaches the tape", async () => {
+  const path = join(scratch(), "t.ndjson");
+  const slashed = ["https:", "", "vendor.test", "credential-path-0123456789"].join("/");
+  const unicode = ["crédential", "0123456789"].join("-");
+  const body = `{"secret":"${slashed.replace(/\//g, "\\/")}","api_key":${"9".repeat(12)},"client_secret":"${unicode.replace("é", "\\u00e9")}"}`;
+  const rec = openTape({ record: path });
+  await withTape(async () => ({ status: 200, headers: {}, body: Buffer.from(body) }), rec)(new URL("https://vendor.test/x"), { method: "GET", headers: {} });
+  rec.close();
+  const text = readFileSync(path, "utf8");
+  for (const leak of ["credential-path-0123456789", "9".repeat(12), "0123456789"]) expect(text).not.toContain(leak);
+});
+
 test("two calls under one key replay in the order they were made", async () => {
   const path = join(scratch(), "t.ndjson");
   let n = 0;
