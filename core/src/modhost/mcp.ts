@@ -29,6 +29,8 @@ export type Mcp = {
   request(connection: string, account: string, method: string, params: unknown, o: { write: boolean; timeoutMs?: number; signal?: AbortSignal }): Promise<McpOutcome>;
   // Drops every session, so the next request starts a new one.
   reset(): void;
+  // Drops these connections' sessions for new requests; requests already sent finish on their session, closed later.
+  retire(connections: string[]): void;
 };
 
 // A reply over this is the vendor's answer all the same; the caller says so instead of passing it on.
@@ -61,6 +63,9 @@ type Session = { client: Client; transport: StreamableHTTPClientTransport };
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const ok = (status: number) => status >= 200 && status <= 299;
+
+// How long a retired session stays open for the requests already sent on it.
+const RETIRE_MS = 120_000;
 
 export function createMcp(d: { target(connection: string): McpTarget | undefined; credentials: Credentials; net: NetPolicy }): Mcp {
   const sessions = new Map<string, Promise<Session>>();
@@ -308,6 +313,13 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
     reset: () => {
       for (const s of sessions.values()) void s.then((v) => v.client.close()).catch(() => undefined);
       sessions.clear();
+    },
+    retire: (connections) => {
+      for (const [key, s] of [...sessions]) {
+        if (!connections.includes(key.slice(0, key.indexOf("\0")))) continue;
+        sessions.delete(key);
+        setTimeout(() => void s.then((v) => v.client.close()).catch(() => undefined), RETIRE_MS).unref();
+      }
     },
   };
 }

@@ -89,7 +89,10 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     await tx.query(
       `select t.connection, t.tool, t.description, t.input_schema, t.access, t.fenced from core.grants g
        join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
-       where g.workspace_id = $1 and g.agent_id = $2 and t.drift is null order by t.connection, t.tool`,
+       left join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection
+       where g.workspace_id = $1 and g.agent_id = $2 and t.drift is null
+         and not exists (select 1 from core.modules m where m.workspace_id = c.workspace_id and m.name = c.module and not m.enabled)
+       order by t.connection, t.tool`,
       [ref.ws, ref.agent],
     )
   ).rows.map((r) => {

@@ -279,11 +279,14 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // switch and folder, and the workers holding a changed module restart.
   const reconcile = () => {
     const run = publishing.then(async () => {
-      if (!(await applySwitches(store, registry, loadOpts))) return;
+      const connectionsOf = (names: string[]) => names.flatMap((n) => Object.keys((registry.modules.get(n) ?? registry.off.get(n))?.manifest.connections ?? {}));
+      const before = new Map([...registry.modules, ...registry.off]);
+      const changed = await applySwitches(store, registry, loadOpts);
+      if (!changed.length) return;
       skills = skillIndex();
       await workers.sync();
-      // A revision may move an MCP connection's endpoint: sessions open again against the live revision.
-      mcp.reset();
+      // A changed module may move an MCP connection's endpoint: its sessions open again against the live revision.
+      mcp.retire([...new Set([...changed.flatMap((n) => Object.keys(before.get(n)?.manifest.connections ?? {})), ...connectionsOf(changed)])]);
       void toolHost.refresh();
     });
     publishing = run.catch((err: unknown) => console.error("modhost: applying module switches failed", err));

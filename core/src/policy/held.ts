@@ -1,17 +1,25 @@
 import { z } from "zod";
-import { AgentId, Authority, type AttemptRef } from "../kinds/index.ts";
+import { AgentId, Authority, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 
-const Held = z.object({ agent_id: AgentId, task_id: z.string(), work_item: z.string(), state: z.string(), fence: z.number(), authority: Authority, status: z.string(), assignee_agent_id: AgentId.nullable(), enabled: z.boolean() });
+const Held = z.object({ agent_id: AgentId, task_id: z.string(), work_item: z.string(), state: z.string(), fence: z.number(), authority: Authority, status: z.string(), assignee_agent_id: AgentId.nullable(), enabled: z.boolean(), module: z.string().nullable() });
 
 // An agent runs while it is enabled and its module (if any) is switched on; the module's switch never rewrites `enabled`.
 export const agentOn = (g: string) =>
   `(${g}.enabled and not exists (select 1 from core.modules m where m.workspace_id = ${g}.workspace_id and m.name = ${g}.module and not m.enabled))`;
 
-// The attempt, its task and its agent, share-locked so a reassignment, close or disable waits for the caller to commit.
+// Whether a module (none: the core's own) is switched on, share-locking its row so a switch waits for the caller to commit.
+export async function moduleOn(tx: Tx, ws: WorkspaceId, module: string | null): Promise<boolean> {
+  if (module === null) return true;
+  const { rows } = await tx.query("select enabled from core.modules where workspace_id = $1 and name = $2 for share", [ws, module]);
+  return rows[0]?.enabled !== false;
+}
+
+// The attempt, its task, its agent and the agent's module, share-locked so a reassignment, close, disable or module
+// switch waits for the caller to commit.
 export async function held(tx: Tx, ref: AttemptRef) {
   const { rows } = await tx.query(
-    `select a.agent_id, a.task_id, a.work_item, a.state, a.fence, a.authority, t.status, t.assignee_agent_id, ${agentOn("ag")} as enabled
+    `select a.agent_id, a.task_id, a.work_item, a.state, a.fence, a.authority, t.status, t.assignee_agent_id, ag.enabled, ag.module
      from core.attempts a
      join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
      join core.agents ag on ag.workspace_id = a.workspace_id and ag.id = a.agent_id
@@ -20,7 +28,8 @@ export async function held(tx: Tx, ref: AttemptRef) {
     [ref.ws, ref.attempt],
   );
   const r = rows[0] ? Held.parse(rows[0]) : undefined;
-  return r && r.agent_id === ref.agent && r.task_id === ref.task ? r : undefined;
+  if (!r || r.agent_id !== ref.agent || r.task_id !== ref.task) return undefined;
+  return { ...r, enabled: r.enabled && (await moduleOn(tx, ref.ws, r.module)) };
 }
 
 // AUTH(run) for work that is not a tool call (a model call, a wait): the attempt still runs at this fence and its agent

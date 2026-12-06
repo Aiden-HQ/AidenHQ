@@ -313,11 +313,11 @@ const switches = async (store: Store, ws: WorkspaceId) =>
 /**
  * Makes the running modules match each module's switch and folder (the host's answer to `module.changed`): one switched
  * off stops serving; one switched on, or one whose folder's digest changed (a new source the updater put there), is read
- * again and published in dependency order, or refused like at load. Returns whether anything changed.
+ * again and published in dependency order, or refused like at load. Returns the modules that changed.
  */
-export async function applySwitches(store: Store, reg: Registry, o: LoadOpts): Promise<boolean> {
+export async function applySwitches(store: Store, reg: Registry, o: LoadOpts): Promise<string[]> {
   const ws = reg.ws;
-  let changed = false;
+  const changed: string[] = [];
   const rows = await switches(store, ws);
   for (const r of rows) {
     const running = reg.modules.get(r.name);
@@ -325,7 +325,7 @@ export async function applySwitches(store: Store, reg: Registry, o: LoadOpts): P
     reg.modules.delete(r.name);
     reg.off.set(r.name, running);
     await store.tx((tx) => switchOff(tx, ws, r.name));
-    changed = true;
+    changed.push(r.name);
   }
   const refuse = async (name: string, tier: Tier, why: string, digest: string) => {
     reg.modules.delete(name);
@@ -341,7 +341,7 @@ export async function applySwitches(store: Store, reg: Registry, o: LoadOpts): P
     const running = reg.modules.get(r.name);
     const off = reg.off.get(r.name);
     if (running ? running.digest === digest : !off && f.digest === digest) continue;
-    changed = true;
+    changed.push(r.name);
     let m: LoadedModule | Refused;
     try {
       m = off && off.digest === digest ? off : await readModule(f.dir, f.tier, o.bundles, o.sandbox);

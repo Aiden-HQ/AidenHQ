@@ -2,7 +2,7 @@ import { z } from "zod";
 import { AgentId, Authority, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { check, lowest, type Access, type Verdict } from "./decide.ts";
-import { held } from "./held.ts";
+import { held, moduleOn } from "./held.ts";
 import { scopeOf } from "./scope.ts";
 import { spent, type Limits } from "./spend.ts";
 
@@ -25,13 +25,9 @@ const off: Refused = { kind: "refused", code: "not_granted", why: "the owner dis
 // The owner's off switch on a connection, or on the module that owns it, holds for every grant on it.
 // The row is locked whatever its status, so a disable that races a claim waits for it or is seen.
 const disabled = async (tx: Tx, ws: WorkspaceId, connection: string) => {
-  const { rows } = await tx.query(
-    `select c.status = 'disabled' or coalesce(not m.enabled, false) as off from core.connections c
-     left join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module
-     where c.workspace_id = $1 and c.name = $2 for share of c`,
-    [ws, connection],
-  );
-  return rows[0]?.off === true;
+  const { rows } = await tx.query("select status, module from core.connections where workspace_id = $1 and name = $2 for share", [ws, connection]);
+  if (rows[0]?.status === "disabled") return true;
+  return !(await moduleOn(tx, ws, rows[0] ? z.string().parse(rows[0].module) : null));
 };
 
 // The only caller of `check`: everything it decides on is read fresh and share-locked in the caller's transaction, so a
@@ -72,7 +68,8 @@ export async function authorizeAgent(tx: Tx, ws: WorkspaceId, by: { module: stri
   if (!rows[0]) return { kind: "refused", code: "not_granted", why: `no agent ${by.agent} to make this module's calls` };
   if (rows[0].module !== by.module) return { kind: "refused", code: "not_granted", why: `agent ${by.agent} is not module ${by.module}'s own agent` };
   const agent = AgentId.parse(rows[0].id);
-  if (await disabled(tx, ws, call.connection)) return off;
+  // A switched-off module makes no calls, whatever its worker still has in flight.
+  if (!(await moduleOn(tx, ws, by.module)) || (await disabled(tx, ws, call.connection))) return off;
   const grant = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4 for share", [ws, agent, call.connection, call.tool]);
   const toolRow = await tx.query("select access, signs, needs_owner, review, sends, drift from core.tools where workspace_id = $1 and connection = $2 and tool = $3 for share", [ws, call.connection, call.tool]);
   const tool = toolRow.rows[0] ? Tool.parse(toolRow.rows[0]) : undefined;
