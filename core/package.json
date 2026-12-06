@@ -8,7 +8,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check": "bun run typecheck",
     "test": "bun test ./test/flows/",
-    "db": "docker compose -f compose.dev.yaml up -d --wait"
+    "db": "docker compose -f compose.dev.yaml up -d --wait",
+    "dev:board": "bun scripts/dev-board.ts"
   },
   "dependencies": {
     "absurd-sdk": "0.5.1",
