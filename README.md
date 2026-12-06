@@ -45,7 +45,7 @@ Aiden leads a team, and the team is yours to extend.
 
 What makes the agents powerful is the Agent OS under them. Each agent gets its own computer, its own memory, only the tools
 you grant it, and a team to hand work to. Every write an agent makes (a push, a deploy, a message, a config change)
-goes through approval gates that code enforces, below the model ([details](docs/conventions-safety-delivery.md)).
+goes through approval gates that code enforces, below the model ([details](docs/design/approvals.md)).
 
 ## Trust
 

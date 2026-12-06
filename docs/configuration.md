@@ -186,7 +186,7 @@ outcomes:
 
 - **Outcomes** are the owner's standing goals (at most 7), each `{id, outcome, done, owner}` with one owning agent (an
   agent key). Every crew handbook lists them under "Standing outcomes", next to the shared words ("Shared words",
-  `scripts/prompts/glossary.md`) and the handoff shape ("Handing work on", `handoff.md`): a task names the outcome it
+  `GLOSSARY.md`) and the handoff shape ("Handing work on", `handoff.md`): a task names the outcome it
   serves, and a report leads with what moved. A wrong entry or an owner that isn't an agent fails compile.
 - **The owner's profile** (`owner/profile.md`, at most 4 KB; longer is cut at a line end with a compile warning): how the
   owner likes to work (length, format, channels, what to lead with, taste), one preference per line, and under the heading
@@ -221,8 +221,8 @@ outcomes:
   agent field; a routine names its `agent` (required), may have a `webhook` (secrets named from module and routine) or
   `when`, runs at most every 15 minutes (checked after `overrides.routines`, over all its schedules together) and starts
   active. What stays the instance's own: an instance `agents/<key>.md` is for another module's agent, and
-  `overrides.agents.<key>.connections` for one too (a local agent's grants are its own `module.yaml`). An agent that writes or designs code lists `engineering.write-code` in `skills`
-  (how code is written here), plus `engineering.publish` when it runs `aidenhq publish`; every agent gets "How we work".
+  `overrides.agents.<key>.connections` for one too (a local agent's grants are its own `module.yaml`). An agent that writes or designs code lists `engineering.engineering-standards` and `engineering.write-code` in `skills`
+  (the rules code meets, and how code is changed here), plus `engineering.publish` when it runs `aidenhq publish`; every agent gets "How we work".
   The Agent Architect designs local agents (templates in `modules/agent-builder/templates/`); a new one starts with its
   designed grants, and the AI reviewer reads it at apply. The old `agents/<key>/agent.yaml` is a compile error naming
   the move. An apply lands any file of a local module (`kernel/sdk/src/instance-paths.ts` `MODULE_FILE`: no hidden file but
