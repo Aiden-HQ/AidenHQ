@@ -11,7 +11,8 @@ import type { Tx } from "../../src/store/index.ts";
 import { sourcesDb, testDecl } from "../sources-fixture.ts";
 import { until } from "../until.ts";
 import { clean, readCapture, replayCapture, syntheticCapture, type ReplayReport } from "../fixtures/captured-vendor.ts";
-import { compareMappers, isEmpty, tapeFetch, type Output } from "../fixtures/compare-mappers.ts";
+import { compareMappers, counts, isEmpty, tapeFetch, type Output } from "../fixtures/compare-mappers.ts";
+import { runPorted } from "../fixtures/ported-run.ts";
 
 const scratch = () => mkdtempSync(join(tmpdir(), "ahq-tape-"));
 
@@ -320,11 +321,11 @@ test("the capture reader keeps sources, skips views and internal emitters, and n
 test("captured traffic replays with no gaps or duplicates", async () => {
   const dir = scratch();
   const cap = readCapture(dir, syntheticCapture(dir));
-  const news = await replayCapture(cap, { faults: { late: true, deadCursor: true, deadline: true }, pageSize: 20 });
+  const news = await replayCapture(cap, { faults: { late: true, deadCursor: true, deadline: true, dupPush: true }, pageSize: 20 });
   expect(summary(news)).toMatchObject({ missing: 0, extra: 0, twice: 0, rows: { missing: 0, extra: 0, baselineWrong: 0, dataWrong: 0 } });
   expect(news.expected).toEqual({ events: 240, rows: 80 });
   // Each fault fired at least once.
-  expect(Math.min(news.injected.deadCursor, news.injected.deadline, news.injected.late)).toBeGreaterThan(0);
+  expect(Math.min(news.injected.deadCursor, news.injected.deadline, news.injected.late, news.injected.pushed)).toBeGreaterThan(0);
   // From mid-capture: the half before `live_since` replays as silent history (baseline rows, no events).
   const mid = await replayCapture(cap, { faults: { deadCursor: true }, mid: true, pageSize: 20 });
   expect(clean(mid)).toBe(true);
@@ -348,8 +349,32 @@ test.skipIf(!PRIVATE)("the private capture replays with no gaps or duplicates", 
   const cap = readCapture(dir, days);
   console.log("capture", JSON.stringify({ days, events: cap.events.length, rows: cap.rows.length, capped: cap.capped, repeated: cap.repeated.length, reoffers: cap.reoffers.length }));
   for (const mid of [false, true]) {
-    const r = await replayCapture(cap, { faults: { late: true, deadCursor: true, deadline: true }, mid, pageSize: 1000 });
+    const r = await replayCapture(cap, { faults: { late: true, deadCursor: true, deadline: true, dupPush: true }, mid, pageSize: 1000 });
     console.log("replay", JSON.stringify(summary(r)));
     expect(clean(r)).toBe(true);
   }
 }, 7_200_000);
+
+// The ported-run seam end to end: a fixture source module recorded against a fake vendor through the real module host,
+// then replayed from that tape with no vendor at all, at the same kernel clock, gives the same rows and events.
+test("a ported source replays its recorded tape through the module host", async () => {
+  const path = join(scratch(), "lister.ndjson");
+  const T = new Date("2026-12-03T10:00:00.000Z");
+  const pages: Record<string, unknown> = {
+    "": { items: [{ id: "i1", title: "one", updated_at: "2026-12-03T10:00:01.000Z" }], next: "p2" },
+    p2: { items: [{ id: "i2", title: "two", updated_at: "2026-12-03T10:00:02.000Z" }], high: "2026-12-03T10:00:02.000Z" },
+  };
+  const seen: string[] = [];
+  const vendor = async (url: URL, o: { headers: Record<string, string> }) => {
+    seen.push(`${url.pathname}?${url.searchParams.toString()} ${o.headers.authorization ?? ""}`);
+    return { status: 200, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify(pages[url.searchParams.get("page") ?? ""] ?? { items: [] })) };
+  };
+  const dir = new URL("../fixtures/modules/sources/lister", import.meta.url).pathname;
+  const recorded = await runPorted({ dir, source: "listed", account: "a", tape: { record: path }, now: T, vendor, credential: { authorization: "Bearer live-token-0123456789abcdef" } });
+  expect(seen[0]).toBe(`/api/items?since=${encodeURIComponent(T.toISOString()).replace(/%20/g, "+")} Bearer live-token-0123456789abcdef`);
+  expect(counts(recorded.output)).toEqual(Object.assign({ events: 2 }, { item: 2 }));
+  expect(readFileSync(path, "utf8")).not.toContain("live-token");
+  const replayed = await runPorted({ dir, source: "listed", account: "a", tape: { replay: path }, now: T });
+  expect(compareMappers(recorded.output, replayed.output)).toEqual({ tables: {}, events: { missing: [], extra: [] } });
+  expect(replayed.unused).toEqual([]);
+}, 120_000);
