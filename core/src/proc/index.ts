@@ -36,6 +36,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
   let delay = spec.backoff.firstMs;
   let restart: ReturnType<typeof setTimeout> | undefined;
   let reason: string | undefined;
+  const exits = new WeakMap<ChildProcess, () => void>();
   const emit = (ev: "up" | "down", why: string) => {
     for (const f of listeners[ev]) f(why);
   };
@@ -62,8 +63,11 @@ export function supervise(spec: SuperviseSpec): Supervised {
     c.on("message", () => {
       if (child === c) lastSeen = Date.now();
     });
-    c.on("error", (err) => console.error(`proc ${spec.name}: ${err.message}`));
-    c.on("exit", (code, signal) => {
+    // One way down for every end: an exit, or a spawn that failed (no exit follows a missing binary or cwd).
+    let ended = false;
+    const down = (why: string) => {
+      if (ended) return;
+      ended = true;
       // The group may hold grandchildren after the leader exits.
       if (c.pid !== undefined) {
         try {
@@ -72,11 +76,12 @@ export function supervise(spec: SuperviseSpec): Supervised {
           // ignore: the group is already gone.
         }
       }
+      exits.get(c)?.();
       if (child !== c) return;
       child = undefined;
-      const why = reason ?? (signal ? `killed by ${signal}` : `exited with ${String(code)}`);
+      const said = reason ?? why;
       reason = undefined;
-      emit("down", why);
+      emit("down", said);
       if (stopped) return;
       if (Date.now() - startedAt > STEADY_MS) delay = spec.backoff.firstMs;
       restart = setTimeout(() => {
@@ -84,7 +89,12 @@ export function supervise(spec: SuperviseSpec): Supervised {
         if (!stopped) start();
       }, delay);
       delay = Math.min(delay * 2, spec.backoff.maxMs);
+    };
+    c.on("error", (err) => {
+      console.error(`proc ${spec.name}: ${err.message}`);
+      if (c.pid === undefined) down(`could not start: ${err.message}`);
     });
+    c.on("exit", (code, signal) => down(signal ? `killed by ${signal}` : `exited with ${String(code)}`));
     c.once("spawn", () => {
       if (child === c) emit("up", `started pid ${String(c.pid)}`);
     });
@@ -119,8 +129,8 @@ export function supervise(spec: SuperviseSpec): Supervised {
       clearInterval(timer);
       clearTimeout(restart);
       const c = child;
-      if (!c || c.exitCode !== null || c.signalCode !== null) return;
-      const exited = new Promise<void>((resolve) => c.once("exit", () => resolve()));
+      if (!c) return;
+      const exited = new Promise<void>((resolve) => exits.set(c, resolve));
       reason = "stopped";
       c.kill("SIGTERM");
       const hard = setTimeout(() => killGroup(c), 5_000);

@@ -22,8 +22,10 @@ export const Bound = z.object({ connection: z.string().min(1), account: z.string
 export type Bound = z.infer<typeof Bound>;
 
 const name = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/);
-// `tool:` and `plan:` name a connection and its tool; tool names follow their vendor, so they are any non-blank text.
-const connectionTool = z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[^\s]+$/);
+// Tool names follow their vendor, so they are any text without whitespace; manifests and ops share this rule.
+export const ToolName = z.string().regex(/^\S+$/, "a tool name has no whitespace");
+// `tool:` and `plan:` name a connection and its tool.
+const connectionTool = z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/);
 export const HOOKS = ["tools", "args", "result", "health", "status", "validate"] as const;
 export type HookName = (typeof HOOKS)[number];
 
@@ -82,22 +84,34 @@ export const ERR = { refused: 1, failed: 2, timeout: 3, cancelled: 4, parse: -32
 
 export const encode = (msg: unknown): string => `${JSON.stringify(msg)}\n`;
 
-// Splits a byte stream into lines; a line over MAX_LINE closes the connection (the caller's `tooLong`).
+// Splits a byte stream into lines; a line over MAX_LINE bytes closes the connection (the caller's `tooLong`) before it
+// is dispatched.
 export function lineReader(onLine: (line: string) => void, tooLong: () => void): (chunk: Uint8Array | string) => void {
-  const decoder = new TextDecoder();
-  let buf = "";
+  let parts: Buffer[] = [];
+  let size = 0;
+  let dead = false;
   return (chunk) => {
-    buf += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
-    let nl = buf.indexOf("\n");
+    if (dead) return;
+    let buf = typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    let nl = buf.indexOf(10);
     while (nl >= 0) {
-      const line = buf.slice(0, nl);
-      buf = buf.slice(nl + 1);
+      if (size + nl > MAX_LINE) break;
+      const line = Buffer.concat([...parts, buf.subarray(0, nl)]).toString("utf8");
+      parts = [];
+      size = 0;
+      buf = buf.subarray(nl + 1);
       if (line.trim()) onLine(line);
-      nl = buf.indexOf("\n");
+      nl = buf.indexOf(10);
     }
-    if (buf.length > MAX_LINE) {
-      buf = "";
+    if (size + (nl >= 0 ? nl : buf.length) > MAX_LINE) {
+      dead = true;
+      parts = [];
       tooLong();
+      return;
+    }
+    if (buf.length) {
+      parts.push(Buffer.from(buf));
+      size += buf.length;
     }
   };
 }

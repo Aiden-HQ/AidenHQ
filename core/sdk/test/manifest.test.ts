@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { KEY_HOMES, PRODUCT_ONLY, parseManifest, toolsOf, type Tier } from "../src/manifest.ts";
+import { KEY_HOMES, PRODUCT_ONLY, parseManifest, toolsOf, type Tier } from "../src/index.ts";
 
 const conn = (over: Record<string, unknown> = {}) => ({
   transport: { kind: "worker" },
@@ -32,6 +32,9 @@ describe("manifest", () => {
   test("a write tool without a send declaration fails", () => {
     const errors = errorsOf(base({ connections: { demo: conn({ sends: {} }) } }));
     expect(errors.join("\n")).toContain("sends.post: add sends.post: { signs: <field> } or { none: <why> }");
+    // An inherited property is no declaration.
+    const inherited = errorsOf(base({ connections: { demo: conn({ tools: { write: ["toString"] }, sends: {} }) } }));
+    expect(inherited.join("\n")).toContain("add sends.toString");
   });
 
   test("third-party may not attest", () => {

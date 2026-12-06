@@ -1,0 +1,24 @@
+import { expect, test } from "bun:test";
+import { lineReader, MAX_LINE } from "../src/index.ts";
+
+const reader = () => {
+  const lines: string[] = [];
+  let tooLong = 0;
+  return { lines, tooLong: () => tooLong, feed: lineReader((l) => lines.push(l), () => tooLong++) };
+};
+
+test("lines split across chunks arrive whole, multibyte text included", () => {
+  const r = reader();
+  const bytes = Buffer.from('{"a":"héllo"}\n{"b":1}\n');
+  r.feed(bytes.subarray(0, 8));
+  r.feed(bytes.subarray(8));
+  expect(r.lines).toEqual(['{"a":"héllo"}', '{"b":1}']);
+});
+
+test("an over-limit line is refused before dispatch, counted in bytes", () => {
+  const r = reader();
+  r.feed(`${"é".repeat(MAX_LINE / 2)}x\n`);
+  expect([r.lines.length, r.tooLong()]).toEqual([0, 1]);
+  r.feed('{"after":1}\n');
+  expect(r.lines.length).toBe(0);
+});

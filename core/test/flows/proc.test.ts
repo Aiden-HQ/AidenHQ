@@ -55,3 +55,11 @@ test("stop never restarts", async () => {
   await Bun.sleep(500);
   expect([ups, sup.pid()]).toEqual([1, undefined]);
 }, 10_000);
+
+test("a child that cannot start is retried and stops cleanly", async () => {
+  const downs: string[] = [];
+  sup = supervise({ name: "t", argv: ["/nonexistent/binary"], env: {}, cwd: process.cwd(), livenessMs: 1000, backoff: { firstMs: 50, maxMs: 100 }, ipc: "socket" });
+  sup.on("down", (why) => downs.push(why));
+  await until("two failed starts", async () => downs.length >= 2, 3_000);
+  await sup.stop();
+}, 10_000);

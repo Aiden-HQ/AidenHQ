@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ToolName } from "./protocol.ts";
 
 // The module manifest (`core/modules/<m>/manifest.yaml`). One schema validates official, local and third-party modules;
 // `parseManifest` adds the tier powers after the schema parse. This package imports nothing from core/src.
@@ -81,11 +82,11 @@ const Send = z
   });
 
 const Tools = z.strictObject({
-  read: z.array(text).default([]),
-  write: z.array(text).default([]),
-  destructive: z.array(text).default([]),
-  named: z.array(text).optional(),
-  app: z.array(text).optional(),
+  read: z.array(ToolName).default([]),
+  write: z.array(ToolName).default([]),
+  destructive: z.array(ToolName).default([]),
+  named: z.array(ToolName).optional(),
+  app: z.array(ToolName).optional(),
   review: z.record(z.string(), z.union([z.enum(["owner", "none"]), settingsRef])).optional(),
 });
 
@@ -117,7 +118,7 @@ const Connection = z
     for (const t of named) if (!read.includes(t)) fail(["tools", "named"], `named tool ${t} must be a read tool`);
     for (const t of Object.keys(review)) if (!destructive.includes(t)) fail(["tools", "review", t], `review applies to destructive tools only, and ${t} is not one: remove it or move the tool to destructive`);
     for (const t of [...read, ...write]) if (DESTRUCTIVE_NAME.test(t)) fail(["tools"], `tool ${t} looks destructive: tag it under tools.destructive`);
-    for (const t of [...write, ...destructive]) if (!c.sends[t]) fail(["sends", t], `add sends.${t}: { signs: <field> } or { none: <why> }`);
+    for (const t of [...write, ...destructive]) if (!Object.hasOwn(c.sends, t)) fail(["sends", t], `add sends.${t}: { signs: <field> } or { none: <why> }`);
     for (const t of Object.keys(c.sends)) if (!write.includes(t) && !destructive.includes(t)) fail(["sends", t], `sends.${t} names a tool that is not a write or destructive tool: remove it`);
   });
 export type Connection = z.infer<typeof Connection>;
@@ -295,8 +296,8 @@ export function toolsOf(c: Connection): { tool: string; access: Access; signs: s
   const row = (tool: string, access: Access) => ({
     tool,
     access,
-    signs: c.sends[tool]?.signs ?? null,
-    review: access === "destructive" ? (c.tools.review?.[tool] ?? "ai") : "ai",
+    signs: Object.hasOwn(c.sends, tool) ? (c.sends[tool]?.signs ?? null) : null,
+    review: access === "destructive" && c.tools.review && Object.hasOwn(c.tools.review, tool) ? (c.tools.review[tool] ?? "ai") : "ai",
     named: named.has(tool),
   });
   return [...c.tools.read.map((t) => row(t, "read")), ...c.tools.write.map((t) => row(t, "write")), ...c.tools.destructive.map((t) => row(t, "destructive"))];
