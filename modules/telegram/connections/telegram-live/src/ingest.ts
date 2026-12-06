@@ -127,15 +127,17 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
   let connection: string | undefined;
 
   const isIngested = (c: number, m: number) => q.ingested.get(c, m) as { outgoing: number } | undefined;
-  /** Whether a mapped update's message is one this module stores: never an excluded chat's or one it never kept. */
-  const kept = (u: TdUpdate) => {
+  /** A mapped update as far as it touches messages this module stores (a delete batch narrowed to those), else undefined. */
+  const kept = (u: TdUpdate): TdUpdate | undefined => {
     // as: the mapped updates' ids, read only where TDLib's types put them (tdlib-types.ts)
     const x = u as unknown as { message?: { chat_id?: unknown; id?: unknown }; chat_id?: unknown; message_id?: unknown; message_ids?: unknown[]; is_permanent?: boolean; from_cache?: boolean };
     const chat = x.message?.chat_id ?? x.chat_id;
-    if (typeof chat !== "number" || settings.exclude.has(chat)) return false;
-    // A delete batch counts when it tombstoned any stored message, as `process` does.
-    const ids = u._ === "updateDeleteMessages" ? (x.is_permanent && !x.from_cache ? x.message_ids ?? [] : []) : [x.message?.id ?? x.message_id];
-    return ids.some((id) => typeof id === "number" && Boolean(isIngested(chat, id)));
+    if (typeof chat !== "number" || settings.exclude.has(chat)) return undefined;
+    const stored = (id: unknown) => typeof id === "number" && Boolean(isIngested(chat, id));
+    if (u._ !== "updateDeleteMessages") return stored(x.message?.id ?? x.message_id) ? u : undefined;
+    // A delete batch as `process` applied it: permanent, not from the cache, and only the stored messages' ids.
+    const ids = x.is_permanent && !x.from_cache ? (x.message_ids ?? []).filter(stored) : [];
+    return ids.length ? { ...u, message_ids: ids } : undefined;
   };
   const checkpoint = (c: number) => (q.cp.get(c) as { id: number } | undefined)?.id;
   const push = (target: "warehouse" | "kernel", payload: unknown) => {
@@ -552,7 +554,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       busy++;
       chain = chain
         .then(() => process(u))
-        .then(() => { if (o.capture && CAPTURED.has(u._) && kept(u)) o.capture(u); })
+        .then(() => { const k = o.capture && CAPTURED.has(u._) ? kept(u) : undefined; if (k) o.capture!(k); })
         .catch((err) => {
           log.warn({ update: u._, err: String((err as Error)?.message ?? err).slice(0, 300) }, "update not handled");
           // A message whose update failed is read back from history (its chat waits for that, so no later message passes it).

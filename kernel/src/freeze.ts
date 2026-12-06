@@ -20,7 +20,8 @@ export function createFreeze(marker: string) {
 
 export function setFrozen(dataDir: string, on: boolean, now = () => new Date()): void {
   const marker = freezeMarker(dataDir);
-  if (on) { if (!existsSync(marker)) writeFileSync(marker, `${now().toISOString()}\n`, { mode: 0o644 }); }
+  // `wx`: an existing marker (an earlier or overlapping `on`) keeps its time.
+  if (on) { try { writeFileSync(marker, `${now().toISOString()}\n`, { mode: 0o644, flag: "wx" }); } catch (e) { if (!(e instanceof Error && "code" in e && e.code === "EEXIST")) throw e; } }
   else rmSync(marker, { force: true });
 }
 
