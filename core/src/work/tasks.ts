@@ -295,7 +295,10 @@ export async function stop(w: W, task: TaskId, by: Actor): Promise<boolean | Ref
   await supersede(w, run, "stopped by the owner");
   // Its question to the owner goes with it (a decision's card is cancelled with the run).
   await w.tx.query(
-    "update core.tasks set waiting_on = null, status = case when status = 'waiting_owner' then 'open' else status end, updated_at = now() where workspace_id = $1 and id = $2 and waiting_on->>'run' = $3 and waiting_on->>'kind' in ('reply', 'decision')",
+    // A wait an engine replacement left naming the predecessor run is the stopped run's too: no live run can answer it.
+    `update core.tasks set waiting_on = null, status = case when status = 'waiting_owner' then 'open' else status end, updated_at = now()
+     where workspace_id = $1 and id = $2 and waiting_on->>'kind' in ('reply', 'decision') and waiting_on ? 'run'
+       and (waiting_on->>'run' = $3 or not exists (select 1 from core.attempts a where a.workspace_id = $1 and a.id = waiting_on->>'run' and a.state = 'running'))`,
     [w.ws, task, run],
   );
   await applyPending(w, { agent, task }, { kind: "retire" });
