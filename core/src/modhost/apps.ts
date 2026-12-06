@@ -142,6 +142,10 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     login: loginOf,
     password,
     stage,
+    /** The generation was abandoned (stopped without proving itself): its staged credential is withdrawn. */
+    async discard(app: string, gen: number): Promise<void> {
+      await o.store.pool.query("update core.app_tokens set next = null, next_gen = null where workspace_id = $1 and app = $2 and next_gen = $3", [o.ws, app, gen]);
+    },
     /** The generation started and answered healthy: its staged credential becomes the app's only one. */
     async activate(app: string, gen: number): Promise<void> {
       await o.store.pool.query("update core.app_tokens set hash = next, next = null, next_gen = null where workspace_id = $1 and app = $2 and next_gen = $3", [o.ws, app, gen]);

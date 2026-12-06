@@ -5,8 +5,7 @@ import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { appTokenSecret } from "../../src/modhost/index.ts";
-import type { AppImages } from "../../src/runtime/index.ts";
-import { retireApps } from "../../src/runtime/apps.ts";
+import { retireApps, type AppImages } from "../../src/runtime/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 
 // Phase 3b Task 9, the run path: the real apps-platform module deploys, restarts and rolls back a local module's app on
@@ -133,6 +132,7 @@ test("a deploy that never answers healthy rolls back to the last healthy image, 
   const r = await a.write("app_deploy", { name: "dash", grace_sec: 1 });
   expect(r).toMatchObject({ ok: false, gen: 3, rolled_back: { gen: 4, to: 2, healthy: true } });
   expect(a.fake.starts.map((s) => [s.gen, s.spec.image])).toEqual([[1, digest(1)], [2, digest(2)], [3, digest(3)], [4, digest(2)]]);
+  expect(await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: "10.232.0.2:8080", gen: 4 }]);
   // The healthy rollback raised no incident.
   expect(await a.events("app.incident")).toHaveLength(0);
   expect(await a.write("app_rollback", { name: "dash" })).toEqual({ ok: true, app: "dash", gen: 5, image: digest(1) });

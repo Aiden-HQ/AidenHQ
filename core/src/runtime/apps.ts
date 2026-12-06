@@ -115,6 +115,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     const l = decl.limits;
     const spec = AppSpec.parse({ image: a.image, ...healthOf(decl), limits: l ? { memoryMb: megabytes(l.memory), cpus: l.cpus, pids: l.pids } : DEFAULT_LIMITS, stateful: decl.stateful === true, env, secrets });
     const s = await d.port.start(a.name, a.gen, spec);
+    // The launcher has replaced the routed container: the gate stops sending visitors to it until this one is healthy.
+    await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen < $3", [d.ws, a.name, a.gen]);
     return { ...s, grace_sec: decl.health?.grace_sec ?? DEFAULT_GRACE_S, liveness: !decl.health?.url };
   });
   // The generation proved itself: the gate routes to it and its credential becomes the app's only one. Only a generation
@@ -131,20 +133,23 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     await live(call, a.name);
     await d.port.stop(a.name, a.gen);
     await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen <= $3", [d.ws, a.name, a.gen]);
+    await host.apps.discard(a.name, a.gen);
     return { stopped: a.gen };
   });
 }
 
-/** Stops every running app whose module was switched off or that its module no longer declares (its data is kept). */
+/** Stops every running app whose module was switched off or that its module no longer declares (its data is kept),
+ * whichever generation the launcher runs, routed or still proving itself. */
 export async function retireApps(d: Pick<AppsHost, "ws" | "store" | "port">): Promise<void> {
   const { rows } = await d.store.pool.query(
-    `select a.name, a.gen from core.apps a left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module
-     where a.workspace_id = $1 and a.address is not null and (not a.enabled or m.name is null or m.state <> 'loaded' or not m.enabled)`,
+    `select a.name from core.apps a left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module
+     where a.workspace_id = $1 and (not a.enabled or m.name is null or m.state <> 'loaded' or not m.enabled)`,
     [d.ws],
   );
   for (const r of rows) {
-    const name = String(r.name), gen = Number(r.gen);
-    await d.port.stop(name, gen);
-    await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen <= $3", [d.ws, name, gen]);
+    const name = String(r.name);
+    const s = await d.port.status(name);
+    if (s?.state === "running") await d.port.stop(name, s.gen);
+    await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and address is not null", [d.ws, name]);
   }
 }

@@ -18,7 +18,7 @@ import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
 import { startBoard, type BoardOpts } from "./board.ts";
 
 export type { BoardOpts } from "./board.ts";
-export type { AppImages } from "./apps.ts";
+export { retireApps, type AppImages } from "./apps.ts";
 // The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
 export { launcherApps } from "../sandbox/index.ts";
 

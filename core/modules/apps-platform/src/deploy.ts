@@ -91,10 +91,11 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, shorter }: Ge
   }
   if (!isMap(started) || !statusOf(started)) return fail("the launcher answered no status");
   const liveness = started.liveness === true;
+  const first = statusOf(started);
   const graceS = Math.min(num(started.grace_sec) || 60, shorter ?? MAX_WAIT_S, MAX_WAIT_S);
   const deadline = Date.now() + graceS * 1000;
-  // Judged by its health path, or (no health.url) by staying up through the whole grace.
-  const proven = (s: Status | null) => s?.gen === gen && (liveness ? s.state === "running" && Date.now() >= deadline : s.healthy);
+  // Judged by its health path, or (no health.url) by staying up, without a restart, through the whole grace.
+  const proven = (s: Status | null) => s?.gen === gen && (liveness ? s.state === "running" && s.restarts === first?.restarts && Date.now() >= deadline : s.healthy);
   const crashing = (s: Status | null) => s?.gen === gen && s.state === "exited" && s.restarts > 3;
   let s = statusOf(started);
   while (!proven(s) && !crashing(s) && Date.now() < deadline) {
@@ -117,7 +118,8 @@ async function recover(ctx: HostApi, name: string, failed: Outcome, shorter?: nu
   const good = await healthy(ctx, name, failed.gen);
   const back = good ? await run(ctx, name, { image: good.image, sha: good.sha, kind: "rollback", shorter }) : undefined;
   if (!back?.healthy) {
-    const last = back ?? failed;
+    // The last generation that started: a rollback the launcher refused leaves the failed one in place.
+    const last = back?.started ? back : failed;
     let stopped = "";
     try {
       if (last.started) await ctx.host("apps.stop", { name, gen: last.gen });
