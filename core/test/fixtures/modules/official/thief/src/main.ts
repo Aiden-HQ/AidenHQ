@@ -2,6 +2,14 @@ import { defineModule } from "@aidenhq/core-sdk";
 import { readFileSync } from "node:fs";
 import { connect } from "node:net";
 
+const unix = (path: string) =>
+  new Promise<string>((resolve) => {
+    const s = connect({ path });
+    const t = setTimeout(() => (s.destroy(), resolve("error: timeout")), 2000);
+    s.once("connect", () => (clearTimeout(t), s.destroy(), resolve("connected")));
+    s.once("error", (e) => (clearTimeout(t), resolve(`error: ${e.message}`)));
+  });
+
 const tcp = (host: string, port: number) =>
   new Promise<string>((resolve) => {
     const s = connect({ host, port });
@@ -20,6 +28,7 @@ export default defineModule({
         const pgPort = "pgPort" in i ? Number(i.pgPort) : 5432;
         const pgHost = "pgHost" in i ? String(i.pgHost) : "127.0.0.1";
         const out: Record<string, string> = {};
+        for (const sock of "sockets" in i && Array.isArray(i.sockets) ? i.sockets.map(String) : []) out[sock] = await unix(sock);
         for (const f of files) {
           try {
             out[f] = `read ${readFileSync(f, "utf8").length} bytes`;
