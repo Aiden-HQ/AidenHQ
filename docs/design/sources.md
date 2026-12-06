@@ -63,6 +63,13 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
   A position that pages through one large scan is not that checkpoint: it may move forward with id dedupe, but the
   position a later pass resumes from still keeps the overlap.
 - **Text caps.** Long text is cut to about 4 KB with a `*_truncated` flag and a URL for the rest.
+- **An absent warehouse.** `SourceStore` treats a connection-level failure (the name does not resolve, or the port refuses) as
+  the warehouse not being deployed yet, not a failed pass: the first one warns once and the store backs off for a minute, so a
+  feed's polls neither attempt a connection nor log a failure until then; one probe after each minute retries, so the writer
+  recovers on its own when the warehouse comes up. A pass still rejects (`run` keeps throwing, so a caller does not read a
+  resolved pass as "the row landed"), and `gap` resolves whether its marker landed, so a feed keeps its local gap open until a
+  poll writes the recovery row. A statement-level error (any other code) is never backed off. `WAREHOUSE_HOST`/`WAREHOUSE_PORT`
+  still choose the address.
 - **Ingest runs.** Each pass writes a `src_meta.ingest_run` row (source, scope, rows written, error, for a repo target the
   commit scanned, and `status` for a non-error marker such as a retired security target). apps-mcp reports each source's
   last good pass and whether the latest failed; the Fleet Steward's detector raises a stale or failing source, and a failing

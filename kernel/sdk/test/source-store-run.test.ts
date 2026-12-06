@@ -228,6 +228,12 @@ test("run: a finish row that answers slower than the old 10 s bound does not rep
   assert.deepEqual(pass(finishes(written)[0]!), { total: null, fetched: null, finished: true, error: null, status: null });
 });
 
+test("gap: an insert that did not land resolves false, so the caller keeps its gap open without a throw", async () => {
+  // The warehouse is gone: the marker insert rejects, but the marker is best effort and never throws into the feed's poll.
+  const store = fake(async () => Promise.reject(Object.assign(new Error("getaddrinfo ENOTFOUND app-warehouse-postgres-1"), { code: "ENOTFOUND" })));
+  assert.equal(await store.gap("google_workspace", "account:acme@example.com", "Drive rejected the changes page token (400)"), false);
+});
+
 test("run: a timed-out pass cannot write a stale result after its retry, because its warehouse use is fenced out", async () => {
   const written: Query[] = [];
   const store = fake(async (text, values) => {
@@ -387,7 +393,8 @@ test("run: a client a pass holds when its deadline fires is destroyed, even if i
 
 test("gap: writes one marker row with its why in detail, and a normal run after it writes the status-NULL recovery row", async () => {
   const { store, written } = rows();
-  await store.gap("google_workspace", "account:acme@example.com", "Drive rejected the changes page token (400)");
+  // Its result says whether the marker landed: feedHealth keeps a gap open only when it did.
+  assert.equal(await store.gap("google_workspace", "account:acme@example.com", "Drive rejected the changes page token (400)"), true);
   assert.equal(written.length, 1);
   assert.match(written[0]!.text, /\(source, scope, started_at, rows, error, status, detail\)/);
   assert.match(written[0]!.text, /'gap'/);

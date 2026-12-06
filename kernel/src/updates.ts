@@ -590,6 +590,15 @@ const ALERT_AFTER = 3, ASK_TRIES = 3, ASK_WAIT = 2 * 60_000;
 const FILE_WAIT = 5_000, FILE_TELL = 4;
 const MOVED_TRIES = 3;
 
+/** Whether filing refused outright (planner rules, the grant), so a retry refuses it again. Anything else is the way failing: the
+ * planner's own 503 verification, the control plane restarting. The kernel closes the release task only for a refusal, and the
+ * updater keeps `ready` for everything else, so its retry files the apply against the task still open. */
+export function filingRefused(e: unknown): boolean {
+  if (typeof e !== "object" || !e || !("status" in e)) return false;
+  const status: unknown = e.status;
+  return status === 403 || status === 404 || status === 422;
+}
+
 /** The kernel's half: runs the check, files the prepared release as a kernel.apply, follows that record to its end and tells the owner each event once. */
 export function createUpdates({ db, dir, board, generations, inst, ownerLine, alert = () => {}, check, main, file, record, close, log = () => {}, now = Date.now }: {
   db: DatabaseSync; dir: string; board?: string; generations?: string;
@@ -700,8 +709,7 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
           log("release filed", { release: r.release, record: s.flight.record });
         } catch (e) {
           // Refused (planner rules, the grant): dropped, never re-prepared; anything else is filed again soon (poll).
-          const status = (e as { status?: number }).status;
-          const refused = status === 403 || status === 404 || status === 422;
+          const refused = filingRefused(e);
           if (!refused) fileRetry = now() + FILE_WAIT * 2 ** fileFails++;
           if (refused || fileFails === FILE_TELL) event(s, `notfiled:${r.release}`, `AidenHQ ${r.release} couldn't be filed${refused ? "" : " yet"}: ${plain((e as Error).message, 300)}. Nothing changed.`);
           if (refused) { delete s.ready; s.failed = [...new Set([...(s.failed ?? []), r.release])]; }
