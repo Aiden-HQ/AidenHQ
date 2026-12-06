@@ -11,11 +11,14 @@ import { tableDdl } from "../../src/sources/index.ts";
 import { emptyDb, withDb } from "../harness.ts";
 
 const run = promisify(execFile);
-// The release's pg_dump, here the dev Postgres container's own (local and CI start the same compose file).
+// The release's pg_dump, here the one inside the Postgres container that serves the test database (found by its
+// published port, so a lane's own container works as well as CI's).
 const dockerDump: DumpSchema = async (url, schema) => {
-  const db = new URL(url).pathname.slice(1);
-  const compose = join(import.meta.dirname, "../../compose.dev.yaml");
-  const out = await run("docker", ["compose", "-f", compose, "exec", "-T", "postgres", "pg_dump", "-U", "postgres", "-d", db, "--schema-only", "--no-owner", "--no-privileges", "--schema", schema], { maxBuffer: 64 << 20 });
+  const u = new URL(url);
+  const { stdout: name } = await run("docker", ["ps", "--filter", `publish=${u.port || "5432"}`, "--format", "{{.Names}}"]);
+  const container = name.trim().split("\n")[0];
+  if (!container) throw new Error(`no container publishes port ${u.port}`);
+  const out = await run("docker", ["exec", container, "pg_dump", "-U", u.username || "postgres", "-d", u.pathname.slice(1), "--schema-only", "--no-owner", "--no-privileges", "--schema", schema], { maxBuffer: 64 << 20 });
   return out.stdout;
 };
 
