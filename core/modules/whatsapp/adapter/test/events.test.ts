@@ -18,6 +18,15 @@ test("a LID-form chat matches an exclusion written as a phone number once the pa
   expect(s.handle(message("5551@s.whatsapp.net", { id: "D1", text: "hi" }))).toBe(true);
 });
 
+test("a chat stored under a LID before the pair was known is purged when the pair shows it is excluded", () => {
+  const s = setup({ exclude: ["4915550003"] });
+  s.handle(message("lid777@lid", { id: "P1", sender: "lid777@lid", text: "stored before the pair" }));
+  expect(stored(s.store, "lid777@lid")).toBe(1);
+  s.handle(message("lid777@lid", { id: "P2", sender: "lid777@lid", sender_alt: "4915550003@s.whatsapp.net", text: "now identifiable" }));
+  expect(stored(s.store, "lid777@lid") + stored(s.store, "4915550003@s.whatsapp.net")).toBe(0);
+  expect(s.store.db.prepare(`SELECT COUNT(*) AS n FROM chat`).get()).toEqual({ n: 0 });
+});
+
 test("status updates and channels are dropped; history inside the window is stored, older is not", () => {
   const s = setup();
   s.handle(message("status@broadcast", { id: "S1" }));

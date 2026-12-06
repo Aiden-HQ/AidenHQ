@@ -47,10 +47,21 @@ export function createEvents(o: { store: Store; aliases: Aliases; excluded: Excl
       .finally(() => void fetching.delete(jid));
   }
 
+  /** A chat first stored under an unmapped LID moves to its phone JID once the pair is learned: if that is an excluded chat, nothing of it stays readable. */
+  const purgeExcluded = () =>
+    store.tx(() => {
+      for (const { jid } of db.prepare(`SELECT jid FROM chat`).all() as { jid: string }[]) { // as: the column selected
+        if (storesChat(jid, excluded, canon)) continue;
+        db.prepare(`DELETE FROM message WHERE chat = ?`).run(jid);
+        db.prepare(`DELETE FROM chat WHERE jid = ?`).run(jid);
+      }
+    });
+
   function message(d: Msg): boolean {
     if (dropped(stripDevice(d.chat)) || !d.id) return false;
     aliases.learn(d.chat, d.chat_alt);
     aliases.learn(d.sender, d.sender_alt);
+    purgeExcluded();
     const chat = canon(d.chat);
     if (!storesChat(chat, excluded, canon)) return false;
     if (d.reaction) return false; // reactions are not read here
