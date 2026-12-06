@@ -174,9 +174,10 @@ export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor)
   if (e.kind === "assign" || e.kind === "close") await expireQuestions(w, task);
   const { state, effects } = taskStep(loaded, e);
   await w.tx.query(
+    // An agent's task has no owner bucket, and a task that is open again no longer reads merged.
     `update core.tasks set status = $3, waiting_on = $4, assignee_agent_id = $5, assignee_user_id = $6, updated_at = now(),
-       bucket = case when $6::uuid is null then null else coalesce(bucket, 'triage') end,
-       bucket_since = case when $6::uuid is null then null else coalesce(bucket_since, current_date) end
+       bucket = case when $6::uuid is null then null else bucket end, bucket_rank = case when $6::uuid is null then null else bucket_rank end,
+       bucket_since = case when $6::uuid is null then null else bucket_since end, merged_into = case when $3 in ('done', 'cancelled') then merged_into else null end
      where workspace_id = $1 and id = $2`,
     [w.ws, task, state.status, state.waiting ? JSON.stringify(state.waiting) : null, "agent" in state.assignee ? state.assignee.agent : null, "user" in state.assignee ? state.assignee.user : null],
   );
@@ -253,7 +254,7 @@ async function supersede(w: W, run: string) {
 
 // `due` delays the assignee's first input (a reminder); `markers` let a source conversation find the task later.
 export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[] };
-// What the Board shows on a task; an owner's task starts in `triage` unless `bucket` says otherwise.
+// What the Board shows on a task; an owner's task with no bucket reads as triage.
 export type TaskFields = { labels?: string[]; priority?: "none" | "low" | "medium" | "high" | "urgent"; bucket?: "triage" | "today" | "tomorrow" | "later" | "backlog"; planOn?: string; scheduleId?: string; executor?: { model?: string; effort?: string } };
 
 export async function createTask(
@@ -296,9 +297,9 @@ export async function createTask(
   const f = b.fields ?? {};
   await w.tx.query(
     `update core.tasks set labels = $3, priority = $4, plan_on = $5::date, schedule_id = $6::uuid, executor = $7::jsonb,
-       bucket = case when assignee_user_id is null then null else $8::text end, bucket_since = case when assignee_user_id is null then null else current_date end
+       bucket = case when assignee_user_id is null then null else $8::text end, bucket_since = case when assignee_user_id is null or $8::text is null then null else current_date end
      where workspace_id = $1 and id = $2`,
-    [w.ws, id, f.labels ?? [], f.priority ?? "none", f.planOn ?? null, f.scheduleId ?? null, f.executor ? JSON.stringify(f.executor) : null, f.bucket ?? "triage"],
+    [w.ws, id, f.labels ?? [], f.priority ?? "none", f.planOn ?? null, f.scheduleId ?? null, f.executor ? JSON.stringify(f.executor) : null, f.bucket ?? null],
   );
   for (const m of new Set(b.markers ?? [])) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, m, id]);
   await emit(w, "task.created", { actor: b.by, task: id });

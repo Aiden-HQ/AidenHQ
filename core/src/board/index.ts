@@ -2,3 +2,6 @@ export { isRaw, isRefusal, NoInput, refusalBody, route, statusOf, type AnyRoute,
 export { boardRoutes } from "./routes.ts";
 export { laneOf } from "./reads/tasks.ts";
 export type { BoardDeps, BoardPorts, PagesPort, SourcesPort, StatusFacts, StatusPort, TodayPort } from "./ports.ts";
+export { boardEventOf, sseRoutes, startHub, type BoardEvent, type StreamBus } from "./sse.ts";
+export { buildDoc, indexTask, queryVector, search, searchTasks, startSearchIndexer, type Embedded, type SearchPorts, type SearchRow } from "./search.ts";
+export { SearchResult } from "./contract.ts";

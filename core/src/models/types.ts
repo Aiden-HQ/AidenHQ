@@ -66,6 +66,8 @@ export type Provider = {
   prices(): Promise<CatalogModel[]>;
   send(body: RequestBody, x: { signal: AbortSignal; affinity: string }): Promise<Response>;
   trueUp?(gen: string): Promise<number | undefined>;
+  /** Embeds texts with the one embedding model; absent on a provider that serves none. */
+  embed?(model: string, texts: string[], x: { signal: AbortSignal }): Promise<Response>;
   classify(status: number, text: string): Classified;
   /** False when the vendor refuses an output bound: the whole ceiling is reserved. */
   boundsOutput: boolean;

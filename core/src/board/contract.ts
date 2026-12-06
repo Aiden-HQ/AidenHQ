@@ -9,18 +9,21 @@ export { RefusalBody } from "./route.ts";
 
 // --- Tasks: fields, search (Task 5) and the board (Task 7) ---
 
+export const Bucket = z.enum(["triage", "today", "tomorrow", "later", "backlog"]);
+export const Priority = z.enum(["none", "low", "medium", "high", "urgent"]);
+export const SearchHit = z.object({ id: z.string(), identifier: z.string(), title: z.string(), status: z.string() });
+export const SearchResult = z.object({ rows: z.array(SearchHit), semantic: z.boolean() });
+
 // --- Home (Task 7) ---
 
 const Id = z.string();
 // An ISO instant on the wire.
 const At = z.string();
-export const Bucket = z.enum(["triage", "today", "tomorrow", "later", "backlog"]);
 export type Bucket = z.infer<typeof Bucket>;
 export const BUCKETS: Bucket[] = Bucket.options;
 export const Lane = z.enum(["working", "needs_you", "blocked", "queued", "done_today"]);
 export type Lane = z.infer<typeof Lane>;
 const TaskStatus = z.enum(["open", "waiting_owner", "done", "cancelled"]);
-export const Priority = z.enum(["none", "low", "medium", "high", "urgent"]);
 export const Label = z.object({ name: z.string(), color: z.string() });
 export type Label = z.infer<typeof Label>;
 export const TaskRef = z.object({ id: Id, identifier: z.string(), title: z.string() });
