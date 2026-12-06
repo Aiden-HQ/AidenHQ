@@ -53,6 +53,31 @@ export interface SetupFlowPoint {
   app?: AppSpec;
 }
 
+/**
+ * A flow as the chief of staff relays it in chat: the very steps the page draws (`steps`, each way's `steps`), with the page's
+ * own markers filled in words. The redirect address depends on how the owner reaches the board, which only the page knows, so
+ * the step sends them to it.
+ */
+export function flowGuide(f: SetupFlowPoint) {
+  const page = `#/setup/${f.module}`;
+  const fill = (t: string) =>
+    t
+      .replace(/\{#[a-z][a-z0-9_]*\}\s*/g, "")
+      .split("{scopes}").join((f.console_scopes ?? []).map((s) => `\`${s}\``).join("\n   "))
+      .split("{redirect_url}").join(`the address the board shows at ${page}?step=client (copy it from there)`)
+      .split("{board_url}").join("the board's address");
+  return {
+    module: f.module,
+    title: f.title,
+    why: f.why,
+    effort: f.effort,
+    page,
+    secrets: f.secrets ?? [],
+    steps: fill(f.steps),
+    ways: (f.ways ?? []).map((w) => ({ id: w.id, title: w.title, detail: w.detail, ...(w.effort ? { effort: w.effort } : {}), ...(w.domains ? { for_addresses_ending: w.domains } : {}), ...(w.steps ? { steps: fill(w.steps) } : {}) })),
+  };
+}
+
 interface AppSpec {
   url: string;
   label: string;

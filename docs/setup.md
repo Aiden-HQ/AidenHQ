@@ -45,7 +45,7 @@ Google's app review; a personal Gmail needs *External*, then **Publish app** so 
 then Clients, *Create client*, *Desktop app*. AidenHQ asks for `calendar.events`, `drive.readonly`, `gmail.modify`, `documents`, `spreadsheets`, `presentations`, `drive.file` and `https://mail.google.com/` (agents'
 calendar changes, email sends and Docs, Sheets and Slides edits are each reviewed first; full mailbox access is only for an agent's permanent Gmail
 delete, and an account connected before it keeps working until one asks for that). Colleagues then reuse that client by entering its Client ID and Client secret on the
-board. The board's `#/setup/google` shows these steps with the exact links.
+board. The board's `#/setup/google` shows these steps with the exact links, and asking Aiden to "connect my Gmail" walks you through the same steps in chat (it reads them from `module.yaml`, `fleet_catalog` section `setup`) and ends at that page, where you paste the Client ID and secret: secrets are entered on the board only.
 
 **Zero data retention:** OpenRouter privacy settings are per account, and a key made with the management key belongs
 to that account. If your data policy needs zero-data-retention routing, turn it on in the OpenRouter account first.
