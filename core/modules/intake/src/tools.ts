@@ -3,7 +3,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { conv, fromOwner, keysOf, matchOf, messageAt, objectOf, settle, type Ev } from "./rules.ts";
 import { asEv, context, storedRules, type Row } from "./store.ts";
-import { effectsOf, type Effect } from "./subscriber.ts";
+import { base, contextFor, settleItem } from "./subscriber.ts";
 
 type Query = HostApi["db"]["query"];
 export const OUTCOMES = ["nothing", "owner", "agent", "alert", "note", "closed"] as const;
@@ -27,21 +27,6 @@ const fail = (message: string): never => {
 const ownerOnly = (ctx: HostApi, name: string) => {
   if (ctx.call.ref) fail(`Refused: ${name} is the owner's, from Intake's page.`);
 };
-
-/** Applies the module's own upserts inside a tool call: the same rows the subscriber returns as effects. */
-async function applyUpserts(q: Query, effects: Effect[]): Promise<void> {
-  for (const e of effects) {
-    if (e.kind !== "upsert") continue;
-    const cols = Object.keys(e.row);
-    const ident = (s: string) => {
-      if (!/^[a-z_][a-z0-9_]*$/.test(s)) fail(`bad column ${s}`);
-      return s;
-    };
-    const set = cols.filter((c) => !e.conflict.includes(c)).map((c) => `${ident(c)} = excluded.${ident(c)}`);
-    const tail = e.update === "ignore" || !set.length ? "do nothing" : `do update set ${set.join(", ")}`;
-    await q(`insert into ${ident(e.table)} (${cols.map(ident).join(", ")}) values (${cols.map((_, i) => `$${i + 1}`).join(", ")}) on conflict (${e.conflict.map(ident).join(", ")}) ${tail}`, cols.map((c) => e.row[c]));
-  }
-}
 
 /** When the owner, or a bot, wrote in the conversation after this item: the answer that makes an ask stale. */
 async function answeredAfter(q: Query, c: string, self: Ev): Promise<string | undefined> {
@@ -102,14 +87,15 @@ function decisionsOf(a: Record<string, unknown>): Decision[] {
 }
 
 /** Learned-rule candidates: a key whose last LEARN_RUN decisions in the window agree, with no owner or learned rule on it. */
-async function candidates(q: Query, keys: string[], now: number): Promise<{ key: string; action: string }[]> {
+async function candidates(q: Query, keys: string[], now: number, opts: { proposed?: boolean } = {}): Promise<{ key: string; action: string }[]> {
   const out: { key: string; action: string }[] = [];
   for (const key of new Set(keys)) {
     const ruled = await q("select 1 from rules where key = $1", [key]);
     if (ruled.rowCount) continue;
     const p = (await q("select state, after from proposals where key = $1", [key])).rows[0];
-    if (p && p.state !== "dropped") continue;
-    const since = Math.max(now - LEARN_WINDOW_MS, p ? ms(p.after) : 0);
+    // A key already proposed waits for its intake_rule_learn; an active one has its rule.
+    if (p && p.state !== "dropped" && !(opts.proposed && p.state === "proposed")) continue;
+    const since = Math.max(now - LEARN_WINDOW_MS, p?.state === "dropped" ? ms(p.after) : 0);
     const { rows } = await q("select outcome from decisions where key = $1 and at > $2 order by at desc limit $3", [key, new Date(since), LEARN_RUN]);
     if (rows.length < LEARN_RUN || new Set(rows.map((r) => r.outcome)).size !== 1) continue;
     const o = String(rows[0]?.outcome);
@@ -123,7 +109,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
   const ds = decisionsOf(a);
   return ctx.db.tx(async ({ query: q }) => {
     const c = await context(ctx, q, () => []);
-    const out = { decided: 0, already: [] as string[], unknown: [] as string[], propose: [] as { key: string; action: string }[] };
+    const out: { decided: number; already: string[]; unknown: string[]; propose: { key: string; action: string }[] } = { decided: 0, already: [], unknown: [], propose: [] };
     const keys: string[] = [];
     const now = Date.now();
     for (const d of ds) {
@@ -190,15 +176,15 @@ async function day0(a: Record<string, unknown>, ctx: HostApi) {
     if (s?.done) fail(`Refused: ${connection}'s day 0 was already taken.`);
     const newest = [...list].sort((x, y) => Date.parse(y.at) - Date.parse(x.at)).slice(0, DAY0_MAX);
     const evs: Ev[] = newest.map((i) => ({ connection, resource: i.resource.slice(0, 200), id: i.id.slice(0, 300), kind: "message", text: i.text.slice(0, 2000), at: i.at, ...(i.thread ? { thread: i.thread } : {}), ...(i.author ? { author: i.author } : {}), ...(i.author_name ? { author_name: i.author_name } : {}), ...(i.url ? { url: i.url } : {}), data: { day0: i.open } }));
-    const c = await context(ctx, q, (sources) => evs.map((e) => conv(e, { sources })));
+    const b = await base(ctx, q);
     const done = new Set((await q("select object from processed where object = any($1)", [evs.map(objectOf)])).rows.map((r) => String(r.object)));
     let queued = 0;
     for (const ev of evs) {
+      const c = await contextFor(q, b, ev);
       // A conversation with an open task, or an item settled already, is in hand.
       if (done.has(objectOf(ev)) || c.marker(conv(ev, c))?.open) continue;
       const out = settle(ev, c);
-      const logged = { position: "0", source: connection, kind: "message", actor: null, body: ev, at: ev.at ?? new Date().toISOString() };
-      await applyUpserts(q, effectsOf(logged, ev, out, c));
+      await settleItem(q, ev, out, c);
       if (out.action === "judge" || out.action === "route") queued++;
     }
     const more = Math.max(0, found - newest.length);
@@ -225,7 +211,7 @@ async function learn(a: Record<string, unknown>, ctx: HostApi) {
   const key = typeof a.key === "string" && KEY.test(a.key) ? a.key : fail("key is <connection>|author|<sender> or <connection>|resource|<channel>");
   const action = typeof a.action === "string" && ACTION.test(a.action) ? a.action : fail("action is drop, note, leave, route:owner or route:<agent>");
   return ctx.db.tx(async ({ query: q }) => {
-    const proposed = (await candidates(q, [key], Date.now())).find((p) => p.key === key);
+    const proposed = (await candidates(q, [key], Date.now(), { proposed: true })).find((p) => p.key === key);
     // The decisions must still agree, and still on this action: a rule is learned from them, never asserted.
     if (!proposed || proposed.action !== action) {
       await q("insert into proposals (key, state) values ($1, 'dropped') on conflict (key) do update set state = 'dropped', after = now()", [key]);

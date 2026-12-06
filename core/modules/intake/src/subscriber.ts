@@ -1,161 +1,168 @@
-// Intake's subscriber (`subscribes.intake.handler: batch`): one batch of logged events in, keyed effects out. It decides in
-// code (rules.ts) and returns only effects the subscription applies with its checkpoint, each naming its triggering
-// event's position so the work it causes carries that event's own authority:
-//   upsert   its own rows in mod_intake (items, markers, processed, replies, day 0, owner corrections);
+// Intake's subscribers. `batch` reads every item of the sources its agent may read; `on_task` reads the core's task
+// events. Each settles in code (rules.ts), writes Intake's own rows in mod_intake, and returns the effects the kernel
+// applies with its checkpoint, each naming the event that caused it so the work carries that event's own authority:
 //   comment  a note on the open owner task of a conversation (who wrote and where, never the words);
-//   enqueue  keyed work for inbox-agent: judge the queued items, or take a source's day 0;
-//   call     the Gmail label clear when a labelled thread's task closes, as inbox-agent with that event's authority.
-// A re-run of the same batch returns the same keys, so nothing applies twice.
-import { createHash } from "node:crypto";
+//   enqueue  work for inbox-agent on its standing task: judge the waiting items, or take a source's day 0;
+//   call     the Gmail label clear when a labelled thread's task closes, as inbox-agent.
+// The rows and the effects of one event are recorded together under its position, so a re-run of a batch (a crash
+// before the checkpoint) returns exactly the effects it returned before, which the kernel keys by position and order.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { conv, fromOwner, lowValue, objectOf, safe, settle, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
-import { asEv, context, type Row } from "./store.ts";
+import { BUILTIN, conv, fromOwner, lowValue, matchOf, objectOf, safe, settle, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
+import { asEv, markers, moduleRules, sourceDecls, storedRules } from "./store.ts";
 
+type Query = HostApi["db"]["query"];
 export const AGENT = "inbox-agent";
-// A conversation's items wait this long for more of it before the agent is woken, so one run sees them together.
-export const COALESCE_MS = 120_000;
-export const DAY0_AFTER_MS = 3_600_000;
 const CANCEL_WINDOW_MS = 48 * 3_600_000;
 const AIDEN = "Aiden";
 
-export type Logged = { position: string; source: string; kind: string; actor: unknown; taskId?: string | null; body: unknown; at: string };
-type Pos = { position: string };
-export type Effect =
-  | (Pos & { kind: "upsert"; table: string; conflict: string[]; row: Row; update: "ignore" | "replace" })
-  | (Pos & { kind: "comment"; key: string; task: string; body: string })
-  | (Pos & { kind: "enqueue"; key: string; agent: string; due: string; input: Row })
-  | (Pos & { kind: "call"; key: string; connection: string; tool: string; args: Row });
+export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown; taskId?: string; route?: "held" | "pending" };
+type Out = { kind: "enqueue"; agent: string; body: Record<string, unknown> } | { kind: "comment"; task: string; body: string } | { kind: "call"; connection: string; tool: string; args: Record<string, unknown> };
+export type Effect = { position: string } & Out;
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const hash = (...parts: string[]) => createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
-const iso = (ms: number) => new Date(ms).toISOString();
+const JUDGE = { kind: "intake.judgment", text: "Items wait for you. Follow your skill triage: read them with intake_items, act on and decide every item, record the outcomes with intake_decide, then finish with a count line." };
 
-/** The item a logged event carries: the source event in its body, with the kernel's attestation of the owner as sender. */
-export function itemOf(e: Logged): Ev | undefined {
-  const body = isMap(e.body) ? { connection: e.source, kind: e.kind, ...e.body } : undefined;
-  const ev = asEv(body);
+function isDelivered(v: unknown): v is Delivered {
+  return isMap(v) && typeof v.position === "string" && typeof v.source === "string" && typeof v.kind === "string";
+}
+
+/** The item a delivered event carries: the source event in its body; the kernel's attestation says when the owner sent it. */
+export function itemOf(e: Delivered): Ev | undefined {
+  if (!isMap(e.body)) return undefined;
+  const ev = asEv({ connection: e.connection ?? e.source, kind: e.kind, ...e.body });
   if (!ev) return undefined;
   const actor = isMap(e.actor) ? e.actor : {};
   if (actor.attestedOwner === true || actor.kind === "owner") ev.from_owner = true;
-  if (!ev.at) ev.at = e.at;
+  // A summons held or pending for a teammate is never a candidate for the owner's rules.
+  if (e.route) ev.held = true;
   return ev;
 }
 
-const ownerActor = (a: unknown) => isMap(a) && (a.kind === "owner" || a.kind === "user");
-
-export async function batch(input: unknown, ctx: HostApi): Promise<Effect[]> {
-  const events: Logged[] = isMap(input) && Array.isArray(input.events) ? input.events.filter(isLogged) : [];
-  const q = ctx.db.query;
-  const items = events.map((e) => ({ e, ev: itemOf(e) }));
-  const c = await context(ctx, q, (sources) =>
-    items.flatMap(({ ev }) => {
-      if (!ev) return [];
-      const own = conv(ev, { sources });
-      return ev.connection === "slack" && ev.kind.startsWith("reaction_") ? [own, safe(`slack:${ev.resource}:${ev.id.split(":")[1] ?? ""}`)] : [own];
-    }),
-  );
-  const out: Effect[] = [];
-  const objects = items.flatMap(({ ev }) => (ev ? [objectOf(ev)] : []));
-  const done = new Set((await q("select object from processed where object = any($1)", [objects])).rows.map((r) => String(r.object)));
-  const seen = new Set((await q("select connection from day0")).rows.map((r) => String(r.connection)));
-  const closedTasks = events.filter((e) => e.source === "core" && (e.kind === "task.done" || e.kind === "task.cancelled") && e.taskId);
-  let judge: { at: number; position: string } | undefined;
-
-  for (const { e, ev } of items) {
-    if (!ev) continue;
-    const object = objectOf(ev);
-    if (done.has(object)) continue;
-    done.add(object);
-    if (ev.connection !== "intake" && !seen.has(ev.connection)) {
-      seen.add(ev.connection);
-      out.push({ position: e.position, kind: "upsert", table: "day0", conflict: ["connection"], row: { connection: ev.connection, first: ev.at ?? e.at }, update: "ignore" });
-      const due = Date.parse(e.at) + DAY0_AFTER_MS;
-      out.push({ position: e.position, kind: "enqueue", key: `intake:day0:${ev.connection}`, agent: AGENT, due: iso(due), input: { kind: "intake.day0", connection: ev.connection, text: `Follow your skill day0 for ${ev.connection}, then finish with a count line.` } });
-    }
-    const s = settle(ev, c);
-    out.push(...effectsOf(e, ev, s, c));
-    if (s.action === "judge" || s.judge || s.action === "route" || (s.action === "close" && s.task)) {
-      const at = Date.parse(e.at);
-      if (!judge || at > judge.at) judge = { at, position: e.position };
-    }
-  }
-  if (judge) {
-    // One judgment run per coalescing window: items arriving in the same window ride on the same keyed work.
-    const window = Math.floor(judge.at / COALESCE_MS);
-    out.push({ position: judge.position, kind: "enqueue", key: `intake:judge:${window}`, agent: AGENT, due: iso((window + 1) * COALESCE_MS), input: { kind: "intake.judgment", text: "Items wait for you. Follow your skill triage: read them with intake_items, act on and decide every item, record the outcomes with intake_decide, then finish with a count line." } });
-  }
-  out.push(...(await closures(closedTasks, ctx)));
-  return out;
+export type Base = Omit<Ctx, "marker">;
+export async function base(ctx: HostApi, q: Query): Promise<Base> {
+  const [stored, mod, sources] = await Promise.all([storedRules(q), moduleRules(ctx.host), sourceDecls(ctx.host)]);
+  // Routing to a teammate in code needs the agent directory, which no host function serves yet: such a rule falls to judgment.
+  return { rules: [...stored.filter((r) => r.origin === "owner"), ...mod, ...stored.filter((r) => r.origin === "learned"), ...BUILTIN], canRoute: () => false, sources };
 }
 
-function isLogged(v: unknown): v is Logged {
-  return isMap(v) && typeof v.position === "string" && typeof v.source === "string" && typeof v.kind === "string" && typeof v.at === "string";
+/** The rule context for one item: the markers of its conversation (and, for a pin, of the pinned message's thread). */
+export async function contextFor(q: Query, b: Base, ev: Ev): Promise<Ctx> {
+  const own = conv(ev, b);
+  const known = await markers(q, ev.connection === "slack" && ev.kind.startsWith("reaction_") ? [own, safe(`slack:${ev.resource}:${ev.id.split(":")[1] ?? ""}`)] : [own]);
+  return { ...b, marker: (c) => known.get(c) };
 }
 
-// A judged item is keyed by its event; a routed one by the task marker it files under, so the label removed before its
-// task was filed finds it and drops it.
-function item(e: Logged, ev: Ev, c: Ctx, hint: Row | null, id = `${ev.connection}:${ev.id}`): Effect {
-  return { position: e.position, kind: "upsert", table: "items", conflict: ["id"], row: { id, conv: conv(ev, c), ev: JSON.stringify(ev), hint: hint ? JSON.stringify(hint) : null, low: lowValue(ev), state: "queued", at: e.at }, update: "ignore" };
+async function taskId(q: Query, number: string): Promise<string | undefined> {
+  const { rows } = await q("select id from tasks where number = $1", [number]);
+  return typeof rows[0]?.id === "string" ? rows[0].id : undefined;
 }
 
-/** One settled item's effects. */
-export function effectsOf(e: Logged, ev: Ev, s: Settled, c: Ctx): Effect[] {
-  const out: Effect[] = [];
-  const at = e.at;
-  out.push({ position: e.position, kind: "upsert", table: "processed", conflict: ["object"], row: { object: objectOf(ev), action: s.action === "note" && s.judge ? "note+judge" : s.action, rule: s.rule ?? null, at }, update: "ignore" });
-  if (ev.connection === "slack" && ev.bot === true) out.push({ position: e.position, kind: "upsert", table: "replies", conflict: ["id"], row: { id: `${ev.connection}:${ev.id}`, conv: conv(ev, c), ev: JSON.stringify(ev), at }, update: "ignore" });
+async function queueItem(q: Query, it: { id: string; ev: Ev; c: Ctx; hint: Record<string, unknown> | null }): Promise<void> {
+  await q("insert into items (id, conv, ev, hint, low) values ($1, $2, $3, $4, $5) on conflict (id) do nothing", [it.id, conv(it.ev, it.c), JSON.stringify(it.ev), it.hint ? JSON.stringify(it.hint) : null, lowValue(it.ev)]);
+}
+
+/** Writes one settled item's rows and returns what it owes outside Intake; `queued` says the agent has something to act on. */
+export async function settleItem(q: Query, ev: Ev, s: Settled, c: Ctx): Promise<{ out: Out[]; queued: boolean }> {
+  const out: Out[] = [];
+  let queued = false;
+  const cv = conv(ev, c);
+  await q("insert into processed (object, action, rule) values ($1, $2, $3) on conflict (object) do nothing", [objectOf(ev), s.action === "note" && s.judge ? "note+judge" : s.action, s.rule ?? null]);
+  if (ev.connection === "slack" && ev.bot === true) await q("insert into replies (id, conv, ev) values ($1, $2, $3) on conflict (id) do nothing", [`${ev.connection}:${ev.id}`, cv, JSON.stringify(ev)]);
+  let judge = s.action === "judge" || s.judge === true;
   if (s.action === "route") {
-    // Code decided the owner (or a teammate) takes it: the agent files the task as given and records it with intake_decide.
+    // Code decided who takes it: the agent files the task as given and records it with intake_decide.
     const pin = ev.kind.startsWith("reaction_");
-    const convs = ev.connection === "slack" && ev.kind === "reaction_added" ? [conv(ev, c), safe(`slack:${ev.resource}:${ev.id.split(":")[1] ?? ""}`)] : [conv(ev, c)];
-    out.push(item(e, ev, c, { action: "route", target: s.target ?? "owner", marker: `source:${s.source ?? conv(ev, c)}`, convs, ...(s.labels ? { labels: s.labels } : {}), ...taskText(ev, s, c), author: pin ? null : (ev.author ?? null) }, `route:${s.source ?? conv(ev, c)}`));
+    const convs = ev.connection === "slack" && ev.kind === "reaction_added" ? [cv, safe(`slack:${ev.resource}:${ev.id.split(":")[1] ?? ""}`)] : [cv];
+    await queueItem(q, { id: `route:${s.source ?? cv}`, ev, c, hint: { action: "route", target: s.target ?? "owner", marker: `source:${s.source ?? cv}`, convs, ...(s.labels ? { labels: s.labels } : {}), ...taskText(ev, s, c), author: pin ? null : (ev.author ?? null) } });
+    queued = true;
   }
   if (s.action === "note" && s.task) {
+    const id = await taskId(q, s.task);
     const who = ev.author_name ?? ev.author ?? "someone";
     // Who wrote and where, never the words: a note lands before anyone judges it.
-    const body = `${s.why} ${who}${fromOwner(ev) ? " (you)" : ""} wrote${ev.url ? `: ${ev.url}` : " again"}.`;
-    out.push({ position: e.position, kind: "comment", key: `intake:note:${hash(s.task, ev.connection, ev.id)}`, task: s.task, body });
+    if (id) out.push({ kind: "comment", task: id, body: `${s.why} ${who}${fromOwner(ev) ? " (you)" : ""} wrote${ev.url ? `: ${ev.url}` : " again"}.` });
+    else judge = true;
   }
   if (s.action === "close" && s.task) {
-    out.push(item(e, ev, c, { action: "close", task: s.task, why: s.why }));
-    out.push({ position: e.position, kind: "upsert", table: "markers", conflict: ["conv"], row: { conv: conv(ev, c), task: s.task, open: false }, update: "replace" });
+    await queueItem(q, { id: `${ev.connection}:${ev.id}`, ev, c, hint: { action: "close", task: s.task, why: s.why } });
+    await q("update markers set open = false where task = $1", [s.task]);
+    queued = true;
   } else if (s.action === "close" && s.source) {
     // Labelled and unlabelled before its task was filed: the filing still waiting is dropped.
-    out.push({ position: e.position, kind: "upsert", table: "items", conflict: ["id"], row: { id: `route:${s.source}`, conv: conv(ev, c), ev: JSON.stringify(ev), state: "dropped", at }, update: "replace" });
+    await q("update items set state = 'dropped' where id = $1 and state = 'queued'", [`route:${s.source}`]);
   }
-  if (s.action === "judge" || s.judge) out.push(item(e, ev, c, null));
+  if (judge) {
+    await queueItem(q, { id: `${ev.connection}:${ev.id}`, ev, c, hint: null });
+    queued = true;
+  }
+  return { out, queued };
+}
+
+async function onItem(q: Query, b: Base, e: Delivered): Promise<Out[]> {
+  const ev = itemOf(e);
+  if (!ev || ev.connection === "intake") return [];
+  if ((await q("select 1 from processed where object = $1", [objectOf(ev)])).rowCount) return [];
+  const out: Out[] = [];
+  const first = await q("insert into day0 (connection, first) values ($1, now()) on conflict do nothing returning connection", [ev.connection]);
+  if (first.rowCount) out.push({ kind: "enqueue", agent: AGENT, body: { kind: "intake.day0", connection: ev.connection, text: `Follow your skill day0 for ${ev.connection}, then finish with a count line.` } });
+  const c = await contextFor(q, b, ev);
+  const r = await settleItem(q, ev, settle(ev, c), c);
+  out.push(...r.out);
+  if (r.queued) out.push({ kind: "enqueue", agent: AGENT, body: JUDGE });
   return out;
 }
 
 /**
- * A closed owner task closes its conversations: a labelled Gmail thread loses `Aiden` (once per task), and the owner's own
- * cancel within 48 hours of filing becomes an owner rule dropping that sender.
+ * The core's task events: a filed task's number maps to its id (a note needs it); a closed one closes its conversations,
+ * a labelled Gmail thread loses `Aiden`, and the owner's own cancel within 48 hours of filing becomes an owner rule
+ * dropping that sender.
  */
-async function closures(closed: Logged[], ctx: HostApi): Promise<Effect[]> {
-  if (!closed.length) return [];
-  const { rows } = await ctx.db.query("select conv, task, key, account, name, open, at from markers where task = any($1)", [closed.map((e) => e.taskId)]);
-  const out: Effect[] = [];
-  for (const e of closed) {
-    const marks = rows.filter((r) => r.task === e.taskId);
-    for (const m of marks) {
-      const c = String(m.conv);
-      out.push({ position: e.position, kind: "upsert", table: "markers", conflict: ["conv"], row: { conv: c, task: String(m.task), open: false }, update: "replace" });
-      if (m.open === true && c.startsWith("gmail:") && !c.startsWith("gmail:label:")) {
-        out.push({ position: e.position, kind: "call", key: `intake:unlabel:${e.taskId}:${c}`, connection: "google_workspace", tool: "gmail_label", args: { thread_id: c.slice("gmail:".length), remove: [AIDEN], ...(typeof m.account === "string" ? { account: m.account } : {}) } });
-      }
+async function onTask(q: Query, e: Delivered): Promise<Out[]> {
+  const number = isMap(e.body) && (typeof e.body.number === "number" || typeof e.body.number === "string") ? String(e.body.number) : undefined;
+  if (!number || !e.taskId) return [];
+  await q("insert into tasks (number, id) values ($1, $2) on conflict (number) do nothing", [number, e.taskId]);
+  if (e.kind !== "task.done" && e.kind !== "task.cancelled") return [];
+  const { rows } = await q("select conv, key, account, name, open, at from markers where task = $1", [number]);
+  const out: Out[] = [];
+  for (const m of rows) {
+    const c = String(m.conv);
+    if (m.open === true && c.startsWith("gmail:") && !c.startsWith("gmail:label:")) {
+      out.push({ kind: "call", connection: "google_workspace", tool: "gmail_label", args: { thread_id: c.slice("gmail:".length), remove: [AIDEN], ...(typeof m.account === "string" ? { account: m.account } : {}) } });
     }
-    const keyed = marks.find((m) => typeof m.key === "string");
-    if (e.kind !== "task.cancelled" || !ownerActor(e.actor) || !keyed) continue;
-    const filed = Math.min(...marks.map((m) => (m.at instanceof Date ? m.at.getTime() : Date.parse(String(m.at)))));
-    if (Date.parse(e.at) - filed > CANCEL_WINDOW_MS) continue;
-    const key = String(keyed.key);
-    out.push({ position: e.position, kind: "upsert", table: "rules", conflict: ["source"], row: { origin: "owner", match: JSON.stringify(matchOfKey(key)), action: "drop", key, name: typeof keyed.name === "string" ? keyed.name : null, source: `cancel:${e.position}` }, update: "ignore" });
+  }
+  await q("update markers set open = false where task = $1", [number]);
+  const keyed = rows.find((m) => typeof m.key === "string");
+  const owner = isMap(e.actor) && (e.actor.kind === "owner" || e.actor.kind === "user");
+  if (e.kind === "task.cancelled" && owner && keyed) {
+    const filed = Math.min(...rows.map((m) => (m.at instanceof Date ? m.at.getTime() : Date.parse(String(m.at)))));
+    if (Date.now() - filed <= CANCEL_WINDOW_MS) {
+      const key = String(keyed.key);
+      await q("delete from rules where key = $1 and origin = 'learned'", [key]);
+      await q("insert into rules (origin, match, action, key, name, source) values ('owner', $1, 'drop', $2, $3, $4) on conflict (source) do nothing", [JSON.stringify(matchOf(key)), key, typeof keyed.name === "string" ? keyed.name : null, `cancel:${e.taskId}`]);
+    }
   }
   return out;
 }
 
-const matchOfKey = (key: string) => {
-  const [connection = "", field, ...rest] = key.split("|");
-  return field === "author" ? { connection, author: [rest.join("|")] } : { connection, resource: [rest.join("|")] };
-};
+function asOut(v: Record<string, unknown>): Out[] {
+  if (v.kind === "enqueue" && typeof v.agent === "string" && isMap(v.body)) return [{ kind: "enqueue", agent: v.agent, body: v.body }];
+  if (v.kind === "comment" && typeof v.task === "string" && typeof v.body === "string") return [{ kind: "comment", task: v.task, body: v.body }];
+  if (v.kind === "call" && typeof v.connection === "string" && typeof v.tool === "string" && isMap(v.args)) return [{ kind: "call", connection: v.connection, tool: v.tool, args: v.args }];
+  return [];
+}
 
+export async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Effect[]> {
+  if (handler !== "batch" && handler !== "on_task") throw new Error(`intake has no subscriber ${handler}`);
+  const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
+  const b = await base(ctx, ctx.db.query);
+  return ctx.db.tx(async ({ query: q }) => {
+    const all: Effect[] = [];
+    for (const e of events) {
+      const prior = (await q("select effects from deliveries where position = $1", [e.position])).rows[0];
+      const out = prior ? (Array.isArray(prior.effects) ? prior.effects.filter(isMap).flatMap(asOut) : []) : handler === "batch" ? await onItem(q, b, e) : await onTask(q, e);
+      if (!prior) await q("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(out)]);
+      all.push(...out.map((o) => ({ position: e.position, ...o })));
+    }
+    return all;
+  });
+}

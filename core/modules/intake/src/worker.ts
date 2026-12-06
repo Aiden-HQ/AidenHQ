@@ -1,5 +1,5 @@
 import { defineModule } from "@aidenhq/core-sdk";
-import { batch } from "./subscriber.ts";
+import { handle } from "./subscriber.ts";
 import { BATCH_ITEMS, DAY0_MAX, intakeTools, OUTCOMES } from "./tools.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
@@ -52,9 +52,7 @@ export default defineModule({
   tools: { intake: intakeTools },
   hooks: { tools: () => DECLARED },
   ops: {
-    subscriber: (handler, input, ctx) => {
-      if (handler !== "batch") throw new Error(`intake has no subscriber ${handler}`);
-      return batch(input, ctx);
-    },
+    // `subscriber:intake.<handler>`, the handler each `subscribes` entry names.
+    subscriber: (rest, input, ctx) => handle(rest.startsWith("intake.") ? rest.slice("intake.".length) : rest, input, ctx),
   },
 });

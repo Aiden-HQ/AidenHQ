@@ -1,0 +1,79 @@
+// The legacy rule cases (modules/intake/test/intake.test.ts), on the copied pure helpers.
+import { expect, test } from "bun:test";
+import { BUILTIN, conv, hit, matches, settle, type Ctx, type Ev, type Marker, type Rule, type SourceDecl } from "../src/rules.ts";
+
+const SOURCES: SourceDecl[] = [
+  { connection: "google_workspace", prefix: "gmail", label: "Email", channels: false },
+  { connection: "slack", prefix: "slack", label: "Slack" },
+  { connection: "telegram_account", prefix: "telegram", label: "Telegram" },
+];
+const ctx = (o: { rules?: Rule[]; markers?: Marker[]; canRoute?: () => boolean } = {}): Ctx => ({
+  rules: [...(o.rules ?? []), { origin: "module", match: { connection: "google_workspace", kind: ["calendar_reply"] }, action: "leave", source: "module:aria:leave" }, ...BUILTIN],
+  marker: (c) => o.markers?.find((m) => m.conv === c),
+  canRoute: o.canRoute ?? (() => false),
+  sources: SOURCES,
+});
+const mail = (over: Partial<Ev> = {}): Ev => ({ connection: "google_workspace", resource: "owner@example.com", kind: "message", thread: "t1", author: "dana@acme.com", author_name: "Dana", text: "Renewal terms\nCan you sign off?", ...over, id: `owner@example.com:${over.id ?? "m1"}` });
+const owner = (key: string, action: string): Rule => {
+  const [connection = "", field, v = ""] = key.split("|");
+  return { origin: "owner", match: field === "author" ? { connection, author: [v] } : { connection, resource: [v] }, action, key, source: `page:${key}` };
+};
+const label = (thread: string, data: Record<string, unknown>): Ev => ({ connection: "google_workspace", resource: "owner@example.com", id: `a:${thread}:label:5`, object: `owner@example.com:${thread}`, kind: "label_change", data });
+
+test("rules settle in order: owner, signals, module, builtin, judgment", () => {
+  expect(settle({ connection: "intake", resource: "queue", id: "x", kind: "judgment" }, ctx()).action).toBe("leave");
+  const l = settle(label("t9", { added: ["Aiden"] }), ctx());
+  expect([l.action, l.target, l.source]).toEqual(["route", "owner", "gmail:label:t9"]);
+  expect(settle(mail({ data: { automated: "list" } }), ctx()).action).toBe("drop");
+  expect(settle(mail({ kind: "calendar_reply" }), ctx())).toMatchObject({ action: "leave", rule: "module:aria:leave" });
+  expect(settle(mail(), ctx()).action).toBe("judge");
+  // A conversation whose task closed gets no second task from code: re-labelling it is judged.
+  expect(settle(label("t8", { added: ["Aiden"] }), ctx({ markers: [{ conv: "gmail:t8", task: "8", key: null, author: null, open: false }] })).action).toBe("judge");
+  // The owner's rule on a sender comes before the module's rule.
+  expect(settle(mail({ kind: "calendar_reply" }), ctx({ rules: [owner("google_workspace|author|dana@acme.com", "drop")] }))).toMatchObject({ action: "drop", rule: "page:google_workspace|author|dana@acme.com" });
+  // A route to an agent happens in code only when the agent can take it; otherwise the item is judged.
+  const sl: Ev = { connection: "slack", resource: "C1", id: "C1:1.1", kind: "message", author: "U1", text: "the build broke" };
+  const route = owner("slack|resource|C1", "route:engineer");
+  expect(settle(sl, ctx({ rules: [route] })).action).toBe("judge");
+  expect(settle(sl, ctx({ rules: [route], canRoute: () => true })).target).toBe("engineer");
+});
+
+test("a message addressed to another bot files nothing, even under a learned route:owner rule", () => {
+  const learned: Rule = { origin: "learned", match: { connection: "slack", author: ["U_DANA"] }, action: "route:owner", key: "slack|author|U_DANA", source: "learned:slack|author|U_DANA" };
+  const ask: Ev = { connection: "slack", resource: "C13", id: "C13:1796229458.000100", kind: "message", author: "U_DANA", text: "<@U0OTHERBT> can you take this?", data: { other_bot: true } };
+  expect(settle(ask, ctx({ rules: [learned] }))).toEqual({ action: "leave", why: "a message addressed to another bot" });
+  // A flagged reply in a conversation with an open task is still noted on it.
+  expect(settle(ask, ctx({ rules: [learned], markers: [{ conv: "slack:C13:1796229458.000100", task: "9", key: null, author: "U_DANA", open: true }] }))).toEqual({ action: "note", task: "9", judge: true, why: "In a conversation with an open task." });
+  const direct: Ev = { ...ask, id: "C13:1796229458.000200", text: "Can you sign off?", data: {} };
+  expect(settle(direct, ctx({ rules: [learned] }))).toMatchObject({ action: "route", target: "owner" });
+  expect(settle(ask, ctx({ rules: [owner("slack|author|U_DANA", "drop"), learned] })).action).toBe("drop");
+});
+
+test("signals: a removed label closes, the task emoji pins, a held item is left before an owner rule", () => {
+  const open: Marker = { conv: "gmail:t3", task: "3", key: null, author: null, open: true };
+  expect(settle(label("t3", { removed: ["aiden"] }), ctx({ markers: [open] }))).toMatchObject({ action: "close", task: "3" });
+  expect(settle(label("t4", { removed: ["Aiden"] }), ctx())).toMatchObject({ action: "close", source: "gmail:label:t4" });
+  const pin: Ev = { connection: "slack", resource: "C2", id: "C2:1700000000.000100:reaction_added:1", kind: "reaction_added", author: "U_OWNER" };
+  expect(conv(pin, { sources: SOURCES })).toBe("slack:pin:C2:1700000000.000100");
+  expect(settle(pin, ctx())).toMatchObject({ action: "route", target: "owner", labels: ["todo"] });
+  expect(settle(pin, ctx({ markers: [{ conv: "slack:C2:1700000000.000100", task: "4", key: null, author: null, open: true }] })).action).toBe("leave");
+  const held: Ev = { connection: "slack", resource: "C1", id: "C1:2.2", kind: "message", author: "U1", held: true };
+  expect(settle(held, ctx({ rules: [owner("slack|author|U1", "route:owner")] })).action).toBe("leave");
+});
+
+test("an open conversation notes the item, and judges it when the owner or its asker writes", () => {
+  const m: Marker = { conv: "gmail:t1", task: "7", key: null, author: "dana@acme.com", open: true };
+  expect(settle(mail({ author: "eve@acme.com" }), ctx({ markers: [m] }))).toMatchObject({ action: "note", task: "7", judge: false });
+  expect(settle(mail(), ctx({ markers: [m] }))).toMatchObject({ action: "note", judge: true });
+  expect(settle(mail({ author: "me@example.com", data: { from_owner: true } }), ctx({ markers: [m] }))).toMatchObject({ action: "note", judge: true });
+});
+
+test("the selector matches as the legacy one does", () => {
+  const e = { connection: "slack", resource: "C1", kind: "message", author: "U1", labels: ["mentions_me"], text: "Invoice due", bot: false, data: { team: "T1" } };
+  expect(matches({ connection: "*", resource: "*" }, e)).toBe(true);
+  expect(matches({ connection: "slack", resource: ["c1"] }, e)).toBe(true);
+  expect(matches({ connection: "slack", resource: "*", contains: ["invoice"] }, e)).toBe(true);
+  expect(matches({ connection: "slack", resource: "*", data: { team: "T2" } }, e)).toBe(false);
+  expect(matches({ connection: "slack", resource: "*", bot: true }, e)).toBe(false);
+  expect(hit({ present: ["automated"] }, { ...e, id: "x", data: { automated: "list" } })).toBe(true);
+});

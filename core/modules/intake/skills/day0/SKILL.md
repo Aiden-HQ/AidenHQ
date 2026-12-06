@@ -15,7 +15,7 @@ A source was just connected. The owner should see, once, what is still open ther
    Everything else is not open: an answered or closed conversation, a thank-you, an FYI, an announcement, a notification, a channel message not addressed to the owner. When torn, leave it out.
 3. Count every open conversation you found (`found`), then call `intake_day0` once per source with `connection`, `found` and the newest ones as `items` (Intake keeps the newest 50). Each item is the conversation's latest message, in the shape the source's live items have:
    - `resource`, `id`, `thread`: as below; `author` (the sender's id or address), `author_name`, `text` (the message, cut to about 500 characters), `url`, `at` (its time, ISO), `open` (`ask` or `waiting`).
-   Intake queues them as ordinary items; the judgment run decides each one as its skill says. A refusal saying day 0 was already taken means nothing is left to do for that source.
+   Intake queues them as ordinary items; then decide them in this same run as your skill triage says. A refusal saying day 0 was already taken means nothing is left to do for that source.
 4. Finish with a count line, e.g. "Day 0: Slack 12 open of 12, email 9 open of 9", and close your run task with `task_close`.
 
 ## Per source

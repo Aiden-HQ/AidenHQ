@@ -28,6 +28,14 @@ worker: { entry: src/main.ts }`,
 export default { tools: { google_workspace: { gmail_search: () => [], gmail_read_thread: () => ({}), gmail_label: (a) => ({ labelled: a }) } } };`,
   },
   board: { manifest: "" },
+  calendar: {
+    manifest: `contributes:
+  intake.rules?:
+    - { id: leave-replies, match: { connection: google_workspace, kind: [calendar_reply] }, action: leave }
+  intake.sources?:
+    - { id: gmail, connection: google_workspace, prefix: gmail, label: Email, channels: false }
+    - { id: slack, connection: slack, prefix: slack, label: Slack }`,
+  },
   "chief-of-staff": { manifest: `agents:\n  chief-of-staff: { name: Aiden }`, agent: "chief-of-staff" },
   primer: { manifest: "", skills: ["primer-digest"] },
   tasks: { manifest: "", skills: ["delegate-work", "owner-triage"] },
@@ -53,13 +61,13 @@ function root(): string {
 }
 
 export async function intakeWorld(): Promise<HostWorld> {
-  const h = await hostWorld({ dirs: { official: root() } });
+  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000 });
   const refused = h.host.registry.refused.get("intake");
-  if (refused || !h.host.registry.modules.has("intake")) throw new Error(`intake did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
+  if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("intake")) throw new Error(`intake did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   // Phase 4 registers the subscriber namespace with its dispatcher; the handler is called the way it will call it.
   h.host.registerOpNamespace("subscriber", z.string().min(1));
   return h;
 }
 
 /** Intake's own rows, read as the owner of the database. */
-export const rows = (h: HostWorld, sql: string, params: unknown[] = []) => h.q(sql.replaceAll("intake.", "mod_intake."), params);
+export const rows = async (h: HostWorld, sql: string, params: unknown[] = []) => (await h.db.owner.pool.query(sql.replaceAll("intake.", "mod_intake."), params)).rows;

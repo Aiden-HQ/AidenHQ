@@ -35,8 +35,8 @@ subscribes:
     handler: batch
     filter: { resource: "*" }
   core:
-    handler: batch
-    filter: { kind: [task.done, task.cancelled] }
+    handler: on_task
+    filter: { kind: [task.created, task.done, task.cancelled] }
 agents:
   inbox-agent:
     name: Intake
