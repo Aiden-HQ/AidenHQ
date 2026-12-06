@@ -142,7 +142,8 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
 
 // P1: records independent input (owed once per key) and spawns the attempt in this transaction when the row is eligible.
 // `tools`: a recipe scope the input carries (an event routine's), intersected with the sender's own run scope.
-export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Date; key?: string; input: Input; comment?: string; tools?: string[] }): Promise<{ revision: bigint; spawn?: string }> {
+// `hold`: the input is owed but no attempt spawns until the caller applies `due` (a batch decides its spawn once).
+export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Date; key?: string; input: Input; comment?: string; tools?: string[]; hold?: boolean }): Promise<{ revision: bigint; spawn?: string }> {
   const p = await loadPending(w, b.agent, b.task);
   // Work a scoped run starts (a comment, `child.done`, a question, an assignment) wakes its reader inside the same scope.
   const actorScope = await scopeOfActor(w, b.input.sender);
@@ -155,7 +156,7 @@ export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Dat
   );
   if (!ins.rowCount) return { revision: p.revision };
   const now = w.now();
-  const next = await applyPending(w, { agent: b.agent, task: b.task }, { kind: "enqueue", due: b.due ?? now, now }, { loaded: p });
+  const next = await applyPending(w, { agent: b.agent, task: b.task }, { kind: "enqueue", due: b.due ?? now, now, ...(b.hold ? { hold: true } : {}) }, { loaded: p });
   return next.liveRun && next.liveRun !== p.liveRun ? { revision: next.revision, spawn: next.liveRun } : { revision: next.revision };
 }
 

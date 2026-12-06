@@ -311,3 +311,30 @@ test("a module reads task ends by number and enqueues to an agent's standing tas
     const inputs = await s.w.q("select body from core.inputs where task_id = $1 and key like 'sub:%'", [standing]);
     expect(inputs.map((i) => i.body)).toEqual([{ kind: "subscriber", module: "watcher", position: seen[0]?.position, body: { done: { number } } }]);
   }));
+
+test("a batch of N enqueues to an idle agent gives one run", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("batcher");
+    const task = await s.w.task(agent, { title: "standing" });
+    await s.w.settled(task);
+    const sub = await s.sub();
+    await drained(s, sub);
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "enqueue", position: e.position, agent: "batcher", task, body: {} }));
+    // All five land before the consumer's next pass, so they arrive as one batch.
+    await s.w.tx(async (x) => {
+      for (let i = 1; i <= 5; i++) {
+        const body = { id: `b${i}`, kind: "message", resource: "C1", text: `b${i}`, author: "U9", connection: CONN };
+        await append(x.tx, x.ws, { source: CONN, sourceId: `b${i}`, kind: "message", actor: { kind: "connector", connection: CONN, externalId: "U9", attestedOwner: false }, body });
+      }
+    });
+    await drained(s, sub);
+    expect(s.handled.at(-1)?.length).toBe(5);
+    await s.w.settled(task, 2);
+    const attempts = await s.w.attempts(task);
+    expect(attempts).toHaveLength(2);
+    const item = await s.w.q("select from_rev, to_rev from core.work_items where task_id = $1 order by to_rev desc limit 1", [task]);
+    const owed = await s.w.q("select revision from core.inputs where task_id = $1 and key like 'sub:%' order by revision", [task]);
+    expect(owed).toHaveLength(5);
+    expect(BigInt(item[0].from_rev)).toBeLessThan(BigInt(owed[0].revision));
+    expect(BigInt(item[0].to_rev)).toBe(BigInt(owed[4].revision));
+  }));

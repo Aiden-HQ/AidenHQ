@@ -6,7 +6,7 @@ import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
-import { authorityFor, comment, createTask, emit, enqueue, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, authorityFor, comment, createTask, emit, enqueue, type W, type WorkDeps } from "./tasks.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
 // pending event (a summoned conversation's) is flagged for module subscribers, which still see it.
@@ -425,6 +425,13 @@ async function stillAt(tx: Tx, s: { workspace_id: WorkspaceId; id: string; posit
 
 // Every effect acts with the authority of the event it names; a module adds no authority of its own.
 async function applyEffects(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf) {
+  // Enqueues hold their spawn: each target decides it once, after the whole batch is owed, so one batch is one attempt.
+  const targets = new Map<string, { agent: AgentId; task: TaskId }>();
+  await applyEach(w, s, effects, events, keyOf, targets);
+  for (const t of targets.values()) await applyPending(w, t, { kind: "due", now: w.now() });
+}
+
+async function applyEach(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, targets: Map<string, { agent: AgentId; task: TaskId }>) {
   for (const { effect: e, n, result } of effects) {
     const ev = events.find((x) => x.position === e.position);
     if (!ev) continue;
@@ -440,7 +447,8 @@ async function applyEffects(w: W, s: { id: string; module: string; handler: stri
           await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: no ${e.task ? `task ${e.task}` : "one standing task"} assigned to ${e.agent}`, position: BigInt(e.position) });
           break;
         }
-        await enqueue(w, { agent, task: target, key: k, input: { sender: ev.actor, authority: await authorityFor(w, ev.actor), body: { kind: "subscriber", module: s.module, position: e.position, body: e.body } } });
+        targets.set(`${agent}:${target}`, { agent, task: target });
+        await enqueue(w, { agent, task: target, key: k, hold: true, input: { sender: ev.actor, authority: await authorityFor(w, ev.actor), body: { kind: "subscriber", module: s.module, position: e.position, body: e.body } } });
         break;
       }
       case "create_task": {
