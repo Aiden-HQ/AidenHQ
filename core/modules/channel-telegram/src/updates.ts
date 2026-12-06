@@ -16,18 +16,23 @@ export type ListenHost = Pick<HostApi, "http" | "host"> & { call: Pick<HostApi["
 
 export async function listen(input: unknown, ctx: ListenHost): Promise<void> {
   const account = isMap(input) ? str(input.account) : "";
-  let offset = isMap(input) && typeof input.position === "string" && /^\d+$/.test(input.position) ? input.position : "0";
+  // Telegram confirms every update below the offset a poll sends, and after a quiet week numbers the next one at
+  // random: a held offset could confirm, unseen, an update numbered below it. So the offset goes out only on the poll
+  // right after a committed batch (confirming exactly it), and every other poll sends none. A redelivered update after
+  // a restart is the same event id, which the log keeps once.
+  let confirm: string | undefined;
   while (!ctx.call.signal.aborted) {
-    const url = `https://api.telegram.org/bot<token>/getUpdates?timeout=${POLL_S}&offset=${offset}&allowed_updates=${encodeURIComponent('["message"]')}`;
+    const url = `https://api.telegram.org/bot<token>/getUpdates?timeout=${POLL_S}${confirm ? `&offset=${confirm}` : ""}&allowed_updates=${encodeURIComponent('["message"]')}`;
     const res = await ctx.http.fetch({ url, credential: true });
     const body: unknown = JSON.parse(res.body);
     if (!isMap(body) || body.ok !== true || !Array.isArray(body.result)) throw new Error(`getUpdates answered ${res.status}: ${res.body.slice(0, 200)}`);
+    confirm = undefined;
     for (const update of body.result) {
       if (!isMap(update) || typeof update.update_id !== "number") continue;
-      // The offset moves only past a committed update; a refused push ends the lease, which resumes from the last commit.
+      // A refused push ends the lease before anything past it is confirmed.
       const r = await ctx.host("sources.push", { type: "update", payload: { account, update } });
       if (!isMap(r) || r.committed !== true) throw new Error(`update ${update.update_id} did not commit: ${JSON.stringify(r).slice(0, 200)}`);
-      offset = String(update.update_id + 1);
+      confirm = String(update.update_id + 1);
     }
   }
 }

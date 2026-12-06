@@ -127,6 +127,8 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
       if (method === undefined || more.length) refuse(`a request on ${bound.connection} names its token once, as <token> in the path`);
       if (!(conn.transport.auth.reads ?? []).includes((method ?? "").replace(/^\//, ""))) refuse(`${bound.connection} declares no read ${method ?? ""}: a token call that is not a declared read is a planned write`);
       if ((a.method !== undefined && a.method !== "GET") || a.graphql) refuse(`a read on ${bound.connection} is a GET`);
+      // A third-party module's own word that a token call only reads isn't enough to send it with the token.
+      if (call.module.tier === "third-party") refuse(`a third-party module's token calls are planned, so the kernel sends them`);
       token = (await d.credentials.pathToken?.(bound)) ?? missing();
     } else {
       const creds = (await d.credentials.headers(bound)) ?? missing();

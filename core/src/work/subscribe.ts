@@ -6,7 +6,7 @@ import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
-import { applyPending, authorityFor, comment, createTask, emit, enqueue, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, authorityFor, chatTask, comment, createTask, emit, enqueue, type W, type WorkDeps } from "./tasks.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
 // pending event (a summoned conversation's) is flagged for module subscribers, which still see it.
@@ -593,16 +593,17 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         // Only an attested owner's own message on a source speaks as the owner, and only through the module that owns
         // that connection (it already supplies those events' text and owner flag), so the effect adds no authority.
         const owner = ev.actor.kind === "connector" && owns(ev.actor.connection) && (await authorityFor(w, ev.actor)) === "owner";
-        const chat = e.task === undefined && e.agent !== undefined ? await w.tx.query("select id, chat_task from core.agents where workspace_id = $1 and key = $2 and enabled", [w.ws, e.agent]) : undefined;
-        const task = e.task ?? TaskId.optional().catch(undefined).parse(chat?.rows[0]?.chat_task ?? undefined);
+        const chat = owner && e.task === undefined && e.agent !== undefined ? await w.tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [w.ws, e.agent]) : undefined;
+        const chatAgent = chat?.rows[0] ? AgentId.parse(chat.rows[0].id) : undefined;
+        const task = e.task ?? (chatAgent && e.wait === undefined ? await chatTask(w, chatAgent, ev.actor) : undefined);
         const row = task ? await w.tx.query("select assignee_agent_id, waiting_on from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]) : undefined;
         const waitingOn = z.object({ kind: z.string(), wait: z.string(), requester: z.object({ kind: z.string() }).optional() }).nullable().catch(null).parse(row?.rows[0]?.waiting_on ?? null);
         const why = !owner
           ? "its event does not carry the owner's authority"
           : (e.task === undefined) === (e.agent === undefined) || (e.agent !== undefined && e.wait !== undefined)
             ? "a reply names one task, or one agent's chat without a wait"
-            : !task || !row?.rowCount || (chat !== undefined && row.rows[0]?.assignee_agent_id !== chat.rows[0]?.id)
-              ? e.agent !== undefined ? `agent ${e.agent} has no chat` : `no task ${e.task}`
+            : !task || !row?.rowCount || (e.agent !== undefined && row.rows[0]?.assignee_agent_id !== chatAgent)
+              ? e.agent !== undefined ? `agent ${e.agent} has no chat it is assigned` : `no task ${e.task}`
               : e.wait !== undefined && waitingOn?.wait !== e.wait
                 ? `task ${task} no longer waits on ${e.wait}`
                 : e.task !== undefined && e.wait === undefined && waitingOn?.kind === "reply" && waitingOn.requester?.kind === "owner"

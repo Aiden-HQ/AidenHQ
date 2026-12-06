@@ -286,6 +286,17 @@ async function scopeOfActor(w: W, by: Actor): Promise<string[] | null> {
   return item ? scopeOf(w.tx, w.ws, item) : null;
 }
 
+// An agent's chat task, made the first time the owner writes to it: the Board's chat and a channel's both land there.
+export async function chatTask(w: W, agent: AgentId, by: Actor): Promise<TaskId | undefined> {
+  const { rows } = await w.tx.query("select name, chat_task from core.agents where workspace_id = $1 and id = $2 for update", [w.ws, agent]);
+  if (!rows[0]) return undefined;
+  const current = TaskId.nullable().catch(null).parse(rows[0].chat_task ?? null);
+  if (current) return current;
+  const task = await createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: "owner", hold: true });
+  await w.tx.query("update core.agents set chat_task = $3 where workspace_id = $1 and id = $2", [w.ws, agent, task]);
+  return task;
+}
+
 export async function createTask(
   w: W,
   b: NewTask & {

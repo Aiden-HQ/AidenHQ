@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { netPolicy } from "../../src/modhost/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
-import { fixtures, hostWorld, probe, type HostWorld } from "../modhost-world.ts";
+import { fixtures, hostWorld, linux, probe, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
 // A fake vendor on loopback, reachable as vendor.test only on its own port.
@@ -139,6 +139,13 @@ connections:
   expect(await get(at("/getMe"))).toEqual({ error: expect.stringContaining("names its token once") });
   expect(await get(at("/bot<token>/sendMessage?text=hi"))).toEqual({ error: expect.stringContaining("declares no read /sendMessage") });
   expect(seen.length).toBe(1);
+  // A third-party module's declared read isn't trusted with the token (its code runs only in the Linux sandbox).
+  if (linux) {
+    await h.close();
+    h = await hostWorld({ dirs: { thirdParty: [join(local, "tok")] }, net: net(), pathTokens: { "tokened/default": "123:secret-token" } });
+    expect(await get(at("/bot<token>/getMe"))).toEqual({ error: expect.stringContaining("third-party module's token calls are planned") });
+    expect(seen.length).toBe(1);
+  }
 }, 30_000);
 
 test("credentials follow the invocation", async () => {

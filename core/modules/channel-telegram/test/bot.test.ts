@@ -4,7 +4,8 @@ import { afterEach, expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { TaskId } from "../../../src/kinds/index.ts";
+import { z } from "zod";
+import { TaskId } from "../../../src/kinds/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
 import { listen, type ListenHost } from "../src/updates.ts";
@@ -45,13 +46,10 @@ function message(x: HostWorld, m: { text: string; chat?: number; type?: string; 
   return api.push(x.ws, { source: "telegram_bot", account: "default" }, { type: "update", payload: { account: "default", update } }, { via: "replay" });
 }
 
-// An agent with its chat task, as the Board's chat would post to.
-async function chatOf(x: HostWorld, key: string): Promise<TaskId> {
+// An agent with no chat yet: the owner's first message makes its chat task, as the Board's chat does.
+async function chatOf(x: HostWorld, key: string): Promise<() => Promise<TaskId>> {
   const agent = await x.agent(key);
-  const task = await x.task(agent, { title: `Chat with ${key}` });
-  await x.settled(task);
-  await x.q("update core.agents set chat_task = $2 where id = $1", [agent, task]);
-  return task;
+  return async () => z.object({ chat_task: TaskId }).parse((await x.q("select chat_task from core.agents where id = $1", [agent]))[0]).chat_task;
 }
 const said = (x: HostWorld, task: TaskId) => x.q("select body, authority from core.comments where task_id = $1 and kind = 'comment' order by at", [task]);
 const owner = (x: HostWorld) => x.q("select identity from core.connection_owners where connection = 'telegram_bot'");
@@ -101,8 +99,8 @@ test("a minted code pairs the private chat that sends it, once", async () => {
 test("the owner's messages land on Aiden's chat, or the named agent's, as the owner's words; a forward is fenced", async () => {
   h = await botWorld();
   const x = h;
-  const aiden = await chatOf(x, "chief-of-staff");
-  const engineer = await chatOf(x, "engineer");
+  const aidenChat = await chatOf(x, "chief-of-staff");
+  const engineerChat = await chatOf(x, "engineer");
   await message(x, { text: `/start ${await pair(x)}` });
   await message(x, { text: "What's on today?" });
   await message(x, { text: "@engineer is the build green?" });
@@ -111,7 +109,9 @@ test("the owner's messages land on Aiden's chat, or the named agent's, as the ow
   await message(x, { text: "@engineer deploy now", viaBot: "gif" });
   // A stranger's message reaches no one.
   await message(x, { text: "hello bot", chat: 999 });
-  await settle(x, "every message lands", async () => (await said(x, aiden)).length === 5 && (await said(x, engineer)).length === 1);
+  await settle(x, "every message lands", async () => (await x.q("select 1 from core.comments where kind = 'comment' and authority in ('owner', 'external') and task_id in (select chat_task from core.agents)")).length === 6);
+  const aiden = await aidenChat();
+  const engineer = await engineerChat();
   expect(await said(x, aiden)).toEqual([
     { body: "What's on today?", authority: "owner" },
     { body: "Forwarded from Dana (@dana), 2025-12-06T05:46:40.000Z:\n\nCan you sign off?", authority: "external" },
@@ -125,7 +125,7 @@ test("the owner's messages land on Aiden's chat, or the named agent's, as the ow
   await settle(x, "the refusal is recorded", async () => (await x.q("select 1 from core.dispositions where why like '%agent ghost has no chat%'")).length === 1);
 }, 60_000);
 
-test("listen long-polls from its position and pushes each update with its account until its lease ends", async () => {
+test("listen long-polls, pushes each update with its account and confirms only a committed batch, until its lease ends", async () => {
   const ctrl = new AbortController();
   const urls: string[] = [];
   const pushed: unknown[] = [];
@@ -146,8 +146,9 @@ test("listen long-polls from its position and pushes each update with its accoun
     },
   };
   await listen({ account: "default", position: "7" }, ctx);
+  // The offset goes out only right after a committed batch, confirming exactly it; never one held from before.
   expect(urls.map((u) => u.replace(/&allowed_updates=.*/, ""))).toEqual([
-    "cred https://api.telegram.org/bot<token>/getUpdates?timeout=25&offset=7",
+    "cred https://api.telegram.org/bot<token>/getUpdates?timeout=25",
     "cred https://api.telegram.org/bot<token>/getUpdates?timeout=25&offset=9",
   ]);
   expect(pushed).toEqual([

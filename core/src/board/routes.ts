@@ -3,7 +3,7 @@ import { z } from "zod";
 import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
-import { assign, attach, authorityFor, close, comment, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, snooze, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, snooze, type Plan, type W } from "../work/index.ts";
 import {
   Agents, AgentPage as AgentPageOut, Board, ChatMessage, HomeSeen, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
@@ -436,11 +436,10 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       // A message to a teammate is the owner's comment on that agent's chat task: the thread is the history.
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
-          const { rows } = await tx.query("select chat_task from core.agents where workspace_id = $1 and key = $2", [ctx.ws, ctx.params.key ?? ""]);
+          const { rows } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2", [ctx.ws, ctx.params.key ?? ""]);
           if (!rows[0]) return notFound("agent");
-          const chat = TaskId.safeParse(rows[0].chat_task);
-          if (!chat.success) return refuse("no_chat", "this teammate has no chat yet");
-          const t = await taskIn(tx, ctx.ws, chat.data);
+          const chat = await chatTask(w(tx, ctx.ws), AgentId.parse(rows[0].id), o.by);
+          const t = chat ? await taskIn(tx, ctx.ws, chat) : undefined;
           return t ? { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by }) } : notFound("chat");
         }),
     }),
