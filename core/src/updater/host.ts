@@ -78,7 +78,8 @@ function writeWhole(path: string, text: string, mode = 0o644) {
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
-export function dockerHost(o: DockerHostOpts): Host {
+/** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
+export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void> } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   const composeFile = join(paths.opt, "compose.yaml");
@@ -130,6 +131,7 @@ export function dockerHost(o: DockerHostOpts): Host {
   };
 
   return {
+    installProfiles: loadProfiles,
     verifyRoute: o.verifyRoute,
     exposeLocal: o.exposeLocal,
     selfReplace: o.selfReplace,
