@@ -1,0 +1,275 @@
+// The `intake` connection's tools: the agent's reads and outcomes, day 0 and learned rules, and the owner's own two from
+// Intake's page (intake_rule_add, intake_rule_undo), which no agent is granted and which refuse a call from an attempt.
+import type { HostApi } from "@aidenhq/core-sdk";
+import { conv, fromOwner, keysOf, matchOf, messageAt, objectOf, settle, type Ev } from "./rules.ts";
+import { asEv, context, storedRules, type Row } from "./store.ts";
+import { effectsOf, type Effect } from "./subscriber.ts";
+
+type Query = HostApi["db"]["query"];
+export const OUTCOMES = ["nothing", "owner", "agent", "alert", "note", "closed"] as const;
+type Outcome = (typeof OUTCOMES)[number];
+export const BATCH_ITEMS = 20;
+export const DAY0_MAX = 50;
+export const LEARN_RUN = 20;
+const LEARN_WINDOW_MS = 14 * 864e5;
+const PAGE_CHARS = 6000;
+const KEY = /^[\w.-]+\|(author|resource)\|.{1,200}$/;
+const ACTION = /^(drop|note|leave|route:owner|route:[a-z0-9][a-z0-9-]{0,40})$/;
+
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const args = (v: unknown): Record<string, unknown> => (isMap(v) ? v : {});
+const ms = (v: unknown): number => (v instanceof Date ? v.getTime() : Date.parse(String(v)));
+const fail = (message: string): never => {
+  throw new Error(message);
+};
+
+/** The owner's page tools refuse anything an agent's attempt calls. */
+const ownerOnly = (ctx: HostApi, name: string) => {
+  if (ctx.call.ref) fail(`Refused: ${name} is the owner's, from Intake's page.`);
+};
+
+/** Applies the module's own upserts inside a tool call: the same rows the subscriber returns as effects. */
+async function applyUpserts(q: Query, effects: Effect[]): Promise<void> {
+  for (const e of effects) {
+    if (e.kind !== "upsert") continue;
+    const cols = Object.keys(e.row);
+    const ident = (s: string) => {
+      if (!/^[a-z_][a-z0-9_]*$/.test(s)) fail(`bad column ${s}`);
+      return s;
+    };
+    const set = cols.filter((c) => !e.conflict.includes(c)).map((c) => `${ident(c)} = excluded.${ident(c)}`);
+    const tail = e.update === "ignore" || !set.length ? "do nothing" : `do update set ${set.join(", ")}`;
+    await q(`insert into ${ident(e.table)} (${cols.map(ident).join(", ")}) values (${cols.map((_, i) => `$${i + 1}`).join(", ")}) on conflict (${e.conflict.map(ident).join(", ")}) ${tail}`, cols.map((c) => e.row[c]));
+  }
+}
+
+/** When the owner, or a bot, wrote in the conversation after this item: the answer that makes an ask stale. */
+async function answeredAfter(q: Query, c: string, self: Ev): Promise<string | undefined> {
+  const at = messageAt(self);
+  if (!Number.isFinite(at)) return undefined;
+  const { rows } = await q("select ev from items where conv = $1 union all select ev from replies where conv = $1", [c]);
+  const later = rows
+    .map((r) => asEv(r.ev))
+    .filter((e): e is Ev => e !== undefined && (fromOwner(e) || e.bot === true))
+    .map(messageAt)
+    .filter((t) => Number.isFinite(t) && t > at);
+  return later.length ? new Date(Math.max(...later)).toISOString() : undefined;
+}
+
+async function items(a: Record<string, unknown>, ctx: HostApi) {
+  const q = ctx.db.query;
+  const after = typeof a.after === "string" ? a.after.split("|") : undefined;
+  const { rows } = await q(
+    `select i.id, i.conv, i.ev, i.hint, i.at, m.task from items i left join markers m on m.conv = i.conv and m.open
+     where i.state = 'queued' and ($1::timestamptz is null or (i.at, i.id) > ($1::timestamptz, $2::text)) order by i.at, i.id limit 100`,
+    [after?.[0] ?? null, after?.slice(1).join("|") ?? ""],
+  );
+  const out: Row[] = [];
+  let chars = 0;
+  let next: string | undefined;
+  for (const r of rows) {
+    const ev = asEv(r.ev);
+    if (!ev) continue;
+    const answered_at = await answeredAfter(q, String(r.conv), ev);
+    const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(r.hint ? { code_decided: r.hint } : {}), ...(answered_at ? { answered: true, answered_at } : {}), ...(r.task ? { open_task: String(r.task) } : {}) };
+    const n = JSON.stringify(item).length;
+    if (out.length && (chars + n > PAGE_CHARS || out.length >= BATCH_ITEMS)) break;
+    out.push(item);
+    chars += n;
+    next = `${new Date(ms(r.at)).toISOString()}|${String(r.id)}`;
+  }
+  const more = rows.length > out.length;
+  return { items: out, ...(more && next ? { next } : {}), done: !more };
+}
+
+type Decision = { item: string; outcome: Outcome; agent?: string; task?: string };
+
+function decisionsOf(a: Record<string, unknown>): Decision[] {
+  const ds = Array.isArray(a.decisions) ? a.decisions : fail("decisions is required: an array of { item, outcome } with at least one entry");
+  if (!ds.length) fail("decisions is required: an array of { item, outcome } with at least one entry");
+  if (ds.length > BATCH_ITEMS) fail(`decisions holds at most ${BATCH_ITEMS} entries; got ${ds.length}`);
+  return ds.map((d) => {
+    const outcome = OUTCOMES.find((o) => isMap(d) && d.outcome === o);
+    if (!isMap(d) || typeof d.item !== "string" || !outcome) return fail("each decision is { item, outcome: nothing|owner|agent|alert|note|closed, agent?, task? }");
+    const agent = typeof d.agent === "string" ? d.agent : undefined;
+    // A task by its number, as the core's task tools name it.
+    const task = typeof d.task === "number" || (typeof d.task === "string" && /^\d+$/.test(d.task)) ? String(d.task) : undefined;
+    if (outcome === "agent" && !agent) fail(`${d.item}: an agent outcome names the agent`);
+    if ((outcome === "note" || outcome === "owner" || outcome === "agent") && !task) fail(`${d.item}: ${outcome} names its task`);
+    if (d.task !== undefined && task === undefined) fail(`${d.item}: task is the task's number`);
+    return { item: d.item, outcome, ...(agent ? { agent } : {}), ...(task ? { task } : {}) };
+  });
+}
+
+/** Learned-rule candidates: a key whose last LEARN_RUN decisions in the window agree, with no owner or learned rule on it. */
+async function candidates(q: Query, keys: string[], now: number): Promise<{ key: string; action: string }[]> {
+  const out: { key: string; action: string }[] = [];
+  for (const key of new Set(keys)) {
+    const ruled = await q("select 1 from rules where key = $1", [key]);
+    if (ruled.rowCount) continue;
+    const p = (await q("select state, after from proposals where key = $1", [key])).rows[0];
+    if (p && p.state !== "dropped") continue;
+    const since = Math.max(now - LEARN_WINDOW_MS, p ? ms(p.after) : 0);
+    const { rows } = await q("select outcome from decisions where key = $1 and at > $2 order by at desc limit $3", [key, new Date(since), LEARN_RUN]);
+    if (rows.length < LEARN_RUN || new Set(rows.map((r) => r.outcome)).size !== 1) continue;
+    const o = String(rows[0]?.outcome);
+    const action = o === "nothing" ? "drop" : o === "owner" ? "route:owner" : o.startsWith("agent:") ? `route:${o.slice(6)}` : undefined;
+    if (action) out.push({ key, action });
+  }
+  return out;
+}
+
+async function decide(a: Record<string, unknown>, ctx: HostApi) {
+  const ds = decisionsOf(a);
+  return ctx.db.tx(async ({ query: q }) => {
+    const c = await context(ctx, q, () => []);
+    const out = { decided: 0, already: [] as string[], unknown: [] as string[], propose: [] as { key: string; action: string }[] };
+    const keys: string[] = [];
+    const now = Date.now();
+    for (const d of ds) {
+      const row = (await q("select conv, ev, state from items where id = $1 for update", [d.item])).rows[0];
+      const ev = row ? asEv(row.ev) : undefined;
+      if (!row || !ev) {
+        out.unknown.push(d.item);
+        continue;
+      }
+      if (row.state !== "queued") {
+        out.already.push(d.item);
+        continue;
+      }
+      const cv = String(row.conv);
+      // An ask the owner already answered in the thread files nothing.
+      const stale = d.outcome === "owner" && (await answeredAfter(q, cv, ev)) !== undefined;
+      const kept: Outcome = stale ? "nothing" : d.outcome;
+      const outcome = kept === "agent" && d.agent ? `agent:${d.agent}` : kept;
+      await q("update items set state = 'decided', outcome = $2 where id = $1", [d.item, outcome]);
+      for (const k of keysOf(ev, c)) {
+        await q("insert into decisions (item, key, outcome) values ($1, $2, $3) on conflict do nothing", [d.item, k.key, outcome]);
+        keys.push(k.key);
+      }
+      // A task handed to a teammate is theirs: its conversation is not noted on.
+      if (!stale && d.task && kept !== "agent") {
+        const k = keysOf(ev, c)[0];
+        const hint = (await q("select hint from items where id = $1", [d.item])).rows[0]?.hint;
+        const convs = isMap(hint) && Array.isArray(hint.convs) ? hint.convs.map(String) : [cv];
+        for (const one of convs) {
+          await q(
+            `insert into markers (conv, task, key, author, account, name) values ($1, $2, $3, $4, $5, $6)
+             on conflict (conv) do update set task = excluded.task, key = coalesce(excluded.key, markers.key), author = coalesce(excluded.author, markers.author), account = coalesce(excluded.account, markers.account), name = coalesce(excluded.name, markers.name), open = true`,
+            [one, d.task, k?.key ?? null, ev.author ?? null, ev.connection === "google_workspace" ? ev.resource : null, k?.name ?? null],
+          );
+        }
+      }
+      out.decided++;
+    }
+    out.propose = await candidates(q, keys, now);
+    for (const p of out.propose) await q("insert into proposals (key, state) values ($1, 'proposed') on conflict (key) do update set state = 'proposed'", [p.key]);
+    return out;
+  });
+}
+
+type Day0Item = { resource: string; id: string; thread?: string; author?: string; author_name?: string; text: string; url?: string; at: string; open: "ask" | "waiting" };
+
+function day0Items(v: unknown): Day0Item[] {
+  if (!Array.isArray(v)) return fail("items is a list");
+  return v.map((i) => {
+    if (!isMap(i) || typeof i.resource !== "string" || typeof i.id !== "string" || typeof i.text !== "string" || typeof i.at !== "string" || (i.open !== "ask" && i.open !== "waiting")) return fail("each item is { resource, id, text, at, open: ask|waiting, thread?, author?, author_name?, url? }");
+    if (!Number.isFinite(Date.parse(i.at))) fail("each item's `at` is an ISO time");
+    const opt = (k: string, max: number) => (typeof i[k] === "string" ? { [k]: String(i[k]).slice(0, max) } : {});
+    return { resource: i.resource, id: i.id, text: i.text, at: i.at, open: i.open, ...opt("thread", 200), ...opt("author", 200), ...opt("author_name", 200), ...opt("url", 500) };
+  });
+}
+
+async function day0(a: Record<string, unknown>, ctx: HostApi) {
+  const connection = typeof a.connection === "string" ? a.connection : fail("connection is required");
+  const list = day0Items(a.items);
+  const found = Math.max(Number(a.found) || 0, list.length);
+  return ctx.db.tx(async ({ query: q }) => {
+    const s = (await q("select done from day0 where connection = $1 for update", [connection])).rows[0];
+    if (!s) fail(`Refused: Intake has no day 0 waiting for ${connection}.`);
+    if (s?.done) fail(`Refused: ${connection}'s day 0 was already taken.`);
+    const newest = [...list].sort((x, y) => Date.parse(y.at) - Date.parse(x.at)).slice(0, DAY0_MAX);
+    const evs: Ev[] = newest.map((i) => ({ connection, resource: i.resource.slice(0, 200), id: i.id.slice(0, 300), kind: "message", text: i.text.slice(0, 2000), at: i.at, ...(i.thread ? { thread: i.thread } : {}), ...(i.author ? { author: i.author } : {}), ...(i.author_name ? { author_name: i.author_name } : {}), ...(i.url ? { url: i.url } : {}), data: { day0: i.open } }));
+    const c = await context(ctx, q, (sources) => evs.map((e) => conv(e, { sources })));
+    const done = new Set((await q("select object from processed where object = any($1)", [evs.map(objectOf)])).rows.map((r) => String(r.object)));
+    let queued = 0;
+    for (const ev of evs) {
+      // A conversation with an open task, or an item settled already, is in hand.
+      if (done.has(objectOf(ev)) || c.marker(conv(ev, c))?.open) continue;
+      const out = settle(ev, c);
+      const logged = { position: "0", source: connection, kind: "message", actor: null, body: ev, at: ev.at ?? new Date().toISOString() };
+      await applyUpserts(q, effectsOf(logged, ev, out, c));
+      if (out.action === "judge" || out.action === "route") queued++;
+    }
+    const more = Math.max(0, found - newest.length);
+    await q("update day0 set done = now() where connection = $1", [connection]);
+    if (more) await ctx.notify(`Intake's first look at ${connection} found ${found} open conversations from the last 7 days; it took the newest ${newest.length} (${queued} to judge) and left the other ${more} in the source.`, { urgency: "low" });
+    return { queued, set_aside: newest.length - queued, more };
+  });
+}
+
+async function status(q: Query) {
+  const s = (await q("select count(*)::int as pending, min(at) as oldest from items where state = 'queued'")).rows[0];
+  const today = (await q("select action, count(*)::int as n from processed where at >= date_trunc('day', now()) group by action")).rows;
+  return { pending: Number(s?.pending ?? 0), oldest_at: s?.oldest ? new Date(ms(s.oldest)).toISOString() : null, today: Object.fromEntries(today.map((r) => [String(r.action), Number(r.n)])) };
+}
+
+async function rules(ctx: HostApi) {
+  const q = ctx.db.query;
+  const c = await context(ctx, q, () => []);
+  const hits = new Map((await q("select rule, count(*)::int as n from processed where rule is not null group by rule")).rows.map((r) => [String(r.rule), Number(r.n)]));
+  return { ...(await status(q)), rules: c.rules.map((r) => ({ ...(r.id !== undefined ? { id: r.id } : {}), origin: r.origin, match: r.match, name: r.name ?? null, action: r.action, hits: hits.get(r.source) ?? 0 })) };
+}
+
+async function learn(a: Record<string, unknown>, ctx: HostApi) {
+  const key = typeof a.key === "string" && KEY.test(a.key) ? a.key : fail("key is <connection>|author|<sender> or <connection>|resource|<channel>");
+  const action = typeof a.action === "string" && ACTION.test(a.action) ? a.action : fail("action is drop, note, leave, route:owner or route:<agent>");
+  return ctx.db.tx(async ({ query: q }) => {
+    const proposed = (await candidates(q, [key], Date.now())).find((p) => p.key === key);
+    // The decisions must still agree, and still on this action: a rule is learned from them, never asserted.
+    if (!proposed || proposed.action !== action) {
+      await q("insert into proposals (key, state) values ($1, 'dropped') on conflict (key) do update set state = 'dropped', after = now()", [key]);
+      return { ok: false, text: "The recent decisions no longer agree on this action, or a rule covers these items already; nothing was learned." };
+    }
+    await q("insert into rules (origin, match, action, key, name, source) values ('learned', $1, $2, $3, $4, $5) on conflict (source) do update set match = excluded.match, action = excluded.action", [JSON.stringify(matchOf(key)), action, key, typeof a.name === "string" ? a.name.slice(0, 200) : null, `learned:${key}`]);
+    await q("insert into proposals (key, state) values ($1, 'active') on conflict (key) do update set state = 'active'", [key]);
+    return { ok: true, text: `Learned rule active: ${action} for ${key}. The owner can undo it on Intake's page.` };
+  });
+}
+
+/** The owner's "Never show me this": the latest word on a key wins, so a learned or earlier owner rule on it goes. */
+async function ruleAdd(a: Record<string, unknown>, ctx: HostApi) {
+  ownerOnly(ctx, "intake_rule_add");
+  const key = typeof a.key === "string" && KEY.test(a.key) ? a.key : fail("key is <connection>|author|<sender> or <connection>|resource|<channel>");
+  const source = `page:${key}`;
+  return ctx.db.tx(async ({ query: q }) => {
+    await q("delete from rules where key = $1 and source <> $2", [key, source]);
+    const { rows } = await q(
+      "insert into rules (origin, match, action, key, name, source) values ('owner', $1, $2, $3, $4, $5) on conflict (source) do update set action = excluded.action, name = coalesce(excluded.name, rules.name) returning id",
+      [JSON.stringify(matchOf(key)), a.action === "leave" ? "leave" : "drop", key, typeof a.name === "string" ? a.name.slice(0, 200) : null, source],
+    );
+    return { id: Number(rows[0]?.id) };
+  });
+}
+
+async function ruleUndo(a: Record<string, unknown>, ctx: HostApi) {
+  ownerOnly(ctx, "intake_rule_undo");
+  const id = Number.isInteger(a.id) ? Number(a.id) : fail("id is the rule's id");
+  return ctx.db.tx(async ({ query: q }) => {
+    const r = (await storedRules(q)).find((x) => x.id === id) ?? fail("only your own and learned rules can be undone");
+    await q("delete from rules where id = $1", [id]);
+    // An undone learned rule is proposed again only after the next run of decisions.
+    if (r.origin === "learned" && r.key) await q("update proposals set state = 'dropped', after = now() where key = $1", [r.key]);
+    return { removed: id };
+  });
+}
+
+export const intakeTools = {
+  intake_items: (input: unknown, ctx: HostApi) => items(args(input), ctx),
+  intake_rules: (_input: unknown, ctx: HostApi) => rules(ctx),
+  intake_decide: (input: unknown, ctx: HostApi) => decide(args(input), ctx),
+  intake_day0: (input: unknown, ctx: HostApi) => day0(args(input), ctx),
+  intake_rule_learn: (input: unknown, ctx: HostApi) => learn(args(input), ctx),
+  intake_rule_add: (input: unknown, ctx: HostApi) => ruleAdd(args(input), ctx),
+  intake_rule_undo: (input: unknown, ctx: HostApi) => ruleUndo(args(input), ctx),
+};
