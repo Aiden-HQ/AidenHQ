@@ -15,9 +15,9 @@ export const GATE_HEADER = "x-aidenhq-gate";
 /** The vault file the gate mounts: the secret that proves a call is the gate's. */
 export const GATE_SECRET = "gate/secret";
 /** The gate's Ed25519 signing key (PKCS#8 PEM), mounted into the gate; its public half is in every app's keys. */
-export const GATE_KEY = "identity/gate.pem";
+const GATE_KEY = "identity/gate.pem";
 /** The apps platform's own key, for agent identity tokens (iss aidenhq-apps); never mounted into the gate. */
-export const APPS_KEY = "identity/apps.pem";
+const APPS_KEY = "identity/apps.pem";
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const HANDOFF_MS = 2 * 60_000;
@@ -163,7 +163,7 @@ export async function whoIs(d: GateDeps, q: { host: string; email?: string; sess
 
 type AppSession = { email: string; name: string; app: string; role: string; until: number };
 /** The made-up origin an app session's browser names the app by (the kernel relays it; it never resolves). */
-export const appSessionOrigin = (app: string) => `https://${app}.app-session.invalid`;
+const appSessionOrigin = (app: string) => `https://${app}.app-session.invalid`;
 
 export type Gate = ReturnType<typeof createGate>;
 

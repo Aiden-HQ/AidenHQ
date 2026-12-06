@@ -1,0 +1,263 @@
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
+import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { createLocalJWKSet, exportJWK, jwtVerify, SignJWT } from "jose";
+import { createAppDoor, createGate, parsePool, SESSION_COOKIE, type Table } from "../src/gate.ts";
+import { signer, subOf } from "../src/identity.ts";
+import { kernelClient } from "../src/kernel.ts";
+
+// The gate against a fake kernel and a real app on loopback. The pool is 127.0.0.0/16, so the app (127.0.0.1) is inside it;
+// visitors come from ::1 (outside the pool, like Caddy), and an app's own calls from 127.0.0.1.
+
+const gateKey = generateKeyPairSync("ed25519");
+const sign = signer(gateKey.privateKey.export({ format: "pem", type: "pkcs8" }).toString());
+const access = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const front = generateKeyPairSync("ec", { namedCurve: "P-256" });
+const SECRET = "gate-secret";
+const pool = parsePool("127.0.0.0/16");
+
+type Seen = { method: string; url: string; headers: IncomingHttpHeaders; body: string };
+let app: Server, visitorDoor: Server, appDoor: Server, kernel: ReturnType<typeof Bun.serve>;
+let appPort = 0, gatePort = 0, doorPort = 0;
+let seen: Seen[] = [];
+let kernelSeen: { path: string; gate: string | null; body: unknown; headers: Headers }[] = [];
+let table: Table;
+let whoAnswer: { status: number; body: unknown } = { status: 200, body: { email: "o@x.test", name: "Owner", role: "admin" } };
+let appCookies: string[] = [];
+let clock = 0;
+
+const listen = (s: Server, host: string) => new Promise<number>((r) => s.listen(0, host, () => r((s.address() as AddressInfo).port)));
+
+beforeAll(async () => {
+  app = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      seen.push({ method: req.method ?? "", url: req.url ?? "", headers: req.headers, body });
+      res.writeHead(200, { "content-type": "text/plain", "cache-control": "public, max-age=60", "cdn-cache-control": "max-age=600", ...(appCookies.length ? { "set-cookie": appCookies } : {}) }).end("from the app");
+    });
+  });
+  app.on("upgrade", (req, sock) => {
+    seen.push({ method: "UPGRADE", url: req.url ?? "", headers: req.headers, body: "" });
+    sock.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSet-Cookie: a=1; Domain=example.com\r\nSet-Cookie: better-auth.session_token=x\r\n\r\n");
+    sock.on("data", (d) => sock.write(d));
+  });
+  appPort = await listen(app, "127.0.0.1");
+  const jwks = { keys: [{ ...(await exportJWK(access.publicKey)), kid: "a1", alg: "RS256" }, { ...(await exportJWK(front.publicKey)), kid: "f1", alg: "ES256" }] };
+  kernel = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const u = new URL(req.url);
+      if (u.pathname === "/certs") return Response.json(jwks);
+      const body = req.method === "POST" ? await req.json() : undefined;
+      kernelSeen.push({ path: u.pathname, gate: req.headers.get("x-aidenhq-gate"), body, headers: req.headers });
+      if (req.headers.get("x-aidenhq-gate") !== SECRET) return new Response("not found", { status: 404 });
+      if (u.pathname === "/v1/gate/routes") return Response.json(table);
+      if (u.pathname === "/v1/gate/who") return Response.json(whoAnswer.body, { status: whoAnswer.status });
+      if (u.pathname === "/v1/gate/handoff") return body.code === "good" ? Response.json({ token: "t".repeat(43) }) : Response.json({ why: "used" }, { status: 403 });
+      if (u.pathname === "/v1/gate/sign-out") return Response.json({ ok: true });
+      if (u.pathname === "/v1/gate/app-session") return body.token === `ahqs_${"a".repeat(43)}` && body.app === "alpha" ? Response.json({ email: "o@x.test", name: "Owner", role: "member", origin: "https://alpha.app-session.invalid", until: Date.now() + 60_000 }) : Response.json({ why: "ended" }, { status: 401 });
+      if (u.pathname.startsWith("/apps/v1/")) return Response.json({ called: u.pathname, auth: req.headers.get("authorization"), cookie: req.headers.get("cookie") });
+      return new Response("not found", { status: 404 });
+    },
+  });
+  // Each test reads the table and who-answers afresh: the client's clock moves past its caches between tests.
+  const k = kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, now: () => clock });
+  visitorDoor = createGate({ kernel: k, signer: () => sign, pool, log: () => undefined });
+  gatePort = await listen(visitorDoor, "::");
+  appDoor = createAppDoor({ kernel: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, pool });
+  doorPort = await listen(appDoor, "::");
+});
+
+afterAll(async () => {
+  for (const s of [app, visitorDoor, appDoor]) s.close();
+  await kernel.stop(true);
+});
+
+beforeEach(() => {
+  clock += 120_000;
+  seen = [];
+  kernelSeen = [];
+  appCookies = [];
+  whoAnswer = { status: 200, body: { email: "o@x.test", name: "Owner", role: "admin" } };
+  table = {
+    login: "password",
+    signin: "https://board.example.com",
+    access: { issuer: "https://acme.cloudflareaccess.com", certs_url: `http://127.0.0.1:${kernel.port}/certs` },
+    hosts: {
+      "alpha.example.com": { app: "alpha", origin: "https://alpha.example.com" },
+      "beta.example.com": { app: "beta", origin: "https://beta.example.com", aud: "aud-beta" },
+      "gone.example.com": { app: "gone", origin: "https://gone.example.com" },
+      "far.example.com": { app: "far", origin: "https://far.example.com" },
+    },
+    apps: { alpha: { address: `127.0.0.1:${appPort}` }, beta: { address: `127.0.0.1:${appPort}` }, gone: { address: null }, far: { address: `192.168.1.5:${appPort}` } },
+  };
+});
+
+type Res = { status: number; headers: IncomingHttpHeaders; body: string };
+function hit(o: { host: string; path?: string; method?: string; headers?: Record<string, string>; body?: string; from?: "visitor" | "app"; port?: number }): Promise<Res> {
+  return new Promise((resolve, reject) => {
+    const r = request({ host: o.from === "app" ? "127.0.0.1" : "::1", port: o.port ?? gatePort, method: o.method ?? "GET", path: o.path ?? "/", headers: { host: o.host, ...o.headers } }, (res) => {
+      let body = "";
+      res.on("data", (c) => (body += c));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+    });
+    r.on("error", reject);
+    r.end(o.body);
+  });
+}
+const session = { cookie: `${SESSION_COOKIE}=${"s".repeat(43)}` };
+const verifyIdentity = async (token: string, aud: string) =>
+  (await jwtVerify(token, createLocalJWKSet({ keys: [{ ...(await exportJWK(gateKey.publicKey)), kid: sign.kid, alg: "EdDSA" }] }), { issuer: "aidenhq-gate", audience: aud })).payload;
+
+test("the gate answers its liveness probe and Caddy's certificate question on its own", async () => {
+  expect(await hit({ host: "anything", path: "/.aidenhq/live" })).toMatchObject({ status: 200, body: "aidenhq-gate\n" });
+  expect((await hit({ host: "gate", path: "/.aidenhq/door-ask?domain=alpha.example.com" })).status).toBe(200);
+  expect((await hit({ host: "gate", path: "/.aidenhq/door-ask?domain=evil.example.com" })).status).toBe(404);
+});
+
+test("the gate refuses a path without a session: a page goes to the Board to sign in, anything else is refused", async () => {
+  const page = await hit({ host: "alpha.example.com", path: "/reports?x=1" });
+  expect(page.status).toBe(302);
+  const to = new URL(String(page.headers.location));
+  expect(to.origin + to.pathname).toBe("https://board.example.com/auth/app-handoff");
+  expect(to.searchParams.get("to")).toBe("https://alpha.example.com");
+  expect(to.searchParams.get("next")).toBe("/reports?x=1");
+  expect(String(page.headers["set-cookie"])).toContain(`__Host-aidenhq-gate.state=${to.searchParams.get("state")}`);
+  expect((await hit({ host: "alpha.example.com", method: "POST", path: "/api" })).status).toBe(401);
+  expect(seen).toEqual([]);
+  expect((await hit({ host: "unknown.example.com" })).status).toBe(404);
+});
+
+test("a handoff sets the host's own session only in the browser that started it", async () => {
+  const state = "0123456789abcdef0123456789abcdef";
+  const q = (code: string, s = state) => `/.auth/handoff?code=${code}&state=${s}&next=${encodeURIComponent("/back?y=2")}`;
+  expect((await hit({ host: "alpha.example.com", path: q("good"), headers: { cookie: `__Host-aidenhq-gate.state=${"f".repeat(32)}` } })).status).toBe(403);
+  expect((await hit({ host: "alpha.example.com", path: q("used"), headers: { cookie: `__Host-aidenhq-gate.state=${state}` } })).status).toBe(403);
+  const ok = await hit({ host: "alpha.example.com", path: q("good"), headers: { cookie: `__Host-aidenhq-gate.state=${state}` } });
+  expect(ok.status).toBe(302);
+  expect(ok.headers.location).toBe("/back?y=2");
+  expect(String(ok.headers["set-cookie"])).toContain(`${SESSION_COOKIE}=${"t".repeat(43)}; Path=/; Secure; HttpOnly; SameSite=Lax`);
+  expect(kernelSeen.findLast((k) => k.path === "/v1/gate/handoff")?.body).toEqual({ code: "good", host: "alpha.example.com", state });
+});
+
+test("a signed-in visitor reaches the app with a fresh identity token and nothing of their own credentials", async () => {
+  appCookies = ["theme=dark; Domain=example.com; Path=/", "better-auth.session_token=stolen; Path=/"];
+  const r = await hit({
+    host: "alpha.example.com",
+    path: "/page",
+    headers: { cookie: `${session.cookie}; theme=light; better-auth.session_token=b; CF_Authorization=c`, "x-aidenhq-identity": "forged", "cf-access-jwt-assertion": "x", "x-aidenhq-gate": SECRET },
+  });
+  expect(r).toMatchObject({ status: 200, body: "from the app" });
+  expect(r.headers["cache-control"]).toBe("private, max-age=60");
+  expect(r.headers["cdn-cache-control"]).toBeUndefined();
+  expect(r.headers["set-cookie"]).toEqual(["theme=dark; Path=/"]);
+  const got = seen[0]?.headers ?? {};
+  expect(got.cookie).toBe("theme=light");
+  expect(got["cf-access-jwt-assertion"]).toBeUndefined();
+  expect(got["x-aidenhq-gate"]).toBeUndefined();
+  expect(got.host).toBe("alpha.example.com");
+  const claims = await verifyIdentity(String(got["x-aidenhq-identity"]), "alpha");
+  expect(claims).toMatchObject({ sub: subOf("o@x.test"), kind: "person", email: "o@x.test", name: "Owner", role: "admin", idp: "password" });
+  expect(Number(claims.exp) - Number(claims.iat)).toBe(300);
+  expect(kernelSeen.find((k) => k.path === "/v1/gate/who")?.body).toEqual({ host: "alpha.example.com", idp: "password", session: "s".repeat(43) });
+});
+
+test("writes and upgrades need the app's own origin; a blocked visitor and a stopped or misplaced app are refused", async () => {
+  expect((await hit({ host: "alpha.example.com", method: "POST", path: "/save", headers: { ...session, origin: "https://beta.example.com" } })).status).toBe(403);
+  expect((await hit({ host: "alpha.example.com", method: "POST", path: "/save", headers: { ...session, origin: "https://alpha.example.com" }, body: "x" })).status).toBe(200);
+  expect(seen.map((s) => [s.method, s.url, s.body])).toEqual([["POST", "/save", "x"]]);
+  expect((await hit({ host: "gone.example.com", headers: session })).status).toBe(503);
+  expect((await hit({ host: "far.example.com", headers: session })).status).toBe(503);
+  whoAnswer = { status: 403, body: { why: "forbidden: this app isn't shared with you" } };
+  clock += 120_000; // past the gate's short cache of the kernel's answer
+  expect(await hit({ host: "alpha.example.com", headers: session })).toMatchObject({ status: 403, body: "forbidden: this app isn't shared with you\n" });
+  // An ended session goes back to sign in, its cookie cleared.
+  whoAnswer = { status: 401, body: { why: "sign in again" } };
+  clock += 120_000;
+  const again = await hit({ host: "alpha.example.com", headers: session });
+  expect(again.status).toBe(302);
+  expect(String(again.headers["set-cookie"])).toContain(`${SESSION_COOKIE}=; Path=/; Max-Age=0`);
+});
+
+test("an app can't use the visitor door, and no visitor reaches the kernel's app caller route", async () => {
+  expect((await hit({ host: "alpha.example.com", headers: session, from: "app" })).status).toBe(403);
+  expect(seen).toEqual([]);
+  expect((await hit({ host: "alpha.example.com", path: "/apps/v1/c/notes/mcp", method: "POST", headers: session })).status).toBe(404);
+  expect(kernelSeen.filter((k) => k.path.startsWith("/apps/v1"))).toEqual([]);
+});
+
+test("Access: the token for the host's audience names the visitor; anything else is refused", async () => {
+  table.login = "access";
+  const token = (aud: string, email = "Ann@X.test") => new SignJWT({ email }).setProtectedHeader({ alg: "RS256", kid: "a1" }).setIssuer("https://acme.cloudflareaccess.com").setAudience(aud).setExpirationTime("5m").sign(access.privateKey);
+  expect((await hit({ host: "beta.example.com" })).status).toBe(403);
+  expect((await hit({ host: "beta.example.com", headers: { "cf-access-jwt-assertion": await token("aud-alpha") } })).status).toBe(403);
+  // A host with no audience tag can't be checked in access mode: refused.
+  expect((await hit({ host: "alpha.example.com", headers: { "cf-access-jwt-assertion": await token("aud-beta") } })).status).toBe(403);
+  whoAnswer = { status: 200, body: { email: "ann@x.test", name: "", role: "member" } };
+  const ok = await hit({ host: "beta.example.com", headers: { "cf-access-jwt-assertion": await token("aud-beta") } });
+  expect(ok.status).toBe(200);
+  expect(kernelSeen.find((k) => k.path === "/v1/gate/who")?.body).toEqual({ host: "beta.example.com", idp: "access", email: "ann@x.test" });
+  expect(seen[0]?.headers["cf-access-jwt-assertion"]).toBeUndefined();
+});
+
+test("a password host with an audience needs Access first, then the session names the person", async () => {
+  const token = await new SignJWT({ email: "ann@x.test" }).setProtectedHeader({ alg: "RS256", kid: "a1" }).setIssuer("https://acme.cloudflareaccess.com").setAudience("aud-beta").setExpirationTime("5m").sign(access.privateKey);
+  expect((await hit({ host: "beta.example.com", headers: session })).status).toBe(403);
+  expect((await hit({ host: "beta.example.com", headers: { ...session, "cf-access-jwt-assertion": token } })).status).toBe(200);
+  expect(kernelSeen.find((k) => k.path === "/v1/gate/who")?.body).toMatchObject({ idp: "password", session: "s".repeat(43) });
+});
+
+test("header-jwt: a front door's ES256 token for the host's audience, with the configured sign-in method", async () => {
+  table.login = "header-jwt";
+  table.identity = { header: "x-front-identity", issuer: "https://front.example.com", jwks_url: `http://127.0.0.1:${kernel.port}/certs`, auth_method: "sso" };
+  const token = (method: string) => new SignJWT({ email: "ann@x.test", auth_method: method }).setProtectedHeader({ alg: "ES256", kid: "f1" }).setIssuer("https://front.example.com").setAudience("aud-beta").setExpirationTime("5m").sign(front.privateKey);
+  expect((await hit({ host: "beta.example.com", headers: { "x-front-identity": await token("magic-link") } })).status).toBe(401);
+  const ok = await hit({ host: "beta.example.com", headers: { "x-front-identity": await token("sso") } });
+  expect(ok.status).toBe(200);
+  expect(seen[0]?.headers["x-front-identity"]).toBeUndefined();
+});
+
+test("an app session reaches one app as one role", async () => {
+  const host = "alpha.app-session.internal";
+  expect((await hit({ host })).status).toBe(401);
+  expect((await hit({ host, headers: { "x-aidenhq-app-session": `ahqs_${"b".repeat(43)}` } })).status).toBe(401);
+  expect((await hit({ host: "beta.app-session.internal", headers: { "x-aidenhq-app-session": `ahqs_${"a".repeat(43)}` } })).status).toBe(401);
+  const ok = await hit({ host, path: "/x", headers: { "x-aidenhq-app-session": `ahqs_${"a".repeat(43)}` } });
+  expect(ok.status).toBe(200);
+  expect(seen[0]?.headers.host).toBe("alpha.app-session.invalid");
+  expect(seen[0]?.headers["x-aidenhq-app-session"]).toBeUndefined();
+  expect(await verifyIdentity(String(seen[0]?.headers["x-aidenhq-identity"]), "alpha")).toMatchObject({ role: "member", idp: "app-session" });
+});
+
+test("a WebSocket upgrade passes with a session and the app's origin, its auth cookies dropped", async () => {
+  const up = (origin: string) =>
+    new Promise<string>((resolve) => {
+      const r = request({ host: "::1", port: gatePort, headers: { host: "alpha.example.com", connection: "Upgrade", upgrade: "websocket", origin, ...session } });
+      r.on("upgrade", (res, sock) => {
+        sock.write("ping");
+        sock.on("data", (d) => {
+          resolve(`${res.statusCode} ${JSON.stringify(res.headers["set-cookie"])} ${String(d)}`);
+          sock.destroy();
+        });
+      });
+      r.on("response", (res) => resolve(String(res.statusCode)));
+      r.end();
+    });
+  expect(await up("https://beta.example.com")).toBe("403");
+  expect(await up("https://alpha.example.com")).toBe(`101 ["a=1"] ping`);
+  expect(await verifyIdentity(String(seen.find((s) => s.method === "UPGRADE")?.headers["x-aidenhq-identity"]), "alpha")).toMatchObject({ email: "o@x.test" });
+});
+
+test("the app door carries only an app's /apps/v1 calls to the kernel, with its token and the gate secret", async () => {
+  const r = await hit({ host: "gate:3131", port: doorPort, from: "app", method: "POST", path: "/apps/v1/c/notes/mcp", headers: { authorization: "Bearer ahqa_x", cookie: "a=b", "x-aidenhq-gate": "forged", "content-type": "application/json" }, body: "{}" });
+  expect(r.status).toBe(200);
+  expect(JSON.parse(r.body)).toEqual({ called: "/apps/v1/c/notes/mcp", auth: "Bearer ahqa_x", cookie: null });
+  expect(kernelSeen.at(-1)?.gate).toBe(SECRET);
+  expect((await hit({ host: "gate:3131", port: doorPort, from: "app", path: "/v1/gate/routes" })).status).toBe(404);
+  expect((await hit({ host: "gate:3131", port: doorPort, from: "app", path: "/apps/v1/%2e%2e/v1/gate/routes" })).status).toBe(404);
+  // Only from an app network: anything else on the compose network is refused.
+  expect((await hit({ host: "gate:3131", port: doorPort, method: "POST", path: "/apps/v1/c/notes/mcp", headers: { authorization: "Bearer ahqa_x" } })).status).toBe(403);
+});

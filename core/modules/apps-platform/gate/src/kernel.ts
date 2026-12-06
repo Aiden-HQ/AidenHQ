@@ -26,7 +26,7 @@ export type Site = z.infer<typeof Site>;
 const Who = z.object({ email: z.string(), name: z.string(), role: z.string() });
 export type Who = z.infer<typeof Who>;
 const Refused = z.object({ why: z.string() }).catch({ why: "forbidden" });
-export type WhoAnswer = Who | { status: 401 | 403; why: string };
+type WhoAnswer = Who | { status: 401 | 403; why: string };
 const AppSession = z.object({ email: z.string(), name: z.string(), role: z.string(), origin: z.string(), until: z.number() });
 export type AppSession = z.infer<typeof AppSession>;
 

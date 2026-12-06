@@ -1,0 +1,8 @@
+*
+!package.json
+!bun.lock
+!bunfig.toml
+!sdk/package.json
+!modules/apps-platform/gate
+**/node_modules
+**/test
