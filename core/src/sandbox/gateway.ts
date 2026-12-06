@@ -1,6 +1,6 @@
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import { COLD_PRICE, GENERATION, OPENROUTER, ZDR_ROUTING, type CatalogModel } from "../models/index.ts";
+import { GENERATION, OPENROUTER, ZDR_ROUTING, type CatalogModel } from "../models/index.ts";
 import { chargeChild, releaseChild, settleChild, stampChild, type Limits, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 
@@ -117,14 +117,19 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
     if (route === "messages" && !MESSAGE_FIELDS.has(k)) continue;
     body[k] = v;
   }
+  const client = (t: unknown): boolean => isMap(t) && CLIENT_TOOLS[route].has(String(t["type"] ?? DEFAULT_TOOL[route]));
+  // Codex groups MCP tools as a Responses `namespace` of functions: allowed when every member is one the harness runs.
+  const allowed = (t: unknown) => client(t) || (route === "responses" && isMap(t) && t["type"] === "namespace" && Array.isArray(t["tools"]) && t["tools"].every(client));
   const tools = body["tools"];
-  if (tools !== undefined && (!Array.isArray(tools) || tools.some((t) => !isMap(t) || !CLIENT_TOOLS[route].has(String(t["type"] ?? DEFAULT_TOOL[route])))) ) {
+  if (tools !== undefined && (!Array.isArray(tools) || !tools.every(allowed))) {
     return error(403, "not_allowed", "only tools the harness runs itself may be sent: a vendor's own tool is billed outside the call's reservation");
   }
   const field = OUTPUT_FIELD[route];
-  const asked = route === "chat/completions" ? (positive(body["max_completion_tokens"]) ?? positive(body["max_tokens"])) : positive(body[field]);
+  const given = route === "chat/completions" ? (body["max_completion_tokens"] ?? body["max_tokens"]) : body[field];
+  // A bound the harness set must be one the upstream accepts; absent, the model's listed ceiling is written.
+  if (given !== undefined && positive(given) === undefined) return error(400, "bad_request", `${field} must be a positive whole number`);
   delete body["max_completion_tokens"];
-  const out = Math.min(asked ?? p.output, p.output);
+  const out = Math.min(positive(given) ?? p.output, p.output);
   body[field] = out;
   if (route === "responses") body["store"] = false;
   body["provider"] = ZDR_ROUTING;
@@ -147,7 +152,9 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   if (!models.includes(model)) return error(400, "model_not_allowed", `this session may not call ${model}`);
   const listed = d.price(model);
   if (listed === "unlisted") return error(400, "model_not_allowed", `OpenRouter lists no model ${model}`);
-  const prepared = prepare(route, raw, parsed, listed === "cold" ? COLD_PRICE : listed);
+  // Before the list loads there is no known output ceiling to send: the harness retries shortly.
+  if (listed === "cold") return error(503, "prices_loading", "the model list is still loading; retry shortly");
+  const prepared = prepare(route, raw, parsed, listed);
   if (prepared instanceof Response) return prepared;
   const { body, usd } = prepared;
   const sse = body["stream"] === true;
@@ -227,26 +234,32 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   // the settlement once the answer ends or breaks, exactly once.
   let settled: Promise<void> | undefined;
   const settle = () => (settled ??= (clearTimeout(idle), finish().catch((e) => console.error("sandbox gateway: settling a harness call failed", e))));
+  // The idle timer runs only while an upstream read is pending, never while the box is slow to take what was read.
   const next = async (): Promise<Uint8Array | undefined> => {
     try {
+      poke();
       const { done, value } = await reader.read();
+      clearTimeout(idle);
+      // The box gets its end of answer at once; billing settles beside it (a true-up may take a while).
       if (done) {
-        await settle();
+        void settle();
         return undefined;
       }
-      poke();
       await tap.feed(value);
       return value;
     } catch (e) {
-      await settle();
+      void settle();
       throw e;
     }
   };
   // Read at the box's pace while it is there; once it hangs up, the rest of the answer is read on to its end and billed.
+  let pulling: Promise<unknown> = Promise.resolve();
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
+      const read = next();
+      pulling = read.catch(() => undefined);
       try {
-        const chunk = await next();
+        const chunk = await read;
         if (chunk) controller.enqueue(chunk);
         else controller.close();
       } catch (e) {
@@ -256,6 +269,8 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     cancel() {
       void (async () => {
         try {
+          // The read in flight goes through the tap first, so no event is skipped.
+          await pulling;
           while (await next());
         } catch {
           // the stream broke: settle() has already run

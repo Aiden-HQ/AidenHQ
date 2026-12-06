@@ -46,10 +46,32 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     AIDENHQ_GIT_TOKEN: token,
   });
   const git = async (repo: string, args: string[], token?: string): Promise<{ code: number; out: Buffer; err: string }> => {
-    // A stalled remote is killed at the deadline, so one stall never holds the repo's queue.
-    const p = Bun.spawn(["git", "--git-dir", pathOf(repo), "-c", "credential.helper=", ...args], { stdout: "pipe", stderr: "pipe", env: env(token), timeout: GIT_MS, killSignal: "SIGKILL" });
-    const [out, err, code] = await Promise.all([new Response(p.stdout).arrayBuffer(), new Response(p.stderr).text(), p.exited]);
-    return { code, out: Buffer.from(out), err };
+    // A stalled transfer aborts itself (low-speed limit), and git is killed at the deadline; a helper still holding a pipe
+    // after that is not waited for, so one stall never holds the repo's queue.
+    const p = Bun.spawn(["git", "--git-dir", pathOf(repo), "-c", "credential.helper=", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60", ...args], {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: env(token),
+      timeout: GIT_MS,
+      killSignal: "SIGKILL",
+    });
+    const readers = [p.stdout.getReader(), p.stderr.getReader()];
+    const drain = async (r: ReadableStreamDefaultReader<Uint8Array>) => {
+      const parts: Uint8Array[] = [];
+      for (;;) {
+        const { done, value } = await r.read();
+        if (done) return Buffer.concat(parts);
+        parts.push(value);
+      }
+    };
+    const both = Promise.all(readers.map(drain));
+    const code = await p.exited;
+    const drained = await Promise.race([both, Bun.sleep(5_000).then(() => undefined)]);
+    if (!drained) {
+      for (const r of readers) void r.cancel().catch(() => undefined);
+      return { code: code === 0 ? -1 : code, out: Buffer.alloc(0), err: "git's output did not end after it exited" };
+    }
+    return { code, out: drained[0] ?? Buffer.alloc(0), err: (drained[1] ?? Buffer.alloc(0)).toString("utf8") };
   };
   const ok = async (repo: string, args: string[], token?: string): Promise<string> => {
     const r = await git(repo, args, token);

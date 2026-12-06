@@ -53,7 +53,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; listed?: (repo: string) => boolean; reads?: (ref: AttemptRef, c: ToolCall) => unknown; upstream?: string } = {}) {
+async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; listed?: (repo: string) => boolean; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -121,7 +121,7 @@ async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; list
     git: gitCache(dir, codeHost),
     listed: o.listed ?? (() => true),
     render: resultText,
-    tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: o.reads?.(r, c) ?? { ok: c.tool } }) }, () => limits),
+    tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: (await o.reads?.(r, c)) ?? { ok: c.tool } }) }, () => limits),
     gateway: { limits: () => limits, price: (m) => (m === MODEL ? PRICE : "unlisted"), openrouterKey: () => "or-key", upstream: o.upstream ?? or.url, trueUp: async () => 0.25 },
     wake: () => void woken++,
   }))
@@ -207,12 +207,17 @@ test("every call is bounded by what it reserved", async () => {
   w.or.reply({ status: 200, body: JSON.stringify({ id: "gen-j3", type: "message", usage: { input_tokens: 2, output_tokens: 1, cost: 0.003 } }) });
   await (await w.post("/api/v1/messages", { model: MODEL, messages: [], max_tokens: 99999 })).text();
   expect(w.or.requests[2]?.body["max_tokens"]).toBe(PRICE.output);
-  // A vendor's own tool is billed outside the reservation, on every route.
+  // A bound the upstream would refuse is refused here, before anything is reserved.
+  expect((await w.post("/api/v1/messages", { model: MODEL, messages: [], max_tokens: 0 })).status).toBe(400);
+  // Codex's namespace of client-run functions passes; a vendor's own tool is billed outside the reservation, on every route.
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "namespace", name: "mcp", tools: [{ type: "function", name: "f" }] }] })).text();
+  expect(w.or.requests[3]?.body["tools"]).toEqual([{ type: "namespace", name: "mcp", tools: [{ type: "function", name: "f" }] }]);
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "namespace", tools: [{ type: "web_search" }] }] })).status).toBe(403);
   for (const [route, tool] of [["responses", { type: "web_search" }], ["chat/completions", { type: "web_search" }]] as const) {
     expect((await w.post(`/api/v1/${route}`, { model: MODEL, input: "a", messages: [], tools: [tool] })).status).toBe(403);
   }
   expect((await w.post("/api/v1/chat/completions", { model: MODEL, messages: [], web_search_options: {} })).status).toBe(200);
-  expect(w.or.requests[3]?.body["web_search_options"]).toBeUndefined();
+  expect(w.or.requests[4]?.body["web_search_options"]).toBeUndefined();
   const kids = await until("the whole answers settled", async () => {
     const k = await w.children();
     return k.slice(0, 3).every((c) => c.status === "settled") && k.length >= 3 ? k : undefined;
@@ -406,6 +411,26 @@ test("scope and provenance hold at use", async () => {
   expect(r.isError).toBe(true);
   expect(JSON.stringify(r.content)).toContain("unknown tool");
   expect(w.reads).toHaveLength(0);
+});
+
+test("a mark that lands during a read withholds its result", async () => {
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  let started = () => {};
+  const inRead = new Promise<void>((r) => (started = r));
+  const w = await world({ reads: async () => (started(), await held, "SECRET-DATA") });
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'gh', 'pr_read', 'read')", [w.ws]);
+    await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'gh', 'pr_read')", [w.ws, w.agent]);
+  });
+  const client = await w.mcp();
+  const call = client.callTool({ name: "gh__pr_read", arguments: {} });
+  await inRead;
+  await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
+  release();
+  const r = await call;
+  expect(r.isError).toBe(true);
+  expect(JSON.stringify(r.content)).not.toContain("SECRET-DATA");
 });
 
 test("read tools only, and none when untrusted", async () => {
