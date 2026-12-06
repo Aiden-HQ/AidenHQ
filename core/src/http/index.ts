@@ -11,6 +11,8 @@ export type HttpOptions = {
   largeBodies?: { path: RegExp; maxBytes: number }[];
   // Seconds a quiet connection is kept (Bun's default 10); an event stream is never cut for being quiet.
   idleTimeout?: number;
+  // Paths whose handler may take longer than the idle cut, each with the seconds it may take (Bun allows up to 255).
+  slowPaths?: { path: RegExp; seconds: number }[];
   // Added to every static file's response (the handler sets its own).
   headers?: Record<string, string>;
 };
@@ -54,6 +56,7 @@ export function startHttp(o: HttpOptions, handler: Handler): Http {
   };
   const small = o.maxBodyBytes ?? MAX_BODY;
   const large = o.largeBodies ?? [];
+  const slow = o.slowPaths ?? [];
   const server = Bun.serve({
     port: o.port,
     hostname: o.hostname,
@@ -62,6 +65,9 @@ export function startHttp(o: HttpOptions, handler: Handler): Http {
     async fetch(req, srv) {
       try {
         const path = new URL(req.url).pathname;
+        // Set before the handler runs: the idle cut also counts while a reply is being worked out.
+        const seconds = slow.find((l) => l.path.test(path))?.seconds;
+        if (seconds !== undefined) srv.timeout(req, seconds);
         const bounded = await within(req, large.find((l) => l.path.test(path))?.maxBytes ?? small);
         if (!bounded) return Response.json({ code: "too_large", why: "the request body is too large" }, { status: 413 });
         const res = (await asset(bounded)) ?? (await handler(bounded));

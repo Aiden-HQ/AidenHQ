@@ -21,7 +21,8 @@ afterEach(async () => {
 });
 
 // `sse`: the live streams on the listener, pinging at `pingMs`, with the listener's idle cut at `idleTimeout` seconds.
-async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?: number } } = {}) {
+// `idleTimeout` and `routes`: the listener's idle cut in seconds, and more routes on it.
+async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?: number }; idleTimeout?: number; routes?: AnyRoute[] } = {}) {
   const w: World = await world();
   cleanups.push(() => w.close());
   // The fixture's owner has no password; this one signs in for real.
@@ -35,7 +36,7 @@ async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?:
     { id: "google", callbackPath: "/google/callback" },
     { id: "glean", callbackPath: "/callback" },
   ]);
-  const extra: AnyRoute[] = [mcp];
+  const extra: AnyRoute[] = [mcp, ...(o.routes ?? [])];
   if (o.sse) {
     const hub = startHub(w.core.store, { pingMs: o.sse.pingMs });
     cleanups.push(() => hub.close());
@@ -52,7 +53,7 @@ async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?:
     signin,
     routes: extra,
     oidcExecute: [allowInsecureRequests],
-    listen: { port: 0, hostname: "127.0.0.1", ...(o.sse?.idleTimeout ? { idleTimeout: o.sse.idleTimeout } : {}) },
+    listen: { port: 0, hostname: "127.0.0.1", ...((o.sse?.idleTimeout ?? o.idleTimeout) ? { idleTimeout: o.sse?.idleTimeout ?? o.idleTimeout } : {}) },
     ...(o.origin ? { origin: o.origin } : {}),
   });
   cleanups.push(() => http.stop());
@@ -437,6 +438,21 @@ test("a quiet event stream outlives the listener's idle cut", async () => {
   const res = await b.at("/api/events", { headers: { cookie } });
   expect(res.headers.get("content-type")).toStartWith("text/event-stream");
   expect(await nextPing(res)).toBe("ping");
+}, 20_000);
+
+test("a page route slower than the idle cut still answers", async () => {
+  const slow: RawRoute = {
+    method: "GET",
+    path: "/api/pages/:id/frame",
+    auth: "none",
+    raw: async () => {
+      await Bun.sleep(5000);
+      return Response.json({ ok: true });
+    },
+  };
+  const b = await setup({ idleTimeout: 1, routes: [slow] });
+  const r = await b.at("/api/pages/slow/frame");
+  expect([r.status, await r.json()]).toEqual([200, { ok: true }]);
 }, 20_000);
 
 test("a revoked session ends its live task stream", async () => {
