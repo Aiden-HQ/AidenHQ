@@ -1,0 +1,433 @@
+import { afterEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { AttemptId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
+import { assign, comment, createTask, partitionUpkeep, retry, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
+import { external, world, type World } from "../fixture.ts";
+import { until } from "../until.ts";
+
+let w: World;
+afterEach(async () => w?.close());
+const latch = () => Promise.withResolvers<void>();
+const Said = z.object({ kind: z.literal("comment"), body: z.string() });
+const said = (a: AttemptCtx) => a.inputs.flatMap((n) => (Said.safeParse(n.body).success ? [Said.parse(n.body).body] : []));
+const assigned = (a: AttemptCtx) => a.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success);
+const say = (task: TaskId, body: string, by: Actor = w.owner, authority: "owner" | "external" = "owner") =>
+  w.tx((x) => comment(x, task, { body, by, authority }));
+const status = async (task: TaskId) => (await w.q("select status from core.tasks where id = $1", [task]))[0].status;
+const waiting = (task: TaskId) => until("the task waits on its owner", async () => (await status(task)) === "waiting_owner");
+const DAY = 86_400_000;
+
+test("wake → attempt → journaled steps", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  w.bodies.set(a, async (ctx) => {
+    await ctx.step("model", async () => "plan");
+    await ctx.step("model", async () => "answer");
+    await ctx.comment("reply", "done");
+    return {};
+  });
+  const task = await w.task(a);
+  await w.settled(task);
+  const [run] = await w.attempts(task);
+  expect(run?.state).toBe("done");
+  expect(await w.steps(run?.id)).toEqual(["admitted", "inputs", "model", "model#2", "comment:reply", "finish"]);
+  expect((await w.pending(a, task)).acked).toBe("1");
+  expect([(await w.events("attempt.started")).length, (await w.events("attempt.done")).length]).toEqual([1, 1]);
+});
+
+test("owner reply resumes the same attempt; nobody else's words do", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const c = await w.agent("c");
+  const replies: unknown[] = [];
+  w.bodies.set(a, async (ctx) => {
+    if (!assigned(ctx)) return {};
+    await ctx.step("pre", () => w.mark(`pre:${ctx.task}`));
+    replies.push(await ctx.ask("q", "which one?"));
+    return {};
+  });
+  const cases: [string, Actor | undefined][] = [
+    ["plain", undefined],
+    ["external first", external],
+    ["inherited owner authority", { kind: "agent", agent: c, attempt: AttemptId.parse(randomUUID()) }],
+    ["non-attesting connector", { kind: "connector", connection: "slack", externalId: "U9", attestedOwner: true }],
+  ];
+  for (const [name, intruder] of cases) {
+    const task = await w.task(a, { title: name });
+    await waiting(task);
+    const before = (await w.pending(a, task)).revision;
+    if (intruder) {
+      await say(task, "not you", intruder, intruder.kind === "agent" ? "owner" : "external");
+      await Bun.sleep(150);
+      expect([name, await status(task), (await w.pending(a, task)).revision]).toEqual([name, "waiting_owner", String(BigInt(before) + 1n)]);
+    }
+    await say(task, `answer ${name}`);
+    await w.settled(task, intruder ? 2 : 1);
+    const runs = await w.attempts(task);
+    expect([name, runs[0]?.state, await w.marks(`pre:${task}`)]).toEqual([name, "done", 1]);
+    if (!intruder) expect((await w.pending(a, task)).revision).toBe(before);
+  }
+  const attesting = await w.task(a, { title: "attesting" });
+  await waiting(attesting);
+  await say(attesting, "answer attesting", { kind: "connector", connection: "attesting", externalId: "U1", attestedOwner: true });
+  await w.settled(attesting);
+  expect(replies.at(-1)).toEqual({ reply: "answer attesting" });
+  expect(replies.slice(0, 4)).toEqual(cases.map(([n]) => ({ reply: `answer ${n}` })));
+});
+
+test("timed wake never runs early", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  let at = 0;
+  let woke = 0;
+  w.bodies.set(a, async (ctx) => {
+    if (!assigned(ctx)) return {};
+    at = await ctx.step("at", async () => Date.now() + 1000);
+    await ctx.sleepUntil("nap", new Date(at));
+    woke = await ctx.step("woke", async () => Date.now());
+    return {};
+  });
+  const task = await w.task(a);
+  await until("asleep", async () => at > 0);
+  await w.core.pass();
+  await say(task, "poke");
+  await w.q("select pg_notify('core_wake', '')");
+  await w.settled(task);
+  expect(woke).toBeGreaterThanOrEqual(at);
+  expect((await w.attempts(task))[0]?.state).toBe("done");
+});
+
+test("input during a suspension stays owed", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const seen: string[][] = [];
+  w.bodies.set(a, async (ctx) => {
+    seen.push(said(ctx));
+    if (assigned(ctx)) await ctx.ask("q", "?");
+    return {};
+  });
+  const task = await w.task(a);
+  await waiting(task);
+  await say(task, "meanwhile", external, "external");
+  await Bun.sleep(150);
+  expect((await w.attempts(task)).length).toBe(1);
+  await say(task, "answer");
+  await w.settled(task, 2);
+  const runs = await w.attempts(task);
+  expect([runs[0]?.handled, runs[1]?.handled]).toEqual(["1", "2"]);
+  expect(seen.at(-1)).toEqual(["meanwhile"]);
+});
+
+test("failed attempt waits for new input or a retry", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  w.bodies.set(a, async () => {
+    throw new Error("boom");
+  });
+  const task = await w.task(a);
+  await w.settled(task);
+  const p = await w.pending(a, task);
+  expect([p.live_run, p.acked, p.failed_rev, p.fails]).toEqual([null, "0", "1", 1]);
+  for (let i = 0; i < 3; i++) await w.core.pass();
+  expect((await w.attempts(task)).length).toBe(1);
+  await w.tx((x) => retry(x, a, task, w.owner));
+  await w.core.pass();
+  expect((await w.attempts(task)).length).toBe(1);
+  w.clock.offsetMs += 61_000;
+  await w.core.pass();
+  await w.settled(task, 2);
+  expect((await w.attempts(task))[1]?.spawn_key).toBe(`attempt:${a}:${task}:2`);
+
+  await say(task, "try this instead");
+  await w.settled(task, 3);
+  expect((await w.attempts(task)).length).toBe(3);
+});
+
+test("input after the snapshot becomes the next item when the run fails", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const hold = latch();
+  const inside = latch();
+  const seen: string[][] = [];
+  w.bodies.set(a, async (ctx) => {
+    seen.push(said(ctx));
+    if (said(ctx).includes("late")) return {};
+    inside.resolve();
+    await hold.promise;
+    throw new Error("boom");
+  });
+  const task = await w.task(a);
+  await inside.promise;
+  await say(task, "late");
+  hold.resolve();
+  await w.settled(task, 2);
+  const runs = await w.attempts(task);
+  expect(runs.map((r) => r.state)).toEqual(["failed", "done"]);
+  expect(seen.at(-1)).toEqual(["late"]);
+});
+
+test("late input during a retry is the next item, never deduped", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const b = await w.agent("b");
+  let failing = true;
+  const hold = latch();
+  let retrying = false;
+  w.bodies.set(a, async (ctx) => {
+    const title = said(ctx).at(-1);
+    if (!title) return {};
+    if (retrying) {
+      retrying = false;
+      await hold.promise;
+    }
+    await ctx.createTask("dispatch", { title, assignee: { agent: b } });
+    if (failing) throw new Error("boom");
+    return {};
+  });
+  const task = await w.task(a);
+  await w.settled(task);
+  await say(task, "title-1");
+  await w.settled(task, 2);
+  retrying = true;
+  await w.tx((x) => retry(x, a, task, w.owner));
+  w.clock.offsetMs += 61_000;
+  await w.core.pass();
+  await until("the retry runs", async () => !retrying);
+  await say(task, "title-2");
+  failing = false;
+  hold.resolve();
+  await w.settled(task, 4);
+  const titles = await w.q("select title from core.tasks where assignee_agent_id = $1 order by number", [b]);
+  expect(titles.map((t) => t.title)).toEqual(["title-1", "title-2"]);
+});
+
+test("a replayed ask finds the stored answer", async () => {
+  w = await world();
+  const parent = await w.agent("parent");
+  const child = await w.agent("child");
+  let failing = true;
+  w.bodies.set(parent, async (ctx) => {
+    for (const n of ctx.inputs) {
+      const needs = z.object({ kind: z.literal("child.needs"), child: z.string() }).safeParse(n.body);
+      if (needs.success) await ctx.comment("answer", "repo-x", z.uuid().brand<"TaskId">().parse(needs.data.child));
+      if (assigned(ctx)) await ctx.createTask("kid", { title: "kid", assignee: { agent: child } });
+    }
+    return {};
+  });
+  const got: unknown[] = [];
+  w.bodies.set(child, async (ctx) => {
+    got.push(await ctx.ask("q1", "which repo?"));
+    if (failing) throw new Error("boom");
+    return {};
+  });
+  const standing = await w.task(parent);
+  const kid = await until("the kid task", async () => (await w.q("select id from core.tasks where parent_id = $1", [standing]))[0]?.id);
+  await w.settled(kid);
+  expect((await w.attempts(kid))[0]?.state).toBe("failed");
+  failing = false;
+  await w.tx((x) => retry(x, child, kid, w.owner));
+  w.clock.offsetMs += 61_000;
+  await w.core.pass();
+  await w.settled(kid, 2);
+  expect((await w.attempts(kid)).map((r) => r.state)).toEqual(["failed", "done"]);
+  expect(got.at(-1)).toEqual({ reply: "repo-x" });
+  expect((await w.q("select 1 from core.inputs where body->>'kind' = 'child.needs'")).length).toBe(1);
+});
+
+test("reassignment immediately before finish refuses the outcome", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const b = await w.agent("b");
+  const hold = latch();
+  const inside = latch();
+  w.bodies.set(a, async () => {
+    inside.resolve();
+    await hold.promise;
+    return { reply: "outcome" };
+  });
+  const task = await w.task(a);
+  await inside.promise;
+  await w.q("update core.tasks set assignee_agent_id = $2 where id = $1", [task, b]);
+  hold.resolve();
+  await w.settled(task);
+  expect((await w.attempts(task))[0]?.why).toBe("stale_authority");
+  expect([(await w.events("attempt.done")).length, (await w.q("select 1 from core.comments where body = 'outcome'")).length]).toEqual([0, 0]);
+  expect((await w.pending(a, task)).acked).toBe("0");
+
+  const hold2 = latch();
+  const inside2 = latch();
+  w.bodies.set(a, async () => {
+    inside2.resolve();
+    await hold2.promise;
+    return {};
+  });
+  const task2 = await w.task(a);
+  await inside2.promise;
+  await w.tx((x) => assign(x, task2, { to: { agent: b }, by: w.owner, authority: "owner" }));
+  hold2.resolve();
+  await w.settled(task2, 2);
+  const runs = await w.attempts(task2);
+  expect(runs.map((r) => [r.agent_id, r.state])).toEqual([[a, "superseded"], [b, "done"]]);
+  expect((await w.pending(b, task2)).acked).toBe("1");
+});
+
+// Puts a finished engine task back in the queue, as a crash before its last checkpoint would.
+async function reenter(run: string, drop: string) {
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("delete from absurd.c_runs where task_id = $1 and checkpoint_name = $2", [run, drop]);
+    await tx.query("update absurd.t_runs set state = 'pending', completed_payload = null where task_id = $1", [run]);
+    await tx.query("update absurd.r_runs set state = 'pending', available_at = now(), claimed_by = null, claim_expires_at = null, completed_at = null where run_id = (select last_attempt_run from absurd.t_runs where task_id = $1)", [run]);
+  });
+  await w.q("select pg_notify('core_wake', '')");
+  await until("re-entry completes", async () => (await w.q("select state from absurd.t_runs where task_id = $1", [run]))[0]?.state === "completed");
+}
+
+test("replay after a committed finish changes nothing; the guard never revives a terminal attempt", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const hold = latch();
+  const inside = latch();
+  w.bodies.set(a, async (ctx) => {
+    if (said(ctx).includes("second")) {
+      inside.resolve();
+      await hold.promise;
+    } else if (!assigned(ctx)) throw new Error("boom");
+    return {};
+  });
+  const task = await w.task(a);
+  await w.settled(task);
+  await say(task, "second");
+  await inside.promise;
+  const [first] = await w.attempts(task);
+  const live = (await w.pending(a, task)).live_run;
+  const calls = w.calls.get(a);
+  await reenter(first?.id, "finish");
+  expect([(await w.attempts(task))[0]?.state, w.calls.get(a), (await w.pending(a, task)).live_run]).toEqual(["done", calls, live]);
+  hold.resolve();
+  await w.settled(task, 2);
+
+  await say(task, "fail me");
+  await w.settled(task, 3);
+  const failed = (await w.attempts(task))[2];
+  expect(failed?.state).toBe("failed");
+  await reenter(failed?.id, "finish");
+  expect((await w.attempts(task))[2]?.state).toBe("failed");
+});
+
+test("mid-run input stays owed", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const hold = latch();
+  const inside = latch();
+  w.bodies.set(a, async (ctx) => {
+    if (assigned(ctx)) {
+      inside.resolve();
+      await hold.promise;
+    }
+    return {};
+  });
+  const task = await w.task(a);
+  await inside.promise;
+  await say(task, "second");
+  hold.resolve();
+  await w.settled(task, 2);
+  expect((await w.attempts(task)).map((r) => r.handled)).toEqual(["1", "2"]);
+  expect((await w.pending(a, task)).acked).toBe("2");
+});
+
+test("reassigned before start never runs", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const b = await w.agent("b");
+  const viaAssign = await w.tx(async (x) => {
+    const t = await createTask(x, { title: "t", assignee: { agent: a }, by: w.owner, authority: "owner" });
+    await assign(x, t, { to: { agent: b }, by: w.owner, authority: "owner" });
+    return t;
+  });
+  await w.settled(viaAssign);
+  expect((await w.attempts(viaAssign)).map((r) => r.agent_id)).toEqual([b]);
+  expect((await w.q("select t.state from absurd.t_runs t where t.params->>'key' = $1", [`attempt:${a}:${viaAssign}:1`]))[0]?.state).toBe("cancelled");
+
+  const viaUpdate = await w.tx(async (x) => {
+    const t = await createTask(x, { title: "t", assignee: { agent: a }, by: w.owner, authority: "owner" });
+    await x.tx.query("update core.tasks set assignee_agent_id = $2 where id = $1", [t, b]);
+    return t;
+  });
+  await w.settled(viaUpdate);
+  expect((await w.attempts(viaUpdate)).map((r) => [r.agent_id, r.state, r.why])).toEqual([[a, "refused", "stale_authority"]]);
+  expect(w.calls.get(a)).toBeUndefined();
+  expect(await w.pending(b, viaUpdate)).toBeUndefined();
+});
+
+test("missed schedule slots fire once", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const minute = Math.floor(Date.now() / 60_000) * 60_000;
+  await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, '{\"title\": \"daily\"}', '* * * * *', 'UTC', $3)", [w.ws, a, new Date(minute - 4 * 60_000)]);
+  const deps = { engine: w.core.engine, now: () => new Date(), attests: () => false };
+  const [one, two] = [startScheduler(w.core.store, deps), startScheduler(w.core.store, deps)];
+  await Promise.all([one.pass(), two.pass()]);
+  await one.pass();
+  await Promise.all([one.close(), two.close()]);
+  const keys = await w.q("select key from core.inputs where key like 'schedule:%' order by key");
+  expect(keys.length).toBe(5);
+  expect(new Set(keys.map((k) => k.key)).size).toBe(5);
+  expect((await w.q("select 1 from core.tasks where title = 'daily'")).length).toBe(5);
+  expect(new Date((await w.q("select last_slot from core.schedules"))[0].last_slot).getTime()).toBe(minute);
+});
+
+test("retention prunes metadata, never domain rows", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const b = await w.agent("b");
+  w.bodies.set(a, async (ctx) => {
+    if (!assigned(ctx)) throw new Error("open item stays");
+    await ctx.createTask("dispatch", { title: "child", assignee: { agent: b } });
+    await ctx.comment("note", "dispatched");
+    return {};
+  });
+  const task = await w.task(a);
+  await w.settled(task);
+  await say(task, "this one fails");
+  await w.settled(task, 2);
+  const items = await w.q("select id, state from core.work_items where task_id = $1 order by id", [task]);
+  expect(items.map((i) => i.state).sort()).toEqual(["done", "open"]);
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => new Date(Date.now() + 63 * DAY), attests: () => false });
+  await s.retention();
+  await s.close();
+  const left = await w.q("select work_item from core.effects");
+  expect(left.every((e) => items.find((i) => i.id === e.work_item)?.state === "open")).toBe(true);
+  expect(await w.q("select 1 from core.attempts where task_id = $1 and state = 'done'", [task])).toEqual([]);
+  expect((await w.q("select title from core.tasks where title = 'child'")).length).toBe(1);
+  expect((await w.q("select 1 from core.comments where body = 'dispatched'")).length).toBe(1);
+});
+
+test("queue upkeep preserves owed work", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  w.bodies.set(a, async (ctx) => {
+    if (assigned(ctx)) await ctx.ask("q", "?");
+    return {};
+  });
+  const done = await w.task(a);
+  await waiting(done);
+  await say(done, "answer");
+  await w.settled(done);
+  const parked = await w.task(a);
+  await waiting(parked);
+  await w.db.owner.tx((tx) => tx.query("update absurd.r_runs set completed_at = now() - interval '15 days' where state = 'completed'"));
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => new Date(), attests: () => false });
+  await s.retention();
+  await s.retention();
+  await s.close();
+  expect((await w.q("select state from absurd.t_runs")).map((r) => r.state)).toEqual(["sleeping"]);
+  await say(parked, "answer");
+  await w.settled(parked);
+
+  await w.db.owner.tx((tx) => tx.query("select absurd.create_queue('pfix', 'partitioned')"));
+  await partitionUpkeep(w.db.owner);
+  await w.db.owner.tx((tx) => tx.query("select absurd.spawn_task('pfix', 'noop', '{}'::jsonb, '{}'::jsonb)"));
+  await partitionUpkeep(w.db.owner);
+  expect((await w.db.owner.tx((tx) => tx.query("select count(*)::int as n from absurd.t_pfix"))).rows[0].n).toBe(1);
+});

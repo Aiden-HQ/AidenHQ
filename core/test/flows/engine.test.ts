@@ -131,15 +131,14 @@ test("incompatible contract is resolved, never dropped", async () => {
 
 test("wake latency (printed, not asserted)", async () => {
   const d = await db();
-  let started = 0;
-  const engine = await engineOn(d.store, { lat: handler({ contract: 1, input: z.object({}), run: async () => void (started = performance.now()) }) });
+  let started = Promise.withResolvers<number>();
+  const engine = await engineOn(d.store, { lat: handler({ contract: 1, input: z.object({}), run: async () => started.resolve(performance.now()) }) });
   const samples: number[] = [];
   for (let i = 0; i < 200; i++) {
-    started = 0;
+    started = Promise.withResolvers<number>();
     await d.store.tx((tx) => engine.spawn(tx, spec("lat", `lat:${i}`)));
     const committed = performance.now();
-    await until("first step", async () => started > 0);
-    samples.push(Math.max(0, started - committed));
+    samples.push(Math.max(0, (await started.promise) - committed));
   }
   samples.sort((a, b) => a - b);
   console.log(`wake latency commit -> first step: p50 ${samples[100]?.toFixed(1)} ms, p95 ${samples[190]?.toFixed(1)} ms`);
