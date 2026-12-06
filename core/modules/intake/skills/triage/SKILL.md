@@ -12,10 +12,14 @@ Intake has already settled most items in code: automated mail and bots set aside
 
 1. `intake_items`, then again with `after` set to `next` until `done`. An item has `item` (its id), `conversation` (its task marker without `source:`), `connection`, `resource`, `kind`, `author`, `author_name`, `at`, `url`, `labels`, `data`, `text`, `answered` (with `answered_at`) when the owner wrote in its conversation after it, `open_task` (its number) when its conversation already has one, and `code_decided` when Intake's rules decided it. An item marked `answered` is settled in code as `nothing` even if you record `owner` for it: the ask it carries has been answered.
 2. Decide each item (below). Open a full thread (`gmail_read_thread`, the chat reads) only for an item that may need someone, or when `truncated` says the text is cut.
-3. `intake_decide` with every item's outcome, at most 20 per call. When its answer lists `propose`, call `intake_rule_learn` once for each with its `key` and `action`.
+3. `intake_decide` with every item's outcome, at most 20 per call. When its answer lists `close`, close each of those tasks (`task_close`, `cancelled`, note "Answered in its conversation before this task was filed."). When it lists `propose`, call `intake_rule_learn` once for each with its `key` and `action`.
 4. Finish the run with a count line, e.g. "41 items: 35 nothing, 3 owner tasks, 1 for a teammate, 1 note, 1 alert", and close your run task with `task_close`.
 
-A `code_decided` item needs no judgment, only the write: `action: route` files the task it gives (`title`, `body`, `labels`, its `marker`) for its `target` (the owner, or that agent), placed as skill `owner-triage` says, then `owner` (or `agent`) with the task's number; `action: close` closes the task it names with its `why`, then `closed`.
+A `code_decided` item needs no judgment, only the write: `action: route` files the task it gives for its `target` (the owner, or that agent): its `title` with a short summary of the ask in your own words, its `body` as given, its `labels` on the body's first line, `markers: [<its marker>]`; place it as skill `owner-triage` says, then record `owner` (or `agent`) with the task's number. `action: close` closes the task it names with its `why`, then `closed`.
+
+## Filing a task
+
+`task_create` takes `title`, `body`, `assignee` (`"owner"`, or `{ agent: <key> }`) and `markers`. Where a reference says `marker: <m>` (and `related_markers`), pass them all in `markers`. The label and priority a reference names go on the body's first line (`Label: needs-response. Priority: medium.`), then the description. `task_create` does not deduplicate: `task_search` the marker first, and when it finds an open task, the item is a `note` on it.
 
 ## Deciding an item
 

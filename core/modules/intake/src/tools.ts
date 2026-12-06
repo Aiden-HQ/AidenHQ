@@ -12,9 +12,10 @@ export const BATCH_ITEMS = 20;
 export const DAY0_MAX = 50;
 export const LEARN_RUN = 20;
 const LEARN_WINDOW_MS = 14 * 864e5;
+const PROPOSAL_MS = 864e5;
 const PAGE_CHARS = 6000;
 const KEY = /^[\w.-]+\|(author|resource)\|.{1,200}$/;
-const ACTION = /^(drop|note|leave|route:owner|route:[a-z0-9][a-z0-9-]{0,40})$/;
+const ACTION = /^(drop|route:owner)$/;
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const args = (v: unknown): Record<string, unknown> => (isMap(v) ? v : {});
@@ -43,12 +44,18 @@ async function answeredAfter(q: Query, c: string, self: Ev): Promise<string | un
 
 async function items(a: Record<string, unknown>, ctx: HostApi) {
   const q = ctx.db.query;
-  const after = typeof a.after === "string" ? a.after.split("|") : undefined;
+  const after = typeof a.after === "string" && /^\d+$/.test(a.after) ? a.after : "0";
+  // The items this run may act on: unclaimed, its own, or held by a run that went quiet; claimed for it as they are read.
+  const claim = ctx.call.ref?.attempt ?? "owner";
   const { rows } = await q(
-    `select i.id, i.conv, i.ev, i.hint, i.at, m.task from items i left join markers m on m.conv = i.conv and m.open
-     where i.state = 'queued' and ($1::timestamptz is null or (i.at, i.id) > ($1::timestamptz, $2::text)) order by i.at, i.id limit 100`,
-    [after?.[0] ?? null, after?.slice(1).join("|") ?? ""],
+    `with picked as (
+       select id from items where state = 'queued' and seq > $1 and (claim is null or claim = $2 or claim_at < now() - interval '30 minutes')
+       order by seq limit 100 for update skip locked)
+     update items i set claim = $2, claim_at = now() from picked where i.id = picked.id
+     returning i.id, i.seq, i.conv, i.ev, i.hint, (select m.task from markers m where m.conv = i.conv and m.open) as task`,
+    [after, claim],
   );
+  rows.sort((x, y) => Number(x.seq) - Number(y.seq));
   const out: Row[] = [];
   let chars = 0;
   let next: string | undefined;
@@ -61,7 +68,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
     if (out.length && (chars + n > PAGE_CHARS || out.length >= BATCH_ITEMS)) break;
     out.push(item);
     chars += n;
-    next = `${new Date(ms(r.at)).toISOString()}|${String(r.id)}`;
+    next = String(r.seq);
   }
   const more = rows.length > out.length;
   return { items: out, ...(more && next ? { next } : {}), done: !more };
@@ -93,13 +100,15 @@ async function candidates(q: Query, keys: string[], now: number, opts: { propose
     const ruled = await q("select 1 from rules where key = $1", [key]);
     if (ruled.rowCount) continue;
     const p = (await q("select state, after from proposals where key = $1", [key])).rows[0];
-    // A key already proposed waits for its intake_rule_learn; an active one has its rule.
-    if (p && p.state !== "dropped" && !(opts.proposed && p.state === "proposed")) continue;
-    const since = Math.max(now - LEARN_WINDOW_MS, p?.state === "dropped" ? ms(p.after) : 0);
+    // A key already proposed waits a day for its intake_rule_learn (then counts as dropped); an active one has its rule.
+    const abandoned = p?.state === "proposed" && now - ms(p.after) > PROPOSAL_MS;
+    if (p && p.state !== "dropped" && !abandoned && !(opts.proposed && p.state === "proposed")) continue;
+    const since = Math.max(now - LEARN_WINDOW_MS, p && (p.state === "dropped" || abandoned) ? ms(p.after) : 0);
     const { rows } = await q("select outcome from decisions where key = $1 and at > $2 order by at desc limit $3", [key, new Date(since), LEARN_RUN]);
     if (rows.length < LEARN_RUN || new Set(rows.map((r) => r.outcome)).size !== 1) continue;
     const o = String(rows[0]?.outcome);
-    const action = o === "nothing" ? "drop" : o === "owner" ? "route:owner" : o.startsWith("agent:") ? `route:${o.slice(6)}` : undefined;
+    // A route to a teammate is not proposed: code can't route to one until a host function serves the agent directory.
+    const action = o === "nothing" ? "drop" : o === "owner" ? "route:owner" : undefined;
     if (action) out.push({ key, action });
   }
   return out;
@@ -109,7 +118,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
   const ds = decisionsOf(a);
   return ctx.db.tx(async ({ query: q }) => {
     const c = await context(ctx, q, () => []);
-    const out: { decided: number; already: string[]; unknown: string[]; propose: { key: string; action: string }[] } = { decided: 0, already: [], unknown: [], propose: [] };
+    const out: { decided: number; already: string[]; unknown: string[]; close: string[]; propose: { key: string; action: string }[] } = { decided: 0, already: [], unknown: [], close: [], propose: [] };
     const keys: string[] = [];
     const now = Date.now();
     for (const d of ds) {
@@ -133,6 +142,8 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
         await q("insert into decisions (item, key, outcome) values ($1, $2, $3) on conflict do nothing", [d.item, k.key, outcome]);
         keys.push(k.key);
       }
+      // A task filed for an ask answered meanwhile is closed by the agent, unless it already tracks the conversation.
+      if (stale && d.task && !(await q("select 1 from markers where task = $1", [d.task])).rowCount) out.close.push(d.task);
       // A task handed to a teammate is theirs: its conversation is not noted on.
       if (!stale && d.task && kept !== "agent") {
         const k = keysOf(ev, c)[0];
@@ -141,7 +152,12 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
         for (const one of convs) {
           await q(
             `insert into markers (conv, task, key, author, account, name) values ($1, $2, $3, $4, $5, $6)
-             on conflict (conv) do update set task = excluded.task, key = coalesce(excluded.key, markers.key), author = coalesce(excluded.author, markers.author), account = coalesce(excluded.account, markers.account), name = coalesce(excluded.name, markers.name), open = true`,
+             on conflict (conv) do update set open = true, account = coalesce(markers.account, excluded.account),
+               task = excluded.task,
+               key = case when markers.task = excluded.task then coalesce(markers.key, excluded.key) else excluded.key end,
+               author = case when markers.task = excluded.task then coalesce(markers.author, excluded.author) else excluded.author end,
+               name = case when markers.task = excluded.task then coalesce(markers.name, excluded.name) else excluded.name end,
+               at = case when markers.task = excluded.task then markers.at else now() end`,
             [one, d.task, k?.key ?? null, ev.author ?? null, ev.connection === "google_workspace" ? ev.resource : null, k?.name ?? null],
           );
         }
@@ -149,7 +165,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       out.decided++;
     }
     out.propose = await candidates(q, keys, now);
-    for (const p of out.propose) await q("insert into proposals (key, state) values ($1, 'proposed') on conflict (key) do update set state = 'proposed'", [p.key]);
+    for (const p of out.propose) await q("insert into proposals (key, state) values ($1, 'proposed') on conflict (key) do update set state = 'proposed', after = now()", [p.key]);
     return out;
   });
 }
@@ -209,7 +225,7 @@ async function rules(ctx: HostApi) {
 
 async function learn(a: Record<string, unknown>, ctx: HostApi) {
   const key = typeof a.key === "string" && KEY.test(a.key) ? a.key : fail("key is <connection>|author|<sender> or <connection>|resource|<channel>");
-  const action = typeof a.action === "string" && ACTION.test(a.action) ? a.action : fail("action is drop, note, leave, route:owner or route:<agent>");
+  const action = typeof a.action === "string" && ACTION.test(a.action) ? a.action : fail("action is drop or route:owner");
   return ctx.db.tx(async ({ query: q }) => {
     const proposed = (await candidates(q, [key], Date.now(), { proposed: true })).find((p) => p.key === key);
     // The decisions must still agree, and still on this action: a rule is learned from them, never asserted.

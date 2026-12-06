@@ -57,8 +57,14 @@ async function taskId(q: Query, number: string): Promise<string | undefined> {
   return typeof rows[0]?.id === "string" ? rows[0].id : undefined;
 }
 
+// An item already queued or decided stays as it is; one dropped (a label removed before its task was filed) is queued
+// again when the label comes back.
 async function queueItem(q: Query, it: { id: string; ev: Ev; c: Ctx; hint: Record<string, unknown> | null }): Promise<void> {
-  await q("insert into items (id, conv, ev, hint, low) values ($1, $2, $3, $4, $5) on conflict (id) do nothing", [it.id, conv(it.ev, it.c), JSON.stringify(it.ev), it.hint ? JSON.stringify(it.hint) : null, lowValue(it.ev)]);
+  await q(
+    `insert into items (id, conv, ev, hint, low) values ($1, $2, $3, $4, $5)
+     on conflict (id) do update set ev = excluded.ev, hint = excluded.hint, state = 'queued', claim = null, claim_at = null, at = now() where items.state = 'dropped'`,
+    [it.id, conv(it.ev, it.c), JSON.stringify(it.ev), it.hint ? JSON.stringify(it.hint) : null, lowValue(it.ev)],
+  );
 }
 
 /** Writes one settled item's rows and returns what it owes outside Intake; `queued` says the agent has something to act on. */

@@ -29,12 +29,17 @@ create index markers_task on markers (task);
 -- Items the agent acts on: `judge` items wait for its outcome; `route` and `close` items carry what code decided.
 create table items (
   id text primary key,
+  -- The queue's order and its page cursor: lossless, unlike a timestamp round-tripped through a client.
+  seq bigserial not null unique,
   conv text not null,
   ev jsonb not null,
   hint jsonb,
   low boolean not null default false,
   state text not null default 'queued' check (state in ('queued', 'decided', 'dropped')),
   outcome text,
+  -- The run reading an item holds it for 30 minutes, so two parallel runs never file the same one.
+  claim text,
+  claim_at timestamptz,
   at timestamptz not null default now()
 );
 create index items_state on items (state, at);
