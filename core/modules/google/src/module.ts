@@ -7,6 +7,7 @@ import { calendarWrites } from "./calendar-writes.ts";
 import { fileWrites } from "./file-writes.ts";
 import { gmailReads } from "./gmail.ts";
 import { gmailWrites } from "./gmail-writes.ts";
+import { SUMMARIES, summaryTools } from "./summaries.ts";
 
 // The google module's code: every tool of the `google_workspace` connection. A read runs here with the invocation's own
 // credential; a write is a plan (the requests the kernel checks against the signed arguments and then sends itself).
@@ -39,12 +40,21 @@ export function google(api: Api): ModuleDef {
       throw err;
     }
   };
-  const describe = (t: Read | Write) => ({ description: t.description, input_schema: z.toJSONSchema(t.input, { io: "input", unrepresentable: "any" }) });
+  const describe = (t: { description: string; input: z.ZodType }) => ({ description: t.description, input_schema: z.toJSONSchema(t.input, { io: "input", unrepresentable: "any" }) });
   return defineModule({
-    tools: { [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(t.input.parse(input), ctxOf(ctx)))])) },
+    tools: {
+      [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(t.input.parse(input), ctxOf(ctx)))])),
+      [SUMMARIES]: {
+        doc_summaries: (input: unknown, ctx: HostApi) => summaryTools.doc_summaries.run(summaryTools.doc_summaries.input.parse(input), ctx),
+        doc_summary_save: (input: unknown, ctx: HostApi) => summaryTools.doc_summary_save.run(summaryTools.doc_summary_save.input.parse(input), ctx),
+      },
+    },
     plans: { [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(t.input.parse(input), ctxOf(ctx)))])) },
     hooks: {
-      tools: () => ({ [CONNECTION]: Object.fromEntries([...Object.entries(reads), ...Object.entries(writes)].map(([name, t]) => [name, describe(t)])) }),
+      tools: () => ({
+        [CONNECTION]: Object.fromEntries([...Object.entries(reads), ...Object.entries(writes)].map(([name, t]) => [name, describe(t)])),
+        [SUMMARIES]: Object.fromEntries(Object.entries(summaryTools).map(([name, t]) => [name, describe(t)])),
+      }),
       args: async (input, ctx) => {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()) }).safeParse(input);
         const fill = c.success && c.data.connection === CONNECTION ? writes[c.data.tool]?.args : undefined;
