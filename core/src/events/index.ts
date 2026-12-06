@@ -39,7 +39,7 @@ export async function append(tx: Tx, ws: WorkspaceId, e: NewEvent): Promise<{ po
   return { position };
 }
 
-export async function read(tx: Tx, ws: WorkspaceId, after: bigint, o: { kinds?: string[]; sources?: string[]; limit: number }): Promise<{ rows: Logged[]; gap: boolean }> {
+export async function read(tx: Tx, ws: WorkspaceId, after: bigint, o: { kinds?: string[]; sources?: string[]; limit: number }): Promise<{ rows: Logged[]; gap: boolean; prunedThrough: bigint }> {
   // One statement, so the page and the prune watermark share a snapshot and a concurrent prune can't hide a gap.
   const { rows } = await tx.query(
     `select h.pruned_through, l.* from (select coalesce((select pruned_through from events.heads where workspace_id = $1), 0) as pruned_through) h
@@ -52,14 +52,18 @@ export async function read(tx: Tx, ws: WorkspaceId, after: bigint, o: { kinds?: 
     [ws, after.toString(), o.kinds ?? null, o.sources ?? null, o.limit],
   );
   const prunedThrough = Head.shape.pruned_through.parse(rows[0]?.pruned_through ?? 0);
-  return { rows: rows.filter((r) => r.position !== null).map((r) => LoggedRow.parse(r)), gap: after < prunedThrough };
+  // On a gap a reader may resume from prunedThrough: everything at or below it is gone.
+  return { rows: rows.filter((r) => r.position !== null).map((r) => LoggedRow.parse(r)), gap: after < prunedThrough, prunedThrough };
 }
 
+// Prunes only a contiguous prefix (positions below the first row it keeps), so pruned_through is a safe resume point.
 export async function prune(store: Store, ws: WorkspaceId, before: Date): Promise<number> {
   return store.tx(async (tx) => {
     await lockHead(tx, ws);
     const { rows } = await tx.query(
-      `with gone as (delete from events.log where workspace_id = $1 and at < $2 returning position)
+      `with cut as (
+         select coalesce((select min(position) - 1 from events.log where workspace_id = $1 and at >= $2), (select position from events.heads where workspace_id = $1)) as p
+       ), gone as (delete from events.log where workspace_id = $1 and position <= (select p from cut) returning position)
        update events.heads set pruned_through = greatest(pruned_through, coalesce((select max(position) from gone), 0))
        where workspace_id = $1 returning (select count(*) from gone)::int as n`,
       [ws, before],

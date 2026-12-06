@@ -1,7 +1,7 @@
 // What ship's watch loop (modules/ship/service/src/loop.ts) reads and does on GitHub through this service with ship's own module token (the kernel vouches for it, GET /v1/whoami); the owner's sign-in stays here. Every route is ship's alone:
 //   POST /internal/ship/gh       {method, path, body?, deadline?} -> {status, body} | {thrown: {message, cause}}: one background GitHub call from a fixed list (reads, check re-runs, update-branch, closing an abandoned PR, its comment) on a repo the fleet merges in; no merge. Writes go as the actor its row's op picks (client.ts actorFor); REST reads as the App where it can read the repo (readerFor); a head's check-run list (filter=latest) comes from the change feed's snapshot while fresh and holding every run the request's `covers` names. POST /graphql is OPEN_PRS_QUERY with ship's {owner, repo, after}, never a query of ship's, read as the repo's merge actor (merge and repair decisions read mergeStateStatus and code-owner reviewers as GitHub shows them to the merging identity).
 //   POST /internal/ship/sweep    {repo} -> {deleted, kept}: the daily branch sweep (branch-sweep.ts), the only branch delete ship asks for
-//   POST /internal/ship/decision {repo, number, head, pr?, main?} -> a PR's round decision (merges.ts decision); `pr` and `main` are the list read's node and default branch so the PR isn't read again; `stackedOn`: the open PR whose branch is its base
+//   POST /internal/ship/decision {repo, number, head, pr?, main?, deadline?} -> a PR's round decision (merges.ts decision); `deadline`: its reads refuse past it (rate_limited) instead of waiting; `pr` and `main` are the list read's node and default branch so the PR isn't read again; `stackedOn`: the open PR whose branch is its base
 //   GET  /internal/ship/openers  -> pr-tasks.json: which task opened each PR
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { withBranch } from "./branch-lock.ts";
@@ -58,6 +58,8 @@ export function shipRoutes(o: {
   log?: (msg: string, f?: Record<string, unknown>) => void;
   allowed: (repo: string) => boolean;
   isShip: (authorization: string) => Promise<boolean | undefined>;
+  /** client.ts withReadDeadline: the decision's reads refuse past ship's deadline rather than wait out a rate limit it stopped waiting for. */
+  withReadDeadline: <T>(deadline: number, fn: () => T) => T;
 }) {
   // A bearer the kernel vouched for is trusted for five minutes: the loop makes a call per check it reads, each one here.
   const vouched = new Map<string, number>();
@@ -109,7 +111,9 @@ export function shipRoutes(o: {
         if (snap && (covers as string[]).every((id) => snap.some((r) => r.node_id === id))) return send(res, 200, { status: 200, body: { total_count: snap.length, check_runs: snap } }), true;
         // A write goes as its row's op's actor; the open-PR read as the repo's merge actor (it decides merges); other reads as the client picks.
         const op: Op | undefined = read ? "merge" : call?.[3];
-        const run = async () => (op ? (await o.actorFor(repo, op)).rest : o.gh)(method, path, body, { background: true, ...(typeof deadline === "number" ? { deadline } : {}) });
+        const send1 = async () => (op ? (await o.actorFor(repo, op)).rest : o.gh)(method, path, body, { background: true, ...(typeof deadline === "number" ? { deadline } : {}) });
+        // A read with ship's deadline is never sent after it (client.ts withReadDeadline): ship stopped waiting there.
+        const run = () => (typeof deadline === "number" && (method === "GET" || read) ? o.withReadDeadline(deadline, send1) : send1());
         if (branch) {
           /** Ownership as pr-tasks.json has it once the lock is ours: a successor recorded while this cleanup waited is the PR's task now and its PR isn't the earlier task's to close (the head is unchanged, so no tip read can say so). */
           const moved = (expect: unknown) => {
@@ -151,7 +155,8 @@ export function shipRoutes(o: {
         const repo = String(b.repo);
         if (!o.allowed(repo)) return send(res, 403, { error: `ship may not read ${repo.slice(0, 200)}` }), true;
         const view = b.pr && typeof b.pr === "object" && b.main && typeof b.main === "object" ? { pr: b.pr, main: { name: String(b.main.name), oid: b.main.oid ? String(b.main.oid) : undefined, rollup: b.main.rollup }, ...(Number.isInteger(b.stackedOn) && b.stackedOn > 0 ? { stackedOn: b.stackedOn } : {}), ...(commentsAsk(b.comments) ? { comments: commentsAsk(b.comments)! } : {}) } : undefined;
-        return send(res, 200, await o.decision(repo, Number(b.number), String(b.head), view)), true;
+        const decide = () => o.decision!(repo, Number(b.number), String(b.head), view);
+        return send(res, 200, await (typeof b.deadline === "number" ? o.withReadDeadline(b.deadline, decide) : decide())), true;
       }
       return send(res, 404, { error: "no such operation" }), true;
     } catch (e) {

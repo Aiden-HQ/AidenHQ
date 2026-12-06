@@ -25,7 +25,7 @@ export default {
       severity: "error",
       comment: "Keep reducers and kinds pure: move the I/O to the module's shell and pass its result in. [R:core.functional-core]",
       from: { path: "^core/src/(?:([^/]+)/decide[^/]*\\.ts|kinds/.+)$" },
-      to: { pathNot: ["^core/src/kinds/index\\.ts$", "^core/src/$1/decide[^/]*\\.ts$", "node_modules/zod/"] },
+      to: { pathNot: ["^core/src/kinds/index\\.ts$", "^core/src/$1/decide[^/]*\\.ts$", "node_modules/zod/", "^zod$"] },
     },
     {
       name: "no-circular",

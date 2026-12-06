@@ -13,7 +13,7 @@ import { contributorPrAct, contributorPrs, prTick } from "./contributor.ts";
 import { withFooter } from "@aidenhq/sdk/attribution";
 import { shipEffects } from "./effects.ts";
 import { effectRefusal } from "./safe.ts";
-import { followFeed, startLoop, watchSet } from "./loop.ts";
+import { followFeed, healthOf, startLoop, watchSet } from "./loop.ts";
 import { createMcp, pageHtml, serveMcp } from "@aidenhq/sdk/module-mcp";
 import { effective, inFleet, scopeFrom } from "./settings.ts";
 import { openState } from "./state.ts";
@@ -55,8 +55,12 @@ async function github(method: "GET" | "POST", op: string, body?: unknown, timeou
   if (!r.ok) throw new Error(`github /internal/ship/${op}: ${r.status} ${String(j?.error ?? "").slice(0, 200)}`);
   return j;
 }
+// A read github would hold past github()'s 60 s timeout (a rate limit's wait) refuses there instead: a call ship gave up on keeps
+// nothing waiting, and the pass logs the limit and its reset.
+const readDeadline = () => Date.now() + 50_000;
 const gh = async (method: string, path: string, body?: unknown, o?: { deadline?: number; covers?: string[] }) => {
-  const r = await github("POST", "gh", { method, path, body, deadline: o?.deadline, ...(o?.covers ? { covers: o.covers } : {}) });
+  const deadline = o?.deadline ?? (method === "GET" || path === "/graphql" ? readDeadline() : undefined);
+  const r = await github("POST", "gh", { method, path, body, ...(deadline !== undefined ? { deadline } : {}), ...(o?.covers ? { covers: o.covers } : {}) });
   // A refusal the client threw there (a typed need: rate_limited, unreachable, scope) is thrown here the same way.
   if (r.thrown) throw Object.assign(new Error(String(r.thrown.message)), { cause: r.thrown.cause });
   return r as { status: number; body: any };
@@ -95,7 +99,7 @@ const loop = startLoop({
   adopted: adoptedPass({
     gh, state, settings: settingsOf, paused, kernel, log,
     // The list read's node and default branch go along, so github reads neither again.
-    decision: (repo, number, head, view) => github("POST", "decision", { repo, number, head, pr: view.pr, main: view.main, ...(view.stackedOn ? { stackedOn: view.stackedOn } : {}), ...(view.comments ? { comments: view.comments } : {}) }),
+    decision: (repo, number, head, view) => github("POST", "decision", { repo, number, head, deadline: readDeadline(), pr: view.pr, main: view.main, ...(view.stackedOn ? { stackedOn: view.stackedOn } : {}), ...(view.comments ? { comments: view.comments } : {}) }),
     effects,
   }),
 });
@@ -156,5 +160,6 @@ createServer((req, res) => void (async () => {
     const comments = kept ? { ...kept, ...(s!.ignore_authors.length ? { ignore: s!.ignore_authors } : {}) } : undefined;
     return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...gen, ...(s ? { stop: s.stop_label } : {}), ...(comments ? { comments } : {}), ...(refused ? { refused: refused.why, ...(refused.retry ? { retry: true } : {}) } : {}) }));
   }
-  res.writeHead(req.url === "/healthz" ? 200 : 404).end();
+  if (req.url === "/healthz") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(healthOf(loop.failing(), Date.now())));
+  res.writeHead(404).end();
 })().catch((e) => { log("request failed", { err: String(e?.message ?? e).slice(0, 200) }); if (!res.headersSent) res.writeHead(500); res.end(); })).listen(8101, "0.0.0.0", () => log("ship listening", { port: 8101 }));

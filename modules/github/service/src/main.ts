@@ -98,6 +98,7 @@ const ship = shipRoutes({
   allowed: (repo) => mergeable(repo, fleetOrg, env.PRODUCT_REPO || undefined, listed),
   actorFor: (repo, op) => access.actorFor({ repo }, op),
   isShip: (auth) => isModuleToken(kernelUrl, auth, "ship"),
+  withReadDeadline: (deadline, fn) => access.withReadDeadline(deadline, fn),
 });
 /** Who a request's GitHub calls are for, in the hourly count: ship, an op (`ops:<op>`), an apply step, or the code host's writes. */
 const routeCaller = (url = "") => {

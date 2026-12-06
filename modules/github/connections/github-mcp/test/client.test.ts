@@ -84,6 +84,63 @@ it("background calls wait below the 20% reserve", async () => {
   expect(sent[2]!.at).toBe(before);
 });
 
+it("the warehouse ingest (caller sync) holds at half the limit, so other background jobs still read above the 20% reserve", async () => {
+  let clock = 1_000_000;
+  const reset = Math.floor(clock / 1000) + 600;
+  const sent: { at: number; path: string }[] = [];
+  const access = createAccess({
+    auth: auth(),
+    now: () => clock,
+    sleep: async (ms) => void (clock += ms),
+    fetchImpl: async (u) => (sent.push({ at: clock, path: new URL(String(u)).pathname }), answer(200, {}, { "x-ratelimit-remaining": "2000", "x-ratelimit-limit": "5000", "x-ratelimit-reset": String(reset), "x-ratelimit-resource": "core" })),
+  });
+  await access.rest("GET", "/repos/acme/api");
+  await access.rest("GET", "/repos/acme/api/pulls", undefined, { background: true });
+  expect(sent[1]!.at).toBe(1_000_000);
+  await access.withCaller("sync", () => access.rest("GET", "/repos/acme/api/issues", undefined, { background: true }));
+  expect(sent[2]!.at).toBeGreaterThanOrEqual(reset * 1000);
+});
+
+it("withReadDeadline: a read queued for a slot gives up at the deadline and is never sent", async () => {
+  const t = fakeTime();
+  const hang: (() => void)[] = [];
+  let sent = 0;
+  let full!: () => void, armed!: () => void;
+  const allBusy = new Promise<void>((r) => (full = r)), deadlineSet = new Promise<void>((r) => (armed = r));
+  const access = createAccess({
+    auth: auth(), now: t.now, sleep: (ms) => t.sleep(ms),
+    timer: (ms, fire) => { const cancel = t.timer(ms, fire); armed(); return cancel; },
+    fetchImpl: async () => { if (++sent === 8) full(); await new Promise<void>((r) => hang.push(r)); return answer(200, {}); },
+  });
+  const busy = Array.from({ length: 8 }, (_, i) => access.rest("GET", `/repos/acme/api/pulls/${i}`, undefined, { background: true }));
+  await allBusy;
+  const queued = access.withReadDeadline(t.now() + 5_000, () => access.rest("GET", "/repos/acme/api/pulls/9", undefined, { background: true })).catch((e) => e);
+  await deadlineSet;
+  await t.sleep(5_000);
+  expect(String((await queued).message)).toMatch(/deadline passed while this GitHub read waited for a slot/);
+  hang.forEach((r) => r());
+  await Promise.all(busy);
+  expect(sent).toBe(8);
+});
+
+it("withReadDeadline: a background read below the reserve refuses at once as rate_limited instead of waiting past it", async () => {
+  let clock = 1_000_000;
+  const reset = Math.floor(clock / 1000) + 600;
+  let sent = 0;
+  const access = createAccess({
+    auth: auth(),
+    now: () => clock,
+    sleep: async (ms) => void (clock += ms),
+    fetchImpl: async () => (sent++, answer(200, {}, { "x-ratelimit-remaining": "999", "x-ratelimit-limit": "5000", "x-ratelimit-reset": String(reset), "x-ratelimit-resource": "core" })),
+  });
+  await access.rest("GET", "/repos/acme/api");
+  const err = await access.withReadDeadline(clock + 50_000, () => access.rest("GET", "/repos/acme/api/pulls", undefined, { background: true })).catch((e) => e);
+  expect(err).toBeInstanceOf(GitHubNeed);
+  expect(err.need.cause).toBe("rate_limited");
+  expect(sent).toBe(1);
+  expect(clock).toBe(1_000_000);
+});
+
 it("a refused token is an expired need; the client sends nothing to the owner itself", async () => {
   const access = createAccess({ auth: auth(), fetchImpl: async () => answer(401, { message: "Bad credentials" }) });
   const err = await access.rest("GET", "/user").catch((e) => e);

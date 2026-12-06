@@ -188,7 +188,7 @@ export const ROUTES = [
   { method: "POST", path: "/v1/jobtools/module/:module/:cmd", auth: "job" },
   { method: "POST", path: "/v1/checkout", auth: "job" },
   { method: "GET", path: "/v1/advisories", auth: "board" },
-  { method: "GET", path: "/v1/connections/health", auth: "board" },
+  { method: "GET", path: "/v1/connections/health", auth: "module|board", role: "kernel.fleet-read" },
   { method: "POST", path: "/v1/connections/:module/ok", auth: "board" },
   { method: "POST", path: "/v1/state/*", auth: "module" },
   { method: "POST", path: "/v1/connections/need", auth: "module", role: "kernel.owner-notice" },
@@ -872,7 +872,7 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
           const needs = connectionState.needsState();
           return send(res, 200, { lines: needs.map((n) => n.line), needs });
         }
-        case "GET /v1/connections/health": if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required"); return send(res, 200, { probes: connectionHealth ? await connectionHealth() : {} });
+        case "GET /v1/connections/health": return send(res, 200, { probes: connectionHealth ? await connectionHealth() : {} });
         case "GET /v1/advisories": if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required"); return send(res, 200, { advisories: advisories() });
         case "POST /v1/stop": {
           // The owner's Stop, from the board's signed-in admin: the running jobs of a task or an agent end `cancelled`, the task stays open with one fixed note.

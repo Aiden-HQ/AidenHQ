@@ -56,7 +56,7 @@ function fake() {
         }
         const runs = [...(tables.get("wf_run")?.values() ?? [])].filter((r) => r.repo.toLowerCase() === params[0]);
         if (sql.includes("status <> 'completed'")) return { rows: runs.filter((r) => r.status !== "completed" && r.created_at_src >= params[1] && r.created_at_src < params[2]) };
-        if (sql.includes("jobs_attempt IS NULL")) return { rows: runs.filter((r) => r.status === "completed" && !(r.jobs_attempt >= r.run_attempt) && r.created_at_src >= params[1]) };
+        if (sql.includes("jobs_attempt IS NULL")) return { rows: runs.filter((r) => r.status === "completed" && !(r.jobs_attempt >= r.run_attempt) && r.created_at_src >= params[1] && r.head_branch === params[2]) };
         return { rows: [] };
       },
     },
@@ -1617,12 +1617,13 @@ it("velocity: PRs read before the details existed get them from the details walk
 
 it("velocity: workflow runs and their jobs, once per attempt; commit stats; and a repo GitHub won't give runs for doesn't fail the pass", async () => {
   const { store, tables } = fake();
-  const run = (attempt: number) => ({ id: 501, name: "CI", event: "pull_request", head_sha: "head1", head_branch: "feat", pull_requests: [{ number: 1 }], run_attempt: attempt, status: "completed", conclusion: "success", created_at: "2026-11-21T23:30:00Z", run_started_at: "2026-11-21T23:30:05Z", updated_at: "2026-11-21T23:40:00Z" });
+  const run = (attempt: number) => ({ id: 501, name: "CI", event: "pull_request", head_sha: "head1", head_branch: "main", pull_requests: [{ number: 1 }], run_attempt: attempt, status: "completed", conclusion: "success", created_at: "2026-11-21T23:30:00Z", run_started_at: "2026-11-21T23:30:05Z", updated_at: "2026-11-21T23:40:00Z" });
   let attempt = 1;
   const asked: string[] = [];
   const rest = (path: string) => {
     asked.push(path);
-    if (path.includes("/actions/runs?")) return { workflow_runs: [run(attempt)] };
+    // 502 ran on a feature branch and 503 is older than 30 days: both keep their run row and get no jobs read.
+    if (path.includes("/actions/runs?")) return { workflow_runs: [run(attempt), { ...run(1), id: 502, head_branch: "feat" }, { ...run(1), id: 503, created_at: "2026-10-01T00:00:00Z" }] };
     if (path.includes(`/actions/runs/501/attempts/${attempt}/jobs`)) return { jobs: [{ id: 9001, run_attempt: attempt, name: "build", status: "completed", conclusion: "success", created_at: "2026-11-21T09:00:02Z", started_at: "2026-11-21T09:00:30Z", completed_at: "2026-11-21T09:08:00Z", runner_name: "GitHub Actions 7" }] };
     return undefined;
   };
@@ -1630,6 +1631,10 @@ it("velocity: workflow runs and their jobs, once per attempt; commit stats; and 
   await syncVelocity(store, gh, "o", { coverage: [], now: NOW });
   expect(tables.get("wf_run")!.get("o/a/501")).toMatchObject({ workflow: "CI", event: "pull_request", pr_numbers: [1], run_attempt: 1, conclusion: "success", run_started_at: "2026-11-21T23:30:05Z", jobs_attempt: 1, baseline: true });
   expect(tables.get("wf_job")!.get("o/a/9001")).toMatchObject({ run_id: "501", run_attempt: 1, name: "build", runner_name: "GitHub Actions 7", started_at: "2026-11-21T09:00:30Z" });
+  expect(tables.get("wf_run")!.get("o/a/502")).toMatchObject({ head_branch: "feat" });
+  expect(tables.get("wf_run")!.get("o/a/503")).toBeDefined();
+  expect(asked.some((p) => /runs\/50[23]\//.test(p))).toBe(false);
+  expect(tables.get("wf_run")!.get("o/a/502")!.jobs_attempt).toBeUndefined();
   expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ additions: 5, deletions: 1, changed_files: 2 });
 
   // Within the hour the list isn't read again; a rerun (attempt 2) after it gets its jobs read once more.

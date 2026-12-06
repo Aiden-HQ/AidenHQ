@@ -91,7 +91,8 @@ test("password guesses are limited", async () => {
   try {
     await id.signUpOwner(ws, owner);
     for (let i = 0; i < 10; i++) expect(await id.signIn({ ...owner, password: `wrong password ${i}`, totp: "000000" })).toMatchObject({ code: "invalid_credentials" });
-    expect(await id.enrollTotp(owner)).toMatchObject({ kind: "refused", code: "locked" });
+    // Locked: even the right password is refused, in the same words as a wrong one.
+    expect(await id.enrollTotp(owner)).toMatchObject({ kind: "refused", code: "invalid_credentials" });
   } finally {
     await db.drop();
   }

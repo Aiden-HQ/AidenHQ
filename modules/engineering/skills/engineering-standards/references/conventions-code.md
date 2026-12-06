@@ -43,4 +43,4 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
   "don't change this" comment is a missing test or type: write that instead. Rationale goes to the module README or
   `docs/design/`, a still-true TODO to a GitHub issue.
 - **[R:code.security-critical-review]** Code for auth, the vault, grants, policy and signing gets tests derived from its
-  spec and a human pass before it merges.
+  spec and a dedicated Codex Astra (high) security review before it merges; real findings are fixed on the PR.
