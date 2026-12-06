@@ -240,7 +240,8 @@ export function createGate(d: GateDeps): Server {
   async function signOut(req: IncomingMessage, res: ServerResponse) {
     const session = cookieValue(req, SESSION_COOKIE);
     if (session) await d.kernel.signOut({ host: hostOf(req), session });
-    plain(res, 303, "signed out", { "set-cookie": [SESSION_CLEAR], location: "/" });
+    // To the Board, not the app: the app's root would hand a still signed-in Board session straight back.
+    plain(res, 303, "signed out", { "set-cookie": [SESSION_CLEAR], location: `${(await d.kernel.table()).signin}/` });
   }
 
   const answer = (res: ServerResponse, r: Refusal) =>

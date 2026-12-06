@@ -95,13 +95,17 @@ export async function gateTable(d: GateDeps): Promise<GateTable> {
   );
   const hosts: Record<string, Host> = {};
   const apps: GateTable["apps"] = {};
-  for (const r of z.array(z.object({ name: z.string(), expose: z.boolean().nullable(), address: z.string().nullable(), host: z.string().nullable(), aud: z.string().nullable() })).parse(rows)) {
+  const list = z.array(z.object({ name: z.string(), expose: z.boolean().nullable(), address: z.string().nullable(), host: z.string().nullable(), aud: z.string().nullable() })).parse(rows);
+  for (const r of list) {
     apps[r.name] = { address: r.address };
     if (r.host) hosts[r.host] = { app: r.name, origin: `https://${r.host}`, ...(r.aud ? { aud: r.aud } : {}) };
-    else if (r.expose && d.appOrigin) {
-      const origin = d.appOrigin.replace("{app}", r.name);
-      hosts[new URL(origin).hostname] = { app: r.name, origin, door: true };
-    }
+  }
+  // A door never takes a host an app is shared at.
+  for (const r of list) {
+    if (r.host || !r.expose || !d.appOrigin) continue;
+    const origin = d.appOrigin.replace("{app}", r.name);
+    const host = new URL(origin).hostname;
+    if (!Object.hasOwn(hosts, host)) hosts[host] = { app: r.name, origin, door: true };
   }
   return {
     login,
@@ -161,7 +165,8 @@ export async function whoIs(d: GateDeps, q: { host: string; email?: string; sess
 
 // ---- App sessions (the owner's own Claude) ----
 
-type AppSession = { user: string; email: string; name: string; app: string; role: string; until: number };
+// `live`: whether the owner MCP grant that minted it still holds (revoked or expired, the session ends with it).
+type AppSession = { user: string; email: string; name: string; app: string; role: string; until: number; live(): Promise<boolean> };
 /** The made-up origin an app session's browser names the app by (the kernel relays it; it never resolves). */
 const appSessionOrigin = (app: string) => `https://${app}.app-session.invalid`;
 
@@ -187,12 +192,15 @@ export function createGate(d: GateDeps) {
 
   return {
     isGate,
-    /** A session for the owner's own Claude on one app, as one role, at most an hour. */
-    appSession(o: { user: string; email: string; name: string; app: string; role: string }): { token: string; origin: string; expires_at: string } {
+    /**
+     * A session for the owner's own Claude on one app, as one role: at most an hour and never past the MCP grant that asked
+     * (`grantUntil`, `live`). The owner MCP's `app_session` tool calls this with its bearer's grant.
+     */
+    appSession(o: { user: string; email: string; name: string; app: string; role: string; grantUntil: number; live(): Promise<boolean> }): { token: string; origin: string; expires_at: string } {
       for (const [k, s] of appSessions) if (s.until <= now()) appSessions.delete(k);
       const token = `ahqs_${randomBytes(32).toString("base64url")}`;
-      const until = now() + APP_SESSION_MS;
-      appSessions.set(sha256(token), { ...o, until });
+      const until = Math.min(now() + APP_SESSION_MS, o.grantUntil);
+      appSessions.set(sha256(token), { user: o.user, email: o.email, name: o.name, app: o.app, role: o.role, until, live: o.live });
       return { token, origin: appSessionOrigin(o.app), expires_at: new Date(until).toISOString() };
     },
     /**
@@ -218,6 +226,7 @@ export function createGate(d: GateDeps) {
           const out = new Headers(r.headers);
           // Opened at the Board's own address, an app's page runs with an opaque origin: never the Board's authority.
           out.set("content-security-policy", "sandbox");
+          out.delete("clear-site-data");
           return new Response(r.body, { status: r.status, headers: out });
         } catch (e) {
           return new Response(`the gate isn't reachable (${e instanceof Error ? e.message : String(e)})\n`, { status: 502 });
@@ -268,7 +277,7 @@ export function createGate(d: GateDeps) {
         if (!q || !s || s.app !== q.app || s.until <= now()) return json(401, { why: "this app session has ended" });
         // Good only while its owner is: a disabled or demoted account ends every app session it holds.
         const live = await d.store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [d.ws, s.user]);
-        if (!live.rowCount) {
+        if (!live.rowCount || !(await s.live())) {
           appSessions.delete(sha256(q.token));
           return json(401, { why: "this app session has ended" });
         }

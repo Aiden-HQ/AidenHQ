@@ -16,7 +16,6 @@ import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptB
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import { bindSourceHostFns, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
-import { appSessionRoute } from "./gate.ts";
 
 export type { BoardOpts } from "./board.ts";
 
@@ -338,7 +337,7 @@ export async function startCore(
     if (host) bindSourceHostFns(host, { ...sd, ws: runSources.ws, holder: listeners.holder, reader });
     if (http) mountWebhooks(http, { ...sd, ws: runSources.ws, vault: runSources.vault });
   }
-  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, secret: deps.secret, ...(host ? { modules: host } : {}), ...(gate && host ? { routes: [appSessionRoute({ store, ws: host.registry.ws, gate })] } : {}), ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
+  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, secret: deps.secret, ...(host ? { modules: host } : {}), ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
   return {
     store,
     identity,

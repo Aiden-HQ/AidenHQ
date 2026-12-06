@@ -65,6 +65,13 @@ test("the route table is the gate's alone and names shared hosts, doors and ever
     hosts: { "alpha.team.example.com": { app: "alpha", origin: "https://alpha.team.example.com" }, "beta.apps.example.com": { app: "beta", origin: "https://beta.apps.example.com", door: true } },
     apps: { alpha: { address: "10.232.0.8:8080" }, beta: { address: null } },
   });
+  // A door never takes a host an app is shared at.
+  await g.q("delete from core.app_access where workspace_id = $1 and app = 'alpha'", [g.ws]);
+  await g.share("beta", "alpha.apps.example.com");
+  await g.q(`update core.apps set decl = decl || '{"expose": true}' where workspace_id = $1 and name = 'alpha'`, [g.ws]);
+  expect((await gateTable(g.deps)).hosts["alpha.apps.example.com"]).toEqual({ app: "beta", origin: "https://alpha.apps.example.com" });
+  await g.q("delete from core.app_access where workspace_id = $1 and app = 'beta'", [g.ws]);
+  await g.share("alpha", "alpha.team.example.com");
   // A disabled app leaves the table at once.
   await g.q("update core.apps set enabled = false where workspace_id = $1 and name = 'alpha'", [g.ws]);
   expect(Object.keys((await gateTable(g.deps)).hosts)).toEqual(["beta.apps.example.com"]);
@@ -127,9 +134,14 @@ test("the Board hands a signed-in person one code for one host and browser, rede
   expect((await g.post("/v1/gate/who", { host: "alpha.team.example.com", session })).status).toBe(401);
 });
 
-test("an app session reaches one app as one role, while its owner is live", async () => {
+test("an app session reaches one app as one role, while its owner and the grant that minted it are live", async () => {
   const g = await gateWorld();
-  const s = g.gate.appSession({ user: await ownerId(g), email: "o@x.test", name: "Owner", app: "alpha", role: "member" });
+  let grant = true;
+  const mint = async () => g.gate.appSession({ user: await ownerId(g), email: "o@x.test", name: "Owner", app: "alpha", role: "member", grantUntil: Date.now() + 86_400_000, live: async () => grant });
+  const s = await mint();
+  // Never past the grant's own end.
+  const short = g.gate.appSession({ user: await ownerId(g), email: "o@x.test", name: "Owner", app: "alpha", role: "admin", grantUntil: Date.now() + 60_000, live: async () => true });
+  expect(Date.parse(short.expires_at) - Date.now()).toBeLessThanOrEqual(60_000);
   expect(s.token).toMatch(/^ahqs_[A-Za-z0-9_-]{43}$/);
   expect(s.origin).toBe("https://alpha.app-session.invalid");
   const check = (token: string, app: string) => g.post("/v1/gate/app-session", { token, app });
@@ -137,8 +149,12 @@ test("an app session reaches one app as one role, while its owner is live", asyn
   expect((await check(s.token, "beta")).status).toBe(401);
   expect((await check(`ahqs_${"x".repeat(43)}`, "alpha")).status).toBe(401);
   expect((await g.post("/v1/gate/app-session", { token: s.token, app: "alpha" }, "wrong")).status).toBe(404);
-  await g.q("update core.users set disabled_at = now() where workspace_id = $1 and role = 'owner'", [g.ws]);
+  grant = false;
   expect((await check(s.token, "alpha")).status).toBe(401);
+  grant = true;
+  const t = await mint();
+  await g.q("update core.users set disabled_at = now() where workspace_id = $1 and role = 'owner'", [g.ws]);
+  expect((await check(t.token, "alpha")).status).toBe(401);
 });
 
 test("the app-session relay needs its header, reaches only the gate, and keeps app pages off the Board's origin", async () => {
