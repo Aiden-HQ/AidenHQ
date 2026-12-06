@@ -88,10 +88,12 @@ const MCP_STEP = /^\S+ · /;
 const CLOSING_CALL = /^\S+ · (?:task_finish|task_wait|task_block|task_handoff)(?::|\s*$)/;
 /** The step window an engine keeps (kernel/sdk progress.ts STEPS_MAX): a full one may have dropped earlier steps, so it shows no proof of no work. */
 const STEPS_KEPT = 30;
-/** A step that did the run's work (a command, an edit, a search): any step that is neither an MCP call nor a comment read. */
+/** An MCP call that leaves a deliverable on the task (`write-code` puts a `file` deliverable here): it is work, not a status post. */
+const DELIVERABLE_CALL = /^\S+ · task_file_upload(?::|\s*$)/;
+/** A step that did the run's work (a command, an edit, a search, a delivered file): any step that is neither an MCP call nor a comment read. */
 const workStep = (s: { text?: string }) => {
   const text = String(s.text ?? "").trim();
-  return text !== "" && !MCP_STEP.test(text) && !COMMENT_READ.test(text);
+  return text !== "" && (!MCP_STEP.test(text) || DELIVERABLE_CALL.test(text)) && !COMMENT_READ.test(text);
 };
 /** A run's tool steps: its progress steps less the engine's comment reads; a retained row keeps only `stepCount`. */
 const toolSteps = (j: JobView) => (j.progress?.steps ?? []).filter((s) => !COMMENT_READ.test(String(s.text ?? "").trim())).length + (j.progress?.stepCount ?? 0);

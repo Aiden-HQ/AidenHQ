@@ -150,7 +150,7 @@ export function outcome(v: { state?: string; exit?: number | null; timedOut?: bo
   // A text-only engineer run has no answer to post: its words are a plan, not work. It is retried first; past the bound this is its end.
   if (v.madeNoCalls && !v.stopped) return { kind: "notice", body: `**Stopped before finishing:** the run did nothing — it made no tool call, only wrote a message. ${again}` };
   // An engineer run that only wrote messages (a status post) and made no code change: its final line is its plan, not its reply.
-  if (v.madeNoChange && !v.stopped) return { kind: "notice", body: `**Stopped before finishing:** the run stopped after only writing a message — no code change, no branch and no PR. ${again}` };
+  if (v.madeNoChange && !v.stopped) return { kind: "notice", body: `**Stopped before finishing:** the run stopped after only writing a message — this run made no code change. ${again}` };
   if (!v.exit && !v.timedOut && !v.stopped && reply) return reply === NO_REPLY ? undefined : { kind: "reply", body: reply };
   const body = v.stopped ? `**Stopped:** ${v.stopped}. Rethink the approach, or ${again.toLowerCase()}`
     : v.timedOut ? `**Timed out.** ${again}`
