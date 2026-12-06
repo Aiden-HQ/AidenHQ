@@ -16,7 +16,7 @@ agents:
     reports_to: chief-of-staff
     department: engineering
     # ship.ship is the ship module's, dropped while it is off.
-    skills: [ apps-platform.design-system, engineering.aidenhq-product, engineering.build-app, engineering.dependabot, engineering.fleet-change, engineering.forks, engineering.publish, engineering.supply-chain, engineering.write-code, ship.ship ]
+    skills: [ apps-platform.design-system, engineering.aidenhq-product, engineering.build-app, engineering.dependabot, engineering.fleet-change, engineering.forks, engineering.publish, engineering.supply-chain, engineering.engineering-standards, engineering.write-code, ship.ship ]
     # platform-engineer: settings changes, access proposals, Dependabot tasks and pin bumps are filed to the agent holding it, and it may push any branch
     # (the code host's "Platform line": the kernel's record of who asked, never the args).
     roles: [ kernel.platform-engineer, ship-admin? ]

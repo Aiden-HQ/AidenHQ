@@ -21,7 +21,7 @@ agents:
     description: "Long-lived work that waits on events or time: watch a PR, CI or an issue and act when it changes; a real coding harness the owner can open in the browser."
     reports_to: chief-of-staff
     department: engineering
-    skills: [ tasks.delegate-work, engineering.write-code, engineering.publish, sessions.watch-and-act ]
+    skills: [ tasks.delegate-work, engineering.engineering-standards, engineering.write-code, engineering.publish, sessions.watch-and-act ]
     roles: [ kernel.session ]
     engine: opencode
     reasoning_effort: high
