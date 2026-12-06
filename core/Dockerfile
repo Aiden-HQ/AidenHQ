@@ -1,0 +1,46 @@
+# The release image (plan p7 Task 1): the kernel, the bundled module worker's code, the Board web and the sandbox launcher entry, in one
+# image run by compose beside Postgres, Caddy and (cloudflare mode) cloudflared. Built from the repository root by release-core.yml
+# (`docker buildx build --file core/Dockerfile .`) for linux/amd64 and linux/arm64; ENTRYPOINT is `aidenhq` (core/bin/aidenhq.ts).
+# Pins: the base by its multi-arch index digest (Bun 1.4.5 on Debian 13), bubblewrap by exact version.
+FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS base
+
+# The Board web, built once.
+FROM base AS web
+WORKDIR /src/core/web
+COPY core/web/package.json core/web/bun.lock core/web/bunfig.toml ./
+RUN bun install --frozen-lockfile --ignore-scripts
+COPY core/web ./
+RUN bun run build
+
+# The kernel's production dependencies (the SDK is a workspace package).
+FROM base AS deps
+WORKDIR /opt/aidenhq/core
+COPY core/package.json core/bun.lock core/bunfig.toml ./
+COPY core/sdk/package.json sdk/package.json
+RUN bun install --frozen-lockfile --ignore-scripts --production
+
+FROM base
+# apt-source: debian trixie
+# bubblewrap is the sandbox of every module worker (`official` included); util-linux's prlimit (already in the base) sets its limits.
+RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap=0.12.0-1~deb13u1 \
+ && rm -rf /var/lib/apt/lists/* \
+ && bwrap --version | grep -q 0.12.0 && test -x /usr/bin/prlimit
+WORKDIR /opt/aidenhq/core
+COPY --from=deps /opt/aidenhq/core/node_modules node_modules
+COPY core/package.json core/bun.lock core/bunfig.toml core/tsconfig.json ./
+COPY core/bin bin
+COPY core/src src
+COPY core/migrations migrations
+COPY core/prompts prompts
+COPY core/sdk sdk
+COPY core/modules modules
+COPY core/launcher launcher
+COPY --from=web /src/core/web/dist web/dist
+# `aidenhq` execs bun, so a SIGTERM from `docker stop` reaches the kernel itself (it drains, then exits).
+RUN printf '#!/bin/sh\nexec /usr/local/bin/bun /opt/aidenhq/core/bin/aidenhq.ts "$@"\n' > /usr/local/bin/aidenhq && chmod 755 /usr/local/bin/aidenhq \
+ && mkdir -p /var/lib/aidenhq /run/aidenhq && chown 10001:10001 /var/lib/aidenhq /run/aidenhq
+ARG REVISION=unknown
+LABEL org.opencontainers.image.source=https://github.com/Aiden-HQ/AidenHQ org.opencontainers.image.revision=$REVISION
+ENV NODE_ENV=production
+USER 10001:10001
+ENTRYPOINT ["aidenhq"]

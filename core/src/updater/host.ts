@@ -1,0 +1,264 @@
+// The Host on a real machine (plan p7 Task 3): docker compose against /opt/aidenhq/compose.yaml. The updater holds no database
+// password: the dump, the restore and the schema read all run inside the postgres container, over its own socket. Every method
+// throws on failure; the state machine (run.ts) decides what a failure means.
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { z } from "zod";
+import { type CoreManifest } from "./decide.ts";
+import { HEADER, INTERNAL_NETWORK, PROJECT, Paths, renderCompose, type Exposure } from "./compose.ts";
+import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
+import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
+import type { Host } from "./run.ts";
+
+export type Result = { code: number; out: string; err: string };
+/** One process to run. `stdinFile` feeds it a file and `stdoutFile` receives its output (a dump is never held in memory). */
+export type Exec = (argv: string[], o?: { stdinFile?: string; stdoutFile?: string; timeoutMs?: number }) => Promise<Result>;
+
+export const exec: Exec = async (argv, o = {}) => {
+  const p = Bun.spawn(argv, {
+    stdin: o.stdinFile ? Bun.file(o.stdinFile) : "ignore",
+    stdout: o.stdoutFile ? Bun.file(o.stdoutFile) : "pipe",
+    stderr: "pipe",
+  });
+  const timer = o.timeoutMs ? setTimeout(() => p.kill(9), o.timeoutMs) : undefined;
+  const [out, err, code] = await Promise.all([o.stdoutFile ? Promise.resolve("") : new Response(p.stdout as ReadableStream).text(), new Response(p.stderr).text(), p.exited]);
+  clearTimeout(timer);
+  return { code, out, err };
+};
+
+export type DockerHostOpts = {
+  paths?: Paths;
+  exec?: Exec;
+  /** The compose argv prefix (default: this install's file and project). Tests point it at core/compose.dev.yaml. */
+  compose?: string[];
+  /** The Postgres container's service and the database to dump (default: the container's own POSTGRES_DB). */
+  pg?: { service?: string; db?: string };
+  /** What `up` renders: the current exposure, whether the launcher runs, and the foreign-runtime modules the kernel enabled. */
+  state(): Promise<{ exposure: Exposure; launcher: boolean; foreignEnabled?: string[] }>;
+  /** Where the AppArmor profile lives (default /etc/apparmor.d, so Docker finds it after a reboot); `null` skips AppArmor. */
+  apparmorDir?: string | null;
+  /** The computers network script (phase 6), run before every `up` when the launcher runs; absent, none. */
+  computerNet?: string;
+  now?(): number;
+} & Pick<Host, "verifyRoute" | "exposeLocal" | "selfReplace">;
+
+const ident = (s: string) => {
+  if (!/^[A-Za-z0-9_]+$/.test(s)) throw new Error(`${s} is not a plain database name`);
+  return s;
+};
+const POLL_MS = 2_000;
+const MIGRATOR = "aidenhq-migrate";
+const OPENER = "aidenhq-open";
+const KEEP_LABEL = "ai.aidenhq.keep";
+
+function fsyncPath(path: string) {
+  const fd = openSync(path, "r");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+/** Temp file, fsync, rename, fsync of the directory: a reader sees the old file or the new one, never half. */
+function writeWhole(path: string, text: string, mode = 0o644) {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.tmp`;
+  const fd = openSync(tmp, "w", mode);
+  try {
+    writeFileSync(fd, text);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(tmp, path);
+  fsyncPath(dirname(path));
+}
+
+const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
+const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
+
+export function dockerHost(o: DockerHostOpts): Host {
+  const paths = o.paths ?? Paths;
+  const run = o.exec ?? exec;
+  const composeFile = join(paths.opt, "compose.yaml");
+  const compose = o.compose ?? ["docker", "compose", "-p", PROJECT, "-f", composeFile];
+  const pgService = o.pg?.service ?? "postgres";
+  const dbName = o.pg?.db ? ident(o.pg.db) : undefined;
+  const dumpFile = join(paths.dumps, "pre-upgrade.dump");
+  const partial = `${dumpFile}.partial`;
+  const now = o.now ?? (() => Date.now());
+
+  const ok = async (argv: string[], what: string, x: Parameters<Exec>[1] = {}) => {
+    const r = await run(argv, x);
+    if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 400)}`);
+    return r;
+  };
+  // Inside the postgres container, as its own superuser over the local socket: the updater never sees a password.
+  // The image's own defaults: the user is POSTGRES_USER (postgres), the database POSTGRES_DB (the user's name).
+  const DB = dbName ? `"${dbName}"` : '"${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"';
+  const USER = '"${POSTGRES_USER:-postgres}"';
+  const inPg = (script: string, what: string, x: Parameters<Exec>[1] = {}) => ok([...compose, "exec", "-T", pgService, "sh", "-c", script], what, x);
+
+  // The kernel's profiles are loaded before any `up`: the AppArmor profile (and again by apparmor.service at boot, from
+  // /etc/apparmor.d) and the seccomp file the rendered compose names.
+  async function loadProfiles() {
+    writeWhole(join(paths.opt, "kernel-seccomp.json"), seccomp);
+    if (o.apparmorDir === null) return;
+    const dir = o.apparmorDir ?? "/etc/apparmor.d";
+    const parser = await run(["apparmor_parser", "--version"]);
+    if (parser.code !== 0) return;
+    // `userns` is an AppArmor 4 rule: an older parser rejects the whole profile over it.
+    const major = Number(/version (\d+)\./.exec(parser.out)?.[1] ?? 0);
+    const text = major >= 4 ? apparmor : apparmor.replace(/^abi .*\n/m, "").replace(/^ *userns,\n/m, "");
+    writeWhole(join(dir, "aidenhq-kernel"), text);
+    await ok(["apparmor_parser", "-r", "-W", join(dir, "aidenhq-kernel")], "loading the kernel's AppArmor profile");
+  }
+
+  async function services(): Promise<string[]> {
+    const r = await ok([...compose, "config", "--services"], "listing the compose services");
+    return r.out.split("\n").map((s) => s.trim()).filter(Boolean);
+  }
+
+  const poll = async (what: string, timeoutMs: number, probe: () => Promise<boolean>) => {
+    const end = now() + timeoutMs;
+    for (;;) {
+      if (await probe()) return;
+      if (now() > end) throw new Error(`${what} did not happen within ${Math.round(timeoutMs / 1000)} s`);
+      await Bun.sleep(POLL_MS);
+    }
+  };
+
+  return {
+    verifyRoute: o.verifyRoute,
+    exposeLocal: o.exposeLocal,
+    selfReplace: o.selfReplace,
+
+    async selfDigest() {
+      return `sha256:${createHash("sha256").update(readFileSync(process.execPath)).digest("hex")}`;
+    },
+
+    async pull(images) {
+      for (const image of images) await ok(["docker", "pull", "--quiet", image], `pulling ${image}`);
+    },
+
+    async stop() {
+      const have = new Set(await services());
+      const names = ["kernel", "launcher"].filter((s) => have.has(s));
+      if (names.length) await ok([...compose, "stop", ...names], "stopping the kernel and launcher");
+    },
+
+    // The one dump: a `.partial` that must pass `pg_restore --list` before it replaces the good one. A failure deletes the
+    // `.partial` and leaves the old dump; a `.partial` left by a killed updater is removed here at the next dump.
+    async dump() {
+      mkdirSync(paths.dumps, { recursive: true, mode: 0o700 });
+      rmSync(partial, { force: true });
+      try {
+        await inPg(`pg_dump -Fc -U ${USER} ${DB}`, "pg_dump", { stdoutFile: partial });
+        fsyncPath(partial);
+        if (statSync(partial).size === 0) throw new Error("pg_dump wrote nothing");
+        await ok([...compose, "exec", "-T", pgService, "pg_restore", "--list"], "checking the dump with pg_restore --list", { stdinFile: partial });
+        renameSync(partial, dumpFile);
+        fsyncPath(paths.dumps);
+      } catch (e) {
+        rmSync(partial, { force: true });
+        throw e;
+      }
+    },
+
+    // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind.
+    async restoreDump() {
+      if (!existsSync(dumpFile)) throw new Error(`there is no dump at ${dumpFile} to restore`);
+      await inPg(`dropdb -U ${USER} --force --if-exists ${DB} && createdb -U ${USER} ${DB}`, "recreating the database");
+      await inPg(`pg_restore -U ${USER} -d ${DB} --exit-on-error`, "pg_restore", { stdinFile: dumpFile });
+    },
+
+    async migrate(image) {
+      await run(["docker", "rm", "-f", MIGRATOR]);
+      await ok(["docker", "run", "--rm", "--name", MIGRATOR, "--network", INTERNAL_NETWORK, "--env-file", join(paths.opt, "kernel.env"), image, "migrate"], "migrate");
+    },
+
+    async migrationEnded() {
+      await poll("the migrator to end", 10 * 60_000, async () => (await ok(["docker", "ps", "-q", "--filter", `name=^${MIGRATOR}$`], "listing the migrator")).out.trim() === "");
+    },
+
+    async installedSchema() {
+      // Two statements: a relation that does not exist fails at parse time, so its absence is checked first.
+      const psql = `psql -U ${USER} -d ${DB} -tAc`;
+      const r = await inPg(
+        `if [ "$(${psql} "select to_regclass('core_meta.migrations') is not null")" = t ]; then ${psql} "select coalesce(max(id), 0) from core_meta.migrations"; else echo 0; fi`,
+        "reading the installed schema",
+      );
+      const n = Number(r.out.trim());
+      if (!Number.isInteger(n)) throw new Error(`the installed schema read as "${r.out.trim()}"`);
+      return n;
+    },
+
+    async up(release: CoreManifest) {
+      const s = await o.state();
+      writeWhole(composeFile, renderCompose(release, s.exposure, { launcher: s.launcher, ...(s.foreignEnabled ? { foreignEnabled: s.foreignEnabled } : {}) }, paths));
+      await loadProfiles();
+      if (s.launcher && o.computerNet) await ok(["bash", o.computerNet], "the computers network");
+      await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${release.release}`);
+    },
+
+    async prepared(timeoutMs) {
+      await poll("the held kernel to report prepared", timeoutMs, async () => (await run([...compose, "exec", "-T", "kernel", "aidenhq", "prepared"])).code === 0);
+    },
+
+    // On the target image like `migrate`, so it works while the kernel container is down; the image is the one in the compose
+    // file `started` rendered, and its release must be the one asked for.
+    async open(release) {
+      const text = readFileSync(composeFile, "utf8");
+      const doc = Services.parse(JSON.parse(text.slice(HEADER.length)));
+      if (doc.services.kernel.environment.AIDENHQ_RELEASE !== release) throw new Error(`the rendered compose file is for ${doc.services.kernel.environment.AIDENHQ_RELEASE}, not ${release}`);
+      await run(["docker", "rm", "-f", OPENER]);
+      await ok(["docker", "run", "--rm", "--name", OPENER, "--network", INTERNAL_NETWORK, "--env-file", join(paths.opt, "kernel.env"), doc.services.kernel.image, "open", "--release", release], "open");
+    },
+
+    async ready(timeoutMs) {
+      await poll("/ready to answer 200", timeoutMs, async () => (await run([...compose, "exec", "-T", "kernel", "aidenhq", "ready"])).code === 0);
+    },
+
+    async disk() {
+      mkdirSync(paths.data, { recursive: true });
+      const s = statfsSync(paths.data);
+      return { free: s.bavail * s.bsize, total: s.blocks * s.bsize };
+    },
+
+    async dbBytes() {
+      const r = await inPg(`psql -U ${USER} -d ${DB} -tAc "select pg_database_size(current_database())"`, "reading the database size");
+      return Number(r.out.trim());
+    },
+
+    // The registry's compressed layer sizes for every image not already on this host. Layers shared with an image already here
+    // are counted again: the estimate errs on the side of refusing.
+    async missingImageBytes(images) {
+      let total = 0;
+      for (const ref of images) {
+        if ((await run(["docker", "image", "inspect", ref])).code === 0) continue;
+        const arch = process.arch === "arm64" ? "arm64" : "amd64";
+        const index = z.object({ manifests: z.array(z.object({ digest: z.string(), platform: z.object({ os: z.string(), architecture: z.string() }).optional() })).optional() });
+        const raw = JSON.parse((await ok(["docker", "buildx", "imagetools", "inspect", "--raw", ref], `reading ${ref}`)).out);
+        const picked = index.parse(raw).manifests?.find((m) => m.platform?.os === "linux" && m.platform.architecture === arch);
+        const single = picked ? JSON.parse((await ok(["docker", "buildx", "imagetools", "inspect", "--raw", `${ref.split("@")[0]}@${picked.digest}`], `reading ${ref}`)).out) : raw;
+        const m = z.object({ config: z.object({ size: z.number() }), layers: z.array(z.object({ size: z.number() })) }).parse(single);
+        total += m.config.size + m.layers.reduce((n, l) => n + l.size, 0);
+      }
+      return total;
+    },
+
+    // Every image named in the current and previous manifests stays, and so does anything labelled `ai.aidenhq.keep` (the
+    // launcher's warmed images); other unused images go, then the build cache over its cap.
+    async prune(keep) {
+      const digests = new Set(keep.flatMap((m) => Object.values(m.images).map((i) => i.slice(i.indexOf("@") + 1))));
+      const listed = await ok(["docker", "image", "ls", "-a", "--digests", "--no-trunc", "--filter", `label!=${KEEP_LABEL}`, "--format", "{{json .}}"], "listing images");
+      for (const line of listed.out.split("\n").filter(Boolean)) {
+        const row = ImageRow.parse(JSON.parse(line));
+        // Still in use (or shared with a kept tag): docker refuses and the image stays.
+        if (!digests.has(row.Digest)) await run(["docker", "image", "rm", row.ID]);
+      }
+      await run(["docker", "builder", "prune", "-f", "--keep-storage", "5GB"]);
+    },
+  };
+}

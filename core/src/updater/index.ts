@@ -4,3 +4,5 @@ export { CoreManifest, FORMAT, Phase, UpdaterState, chooseRelease, compareCore, 
 export { Refused, fetchPublished, github, verifyManifest, type NeedsSelfUpdate, type ReleaseRun, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
 export { EXIT_RESTART, Restart, archKey, repair, replaceBinary, resume, runUpgrade, type Host, type RunOpts } from "./run.ts";
 export { Busy, STATE_DIR, fileStore, nodeFs, withLock, type Alert, type Fs, type StateStore } from "./state.ts";
+export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, renderCompose, type Exposure } from "./compose.ts";
+export { dockerHost, exec, type DockerHostOpts, type Exec, type Result } from "./host.ts";
