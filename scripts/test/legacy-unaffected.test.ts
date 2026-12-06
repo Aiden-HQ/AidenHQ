@@ -64,9 +64,9 @@ function images() {
   return chains.map((chain) => chain.map((b) => ({ ...b, context: rel(b.context), ...(b.contexts ? { contexts: Object.fromEntries(Object.entries(b.contexts).map(([n, d]) => [n, rel(d)])) } : {}) })));
 }
 
-/** A .dockerignore pattern as a regex: `*` and `?` stay inside a path segment, `**` crosses them, and nothing else is special (braces are literal, as in Docker). */
+/** A .dockerignore pattern as a regex: `*` and `?` stay inside a path segment, `**` crosses them, `[...]` is a character class, and nothing else is special (braces are literal, as in Docker). */
 function dockerPattern(pattern: string) {
-  const re = pattern.split(/(\*\*\/|\*\*|\*|\?)/).map((t) => t === "**/" ? "(?:.*/)?" : t === "**" ? ".*" : t === "*" ? "[^/]*" : t === "?" ? "[^/]" : t.replace(/[.+^${}()|[\]\\]/g, "\\$&")).join("");
+  const re = pattern.split(/(\*\*\/|\*\*|\*|\?|\[[^\]]+\])/).map((t) => t === "**/" ? "(?:.*/)?" : t === "**" ? ".*" : t === "*" ? "[^/]*" : t === "?" ? "[^/]" : t.startsWith("[") && t.length > 2 ? t.replace(/^\[!/, "[^") : t.replace(/[.+^${}()|[\]\\]/g, "\\$&")).join("");
   return new RegExp(`^${re}$`);
 }
 
@@ -89,9 +89,11 @@ function ignored(context: string, dockerfile: string | undefined, path: string) 
   return drop;
 }
 
-/** Relative specifiers a source file imports (Bun's scanner: static and dynamic imports, never comments or strings). */
+/** Relative specifiers a source file imports: Bun's scanner (static and dynamic imports, never comments or strings), plus type-only `import type`/`export type` ... from, which it omits. */
 function importsOf(text: string, loader: "ts" | "tsx" | "js" = "ts") {
-  return new Bun.Transpiler({ loader }).scanImports(text.replace(/^#!.*/, "")).map((i) => i.path).filter((p) => /^\.{1,2}\//.test(p));
+  const code = text.replace(/^#!.*/, "");
+  const typed = [...code.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").matchAll(/\b(?:import|export)\s+type\b[^;'"]*?\bfrom\s*["']([^"']+)["']/g)].map((m) => m[1]!);
+  return [...new Bun.Transpiler({ loader }).scanImports(code).map((i) => i.path), ...typed].filter((p) => /^\.{1,2}\//.test(p));
 }
 
 let without: ReturnType<typeof compiled>, withCore: ReturnType<typeof compiled>;
@@ -141,7 +143,8 @@ test("no legacy file imports new-core code", () => {
   }
   assert.deepEqual(bad, []);
   // A comment or string is not an import; a dynamic import is.
-  expect(importsOf("// import a from './x.ts'\nconst s = \"import b from './y.ts'\";\nimport c from '../core/c.ts';\nawait import('./d.ts');")).toEqual(["../core/c.ts", "./d.ts"]);
+  expect(importsOf("// import a from './x.ts'\nconst s = \"import b from './y.ts'\";\nimport c from '../core/c.ts';\nawait import('./d.ts');\nimport type { T } from '../core/t.ts';")).toEqual(["../core/c.ts", "./d.ts", "../core/t.ts"]);
+  assert.ok(dockerPattern("[c]ore").test("core") && !dockerPattern("{core,x}").test("core"));
 });
 
 test("nothing new-core under modules/", () => {
