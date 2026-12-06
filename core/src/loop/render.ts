@@ -46,7 +46,7 @@ export const applies = (p: PromptApplies, a: AgentView) => holds(p.when ?? {}, a
 
 export type Facts = { ownerName: string; timezone: string; timeFormat: "12h" | "24h"; agentsOrgs: string[] };
 // A thread line or input, classified by the shell from its verified author: only the owner principal is a user turn.
-export type Line = { from: "owner" | "self" | "other"; label: string; text: string };
+export type Line = { from: "owner" | "self" | "other"; label: string; sender: string; text: string };
 export type ModulePrompt = { module: string; id: string; text: string; first: boolean; applies: PromptApplies };
 
 export type Context = {
@@ -66,6 +66,8 @@ export type Context = {
   inputs: Line[];
 };
 
+// A sender's label is outside the fence, so it stays one short line that cannot open a turn of its own.
+const label = (s: string) => s.replace(/[\u0000-\u001f\u007f[\]]+/g, " ").trim().slice(0, 80);
 const byteOrder = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const user = (content: string): Item => ({ role: "user", content });
 
@@ -96,7 +98,7 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
       case "self":
         return { role: "assistant", content: l.text };
       case "other":
-        return user(`[Not from ${owner}: ${l.label}]\n${fence(l.text, l.label)}`);
+        return user(`[Not from ${owner}: ${label(l.label)}]\n${fence(l.sender ? `From: ${l.sender}\n${l.text}` : l.text, l.label)}`);
       default: {
         const never: never = l.from;
         return never;

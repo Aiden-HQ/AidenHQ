@@ -53,7 +53,7 @@ const ToolRow = z.object({
 const PromptRow = z.object({ module: z.string(), id: z.string(), text: z.string(), applies: z.unknown(), first: z.boolean() });
 const TaskRow = z.object({ title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable() });
 const ItemRow = z.object({ work_item: z.string(), from_rev: z.coerce.bigint(), to_rev: z.coerce.bigint() });
-const CommentRow = z.object({ author: Actor, body: z.string(), kind: z.enum(["comment", "notice"]) });
+const CommentRow = z.object({ author: Actor, body: z.string(), kind: z.enum(["comment", "notice"]), from_task: z.string().nullable() });
 const Named = z.object({ id: z.string(), name: z.string() });
 const UserRow = Named.extend({ role: z.enum(["owner", "member"]) });
 const Persisted = z.object({ instructions: z.string(), tools: z.array(ToolView), tail: z.array(z.record(z.string(), z.unknown())), at: z.date() });
@@ -128,18 +128,19 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     return [a.id, a.name];
   }));
   const owned = (a: Actor) => isOwnerPrincipal(a, { userRole: (u: UserId) => users.get(u)?.role, attests: d.attests });
-  const label = (a: Actor): string => {
+  // Who sent it: a fixed kind outside the fence, and the sender's own name or id (sender-controlled) inside it.
+  const sender = (a: Actor): Pick<Line, "label" | "sender"> => {
     switch (a.kind) {
       case "user":
-        return users.get(a.user)?.name ?? "a former user";
+        return { label: "a person", sender: users.get(a.user)?.name ?? "a former user" };
       case "agent":
-        return `agent ${agents.get(a.agent) ?? a.agent}`;
+        return { label: "an agent", sender: agents.get(a.agent) ?? a.agent };
       case "connector":
-        return `${a.connection} ${a.externalId}`;
+        return { label: a.connection, sender: a.externalId };
       case "schedule":
-        return "a schedule";
+        return { label: "a schedule", sender: a.schedule };
       case "system":
-        return "the system";
+        return { label: "the system", sender: "" };
       default: {
         const never: never = a;
         return never;
@@ -152,7 +153,8 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   // is in it, however late it committed.
   const thread = (
     await tx.query(
-      `select c.author, c.body, c.kind from core.comments c
+      `select c.author, c.body, c.kind, a.task_id as from_task from core.comments c
+       left join core.attempts a on a.workspace_id = c.workspace_id and a.id = c.author->>'attempt'
        where c.workspace_id = $1 and c.task_id = $2
          and not exists (select 1 from core.inputs n where n.workspace_id = c.workspace_id and n.agent_id = $3 and n.task_id = c.task_id
                          and n.comment_id = c.id and n.revision > $4)
@@ -163,8 +165,9 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   ).rows
     .map((r): Line => {
       const c = CommentRow.parse(r);
-      const self = c.kind === "comment" && c.author.kind === "agent" && c.author.agent === ref.agent;
-      return { from: owned(c.author) ? "owner" : self ? "self" : "other", label: label(c.author), text: c.body };
+      // Its own reply on this task is the agent's history; its words from another task are data like anyone's.
+      const self = c.kind === "comment" && c.author.kind === "agent" && c.author.agent === ref.agent && c.from_task === ref.task;
+      return { from: owned(c.author) ? "owner" : self ? "self" : "other", ...sender(c.author), text: c.body };
     })
     .reverse();
 
@@ -176,8 +179,10 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     )
   ).rows.map((r): Line => {
     const n = Input.parse(r);
+    // Only the owner's own comment is a user turn; any other envelope (an event, an assignment, a decision) is data,
+    // whoever it is attributed to.
     const said = Said.safeParse(n.body);
-    return { from: owned(n.sender) ? "owner" : "other", label: label(n.sender), text: said.success ? said.data.body : JSON.stringify(n.body) };
+    return { from: said.success && owned(n.sender) ? "owner" : "other", ...sender(n.sender), text: said.success ? said.data.body : JSON.stringify(n.body) };
   });
 
   const index = d.skills();

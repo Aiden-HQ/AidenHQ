@@ -12,5 +12,9 @@ export function fence(text: string, source: string): string {
 // HTML comments are invisible on the Board, so text hidden in them never reaches the model as if a person had shown it.
 export const stripHidden = (text: string) => text.replace(/<!--[\s\S]*?-->/g, "");
 
-/** At most `max` characters, saying how many code cut. */
-export const cap = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…(cut ${text.length - max} chars)` : text);
+/** At most `max` UTF-16 units, never splitting a surrogate pair, saying how many code cut. */
+export function cap(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const end = /[\uD800-\uDBFF]/.test(text.charAt(max - 1)) ? max - 1 : max;
+  return `${text.slice(0, end)}…(cut ${text.length - end} chars)`;
+}
