@@ -19,6 +19,10 @@ const SLOW = [
   { path: /^\/api\/pages\//, seconds: 90 },
   { path: /^\/api\/search$/, seconds: 45 },
   { path: /^\/(?:api\/sign-in\/oidc|auth\/oidc\/callback)$/, seconds: 45 },
+  // A model sign-in's test call (90 s), a Library browse (90 s) and an install's two pinned git fetches (120 s each).
+  { path: /^\/api\/connections\/[^/]+\/test$/, seconds: 100 },
+  { path: /^\/api\/modules$/, seconds: 100 },
+  { path: /^\/api\/library\/install$/, seconds: 255 },
 ];
 
 /** The listener options the Board needs: its upload bound, its slow paths and its headers on static files. */

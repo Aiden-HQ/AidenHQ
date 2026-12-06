@@ -430,6 +430,54 @@ test("a reply speaks only for an attested owner's event and only to the wait it 
     const said = await s.w.q("select authority, author from core.comments where task_id = $1", [task]);
     expect(said).toEqual([{ authority: "owner", author: expect.objectContaining({ kind: "connector", attestedOwner: true }) }]);
     expect((await s.w.q("select status, waiting_on from core.tasks where id = $1", [task]))[0]).toEqual({ status: "open", waiting_on: null });
+    // Each reply's outcome comes back as its module's own event, once, naming the event that asked.
+    const outcomes = await s.w.q("select source, actor, body from events.log where kind = 'reply.outcome' order by position");
+    expect(outcomes.map((o) => [o.source, o.body.outcome, o.body.position])).toEqual([
+      ["watcher", "refused", String(await s.position("n1"))],
+      ["watcher", "refused", String(await s.position("s1"))],
+      ["other", "refused", String(await s.position("x1"))],
+      ["watcher", "applied", String(await s.position("o1"))],
+    ]);
+    expect(outcomes.every((o) => o.actor.kind === "system")).toBe(true);
+    expect(outcomes[1]?.body.why).toContain("no longer waits on o:reply:old");
+    // The owner replaying the event whose reply landed adds no second reply and no second receipt.
+    expect(await s.w.core.subscriptions.replay(s.w.ws, sub, await s.position("o1"), s.w.owner)).toBeUndefined();
+    expect((await s.w.q("select 1 from core.comments where task_id = $1", [task])).length).toBe(1);
+    expect((await s.w.q("select 1 from events.log where kind = 'reply.outcome'")).length).toBe(4);
+  }));
+
+test("an unbound reply never answers a pending question, and its receipt reaches only its own module", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("asker");
+    const task = await s.w.task(agent, { title: "asks the owner" });
+    await s.w.settled(task);
+    await s.w.q("update core.tasks set status = 'waiting_owner', waiting_on = $2 where id = $1", [task, JSON.stringify({ kind: "reply", run: "r-ask", wait: "o:reply:q", requester: { kind: "owner" } })]);
+    // Another module reading everything the watcher module emits.
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "notes", filter: { connection: "watcher", resource: "*" } }]));
+    const otherSub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'other'"))[0]?.id);
+    const sub = await s.sub();
+    // The watcher module also reads its own emitted events.
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }, { handler: "receipts", filter: { connection: "watcher", resource: "*" } }]));
+    const receiptsSub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'watcher' and handler = 'receipts'"))[0]?.id);
+    const seen: Record<string, string[]> = { notes: [], on_chat: [], receipts: [] };
+    s.ref.handle = async (events, handler) => {
+      seen[handler ?? ""]?.push(...events.map((e) => e.kind));
+      return handler === "on_chat" ? events.filter((e) => e.kind === "message").map((e) => ({ kind: "reply", position: e.position, task, body: "yes" })) : [];
+    };
+    await s.post({ id: "u1", text: "now", owner: true });
+    await drained(s, sub);
+    await drained(s, otherSub);
+    await drained(s, receiptsSub);
+    expect(await s.w.q("select 1 from core.comments where task_id = $1 and kind = 'comment'", [task])).toEqual([]);
+    expect((await s.w.q("select body from events.log where kind = 'reply.outcome'"))[0]?.body).toMatchObject({ outcome: "refused", why: expect.stringContaining("does not name") });
+    expect(seen.on_chat).toEqual(["message"]);
+    expect(seen.receipts).toEqual(["reply.outcome"]);
+    expect(seen.notes).toEqual([]);
+    // A wait on another agent's answer is not the owner's to answer: the owner's unbound reply lands beside it.
+    await s.w.q("update core.tasks set waiting_on = $2 where id = $1", [task, JSON.stringify({ kind: "reply", run: "r-ask", wait: "o:reply:p", requester: { kind: "agent", agent: agent, task } })]);
+    await s.post({ id: "u2", text: "now", owner: true });
+    await drained(s, sub);
+    expect((await s.w.q("select 1 from core.comments where task_id = $1 and kind = 'comment'", [task])).length).toBe(1);
   }));
 
 test("module code reads a source only as its owner or through a designated read grant; emitted events by producer", () =>
