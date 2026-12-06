@@ -14,8 +14,9 @@ const Save = z.strictObject({
   summary: z.string().trim().min(1).max(SUMMARY_MAX),
 });
 const List = z.strictObject({ file_ids: z.array(z.string()).min(1).max(100).optional(), before: z.string().max(300).optional() });
-// A page stays well under the loop's 16,000-character tool reply, with room for its cursor.
-const PAGE_CHARS = 12_000;
+// A whole reply stays within the ~8,000-character tool reply budget, cursor included ([R:design.small-replies]).
+const PAGE_CHARS = 7_000;
+const CURSOR = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?[+-]\d{2}(?::\d{2})?)\|([A-Za-z0-9_-]{10,200})$/;
 const PAGE_ROWS = 50;
 
 export const summaryTools = {
@@ -28,21 +29,23 @@ export const summaryTools = {
         return { revisions: rows };
       }
       // The cursor is the last row's exact time (as Postgres wrote it) and id, so rows saved together are never skipped.
-      const [at, id] = a.before ? [a.before.slice(0, a.before.lastIndexOf("|")), a.before.slice(a.before.lastIndexOf("|") + 1)] : [null, null];
+      const cursor = a.before === undefined ? undefined : CURSOR.exec(a.before);
+      if (cursor === null) throw new Error("before is a reply's next_before, unchanged");
+      const [at, id] = cursor ? [cursor[1], cursor[2]] : [null, null];
       const { rows } = await ctx.db.query(
         `select file_id, account, title, mime, revision, summary, summarized_at::text as at from summaries
          where ($1::timestamptz is null or (summarized_at, file_id) < ($1::timestamptz, $2)) order by summarized_at desc, file_id desc limit $3`,
-        [at, id, PAGE_ROWS],
+        [at, id, PAGE_ROWS + 1],
       );
       const page: Record<string, unknown>[] = [];
       let size = 0;
-      for (const r of rows) {
+      for (const r of rows.slice(0, PAGE_ROWS)) {
         size += JSON.stringify(r).length;
         if (page.length && size > PAGE_CHARS) break;
         page.push(r);
       }
       const last = page.at(-1);
-      const more = page.length < rows.length || rows.length === PAGE_ROWS;
+      const more = page.length < rows.length;
       return { summaries: page, ...(more && last ? { next_before: `${String(last.at)}|${String(last.file_id)}` } : {}) };
     },
   },
@@ -57,7 +60,7 @@ export const summaryTools = {
         [a.file_id, a.account, a.title, a.mime, a.revision, a.summary, ctx.call.ref?.task ?? null],
       );
       // An older revision finishing after a newer one never replaces it.
-      return r.rowCount ? { saved: a.file_id, revision: a.revision } : { kept: a.file_id, why: "a newer revision is already summarised" };
+      return r.rowCount ? { saved: a.file_id, revision: a.revision } : { kept: a.file_id, why: "this revision or a newer one is already summarised" };
     },
   },
 };
