@@ -59,32 +59,10 @@ export class DriveFeed {
     } finally { this.running = false; }
   }
 
-  private async account(ws: Drive, account: string): Promise<void> {
-    const docs = this.o.docs?.(account);
-    // The warehouse's cursor is only the fallback: with a local token the poll never asks it, so an outage cannot stop events.
-    let saved = this.o.state.driveToken(account);
-    if (!saved && docs) {
-      const stored = await docs.cursor();
-      if (stored === undefined) {
-        // The warehouse could not answer, which is not an empty cursor: hold the first position Drive gives and retry the
-        // baseline, saving neither, so the saved legacy cursor still wins once the warehouse is back.
-        if (!this.pendingToken.has(account)) this.pendingToken.set(account, await ws.startPageToken(account));
-        await docs.sync([], true);
-        return;
-      }
-      saved = stored ?? undefined;
-    }
-    if (!saved) {
-      const start = this.pendingToken.get(account) ?? (await ws.startPageToken(account));
-      if ((await docs?.sync([], true)) === false) {
-        this.pendingToken.set(account, start);
-        return;
-      }
-      this.pendingToken.delete(account);
-      return this.o.state.setDriveToken(account, start);
-    }
+  /** Reads every Changes page from `from`: the files it carries (trashed and folders included) and the events. A token Drive rejects (400/404) is reported, not thrown: the caller re-baselines. */
+  private async changes(ws: Drive, account: string, from: string): Promise<{ files: DriveFile[]; events: FeedEvent[]; next?: string } | { rejected: number }> {
     const events: FeedEvent[] = [], files: DriveFile[] = [];
-    let page: string | undefined = saved, next: string | undefined;
+    let page: string | undefined = from, next: string | undefined;
     try {
       do {
         const r = await ws.changes(page, account);
@@ -94,18 +72,62 @@ export class DriveFeed {
       } while (page);
     } catch (err) {
       if (!(err instanceof GoogleApiError) || ![400, 404].includes(err.status)) throw err;
-      await this.o.gap("drive_feed", account, `Drive rejected ${account}'s changes page token (${err.status}); files changed since are not events`);
-      const start = await ws.startPageToken(account);
-      // The re-baseline must land before its token is saved, or the changes it covers are never listed again.
+      return { rejected: err.status };
+    }
+    return { files, events, next };
+  }
+
+  /** Re-baselines after Drive rejected a token, then saves the first replacement position: a re-baseline that did not land keeps that position for the retry, so the changes it covers are still listed. */
+  private async rebaseline(ws: Drive, account: string, docs: { sync(files: DriveFile[], rebaseline: boolean): Promise<boolean | number | void> } | undefined, status: number): Promise<void> {
+    await this.o.gap("drive_feed", account, `Drive rejected ${account}'s changes page token (${status}); files changed since are not events`);
+    const start = this.pendingToken.get(account) ?? (await ws.startPageToken(account));
+    this.pendingToken.set(account, start);
+    // The re-baseline must land before its token is saved, or the changes it covers are never listed again.
+    if ((await docs?.sync([], true)) === false) return;
+    this.pendingToken.delete(account);
+    this.o.state.setDriveToken(account, start);
+  }
+
+  private async account(ws: Drive, account: string): Promise<void> {
+    const docs = this.o.docs?.(account);
+    // The warehouse's cursor is only the fallback: with a local token the poll never asks it, so an outage cannot stop events.
+    let saved = this.o.state.driveToken(account);
+    // Whether the warehouse may still hold a legacy position this reader has not replayed: unknown while it cannot answer. A
+    // baseline or a saved token written before that answer would hide the changes between it and Drive's current position.
+    let cursorUnknown = false;
+    if (!saved && docs) {
+      const stored = await docs.cursor();
+      if (stored === undefined) cursorUnknown = true; // not a confirmed empty cursor
+      else saved = stored ?? undefined;
+    }
+    if (!saved) {
+      // Take Drive's position once and hold it across retries: a token saved before its baseline landed would fold the changes in between into the baseline.
+      const start = this.pendingToken.get(account) ?? (await ws.startPageToken(account));
+      this.pendingToken.set(account, start);
+      if (cursorUnknown) {
+        // Primary Drive events do not wait for the warehouse: read and post from the held position (a re-read is the same event
+        // ids, which the outbox and the kernel deduplicate), but write neither the position nor a baseline, so a legacy cursor
+        // still wins once the warehouse answers and the changes it covers are not folded into a baseline. Nothing was baselined
+        // yet, so a long outage re-reads only this window and the eventual baseline covers it.
+        const got = await this.changes(ws, account, start);
+        if ("rejected" in got) { this.pendingToken.delete(account); return; } // a position Drive rejects is taken anew next poll; the baseline covers what it skipped
+        if (got.events.length && !(this.o.inScope && !this.o.inScope(account))) await this.o.post(got.events);
+        return;
+      }
       if ((await docs?.sync([], true)) === false) return;
+      this.pendingToken.delete(account);
       return this.o.state.setDriveToken(account, start);
     }
+    const got = await this.changes(ws, account, saved);
+    if ("rejected" in got) return this.rebaseline(ws, account, docs, got.rejected);
+    const { events, files, next } = got;
     if (events.length && this.o.inScope && !this.o.inScope(account)) return void (await docs?.sync(files, false)); // the token stays: the same changes are read again once the scope has the account
     if (events.length) await this.o.post(events);
     // The warehouse sink reports `false` when it wrote nothing (it is unreachable): the page is not lost, so its token stays and
     // the next poll reads the same page again (the events are the same ids, which the outbox and the kernel deduplicate).
     if ((await docs?.sync(files, false)) === false) return;
     if (next) this.o.state.setDriveToken(account, next);
+    this.pendingToken.delete(account); // a landed page needs no held position
     // A normal pass row per successful poll (after the events, the warehouse and the token all landed): the source's health stays
     // fresh, and any gap marker (a rejected token) is cleared by the first pass after it.
     await this.o.pass("drive_feed", account);

@@ -112,7 +112,7 @@ it("keeps the Drive token when the warehouse sink wrote nothing, so the same cha
 });
 
 it("keeps the warehouse's saved legacy cursor when it cannot be read, instead of pinning the feed to Drive's current token", async () => {
-  const { feed, state, started } = setup({ "me@x.com": { legacy: { changes: [{ fileId: "a", file: file("a", "Doc") }], newStartPageToken: "t1" } } });
+  const { feed, state, started } = setup({ "me@x.com": { t0: { changes: [{ fileId: "a", file: file("a", "Doc") }], newStartPageToken: "t1" }, legacy: { changes: [{ fileId: "a", file: file("a", "Doc") }], newStartPageToken: "t1" } } });
   let reachable = false;
   (feed as unknown as { o: { docs: unknown } }).o.docs = () => ({
     sync: async () => reachable,
@@ -125,10 +125,10 @@ it("keeps the warehouse's saved legacy cursor when it cannot be read, instead of
   expect(started).toHaveLength(1); // held, not re-taken
   reachable = true;
   await feed.poll();
-  expect(state.driveToken("me@x.com")).toBe("t1"); // the legacy token is still the reader's position, then the page advances
+  expect(state.driveToken("me@x.com")).toBe("t1"); // the legacy page is read once the warehouse answers, then the position advances
 });
 
-it("holds the first Drive position across a failed baseline, so an event made in between is not lost", async () => {
+it("holds the first Drive position across a failed baseline, reads and posts its events anyway, and saves it only once the baseline lands", async () => {
   const { feed, state, posted } = setup({ "me@x.com": { t0: { changes: [{ fileId: "a", file: file("a", "Meet transcript") }], newStartPageToken: "t1" } } });
   let up = false, starts = 0;
   (feed as unknown as { o: { docs: unknown } }).o.docs = () => ({ sync: async () => up, cursor: async () => (up ? null : undefined) });
@@ -138,11 +138,49 @@ it("holds the first Drive position across a failed baseline, so an event made in
   await feed.poll();
   await feed.poll();
   expect([state.driveToken("me@x.com"), starts]).toEqual([undefined, 1]); // held, never saved or re-taken
+  expect(posted.map((e) => e.text)).toEqual(["Meet transcript", "Meet transcript"]); // a warehouse that is down does not stop primary events; the same ids are deduplicated downstream
   up = true;
   await feed.poll();
   expect(state.driveToken("me@x.com")).toBe("t0"); // the first position, saved only once the baseline landed
   await feed.poll();
-  expect(posted.map((e) => e.text)).toEqual(["Meet transcript"]); // the transcript is an event, not baseline history
+  expect(state.driveToken("me@x.com")).toBe("t1");
+});
+
+it("writes no baseline and saves no position while the legacy cursor cannot be read, so the edit made in between stays a feed event", async () => {
+  const { feed, state, posted } = setup({ "me@x.com": { legacy: { changes: [{ fileId: "a", file: file("a", "Meet transcript") }], newStartPageToken: "t1" }, t0: { changes: [{ fileId: "a", file: file("a", "Meet transcript") }], newStartPageToken: "t1" } } });
+  let cursorDown = true, syncUp = false;
+  const baselines: boolean[] = [];
+  (feed as unknown as { o: { docs: unknown } }).o.docs = () => ({
+    sync: async (_f: DriveFile[], re: boolean) => (baselines.push(re), re ? syncUp : true),
+    cursor: async () => (cursorDown ? undefined : "legacy"),
+  });
+  await feed.poll();
+  syncUp = true; // the shared store recovers before the cursor read does: a baseline now would fold the edit into history
+  await feed.poll();
+  expect(baselines).toEqual([]); // no sync at all while the legacy position is unknown: nothing may be written before it
+  expect(posted.map((e) => e.id)).toEqual(["drive:me@x.com:a:7", "drive:me@x.com:a:7"]); // read from the held position, as the same ids
+  expect(state.driveToken("me@x.com")).toBeUndefined();
+  cursorDown = false;
+  await feed.poll();
+  expect(baselines).toEqual([false]); // the legacy page is replayed as changes, never folded into a baseline
+  expect(state.driveToken("me@x.com")).toBe("t1"); // the replayed page advances the position
+});
+
+it("keeps the first replacement Drive token across re-baseline retries, so a change made during the outage is still listed", async () => {
+  const { feed, state } = setup({ "me@x.com": { t0: { changes: [{ fileId: "a", file: file("a", "Meet transcript") }], newStartPageToken: "t1" } } });
+  let up = false, starts = 0;
+  (feed as unknown as { o: { docs: unknown } }).o.docs = () => ({ sync: async () => up, cursor: async () => null });
+  const drive = (feed as unknown as { o: { drive: () => { startPageToken: (a?: string) => Promise<string> } } }).o.drive();
+  const take = drive.startPageToken;
+  drive.startPageToken = async (a?: string) => (starts++, take(a));
+  state.setDriveToken("me@x.com", "stale"); // Drive rejects it, and the replacement ("t0") cannot land yet
+  await feed.poll();
+  await feed.poll();
+  expect([state.driveToken("me@x.com"), starts]).toEqual(["stale", 1]); // the replacement is held, not re-taken (a newer one would skip the transcript)
+  up = true;
+  await feed.poll(); // the re-baseline lands and the first replacement is saved
+  expect(state.driveToken("me@x.com")).toBe("t0");
+  await feed.poll();
   expect(state.driveToken("me@x.com")).toBe("t1");
 });
 
