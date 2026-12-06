@@ -107,6 +107,17 @@ type ModelsOptions = {
 class IdleCut extends Error {}
 
 const UNCONNECTED = new Set(["ConnectionRefused", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "FailedToOpenSocket"]);
+// Only an explicit error answer to a request the gateway would not take (a 4xx other than a timeout, with no generation)
+// proves the embedding was never processed; a 5xx or a bare answer may follow work the vendor bills.
+const ErrorAnswer = z.object({ error: z.object({ message: z.string() }) });
+const refusedUnsent = (res: Response, text: string): boolean => {
+  if (res.status < 400 || res.status > 499 || res.status === 408 || GENERATION.test(res.headers.get("x-generation-id") ?? "") || envelopeId(text)) return false;
+  try {
+    return ErrorAnswer.safeParse(JSON.parse(text)).success;
+  } catch {
+    return false;
+  }
+};
 const unconnected = (e: unknown) => e instanceof Error && "code" in e && typeof e.code === "string" && UNCONNECTED.has(e.code);
 
 export function createModels(o: ModelsOptions): Models {
@@ -235,7 +246,7 @@ export function createModels(o: ModelsOptions): Models {
         if (!res.ok) {
           const text = await res.text().catch(() => "");
           const c = p.classify(res.status, text);
-          throw new ModelError(c.kind, c.message, c.resetAt, !GENERATION.test(res.headers.get("x-generation-id") ?? "") && !envelopeId(text));
+          throw new ModelError(c.kind, c.message, c.resetAt, refusedUnsent(res, text));
         }
         const body = Embedded.parse(await res.json());
         if (body.data.length !== texts.length) throw new ModelError("refused", "the embedding answer had the wrong number of vectors");

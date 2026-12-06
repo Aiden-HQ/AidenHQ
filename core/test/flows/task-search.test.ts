@@ -21,8 +21,10 @@ const vectorOf = (text: string) => {
 };
 function fakeEmbeddings() {
   const requests: { model: unknown; zdr: unknown; input: string[] }[] = [];
-  // `charged`: the vendor failed after starting (a generation id on its error); `bare`: an answer with no usage.
-  const state = { fail: false, charged: false, bare: false };
+  // `fail`: a server error with no generation id, which may have been processed; `refused`: OpenRouter's error answer to a
+  // request it would not take; `charged`: the vendor failed after starting (a generation id on its error); `bare`: an
+  // answer with no usage.
+  const state = { fail: false, refused: false, charged: false, bare: false };
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
@@ -32,6 +34,7 @@ function fakeEmbeddings() {
       const body = (await req.json()) as { model: unknown; input: string[]; provider?: { zdr?: unknown } };
       requests.push({ model: body.model, zdr: body.provider?.zdr, input: body.input });
       if (state.fail) return new Response(JSON.stringify({ error: { message: "down" } }), { status: 500 });
+      if (state.refused) return new Response(JSON.stringify({ error: { code: 400, message: "bad input" } }), { status: 400 });
       if (state.charged) return new Response(JSON.stringify({ error: { message: "lost" } }), { status: 502, headers: { "x-generation-id": "gen-lost" } });
       const data = body.input.map((t, index) => ({ index, embedding: vectorOf(t) }));
       if (state.bare) return Response.json({ model: body.model, data });
@@ -170,9 +173,14 @@ test("an unchanged text keeps its vector, and a status change asks for no new on
 test("an embedding whose cost is unknown keeps its estimate; one never sent costs nothing", async () => {
   const s = await setup();
   const spend = async (like: string) => (await w.q("select status, cost_usd::float as cost, reserved_usd::float as reserved from core.spend where effect_key like $1", [like]))[0];
-  s.fake.state.fail = true;
+  s.fake.state.refused = true;
   expect(await queryVector(w.core.store, s.ports, w.ws, "invoice", "unsent")).toBeNull();
   expect(await spend("embed:q:unsent")).toMatchObject({ status: "settled", cost: 0 });
+  s.fake.state.refused = false;
+  // A 5xx with no generation id may have been processed: its estimate stands.
+  s.fake.state.fail = true;
+  expect(await queryVector(w.core.store, s.ports, w.ws, "invoice", "ambiguous")).toBeNull();
+  expect(await spend("embed:q:ambiguous")).toMatchObject({ status: "reserved", cost: null });
   s.fake.state.fail = false;
   s.fake.state.charged = true;
   expect(await queryVector(w.core.store, s.ports, w.ws, "invoice", "charged")).toBeNull();
