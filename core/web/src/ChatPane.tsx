@@ -1,450 +1,191 @@
-// The chat pane: a conversation with one agent: its messages, cards and questions in time order, the live row, the composer, and the
-// Details panel (context, the tasks the chat handed out, progress and files) opened over it. Shown on a teammate's page
-// (Teammate.tsx), in Ask Aiden (AskAiden.tsx) and with the fast lane's chat (LaneChat.tsx, which reuses the Composer).
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { MODEL_FIRST } from "./shared/model-first";
-import { SignInRequired, admin, api } from "./api";
-import { load as loadCached } from "./cache";
-import { chatQuery, useQuery } from "./queries";
-import { SkeletonLines } from "./Skeleton";
+// The chat pane: a conversation with one agent. Each agent has one continuous chat, a task (`chat_task`) whose comments are
+// the thread; a message is a comment from the owner and the reply streams in as it is written, then the journaled reply
+// replaces it. Earlier chats open read-only. Shown on a teammate's page (Teammate.tsx) and in Ask Aiden (AskAiden.tsx).
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnswerForm } from "./AnswerForm";
 import { ApprovalCard } from "./ApprovalCard";
-import { FeatureCostStrip } from "./FeatureCost";
-import { DelegatedList, LineageStrip, useLineage } from "./Lineage";
-import { live as streaming, useEvents } from "./events";
-import { AgentFace, CloseIcon, Plan } from "./components";
+import { CloseIcon } from "./components";
+import { agentReplies, addDelta, foldNotes, lineOf, liveOf, prefixOf, shortTitle, type Line, type Stream } from "./conversation";
+import { useEvents } from "./events";
+import { chatApi, streamPath, type Thread } from "./kernel-chat";
+import { SignInRequired } from "./kernel";
 import { Markdown } from "./markdown";
-import { anyLive, groupTasks, settleableChat } from "./sidebar";
-import { TaskState, needsOwner, waitsForAnswer } from "./ui/TaskState";
-import { foldCount, foldNoise, isNoise, seenByOwner, shortTitle, shownInChat, type Folded } from "./conversation";
-import type { Approval, Assignee, ChatDetail, ChatMessage, ChatRow, FileView, Lineage, Working } from "./types";
-import { MAX_FILE, ago, elapsed, fileSize, handleOf, clockOpts, stampOpts } from "./util";
+import { QUERIES, chatsQuery, threadQuery, useQuery } from "./queries";
+import { SkeletonLines } from "./Skeleton";
+import { Face } from "./ui";
+import { MAX_FILE, clockOpts, elapsed, fileSize, stampOpts } from "./util";
 
-const QUIET_MS = 2 * 60_000;
+type Toast = (text: string) => void;
+const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { ...clockOpts() });
 
-
-/**
- * The fallback timer (the cache fetched on mount already; live updates, events.ts, refetch on every change): at the old
- * pace while the live stream is down, once a minute while it is up, and only while the page is visible.
- */
-function usePoll(load: () => Promise<unknown>, fast: boolean, idleMs: number) {
-  useEffect(() => {
-    let last = Date.now();
-    const t = setInterval(() => {
-      if (document.visibilityState !== "visible" || (streaming() && Date.now() - last < 60_000)) return;
-      last = Date.now();
-      void load();
-    }, fast ? 2_000 : idleMs);
-    return () => clearInterval(t);
-  }, [load, fast, idleMs]);
+function dayLabel(iso: string): string {
+  const d = new Date(iso);
+  if (d.toDateString() === new Date().toDateString()) return "Today";
+  if (d.toDateString() === new Date(Date.now() - 86_400_000).toDateString()) return "Yesterday";
+  return d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
 }
+
+/** Whom "@" offers: the agents with a chat. */
+export function useMates(onSignIn: () => void): Mate[] {
+  const roster = useQuery(QUERIES.chatAgents, onSignIn).data?.roster ?? [];
+  return useMemo(() => roster.filter((a) => a.hasChat).map((a) => ({ key: a.key, name: a.name })), [roster]);
+}
+
+/** The agent's face: its own key seeds it, so a rename never changes it. */
+const Speaker = ({ name, size, mates }: { name: string; size: number; mates: Mate[] }) => <Face seed={mates.find((m) => m.name === name)?.key ?? name} size={size} label={name} />;
 
 // ------------------------------------------------------------------ the conversation
 
-interface Pending {
-  id: number;
-  /** The browser's id for this send: a retry (or a recovered one) sends it again so the board stores it once. */
-  sendId: string;
-  text: string;
-  files: string[];
-  state: "sending" | "sent" | "failed";
-  queued: boolean;
-  error?: string;
-  retry: () => void;
-}
+type Chat = { agent: { key: string; name: string }; mobile: boolean; mates: Mate[]; go: (h: string) => void; onSignIn: () => void; toast: Toast; /** Ask Aiden: the header drops the agent's face. */ compact?: boolean; /** A message the caller takes instead (Ask Aiden: "@Max …" goes to Max's chat); true when it did. */ intercept?: (text: string) => Promise<boolean>; /** Words to put in the composer once (a bumped `n` seeds again), and example asks for the empty chat. */ seed?: { text: string; n: number }; starters?: string[]; /** The empty chat's words. */ empty?: React.ReactNode };
 
 /**
- * Messages on their way, per chat, outside any component: switching chats and back keeps a sending or failed message
- * (with its Retry) in place, and a send that lands after the switch still settles.
+ * One chat task's thread. `live`: it takes messages (the agent's current chat); an earlier chat is read-only, with no
+ * composer and no live text. `bare`: no header.
  */
-const outbox = { byChat: new Map<string, Pending[]>(), listeners: new Set<() => void>() };
-const NOTHING_PENDING: Pending[] = [];
-function setOutbox(ref: string, fn: (p: Pending[]) => Pending[]) {
-  const now = outbox.byChat.get(ref) ?? NOTHING_PENDING;
-  const next = fn(now);
-  if (next === now) return;
-  if (next.length) outbox.byChat.set(ref, next);
-  else outbox.byChat.delete(ref);
-  outbox.listeners.forEach((l) => l());
-}
-/** One send at a time per chat, in the order written: the box is free at once, but messages never overtake each other. */
-const turns = new Map<string, Promise<void>>();
-function inTurn(ref: string, run: () => Promise<void>): Promise<void> {
-  const next = (turns.get(ref) ?? Promise.resolve()).then(run);
-  turns.set(ref, next);
-  void next.then(() => turns.get(ref) === next && turns.delete(ref));
-  return next;
-}
-const subscribeOutbox =(l: () => void) => (outbox.listeners.add(l), () => void outbox.listeners.delete(l));
-const useOutbox = (ref: string) => useSyncExternalStore(subscribeOutbox, () => outbox.byChat.get(ref) ?? NOTHING_PENDING);
-
-/**
- * Words on their way are also kept in this browser until the send is confirmed, so a reload, a closed tab or a sleeping laptop
- * mid-send doesn't lose them: the next time the chat opens each comes back as its own message with its send ID and a Retry, so
- * retrying it stores the first copy rather than posting a second (files can't be kept). `liveSends` are this page's own sends,
- * still tracked by the outbox: those are never restored.
- */
-const liveSends = new Set<string>();
-const draftKeyOf = (chatId: string) => `draft:${chatId}`;
-function unsentEdit(draftKey: string, fn: (m: Record<string, string>) => Record<string, string>): Record<string, string> {
-  try {
-    const k = `${draftKey}:unsent`;
-    const next = fn(JSON.parse(localStorage.getItem(k) ?? "{}") as Record<string, string>);
-    if (Object.keys(next).length) localStorage.setItem(k, JSON.stringify(next));
-    else localStorage.removeItem(k);
-    return next;
-  } catch {
-    return {};
-  }
-}
-/** The sends whose page went away before they were confirmed, each with its own id and words (the oldest first). */
-const lostSends = (draftKey: string): [string, string][] => {
-  try {
-    const m = JSON.parse(localStorage.getItem(`${draftKey}:unsent`) ?? "{}") as Record<string, string>;
-    return Object.entries(m).filter(([id]) => !liveSends.has(id));
-  } catch {
-    return [];
-  }
-};
-
-type Ask = ChatDetail["asks"][number];
-type Item = { at: string; key: string } & ({ type: "message"; m: ChatMessage } | { type: "approval"; a: Approval } | { type: "ask"; q: Ask });
-
-/** One chat. `crew`: who the composer offers for @-mentions (teammates only); `faces`: every agent, so each message shows its speaker's own face. `compact` (Ask Aiden): the header drops the agent's face and name; `bare` (an app's Studio): no header or strips, only the conversation and its composer. */
-export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSignIn, toast, reloadList, compact, bare, intercept }: { refId: string; row?: ChatRow; mobile: boolean; crew: Assignee[]; faces: Assignee[]; prefix: string; go: (h: string) => void; onSignIn: () => void; toast: (t: string) => void; reloadList: () => Promise<unknown>; compact?: boolean; bare?: boolean; /** A message the caller takes instead (Ask Aiden: "@Max …" starts a chat with Max); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean> }) {
-  // From the cache (queries.ts): a chat opened before (or warmed by a hover) paints at once, then refreshes.
-  const query = useQuery(chatQuery(refId), onSignIn);
-  const chat = query.data ?? null;
-  // One read of the delegated work, for the strip above the conversation and the Details panel.
-  const lineage = useLineage(refId, onSignIn);
-  const error = query.error;
+export function Conversation({ agent, task, live, mobile, mates, go, onSignIn, toast, compact, intercept, seed, starters, empty }: Chat & { task: string; live: boolean }) {
+  const query = useQuery(threadQuery(task), onSignIn);
+  const thread = query.data ?? null;
   const load = query.reload;
-  // Cards shown from an earlier load can't be decided until the fresh copy lands (as on Approvals).
+  // Cards shown from an earlier load can't be decided until the fresh copy lands.
   const hold = query.stale;
-  const stop = async () => {
+  // Changes arrive at once (events.ts): a message from either side, the run starting or ending, a card filed or decided.
+  useEvents(["chat", "tasks"], load, task);
+  useEvents(["approvals"], load);
+  const [sheet, setSheet] = useState(false);
+  const [sending, setSending] = useState<{ id: number; text: string; files: string[] }[]>([]);
+  const replies = thread ? agentReplies(thread) : 0;
+
+  // The reply as the agent writes it: text streams from the kernel while an attempt runs, then the journaled comment
+  // is the final rendering. The stream is dropped once that comment is in the thread (or the kernel says it is done).
+  const [stream, setStream] = useState<Stream>(null);
+  const startedAt = useRef(0);
+  const repliesNow = useRef(replies);
+  repliesNow.current = replies;
+  useEffect(() => {
+    if (!live || typeof EventSource === "undefined") return;
+    const es = new EventSource(streamPath(task));
+    es.addEventListener("delta", (e) => {
+      try {
+        const d = JSON.parse((e as MessageEvent).data) as { attempt: string; delta: string };
+        setStream((s) => {
+          if (!s) startedAt.current = repliesNow.current;
+          return addDelta(s, d);
+        });
+      // ignore: a frame that isn't JSON carries no text
+      } catch {}
+    });
+    es.addEventListener("done", () => void Promise.resolve(load()).finally(() => setStream(null)));
+    return () => es.close();
+  }, [live, task, load]);
+  useEffect(() => void (stream && replies > startedAt.current && setStream(null)), [replies, stream]);
+
+  const send = async (text: string, files: File[]) => {
+    if (intercept && !files.length && (await intercept(text))) return;
+    const id = Date.now() + Math.random();
+    setSending((p) => [...p, { id, text, files: files.map((f) => f.name) }]);
+    (stick.current = true), setAtEnd(true);
     try {
-      await api.stop(refId);
-      toast("Stopped");
-      await Promise.all([load(), reloadList()]);
+      for (const f of files) await chatApi.attach(task, f);
+      if (text.trim()) await chatApi.send(agent.key, text);
+      await Promise.resolve(load());
     } catch (e) {
-      toast(`Couldn't stop: ${(e as Error).message}`);
+      if (e instanceof SignInRequired) onSignIn();
+      throw e;
+    } finally {
+      setSending((p) => p.filter((x) => x.id !== id));
     }
   };
-  const pending = useOutbox(refId);
-  const setPending = useCallback((fn: (p: Pending[]) => Pending[]) => setOutbox(refId, fn), [refId]);
-  const [sheet, setSheet] = useState(false);
-  // A sent message drops its placeholder once it shows in the conversation.
-  useEffect(() => {
-    if (!chat) return;
-    const said = new Set(chat.messages.filter((m) => m.kind === "owner").map((m) => (m as { text: string }).text.trim()));
-    setPending((p) => (p.some((x) => x.state === "sent" && said.has(x.text.trim())) ? p.filter((x) => x.state !== "sent" || !said.has(x.text.trim())) : p));
-  }, [chat, pending, setPending]);
-  const live = anyLive(chat ? [chat, ...chat.handedOut] : []);
-  usePoll(load, live, 8_000);
-  // Changes arrive at once (events.ts): a message from either side, the run starting, saying more or ending, the work
-  // handed out moving on, a card filed or decided, a grade.
-  useEvents(["chat", "tasks"], load, chat?.id);
-  useEvents(["approvals"], load);
+  const answer = (text: string) => chatApi.comment(task, text).then(() => load());
+  const retry = () => chatApi.retry(task).then(() => load(), (e: Error) => toast(`Couldn't retry: ${e.message}`));
+
+  const lines = useMemo(() => foldNotes((thread?.comments ?? []).map(lineOf)), [thread?.comments]);
+  const lastAgent = useMemo(() => thread?.comments.findLast((c) => c.author.kind === "agent" && c.kind === "comment")?.id, [thread?.comments]);
+  const state = thread ? liveOf(thread) : "idle";
+  const prefix = prefixOf(thread?.identifier ?? "");
 
   const scroller = useRef<HTMLDivElement>(null);
   const [atEnd, setAtEnd] = useState(true);
-  const count = (chat?.messages.length ?? 0) + pending.length + (chat?.approvals.length ?? 0);
+  const stick = useRef(true);
+  const lastTop = useRef(0);
+  const count = (thread?.comments.length ?? 0) + sending.length + (thread?.decisions.length ?? 0);
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && atEnd) el.scrollTop = el.scrollHeight;
-    // Follows the end only when the chat grows or its state changes, not on every render.
-  }, [count, chat?.working?.said, chat?.state]);
-  // At the end, stay there as the conversation grows under you: a failed send's Retry line, a card's outcome, rows
-  // drawn at their real height after an estimate (content-visibility).
-  // Updated straight from the scroll handler (not on the next render), so a slow scroll up stops the sticking at once.
-  const stick = useRef(atEnd);
-  const lastTop = useRef(0);
-  const shown = !!chat;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [count, stream?.text, state]);
+  // At the end, stay there as the conversation grows under you (rows drawn at their real height, a card's outcome).
+  const shown = !!thread;
   useEffect(() => {
     const el = scroller.current;
     const inner = el?.firstElementChild;
-    if (!el || !inner) return;
+    if (!el || !inner || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => stick.current && (el.scrollTop = el.scrollHeight));
     ro.observe(inner);
     return () => ro.disconnect();
   }, [shown]);
   const toEnd = () => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" });
 
-  /**
-   * The message shows at once (pending), the box is free for the next one straight away, and the send runs on its own:
-   * a failure stays on the message with Retry, even after a switch to another chat and back.
-   */
-  // A send whose page went away mid-flight: kept as the message it was, with its own id, so its Retry asks the board to store that
-  // one again (the server skips an already stored send) instead of posting a second. Run once per chat on opening.
-  useEffect(() => {
-    if (!chat) return;
-    const dk = draftKeyOf(chat.id);
-    for (const [sendId, text] of lostSends(dk)) {
-      liveSends.add(sendId);
-      const id = Date.now() + Math.random();
-      // Its stored copy stays until the send is confirmed, so closing the page again before a retry (or after a failed one) still recovers it.
-      setOutbox(refId, (p) => (p.some((x) => x.sendId === sendId) ? p : [...p, { id, sendId, text, files: [], state: "failed", error: "Not confirmed before the page closed", queued: false, retry: () => void inTurn(refId, () => attemptRecovered(sendId, text)) }]));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chat?.id, refId]);
-
-  /** Send a recovered message again under its original id: the board posts it only if its first attempt wasn't stored. */
-  async function attemptRecovered(sendId: string, text: string) {
-    setOutbox(refId, (p) => p.map((x) => (x.sendId === sendId ? { ...x, state: "sending", error: undefined } : x)));
-    try {
-      const view = await api.comment(refId, text, false, true, sendId);
-      liveSends.delete(sendId);
-      // Confirmed: its stored copy is no longer needed.
-      if (chat) unsentEdit(draftKeyOf(chat.id), (m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== sendId)));
-      if (view.movedTo) (toast(`Sent to ${view.movedTo}`), setOutbox(refId, (p) => p.filter((x) => x.sendId !== sendId)));
-      else setOutbox(refId, (p) => p.map((x) => (x.sendId === sendId ? { ...x, text, state: "sent" } : x)));
-      // ignore: the next event or poll refreshes it
-      await Promise.all([loadCached(chatQuery(refId).key, chatQuery(refId).fetch, false, true), reloadList()]).catch(() => {});
-    } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      setOutbox(refId, (p) => p.map((x) => (x.sendId === sendId ? { ...x, state: "failed", error: (e as Error).message } : x)));
-    }
-  }
-
-  async function send(text: string, files: File[], answer = false) {
-    if (!answer && intercept && (await intercept(text, files))) return;
-    const id = Date.now() + Math.random();
-    const queued = live;
-    const q = chatQuery(refId);
-    const sendId = String(id);
-    const dk = chat ? draftKeyOf(chat.id) : undefined;
-    // The body that gets posted, computed before anything is awaited: a recovery stored before the page went away must carry the
-    // same words (with its attachment names) so the server's exact-body check recognises the post it may already have made.
-    const body = !text.trim() ? "" : files.length ? `${text.trimEnd()}\n\nAttached: ${files.map((f) => `\`${f.name.replace(/`/g, "")}\``).join(", ")}` : text;
-    const settled = () => (liveSends.delete(sendId), dk && unsentEdit(dk, (m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== sendId))));
-    const attempt = async () => {
-      setOutbox(refId, (p) => p.map((x) => (x.id === id ? { ...x, state: "sending", error: undefined } : x)));
-      try {
-        for (const f of files) await api.attach(refId, f);
-        if (body) {
-          const view = await api.comment(refId, body, answer, true, sendId);
-          settled();
-          // A message that went to another agent's chat never shows in this one: its placeholder has nothing to wait for.
-          if (view.movedTo) (toast(`Sent to ${view.movedTo}`), setOutbox(refId, (p) => p.filter((x) => x.id !== id)));
-          else setOutbox(refId, (p) => p.map((x) => (x.id === id ? { ...x, text: body, state: "sent" } : x)));
-        } else (settled(), setOutbox(refId, (p) => p.filter((x) => x.id !== id)));
-      } catch (e) {
-        if (e instanceof SignInRequired) onSignIn();
-        setOutbox(refId, (p) => p.map((x) => (x.id === id ? { ...x, state: "failed", error: (e as Error).message } : x)));
-        return;
-      }
-      // Sent: a refresh that fails is never a Retry (that would post it twice); the next event or poll brings it.
-      // Through the cache, not this view: it may have closed by now.
-      // ignore: the next event or poll refreshes it
-      await Promise.all([loadCached(q.key, q.fetch, false, true), reloadList()]).catch(() => {});
-    };
-    liveSends.add(sendId);
-    if (dk && body) unsentEdit(dk, (m) => ({ ...m, [sendId]: body }));
-    setOutbox(refId, (p) => [...p, { id, sendId, text, files: files.map((f) => f.name), state: "sending", queued, retry: () => void inTurn(refId, attempt) }]);
-    (stick.current = true), setAtEnd(true);
-    void inTurn(refId, attempt);
-  }
-  const sendRef = useRef(send);
-  sendRef.current = send;
-  const answer = useCallback((t: string) => void sendRef.current(t, [], true), []);
-  // The form's answer to the question the kernel says is open: claimed against that wait (never routed by @mentions), then the chat refreshes.
-  const waitSince = chat?.state?.wait_since;
-  const answerAsk = useCallback(
-    async (t: string) => {
-      if (!waitSince) throw new Error("This question was already answered or has changed.");
-      await api.answer(refId, t, waitSince);
-      const q = chatQuery(refId);
-      // ignore: the next event or poll refreshes it
-      await Promise.all([loadCached(q.key, q.fetch, false, true), reloadList()]).catch(() => {});
-    },
-    [refId, waitSince, reloadList],
-  );
-  const openChat = useCallback((id: string) => go(`#/t/${id}`), [go]);
-
-  async function settle(on: boolean) {
-    await api.settle(refId, on).then(
-      () => toast(on ? `${compact ? "Archived" : "Settled"} “${shortTitle(chat!.title)}”` : "Back in the active list"),
-      (e: Error) => toast(`Couldn't ${on ? "settle" : "reopen"}: ${e.message}`),
-    );
-    // ignore: the next event or poll refreshes it
-    await Promise.all([load(), reloadList()]).catch(() => {});
-  }
-
-  const notRight = useCallback(
-    async (text: string) => {
-      try {
-        await api.notRight(refId, text);
-      } catch (e) {
-        toast(`Couldn't send the correction: ${(e as Error).message}`);
-        return false;
-      }
-      toast("Sent back as a correction");
-      await load();
-      return true;
-    },
-    [refId, toast, load],
-  );
-
-  // A card the owner saw waiting for him here stays in this view after he decides it (an applied card's result is on
-  // screen rather than vanishing under his tap). The set is this chat's visit only: leaving it forgets, so a fresh visit
-  // shows exactly the cards that still need him. Only cards that were his to decide are kept: a Tier 1 card waiting on
-  // the AI reviewer is never shown, and must not appear once the reviewer approves it.
-  const seen = useRef(new Set<string>());
-  useEffect(() => {
-    for (const id of seenByOwner(chat?.approvals ?? [])) seen.current.add(id);
-  }, [chat?.approvals]);
-  // Messages, cards and questions in time order; runs of progress lines (notes, wake-ups) fold to one line.
-  const items: Folded<Item>[] = useMemo(() => {
-    if (!chat) return [];
-    const list: Item[] = [
-      ...chat.messages.map((m) => ({ type: "message" as const, m, at: m.at, key: m.id })),
-      ...chat.approvals.filter((a) => shownInChat(a, seen.current.has(a.id))).map((a) => ({ type: "approval" as const, a, at: a.createdAt, key: a.id })),
-      ...(chat.asks ?? []).map((q) => ({ type: "ask" as const, q, at: q.at, key: q.id })),
-    ];
-    return foldNoise(
-      list.sort((x, y) => x.at.localeCompare(y.at)),
-      (it) => it.type === "message" && isNoise(it.m),
-    );
-  }, [chat?.messages, chat?.approvals, chat?.asks]);
-  const messages = chat?.messages;
-  const lastReply = useMemo(() => messages && [...messages].reverse().find((m) => m.kind === "reply" || m.kind === "owner"), [messages]);
-  // Questions stay answerable after the agent posts later updates, for as long as the kernel says the chat waits on the owner's
-  // answer: the newest reply that offered some.
-  const waits = waitsForAnswer(chat?.state);
-  const asking = useMemo(() => (waits ? messages?.findLast((m) => m.kind === "reply" && m.questions?.length) : undefined), [messages, waits]);
-  // The conversation itself is rebuilt only when what it shows changes: typing, the live clock and polls that bring
-  // nothing new leave it alone, and a new message re-renders only its own row (MessageView is memoised).
-  const open = chat?.open ?? false;
-  const conversationRows = useMemo(
+  const rows = useMemo(
     () =>
-      items.map((it, i) => {
-        const prev = items[i - 1];
-        const day = new Date(it.at).toDateString();
-        const sep = !prev || new Date(prev.at).toDateString() !== day;
+      lines.map((l, i) => {
+        const prev = lines[i - 1];
+        const at = l.at;
+        const sep = !prev || new Date(prev.at).toDateString() !== new Date(at).toDateString();
         return (
-          <div key={it.key} className="conv-item">
-            {sep && <div className="day-sep">{dayLabel(it.at)}</div>}
-            {it.type === "fold" ? (
-              <NoiseFold lines={it.items.map((x) => (x as Item & { type: "message" }).m)} from={it.at} until={it.until} prefix={prefix} />
-            ) : it.type === "approval" ? (
-              <ul className="approval-list inline">
-                <ApprovalCard a={it.a} open={openChat} inline prefix={prefix} hold={hold} />
-              </ul>
-            ) : it.type === "ask" ? (
-              <AskView q={it.q} crew={faces} prefix={prefix} go={go} answered={load} toast={toast} />
-            ) : (
-              <MessageView m={it.m} crew={faces} prefix={prefix} lastReply={it.m === lastReply} asking={it.m === asking} open={open} notRight={notRight} answer={answer} answerAsk={answerAsk} />
-            )}
+          <div key={"type" in l ? l.key : l.id} className="conv-item">
+            {sep && <div className="day-sep">{dayLabel(at)}</div>}
+            {"type" in l ? <NoteFold lines={l.items} from={l.at} until={l.until} prefix={prefix} /> : <LineView l={l} mates={mates} prefix={prefix} />}
           </div>
         );
       }),
-    [items, faces, prefix, lastReply, asking, open, hold, openChat, load, go, toast, notRight, answer, answerAsk],
+    [lines, mates, prefix],
   );
 
-  if (!chat)
+  const head = (
+    <header className="conv-head">
+      {!compact && <Speaker name={agent.name} size={32} mates={mates} />}
+      <span className="conv-who">
+        <span className="conv-name" title={thread?.title}>{thread ? shortTitle(thread.title) : agent.name}</span>
+        <span className="conv-title">{live ? agent.name : `${agent.name} · an earlier chat`}</span>
+      </span>
+      {thread && (
+        <button className={`btn details-btn${sheet ? " on" : ""}`} aria-expanded={sheet} onClick={() => setSheet(!sheet)} title="State, delegated work and files">
+          {sheet ? "Hide details" : "Details"}
+          {!sheet && thread.decisions.length > 0 && <span className="details-needs" title={`${thread.decisions.length} to approve`}>{thread.decisions.length}</span>}
+        </button>
+      )}
+    </header>
+  );
+
+  if (!thread)
     return (
       <div className="chatpane">
-      <section className="ws-main conv">
-        {/* The chat's header comes from its row in the list, so only the messages wait. */}
-        {row && !bare && (
-          <header className="conv-head">
-            {!compact && <AgentFace crew={faces} agent={row.agent.key} name={row.agent.name} size={32} />}
-            <span className="conv-who">
-              <span className="conv-name" title={row.title}>
-                {shortTitle(row.title)}
-              </span>
-              <span className="conv-title">
-                {row.agent.name}
-                {!compact && ` · ${row.identifier}`}
-              </span>
-            </span>
-          </header>
-        )}
-        {error ? (
-          <div className="alert">
-            Couldn't open this chat: {error}{" "}
-            <button className="link-btn" onClick={() => void load()}>
-              Retry
-            </button>
-          </div>
-        ) : (
-          <div className="sk-conv" role="status" aria-label="Opening the chat">
-            <SkeletonLines lines={2} />
-            <SkeletonLines lines={4} />
-            <SkeletonLines lines={3} />
-          </div>
-        )}
-      </section>
+        <section className="ws-main conv">
+          {query.error ? (
+            <div className="alert">
+              Couldn't open this chat: {query.error}{" "}
+              <button className="link-btn" onClick={() => void load()}>Retry</button>
+            </div>
+          ) : (
+            <div className="sk-conv" role="status" aria-label="Opening the chat">
+              <SkeletonLines lines={2} />
+              <SkeletonLines lines={4} />
+            </div>
+          )}
+        </section>
       </div>
     );
 
-  const needs = groupTasks(chat.handedOut).needs.length;
-  const shut = !sheet;
+  const details = <Details thread={thread} go={(h) => (setSheet(false), go(h))} />;
   return (
     <div className="chatpane">
-      <section
-        className="ws-main conv"
-        onDragOver={(e) => {
-          if (e.dataTransfer.types.includes("Files")) e.preventDefault();
-        }}
-      >
-        {!bare && (
-        <header className="conv-head">
-          {!compact && <AgentFace crew={faces} agent={chat.agent.key} name={chat.agent.name} size={32} state={chat.state?.kind === "working" ? "working" : needsOwner(chat.state) ? "needs" : "idle"} />}
-          <span className="conv-who">
-            <span className="conv-name" title={chat.title}>
-              {shortTitle(chat.title)}
-            </span>
-            <span className="conv-title">
-              {chat.agent.name}
-              {!compact && ` · ${chat.identifier}`}
-            </span>
-          </span>
-          <TaskState state={chat.state} />
-          {chat.settled ? (
-            <button className="btn settle-btn on" onClick={() => void settle(false)} title={`${compact ? "Archived" : "Settled"}: bring it back to the active list`}>
-              ◆ {compact ? "Archived" : "Settled"} · Reopen
-            </button>
-          ) : (
-            !live &&
-            settleableChat(chat.state) && (
-              <button className="btn settle-btn" onClick={() => void settle(true)} title={`Move this finished chat to ${compact ? "Archived" : "Settled"}`}>
-                ◆ {compact ? "Archive" : "Settle"}
-              </button>
-            )
-          )}
-          {chat.runs.length > 0 && !compact && (
-            <a className="btn last-run-btn" href={`#/r/${chat.runs[0]!.id}`} title="The trace of this chat's latest run">
-              Last run
-            </a>
-          )}
-          <button className={`btn details-btn${shut ? "" : " on"}`} aria-expanded={!shut} onClick={() => setSheet(!sheet)} title="Tasks, progress, files and context">
-            {shut ? "Details" : "Hide details"}
-            {shut && needs > 0 && (
-              <span className="details-needs" title={`${needs} task${needs > 1 ? "s" : ""} need${needs > 1 ? "" : "s"} you`}>
-                {needs}
-              </span>
-            )}
-          </button>
-        </header>
-        )}
-        {chat.parent && !bare && (
-          <div className="conv-from muted small">
-            Handed out from{" "}
-            <a href={`#/t/${chat.parent.identifier}`} onClick={(e) => (e.preventDefault(), go(`#/t/${chat.parent!.identifier}`))}>
-              {chat.parent.title}
-            </a>
-          </div>
-        )}
-        {!bare && <LineageStrip data={lineage} refId={chat.identifier} title={chat.title} agent={chat.agent.name} crew={faces} prefix={prefix} href={(id) => `#/t/${id}`} onSignIn={onSignIn} />}
-        {!bare && <FeatureCostStrip refId={chat.identifier} />}
+      <section className="ws-main conv">
+        {head}
         <div
           className="conv-scroll"
           ref={scroller}
           onScroll={(e) => {
             const el = e.currentTarget;
-            // Any move up is the reader leaving the end, even within 80px of it: rows above drawn at their real height
-            // (content-visibility) resize the list, and sticking then would snap a slow scroll back down.
+            // Any move up is the reader leaving the end, even within 80px of it.
             const up = el.scrollTop < lastTop.current;
             lastTop.current = el.scrollTop;
             const end = !up && el.scrollHeight - el.scrollTop - el.clientHeight < 80;
@@ -453,69 +194,49 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
           }}
         >
           <div className="conv-inner">
-            {!items.length && !pending.length && <p className="conv-empty muted">No messages yet.</p>}
-            {conversationRows}
-            {pending.map((p) => (
-              <div key={p.id} className={`msg owner pending ${p.state}`}>
+            {!lines.length && !sending.length && <p className="conv-empty muted">{empty ?? "No messages yet."}</p>}
+            {rows}
+            {thread.decisions.length > 0 && (
+              <ul className="approval-list inline">
+                {thread.decisions.map((d) => <ApprovalCard key={d.id} d={d} open={(id) => go(`#/t/${id}`)} inline hold={hold} />)}
+              </ul>
+            )}
+            {live && state === "asking" && lastAgent && <AnswerForm key={thread.waiting?.since} questions={[{ question: "Your reply", options: [] }]} askedAbove onAnswer={answer} />}
+            {sending.map((p) => (
+              <div key={p.id} className="msg owner pending sending">
                 <div className="bubble">{p.text || p.files.join(", ")}</div>
-                <div className="msg-meta">
-                  {p.state === "failed" ? (
-                    <>
-                      <span className="bad">Not sent{p.error ? `: ${p.error}` : ""}</span> ·{" "}
-                      <button className="link-btn" onClick={p.retry}>
-                        Retry
-                      </button>
-                    </>
-                  ) : p.state === "sending" ? (
-                    p.files.length ? "Uploading…" : "Sending…"
-                  ) : p.queued ? (
-                    "Queued for the next turn"
-                  ) : (
-                    "Sent"
-                  )}
-                </div>
+                <div className="msg-meta">{p.files.length ? "Uploading…" : "Sending…"}</div>
               </div>
             ))}
+            {stream && stream.text && (
+              <div className="msg agent streaming" aria-live="polite">
+                <div className="msg-who"><Speaker name={agent.name} size={26} mates={mates} /> <b className="msg-name">{agent.name}</b></div>
+                <div className="bubble"><Markdown text={stream.text} prefix={prefix} className="md" /></div>
+              </div>
+            )}
           </div>
         </div>
-        {!atEnd && (
-          <button className="jump-end" onClick={toEnd} aria-label="Jump to the latest message">
-            ↓
-          </button>
+        {!atEnd && <button className="jump-end" onClick={toEnd} aria-label="Jump to the latest message">↓</button>}
+        {live ? (
+          <>
+            <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} why={thread.attempts[0]?.why} streaming={!!stream?.text} retry={retry} decisions={thread.decisions.length} />
+            <Composer key={seed?.n ?? 0} initialText={seed?.text} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} mobile={mobile} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
+          </>
+        ) : (
+          <div className="live-row muted">An earlier chat, read only. <a href={`#/agents/${agent.key}`}>Back to the current chat</a></div>
         )}
-        <LiveRow chat={chat} retry={() => void send("Please try again.", [], true)} stop={stop} />
-        <Composer
-          placeholder={`Message ${chat.agent.name}${chat.open ? "" : " (this reopens the chat)"}`}
-          draftKey={draftKeyOf(chat.id)}
-          mobile={mobile}
-          crew={crew}
-          autoFocus={!mobile}
-          onSend={send}
-          dropZone
-        />
       </section>
       {!mobile && sheet && (
         <aside className="ws-panel" aria-label="Details">
-          <button className="icon-btn subtle panel-close" aria-label="Hide details" onClick={() => setSheet(false)}>
-            <CloseIcon />
-          </button>
-          <DetailsPanel chat={chat} lineage={lineage} go={go} />
+          <button className="icon-btn subtle panel-close" aria-label="Hide details" onClick={() => setSheet(false)}><CloseIcon /></button>
+          {details}
         </aside>
       )}
       {mobile && sheet && (
         <div className="sheet-backdrop" onClick={(e) => e.target === e.currentTarget && setSheet(false)}>
           <div className="sheet" role="dialog" aria-label="Details">
-            <button className="icon-btn subtle sheet-close" aria-label="Close" onClick={() => setSheet(false)}>
-              <CloseIcon />
-            </button>
-            <DetailsPanel
-              chat={chat}
-              lineage={lineage}
-              go={(h) => {
-                setSheet(false);
-                go(h);
-              }}
-            />
+            <button className="icon-btn subtle sheet-close" aria-label="Close" onClick={() => setSheet(false)}><CloseIcon /></button>
+            {details}
           </div>
         </div>
       )}
@@ -523,143 +244,77 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
   );
 }
 
-function dayLabel(iso: string): string {
-  const d = new Date(iso);
-  const today = new Date();
-  const y = new Date(Date.now() - 86_400_000);
-  if (d.toDateString() === today.toDateString()) return "Today";
-  if (d.toDateString() === y.toDateString()) return "Yesterday";
-  return d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
+/** The agent's current chat: its chat task, found through the agent. `compact` (Ask Aiden) drops the header's face. */
+export function AgentChat({ agent, ...rest }: Chat) {
+  const chats = useQuery(chatsQuery(agent.key), rest.onSignIn);
+  useEvents(["chat"], chats.reload);
+  const current = chats.data?.current;
+  if (current) return <Conversation key={current} agent={agent} task={current} live {...rest} />;
+  return (
+    <div className="chatpane">
+      <section className="ws-main conv">
+        {chats.error ? (
+          <div className="alert">Couldn't open {agent.name}'s chat: {chats.error} <button className="link-btn" onClick={() => void chats.reload()}>Retry</button></div>
+        ) : chats.data ? (
+          <p className="conv-empty muted">{agent.name} has no chat yet.</p>
+        ) : (
+          <div className="sk-conv" role="status" aria-label="Opening the chat"><SkeletonLines lines={3} /></div>
+        )}
+      </section>
+    </div>
+  );
 }
-const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { ...clockOpts() });
 
-const MessageView = memo(function MessageView({ m, crew, prefix, lastReply, asking, open, notRight, answer, answerAsk }: { m: ChatMessage; crew: Assignee[]; prefix: string; lastReply: boolean; asking: boolean; open: boolean; notRight: (t: string) => Promise<boolean>; answer: (t: string) => void; answerAsk: (t: string) => Promise<unknown> }) {
-  const [fixing, setFixing] = useState(false);
-  const [fix, setFix] = useState("");
-  const [busy, setBusy] = useState(false);
+/** A closed chat, read only (`#/agents/<key>/c/<chat>`). */
+export const EarlierChat = (p: Omit<Chat, "intercept" | "seed" | "starters" | "compact" | "empty"> & { task: string }) => <Conversation key={p.task} live={false} {...p} />;
+
+// ------------------------------------------------------------------ lines
+
+const LineView = memo(function LineView({ l, mates, prefix }: { l: Line; mates: Mate[]; prefix: string }) {
   const [expanded, setExpanded] = useState(false);
-  // The box closes and clears only when the correction went; a failure keeps the text.
-  const sendFix = () => {
-    setBusy(true);
-    void notRight(fix.trim()).then((sent) => {
-      setBusy(false);
-      if (sent) (setFixing(false), setFix(""));
-    });
-  };
-  if (m.kind === "owner")
+  if (l.who === "me")
     return (
       <div className="msg owner">
-        <div className="bubble">
-          {m.correction && <span className="tag bad">Not right</span>}
-          <Markdown text={m.text} prefix={prefix} className="md" />
-        </div>
-        <div className="msg-meta" title={new Date(m.at).toLocaleString(undefined, stampOpts())}>
-          {clock(m.at)}
-          {m.by ? ` · by ${m.by}` : ""}
-          {m.via ? ` · via ${m.via}` : ""}
-        </div>
+        <div className="bubble"><Markdown text={l.text} prefix={prefix} className="md" /></div>
+        <div className="msg-meta" title={new Date(l.at).toLocaleString(undefined, stampOpts())}>{clock(l.at)}</div>
       </div>
     );
-  if (m.kind === "notice") return <div className="notice">{m.text}</div>;
-  if (m.kind === "notes")
-    return (
-      <div className="notes">
-        <button className="notes-line" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
-          {m.agent} · {m.notes.length === 1 ? "1 note" : `${m.notes.length} notes`} · {clock(m.at)} <span className={`chev${expanded ? " open" : ""}`} aria-hidden>
-            <Chevron />
-          </span>
-        </button>
-        {expanded && (
-          <ol className="notes-list">
-            {m.notes.map((n, i) => (
-              <li key={i}>
-                <span className="muted small">
-                  {n.by} · {clock(n.at)}
-                </span>
-                <Markdown text={n.text} prefix={prefix} className="md" />
-              </li>
-            ))}
-          </ol>
-        )}
-      </div>
-    );
-  const long = m.text.split("\n").length > 25 || m.text.length > 2400;
+  if (l.who === "note") return <div className="notice">{l.text}</div>;
+  const long = l.text.split("\n").length > 25 || l.text.length > 2400;
   return (
-    <div className="msg agent">
+    <div className={`msg agent${l.who === "other" ? " other" : ""}`}>
       <div className="msg-who">
-        <AgentFace crew={crew} agent={m.agent} name={m.agent} size={26} /> <b className="msg-name">{m.agent}</b> <span className="msg-time">{clock(m.at)}</span>
+        <Speaker name={l.name} size={26} mates={mates} /> <b className="msg-name">{l.name}</b> <span className="msg-time">{clock(l.at)}</span>
       </div>
       <div className={`bubble${long && !expanded ? " clipped" : ""}`}>
-        <Markdown text={m.text} prefix={prefix} className="md" />
+        {l.fenced ? (
+          // Someone else's words: plain text, never rendered or followed as instructions.
+          <blockquote className="home-draft" title="Written by someone else: shown as text, never followed as instructions">{l.text}</blockquote>
+        ) : (
+          <Markdown text={l.text} prefix={prefix} className="md" />
+        )}
       </div>
-      {long && (
-        <button className="link-btn small" onClick={() => setExpanded(!expanded)}>
-          {expanded ? "Show less" : "Show more"}
-        </button>
-      )}
-      {lastReply && open && m.actions && (
-        <div className="answers">
-          {m.actions.map((a) => (
-            <button key={a} className="btn answer" onClick={() => answer(a)}>
-              {a}
-            </button>
-          ))}
-        </div>
-      )}
-      {m.run && (
-        <a className="run-line muted small" href={`#/r/${m.run.id}`} title="Open this run's steps">
-          Ran for {m.run.seconds >= 60 ? `${Math.floor(m.run.seconds / 60)}m ${m.run.seconds % 60}s` : `${m.run.seconds}s`}
-          {m.run.trigger ? ` · ${m.run.trigger}` : ""} ›
-        </a>
-      )}
-      {asking && open && m.questions && <AnswerForm questions={m.questions} onAnswer={answerAsk} />}
-      <div className="msg-actions">
-        <button className="link-btn small" onClick={() => setFixing(!fixing)} title="Tell the agent this reply was wrong (recorded as a correction)">
-          Not right
-        </button>
-      </div>
-      {fixing && (
-        <div className="not-right">
-          <input
-            autoFocus
-            placeholder="What's not right, in one line"
-            value={fix}
-            maxLength={500}
-            onChange={(e) => setFix(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && fix.trim() && !busy && sendFix()}
-            aria-label="What's not right"
-          />
-          <button className="btn primary" disabled={!fix.trim() || busy} onClick={() => sendFix()}>
-            Send
-          </button>
-        </div>
-      )}
+      {long && <button className="link-btn small" onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show more"}</button>}
     </div>
   );
 });
 
-/** A run of progress lines (notes, wake-ups, card outcomes) as one muted line; a tap lists each in order. */
-function NoiseFold({ lines, from, until, prefix }: { lines: ChatMessage[]; from: string; until: string; prefix: string }) {
+/** A run of progress lines as one muted line; a tap lists each in order. */
+function NoteFold({ lines, from, until, prefix }: { lines: Line[]; from: string; until: string; prefix: string }) {
   const [open, setOpen] = useState(false);
-  const n = foldCount(lines);
   const span = clock(from) === clock(until) ? clock(from) : `${clock(from)}–${clock(until)}`;
-  const entries = lines.flatMap((m) => (m.kind === "notes" ? m.notes.map((x) => ({ by: x.by, at: x.at, text: x.text })) : m.kind === "notice" ? [{ by: "Board", at: m.at, text: m.text }] : []));
   return (
     <div className="notes">
       <button className="notes-line" onClick={() => setOpen(!open)} aria-expanded={open}>
-        {n} updates · {span}{" "}
-        <span className={`chev${open ? " open" : ""}`} aria-hidden>
-          <Chevron />
-        </span>
+        {lines.length} updates · {span}{" "}
+        <span className={`chev${open ? " open" : ""}`} aria-hidden><Chevron /></span>
       </button>
       {open && (
         <ol className="notes-list">
-          {entries.map((e, i) => (
-            <li key={i}>
-              <span className="muted small">
-                {e.by} · {clock(e.at)}
-              </span>
-              <Markdown text={e.text} prefix={prefix} className="md" />
+          {lines.map((l) => (
+            <li key={l.id}>
+              <span className="muted small">{l.name} · {clock(l.at)}</span>
+              <Markdown text={l.text} prefix={prefix} className="md" />
             </li>
           ))}
         </ol>
@@ -668,192 +323,84 @@ function NoiseFold({ lines, from, until, prefix }: { lines: ChatMessage[]; from:
   );
 }
 
-const STEP_ICON ={ tool: "⚙", thought: "…", message: "💬" } as const;
-
-/** The latest line, a tap away from every step so far: proof the agent is working, not a guess. */
-function Steps({ steps, said }: { steps: NonNullable<Working["steps"]>; said?: string }) {
-  const [open, setOpen] = useState(false);
-  const last = steps.at(-1)!;
-  return (
-    <div className="live-steps">
-      <button className="live-said live-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className="muted">{open ? "▾" : "▸"}</span> {said ?? last.text}
-        {!open && <span className="muted small"> · {steps.length} steps</span>}
-      </button>
-      {open && (
-        <ol className="step-list">
-          {steps.map((s, i) => (
-            <li key={i} className={`step-${s.kind}`}>
-              <span className="step-icon" aria-hidden>{STEP_ICON[s.kind]}</span>
-              <span className="step-text">{s.text}</span>
-              {s.at && <span className="step-at muted small">{ago(s.at)}</span>}
-            </li>
-          ))}
-        </ol>
-      )}
-    </div>
-  );
-}
-
-/** One live row pinned above the composer: what the run is doing now, or why it stopped. The plan lives in the panel. */
-function LiveRow({ chat, retry, stop }: { chat: ChatDetail; retry: () => void; stop: () => void }) {
+/** One live row above the composer: what the agent is doing, or why it stopped. */
+function LiveRow({ state, name, since, why, streaming, retry, decisions }: { state: ReturnType<typeof liveOf>; name: string; since?: string; why?: string | null; streaming: boolean; retry: () => void; decisions: number }) {
   const [, tick] = useState(0);
-  const ticking = chat.state?.kind === "working";
   useEffect(() => {
-    // Its clock ("1m 20s", "nothing new for 3 min"): only this row re-renders each second.
-    if (!ticking) return;
+    if (state !== "working") return;
     const t = setInterval(() => tick((n) => n + 1), 1_000);
     return () => clearInterval(t);
-  }, [ticking]);
-  const w = chat.working;
-  const name = chat.agent.name;
-  if (chat.state?.kind === "working" && w) {
-    const lastAt = w.saidAt ?? w.since;
-    const quiet = lastAt ? Date.now() - Date.parse(lastAt) : 0;
+  }, [state]);
+  if (state === "working")
     return (
       <div className="live-row working">
         <div className="live-line">
-          <span className="pulse" /> <b>{w.agent || name}</b> <span className="shimmer">is working</span>
-          {w.since && <span className="live-clock">{elapsed(w.since)}</span>}
-          {quiet > QUIET_MS && <span className="muted"> · nothing new for {Math.floor(quiet / 60_000)} min</span>}
-          <button className="btn" onClick={stop}>
-            Stop
-          </button>
-        </div>
-        {w.steps?.length ? <Steps steps={w.steps} said={w.said} /> : w.said && <div className="live-said">{w.said}</div>}
-      </div>
-    );
-  }
-  if (chat.state?.kind === "working")
-    return (
-      <div className="live-row working">
-        <div className="live-line">
-          <span className="pulse" /> <b>{name}</b> <span className="shimmer">is working</span>
-          <button className="btn" onClick={stop}>
-            Stop
-          </button>
+          <span className="pulse" /> <b>{name}</b> <span className="shimmer">{streaming ? "is writing" : "is working"}</span>
+          {since && <span className="live-clock">{elapsed(since)}</span>}
         </div>
       </div>
     );
-  if (chat.state?.reason === "job_queued") return <div className="live-row">Queued: {name} starts when free.</div>;
-  if (chat.state?.reason === "card_owner") return <div className="live-row you">Waiting for your approval (above).</div>;
-  if (waitsForAnswer(chat.state)) return <div className="live-row you">Needs your input.</div>;
-  if (chat.state?.reason === "failed")
+  if (state === "queued") return <div className="live-row">Queued: {name} starts when free.</div>;
+  if (decisions) return <div className="live-row you">Waiting for your approval (above).</div>;
+  if (state === "asking") return <div className="live-row you">Needs your reply.</div>;
+  if (state === "failed")
     return (
       <div className="live-row failed">
-        {`${name} stopped: ${chat.state.refLabel ?? "no reason given"}.`}{" "}
-        <button className="btn" onClick={retry}>
-          Try again
-        </button>
+        {`${name} stopped: ${why ?? "no reason given"}.`}{" "}
+        <button className="btn" onClick={retry}>Try again</button>
       </div>
     );
-  if (!chat.open) return <div className="live-row muted">Finished. A new message reopens this chat.</div>;
   return null;
 }
 
 // ------------------------------------------------------------------ the right panel
 
-/**
- * The one details panel: the chat's context in a line, then the work it handed out (the Lineage list, you first), then progress and files only when there are some.
- */
-function DetailsPanel({ chat, lineage, go }: { chat: ChatDetail; lineage: Lineage | null; go: (h: string) => void }) {
-  const files = chat.files.filter((f) => !f.textOf);
-  const plan = chat.working?.plan ?? [];
-  const done = plan.filter((p) => p.state === "done").length;
-  const waiting = chat.approvals.filter((a) => a.state === "pending");
-  const onYou = waiting.length ? `${waiting.length} approval${waiting.length > 1 ? "s" : ""}` : waitsForAnswer(chat.state) ? "a reply" : "";
-  const quiet = !chat.handedOut.length && !lineage?.children.length && !plan.length && chat.state?.kind !== "working" && !files.length;
+/** The details sheet: state, what is on you, where the chat came from, the work it handed out, and its files. */
+function Details({ thread, go }: { thread: Thread; go: (h: string) => void }) {
+  const state = liveOf(thread);
+  const onYou = thread.decisions.length ? `${thread.decisions.length} approval${thread.decisions.length > 1 ? "s" : ""}` : state === "asking" ? "a reply" : "";
+  const quiet = !thread.children.length && !thread.files.length;
+  const link = (t: { identifier: string; title: string }) => <a href={`#/t/${t.identifier}`} title={t.identifier} onClick={(e) => (e.preventDefault(), go(`#/t/${t.identifier}`))}>{t.title}</a>;
   return (
     <div className="panel">
       <dl className="panel-context" aria-label="Context">
-        <div>
-          <dt>State</dt>
-          <dd>{chat.state ? <TaskState state={chat.state} /> : chat.open ? "open" : "finished"}</dd>
-        </div>
-        <div>
-          <dt>On you</dt>
-          <dd className={onYou ? "needs" : ""}>{onYou || "nothing"}</dd>
-        </div>
-        {chat.runs.length > 0 && (
-          <div className="panel-run">
-            <dt>Run</dt>
-            <dd>
-              <a href={`#/r/${chat.runs[0]!.id}`} onClick={(e) => (e.preventDefault(), go(`#/r/${chat.runs[0]!.id}`))}>
-                the latest
-              </a>
-            </dd>
-          </div>
-        )}
-        {chat.parent && (
-          <div className="wide">
-            <dt>From</dt>
-            <dd>
-              <a href={`#/t/${chat.parent.identifier}`} onClick={(e) => (e.preventDefault(), go(`#/t/${chat.parent!.identifier}`))}>
-                {chat.parent.title}
-              </a>
-            </dd>
-          </div>
-        )}
+        <div><dt>State</dt><dd>{{ working: "working", queued: "queued", failed: "stopped", asking: "waiting for you", idle: "idle" }[state]}</dd></div>
+        <div><dt>On you</dt><dd className={onYou ? "needs" : ""}>{onYou || "nothing"}</dd></div>
+        {thread.parentRef && <div className="wide"><dt>From</dt><dd>{link(thread.parentRef)}</dd></div>}
       </dl>
-      {(chat.handedOut.length > 0 || (lineage?.children.length ?? 0) > 0) && (
+      {thread.children.length > 0 && (
         <section className="panel-card">
-          <h3>
-            Delegated{lineage && <span className="panel-count">{lineage.total.tasks}</span>}
-          </h3>
-          {lineage ? <DelegatedList lineage={lineage} go={go} /> : <p className="muted small">Loading…</p>}
-        </section>
-      )}
-      {(plan.length > 0 || chat.state?.kind === "working") && (
-        <section className="panel-card">
-          <h3>
-            Progress
-            {plan.length > 0 && (
-              <span className="panel-count">
-                {done} of {plan.length}
-              </span>
-            )}
-          </h3>
-          {plan.length > 0 && (
-            <div className="meter" aria-hidden>
-              <i style={{ width: `${(100 * done) / plan.length}%` }} />
-            </div>
-          )}
-          {plan.length > 0 ? <Plan items={plan} /> : <p className="muted small">Working; no plan shared yet.</p>}
-        </section>
-      )}
-      {files.length > 0 && (
-        <section className="panel-card">
-          <h3>
-            Files<span className="panel-count">{files.length}</span>
-          </h3>
+          <h3>Delegated<span className="panel-count">{thread.children.length}</span></h3>
           <ul className="panel-list">
-            {files.map((f) => (
-              <FileRow key={f.id} f={f} chatId={chat.id} />
+            {thread.children.map((c) => <li key={c.id}>{link(c)}<span className="muted small">{c.status === "waiting_owner" ? "needs you" : c.status}</span></li>)}
+          </ul>
+        </section>
+      )}
+      {thread.files.length > 0 && (
+        <section className="panel-card">
+          <h3>Files<span className="panel-count">{thread.files.length}</span></h3>
+          <ul className="panel-list">
+            {thread.files.map((f) => (
+              <li key={f.id}>
+                <a href={`/api/tasks/${encodeURIComponent(thread.id)}/attachments/${encodeURIComponent(f.id)}`} target="_blank" rel="noopener noreferrer">{f.name}</a>
+                <span className="muted small">{fileSize(f.size)}</span>
+              </li>
             ))}
           </ul>
         </section>
       )}
-      {quiet && <p className="panel-empty muted small">Work this chat hands out, its plan and any files show here. Drop a file on the chat to attach it.</p>}
+      {quiet && <p className="panel-empty muted small">Work this chat hands out and any files show here. Drop a file on the chat to attach it.</p>}
     </div>
-  );
-}
-
-function FileRow({ f, chatId }: { f: FileView; chatId: string }) {
-  return (
-    <li>
-      <a href={`/api/issues/${encodeURIComponent(chatId)}/files/${f.id}`} target="_blank" rel="noopener noreferrer">
-        {f.name}
-      </a>
-      <span className="muted small">
-        {fileSize(f.size)} · {f.by === "me" ? "you" : "agent"} · {ago(f.createdAt)}
-      </span>
-    </li>
   );
 }
 
 // ------------------------------------------------------------------ the composer
 
-export function Composer({ initialText, placeholder, draftKey, mobile, crew = [], autoFocus, onSend, starters = [], dropZone, noFiles }: { initialText?: string; placeholder: string; draftKey: string; mobile: boolean; crew?: Assignee[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; dropZone?: boolean; /** The conversation can't take files (Fast chat): no attach button, no pasted files. */ noFiles?: boolean }) {
+/** Whom the composer offers for "@": a teammate with a chat. */
+export type Mate = { key: string; name: string };
+export const handleOf = (a: Mate) => a.name.replace(/\s+/g, "");
+
+export function Composer({ initialText, placeholder, draftKey, mobile, crew = [], autoFocus, onSend, starters = [], dropZone }: { initialText?: string; placeholder: string; draftKey: string; mobile: boolean; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; dropZone?: boolean }) {
   const [text, setText] = useState(() => {
     if (initialText) return initialText;
     try {
@@ -870,7 +417,7 @@ export function Composer({ initialText, placeholder, draftKey, mobile, crew = []
   const picker = useRef<HTMLInputElement>(null);
   const [caret, setCaret] = useState(0);
   const typed = crew.length ? /(?:^|\s)@([A-Za-z]*)$/.exec(text.slice(0, caret)) : null;
-  const offers = typed ? crew.filter((a) => a.kind !== "me" && handleOf(a).toLowerCase().startsWith(typed[1]!.toLowerCase())).slice(0, 6) : [];
+  const offers = typed ? crew.filter((a) => handleOf(a).toLowerCase().startsWith(typed[1]!.toLowerCase())).slice(0, 6) : [];
   useEffect(() => {
     try {
       if (text) localStorage.setItem(draftKey, text);
@@ -922,7 +469,7 @@ export function Composer({ initialText, placeholder, draftKey, mobile, crew = []
     setNote(big.length ? `${big.map((f) => f.name).join(", ")} ${big.length > 1 ? "are" : "is"} over 10 MB and can't be sent.` : "");
     setFiles((now) => [...now, ...picked.filter((f) => f.size <= MAX_FILE && f.size > 0)]);
   }
-  function mention(a: Assignee) {
+  function mention(a: Mate) {
     const start = caret - typed![1]!.length;
     const next = `${text.slice(0, start)}${handleOf(a)} ${text.slice(caret)}`;
     setText(next);
@@ -992,7 +539,7 @@ export function Composer({ initialText, placeholder, draftKey, mobile, crew = []
           onChange={(e) => (setText(e.target.value), setCaret(e.target.selectionStart))}
           onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
           onPaste={(e) => {
-            if (noFiles || !e.clipboardData.files.length) return;
+            if (!e.clipboardData.files.length) return;
             e.preventDefault();
             add(e.clipboardData.files);
           }}
@@ -1005,23 +552,19 @@ export function Composer({ initialText, placeholder, draftKey, mobile, crew = []
           aria-label={placeholder}
         />
         <div className="composer-row">
-          {!noFiles && (
-            <>
-              <input
-                ref={picker}
-                type="file"
-                multiple
-                hidden
-                onChange={(e) => {
-                  add(e.target.files);
-                  e.target.value = "";
-                }}
-              />
-              <button className="icon-btn" title="Attach files" aria-label="Attach files" disabled={busy} onClick={() => picker.current?.click()}>
-                <ClipIcon />
-              </button>
-            </>
-          )}
+          <input
+            ref={picker}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              add(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <button className="icon-btn" title="Attach files" aria-label="Attach files" disabled={busy} onClick={() => picker.current?.click()}>
+            <ClipIcon />
+          </button>
           <span className="muted small composer-hint">{mobile ? "" : "Enter to send · Shift+Enter for a new line · @ to bring in an agent"}</span>
           <button className="send-btn" aria-label="Send" disabled={(!text.trim() && !files.length) || busy} onClick={() => void send()}>
             <SendIcon />
@@ -1031,7 +574,6 @@ export function Composer({ initialText, placeholder, draftKey, mobile, crew = []
       {note && (
         <div className="composer-note" role="status" onClick={() => setNote("")}>
           {note}
-          {note.includes(MODEL_FIRST) && <> <a href={admin.url ? `${admin.url}/setup/model` : "#/settings/model"} onClick={(e) => e.stopPropagation()}>Connect a model</a></>}
         </div>
       )}
     </footer>
@@ -1054,27 +596,3 @@ const SendIcon = () => (
   </svg>
 );
 
-/**
- * A question from an agent this chat handed work to, shown in this chat: the answer goes to that agent's own task (as
- * the owner's message there, which wakes it), not to this chat's agent.
- */
-function AskView({ q, crew, prefix, go, answered, toast }: { q: Ask; crew: Assignee[]; prefix: string; go: (h: string) => void; answered: () => Promise<void>; toast: (t: string) => void }) {
-  const answer = (t: string) => api.answer(q.identifier, t, q.waitSince).then(() => (toast(`Sent to ${q.agent}`), void answered()));
-  return (
-    <div className="msg agent">
-      <div className="msg-who">
-        <AgentFace crew={crew} agent={q.agent} name={q.agent} size={26} /> <b className="msg-name">{q.agent}</b>{" "}
-        <span className="msg-time">
-          {clock(q.at)} · on{" "}
-          <a href={`#/t/${q.identifier}`} onClick={(e) => (e.preventDefault(), go(`#/t/${q.identifier}`))}>
-            {q.identifier}
-          </a>
-        </span>
-      </div>
-      <div className="bubble">
-        <Markdown text={q.text} prefix={prefix} className="md" />
-      </div>
-      <AnswerForm key={`${q.waitSince}:${q.questions.length}`} questions={q.questions} onAnswer={answer} />
-    </div>
-  );
-}

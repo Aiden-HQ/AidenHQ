@@ -203,3 +203,4 @@
   color: var(--bad-text); font-family: var(--mono); font-size: var(--text-sm);
 }
 .error-boundary-actions { display: flex; gap: 8px; }
+a.ask-row { text-decoration: none; }

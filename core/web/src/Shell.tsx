@@ -3,12 +3,12 @@
 // its More sheet; and the ⌘K palette that jumps anywhere from what the board already has cached. Navigation only: every
 // page is App.tsx's.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { load, peek } from "./cache";
+import { peek } from "./cache";
 import { prefetchView, QUERIES } from "./queries";
 import { CATEGORIES } from "./settings-layout";
 import { openAsk, useAskOpen } from "./AskAiden";
 import type { C, Of } from "./kernel";
-import type { ChatRow, ModuleRow, RosterAgent } from "./types";
+import type { ModuleRow, RosterAgent } from "./types";
 import { Face, Kbd, faceProps } from "./ui";
 import { Icon, isIcon, type IconName } from "./ui/icons";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
@@ -296,17 +296,10 @@ export function Palette({ open, onClose, go, roster, onNewTask, tasks = [] }: { 
     setAt(0);
     requestAnimationFrame(() => input.current?.focus());
   }, [open]);
-  // Every chat, for search: read on opening (no page loads the fleet-wide list any more); the entries redraw when it lands.
-  const [chatsAt, setChatsAt] = useState(0);
-  useEffect(() => {
-    if (open) void load(QUERIES.chats.key, QUERIES.chats.fetch, QUERIES.chats.persist).then(() => setChatsAt(Date.now()), () => {});
-  }, [open]);
-
   const theme = useTheme();
   const entries = useMemo<Entry[]>(() => {
     if (!open) return [];
     const nav = (hash: string) => () => (onClose(), go(hash));
-    const chats = peek<{ chats: ChatRow[] }>(QUERIES.chats.key)?.data.chats ?? [];
     const modules = peek<{ modules: ModuleRow[] }>(QUERIES.modules.key)?.data.modules ?? [];
     const pages = peek<{ pages: PageRow[] }>(QUERIES.pages.key)?.data.pages ?? [];
     return [
@@ -320,11 +313,10 @@ export function Palette({ open, onClose, go, roster, onNewTask, tasks = [] }: { 
       ...roster.filter((a) => a.key && a.teammate).map((a) => ({ id: `a-${a.key}`, kind: "Teammate", label: `${a.name} · ${a.teammate!.job}`, icon: "agents" as const, run: nav(`#/agents/${a.key}`) })),
       ...roster.filter((a) => a.key && !a.teammate).map((a) => ({ id: `a-${a.key}`, kind: "Agent", label: a.name, icon: "agents" as const, run: nav(`#/agents/all/${a.key}`) })),
       { id: "brief", kind: "Go to", label: "Today's brief", hint: "b", icon: "brief", run: nav("#/brief") },
-      ...chats.map((c) => ({ id: `c-${c.identifier}`, kind: "Chat", label: c.title, hint: `${c.agent.name} · ${c.identifier}`, icon: "chat" as const, run: nav(`#/t/${c.identifier}`) })),
       ...modules.map((m) => ({ id: `m-${m.name}`, kind: "Module", label: m.title || m.name, hint: m.description, icon: "modules" as const, run: nav(`#/agents/modules/${m.name}`) })),
       { id: "help", kind: "Go to", label: "Keyboard shortcuts", icon: "help", run: nav("#/help") },
     ];
-  }, [open, roster, go, onClose, onNewTask, tasks, chatsAt, theme]);
+  }, [open, roster, go, onClose, onNewTask, tasks, theme]);
 
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase();

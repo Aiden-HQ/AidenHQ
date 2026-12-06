@@ -1,18 +1,17 @@
 // A teammate's page (#/team/<key>[/c/<chat>]): who it is and what it does now, Pause, one Advanced link; its chat (the
 // newest open one, any of its chats from the switcher, or a new one) beside a generic side column: what it does, its recent
 // work, how it is set up (its modules' declared settings) and the team behind it. Nothing here is per-module.
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { SignInRequired, api } from "./api";
 import { load, useCached } from "./cache";
-import { Composer, Conversation } from "./ChatPane";
+import { AgentChat, EarlierChat, useMates } from "./ChatPane";
 import { useLive } from "./events";
-import { LaneChat } from "./LaneChat";
-import { QUERIES, agentChatsQuery, agentTimelineQuery, useQuery } from "./queries";
+import { QUERIES, agentTimelineQuery, chatsQuery, useQuery } from "./queries";
 import { RenameButton, statusLine } from "./Team";
 import { TeammateReach } from "./TeammateReach";
 import { SkeletonLines } from "./Skeleton";
-import type { Assignee, ChatRow, RosterAgent, SettingRow } from "./types";
-import { Banner, Button, Card, Disclosure, EmptyState, Face, Facts, LinkButton, Menu, Page, SectionCard, Segmented, StatusDot, Tag, faceProps, faceStateOf, type TagTone } from "./ui";
+import type { Assignee, RosterAgent, SettingRow } from "./types";
+import { Banner, Button, Card, Disclosure, EmptyState, Face, Facts, LinkButton, Menu, Page, SectionCard, StatusDot, Tag, faceProps, faceStateOf, type TagTone } from "./ui";
 import { modelShort, settingOmitted, settingSummary, settingTitle, yamlValue } from "./settings-format";
 import { ago } from "./util";
 import "./team.css";
@@ -124,74 +123,19 @@ export function ModelCard({ a }: { a: RosterAgent }) {
   );
 }
 
-/** The chat: a lane agent's one conversation, the route's chat, the newest open one, else a composer for a new one. */
-function ChatCard({ a, chat, text, crew, faces, prefix, go, onSignIn, toast, mobile }: { a: RosterAgent; chat?: string; text?: string; crew: Assignee[]; faces: Assignee[]; prefix: string; go: (h: string) => void; onSignIn: () => void; toast: Toast; mobile: boolean }) {
-  const key = a.key!;
-  const [state, setState] = useState<"active" | "settled">("active");
-  const [older, setOlder] = useState<ChatRow[]>([]);
-  const [more, setMore] = useState<boolean | null>(null);
-  // The offset "Show older" reads from: the server's `next_offset` after the last page (it reads past other agents' chats).
-  const [next, setNext] = useState<number | null>(null);
-  const list = useQuery(agentChatsQuery(key, state), onSignIn);
-  const active = useQuery(agentChatsQuery(key), onSignIn);
-  useLive(["chat"], active.reload);
-  const lane = useQuery(QUERIES.lane, onSignIn).data?.agents.find((l) => l.key === key || l.id === a.id);
-  const [fresh, setFresh] = useState(false);
-  // A route with text (#/team/<key>?text=…) asks for a new chat with it prefilled, whatever chat is open.
-  const current = fresh ? undefined : chat ?? (text ? undefined : active.data?.chats.find((c) => c.open && !c.settled)?.identifier);
-  const rows = [...(list.data?.chats ?? []), ...older];
-  // Settling or reopening a chat moves it between the two lists.
-  const reloadLists = useCallback(() => Promise.all([active.reload(), list.reload()]), [active.reload, list.reload]);
-  // Bumped when the filter changes: a page of older chats asked for under the filter left is dropped.
-  const filterRun = useRef(0);
-  const showOlder = async () => {
-    const run = filterRun.current;
-    try {
-      const r = await api.chats(key, { state, offset: next ?? list.data?.next_offset ?? 0 });
-      if (run !== filterRun.current) return;
-      const shown = new Set(list.data?.chats.map((c) => c.identifier));
-      setOlder((o) => [...o, ...r.chats.filter((c) => !shown.has(c.identifier) && !o.some((x) => x.identifier === c.identifier))]);
-      setMore(!!r.more);
-      setNext(r.next_offset ?? null);
-    } catch (e) {
-      toast(`Couldn't load older chats: ${(e as Error).message}`);
-    }
-  };
-  const send = async (body: string, files: File[]) => {
-    const { identifier } = await api.newChat(body || `Files: ${files.map((f) => f.name).join(", ")}`, key);
-    for (const f of identifier.startsWith("lane:") ? [] : files) await api.attach(identifier, f).catch((e: Error) => toast(`Couldn't attach ${f.name}: ${e.message}`));
-    setFresh(false);
-    void active.reload();
-    go(`#/team/${key}/c/${identifier}`);
-  };
-  const tools = lane ? undefined : (
-    <span className="mate-chat-tools">
-      <Segmented label="Chats" value={state} onChange={(s) => (filterRun.current++, setState(s), setOlder([]), setMore(null), setNext(null))} options={[["active", "Active"], ["settled", "Settled"]] as const} />
-      <Menu
-        label={`${a.name}'s chats`}
-        items={[
-          { label: "New chat", onSelect: () => (setFresh(true), go(`#/team/${key}`)) },
-          ...rows.map((c) => ({ label: `${c.title} · ${ago(c.preview?.at ?? c.updatedAt)}`, onSelect: () => (setFresh(false), go(`#/team/${key}/c/${c.identifier}`)) })),
-          ...((more ?? list.data?.more) ? [{ label: "Show older", onSelect: () => void showOlder() }] : []),
-        ]}
-      />
-    </span>
-  );
+/** The chat: the agent's one continuous chat, or an earlier one read only (`#/agents/<key>/c/<chat>`). */
+function ChatCard({ a, chat, go, onSignIn, toast, mobile }: { a: RosterAgent; chat?: string; text?: string; crew: Assignee[]; faces: Assignee[]; prefix: string; go: (h: string) => void; onSignIn: () => void; toast: Toast; mobile: boolean }) {
+  const agent = { key: a.key!, name: a.name };
+  const mates = useMates(onSignIn);
+  const earlier = useQuery(chatsQuery(agent.key), onSignIn).data?.earlier ?? [];
+  const tools = earlier.length ? (
+    <Menu label={`${a.name}'s earlier chats`} items={[{ label: "Current chat", onSelect: () => go(`#/agents/${agent.key}`) }, ...earlier.map((c) => ({ label: `${c.task.title} · ${ago(c.updatedAt)}`, onSelect: () => go(`#/agents/${agent.key}/c/${c.task.id}`) }))]} />
+  ) : undefined;
+  const props = { agent, mobile, mates, go, onSignIn, toast };
   return (
     <div className="mate-chat-wrap">
       <SectionCard title={`Chat with ${a.name}`} meta={mobile ? undefined : "Tell it what you want; it changes its own settings and shows you exactly what changed."} action={tools} flush>
-        <div className="mate-chat">
-          {lane ? (
-            <LaneChat agent={lane} mobile={mobile} faces={faces} go={go} />
-          ) : current ? (
-            <Conversation key={current} refId={current} row={rows.find((r) => r.identifier === current)} mobile={mobile} crew={crew} faces={faces} prefix={prefix} go={go} onSignIn={onSignIn} toast={toast} reloadList={reloadLists} compact />
-          ) : (
-            <div className="mate-new ws-main">
-              <p className="mate-new-hint">{fresh ? `A new chat with ${a.name}.` : `No chat with ${a.name} yet.`} Tell {a.name} what you want; it changes its own settings and shows you exactly what changed.</p>
-              <Composer key={`${key}|${text ?? ""}`} initialText={text} placeholder={`Message ${a.name}: ${a.teammate!.sample}`} draftKey={`draft:new:${key}`} mobile={mobile} crew={crew} autoFocus={!mobile} onSend={send} />
-            </div>
-          )}
-        </div>
+        <div className="mate-chat">{chat ? <EarlierChat key={chat} task={chat} {...props} /> : <AgentChat {...props} />}</div>
       </SectionCard>
     </div>
   );

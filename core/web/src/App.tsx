@@ -1208,7 +1208,7 @@ export function App() {
 
       {mobile && !fullPhone && route.kind !== "task" && <BottomBar view={view} needs={needsCount} working={boardQ.data?.agentsActive ?? 0} onNav={nav} pages={pages} page={route.kind === "page" ? route.id : undefined} go={go} reconnect={reconnectLine((reconnectQ.data?.rows ?? []).map((r) => r.name))} onPalette={() => setPalette(true)} />}
       </div>
-      <AskAiden mobile={mobile} crew={mates} faces={board.assignees} prefix={board.prefix} go={go} onSignIn={signInNeeded} toast={toast} />
+      <AskAiden mobile={mobile} go={go} onSignIn={signInNeeded} toast={toast} />
       </div>
       <Palette
         open={palette}

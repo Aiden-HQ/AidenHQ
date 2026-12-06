@@ -3,7 +3,7 @@
 import { api } from "./api";
 import { homeApi } from "./kernel-home";
 import { adoptStoredAccount, load, prefetch, useCached, type Persist } from "./cache";
-import { chatListForDevice } from "./conversation";
+import { chatApi } from "./kernel-chat";
 import { frameApi } from "./kernel-frame";
 
 /** The address after `#/`: its path decoded, its query (after the first `?`) left encoded for URLSearchParams to read (an encoded `&` or `?` in a value stays in it); a malformed escape stays raw. */
@@ -45,14 +45,14 @@ export const QUERIES = {
   // What the owner decides on is never read back from the device: memory only, refetched on every visit.
   approvals: q("approvals", api.approvals, false),
   needsYou: q("needs-you", api.needsYou, false),
-  // The chat list is kept on the device without any message text (titles, states, times, unread), so a reload paints it
-  // at once; the preview of the last message and the failure reason come only from the network. Chats stay memory only.
-  lane: q("lane", api.lane, false),
-  chats: q("chats", () => api.chats(), chatListForDevice),
+  // The roster the chat reads: who `@` offers (agents with a chat). Memory only.
+  chatAgents: q("chat.agents", chatApi.agents, false),
 };
 
-/** One agent's chats (its teammate page, Ask Aiden): the active ones, or the settled ones. */
-export const agentChatsQuery = (key: string, state: "active" | "settled" = "active") => q(`chats.${key}.${state}`, () => api.chats(key, { state }), chatListForDevice);
+/** One agent's chat task and its earlier chats. Chats stay in memory: their text never goes to the device. */
+export const chatsQuery = (agent: string) => q(`chat.${agent}`, () => chatApi.chats(agent), false);
+/** One chat's thread (a task). */
+export const threadQuery = (task: string) => q(`chat.thread.${task}`, () => chatApi.thread(task), false);
 
 /** A teammate's "How to reach" card: live state, memory only. */
 export const reachQuery = (key: string) => q(`agents.${key}.reach`, () => api.teammateReach(key), false);
@@ -63,8 +63,6 @@ export const agentProfileQuery = (key: string) => q(`agents.${key}.profile`, () 
 export const agentOpenQuery = (key: string) => q(`agents.${key}.open`, () => api.agentOpenTasks(key), false);
 /** The Activity tab: task titles and error text stay off the device. */
 export const agentTimelineQuery = (key: string) => q(`agents.${key}.timeline`, () => api.agentTimeline(key).then((r) => r.entries), false);
-/** One chat. */
-export const chatQuery = (ref: string) => q(`chats.${ref}`, () => api.chat(ref), false);
 
 export const useQuery = <T,>(query: Query<T>, onSignIn?: () => void) => useCached(query.key, query.fetch, { persist: query.persist, onSignIn });
 
