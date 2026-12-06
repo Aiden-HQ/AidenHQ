@@ -37,11 +37,13 @@ const PageEntry = z.object({
 
 /**
  * The pages the given modules declare, read through `PageEntry`: a page whose entry doesn't parse, whose id is not a page
- * id, or whose connection is not its module's own is left out, loudly. Sorted by `order`, then id.
+ * id, or whose connection is not its module's own, or whose id another module's page already took, is left out, loudly.
+ * Sorted by `order`, then id.
  */
 export function declaredPages(modules: Iterable<Pick<LoadedModule, "name" | "later" | "manifest">>): PageDecl[] {
   const out: PageDecl[] = [];
-  for (const m of modules) {
+  // In name order, so of two modules declaring one page id the same one keeps it on every read.
+  for (const m of [...modules].sort((a, b) => a.name.localeCompare(b.name))) {
     const raw = m.later.pages;
     if (raw === undefined) continue;
     const entries = z.record(z.string(), z.unknown()).safeParse(raw);
@@ -51,6 +53,10 @@ export function declaredPages(modules: Iterable<Pick<LoadedModule, "name" | "lat
     }
     for (const [id, v] of Object.entries(entries.data)) {
       const e = PageEntry.safeParse(v);
+      if (out.some((p) => p.id === id)) {
+        console.error(`board: module ${m.name}'s page ${id} is left out: module ${out.find((p) => p.id === id)?.module ?? "?"} already has a page by that id`);
+        continue;
+      }
       if (!PAGE_ID.test(id) || !e.success || !Object.hasOwn(m.manifest.connections ?? {}, e.data.connection)) {
         console.error(`board: module ${m.name}'s page ${id} is left out: ${e.success ? "its id or connection is not the module's" : e.error.message}`);
         continue;
