@@ -1,0 +1,4 @@
+protocol: 2
+name: other
+title: Other
+description: Another of the instance's local modules.

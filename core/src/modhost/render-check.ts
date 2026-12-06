@@ -1,4 +1,4 @@
-import type { Connection } from "@aidenhq/core-sdk";
+import { fieldAt, type Connection } from "@aidenhq/core-sdk";
 import { isDeepStrictEqual } from "node:util";
 import PostalMime, { type Address } from "postal-mime";
 import webpush from "web-push";
@@ -204,9 +204,9 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
   if ("mime" in d) return checkMime(v, d.mime, args);
   for (const [name, pt] of [["recipient", v.recipient], ["content", v.content]] as const) {
     if (!pt) continue;
-    if (!Object.hasOwn(args, pt.arg)) return `${name}: the tool has no argument ${pt.arg}`;
+    if (fieldAt(args, pt.arg) === undefined) return `${name}: the tool has no argument ${pt.arg}`;
     const got = pointerGet(d.doc, pt.at);
-    if (!same(got, args[pt.arg], v.format === "form")) return `the ${name} in the request (${pt.at}) is not the argument ${pt.arg} the agent gave`;
+    if (!same(got, fieldAt(args, pt.arg), v.format === "form")) return `the ${name} in the request (${pt.at}) is not the argument ${pt.arg} the agent gave`;
     // A response reference inside a checked value is replaced at send time, so what was checked is not what is sent.
     if (hasRef(got)) return `the ${name} (${pt.at}) may not hold a response reference`;
   }
@@ -224,8 +224,8 @@ function checkMime(v: Verify, m: Awaited<ReturnType<typeof PostalMime.parse>>, a
   const want = new Set<string>();
   for (const [name, pt] of [["recipient", v.recipient], ["content", v.content]] as const) {
     if (!pt) continue;
-    if (!Object.hasOwn(args, pt.arg)) return `${name}: the tool has no argument ${pt.arg}`;
-    const arg = args[pt.arg];
+    if (fieldAt(args, pt.arg) === undefined) return `${name}: the tool has no argument ${pt.arg}`;
+    const arg = fieldAt(args, pt.arg);
     if (pt.at.toLowerCase() === "text") {
       if (typeof arg !== "string" || lines(m.text ?? "") !== lines(arg)) return `the text of the message is not the argument ${pt.arg} the agent gave`;
       continue;
@@ -263,8 +263,8 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     const doc = { subscription: plan.webpush.subscription, payload: plan.webpush.payload };
     for (const [name, pt] of [["recipient", verify.recipient], ["content", verify.content]] as const) {
       if (!pt) continue;
-      if (!Object.hasOwn(args, pt.arg)) return `${name}: the tool has no argument ${pt.arg}`;
-      if (!same(pointerGet(doc, pt.at), args[pt.arg])) return `the ${name} of the push (${pt.at}) is not the argument ${pt.arg} the agent gave`;
+      if (fieldAt(args, pt.arg) === undefined) return `${name}: the tool has no argument ${pt.arg}`;
+      if (!same(pointerGet(doc, pt.at), fieldAt(args, pt.arg))) return `the ${name} of the push (${pt.at}) is not the argument ${pt.arg} the agent gave`;
     }
     for (const [at, want] of Object.entries(verify.fixed ?? {})) if (!same(pointerGet(doc, at), want)) return `${at} must be ${JSON.stringify(want)} in the push`;
     return undefined;
