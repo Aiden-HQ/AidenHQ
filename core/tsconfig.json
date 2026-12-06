@@ -17,6 +17,7 @@
   },
   "include": [
     "src",
+    "bin",
     "test",
     "sdk/src",
     "sdk/test"
