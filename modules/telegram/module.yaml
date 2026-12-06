@@ -1,10 +1,14 @@
 name: telegram
-description: "Your own Telegram account: every chat in the warehouse (src_telegram), Intake triage of what you owe or are asked, and agents that read, draft and (reviewed) send as you."
+title: "Your Telegram account"
+description: "Connects your own Telegram account (set up at my.telegram.org): your chats are stored and triaged for what you owe or are asked, and agents can read, draft and (reviewed) send as you."
 requires:
   - warehouse # src_telegram lives in the shared warehouse
   - board # its sign-in and setup flow
 # Its board sign-in: a QR code to scan in Telegram, then a 2FA password if any, and a Disconnect. `secrets`: Connect asks for the app's api_id and api_hash inline, so a fresh install still offers Connect.
 contributes:
+  # How Intake names this source's items (marker prefix, label); `?`: the module never needs Intake.
+  "intake.sources?":
+    - { connection: telegram_account, prefix: telegram, label: Telegram }
   board.signins:
     - { id: telegram, label: Telegram, mode: qr, disconnect: true, status_url: "http://telegram-live:8090/auth/status", connect_url: /telegram/connect, callback: /telegram/callback,
         missing: "Agents can't read your Telegram until it is.", stopped: "Telegram signed AidenHQ out: agents can't read or send.",

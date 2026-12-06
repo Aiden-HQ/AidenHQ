@@ -238,7 +238,7 @@ want(fin.status === 303 && /\/auth\/start$/.test(fin.location), `the TOTP code f
 const first = await call("GET", "/setup/model");
 want(first.status === 200 && first.text.includes('value="begin"') && !first.text.includes('name="paste"'), "a GET of the model step only renders the cards: a card's button (a POST) starts the sign-in");
 const step = await call("POST", "/setup/model", { csrf: csrfOf(first.text), provider: "openrouter", action: "begin" });
-want(step.status === 200 && step.text.includes('name="paste"') && step.text.includes('value="openrouter"') && !step.text.includes(">Continue with OpenRouter</a>"), "the card's button shows the key field, and on plain-http 127.0.0.1 it stands alone (OpenRouter calls back only to https or localhost)");
+want(step.status === 200 && step.text.includes('name="paste"') && step.text.includes('value="openrouter"') && !step.text.includes(">Sign in at OpenRouter</a>"), "the card's button shows the key field, and on plain-http 127.0.0.1 it stands alone (OpenRouter calls back only to https or localhost)");
 const bad = await call("POST", "/setup/model", { csrf: csrfOf(step.text), provider: "openrouter", action: "finish", paste: "not-a-key" });
 want(bad.status === 400 && /valid OpenRouter API key/.test(bad.text), "a malformed model key is refused");
 const credit = await call("POST", "/setup/model", { csrf: csrfOf(step.text), provider: "openrouter", action: "finish", paste: modelKey });

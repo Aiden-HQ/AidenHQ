@@ -1,5 +1,6 @@
 name: grafana
-description: Grafana for the runner's Engineer jobs (loopback MCP).
+title: "Grafana"
+description: "Lets the Engineer look at your Grafana dashboards and data."
 requires:
   - board
 contributes:

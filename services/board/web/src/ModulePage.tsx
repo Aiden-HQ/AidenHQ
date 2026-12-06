@@ -82,9 +82,9 @@ function Loaded({ d, ids, tab, onSignIn, setup, pairing, connect, can, advisory 
   return (
     <main className={`mods ${hueClass(m.name)}`}>
       <PageHeader
-        crumb={<><a href="#/team/modules">Modules</a> / {m.name}</>}
-        face={<Monogram name={m.name} size={44} />}
-        title={m.name}
+        crumb={<><a href="#/team/modules">Modules</a> / {m.title}</>}
+        face={<Monogram name={m.title} size={44} />}
+        title={m.title}
         status={
           <>
             <ModuleStatus s={s} />
@@ -320,7 +320,7 @@ function Share({ m, onSignIn }: { m: ModuleRow; onSignIn: () => void }) {
   const blocked = Boolean(p && (p.findings.length || p.private || p.conflict));
   return (
     <div className="mod-card mod-share">
-      <p>Publish {m.name} to a public GitHub repo with a marketplace.json, for other instances to install. Its agents, skills and routines go; memory, your profile, secrets and setting values never do.</p>
+      <p>Publish {m.title} to a public GitHub repo with a marketplace.json, for other instances to install. Its agents, skills and routines go; memory, your profile, secrets and setting values never do.</p>
       <div className="mod-share-form">
         <Field label="Public repository">{(id, d) => <Input id={id} aria-describedby={d} value={repo} placeholder="owner/name" onChange={(e) => (setRepo(e.target.value), setP(null), (asked.current = ""))} />}</Field>
         <Field label="Branch">{(id, d) => <Input id={id} aria-describedby={d} value={ref} onChange={(e) => (setRef(e.target.value), setP(null), (asked.current = ""))} />}</Field>
@@ -419,7 +419,7 @@ function ModuleSettings({ m, onSignIn }: { m: ModuleRow; onSignIn: () => void })
   if (!all) return <SkeletonLines lines={3} />;
   // A module's own settings, less the ones its Fleet page edits and the few a general Settings page owns.
   const rows = all.filter((s) => s.module === m.name && !s.page && !s.install && !GENERAL_KEYS.has(s.key));
-  if (!rows.length) return <EmptyState><strong>Nothing to set.</strong> {m.name} works as it is; it has no settings of its own.</EmptyState>;
+  if (!rows.length) return <EmptyState><strong>Nothing to set.</strong> {m.title} works as it is; it has no settings of its own.</EmptyState>;
   return <SettingsCard rows={rows} all={all} agents={agents} reload={load} trail={m.name === "google" ? <GoogleAddressHelp /> : undefined} />;
 }
 
@@ -446,7 +446,7 @@ function ModuleChanges({ m }: { m: ModuleRow }) {
   const { changes } = useChanges();
   const keys = Object.keys(m.settings);
   const mine = changes.filter((f) => f.items.some((c) => ((c.kind === "module" || (c.kind as string) === "pin") && (c as { name: string }).name === m.name) || (c.kind === "setting" && keys.includes(c.key)) || (c.kind === "share" && c.module === m.name)));
-  if (!mine.length) return <EmptyState><strong>No changes yet.</strong> Turning {m.name} on or off, or changing one of its settings, shows up here with where it stands.</EmptyState>;
+  if (!mine.length) return <EmptyState><strong>No changes yet.</strong> Turning {m.title} on or off, or changing one of its settings, shows up here with where it stands.</EmptyState>;
   return (
     <ListRows>
       {mine.map((f) => (

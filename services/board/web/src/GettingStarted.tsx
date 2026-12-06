@@ -85,7 +85,7 @@ export function GetStartedCard({ gs, reload, act, onSignIn }: { gs: GetStartedVi
   }
   const body = (id: GetStartedStep, isOpen: boolean): ReactNode => {
     if (id === "model") return <ModelItem gs={gs} />;
-    if (id === "teammate") return gs.teammate && <TeammateItem t={gs.teammate} modelReady={gs.model.ready} reload={reload} act={act} onSignIn={onSignIn} run={run} />;
+    if (id === "teammate") return gs.teammate ? <TeammateItem t={gs.teammate} modelReady={gs.model.ready} reload={reload} act={act} onSignIn={onSignIn} run={run} /> : <ConnectEmailItem modelReady={gs.model.ready} onSignIn={onSignIn} />;
     return <ReachItem gs={gs} open={isOpen} reload={reload} onSignIn={onSignIn} />;
   };
   return (
@@ -108,7 +108,7 @@ export function GetStartedCard({ gs, reload, act, onSignIn }: { gs: GetStartedVi
 }
 
 const titleOf = (id: GetStartedStep, gs: GetStartedView) =>
-  id === "model" ? "Connect a model" : id === "teammate" ? `Set up ${gs.teammate?.row.name ?? "a teammate"}` : "Choose where we reach you";
+  id === "model" ? "Connect a model" : id === "teammate" ? (gs.teammate ? `Set up ${gs.teammate.row.name}` : "Connect your email") : "Choose where we reach you";
 
 function summary(gs: GetStartedView): string {
   const bits: string[] = [];
@@ -150,6 +150,34 @@ function ModelItem({ gs }: { gs: GetStartedView }) {
       <div className="gs-actions">
         {admin.url ? <LinkButton variant="primary" href={`${admin.url}/setup/model`}>Connect a model</LinkButton> : <LinkButton variant="primary" href="#/settings/model">Connect a model</LinkButton>}
       </div>
+    </>
+  );
+}
+
+/** Nothing a teammate reads is connected yet: the one action is Aiden's guided setup (the connect-something skill walks the Google steps). */
+function ConnectEmailItem({ modelReady, onSignIn }: { modelReady: boolean; onSignIn: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const start = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const { identifier } = await api.newChat("Help me connect my email.");
+      openAsk({ chat: identifier });
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      else setError((e as Error).message);
+    }
+    setBusy(false);
+  };
+  return (
+    <>
+      <p className="gs-text">Your team starts with what it can read: your mail and calendar. Aiden walks you through connecting them, one step at a time.</p>
+      <div className="gs-actions">
+        <Button variant="primary" className="press" disabled={busy || !modelReady} onClick={() => void start()}>{busy ? "Starting…" : "Connect your email"}</Button>
+        {!modelReady && <span className="gs-hint">Connect a model first: Aiden needs one to guide you.</span>}
+      </div>
+      {error && <p className="gs-error" role="alert">{error}</p>}
     </>
   );
 }

@@ -1,0 +1,51 @@
+// The repo's one boundary config, run by `bun run boundaries` (part of `bun run lint`) over `core/`: modules are
+// `core/src/<mod>/` with one entry `core/src/<mod>/index.ts`; tests live in `core/test/`. Each comment names the fix.
+// Architecture rules (which layer imports which) join this file as the components land.
+const entry = "^core/src/[^/]+/index\\.ts$"
+
+/** @type {import("dependency-cruiser").IConfiguration} */
+export default {
+  forbidden: [
+    {
+      name: "entry-only",
+      severity: "error",
+      comment: "Import another module only through its entry (core/src/<mod>/index.ts): export what the caller needs from the entry, or move the code. [R:code.module-entries]",
+      from: { path: "^core/src/([^/]+)/" },
+      to: { path: "^core/src/([^/]+)/", pathNot: ["^core/src/$1/", entry] },
+    },
+    {
+      name: "entry-only-from-root",
+      severity: "error",
+      comment: "Import a module only through its entry (core/src/<mod>/index.ts): export what the caller needs from the entry. [R:code.module-entries]",
+      from: { path: "^core/src/[^/]+\\.ts$" },
+      to: { path: "^core/src/[^/]+/", pathNot: entry },
+    },
+    {
+      name: "no-circular",
+      severity: "error",
+      comment: "Break the cycle: move the shared part into a third module both import, or pass it in as a parameter. [R:code.module-entries]",
+      from: {},
+      to: { circular: true },
+    },
+    {
+      name: "tests-through-entries",
+      severity: "error",
+      comment: "A test imports a module only through its entry (core/src/<mod>/index.ts): test the behaviour the entry exposes. [R:code.tests-through-entries]",
+      from: { path: "^core/test/" },
+      to: { path: "^core/src/", pathNot: entry },
+    },
+    {
+      name: "no-prod-imports-test",
+      severity: "error",
+      comment: "Production code never imports from core/test/: move the shared helper into core/src/<mod>/ and export it from the entry. [R:code.tests-through-entries]",
+      from: { path: "^core/src/" },
+      to: { path: "^core/test/" },
+    },
+  ],
+  options: {
+    parser: "swc",
+    tsPreCompilationDeps: true,
+    doNotFollow: { path: "node_modules" },
+    enhancedResolveOptions: { extensions: [".ts", ".tsx", ".js", ".mjs", ".json"] },
+  },
+}

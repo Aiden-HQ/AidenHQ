@@ -9,14 +9,14 @@ import { serveModuleMcp } from "@aidenhq/sdk/module-mcp";
 import { bearer, env, json, readJson, serviceLog } from "@aidenhq/sdk/service-kit";
 import { SignInError } from "@aidenhq/sdk/vendor/oauth";
 import { Feeds, type FeedEvent } from "./feed.js";
-import { graph, microsoftAuth, NO_CLIENT } from "./graph.js";
+import { graph, microsoftAuth, NO_CLIENT, signInStatus } from "./graph.js";
 import { State } from "./state.js";
 import { tools } from "./tools.js";
 
 const log = serviceLog("microsoft-365-mcp", ["token", "code", "refresh_token"]);
 const stateDir = process.env.MICROSOFT_STATE_DIR ?? "/state";
-// The pasted (or organisation's) client, read at each sign-in; else the shipped AidenHQ client (module.yaml).
-const clientId = () => env("MICROSOFT_CLIENT_ID") || process.env.MICROSOFT_DEFAULT_CLIENT_ID?.trim() || undefined;
+// The owner's own Entra app's client ID (pasted in the setup steps), read at each sign-in.
+const clientId = () => env("MICROSOFT_CLIENT_ID") || undefined;
 const auth = microsoftAuth({ stateDir, clientId });
 const call = graph(auth);
 const state = new State(stateDir);
@@ -53,7 +53,7 @@ async function handleAuth(req: IncomingMessage, res: ServerResponse, path: strin
   if (path === "/auth/status" && req.method === "GET") {
     // ignore: a failed live check leaves the stored state, which status still reports
     await auth.check?.().catch(() => undefined);
-    const s = auth.status();
+    const s = signInStatus(auth, clientId(), stateDir);
     return json(res, 200, { configured: true, ...s, ...(s.state === "missing" && !clientId() ? { detail: NO_CLIENT } : {}) });
   }
   if (path === "/auth/check" && req.method === "GET") return json(res, 200, await check());

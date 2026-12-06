@@ -1,10 +1,11 @@
 name: follow-up-chaser
+title: "Follow-up chaser"
 kind: recipe
 description: "Every weekday morning, what others owe you, oldest first, each with a short nudge drafted in your voice. Nothing is sent."
 requires: [ chief-of-staff ]
 needs: [ open-loops, google, slack? ]
 group: follow-ups
-sample: "**2 people owe you an answer.** Priya, the audit scope (WOR-210, 6 days). Sam, the vendor quote (WOR-198, 4 days). Nudges are drafted below; nothing was sent."
+sample: "**2 people owe you an answer.** Priya, the audit scope (TASK-210, 6 days). Sam, the vendor quote (TASK-198, 4 days). Nudges are drafted below; nothing was sent."
 uses:
   paperclip_tasks: [ task_list, task_get, task_comments, task_finish ]
   google_workspace: [ gmail_search, gmail_read_thread ]

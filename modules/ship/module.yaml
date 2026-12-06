@@ -1,5 +1,6 @@
 name: ship
-description: "Ship: owns every pull request's lifecycle on the repos it covers (the fleet's own, and the ones you add to Ship): per-repo settings and presets (cautious, full), one round engine for every PR, a task's own and a member's hand-off alike (repair, update-branch, wakes for red checks and code review's findings, holds that tell their owner, the merge on code review's pass, App approval), CI re-runs, and per repo Dependabot tasks and quiet contributor PRs (nudged, then closed). Pull requests are Ship's; the Maintainer does issues."
+title: "Ship"
+description: "Takes each pull request on the repositories you add from open to merged: fixes red checks and review findings, re-runs CI, merges once checks pass and nudges or closes quiet contributor PRs."
 license: MIT
 # Design: modules/ship/README.md.
 requires:

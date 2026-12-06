@@ -4,12 +4,15 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "../service/src/store.ts";
-import { apply, BUILTIN, settle, type Ctx, type Ev } from "../service/src/rules.ts";
+import { apply, BUILTIN, setSources, settle, type Ctx, type Ev } from "../service/src/rules.ts";
 import { BATCH_ITEMS, createJudgment, COALESCE_MS, REANNOUNCE_MS } from "../service/src/judgment.ts";
 import { drain, type Kernel } from "../service/src/effects.ts";
 import { corrections, ownerRule, proposeLearned, ruleExecutor } from "../service/src/learn.ts";
 import { settlePage } from "../service/src/reader.ts";
 import { DAY0_MAX, due, init } from "../service/src/day0.ts";
+
+// What the source modules declare (intake.sources): a mailbox has no channels, a chat does.
+setSources([{ connection: "google_workspace", prefix: "gmail", label: "Email", channels: false }, { connection: "slack", prefix: "slack", label: "Slack" }, { connection: "telegram_account", prefix: "telegram", label: "Telegram" }, { connection: "whatsapp_account", prefix: "whatsapp", label: "WhatsApp" }]);
 import { intakeTools } from "../service/src/tools.ts";
 
 const T0 = Date.parse("2026-11-30T10:00:00Z");

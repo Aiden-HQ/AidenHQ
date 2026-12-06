@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { COMMIT_MSG_HOOK, engineFolder, jobEnvFile } from "../../../services/computer/lib.ts";
+import { COMMIT_MSG_HOOK, PRE_COMMIT_HOOK, engineFolder, jobEnvFile } from "../../../services/computer/lib.ts";
 import { mintToken } from "../gateway/token.ts";
 import { spawnDetached } from "../jobs.ts";
 import { readEngines, type Box, type SandboxConfig } from "../sandbox.ts";
@@ -89,6 +89,7 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
       mkdirSync(join(dir, "hooks"), { recursive: true, mode: 0o700 });
       mkdirSync(outDir, { recursive: true, mode: 0o700 });
       writeFileSync(join(dir, "hooks", "commit-msg"), COMMIT_MSG_HOOK, { mode: 0o755 });
+      writeFileSync(join(dir, "hooks", "pre-commit"), PRE_COMMIT_HOOK, { mode: 0o755 });
       writeFileSync(envFile, jobEnvFile({ token: b.token, mcp: b.mcp, gatewayUrl: cluster.boxUrl, identity: b.identity }), { mode: 0o600 });
       writeFileSync(recordOf(outDir), JSON.stringify({ workspace: b.workspace, state: b.state, engineDir, image: image(), clones: [], ...(claudeLogin ? { claudeLogin: true as const } : {}) } satisfies BoxRecord), { mode: 0o600 });
       // `stateIn`: the engine home as the pod mounts it (a code-mode engine's tool files go there, boxes.ts).

@@ -1,5 +1,6 @@
 name: engine-opencode
-description: "opencode as the engine for long-lived sessions, on OpenRouter models through the model gateway, in the standing session computer. It ships fully set up (gateway, models, connections, plugins, skills), so there is nothing to configure."
+title: "opencode engine"
+description: "Runs long-lived coding sessions with opencode on OpenRouter models. Ready to use; nothing to set up."
 license: MIT
 kernel: { engine: 1 }
 provides: [ engine ]

@@ -1,5 +1,6 @@
 name: ai-reviewer
-description: "The AI reviewer: blocks only explicit malice and approves everything else (fail open), one schema-bound model call of another family than the requester's whose only tools read the request's own change (any size)."
+title: "AI reviewer"
+description: "Checks every change before it goes ahead and stops only what is clearly harmful; everything else goes through."
 license: MIT
 kernel: { reviewer: 1 }
 # reviewer@1 (kernel/sdk/src/reviewer.ts): the kernel sends each review with ai_reviewer_key; the verdict returns with that review's own token.

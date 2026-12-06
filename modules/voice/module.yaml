@@ -1,5 +1,6 @@
 name: voice
-description: "Voice notes: talk to Aiden on Telegram and your voice notes are transcribed on this server (audio never leaves it). Off by default; turn it on here, nothing to set up. Typed messages work without it. Adds a 2 GB speech-to-text service and about 8 GB of disk."
+title: "Voice notes"
+description: "Talk to Aiden on Telegram: your voice notes are turned into text on this server and the audio never leaves it. Off by default, nothing to set up. Needs about 2 GB of memory and 8 GB of disk."
 # channel-telegram reaches this Whisper as `whisper` on its network (WHISPER_URL). Without this module the name doesn't resolve and a voice note gets "Voice notes are off".
 requires: [ channel-telegram ]
 services:

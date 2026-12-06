@@ -1,5 +1,6 @@
 name: hubspot
-description: "HubSpot CRM through HubSpot's remote MCP server, signed in as the owner on the board: reads, reviewed writes, and contacts, companies, deals and activities in the shared warehouse."
+title: "HubSpot"
+description: "Lets your agents read your HubSpot CRM (contacts, companies, deals, activity) and make reviewed changes, signed in as you."
 requires:
   - warehouse # its source schema lives in the shared warehouse
   - board # its sign-in banner

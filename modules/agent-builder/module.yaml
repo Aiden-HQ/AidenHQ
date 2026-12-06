@@ -1,5 +1,6 @@
 name: agent-builder
-description: "The Agent Architect (designs, builds and improves agents; onboards each on its first work) and the agent templates it starts from."
+title: "Agent Architect"
+description: "Designs, builds and improves your agents, and starts each new one from a ready-made template."
 requires: [ owner-channel, primer ] # the Architect tells the owner through its notify tool; its design reviews are Primer documents
 roles:
   requests: [ kernel.architect, kernel.repo-checkout ]
@@ -20,7 +21,7 @@ agents:
         hair_color: 7
         palette: 7
     department: agents
-    skills: [ agent-builder.agent-definition, agent-builder.agent-design, agent-builder.design-doc, engineering.supply-chain, engineering.write-code, primer.primer-docs, tasks.delegate-work, tasks.look-first ]
+    skills: [ agent-builder.agent-definition, agent-builder.agent-design, agent-builder.design-doc, engineering.supply-chain, engineering.engineering-standards, engineering.write-code, primer.primer-docs, tasks.delegate-work, tasks.look-first ]
     # High effort, not max: max reasoned 5-20k tokens a step, so one chat reply took an hour. The long timeout covers slow turns.
     reasoning_effort: high
     timeout_sec: 3600

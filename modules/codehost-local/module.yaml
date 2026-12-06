@@ -1,5 +1,6 @@
 name: codehost-local
-description: "Repositories on this server as the code host: bare repos under the data dir, change requests as git refs, the checks receipt, and an atomic squash merge. No GitHub needed."
+title: "Local code hosting"
+description: "Keeps your code on this server instead of GitHub: repositories, change requests, check results and merging. No GitHub account needed."
 license: MIT
 # The code host role (docs/design/codehost-local.md): it owns the org `local` (setup's local/aidenhq-instance included); the github module owns every other
 # org. The kernel runs it in process, with no service, URL, key or GitHub token: src/kinds.ts declares the `codehost-local.{push,pr,merge,close,create_repo}`

@@ -2,10 +2,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { JOB_ENV_NAMES, Jobs, controlAllowed, jobEnvFile, jobFolder, loadJobs } from "../lib.ts";
+import { JOB_ENV_NAMES, Jobs, controlAllowed, jobEnvFile, jobFolder, jobMounts, loadJobs } from "../lib.ts";
 
 const keys = { runner: "runner-key", kernel: "kernel-key", progress: "progress-key" };
 
@@ -93,6 +94,29 @@ test("a restarted launcher loads saved job records; a corrupt jobs.json refuses 
     const missing = new Jobs();
     loadJobs(missing, join(dir, "absent.json"));
     assert.deepEqual(missing.containers(), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a job box's commit runs the repository's own .githooks/pre-commit, and a repository without one commits freely", () => {
+  const dir = mkdtempSync(join(tmpdir(), "aidenhq-hooks-"));
+  try {
+    jobMounts({ resolvConf: "/etc/resolv.conf", workspace: dir, outDir: dir, codexHome: dir, runnerWork: dir, repo: dir, engineDir: dir });
+    const git = (cwd: string, ...args: string[]) => spawnSync("git", ["-c", `core.hooksPath=${join(dir, ".guard-hooks")}`, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
+    const repo = (name: string, hook?: string) => {
+      const r = join(dir, name);
+      mkdirSync(join(r, ".githooks"), { recursive: true });
+      if (hook) writeFileSync(join(r, ".githooks", "pre-commit"), hook, { mode: 0o755 });
+      spawnSync("git", ["init", "-q", r]);
+      writeFileSync(join(r, "a.txt"), "a");
+      git(r, "add", "a.txt");
+      return r;
+    };
+    const refused = git(repo("with", "#!/bin/sh\necho 'no: fix it' >&2\nexit 1\n"), "commit", "-m", "x");
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /no: fix it/);
+    assert.equal(git(repo("without"), "commit", "-m", "x").status, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

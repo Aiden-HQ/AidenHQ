@@ -1,5 +1,6 @@
 name: owner-channel
-description: "The one way a message reaches the owner: agents' `notify`, and every message the kernel, the board and the runner have for them. Each one lands once: on its chat on the board, and on the first channel that delivers it (slack, channel-telegram, channel-push and whatsapp are its transports). Approval cards are routed the same way, once. Duplicates drop, muted and routine messages wait for the board or the digest, and a message waits while every channel is down. In the default bundle."
+title: "Notifications"
+description: "How messages reach you: each lands once on the board and once on the first channel that delivers it (Slack, Telegram, phone notification or WhatsApp). Duplicates are dropped and quiet ones wait for the board or the digest. On by default."
 # It never speaks as the owner and holds no channel token: it takes the kernel's queued owner messages, has the kernel send each to a channel's transport (kernel.notify), and reads the task a message is about (kernel.cp-read).
 requires: [ board ] # its ledger on the board's Home (board.reads)
 contributes:

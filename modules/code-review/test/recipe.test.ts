@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { bound, checklistDiff, history, review, unreadDiffs } from "../recipe/review.ts";
+import { bound, checklistDiff, dedupe, history, review, unreadDiffs } from "../recipe/review.ts";
 import { guidePaths } from "../recipe/scope.ts";
 import { factsOf, INSTRUCTIONS, classify, DEFAULT_RULES, matches } from "../recipe/tiers.ts";
 import { scrub } from "../recipe/brief.ts";
@@ -34,11 +34,11 @@ test("guidePaths keeps the root's rules and conventions before the scoped handbo
   // agent folders must not spend that budget on scoped handbooks before the conventions every change is held to.
   const paths = ["modules/a/AGENTS.md", "modules/b/AGENTS.md", "modules/c/probes/deep/AGENTS.md"];
   const got = guidePaths(paths);
-  assert.deepEqual(got.slice(0, 5), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
+  assert.deepEqual(got.slice(0, 6), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-code.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
   // Then the scoped guides, a folder's parents before it, in sorted order, nothing dropped or repeated.
-  assert.deepEqual(got.slice(5), ["modules/REVIEW.md", "modules/AGENTS.md", "modules/CLAUDE.md", "modules/agent-anatomy.md", "modules/teammates.md", "modules/a/REVIEW.md", "modules/a/AGENTS.md", "modules/a/CLAUDE.md", "modules/b/REVIEW.md", "modules/b/AGENTS.md", "modules/b/CLAUDE.md", "modules/c/REVIEW.md", "modules/c/AGENTS.md", "modules/c/CLAUDE.md", "modules/c/probes/REVIEW.md", "modules/c/probes/AGENTS.md", "modules/c/probes/CLAUDE.md", "modules/c/probes/deep/REVIEW.md", "modules/c/probes/deep/AGENTS.md", "modules/c/probes/deep/CLAUDE.md"]);
+  assert.deepEqual(got.slice(6), ["modules/REVIEW.md", "modules/AGENTS.md", "modules/CLAUDE.md", "modules/agent-anatomy.md", "modules/teammates.md", "modules/a/REVIEW.md", "modules/a/AGENTS.md", "modules/a/CLAUDE.md", "modules/b/REVIEW.md", "modules/b/AGENTS.md", "modules/b/CLAUDE.md", "modules/c/REVIEW.md", "modules/c/AGENTS.md", "modules/c/CLAUDE.md", "modules/c/probes/REVIEW.md", "modules/c/probes/AGENTS.md", "modules/c/probes/CLAUDE.md", "modules/c/probes/deep/REVIEW.md", "modules/c/probes/deep/AGENTS.md", "modules/c/probes/deep/CLAUDE.md"]);
   assert.equal(new Set(got).size, got.length);
-  assert.deepEqual(guidePaths(["README.md"]), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
+  assert.deepEqual(guidePaths(["README.md"]), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-code.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
 });
 
 test("a folder's linked rule files are instructions for the tier too: a small edit to one stays sensitive", () => {
@@ -389,4 +389,10 @@ test("a git-quoted path in a whole-diff header counts as read", async () => {
   assert.deepEqual(unreadDiffs(answers, ["src/caf\u00e9.ts"], t, (p) => p), []);
   // A file whose header the whole diff never carried still is unread.
   assert.deepEqual(unreadDiffs(answers, ["src/other.ts"], t, (p) => p), ["src/other.ts"]);
+});
+
+test("a rule id in a title does not make two different findings look alike", () => {
+  const f = (id, title) => ({ id, severity: "important", path: "a.ts", line: 10, title, evidence: "e" });
+  const got = dedupe([f("1", "Missing await [R:code.no-any] [R:design.one-way]"), f("2", "Lost update [R:code.no-any] [R:design.one-way]")].map((x, i) => ({ ...x, line: 10 + i * 2, severity: i ? "nit" : "important" })));
+  assert.equal(got.length, 2);
 });

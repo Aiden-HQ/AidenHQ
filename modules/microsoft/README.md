@@ -8,19 +8,24 @@ email, save drafts and change your calendar as you, each reviewed first. Design:
 
 ## Connect
 
-Board, Settings, Microsoft 365 (`#/setup/microsoft`): press Connect, pick your account and allow access.
+Board, Settings, Microsoft 365 (`#/setup/microsoft`). You connect through your own Microsoft Entra app: there is no
+AidenHQ-owned shared Microsoft app (owner decision, 2026-12-06). About 5 minutes in the
+[Microsoft Entra admin center](https://entra.microsoft.com):
 
-- **The shared app.** Connect uses the AidenHQ-owned shared app (`MICROSOFT_DEFAULT_CLIENT_ID` in `module.yaml`). While
-  that is empty, Connect says to use your own app.
-- **Your own app** (advanced setup, `#/setup/microsoft?path=advanced`, about 5 minutes in the Microsoft Entra admin center):
-  1. Register a free app: any organizational directory and personal accounts, redirect `http://localhost/microsoft/callback`
-     under **Public client/native (mobile & desktop)**.
-  2. Add the delegated Graph permissions the page lists.
-  3. Paste its Application (client) ID (secret `microsoft_client_id`), then Connect.
-- **The redirect.** The sign-in returns to the board's loopback address. From a board reached any other way, paste the
-  redirected address back into Connect.
+1. Register a free app (**App registrations**, **New registration**): any organizational directory and personal accounts,
+   platform **Public client/native (mobile & desktop)**, redirect address the board's own `/microsoft/callback` (the page
+   shows the exact address).
+2. Add the delegated Graph permissions the page lists.
+3. Paste its Application (client) ID (secret `microsoft_client_id`), then Connect.
+
+- **The redirect.** Entra's public client takes an https redirect address
+  ([redirect URI rules](https://learn.microsoft.com/entra/identity-platform/reply-url),
+  [which platform](https://learn.microsoft.com/entra/identity-platform/reply-url#what-platform-should-i-add-my-redirect-uris-to)),
+  and the sign-in uses PKCE with no secret. So the sign-in returns to the board's own address and finishes by itself.
+  A board with no https address (local exposure) uses the loopback address `http://localhost:3121/microsoft/callback`,
+  which Entra accepts for a public client (it ignores the port); there you paste the redirected address back.
 - **Admin consent.** Tenants on Microsoft's default consent policy let only an admin allow mail and calendar access. An
-  admin presses Connect once and ticks **Consent on behalf of your organization**.
+  admin presses **Grant admin consent** on the app's **API permissions** page once.
 
 ## What agents get
 

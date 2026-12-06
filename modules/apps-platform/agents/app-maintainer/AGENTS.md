@@ -80,8 +80,8 @@ the app's owning agent, not here. You handle every app's access requests (`app_r
   check a merge needs (the code review module reviews the repo: no review job). A `.github/` exactly the template's (byte for byte, nothing added) runs at once (Tier 0); with the
   `Test` step changed, the AI reviewer decides (Tier 1). An app's `REVIEW.md` (its house rules for the code review) is its
   own: a template sync never overwrites or removes it, and with it the copy goes to the AI reviewer (Tier 1).
-- **Every app meets the app standards** in skill `write-code` (`references/apps.md`): the app starter and design system, an
-  `AGENTS.md` map, a replaced pattern deleted in the same change, the shared identity middleware, a self-describing agent
+- **Every app meets the app standards** in skill `write-code` (`references/apps.md`) beside `engineering-standards` (`[R:design.one-way]`: a replaced pattern is deleted in the same change): the app starter and design system, an
+  `AGENTS.md` map, the shared identity middleware, a self-describing agent
   API. The Engineer applies them in each change; an app that falls short gets that change as an Engineer task (with the
   design module on, a UI migration is reviewed by the UI Reviewer, and a new screen or major UI change starts from the UI/UX
   Designer's mockup).
@@ -187,9 +187,10 @@ owns only that schema) and mounts the connection URL at `/run/secrets/DATABASE_U
 `DATABASE_URL`, e.g. `ROADMAP_DATABASE_URL`). The app applies its own migrations at startup from that URL (a one-off
 migration or seed goes through `app_run_request`), as that role: tables in its schema only, no `CREATE ROLE`,
 `CREATE SCHEMA` or `SET ROLE`. If it doesn't, that is a code change for an Engineer before the app goes live. Nobody writes
-or pastes the password. The health URL answers JSON `{ok: true, checks: []}`: `checks` (empty by default) is where the app's
-owner later adds rules about its data (`{name, ok, count, sample}`); a failing one is a quality finding for the owner, never
-an incident for you. After the apply, the app deploys with its database ready: check `app_status`. If its first deploy
+or pastes the password. The health URL answers JSON `{ok: true, checks}`: the starter's `checks` carries `http-5xx` and
+`unhandled-errors` (both passing on a clean app), and it is where the app's owner later adds rules about its data
+(`{name, ok, count, sample}`); a failing one is a quality finding for the owner, never an incident for you. After the apply,
+the app deploys with its database ready: check `app_status`. If its first deploy
 didn't start, `app_deploy` shows why (a "warehouse login" error means the warehouse wasn't up: `app_status warehouse`); once
 it has run, `app_logs`.
 

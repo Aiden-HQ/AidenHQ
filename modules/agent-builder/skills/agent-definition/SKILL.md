@@ -36,8 +36,8 @@ Start from the closest template in `modules/agent-builder/templates/` (its `READ
   what the product itself must change (a grant type, a kernel feature, a control-plane power) is a product PR by the
   Engineer: tell the person exactly what's missing and wait for them to want it. A new connection or module follows
   [modules/AGENTS.md](../../../AGENTS.md).
-- **The handbook states the mission; how-to lives in a skill the agent lists** (rules live once). Reuse an existing agent,
-  skill or tool before adding one, and give an agent one way to do each job.
+- **The handbook states the mission; how-to lives in a skill the agent lists** (`[R:design.rules-once]`). Reuse an existing agent,
+  skill or tool before adding one (`[R:design.one-way]`).
 - **Defaults unless the person asks otherwise:**
   - *Sized to stay sharp:* small tasks, a lean handbook, reads by range, schedules and settings as your agent-design skill
     says.
@@ -62,8 +62,8 @@ Start from the closest template in `modules/agent-builder/templates/` (its `READ
   missed; it needs `paperclip_tasks: [task_list, task_comments, task_approvals, task_comment, task_finish]`.
 - **UI or user-facing messages:** an agent that builds UI or writes messages people read gets, in its handbook, a pointer to
   the design system's `guidelines.md` "Clarity" floors (plain words, AA contrast, one visible primary action, low noise).
-- **Builder:** an agent that builds or designs software, apps or agents lists `engineering.write-code` (and
-  `engineering.supply-chain`) in `skills:`.
+- **Builder:** an agent that builds or designs software, apps or agents lists `engineering.engineering-standards`,
+  `engineering.write-code` (and `engineering.supply-chain`) in `skills:`.
 - **Schedules** (the module's `routines:`), only if the job is periodic: each keyed `<key>-<name>`, with `agent: <key>`, a
   title no other routine has, a plain-English schedule in the owner's timezone (`schedule: "every weekday at 8am"`; no more
   often than every 15 minutes) and a description of what to do this period. No schedule that wakes it to find nothing most

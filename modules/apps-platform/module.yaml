@@ -1,5 +1,6 @@
 name: apps-platform
-description: "The apps platform: the DevOps Engineer, apps-mcp (the apps connection and the deploy, run, restart, rollback and app API write kinds, each a kernel record it executes), the gate, the app starter and the design system. Always installed (core requires it)."
+title: "Apps platform"
+description: "Builds, runs and updates the small apps your agents make for you. Always on."
 roles:
   # kernel.work-read: GET /v1/objects, the PRs the fleet opened in any repo (apps-mcp /internal/open-prs).
   # kernel.owner-notice: apps-mcp tells the owner the apps node needs its one-time Tailscale sign-in (platform.ts edgeLogin).
@@ -119,7 +120,7 @@ agents:
         hair_color: 6
         palette: 6
     department: platform
-    skills: [ apps-platform.design-system, engineering.supply-chain, engineering.write-code, tasks.delegate-work, tasks.look-first ]
+    skills: [ apps-platform.design-system, engineering.supply-chain, engineering.engineering-standards, engineering.write-code, tasks.delegate-work, tasks.look-first ]
     max_parallel: 2 # independent app jobs; a backlog also made a 30-minute routine pile up duplicates
     # Delegated deliverables carry a rubric: its done report is checked against it after the task closes.
     graded: true

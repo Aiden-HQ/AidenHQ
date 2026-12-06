@@ -1,5 +1,6 @@
 name: models-chatgpt
-description: "ChatGPT as a model provider: sign in with your ChatGPT plan (a device code, as Codex CLI does) and the whole fleet runs on it through the Codex backend, with no API key."
+title: "ChatGPT models"
+description: "Run your whole fleet on your ChatGPT plan: sign in with a device code, no API key."
 license: MIT
 # The adapter is the only code that talks to OpenAI, and the kernel's gateway the only reader and refresher of the tokens.
 # The secret is never asked for in a form: the model step's sign-in writes `chatgpt_tokens`, rotated by every refresh.

@@ -1,11 +1,15 @@
 name: slack
-description: "Slack, basic and advanced. Basic: sign in and agents read Slack as you through Slack's MCP server, in every workspace you connect (search, read, drafts, reviewed sends). Advanced, with your own Slack app: the instance's bot and live listener (Socket Mode) that feeds triage and src_slack, the owner's Slack command channel as chat with Aiden, a transport for owner-channel's notify (Slack DMs to the owner), slack_post (the slack.post write kind) and channel binding (/aiden assign-channel: @mentions in a bound channel become the agent's tasks)."
+title: "Slack"
+description: "Agents read Slack as you (search, read, drafts, reviewed sends) in every workspace you connect. With your own Slack app they can also reply in Slack, message you there and take tasks from channels."
 replaces: [ channel-slack ] # an instance written for the two modules runs on this one: its tokens, data and grants carry over
 requires:
   - warehouse # src_slack lives in the shared warehouse
   - board # its sign-in and setup flows
 # Its sign-in on the board (modules/board/schemas/signins.json) and setup flow (setup_flows.json): two options, the sign-in alone (basic) or with the bot (advanced). slack-live makes or updates the Slack app from a pasted App Configuration Token (`app:`), from slack-app-manifest.yml.
 contributes:
+  # How Intake names this source's items (marker prefix, label); `?`: the module never needs Intake.
+  "intake.sources?":
+    - { connection: slack, prefix: slack, label: Slack }
   board.reach:
     - { id: slack_app, label: Own Slack app, kind: app, setting: slack_agent_apps, secret_map: slack_agent_apps }
   board.signins:

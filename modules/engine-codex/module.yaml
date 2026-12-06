@@ -1,5 +1,6 @@
 name: engine-codex
-description: Codex as the engine for runner jobs, on OpenRouter models through the model gateway, in an agent computer (codex-openrouter).
+title: "Codex engine"
+description: "Runs agent work with Codex on OpenRouter models, inside an agent computer."
 license: MIT
 kernel: { engine: 1 }
 provides: [ engine ]

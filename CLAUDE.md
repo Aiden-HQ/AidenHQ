@@ -43,7 +43,7 @@ line here. Docs say how the product works now: no history notes; history goes to
 
 - Start: `README.md` (what AidenHQ is: Aiden's day, it just works, more agents, trust), `SETUP.md` (one-prompt install), `CONTRIBUTING.md` (PR flow,
   test table, supply chain), `SECURITY.md` (reporting a vulnerability).
-- Concepts and shape: `docs/concepts.md` (the words), `docs/architecture.md` (components, trust boundaries, the owner
+- Concepts and shape: `GLOSSARY.md` (the shared words, one definition each; also read into every agent handbook), `docs/concepts.md` (the map of the parts), `docs/architecture.md` (components, trust boundaries, the owner
   MCP), `docs/core-components.md` (ours versus Paperclip's).
 - Configuring and running: `docs/configuration.md` (`module.yaml` fields, the instance repo, models and cost, settings, teams, grants,
   app access, host `.env`), `docs/setup.md` (manual install), `docs/USAGE.md` (day to day), `docs/operations.md` and
@@ -60,6 +60,7 @@ line here. Docs say how the product works now: no history notes; history goes to
   (`guided-setup.md`, `build-in-claude.md`, `connections-simple.md`, `release-updates.md`, `featureful-start.md`,
   `minimal-core-install.md`), connections (`microsoft-365.md`), data (`flow.md`, `flow-insights.md`, `monitoring.md`, `sources.md`, `task-search.md`), UI
   (`board-ui.md`, `agent-work-board.md`, `agent-and-module-pages.md`, `design-system.md`), hosting on Kubernetes (`hosted.md`).
+- Decisions as made: `docs/adr/` (one numbered record each; the live docs above describe how things work now).
 - Designs in flight: `docs/superpowers/specs/`. Once built, the design goes into the live doc above and the spec moves to
   the instance repo's `docs/product-history/superpowers/`.
 - Runtime content (agents read it, tests assert it): handbooks (`modules/*/agents/`), skills, `*/prompts/`, grading
@@ -72,7 +73,7 @@ test file in its own process, so a suite has no shared state between files). Get
 Before pushing, run `node scripts/ci-local.ts`: it runs what CI would run for your diff.
 
 ```sh
-bun install --frozen-lockfile --ignore-scripts && bun run lint  # the repo-wide rules (lint/aidenhq-plugin.mjs) plus the board's and the app starter's UI rules; errors fail CI, warnings (legacy names, more than 4 parameters) do not
+bun install --frozen-lockfile --ignore-scripts && bun run hooks && bun run lint  # the pre-commit hook (.githooks) and the repo-wide rules (lint/aidenhq-plugin.mjs) plus the board's and the app starter's UI rules; errors fail CI, warnings (legacy names, more than 4 parameters) do not
 bun run typecheck  # each package's own typecheck, for the packages you installed
 cd scripts && bun run test && bun run typecheck  # compiler, setup, sync-shared drift; types of the converted scripts and modules
 cd services/computer && bun test --parallel=2 --timeout=60000 ./test/
@@ -106,9 +107,12 @@ re-run it and any change to a listed file does. Cases run 8 at a time.
 
 ## Conventions
 
-The rules every change follows live in [docs/conventions-design.md](docs/conventions-design.md) and
-[docs/conventions-safety-delivery.md](docs/conventions-safety-delivery.md), each under 8.5k characters so a plain `cat` shows all of it. Read both
-before changing code.
+The rules every change follows live in three docs, each under 9,000 characters so a plain `cat` shows all of it: [docs/conventions-code.md](docs/conventions-code.md)
+(types, boundaries, tests, comments, checks), [docs/conventions-design.md](docs/conventions-design.md) (product design) and
+[docs/conventions-safety-delivery.md](docs/conventions-safety-delivery.md) (safety, UI, delivery). Each rule is a bullet with a stable id
+(`[R:code.no-any]`); cite the id wherever you point at a rule and never copy its text (`bun run lint` fails on an unknown id or a restated
+rule). Read `conventions-code.md` for any code change and the other two for product, safety and delivery changes. A correction made twice
+becomes a check, not prose (`[R:code.corrections-become-checks]`).
 
 ## Keep in sync
 
@@ -137,8 +141,7 @@ One line per pair: when the left changes, update the right in the same PR (the r
 
 Contributors have read access: fork, branch, open a PR against `main`, get CI green; the maintainer reviews and
 squash-merges. The PR title is a Conventional Commit (`type(scope): summary`; the `title` workflow's check) and becomes the
-commit on `main`; the body says why. Never push to `main`. Changes that must deploy together go in one PR, or merge in
-dependency order with each safe alone ([CONTRIBUTING.md](CONTRIBUTING.md) "Pull requests and commits"). Instances pin product commits that are on `main`, so a change reaches an instance only
+commit on `main`; the body says why. Never push to `main`. Deploy-together changes: `[R:delivery.deploy-together]`. Instances pin product commits that are on `main`, so a change reaches an instance only
 after it is merged and that instance's owner bumps the pin.
 
 Merging your own PR (a maintainer session): `gh pr merge <n> --auto --squash --match-head-commit <head>` once it is

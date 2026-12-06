@@ -24,7 +24,7 @@ services. An instance's own modules are local modules in its instance repo (`mod
 | `ci`, `code-review`, `ship` | Self-hosted CI runners, pull request review, and the lifecycle of every PR through to merge. |
 | `owner-channel`, `channel-telegram`, `voice`, `chat-lane` | How messages reach you: `notify` and its routing, Telegram, voice notes, and the fast chat lane (`slack` is an owner channel too, in its advanced part). |
 | `models-openrouter`, `models-chatgpt`, `model-tools`, `memory` | The model providers (OpenRouter's key, priced from its list; ChatGPT, on your plan through the Codex backend); advisor and fan-out tools; agent memory. |
-| `google`, `microsoft`, `slack`, `glean`, `notion`, `linear`, `jira`, `hubspot`, `primer`, `meetings`, `intake`, `open-loops` | Source connections and the agents built on them (`notion` and `linear` are YAML alone, served by the connector; `microsoft` is Outlook and OneDrive; none of the three is in the default bundle). |
+| `google`, `microsoft`, `slack`, `glean`, `notion`, `linear`, `jira`, `hubspot`, `primer`, `meetings`, `intake`, `open-loops` | Source connections and the agents built on them (`notion` and `linear` are served by the connector, with a small sync service each for `src_notion` / `src_linear` and Intake's events; `microsoft` is Outlook and OneDrive; none of the three is in the default bundle). |
 | `aria` | Aria, the executive assistant for your calendar: free times computed in code, booking first, scheduling in summoned chats, an optional nightly tidy-up, and her page. Not in the default bundle. |
 | `clickhouse`, `grafana`, `lightdash`, `monitoring`, `warehouse` | Data and observability (`lightdash` is YAML alone, served by the connector; not in the default bundle). |
 

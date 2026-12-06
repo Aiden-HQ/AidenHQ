@@ -881,6 +881,31 @@ export class Workspace {
   }
 
   /**
+   * Puts an archived thread back in the Inbox (the inverse of gmailArchive): adds INBOX only, leaving TRASH, its unread state and
+   * every other label as they are. It changes exactly the messages the caller read, never a `threads.modify`: Gmail answers an
+   * add-INBOX `threads.modify` on an archived thread with 200 while leaving it archived, so a per-message write is the one the
+   * caller's reviewed ids bind. `messageIds` is guarded as gmailArchive's is; a message already gone (404) is skipped. The labels
+   * are then read back from each message, and INBOX absent from all of them throws rather than report a restore that never happened.
+   */
+  async gmailRestoreToInbox(threadId: string, messageIds: string[]): Promise<{ thread_id: string; restored: true }> {
+    await this.assertSameMessages(threadId, messageIds);
+    for (const id of messageIds) {
+      try {
+        await this.g.request("POST", `${GMAIL}/messages/${encodeURIComponent(id)}/modify`, {}, { addLabelIds: ["INBOX"] });
+      } catch (err) {
+        if (!(err instanceof GoogleApiError && err.status === 404)) throw err;
+      }
+    }
+    // Each message's own labels are read directly: search can lag behind a just-applied label, and `threads.get` can answer a subset.
+    // Any message of the thread now in INBOX is the thread back in it.
+    for (let i = 0; i < messageIds.length; i += THREAD_META_BATCH) {
+      const labels = await Promise.all(messageIds.slice(i, i + THREAD_META_BATCH).map((id) => this.gmailMessage(id, "metadata")));
+      if (labels.some((m) => (m?.labelIds ?? []).includes("INBOX"))) return { thread_id: threadId, restored: true };
+    }
+    throw new Error("Gmail did not put the thread back in the Inbox");
+  }
+
+  /**
    * Before a permanent delete: every message the thread holds now must be one the caller read, and every id the caller names
    * must be this thread's (or already deleted, which is how a retry after a partial failure sees its own work). Nothing outside
    * the reviewed thread and ids can be reached, even by a mistyped `messageIds`.

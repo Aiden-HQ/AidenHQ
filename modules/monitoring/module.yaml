@@ -1,5 +1,6 @@
 name: monitoring
-description: "Host and fleet monitoring: Prometheus, node-exporter, cAdvisor, Alertmanager and Grafana. Every alert opens or updates a Fleet Steward task; critical ones also tell the owner in one line."
+title: "Monitoring"
+description: "Keeps an eye on this server and your agents. Every alert opens a task for the Fleet Steward; critical ones also tell you in one line."
 # docs/design/monitoring.md. Alerts go into the fleet detector, so fleet-steward comes along.
 requires:
   - fleet-steward

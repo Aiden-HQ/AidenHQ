@@ -1,4 +1,4 @@
 # Agent instructions
 
 See [CLAUDE.md](CLAUDE.md) for the repository layout, build and test commands and the deploy flow, and
-[docs/conventions-design.md](docs/conventions-design.md) and [docs/conventions-safety-delivery.md](docs/conventions-safety-delivery.md) for the conventions.
+the conventions ([code](docs/conventions-code.md), [design](docs/conventions-design.md) and [safety and delivery](docs/conventions-safety-delivery.md)): each rule has an id such as `[R:code.no-any]`, cited and never copied.

@@ -137,7 +137,7 @@ primary; all but the first can be skipped and come back:
 1. **Connect a model** (required). A link to the kernel's `/setup/model`. Until one is connected a chat or Ask Aiden send is
    answered "Connect a model first" with the link, before any task exists, and the draft stays; model-backed schedules stay
    paused.
-2. **Set up the recommended teammate** (the lowest `teammate.first`, else the first listed by job): its sample result, what it
+2. **Set up the recommended teammate**: the lowest `teammate.first`, else the first by job, among teammates whose sources (modules that declare both a setup flow and `warehouse.sources`, among the teammate's module and what it requires) are all connected; never one whose sources aren't (the owner MCP's `teammates` `first` is the same). With none, the item is **Connect your email**, which opens a chat asking Aiden to walk through connecting it (the `connect-something` skill and the Google setup flow). Its sample result, what it
    still needs to connect (each module's own Connect, in a new tab), and **Start**. Start is accepted at once and kept; the
    shared `TeammateSetup` then turns its module on, runs its setup flows inline, resumes its routines and runs its trial once
    (idempotent: `trial:<ref>` and Paperclip's keys), holding the start until a model is ready (the start route itself answers
