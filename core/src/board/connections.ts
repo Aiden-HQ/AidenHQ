@@ -466,14 +466,19 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const [cur] = await d.settings.read(ctx.ws, [ORGANISATION]);
       const prev = orgs.find((o) => o.id === cur?.value && o.id !== id);
       const replaced = (c: Organisation["clients"][number]) => (org?.clients ?? []).some((n) => n.module === c.module && n.secret === c.secret);
-      const writes = [...(prev?.clients ?? []).filter((c) => !replaced(c)).map((c) => ({ ...c, value: "" })), ...(org?.clients ?? [])];
-      if (writes.length && !d.secrets) return notWired("secret storage");
+      // The new values first; the previous organisation's are cleared only once every new one landed.
+      const clears = (prev?.clients ?? []).filter((c) => !replaced(c)).map((c) => ({ ...c, value: "" }));
+      if ((clears.length || org?.clients.length) && !d.secrets) return notWired("secret storage");
       const results: { module: string; secret: string; ok: boolean; why?: string }[] = [];
-      for (const c of writes) {
-        // An empty value clears the secret.
-        const r = d.secrets ? await d.secrets.save(ctx.ws, c.module, c.secret, c.value) : notWired("secret storage");
-        results.push({ module: c.module, secret: c.secret, ok: !("kind" in r), ...("kind" in r ? { why: r.why } : {}) });
-      }
+      const write = async (cs: { module: string; secret: string; value: string }[]) => {
+        for (const c of cs) {
+          // An empty value clears the secret.
+          const r = d.secrets ? await d.secrets.save(ctx.ws, c.module, c.secret, c.value) : notWired("secret storage");
+          results.push({ module: c.module, secret: c.secret, ok: !("kind" in r), ...("kind" in r ? { why: r.why } : {}) });
+        }
+      };
+      await write(org?.clients ?? []);
+      if (results.every((r) => r.ok)) await write(clears);
       const ok = results.every((r) => r.ok);
       // A partly written organisation is not the one in use.
       if (ok) {

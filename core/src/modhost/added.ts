@@ -184,10 +184,11 @@ export function addedConnections(d: Deps): Added {
 
   // Everything the kernel holds for a connection besides its row: accounts and tokens, the clients it registered, the
   // owner's client values and its key, and any sign-in still open.
-  const forget = async (name: string) => {
+  // `keepClient`: the owner's client values just saved for the new way in stay.
+  const forget = async (name: string, o: { keepClient?: boolean } = {}) => {
     for (const a of await d.creds.accounts(name)) await d.creds.remove(name, a.account);
     for (const f of d.vault.list().filter((n) => n.startsWith(`${connectionDir(d.ws, name)}/`))) d.vault.remove(f);
-    for (const s of [clientId(name), clientSecret(name)]) d.vault.remove(vaultSecret(s));
+    if (!o.keepClient) for (const s of [clientId(name), clientSecret(name)]) d.vault.remove(vaultSecret(s));
     await d.store.pool.query("delete from core.signin_states where workspace_id = $1 and connection = $2", [d.ws, name]);
     await d.store.pool.query("delete from core.signin_redirects where workspace_id = $1 and connection = $2", [d.ws, name]);
   };
@@ -220,7 +221,6 @@ export function addedConnections(d: Deps): Added {
         if (saved === undefined) return refuse("changed_since", `${name} changed since it was read: reload it and save again`);
         // A different way in leaves nothing of the old one behind.
         const moved = before !== undefined && JSON.stringify({ k: before.kind, u: before.url, a: before.auth }) !== JSON.stringify({ k: def.kind, u: def.url, a: def.auth });
-        if (moved) await forget(name);
         if (def.auth.mode === "oauth" && def.auth.client) {
           if (secrets.clientId) d.vault.put(vaultSecret(clientId(name)), secrets.clientId);
           if (secrets.clientSecret) d.vault.put(vaultSecret(clientSecret(name)), secrets.clientSecret);
@@ -235,8 +235,9 @@ export function addedConnections(d: Deps): Added {
           if (!before) for (const x of [clientId(name), clientSecret(name)]) d.vault.remove(vaultSecret(x));
           return pub;
         }
-        // Moved to another address or sign-in: it reads as a new connection would, connected when it needs no sign-in,
-        // otherwise waiting on one.
+        // Moved to another address or sign-in (and only once that is served): nothing of the old way in stays, and it
+        // reads as a new connection would, connected when it needs no sign-in, otherwise waiting on one.
+        if (moved) await forget(name, { keepClient: def.auth.mode === "oauth" && def.auth.client === true });
         if (moved) await d.store.tx((tx) => reportStatus(tx, d.ws, name, def.auth.mode === "none" ? { status: "connected", forget: true } : { status: "needs_connect", forget: true }));
         // A pasted key is the connection's credential, bound to its address like any sign-in.
         if (def.auth.mode === "header" && secrets.value) await d.creds.put(name, "default", { access_token: secrets.value });
