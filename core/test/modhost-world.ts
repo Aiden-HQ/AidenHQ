@@ -58,5 +58,6 @@ export async function hostWorld(
 export type HostWorld = Awaited<ReturnType<typeof hostWorld>>;
 
 // The probe's tool runs these host calls in order and returns each result or error.
-export const probe = (h: HostWorld, steps: unknown[], o: { deadlineMs?: number; ref?: Parameters<ModuleHost["workers"]["invoke"]>[4] } = {}) =>
-  h.host.workers.invoke("probe", "tool:probe.run", { steps }, o.deadlineMs ?? 10_000, { bound: { connection: "probe", account: "default" }, ...o.ref });
+// A `tag` keeps the run's results in the worker once it finishes, for a later `{ recall: tag }` step.
+export const probe = (h: HostWorld, steps: unknown[], o: { deadlineMs?: number; ref?: Parameters<ModuleHost["workers"]["invoke"]>[4]; tag?: string } = {}) =>
+  h.host.workers.invoke("probe", "tool:probe.run", { steps, ...(o.tag ? { tag: o.tag } : {}) }, o.deadlineMs ?? 10_000, { bound: { connection: "probe", account: "default" }, ...o.ref });

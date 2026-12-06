@@ -34,13 +34,20 @@ const callIdStep = { fn: "db.query", args: { sql: "insert into notes (id, body) 
 
 test("capabilities are bound to a live call", async () => {
   h = await hostWorld();
+  const w = h;
   const token = h.host.workers.token("official") ?? "";
   // A call that outlives its deadline: its late host call, made with its own real call id by the same live worker, is
   // refused and writes nothing.
   const pid = h.host.workers.pid("official");
-  const late = probe(h, [{ fn: "db.query", args: { sql: "select 1 as one" } }, { sleep: 1_500 }, { fn: "db.query", args: { sql: "insert into notes (id, body) values (9, 'late')" } }], { deadlineMs: 800 });
+  const late = probe(h, [{ fn: "db.query", args: { sql: "select 1 as one" } }, { sleep: 1_500 }, { fn: "db.query", args: { sql: "insert into notes (id, body) values (9, 'late')" } }], { deadlineMs: 800, tag: "late" });
   expect(await late).toMatchObject({ error: "timeout" });
-  await Bun.sleep(1_200);
+  // The worker acknowledges the late call once it has attempted the insert: refused, and nothing written.
+  const attempted = await until("the late call's attempt", async () => {
+    const r = await probe(w, [{ recall: "late" }]);
+    const v = "ok" in r && Array.isArray(r.value) ? r.value[0] : undefined;
+    return typeof v === "object" && v !== null && "recalled" in v && Array.isArray(v.recalled) ? v.recalled : undefined;
+  }, 10_000);
+  expect(attempted).toEqual([{ ok: { rows: [{ one: 1 }], rowCount: 1 } }, { error: "no live call with that id on this worker" }]);
   expect((await h.db.owner.pool.query("select 1 from mod_probe.notes where body = 'late'")).rowCount).toBe(0);
   expect(h.host.workers.pid("official")).toBe(pid);
   const forged = await h.host.workers.dispatch("official", { cap: token, call: CallId.parse("forged-call"), fn: "db.query", args: { sql: "select 1" } });

@@ -158,11 +158,12 @@ test("graphql reads take only named query documents", async () => {
   expect(r[2]).toEqual({ error: expect.stringContaining("graphql document other is not declared") });
   expect(seen.map((s) => [s.path, JSON.parse(s.body).query])).toEqual([["/graphql", "query Viewer { viewer { login } }\n"]]);
   // A declared document holding a mutation, a type definition or text that does not parse refuses the module at load.
-  for (const [doc, why] of [
+  const docs: [string, string][] = [
     ["mutation Drop { drop }\n", "holds a mutation"],
     ['query Q { a(note: """ mutation """) }\ntype T { x: Int }\n', "holds a mutation"],
     ["query Q { a\n", "does not parse"],
-  ]) {
+  ];
+  for (const [doc, why] of docs) {
     const local = mkdtempSync(join(tmpdir(), "ahq-gql-"));
     cpSync(join(fixtures, "official", "probe"), join(local, "probe2"), { recursive: true });
     writeFileSync(join(local, "probe2", "graphql", "viewer.graphql"), doc);
