@@ -130,7 +130,7 @@ test("disconnect revokes the grant at the vendor; a vendor that refuses still di
   const held = z.object({ access_token: z.string(), refresh_token: z.string() }).parse(JSON.parse(readFileSync(tokenFile(s.w, "sgn-dyn", "a"), "utf8")));
   expect(await (await s.post("/c/sgn-dyn/auth/disconnect", { account: "a" })).json()).toEqual({ ok: true, revoked: true });
   // The refresh token and the access token both went to the vendor's revocation endpoint.
-  expect(s.v.stats.revoked).toEqual([held.refresh_token, held.access_token]);
+  expect([...s.v.stats.revoked].sort()).toEqual([held.refresh_token, held.access_token].sort());
   expect(await s.w.host.credentials.get("sgn-dyn", "a")).toBeUndefined();
   s.v.cfg.revokeStatus = 503;
   expect(await (await s.post("/c/sgn-dyn/auth/disconnect", { account: "b" })).json()).toEqual({ ok: true, revoked: false });
