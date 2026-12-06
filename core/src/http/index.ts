@@ -8,6 +8,8 @@ import { normalize, resolve, sep } from "node:path";
 export type HttpOptions = {
   port: number;
   hostname?: string;
+  // While true (a kernel whose release has not reopened) every path but /live and /ready answers 503.
+  held?: () => boolean;
   // The built web (`core/web/dist`); absent or unbuilt, only routes and the catch-all answer.
   webDir?: string;
   // Request bodies the catch-all takes are refused above this many bytes before a handler reads them.
@@ -60,6 +62,10 @@ function match(parts: string[], path: string): Record<string, string> | undefine
   return params;
 }
 
+// While `held()` is true (a kernel started on a release that has not reopened) every path but these answers 503: no ingress
+// door reaches a writer before the reopen row exists.
+const ALWAYS_UP = new Set(["/live", "/ready"]);
+
 const tooLarge = (max: number) => new Response(`a request to this route is at most ${max} bytes`, { status: 413 });
 
 // The request with its body held to `max`: a declared length is checked up front, a chunked body is read up to it.
@@ -105,6 +111,7 @@ export function startHttp(o: HttpOptions): Http {
     ...(o.idleTimeout === undefined ? {} : { idleTimeout: o.idleTimeout }),
     async fetch(req, srv) {
       const path = new URL(req.url).pathname;
+      if (o.held?.() && !ALWAYS_UP.has(path)) return new Response("aidenhq-held", { status: 503 });
       try {
         // Set before the handler runs: the idle cut also counts while a reply is being worked out.
         const seconds = slow.find((l) => l.path.test(path))?.seconds;

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { MarketplaceHeads, ModuleDirs, ModuleHost, NetPolicy, RepoTrees, Sandbox, Seed, SettingsView } from "../src/modhost/index.ts";
 import { fileVault } from "../src/modhost/index.ts";
 import type { Executor, ReviewHook } from "../src/writes/index.ts";
-import { world } from "./fixture.ts";
+import { world, type WorldOpts } from "./fixture.ts";
 
 export const fixtures = new URL("./fixtures/modules/", import.meta.url).pathname;
 export const linux = process.platform === "linux";
@@ -25,7 +25,7 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; repos?: RepoTrees; marketplaces?: MarketplaceHeads } = {},
+  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean; sources?: WorldOpts["sources"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
@@ -35,6 +35,7 @@ export async function hostWorld(
     ...(o.review ? { review: o.review } : {}),
     ...(o.http ? { http: { port: 0 } } : {}),
     ...(o.withBoard ? { board: { listen: { port: 0 } } } : {}),
+    ...(o.sources ? { sources: o.sources } : {}),
     modules: {
       dirs: { official: join(fixtures, "official"), ...o.dirs },
       runDir,

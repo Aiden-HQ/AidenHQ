@@ -96,7 +96,7 @@ test("first connect takes the live cursor before history", () =>
     const firstHistory = v.log.findIndex((l) => l.includes(":history:"));
     expect(v.log.findIndex((l) => l.startsWith("start:c1:2"))).toBeLessThan(firstHistory);
     await s.nextPass();
-    expect(await s.events()).toEqual(["message:c1/fresh"]);
+    expect(await s.events()).toEqual(["acct/message:c1/fresh"]);
     expect(Number((await s.w.q("select count(*) as n from src_test.message where baseline"))[0].n)).toBe(5);
   }), 30_000);
 
@@ -109,7 +109,7 @@ test("dead time cursor re-reads with overlap", () =>
     v.script.push(() => undefined, () => undefined, () => ({ cursorInvalid: true }));
     await s.nextPass();
     await until("all four are read", async () => (await s.events()).length === 4 || (await s.nextPass(), false));
-    expect((await s.events()).sort()).toEqual(["message:c1/a", "message:c1/b", "message:c1/c", "message:c1/d"]);
+    expect((await s.events()).sort()).toEqual(["acct/message:c1/a", "acct/message:c1/b", "acct/message:c1/c", "acct/message:c1/d"]);
     const d = await s.dispositions();
     expect(d.map((x) => x.outcome)).toEqual(["repaired"]);
     const repairStart = v.log.filter((l) => l.startsWith("start:c1:") && !l.endsWith(":now"));
@@ -140,7 +140,7 @@ test("dead token cursor repairs by listing since", () =>
     });
     await s.nextPass();
     await until("the listing and the new token are read", async () => (await s.events()).length >= 4 || (await s.nextPass(), false), 20_000);
-    expect((await s.events()).sort()).toEqual(["message:c1/during", "message:c1/m1", "message:c1/m20", "message:c1/m5"]);
+    expect((await s.events()).sort()).toEqual(["acct/message:c1/during", "acct/message:c1/m1", "acct/message:c1/m20", "acct/message:c1/m5"]);
     const repairStart = v.log.find((l) => l.startsWith("start:c1:2"));
     expect(repairStart).toBe(`start:c1:${new Date(T - 10 * MIN).toISOString()}`);
     // The replacement token was taken before the listing ran, so the listing pages each carry it.
@@ -164,7 +164,7 @@ test("a crash mid-repair resumes the listing, never from now", () =>
     expect(cursor.repair.page).toBe("2");
     s.w.clock.offsetMs += 2 * HOUR;
     await until("the listing resumes", async () => (await s.events()).length === 3 || (await s.nextPass(), false));
-    expect((await s.events()).sort()).toEqual(["message:c1/r1", "message:c1/r2", "message:c1/r3"]);
+    expect((await s.events()).sort()).toEqual(["acct/message:c1/r1", "acct/message:c1/r2", "acct/message:c1/r3"]);
     const resumed = v.log.filter((l) => l.includes('"repair"')).at(-1);
     expect(resumed).toContain('"page":"2"');
     expect(v.log.filter((l) => l === "start:c1:now").length).toBe(1);
@@ -256,7 +256,7 @@ test("connect, disconnect and reconnect run through the scheduler", () =>
     expect((await s.scope("c2")).state).toBe("live");
     v.add("c2", "one", s.now().getTime() + 1000);
     await s.nextPass("c2");
-    expect(await s.events()).toEqual(["message:c2/one"]);
+    expect(await s.events()).toEqual(["acct/message:c2/one"]);
     v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }];
     await s.api.reconcile(s.w.ws, "test", "acct");
     expect((await s.scope("c2")).state).toBe("retired");
@@ -279,7 +279,7 @@ test("connect, disconnect and reconnect run through the scheduler", () =>
     await s.idle("c1");
     v.add("c1", "after", s.now().getTime() + 1000);
     await s.nextPass("c1");
-    expect(await s.events()).toEqual(["message:c2/one", "message:c1/after"]);
+    expect(await s.events()).toEqual(["acct/message:c2/one", "acct/message:c1/after"]);
     expect((await s.w.q("select baseline from src_test.message where ts = 'while-away'"))[0].baseline).toBe(true);
     expect((await s.w.q("select live from core.source_accounts"))[0].live).toBe(true);
     // An account imported with live = false gets no pass after a reconnect.
@@ -343,13 +343,13 @@ test("bulk ingest toggle", () =>
     expect(await s.scope("opt")).toBeUndefined();
     v.add("c1", "m", s.now().getTime() + 1000);
     await s.nextPass("c1");
-    expect(await s.events()).toEqual(["message:c1/m"]);
+    expect(await s.events()).toEqual(["acct/message:c1/m"]);
     expect(await s.w.q("select * from src_test.users")).toEqual([]);
     s.needs.bulk = true;
     await s.api.reconcile(s.w.ws, "test", "acct");
     await until("the optional scope is walked", async () => (await s.scope("opt"))?.state === "live" && (await s.scope("opt")).live_run === null);
     expect((await s.w.q("select user_id, baseline from src_test.users"))).toEqual([{ user_id: "u-old", baseline: true }]);
-    expect(await s.events()).toEqual(["message:c1/m"]);
+    expect(await s.events()).toEqual(["acct/message:c1/m"]);
     s.needs.bulk = false;
     await s.api.reconcile(s.w.ws, "test", "acct");
     expect((await s.scope("opt")).state).toBe("retired");
