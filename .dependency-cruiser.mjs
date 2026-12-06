@@ -32,7 +32,7 @@ export default {
       severity: "error",
       comment: "A reducer may name another module's types (`import type`), never import its code: move the I/O to the module's shell and pass its result in. [R:core.functional-core]",
       from: { path: "^core/src/(?:([^/]+)/decide[^/]*\\.ts|kinds/.+)$" },
-      to: { dependencyTypes: ["type-only"], pathNot: ["^core/src/kinds/index\\.ts$", "^core/src/$1/decide[^/]*\\.ts$", "^core/launcher/protocol\\.ts$", "node_modules/zod/", "^zod$"] },
+      to: { dependencyTypes: ["type-only"], pathNot: ["^core/src/kinds/index\\.ts$", "^core/src/$1/decide[^/]*\\.ts$", "^core/launcher/protocol\\.ts$", "^core/sdk/src/(?:source|module)\\.ts$", "node_modules/zod/", "^zod$"] },
     },
     {
       name: "pure-loop",
