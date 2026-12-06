@@ -1,7 +1,12 @@
 // App server: serves the built React app (dist/) and its JSON API (node:http; the only runtime dependency is pg, for src/server/db.ts).
 // - Data: `import { ready, query, sql } from "./src/server/db.ts"` (node runs the .ts as it is), `await ready()` before listen() applies
 //   migrations/*.sql, and `src/server/sources.ts` reads the warehouse sources the app declares. See the README, "Data".
-// - GET /api/health answers {ok: true, checks: []} (the apps platform's health check; add data checks to `checks`).
+// - GET /api/health answers {ok: true, checks: [http-5xx, unhandled-errors]} (the apps platform's health check; add data
+//   checks to `checks`). The two starter checks count 5xx responses and errors that reach the top-level catch over a rolling
+//   15 minutes: a failing check is a finding for the app's owner, never an outage, so the route stays HTTP 200 with ok: true.
+//   A client that drops mid-upload is not a server error: the catch answers it without counting or logging it.
+//   `/api/health` is unauthenticated, so a check's `sample` is a bounded error class or code, never the error's message:
+//   the message can echo user data (a form value a database error quotes back). The full message stays in the server log.
 // - /api/items is the example API: replace ITEMS with the app's real store and keep the shapes the page reads.
 // - Every page gets a strict CSP: scripts and styles from 'self' only, plus a fresh nonce for the few <style> tags Radix
 //   adds at run time (src/lib/csp.ts reads it from <meta name="csp-nonce">). Never add 'unsafe-inline' or a CDN.
@@ -64,6 +69,64 @@ const WORST = [
   ...Array.from({ length: 1284 }, (_, i) => item(`bulk-${i + 1}`, `Bulk project ${String(i + 1).padStart(4, "0")}`, "Bulk team", "Ana Silva", ["on-track", "at-risk", "late", "done"][i % 4], 5 + (i % 40), i % 90, "", `BULK-${i + 1}`, [])),
 ];
 
+// The health checks' counting window: rolling, so a burst clears itself once it stops (the platform probes every ~2 minutes), and
+// a single old error doesn't keep the check failing forever. Counts reset on restart. Each list is capped so an error storm can't
+// grow it without bound; a saturated count still fails the check.
+const WINDOW_MS = 15 * 60_000;
+const MAX_EVENTS = 10_000;
+const events = { "http-5xx": [], "unhandled-errors": [] }; // { at, label? }, oldest first, pruned when the checks are read
+
+// The health route is unauthenticated, so a failed check's sample is the error's class (`TypeError`, `RangeError`, a SQLSTATE)
+// or its code (`ECONNRESET`), never its message: a message can echo a form value or a record's field (a database's unique
+// violation quotes the rejected value). The label is a short identifier, capped so it can't carry free text.
+const ERROR_NAME = /^[A-Za-z][A-Za-z0-9]{0,39}$/;
+const ERROR_CODE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/; // a SQLSTATE (23505) starts with a digit
+const label = (e) =>
+  [e?.code, e?.name].find((v) => typeof v === "string" && (ERROR_CODE.test(v) || ERROR_NAME.test(v))) || null;
+
+const record = (name, event) => {
+  const list = events[name];
+  list.push(event);
+  if (list.length > MAX_EVENTS) list.splice(0, list.length - MAX_EVENTS);
+};
+
+/** Records a response's status. Only 5xx counts; the server's response path calls it once per response. */
+export const recordStatus = (code) => {
+  if (code >= 500 && code <= 599) record("http-5xx", { at: Date.now() });
+};
+
+/** Records an error that reached the top-level catch (the ones it logs and answers 500 for). */
+export const recordError = (e) => record("unhandled-errors", { at: Date.now(), label: label(e) });
+
+/**
+ * A client that hung up while its request was still being read: the catch sees an abort (ECONNRESET / ECONNABORTED), the
+ * request never completed, and no response can be sent. That is the client's stop, not a server failure, so it is not
+ * counted as an unhandled error (which would turn the check on every dropped upload). A genuine failure keeps the request
+ * complete or leaves the socket up, so it still counts.
+ */
+const clientAborted = (req, res, e) =>
+  !req.complete && ["ECONNRESET", "ECONNABORTED"].includes(e?.code) && (req.destroyed || res.destroyed || req.socket?.destroyed === true);
+
+/** The request target's path. A path-only target stays a path (`//x` is an unknown path, which `new URL` would read as an authority); an absolute-form target is parsed. */
+const pathOf = (target = "") => {
+  if (target.startsWith("/")) return target.split(/[?#]/, 1)[0];
+  try {
+    return new URL(target).pathname;
+  } catch {
+    return "/";
+  }
+};
+
+/** The two checks at `now`: the counts inside the rolling window, and the newest unhandled error's class or code. */
+export const healthChecks = (now = Date.now()) => {
+  for (const name of Object.keys(events)) events[name] = events[name].filter((e) => now - e.at < WINDOW_MS);
+  const failed = events["unhandled-errors"].at(-1)?.label || null;
+  return [
+    { name: "http-5xx", ok: events["http-5xx"].length === 0, count: events["http-5xx"].length, sample: null },
+    { name: "unhandled-errors", ok: events["unhandled-errors"].length === 0, count: events["unhandled-errors"].length, sample: failed },
+  ];
+};
+
 const json = (res, code, body) => (res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", ...SECURITY }), res.end(JSON.stringify(body)));
 
 async function body(req) {
@@ -80,7 +143,8 @@ async function api(req, res, path) {
   if (found && req.method === "GET") return json(res, 200, found);
   if (found && req.method === "PATCH") {
     if (!String(req.headers["content-type"]).startsWith("application/json")) return json(res, 415, { error: "Send JSON." });
-    const { status } = await body(req);
+    const input = await body(req);
+    const status = input && typeof input === "object" ? input.status : undefined;
     if (!STATUSES.includes(status)) return json(res, 400, { error: `Status must be one of ${STATUSES.join(", ")}.` });
     const next = { ...found, status, updated: new Date().toISOString(), history: [{ at: new Date().toISOString(), text: `Status changed from ${LABELS[found.status]} to ${LABELS[status]}`, source: found.source }, ...found.history] };
     ITEMS = ITEMS.map((i) => (i.id === found.id ? next : i));
@@ -110,21 +174,28 @@ async function asset(res, path) {
 }
 
 const protect = process.env.AIDENHQ_APP ? createIdentity().protect : (h) => h;
-
-export const server = createServer(protect(async (req, res) => {
-  const path = new URL(req.url, "http://localhost").pathname;
+const handler = protect(async (req, res) => {
   try {
-    if (path === "/api/health") return json(res, 200, { ok: true, checks: [] });
+    const path = pathOf(req.url);
+    if (path === "/api/health") return json(res, 200, { ok: true, checks: healthChecks() });
     if (path.startsWith("/api/")) return await api(req, res, path);
     if (req.method !== "GET" && req.method !== "HEAD") return json(res, 405, { error: "Method not allowed." });
     if (await asset(res, path)) return;
     return await page(res, PAGES.has(path) ? 200 : 404);
   } catch (e) {
     if (e.status) return json(res, e.status, { error: e.message });
+    if (clientAborted(req, res, e)) return;
     console.error(e);
+    recordError(e);
     if (!res.headersSent) json(res, 500, { error: "Something failed on the server. Try again in a moment." });
   }
-}, { health: "/api/health" }));
+}, { health: "/api/health" });
+
+// Every response, whatever wrote it (the routes, the catch, the identity wrapper's own 401/503), is counted once here.
+export const server = createServer((req, res) => {
+  res.on("finish", () => recordStatus(res.statusCode));
+  return handler(req, res);
+});
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 8080);
