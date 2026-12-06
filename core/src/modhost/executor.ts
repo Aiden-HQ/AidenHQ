@@ -162,6 +162,14 @@ export function createExecutor(d: Deps): Executor {
     return rows[0] ? Row.parse(rows[0]) : undefined;
   };
 
+  // The credential store answers for the account the write was filed under, not for whichever is the default now: a
+  // write whose account was removed (or replaced by another under the name `default`) is not sent as another.
+  const accountGone = async (r: Row): Promise<string | undefined> => {
+    if (!r.account) return undefined;
+    const cred = await d.creds.get(r.connection, r.account).catch(() => undefined);
+    return cred && cred.account !== r.account ? `${r.connection} no longer holds the account ${r.account} this write was filed under` : undefined;
+  };
+
   const receipt = async (effectKey: string): Promise<{ result: unknown } | undefined> => {
     const { rows } = await d.store.pool.query("select result from core.module_receipts where workspace_id = $1 and effect_key = $2", [d.ws, effectKey]);
     return rows[0] ? { result: rows[0].result } : undefined;
@@ -320,7 +328,7 @@ export function createExecutor(d: Deps): Executor {
       if (r.connection !== w.connection || r.tool !== w.tool) return failed("the write names another tool than its record");
       const o = owner(r.connection);
       if (!o) return failed(`no loaded module serves ${r.connection}`);
-      const bad = unsound(r);
+      const bad = unsound(r) ?? (await accountGone(r));
       if (bad) return failed(bad);
       const call = { writeId: w.writeId, connection: r.connection, tool: r.tool, ...(r.account ? { account: r.account } : {}), args: r.args, ...(r.rendered !== null ? { rendered: r.rendered } : {}), effectKey: r.effect_key };
       switch (o.c.transport.kind) {

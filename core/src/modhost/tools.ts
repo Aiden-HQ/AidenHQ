@@ -162,7 +162,7 @@ export function createToolHost(d: Deps): ToolHost {
     }
     // The account the write will use is fixed now, so reconnecting as another account while it waits for review cannot
     // redirect it: with none named, it is the connection's default as of this call.
-    if (account === undefined && (o.c.transport.kind === "mcp" || o.c.transport.kind === "http" )) {
+    if ((account === undefined || account === "default") && (o.c.transport.kind === "mcp" || o.c.transport.kind === "http")) {
       const mine = (await d.creds.accounts(c.connection).catch(() => [])).find((a) => a.isDefault);
       if (mine) account = mine.account;
     }

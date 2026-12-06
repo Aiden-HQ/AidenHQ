@@ -231,10 +231,12 @@ test("a failure after the first request is unknown with the sent indexes, and is
 
 test("delivery is classified both ways: a documented no-effect rejection of the first request is failed, a lost answer is unknown", async () => {
   const { w, v, agent } = await setup();
-  v.state.answer = (r) => ((json(r.body) as { chat_id: string }).chat_id === "gone" ? { status: 400, body: { description: `Bad Request: chat not found ${"x".repeat(250)} at ${r.path}` } } : { drop: true });
+  // The vendor echoes the path with the token starting just before the 300-character cut, so a token cut in two would leak.
+  const echo = (r: { path: string }, pad: number) => ({ description: `Bad Request: chat not found ${"x".repeat(pad)} at ${r.path}` });
+  v.state.answer = (r) => ((json(r.body) as { chat_id: string }).chat_id === "gone" ? { status: 400, body: echo(r, 296 - JSON.stringify(echo(r, 0)).indexOf("123456")) } : { drop: true });
   const failed = await call(w, agent, { connection: "tgbot", tool: "send_notice", args: { chat: "gone", text: "hi" } });
   expect(failed.result).toMatchObject({ kind: "failed", error: expect.stringContaining("chat not found") });
-  expect(JSON.stringify(failed.result)).not.toMatch(/123456|SECR/);
+  expect(JSON.stringify(failed.result)).not.toMatch(/bot\d|SECR/);
   w.bodies.set(agent, async (a) => (await a.tool("n", { connection: "tgbot", tool: "send_notice", args: { chat: "c1", text: "hi" } }), {}));
   const task = await w.task(agent);
   await until("the write to be unknown", async () => (await writesOf(w, task))[0]?.state === "unknown");

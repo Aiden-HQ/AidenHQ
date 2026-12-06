@@ -119,12 +119,14 @@ export function targetOf(c: Connection, req: PlanRequest, o: { allowHttp: boolea
       if (typeof s === "string") parts.push(s);
       else {
         const v = resolve(s.$ref);
-        if (v === undefined || v === "." || v === "..") return `${s.$ref} does not resolve to a value from an earlier response that can stand as a path segment`;
+        if (v === undefined) return `${s.$ref} does not resolve to a value from an earlier response`;
         parts.push(encodeURIComponent(v));
       }
     }
     path = parts.join("");
   }
+  // A dot segment would climb out of the path the plan named, so the assembled path has none.
+  if (path.split(/[?#]/)[0]?.split("/").some((sg) => /^(\.|%2e){1,2}$/i.test(sg))) return `${path} has a dot segment`;
   let url: URL;
   try {
     url = /^https?:\/\//i.test(path) ? new URL(path) : new URL(base.origin + base.pathname.replace(/\/+$/, "") + (path.startsWith("/") ? path : `/${path}`));
@@ -274,7 +276,7 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
       if (at === undefined || at >= i) return `request ${i}: ${ref} must name an earlier request ("<index>#<pointer>")`;
     }
     // A response value may fill a path segment, never the host: the origin must be written out before the first reference.
-    if (Array.isArray(req.path) && typeof req.path[0] === "string" && /^https?:\/\//i.test(req.path[0])) {
+    if (Array.isArray(req.path) && req.path.some((x) => typeof x !== "string") && typeof req.path[0] === "string" && /^https?:\/\//i.test(req.path[0])) {
       const literal = req.path.slice(0, req.path.findIndex((x) => typeof x !== "string") < 0 ? undefined : req.path.findIndex((x) => typeof x !== "string")).join("");
       if (!/^https?:\/\/[^/?#]+\//i.test(literal)) return `request ${i}: a response reference may not fill the host`;
     }
