@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { z } from "zod";
-import { maskSecrets } from "./mask.ts";
+import { MASK, maskSecrets } from "./mask.ts";
 
 // Vendor traffic tapes for the replay gate. A tape is NDJSON, one `{ key, req, res }` line per vendor exchange, in call
 // order (gzipped when its path ends in .gz). `openTape` is the generic recorder and player: a seam (the kernel's HTTP
@@ -17,6 +17,10 @@ export type Tape = {
   // Records `live()`'s answer under `key`, or (replaying) answers with the next one recorded under it.
   // `keep`, when given, is what of the live answer is written (the caller still gets the whole live answer).
   call(key: string, req: Json, live: () => Promise<Json>, keep?: (res: Json) => Json): Promise<Json>;
+  // Masks in one string value every value this recording has masked so far, so a value an answer carried (a page token, a signed
+  // link) keys the request that sends it back exactly as a replayed mapper, which only ever saw the mask, sends it. A
+  // replay masks nothing here: its answers already carry the masks. Masked values share their key: order tells them apart.
+  subst(text: string): string;
   // Keys recorded but never asked for (replaying): a mapper that skips a request legacy made shows here.
   unused(): string[];
   // Writes a recording; a replay has nothing to write.
@@ -29,22 +33,87 @@ const Line = z.object({ key: z.string(), req: z.unknown(), res: z.unknown() });
 // caching headers) is redacted whole, whatever its value looks like.
 const SECRET_KEY = /authori[sz]ation|cookie|passw|secret|credential|api[_-]?key|private[_-]?key|bearer|^(?:access_|refresh_|auth_|id_)?token$/i;
 
-// Every string leaf masked, keys too, and every credential-named member redacted; numbers, booleans and structure kept.
-export function scrub(v: Json, key = ""): Json {
-  if (v !== null && v !== "" && SECRET_KEY.test(key)) return "[redacted]";
-  if (typeof v === "string") return maskSecrets(v);
+// Every string leaf masked (a string holding JSON is scrubbed as that JSON), keys too, and every credential-named member
+// masked whole; numbers, booleans and structure kept. `found` hears each original value masked.
+export function scrub(v: Json, key = "", found?: (original: string) => void): Json {
+  if (v !== null && v !== "" && SECRET_KEY.test(key)) {
+    if (typeof v === "string") found?.(v);
+    return MASK;
+  }
+  if (typeof v === "string") {
+    const inner = /^\s*[[{]/.test(v) ? jsonOf(v) : undefined;
+    return inner !== undefined && inner !== null && typeof inner === "object" ? JSON.stringify(scrub(inner, "", found)) : maskSecrets(v, found);
+  }
   if (v === null || typeof v !== "object") return v;
-  if (Array.isArray(v)) return v.map((x) => scrub(x, key));
-  return Object.fromEntries(Object.entries(v).map(([k, x]) => [maskSecrets(k), scrub(x, k)]));
+  if (Array.isArray(v)) return v.map((x) => scrub(x, key, found));
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [maskSecrets(k, found), typeof x === "string" ? member(k, x, found) : scrub(x, k, found)]));
 }
 
-// A URL as a tape names it: each query value masked on its own (so a masked token never swallows the parameters after
-// it) and a credential-named parameter redacted.
-export function maskUrl(href: string): string {
+// A string member is masked as `name=value`, as text would be (`"next_token": "…"` masks its value), unless its name
+// alone already says it is a credential.
+function member(k: string, v: string, found?: (original: string) => void): Json {
+  const s = scrub(v, k, found);
+  if (typeof s !== "string" || s !== maskSecrets(v)) return s;
+  const pair = maskSecrets(`${k}=${v}`, found);
+  return pair.startsWith(`${k}=`) ? pair.slice(k.length + 1) : MASK;
+}
+
+function jsonOf(text: string): Json | undefined {
+  try {
+    return JsonValue.safeParse(JSON.parse(text)).data;
+  } catch {
+    // ignore: text that only looks like JSON is masked as text.
+    return undefined;
+  }
+}
+
+const same = (s: string) => s;
+// Applies `f` to every string a value holds, looking inside a string that holds JSON, so a value is matched as itself
+// (decoded), never as its escaped spelling.
+function deep(v: Json, f: (s: string) => string): Json {
+  if (typeof v === "string") {
+    const inner = /^\s*[[{]/.test(v) ? jsonOf(v) : undefined;
+    if (inner !== undefined && inner !== null && typeof inner === "object") return JSON.stringify(deep(inner, f));
+    return f(v);
+  }
+  if (v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) return v.map((x) => deep(x, f));
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x, f)]));
+}
+// A request body as the tape matches it: a form body value by value (by its content type), any other body as text that
+// may hold JSON.
+function bodyText(body: Buffer, headers: Record<string, string>, f: (s: string) => string): string {
+  const text = body.toString("utf8");
+  const form = Object.entries(headers).some(([k, v]) => k.toLowerCase() === "content-type" && v.startsWith("application/x-www-form-urlencoded"));
+  if (form) return new URLSearchParams([...new URLSearchParams(text)].map(([k, x]) => [k, f(x)])).toString();
+  const out = deep(text, f);
+  return typeof out === "string" ? out : JSON.stringify(out);
+}
+
+// A URL as a tape names it: each parameter masked on its own, as `name=value` (so a masked token never swallows the
+// parameters after it), a credential-named parameter masked whole, and each path segment masked in its decoded form.
+// `subst` is the recording's (Tape.subst).
+export function maskUrl(href: string, subst: (s: string) => string = same): string {
   const u = new URL(href);
-  const params = [...u.searchParams].map(([k, v]) => [k, SECRET_KEY.test(k) ? "[redacted]" : maskSecrets(v)]);
+  const params = [...u.searchParams].map(([k, raw]) => {
+    const v = subst(raw);
+    if (SECRET_KEY.test(k)) return [k, MASK];
+    const pair = maskSecrets(`${k}=${v}`);
+    return [k, pair.startsWith(`${k}=`) ? pair.slice(k.length + 1) : MASK];
+  });
   u.search = new URLSearchParams(params).toString();
-  u.pathname = maskSecrets(u.pathname);
+  const segment = (seg: string) => {
+    let plain: string;
+    try {
+      plain = decodeURIComponent(seg);
+    } catch {
+      // ignore: a segment that is not valid percent-encoding is matched as written.
+      return maskSecrets(subst(seg));
+    }
+    const out = maskSecrets(subst(plain));
+    return out === plain ? seg : encodeURIComponent(out);
+  };
+  u.pathname = u.pathname.split("/").map(segment).join("/");
   return u.href;
 }
 
@@ -65,16 +134,32 @@ const JsonValue: z.ZodType<Json> = z.lazy(() => z.union([z.null(), z.boolean(), 
 export function openTape(mode: TapeMode): Tape {
   if ("record" in mode) {
     const lines: string[] = [];
+    // Every value masked so far. A value is masked when it comes back whole; a long one also inside other text, longest
+    // first (a short one may sit inside a longer one, and a short one inside ordinary text is no secret's).
+    const masked = new Set<string>();
+    const found = (original: string) => void masked.add(original);
+    const subst = (text: string) =>
+      masked.has(text) ? MASK : [...masked].filter((m) => m.length >= 8).sort((a, b) => b.length - a.length).reduce((t, m) => t.split(m).join(MASK), text);
     return {
+      subst,
       async call(key, req, live, keep) {
-        const res = await live();
-        lines.push(JSON.stringify({ key, req: scrub(req), res: scrub(keep ? keep(res) : res) }));
-        return res;
+        // The line's place is taken when the call starts, so two calls under one key replay in the order they were made.
+        const at = lines.push("") - 1;
+        try {
+          const res = await live();
+          // The answer is scrubbed first (what it masks joins `masked`); then any masked value is masked wherever it appears.
+          const answer = scrub(keep ? keep(res) : res, "", found);
+          lines[at] = JSON.stringify({ key, req: scrub(deep(req, subst), "", found), res: deep(answer, subst) });
+          return res;
+        } catch (err) {
+          lines[at] = "";
+          throw err;
+        }
       },
       unused: () => [],
       close() {
         mkdirSync(dirname(mode.record), { recursive: true, mode: 0o700 });
-        const text = Buffer.from(lines.map((l) => `${l}\n`).join(""));
+        const text = Buffer.from(lines.filter((l) => l).map((l) => `${l}\n`).join(""));
         writeFileSync(mode.record, mode.record.endsWith(".gz") ? gzipSync(text) : text, { mode: 0o600 });
       },
     };
@@ -82,6 +167,7 @@ export function openTape(mode: TapeMode): Tape {
   const queue = new Map<string, Json[]>();
   for (const l of readTape(mode.replay)) queue.set(l.key, [...(queue.get(l.key) ?? []), l.res]);
   return {
+    subst: same,
     async call(key) {
       const next = queue.get(key)?.shift();
       if (next === undefined) throw new Error(`the tape has no recorded answer for ${key}`);
@@ -112,10 +198,11 @@ const Answer = z.object({ status: z.number(), headers: z.record(z.string(), z.st
 
 // One request's key, the same for the kernel's request and a legacy `fetch`: method, masked URL, the headers that change
 // the answer and (when it has one) a digest of its body.
-export function requestKey(method: string, url: string, headers: Record<string, string>, body?: Buffer): string {
+export function requestKey(method: string, url: string, headers: Record<string, string>, body?: Buffer, subst: (s: string) => string = same): string {
   const h = kept(headers);
-  const conditional = KEYED.filter((k) => h[k] !== undefined).map((k) => ` ${k}:${h[k] ?? ""}`).join("");
-  return `${method} ${maskUrl(url)}${conditional}${body?.length ? ` body:${createHash("sha256").update(body).digest("hex").slice(0, 16)}` : ""}`;
+  const conditional = KEYED.filter((k) => h[k] !== undefined).map((k) => ` ${k}:${maskSecrets(subst(h[k] ?? ""))}`).join("");
+  // The body is digested as the tape writes it (masked), so a replayed mapper that sends back a masked value matches.
+  return `${method} ${maskUrl(url, subst)}${conditional}${body?.length ? ` body:${createHash("sha256").update(maskSecrets(bodyText(body, headers, subst))).digest("hex").slice(0, 16)}` : ""}`;
 }
 
 // Wraps the kernel's request with a tape: recording, the real request runs, its caller gets the whole answer and the tape
@@ -124,10 +211,13 @@ export function requestKey(method: string, url: string, headers: Record<string, 
 export function withTape<O extends RequestOpts>(request: (url: URL, o: O) => Promise<Answered>, tape: Tape): (url: URL, o: O) => Promise<Answered> {
   return async (url, o) => {
     if (o.onData) throw new Error("a streamed request is not taped: push sources replay their envelopes");
-    const req: Json = { method: o.method, url: maskUrl(url.href), headers: kept(o.headers), ...(o.body ? { body: text(o.body, "request body") } : {}) };
+    // Written in the form its key reads: values masked earlier are masked here too.
+    if (o.body) text(o.body, "request body");
+    const headers = Object.fromEntries(Object.entries(kept(o.headers)).map(([k, v]) => [k, tape.subst(v)]));
+    const req: Json = { method: o.method, url: maskUrl(url.href, tape.subst), headers, ...(o.body ? { body: bodyText(o.body, o.headers, tape.subst) } : {}) };
     const res = Answer.parse(
       await tape.call(
-        requestKey(o.method, url.href, o.headers, o.body),
+        requestKey(o.method, url.href, o.headers, o.body, tape.subst),
         req,
         async () => {
           const r = await request(url, o);

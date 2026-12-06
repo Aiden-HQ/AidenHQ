@@ -23,17 +23,28 @@ const PATTERNS: RegExp[] = [
 
 // `password=…`, `secret: …`, `api_key = "…"`: the value (16+ chars) is masked, the name and the delimiters stay.
 const ASSIGNMENT = /\b([A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key)[A-Za-z0-9_-]*["'`]?\s*[:=]\s*)("[^"\n]{16,}"|'[^'\n]{16,}'|`[^`\n]{16,}`|[^\s"'`,;]{16,})/gi;
-const BEARER = /\b(Bearer|Basic)\s+(?!\[secret masked\])[A-Za-z0-9._~+/=-]{16,}/gi;
+// A pre-authenticated link (a signed download URL) carries its credential in its query: the value is masked.
+const SIGNED = /((?:^|[?&])(?:sig|signature|tempauth|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|access_token|token|code)=)((?!\[secret masked\])[^&"'\s<>]+)/gi;
+const BEARER = /\b(Bearer|Basic)\s+((?!\[secret masked\])[A-Za-z0-9._~+/=-]{16,})/gi;
 const KEYS = "(?:authori[sz]ation|set-cookie|cookie|passw(?:or)?d|secret|client_secret|api[_-]?key|private[_-]?key|(?:access_|refresh_|auth_|id_)?token)";
-const JSON_SECRET = new RegExp(`("${KEYS}"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*?"`, "gi");
+const JSON_SECRET = new RegExp(`("${KEYS}"\\s*:\\s*)("(?:[^"\\\\]|\\\\.)*?")`, "gi");
 
-export function maskSecrets(text: string): string {
+// `found`, when given, hears each original value masked (a tape uses it to mask the same value wherever it comes back).
+export function maskSecrets(text: string, found?: (original: string) => void): string {
+  const hide = (original: string) => {
+    found?.(original);
+    return MASK;
+  };
   let out = text;
-  for (const p of PATTERNS) out = out.replace(p, MASK);
+  for (const p of PATTERNS) out = out.replace(p, hide);
+  // A link's signed parameters first, so the generic assignment rule never swallows the parameters after them.
+  out = out.replace(SIGNED, (_m, name: string, value: string) => `${name}${hide(value)}`);
   out = out.replace(ASSIGNMENT, (m, name: string, value: string) => {
     if (value.includes(MASK)) return m;
     const q = /^["'`]/.test(value) ? value[0] : "";
-    return `${name}${q}${MASK}${q}`;
+    return `${name}${q}${hide(q ? value.slice(1, -1) : value)}${q}`;
   });
-  return out.replace(BEARER, `$1 ${MASK}`).replace(JSON_SECRET, `$1"[redacted]"`);
+  return out
+    .replace(BEARER, (_m, scheme: string, value: string) => `${scheme} ${hide(value)}`)
+    .replace(JSON_SECRET, (_m, name: string, value: string) => `${name}"${hide(value.slice(1, -1))}"`);
 }

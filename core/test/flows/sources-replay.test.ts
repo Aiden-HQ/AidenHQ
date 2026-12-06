@@ -107,6 +107,84 @@ test("a tape keys what changes the answer and redacts what names a credential", 
   expect(pageOf((await play(u(1), { method: "GET", headers: {} })).body)).toBe(1);
 });
 
+test("a page token masked on the tape still leads replay to the next page", async () => {
+  const path = join(scratch(), "t.ndjson");
+  const token = "CAESBggDEAIYAQ-0123456789abcdefghij";
+  const request: Req = async (url) => {
+    const next = url.searchParams.get("pageToken");
+    const body = next === null ? { files: ["a"], nextPageToken: token } : { files: ["b"], credentials: { value: "opaque-credential" }, "@microsoft.graph.downloadUrl": "https://dl.test/f?tempauth=v1.signed-part", link: "https://x.test/f?access_token=signed-value-0123456789&n=1" };
+    return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(body)) };
+  };
+  // The mapper follows whatever page token the answer carries.
+  const walk = async (req: Req) => {
+    const seen: string[] = [];
+    let url = new URL("https://vendor.test/files");
+    for (let i = 0; i < 2; i++) {
+      const r = z.object({ files: z.array(z.string()), nextPageToken: z.string().optional() }).parse(JSON.parse((await req(url, { method: "GET", headers: {} })).body.toString("utf8")));
+      seen.push(...r.files);
+      if (!r.nextPageToken) break;
+      url = new URL(`https://vendor.test/files?pageToken=${encodeURIComponent(r.nextPageToken)}`);
+    }
+    return seen;
+  };
+  const rec = openTape({ record: path });
+  expect(await walk(withTape(request, rec))).toEqual(["a", "b"]);
+  rec.close();
+  const text = readFileSync(path, "utf8");
+  for (const leak of [token, "opaque-credential", "signed-part", "signed-value"]) expect(text).not.toContain(leak);
+  // A signed link stays a link (its signature masked), and a parameter after a masked token is kept.
+  expect(text).toContain("https://dl.test/f?tempauth=[secret masked]");
+  expect(text).toContain("access_token=[secret masked]&n=1");
+  expect(await walk(withTape(request, openTape({ replay: path })))).toEqual(["a", "b"]);
+});
+
+test("a masked value sent back in a body or followed as a link replays to its own answer", async () => {
+  const path = join(scratch(), "t.ndjson");
+  const token = "next_page_token-0123456789abcdefghij";
+  const request: Req = async (url, o) => {
+    if (url.pathname === "/dl") return { status: 200, headers: {}, body: Buffer.from('{"file":"contents"}') };
+    const cursor = o.body ? z.object({ cursor: z.string() }).parse(JSON.parse(o.body.toString("utf8"))).cursor : "";
+    const body = cursor === "" ? { items: ["a"], next_token: token } : { items: ["b"], link: "https://vendor.test/dl?sig=signed-value-0123456789" };
+    return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(body)) };
+  };
+  // A Slack-like walk: the cursor goes back in a POST body under a name that is no secret's; then the signed link is read.
+  const walk = async (req: Req) => {
+    const Page = z.object({ items: z.array(z.string()), next_token: z.string().optional(), link: z.string().optional() });
+    const first = Page.parse(JSON.parse((await req(new URL("https://vendor.test/list"), { method: "POST", headers: {}, body: Buffer.from(JSON.stringify({ cursor: "" })) })).body.toString("utf8")));
+    const second = Page.parse(JSON.parse((await req(new URL("https://vendor.test/list"), { method: "POST", headers: {}, body: Buffer.from(JSON.stringify({ cursor: first.next_token })) })).body.toString("utf8")));
+    const file = (await req(new URL(second.link ?? ""), { method: "GET", headers: {} })).body.toString("utf8");
+    return [...first.items, ...second.items, file];
+  };
+  const rec = openTape({ record: path });
+  const live = await walk(withTape(request, rec));
+  rec.close();
+  const text = readFileSync(path, "utf8");
+  for (const leak of [token, "signed-value-0123456789"]) expect(text).not.toContain(leak);
+  expect(await walk(withTape(request, openTape({ replay: path })))).toEqual(live);
+});
+
+test("two calls under one key replay in the order they were made", async () => {
+  const path = join(scratch(), "t.ndjson");
+  let n = 0;
+  let releaseFirst = (): void => undefined;
+  const firstHeld = new Promise<void>((r) => (releaseFirst = r));
+  const request: Req = async () => {
+    const mine = ++n;
+    // The first call answers only after the second has answered.
+    if (mine === 1) await firstHeld;
+    else releaseFirst();
+    return { status: 200, headers: {}, body: Buffer.from(`{"n":${mine}}`) };
+  };
+  const rec = openTape({ record: path });
+  const taped = withTape(request, rec);
+  const u = new URL("https://vendor.test/same");
+  await Promise.all([taped(u, { method: "GET", headers: {} }), taped(u, { method: "GET", headers: {} })]);
+  rec.close();
+  const play = withTape(request, openTape({ replay: path }));
+  expect((await play(u, { method: "GET", headers: {} })).body.toString()).toBe('{"n":1}');
+  expect((await play(u, { method: "GET", headers: {} })).body.toString()).toBe('{"n":2}');
+});
+
 test("one tape serves the legacy fetch and the kernel's request alike", async () => {
   const path = join(scratch(), "t.ndjson");
   const rec = openTape({ record: path });
@@ -136,6 +214,9 @@ test("the mapper comparison catches an omitted row", async () => {
   const rows = legacy.tables.message?.rows ?? [];
   const doubled = compareMappers(legacy, { ...legacy, tables: { message: { key: ["id"], rows: [{ ...rows[0], text: "other" }, ...rows] } } });
   expect(doubled.tables.message?.duplicates).toEqual(['ported:["m0"]']);
+  // A port that keys the table differently is named, even when every row still lines up.
+  const rekeyed = compareMappers(legacy, { ...legacy, tables: { message: { key: ["id", "text"], rows } } });
+  expect(rekeyed.tables.message?.key).toEqual({ legacy: ["id"], ported: ["id", "text"] });
 });
 
 // Two page transactions: the second waits on the first's head lock, so its rows and events can never land behind a reader
