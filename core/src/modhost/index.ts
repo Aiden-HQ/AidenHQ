@@ -35,6 +35,7 @@ export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox
 export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
 export { moduleServices } from "./services.ts";
 export { mountSignin, type Signin } from "./signin.ts";
+export { KIT_KINDS, kitFiles, type KitKind } from "./kits.ts";
 export { exportTree, MODULE_LIMITS, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";

@@ -14,7 +14,7 @@ afterEach(async () => {
   h = undefined;
 });
 
-const kit = join(fixtures, "kit");
+const kit = join(import.meta.dir, "../../modules/library-hub/kits/feature");
 const decl = join(fixtures, "decl");
 // A root holding copies of the named fixture modules, so the loader sees only them.
 function root(mods: Record<string, string>): string {

@@ -1,0 +1,16 @@
+protocol: 2
+name: kit
+title: Kit agent
+description: An agent with its own handbook, a skill and a routine it runs each weekday.
+agents:
+  kit-bot:
+    name: Kit
+    description: Writes a short weekday summary of the owner's open tasks.
+    skills: [kit.kit-howto]
+routines:
+  kit-daily:
+    title: Kit daily summary
+    agent: kit-bot
+    description: Today is {{date}}. Read the owner's open tasks and send one short summary with notify.
+    schedules:
+      - { schedule: "every weekday at 9:00", timezone: "UTC" }

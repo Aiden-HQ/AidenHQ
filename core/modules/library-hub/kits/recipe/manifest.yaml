@@ -1,0 +1,17 @@
+protocol: 2
+name: kit
+title: Kit recipe
+description: One routine on the Researcher, held to the tools it lists.
+requires: [chief-of-staff]
+kind: recipe
+uses:
+  core: [notify]
+group: kits
+sample: "3 tasks are overdue: the vendor contract, the hiring plan and the board deck."
+routines:
+  kit-digest:
+    title: Kit digest
+    agent: assistant
+    description: Today is {{date}}. Send the owner one line naming the overdue tasks, with notify.
+    schedules:
+      - { schedule: "every weekday at 8:00" }
