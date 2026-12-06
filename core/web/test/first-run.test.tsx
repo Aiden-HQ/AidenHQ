@@ -116,7 +116,7 @@ it("says a used link is no longer valid and offers no form", async () => {
   expect(el.querySelector("form")).toBeNull();
 });
 
-it("a wrong code returns to the code step with the reason, keeping the link", async () => {
+it("a wrong code keeps the finish step with an empty code field and the reason, keeping the link", async () => {
   server({ finish: { status: 401, body: { code: "invalid_credentials", why: "no" } } });
   await mount();
   await type("Email", "me@example.com");
@@ -127,7 +127,9 @@ it("a wrong code returns to the code step with the reason, keeping the link", as
   await submit();
   await type("OpenRouter key", "sk-or-test-key-0123456789");
   await submit();
-  expect(el.textContent).toContain("Step 2 of 4");
+  expect(el.textContent).toContain("Step 3 of 4");
   expect(el.textContent).toContain("That code or password was not right");
+  // The code field is back for the next code (a resumed setup types its first digit without the field vanishing).
+  expect(el.textContent).toContain("6-digit code");
   expect(el.textContent).not.toContain("no longer valid");
 });

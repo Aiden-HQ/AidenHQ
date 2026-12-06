@@ -190,13 +190,6 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       return { enrolled: p.enrolled };
     }),
 
-    // Removes the workspace's owner when it never confirmed an authenticator: nothing can reference it yet (no session was ever
-    // live, so no task, write or device exists), and its Better Auth rows go with it. The way out of a forgotten first-run password.
-    async discardUnenrolledOwner(ws: WorkspaceId): Promise<boolean> {
-      const { rowCount } = await store.pool.query("delete from core.users where workspace_id = $1 and role = 'owner' and not two_factor_enabled", [ws]);
-      return rowCount === 1;
-    },
-
     // An account's lost authenticator: its sessions end, its authenticator and backup codes go, and the sign-in lockout lifts. It
     // cannot sign in until it enrols again (a setup link bound to its email does that).
     async resetAuthenticator(email: string): Promise<boolean> {

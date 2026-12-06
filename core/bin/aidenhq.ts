@@ -61,8 +61,14 @@ switch (cmd) {
     break;
   }
   case "setup-link": {
-    const hash = flag("--hash");
-    const email = flag("--email");
+    const value = (name: string) => {
+      if (!args.includes(name)) return undefined;
+      const v = flag(name);
+      if (!v || v.startsWith("--")) throw new Error(`${name} needs a value`);
+      return v;
+    };
+    const hash = value("--hash");
+    const email = value("--email");
     const out = await runSetupLink(process.env, { ...(hash ? { hash } : {}), ...(email ? { email } : {}) });
     console.log(out);
     break;

@@ -158,6 +158,8 @@ for (const step of ["signUpOwner", "pending", "enrollTotp", "signIn", "vault"] a
       return w!.finish(token, await code(uri));
     };
     await attempt().catch(() => undefined);
+    // Reopening the link after the crash (the page's first request) still finds the unfinished account, never "used".
+    expect((await w.call("GET", "/v1/firstrun/state", { token })).status).toBe(200);
     // A code the crashed attempt already spent is not valid again: the next window's is.
     const { setSystemTime } = await import("bun:test");
     setSystemTime(new Date(Date.now() + 31_000));
@@ -178,7 +180,9 @@ test("two account submissions at once make one owner", async () => {
   w = await setup();
   const token = await w.link();
   const [a, b] = await Promise.all([w.account(token), w.account(token)]);
-  expect([a.status, b.status].sort()).toEqual([200, 200]);
+  // One makes the account; the other is refused at once (409) or resumes it (200).
+  expect([a.status, b.status].filter((x) => x === 200).length).toBeGreaterThanOrEqual(1);
+  expect([a.status, b.status].every((x) => x === 200 || x === 409)).toBe(true);
   expect(await w.owners()).toHaveLength(1);
 }, 60_000);
 
@@ -189,7 +193,9 @@ test("two finish submissions at once close the token once", async () => {
   const t = await w.totp(token);
   const c = await code(String(t.body.uri));
   const [a, b] = await Promise.all([w.finish(token, c), w.finish(token, c)]);
-  expect([a.status, b.status].sort()).toEqual([200, 410]);
+  // The loser is refused at once (409, the token's row is locked) or finds the token spent (410).
+  expect([a.status, b.status].filter((x) => x === 200)).toHaveLength(1);
+  expect([a.status, b.status].filter((x) => x === 409 || x === 410)).toHaveLength(1);
   expect(w.puts).toEqual(["openrouter_key"]);
 }, 60_000);
 
@@ -197,11 +203,16 @@ test("a new setup link for an owner who never enrolled starts over; an enrolled 
   w = await setup();
   const token = await w.link();
   await w.account(token, { password: "a forgotten password" });
-  expect(await w.identity.discardUnenrolledOwner(w.ws)).toBe(true);
-  expect(await w.owners()).toHaveLength(0);
+  // The new link replaces the old one and removes the owner its first run began, in one transaction.
   const fresh = await w.link();
+  expect(await w.owners()).toHaveLength(0);
+  expect((await w.account(token)).body.code).toBe("setup_link_used");
   expect((await w.run(fresh)).status).toBe(200);
-  expect(await w.identity.discardUnenrolledOwner(w.ws)).toBe(false);
+  // An enrolled owner is never touched, and only one link stays open.
+  const third = await w.link();
+  expect(await w.owners()).toHaveLength(1);
+  expect((await w.db.owner.pool.query("select 1 from core.setup_tokens where consumed_at is null")).rowCount).toBe(1);
+  expect((await w.account(third, { email: "other@example.com" })).status).toBe(410);
 });
 
 test("a reset ends sessions and clears the authenticator; a bound link re-enrols the same account", async () => {

@@ -25,6 +25,15 @@ export async function issueSetupLink(store: Store, ws: WorkspaceId, o: { now?: D
   if (!HASH.test(hash)) throw new Error("a token hash is 64 hex characters (sha256)");
   const expiresAt = new Date((o.now ?? new Date()).getTime() + TTL_MS);
   await store.tx(async (tx) => {
+    // Replacing is serialised per workspace; the partial unique index backs it.
+    await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`setup-link:${ws}`]);
+    // An owner whose first run was never finished (no authenticator, and the open token is the one that made it) goes with the
+    // old link, in the same transaction, so a forgotten first-run password starts over. An enrolled owner is never touched.
+    await tx.query(
+      `delete from core.users u where u.workspace_id = $1 and u.role = 'owner' and not u.two_factor_enabled
+         and exists (select 1 from core.setup_tokens t where t.workspace_id = u.workspace_id and t.pending_user = u.id and t.consumed_at is null)`,
+      [ws],
+    );
     await tx.query("delete from core.setup_tokens where workspace_id = $1 and consumed_at is null", [ws]);
     await tx.query("insert into core.setup_tokens (workspace_id, hash, expires_at, email, pending_user) values ($1, $2, $3, $4, $5)", [ws, hash, expiresAt, o.email?.toLowerCase() ?? null, o.pendingUser ?? null]);
   });
@@ -42,6 +51,8 @@ export type FirstRunDeps = {
   /** The vault, written in place (a container mounts each secret file, so a rename would leave it holding the old one). */
   vault: { put(name: string, value: string): void };
   now?(): Date;
+  /** The Board's fresh sign-in admission (the committed login policy), asked again at finish; absent, none. */
+  admit?(ws: WorkspaceId): Promise<Refusal | undefined>;
   /** Tests only: called after each durable step so a crash can be injected there. */
   after?(step: "signUpOwner" | "pending" | "enrollTotp" | "signIn" | "vault"): void;
 };
@@ -51,7 +62,7 @@ const json = (status: number, body: unknown, cookies: string[] = []) => {
   for (const c of cookies) h.append("set-cookie", c);
   return new Response(JSON.stringify(body), { status, headers: h });
 };
-const no = (status: number, r: Refusal) => json(status, { code: r.code, why: r.why });
+const no = (status: number, r: Refusal) => json(r.code === "busy" ? 409 : status, { code: r.code, why: r.why });
 const bodyOf = async <S extends z.ZodType>(req: Request, schema: S): Promise<z.infer<S> | undefined> => {
   try {
     const r = schema.safeParse(await req.json());
@@ -76,12 +87,18 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
   // The token row, locked for the whole step so concurrent submissions serialise; an expired, consumed or unknown one is refused.
   async function withToken<T>(raw: string, fn: (tx: Tx, t: Token, h: string) => Promise<T | Refusal>): Promise<T | Refusal> {
     const h = hash(raw);
-    return d.store.tx(async (tx) => {
-      const { rows } = await tx.query("select email, pending_user, expires_at, consumed_at from core.setup_tokens where workspace_id = $1 and hash = $2 for update", [d.ws, h]);
-      const t = rows[0] ? TokenRow.parse(rows[0]) : undefined;
-      if (!t || t.consumed_at || t.expires_at.getTime() <= now().getTime()) return USED;
-      return fn(tx, t, h);
-    });
+    // A competing submission for the same token is refused at once instead of holding a pool connection while it waits.
+    try {
+      return await d.store.tx(async (tx) => {
+        const { rows } = await tx.query("select email, pending_user, expires_at, consumed_at from core.setup_tokens where workspace_id = $1 and hash = $2 for update nowait", [d.ws, h]);
+        const t = rows[0] ? TokenRow.parse(rows[0]) : undefined;
+        if (!t || t.consumed_at || t.expires_at.getTime() <= now().getTime()) return USED;
+        return fn(tx, t, h);
+      });
+    } catch (e) {
+      if (e instanceof Error && "code" in e && e.code === "55P03") return refuse("busy", "another request for this setup link is in progress: try again");
+      throw e;
+    }
   }
 
   // An owner that is not this token's own account closes the token: first run never touches an account it did not make.
@@ -95,7 +112,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
       const raw = new URL(req.url).searchParams.get("token") ?? "";
       const r = await withToken(raw, async (tx, t) => {
         const o = await owner(tx);
-        if (foreign(o, t)) return USED;
+        if (foreign(o, t) && !(o && t.pending_user === null && !o.enrolled)) return USED;
         // The first unfinished step: no account yet, an account without a confirmed authenticator, or one that only needs `finish`.
         return { step: t.pending_user === null ? "account" : o?.enrolled ? "finish" : "totp", email: t.email };
       });
@@ -176,8 +193,8 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         const o = await owner(tx);
         if (!o || o.id !== t.pending_user) return refuse("account_first", "make the account first");
         // Sign-in first: it authenticates the caller, and its first success confirms the enrolment. A failure writes nothing.
-        const s = await d.identity.signIn({ email: o.email, password: b.password, totp: b.totp_code });
-        if ("kind" in s) return s.code === "rate_limited" ? s : WRONG;
+        const s = await d.identity.signIn({ email: o.email, password: b.password, totp: b.totp_code }, d.admit);
+        if ("kind" in s) return s.code === "rate_limited" || s.code === "oidc_only" ? s : WRONG;
         d.after?.("signIn");
         d.vault.put("openrouter_key", b.openrouter_key);
         d.after?.("vault");
@@ -185,7 +202,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         cookie = s.cookie;
         return { ok: true as const };
       });
-      if ("kind" in r) return no(r.code === "setup_link_used" ? 410 : r.code === "invalid_credentials" ? 401 : r.code === "rate_limited" ? 429 : 422, r);
+      if ("kind" in r) return no(r.code === "setup_link_used" ? 410 : r.code === "invalid_credentials" ? 401 : r.code === "rate_limited" ? 429 : r.code === "oidc_only" ? 403 : 422, r);
       return json(200, { ok: true }, setCookies(cookie));
     },
   };

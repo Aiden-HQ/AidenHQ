@@ -58,6 +58,9 @@ export function FirstRun({ token }: { token: string }) {
   const [password, setPassword] = useState("");
   const [uri, setUri] = useState("");
   const [code, setCode] = useState("");
+  // Whether the finish step already has this session's password and a code the owner typed on the authenticator step.
+  const [haveCode, setHaveCode] = useState(false);
+  const [havePassword, setHavePassword] = useState(false);
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -91,6 +94,7 @@ export function FirstRun({ token }: { token: string }) {
   const account = run(async () => {
     const a = await post("/v1/firstrun/account", { token, email, name, password });
     if (!a.ok) return setError(why(a));
+    setHavePassword(true);
     await authenticator();
   });
   // The authenticator's secret is made by the server; asking again replaces an earlier one, and only the latest verifies.
@@ -104,13 +108,17 @@ export function FirstRun({ token }: { token: string }) {
   const scanned = run(async () => {
     if (!uri) return authenticator();
     if (!/^\d{6}$/.test(code)) return setError("Enter the 6 digits your authenticator shows.");
+    setHaveCode(true);
     setStep(2);
   });
   const finish = run(async () => {
     const f = await post("/v1/firstrun/finish", { token, password, totp_code: code, openrouter_key: key });
     if (!f.ok) {
       // A wrong code or password sends the owner back to the step that asked for it; the link stays valid.
-      if (f.status === 401) setStep(1);
+      if (f.status === 401) {
+        setCode("");
+        setHaveCode(false);
+      }
       return setError(f.status === 401 ? "That code or password was not right. Try the next code from your app." : why(f));
     }
     location.assign("/#/");
@@ -122,7 +130,7 @@ export function FirstRun({ token }: { token: string }) {
       <main className="auth-screen">
         <img src="/icon.png" alt="" />
         <h1>This setup link is no longer valid</h1>
-        <p className="muted">It was used already or has expired. On the server, ask for a new one with <code>aidenhq-updater link</code>.</p>
+        <p className="muted">It was used already or has expired. On the server, ask for a new one with <code>aidenhq setup-link</code> (run it inside the kernel container).</p>
       </main>
     );
   const at = step;
@@ -168,10 +176,10 @@ export function FirstRun({ token }: { token: string }) {
           <Field label="OpenRouter key" help="Make one at openrouter.ai/keys.">
             {(id, d) => <Input id={id} aria-describedby={d} type="password" autoComplete="off" required minLength={8} value={key} onChange={(e) => setKey(e.target.value)} />}
           </Field>
-          {!password && (
+          {!havePassword && (
             <Field label="Password">{(id) => <Input id={id} type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
           )}
-          {!code && (
+          {!haveCode && (
             <Field label="6-digit code">{(id) => <Input id={id} inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" required value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />}</Field>
           )}
           <Button type="submit" variant="primary" disabled={busy}>Say hello to Aiden</Button>

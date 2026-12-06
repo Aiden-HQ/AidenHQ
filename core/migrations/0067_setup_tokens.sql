@@ -12,3 +12,5 @@ create table core.setup_tokens (
   foreign key (workspace_id, pending_user) references core.users (workspace_id, id) on delete set null (pending_user)
 );
 create index setup_tokens_workspace_idx on core.setup_tokens (workspace_id);
+-- One unconsumed link per workspace: issuing a new one replaces the old.
+create unique index setup_tokens_one_open_idx on core.setup_tokens (workspace_id) where consumed_at is null;
