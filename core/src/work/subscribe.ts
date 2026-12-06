@@ -211,7 +211,10 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     for (const e of rows) {
       // Code readers saw the held original, flagged; its hand-back would be a second copy.
       if (e.source.startsWith(RELEASE)) continue;
-      const connection = connectionOf(e) ?? (e.source === "core" ? "core" : undefined);
+      // Kernel events reach only a subscription that names `core`, and only the task lifecycle with its public body.
+      const kernel = e.source === "core";
+      if (kernel && (s.filter.connection !== "core" || !PUBLIC_CORE.has(e.kind))) continue;
+      const connection = kernel ? "core" : connectionOf(e);
       if (connection === undefined || !matches(s.filter, selected(e, connection))) continue;
       const route = routes.get(e.position);
       events.push({
@@ -423,9 +426,11 @@ async function stillAt(tx: Tx, s: { workspace_id: WorkspaceId; id: string; posit
   return rowCount === 1;
 }
 
+const PUBLIC_CORE = new Set(["task.created", "task.done", "task.cancelled"]);
+
 // Every effect acts with the authority of the event it names; a module adds no authority of its own.
 async function applyEffects(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf) {
-  // Enqueues hold their spawn: each target decides it once, after the whole batch is owed, so one batch is one attempt.
+  // Enqueues and comments hold their spawn: each target decides it once, after the whole batch is owed, so one batch is one attempt.
   const targets = new Map<string, { agent: AgentId; task: TaskId }>();
   await applyEach(w, s, effects, events, keyOf, targets);
   for (const t of targets.values()) await applyPending(w, t, { kind: "due", now: w.now() });
@@ -440,7 +445,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
     switch (e.kind) {
       case "enqueue": {
         const agent = await agentByKey(w, e.agent);
-        const standing = agent && !e.task ? await w.tx.query("select task_id from core.subscriptions where workspace_id = $1 and agent_id = $2 and owner_kind = 'agent' and routine is null and task_id is not null", [w.ws, agent]) : undefined;
+        const standing = agent && !e.task ? await w.tx.query("select task_id from core.subscriptions where workspace_id = $1 and agent_id = $2 and owner_kind = 'agent' and task_id is not null", [w.ws, agent]) : undefined;
         const target = e.task ?? (standing?.rowCount === 1 ? TaskId.parse(standing.rows[0]?.task_id) : undefined);
         const task = target ? await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3", [w.ws, target, agent]) : undefined;
         if (!agent || !target || !task?.rowCount) {
@@ -476,7 +481,10 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           break;
         }
         // The module's own words: never the triggering sender's authority.
-        await comment(w, e.task, { body: e.body, by: { kind: "system" }, effect: { key: k, item } });
+        const owner = await w.tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [w.ws, e.task]);
+        const assignee = AgentId.nullable().parse(owner.rows[0]?.assignee_agent_id ?? null);
+        if (assignee) targets.set(`${assignee}:${e.task}`, { agent: assignee, task: e.task });
+        await comment(w, e.task, { body: e.body, by: { kind: "system" }, effect: { key: k, item }, hold: true });
         break;
       }
       case "emit":

@@ -12,7 +12,7 @@ import { memVault, testDecl } from "../sources-fixture.ts";
 setDefaultTimeout(30_000);
 const CONN = "attesting";
 
-type Handle = (events: Delivered[]) => Promise<unknown>;
+type Handle = (events: Delivered[], handler?: string) => Promise<unknown>;
 async function setup() {
   const sent: { tool: string; args: unknown }[] = [];
   const executor: Executor = { execute: async (c) => (sent.push({ tool: c.tool, args: c.args }), { outcome: "delivered", result: { ok: true } }) };
@@ -23,7 +23,7 @@ async function setup() {
     executor,
     sources: { loaded: [{ module: "test", connection: CONN, decl: testDecl(), reads: ["history"] }], calls: base.calls, vault: memVault() },
     consumer: {
-      subscribers: { handle: async (_m, _h, events) => (handled.push(events), ref.handle(events)) },
+      subscribers: { handle: async (_m, h, events) => (handled.push(events), ref.handle(events, h)) },
       callsOf: () => ref.calls,
     },
   });
@@ -294,7 +294,8 @@ test("a module reads task ends by number and enqueues to an agent's standing tas
   run(async (s) => {
     const agent = await s.w.agent("tracker");
     const standing = await s.w.task(agent, { title: "standing" });
-    await s.w.q("insert into core.subscriptions (workspace_id, agent_id, task_id, sources) values ($1, $2, $3, '{none}')", [s.w.ws, agent, standing]);
+    // The standing task comes through the supported path: the agent's event routine.
+    await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "tracker.watch", agent, task: standing, filter: { connection: "nothing", resource: "*" }, paused: false }));
     await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_task", filter: { connection: "core", resource: "*", kind: ["task.done"] } }]));
     const sub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'watcher'"))[0]?.id);
     s.ref.handle = async (events) => events.map((e) => ({ kind: "enqueue", position: e.position, agent: "tracker", body: { done: e.body } }));
@@ -319,7 +320,8 @@ test("a batch of N enqueues to an idle agent gives one run", () =>
     await s.w.settled(task);
     const sub = await s.sub();
     await drained(s, sub);
-    s.ref.handle = async (events) => events.map((e) => ({ kind: "enqueue", position: e.position, agent: "batcher", task, body: {} }));
+    // A module comment in the middle holds its spawn too.
+    s.ref.handle = async (events) => events.flatMap((e, i) => [{ kind: "enqueue", position: e.position, agent: "batcher", task, body: {} }, ...(i === 0 ? [{ kind: "comment", position: e.position, task, body: "noted" }] : [])]);
     // All five land before the consumer's next pass, so they arrive as one batch.
     await s.w.tx(async (x) => {
       for (let i = 1; i <= 5; i++) {
@@ -337,4 +339,23 @@ test("a batch of N enqueues to an idle agent gives one run", () =>
     expect(owed).toHaveLength(5);
     expect(BigInt(item[0].from_rev)).toBeLessThan(BigInt(owed[0].revision));
     expect(BigInt(item[0].to_rev)).toBe(BigInt(owed[4].revision));
+    expect(await s.w.q("select 1 from core.comments where task_id = $1 and body = 'noted'", [task])).toHaveLength(1);
+  }));
+
+test("kernel events reach only a core subscription, and only the task lifecycle", () =>
+  run(async (s) => {
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "any", filter: { connection: "*", resource: "*" } }, { handler: "kernel", filter: { connection: "core", resource: "*" } }]));
+    const ids = await s.w.q("select id from core.subscriptions where module = 'watcher'");
+    const seen: Record<string, string[]> = { any: [], kernel: [] };
+    s.ref.handle = async (events, handler) => {
+      seen[handler ?? ""]?.push(...events.map((e) => e.kind));
+      return [];
+    };
+    const agent = await s.w.agent("doer");
+    const t = await s.w.task(agent, { title: "finish me" });
+    await s.w.settled(t);
+    await s.w.tx((x) => close(x, t, "done", s.w.owner));
+    for (const r of ids) await drained(s, z.string().parse(r.id));
+    expect(seen.any).toEqual([]);
+    expect(seen.kernel).toEqual(["task.created", "task.done"]);
   }));

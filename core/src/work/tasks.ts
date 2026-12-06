@@ -174,7 +174,7 @@ async function loadTask(w: W, task: TaskId): Promise<TaskState> {
 
 // Applies one task row under the task lock, with every effect in the caller's transaction.
 // `due` defers the input an effect owes (a summons files its lines together, due after its debounce).
-export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor, due?: Date): Promise<TaskState> {
+export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor, due?: Date, hold?: boolean): Promise<TaskState> {
   const loaded = await loadTask(w, task);
   // Children are locked before any effect takes the event head, the order a child's own transitions use.
   if (e.kind === "assign" || e.kind === "close") await expireQuestions(w, task);
@@ -183,7 +183,7 @@ export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor,
     "update core.tasks set status = $3, waiting_on = $4, assignee_agent_id = $5, assignee_user_id = $6, updated_at = now() where workspace_id = $1 and id = $2",
     [w.ws, task, state.status, state.waiting ? JSON.stringify(state.waiting) : null, "agent" in state.assignee ? state.assignee.agent : null, "user" in state.assignee ? state.assignee.user : null],
   );
-  for (const fx of effects) await applyTaskEffect(w, task, fx, actor, due);
+  for (const fx of effects) await applyTaskEffect(w, task, fx, actor, due, hold);
   return state;
 }
 
@@ -219,10 +219,10 @@ export async function resumeWait(w: Pick<W, "tx" | "ws" | "engine">, wait: strin
   return put.rowCount ? "resumed" : "already";
 }
 
-async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor, due?: Date) {
+async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor, due?: Date, hold?: boolean) {
   switch (fx.kind) {
     case "enqueue":
-      await enqueue(w, { agent: fx.agent, task, input: fx.input, ...(fx.comment ? { comment: fx.comment } : {}), ...(due ? { due } : {}) });
+      await enqueue(w, { agent: fx.agent, task, input: fx.input, ...(fx.comment ? { comment: fx.comment } : {}), ...(due ? { due } : {}), ...(hold ? { hold } : {}) });
       return;
     case "signal":
       await resumeWait(w, fx.wait, fx.payload);
@@ -338,7 +338,7 @@ export async function authorityFor(w: W, actor: Actor): Promise<Authority> {
 }
 
 // A comment's authority comes from its verified author, never from its caller.
-export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; effect?: { key: string; item: string }; due?: Date }): Promise<string> {
+export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; effect?: { key: string; item: string }; due?: Date; hold?: boolean }): Promise<string> {
   if (b.effect) {
     const c = await claimEffect(w, b.effect.key, b.effect.item, "comment");
     if (!c.fresh) return c.ref;
@@ -355,7 +355,7 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   const role = b.by.kind === "user" ? await userRole(w, b.by.user) : undefined;
   const ownerPrincipal = isOwnerPrincipal(b.by, { userRole: () => role, attests: w.attests });
   const fromTask = b.by.kind === "agent" ? await attemptTask(w, b.by.attempt) : undefined;
-  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), authority, ownerPrincipal, body: b.body }, b.by, b.due);
+  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), authority, ownerPrincipal, body: b.body }, b.by, b.due, b.hold);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
 }
