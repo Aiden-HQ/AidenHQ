@@ -214,17 +214,21 @@ test("a stream joining while the last one leaves still gets live events", async 
   const hub = startHub(db.store);
   const a = req();
   const sa = tap(hub.stream(a.r, ws, yes));
+  // Released in `finally` too, so a failed check reports itself instead of hanging the pool's close.
+  let hold: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  let holder: Promise<unknown> | undefined;
   try {
     await sa.joined();
     await emit("attempt.started", "x1");
     await until("a joined", async () => (sa.frames().length ? true : undefined));
     // Hold B inside its join (its catch-up read waits on this lock) while A, the room's last stream, leaves.
-    const hold = Promise.withResolvers<void>();
+    hold = Promise.withResolvers<void>();
     const locked = Promise.withResolvers<void>();
-    const holder = db.owner.tx(async (tx) => {
+    const held = hold;
+    holder = db.owner.tx(async (tx) => {
       await tx.query("lock table core.agents in access exclusive mode");
       locked.resolve();
-      await hold.promise;
+      await held.promise;
     });
     await locked.promise;
     const b = req();
@@ -242,6 +246,8 @@ test("a stream joining while the last one leaves still gets live events", async 
     sb.stop();
     b.abort();
   } finally {
+    hold?.resolve();
+    await holder;
     await hub.close();
     await db.drop();
   }

@@ -87,7 +87,7 @@ async function mcpToken(b: Board, cookie: string, beforeExchange?: () => Promise
   const as = await (await fetch(`${meta.authorization_servers[0]}/.well-known/oauth-authorization-server`)).json();
   expect(as.issuer).toBe(b.base);
   // Discovery names only what this listener serves.
-  expect(Object.keys(as).filter((k) => k.startsWith("introspection_"))).toEqual([]);
+  expect(Object.keys(as).filter((k) => k.startsWith("introspection_") || k.startsWith("dpop_"))).toEqual([]);
   const redirect = "http://127.0.0.1:9/callback";
   const reg = await fetch(as.registration_endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: [redirect], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], client_name: "Claude" }) });
   expect(reg.status).toBeLessThan(300);
@@ -104,7 +104,7 @@ async function mcpToken(b: Board, cookie: string, beforeExchange?: () => Promise
   if (beforeExchange) await beforeExchange();
   const tok = await fetch(as.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirect, client_id: clientId, code_verifier: verifier, resource: meta.resource }) });
   if (!beforeExchange) expect(tok.status).toBe(200);
-  return String((await tok.json()).access_token);
+  return String((await tok.json()).access_token ?? "");
 }
 
 const callMcp = (b: Board, token: string) => b.at("/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "status", arguments: {} } }) });
@@ -233,7 +233,8 @@ test("a native MCP client authorizes and calls a tool", async () => {
     const { clients: now } = await (await b.at("/api/mcp-clients", { headers: { cookie } })).json();
     expect((await b.post(`/api/mcp-clients/${now[0].id}`, cookie, {}, "DELETE")).status).toBe(200);
   });
-  expect((await callMcp(b, late)).status).toBe(401);
+  // The code is gone with the grant: the exchange gets no token, so a later fresh consent has nothing to revive.
+  expect(late).toBe("");
   // A disabled client's token ends too.
   const live = await mcpToken(b, cookie);
   expect((await callMcp(b, live)).status).toBe(200);
@@ -392,6 +393,10 @@ test("a backup code recovers the account once", async () => {
   const b = await setup();
   const { codes } = await (await b.post("/api/backup-codes", await b.signIn(), { password: owner.password })).json();
   const use = (backupCode: string) => b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: owner.email, password: owner.password, backupCode }) });
+  // Refused by policy (a committed switch to OIDC the view hasn't seen): the code isn't spent.
+  await b.row("login", "oidc");
+  expect((await use(codes[0])).status).toBe(403);
+  await b.row("login", "accounts");
   const first = await use(codes[0]);
   expect(first.status).toBe(200);
   expect((await b.at("/api/session", { headers: { cookie: cookieOf(first) } })).status).toBe(200);

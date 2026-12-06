@@ -203,7 +203,8 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
 
     // The owner MCP's OAuth server. Client endpoints carry the client's own credentials and Better Auth's checks.
     {
-      // Better Auth's metadata names introspection, which this listener doesn't serve: those fields are dropped.
+      // Better Auth's metadata names introspection, which this listener doesn't serve, and DPoP, whose sender-bound
+      // tokens the bearer-only `/mcp` refuses: those fields are dropped, so a client asks for a plain bearer.
       method: "GET",
       path: "/.well-known/oauth-authorization-server",
       auth: "none",
@@ -211,7 +212,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         const res = await oauth(req, "/.well-known/oauth-authorization-server");
         if (!res.ok) return res;
         const meta = z.record(z.string(), z.unknown()).parse(await res.json());
-        return Response.json(Object.fromEntries(Object.entries(meta).filter(([k]) => !k.startsWith("introspection_"))), { headers: { "cache-control": "no-store" } });
+        return Response.json(Object.fromEntries(Object.entries(meta).filter(([k]) => !k.startsWith("introspection_") && !k.startsWith("dpop_"))), { headers: { "cache-control": "no-store" } });
       },
     },
     passthrough("POST", "/oauth2/register"),

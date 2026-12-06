@@ -106,6 +106,14 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     if (!(await begin(key, b.password))) return bad();
     const p = await password(b.email, b.password);
     if (!p) return bad();
+    // The account's workspace and the login policy are checked before the second step, so a refused sign-in never spends
+    // a backup code (and checked again once the session exists, below).
+    const pre = await store.pool.query("select workspace_id from core.users where email = $1", [key]);
+    const early = pre.rows[0] ? await admit(WorkspaceId.parse(pre.rows[0].workspace_id)) : undefined;
+    if (early) {
+      await signOut(p.cookie);
+      return early;
+    }
     // A backup code recovers an enrolled account only; an unenrolled one's cookie is a full session, never kept.
     if ("backupCode" in b && !p.enrolled) {
       await signOut(p.cookie);
@@ -277,13 +285,19 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
         if (!rows[0]) return false;
         await tx.query(`delete from auth.oauth_access_token where "userId" = $1 and "clientId" = $2`, [user, rows[0].clientId]);
         await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1 and "clientId" = $2`, [user, rows[0].clientId]);
+        // Its unredeemed authorization codes too (Better Auth keeps them as verification values): none can be exchanged
+        // after the revoke, even once the client is allowed again.
+        await tx.query(
+          `delete from auth.verification where case when value like '{"type":"authorization_code"%'
+             then value::jsonb ->> 'userId' = $1::text and value::jsonb -> 'query' ->> 'client_id' = $2 else false end`,
+          [user, rows[0].clientId],
+        );
         return true;
       });
     },
 
     // An opaque access token (stored as Better Auth's sha256 base64url hash) for exactly this resource, unrevoked,
-    // unexpired, of an enabled client the owner still allows (a revoked client's code redeemed later gets no use), whose
-    // user is still a live owner. A sender-bound token (DPoP) needs a proof this bearer-only door can't check.
+    // unexpired, of an enabled client the owner still allows, whose user is still a live owner. A sender-bound token (DPoP) needs a proof this bearer-only door can't check.
     async bearer(token: string, resource: string): Promise<{ user: UserId; ws: WorkspaceId; client: string } | undefined> {
       const { rows } = await store.pool.query(
         `select t."userId" as user, u.workspace_id as workspace, t."clientId" as client from auth.oauth_access_token t join core.users u on u.id = t."userId"
