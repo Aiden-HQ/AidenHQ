@@ -33,3 +33,8 @@ cite them) for any change under `core/`.
   (`effectKey(work item, step)`) in the transaction that makes the change, and an external write goes through the write
   record. Effect keys and wait names come from the work item, never the run, so retries and contract successors find
   the first result.
+- **[R:core.side-by-side]** New-core module files live only under `core/modules/<m>/` (`manifest.yaml`, `src/`, `test/`),
+  never under `modules/`, and a port never edits a file the old core reads, so `main` stays releasable until phase 9
+  deletes the legacy part; new-core code imports nothing outside `core/` (a helper it needs is copied in with its tests).
+  See the rebuild roadmap, "Where the code lives". Enforced by: `scripts/test/legacy-unaffected.test.ts`,
+  `.dependency-cruiser.mjs` (`core-standalone`).

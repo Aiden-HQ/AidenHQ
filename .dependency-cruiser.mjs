@@ -28,6 +28,13 @@ export default {
       to: { pathNot: ["^core/src/kinds/index\\.ts$", "^core/src/$1/decide[^/]*\\.ts$", "node_modules/zod/", "^zod$"] },
     },
     {
+      name: "core-standalone",
+      severity: "error",
+      comment: "Nothing under core/ imports a path outside core/ (the new core ships as its own image): copy the helper into core/ with its tests. [R:core.side-by-side]",
+      from: { path: "^core/" },
+      to: { dependencyTypes: ["local", "aliased"], pathNot: "^core/" },
+    },
+    {
       name: "no-circular",
       severity: "error",
       comment: "Break the cycle: move the shared part into a third module both import, or pass it in as a parameter. [R:code.module-entries]",
