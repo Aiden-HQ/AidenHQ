@@ -21,7 +21,7 @@ describe("projects, markers, memory and Board state", () => {
   const issues = { mine: randomUUID(), theirs: randomUUID(), gone: randomUUID() };
   const tasks = { mine: randomUUID(), theirs: randomUUID() };
   const q = (sql: string, p: unknown[] = []) => db.owner.pool.query(sql, p).then((r) => r.rows);
-  const final = () => importLegacy(db.store, db.owner, { root: mini.root, pcSchema: "cutover_pc", warehouseUrl: wh.url }, "final", { now: () => new Date("2026-12-10T00:00:00Z"), settings: createSettings(db.store, NO_MODULES) });
+  const final = () => importLegacy(db.store, db.owner, { root: mini.root, pcSchema: "cutover_pc", warehouseUrl: wh.url }, "final", { now: () => new Date("2026-12-10T00:00:00Z"), settings: createSettings(db.store, NO_MODULES), only: ["projects", "markers", "memory", "board"] });
 
   beforeAll(async () => {
     db = await withDb();

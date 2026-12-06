@@ -51,3 +51,21 @@ export function dayTotals(rows: { day: string; agent: string; nano: number }[], 
 
 /** A legacy `spend_task.subject` of a standing task carries `:<day>` (capped per owner-day); only whole-life subjects carry. */
 export const wholeLifeSubject = (subject: string): boolean => !subject.includes(":");
+
+// Identity (plan "Legacy store mapping", board auth). Only the owner is imported; the cutover stops when the marked
+// owner can't sign in to the new core with the same password and TOTP.
+
+/** A legacy Better Auth account as the owner check needs it. `disabled` is legacy's own ban rule, applied by the shell. */
+export type LegacyAccount = { id: string; email: string; owner: boolean; disabled: boolean; password: boolean; totp: boolean };
+
+/** The account with `user.owner = true`, if it is enabled with a password and an enrolled TOTP; `flag` (`--owner`) only confirms it. */
+export function pickOwner(accounts: readonly LegacyAccount[], flag?: string): LegacyAccount | Refusal {
+  const marked = accounts.filter((a) => a.owner);
+  const [owner] = marked;
+  if (marked.length !== 1 || !owner) return refuse("owner_count", `legacy has ${marked.length} accounts marked owner; the import needs exactly one`);
+  if (flag !== undefined && flag.toLowerCase() !== owner.email.toLowerCase()) return refuse("owner_mismatch", `--owner ${flag} is not the legacy owner account`);
+  if (owner.disabled) return refuse("owner_disabled", `the legacy owner ${owner.email} is disabled`);
+  if (!owner.password) return refuse("owner_no_password", `the legacy owner ${owner.email} has no password account`);
+  if (!owner.totp) return refuse("owner_no_totp", `the legacy owner ${owner.email} has no enrolled TOTP`);
+  return owner;
+}

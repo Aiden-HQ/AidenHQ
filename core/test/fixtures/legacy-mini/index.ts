@@ -64,3 +64,4 @@ export async function paperclipSnapshot(tx: Tx, schema: string): Promise<void> {
     await tx.query(`create table "${schema}"."${table}" (${cols.map(([c, t]) => `"${c}" ${t}`).join(", ")})`);
   }
 }
+

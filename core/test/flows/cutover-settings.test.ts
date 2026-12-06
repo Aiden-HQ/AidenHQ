@@ -37,7 +37,7 @@ async function open(o: { modules?: { name: string; enabled: boolean }[]; instanc
   if (o.grants) write(join(root, "config/grants/grants.json"), JSON.stringify(o.grants));
   await w.db.owner.tx((tx) => paperclipSnapshot(tx, "cutover_pc"));
   const world = w;
-  const run = (): Promise<ImportReport> => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "final", { now: () => new Date(), settings: world.s });
+  const run = (): Promise<ImportReport> => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "final", { now: () => new Date(), settings: world.s, only: ["settings", "grants", "schedules", "spend"] });
   return { w: world, mini, root, run };
 }
 
