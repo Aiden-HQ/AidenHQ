@@ -10,7 +10,7 @@ import { hostWorld, type HostWorld } from "../modhost-world.ts";
 // The side-by-side connection ports at the registry seam: each core/modules/<m>/manifest.yaml loads on the new core
 // beside the untouched legacy module.yaml, and publishes the connections and tool rows its manifest declares.
 
-const PORTED = ["channel-push", "channel-telegram", "clickhouse", "github", "glean", "google", "hubspot", "jira", "lightdash", "linear", "microsoft", "notion", "primer", "slack", "telegram", "whatsapp"];
+const PORTED = ["channel-push", "channel-telegram", "clickhouse", "github", "glean", "google", "grafana", "hubspot", "jira", "lightdash", "linear", "microsoft", "notion", "primer", "slack", "telegram", "whatsapp"];
 const modules = new URL("../../modules/", import.meta.url).pathname;
 
 let h: HostWorld | undefined;
@@ -51,7 +51,7 @@ test("every ported connection module loads and publishes its tools and connectio
   });
   const status = Object.fromEntries((await h.q("select name, status from core.connections where module = any($1)", [PORTED])).map((r) => [String(r.name), String(r.status)]));
   // A vendor sign-in waits for its owner.
-  expect(status).toMatchObject({ glean: "needs_connect", lightdash: "needs_connect", linear: "needs_connect", notion: "needs_connect", slack: "needs_connect", google_workspace: "needs_connect",
+  expect(status).toMatchObject({ glean: "needs_connect", grafana: "needs_connect", lightdash: "needs_connect", linear: "needs_connect", notion: "needs_connect", slack: "needs_connect", google_workspace: "needs_connect",
     jira: "needs_connect", hubspot: "needs_connect", primer: "needs_connect", clickhouse: "needs_connect", microsoft_365: "needs_connect",
     github: "needs_connect", github_official: "needs_connect", telegram_bot: "needs_connect", telegram_account: "needs_connect", whatsapp_account: "needs_connect",
   });
@@ -120,3 +120,23 @@ test("ClickHouse holds a query to one read inside the database before it leaves,
   }
 }, 60_000);
 
+
+test("Grafana Cloud's hosted server is told the owner's stack on every call", async () => {
+  const vendor = await fakeMcp({ tools: [{ name: "user_info", inputSchema: { type: "object" } }] });
+  try {
+    h = await hostWorld({
+      dirs: { official: modules },
+      livenessMs: 10_000,
+      net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }),
+      settings: { get: (m, k) => (m === "grafana" ? ({ grafana_mcp_url: vendor.url, grafana_url: "https://acme.grafana.net" } as Record<string, string>)[k] : undefined) },
+      credentials: { "grafana/default": { authorization: "Bearer test-key-not-real" } },
+    });
+    await h.q("update core.connections set status = 'connected' where name = 'grafana'");
+    await h.host.refresh();
+    const ref = { ws: h.ws, agent: AgentId.parse(randomUUID()), task: TaskId.parse(randomUUID()), attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" as const };
+    expect(await h.host.tools.read(ref, { connection: "grafana", tool: "user_info", args: {} })).toMatchObject({ kind: "ok" });
+    expect(vendor.calls.map((c) => c.headers?.["x-grafana-url"])).toEqual(["https://acme.grafana.net"]);
+  } finally {
+    await vendor.close();
+  }
+}, 60_000);

@@ -19,7 +19,7 @@ type Answer =
   | { drop: true; forget?: boolean }
   // Answers 200 with an event stream that ends without the reply.
   | { unanswered: true };
-export type Call = { name: string; arguments: unknown; session: string | undefined; authorization: string | undefined };
+export type Call = { name: string; arguments: unknown; session: string | undefined; authorization: string | undefined; headers?: IncomingMessage["headers"] };
 
 const Msg = z.object({ id: z.union([z.string(), z.number()]).optional(), method: z.string(), params: z.object({ name: z.string().optional(), arguments: z.unknown().optional() }).loose().optional() });
 const text = (t: string) => ({ content: [{ type: "text", text: t }] });
@@ -57,7 +57,7 @@ export async function fakeMcp(o: { tools: FakeTool[]; sse?: boolean }) {
     const transport = sid ? sessions.get(sid) : undefined;
     if (!transport) return void res.writeHead(404).end("unknown session");
     if (m.success && m.data.method === "tools/call" && m.data.id !== undefined) {
-      const call: Call = { name: m.data.params?.name ?? "", arguments: m.data.params?.arguments, session: sid, authorization: typeof req.headers.authorization === "string" ? req.headers.authorization : undefined };
+      const call: Call = { name: m.data.params?.name ?? "", arguments: m.data.params?.arguments, session: sid, authorization: typeof req.headers.authorization === "string" ? req.headers.authorization : undefined, headers: req.headers };
       calls.push(call);
       const a = state.answer(call);
       if ("drop" in a) {
