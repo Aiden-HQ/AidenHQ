@@ -679,6 +679,13 @@ test("an engineer run that ends text-only with no tool step is retried; a crew r
   await reads.dispatch.tick();
   assert.deepEqual(reads.scheduled, [], "an MCP read run is not retried");
   assert.deepEqual(reads.posts, [{ job: "j1", kind: "reply", body: "The report: three PRs are stale." }], "its answer is its reply");
+  // Polling its own approval card is a status read too: a plan line after it is still an unfinished run.
+  const polled = fake({ task: { ...engineering, id: "t11", identifier: "WOR-11", status: "todo" }, comments: [{ id: "ap1", authorType: "agent", authorAgentId: "eng", body: "On it.", createdAt: "2026-11-18T10:00:00Z" }] });
+  polled.inbox.push(wake("issue:t11:1", "assigned", { task: "t11" }));
+  await polled.dispatch.tick();
+  Object.assign(polled.jobs.get("j1"), { state: "done", exit: 0, final: "Now I'll merge once approved.", session: null, profile: "engineer", progress: { steps: [{ at: "2026-11-18T10:00:00Z", text: "paperclip_tasks · task_approvals" }] }, ended: Date.now() });
+  await polled.dispatch.tick();
+  assert.deepEqual(polled.scheduled.map((s) => s.id), ["retry.j1"], "an approval poll only: retried");
   // A crew profile may legitimately answer in words alone: the same shape ends normally.
   const chat = { id: "t2", identifier: "WOR-2", title: "Answer", description: "Say hi", status: "todo", assigneeAgentId: "cos", createdByUserId: "u1" };
   const c = fake({ task: chat, comments: [{ id: "c1", authorType: "agent", authorAgentId: "cos", body: "Hello.", createdAt: "2026-11-18T10:00:00Z" }] });

@@ -150,7 +150,7 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
    * The apply's outcome: the first good generation after the mark whose instance contains the commit. While the unit is
    * loaded (queued behind another apply, or running) it is waited on; once it is gone with no such generation, it failed.
    */
-  async function follow(row: Row): Promise<Outcome> {
+  async function follow(row: Row, once = false): Promise<Outcome | undefined> {
     const sha = row.landed!, short = `\`${sha.slice(0, 9)}\``;
     const known = new Map<string, boolean>();
     const has = async (g: Generation) => {
@@ -178,6 +178,7 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
         // unreadable for unitWaitMs fails the record.
         unread ||= Date.now();
         if (Date.now() - unread >= unitWaitMs) throw e;
+        if (once) return undefined;
         log("apply: its unit couldn't be read, trying again", { unit: row.unit, err: String((e as Error).message).slice(0, 200) });
         await sleep(pollMs);
         continue;
@@ -185,6 +186,7 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
       // Loaded and not ended: queued behind another apply or running. (An apply launched before ops/aidenhq-apply ends
       // loaded, active and exited.)
       if (u.loaded && u.active !== "failed" && u.active !== "inactive" && !(u.active === "active" && u.sub === "exited")) {
+        if (once) return undefined;
         await sleep(pollMs);
         continue;
       }
@@ -254,10 +256,20 @@ export function createApply({ db, codehost, launch, unit, generations, contains,
         log("apply launched", { record: r.id, unit: row.unit, sha: row.landed });
       }
     }
-    return follow(row);
+    return follow(row) as Promise<Outcome>;
   }
 
-  return { execute };
+  /**
+   * A read-only look at a claimed apply (the cutover freeze's reconcile): its outcome when its unit has ended, "running" while
+   * the unit (or systemd) can't say, undefined when nothing was launched for it. Never lands, launches or waits.
+   */
+  async function peek(r: Rec): Promise<Outcome | "running" | undefined> {
+    const row = get(r.id);
+    if (!row?.unit || !row.landed) return undefined;
+    return (await follow(row, true).catch(() => undefined)) ?? "running";
+  }
+
+  return { execute, peek };
 }
 export type Applies = ReturnType<typeof createApply>;
 

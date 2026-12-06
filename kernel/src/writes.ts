@@ -148,7 +148,7 @@ function planPaths(p: unknown): string[] | null {
   return out.length ? out.slice(0, 500) : null;
 }
 
-export function createWrites({ records, registry, connections, secret, resolver, reviews, autonomy = () => "full", repos = () => ({}), reviewNow = () => {}, closed = () => false, checks = () => ({}), filedChecks = {}, securityPrs, onTask, taskIdentifier, replay, native = {}, planners = {}, executors = () => ({}), resume = [], sign, appCalls = () => undefined, log = () => {} }: {
+export function createWrites({ records, registry, connections, secret, resolver, reviews, autonomy = () => "full", repos = () => ({}), reviewNow = () => {}, closed = () => false, checks = () => ({}), filedChecks = {}, securityPrs, onTask, taskIdentifier, replay, native = {}, peek = {}, planners = {}, executors = () => ({}), resume = [], sign, appCalls = () => undefined, log = () => {} }: {
   records: Records; registry: () => { [kind: string]: Kind }; connections: () => { [c: string]: Connection }; secret: (n: string) => string; resolver: Resolver;
   /** The bound reviewer module (reviews.ts): every record's review goes there. */
   reviews?: Reviews;
@@ -184,6 +184,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
   replay: (r: Rec) => Promise<{ ok: boolean; text: string }>;
   /** The kernel's own executors, by kind (kernel.apply). */
   native?: { [kind: string]: (r: Rec) => Promise<{ ok: boolean; text: string }> };
+  /** A native kind's read-only look at a claim it can't resume (the cutover freeze): its outcome, "running", or undefined when nothing of it started. */
+  peek?: { [kind: string]: (r: Rec) => Promise<{ ok: boolean; text: string } | "running" | undefined> };
   /** The kernel's planners for its own kinds (kernel.apply): filed through request() like a module kind, planned here. */
   planners?: { [kind: string]: Planner };
   /** Executors the kernel runs in process, by module (codehost-local's, while it is enabled): in place of a service's. */
@@ -1006,8 +1008,14 @@ export function createWrites({ records, registry, connections, secret, resolver,
           records.markIdentified(r.id);
           log("claimed write: its task's identifier was refused, so its queue cannot verify it", { record: r.id, err: String((e as Error).message ?? e).slice(0, 300) });
         });
-        // Frozen: nothing is resumed, so it falls through and settles from its status (a native kind has no executor: unknown, never replayed).
-        if (!modules && !settleOnly && resume.includes(r.kind) && native[r.kind]) { void execute(r, undefined); continue; }
+        if (!modules && resume.includes(r.kind) && native[r.kind]) {
+          if (!settleOnly) { void execute(r, undefined); continue; }
+          // Frozen: nothing is resumed. What its own process started (an apply's unit) is followed read-only; what it can't show
+          // settles below as unknown, never replayed, so the drain can finish.
+          const seen = await peek[r.kind]?.(r);
+          if (seen === "running") continue;
+          if (seen) { outcomeOf(r.id, seen.ok, seen.text); continue; }
+        }
         const k = registry()[r.kind];
         // An executor whose status can't be read now (still starting after a restart or a redeploy): asked again on the next
         // reconcile, for an hour after this kernel started or the record was claimed (the later), then unknown.

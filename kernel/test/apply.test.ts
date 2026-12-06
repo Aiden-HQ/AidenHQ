@@ -49,7 +49,7 @@ function kernel(db, h) {
   const writes = createWrites({
     records, registry: () => ({ "kernel.apply": { module: "kernel", floor: 1, tools: [] } }), connections: () => ({}), secret: () => "", resolver: {},
     onTask: { open: async () => true, notify: async (task, text) => void notices.push(text) }, replay: async () => ({ ok: false, text: "" }),
-    native: { "kernel.apply": applies.execute }, resume: ["kernel.apply"],
+    native: { "kernel.apply": applies.execute }, peek: { "kernel.apply": applies.peek }, resume: ["kernel.apply"],
   });
   return { records, applies, writes, notices };
 }
@@ -167,7 +167,7 @@ test("a crash between launching the unit and recording its outcome never starts 
   assert.equal(h3.launches.length, 0);
 });
 
-test("a cutover freeze settles an interrupted native claim without running it again", async () => {
+test("a cutover freeze follows an interrupted apply read-only: running stays claimed, ended settles, never launched again", async () => {
   const db = dbFile();
   const h = fakeHost();
   h.hang = true;
@@ -175,11 +175,21 @@ test("a cutover freeze settles an interrupted native claim without running it ag
   const r = claimed(a.records);
   void a.applies.execute(r);
   await until(() => h.launches.length === 1);
-  // The restarted kernel is frozen: reconcile only settles from statuses and resumes nothing, so a claim with no executor to
-  // report is settled as unknown (never replayed) rather than left claimed for ever, which would stall the drain.
-  const b = kernel(db, fakeHost());
-  assert.deepEqual(await b.writes.reconcile(undefined, new Date(Date.now() + 60_000).toISOString(), true), [`${r.id} kernel.apply unknown`]);
-  assert.equal(b.records.get(r.id).state, "unknown");
+  const frozen = new Date(Date.now() + 60_000).toISOString();
+  h.hang = false;
+  const b = kernel(db, h);
+  assert.deepEqual(await b.writes.reconcile(undefined, frozen, true), []);
+  assert.equal(b.records.get(r.id).state, "claimed", "its unit still runs: the drain waits for it");
+  h.gens.push({ n: 2, instance: SHA, health: "good" });
+  delete h.units[h.launches[0]];
+  assert.deepEqual(await b.writes.reconcile(undefined, frozen, true), []);
+  assert.equal(b.records.get(r.id).state, "done");
+  assert.equal(h.launches.length, 1);
+  // A claim nothing was launched for settles as unknown, never run: the drain can finish.
+  const c = claimed(b.records);
+  assert.deepEqual(await b.writes.reconcile(undefined, frozen, true), [`${c.id} kernel.apply unknown`]);
+  assert.equal(b.records.get(c.id).state, "unknown");
+  assert.equal(h.launches.length, 1);
 });
 
 test("an apply is done by the first good generation whose instance contains its commit, never by an auto-revert's", async () => {
