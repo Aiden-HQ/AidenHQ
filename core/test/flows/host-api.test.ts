@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { netPolicy, publishModule } from "../../src/modhost/index.ts";
+import { netPolicy } from "../../src/modhost/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { fixtures, hostWorld, probe, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -240,11 +240,11 @@ test("a connection's grants never pass to its next owner", async () => {
   const m = h.host.registry.modules.get("probe");
   if (!m) throw new Error("probe did not load");
   // The owner's own new revision keeps them; a revision without the connection keeps them until the name is taken again.
-  expect(await publishModule(h.core.store, h.ws, m)).toEqual({ ok: true });
-  expect(await publishModule(h.core.store, h.ws, { ...m, manifest: { ...m.manifest, connections: {} } })).toEqual({ ok: true });
+  expect(await h.host.publish(m)).toEqual({ ok: true });
+  expect(await h.host.publish({ ...m, manifest: { ...m.manifest, connections: {} } })).toEqual({ ok: true });
   expect(await grants()).toEqual([{ tool: "peek" }]);
   // Another module publishing the name starts ungranted.
-  expect(await publishModule(h.core.store, h.ws, { ...m, name: "usurper", manifest: { ...m.manifest, name: "usurper" } })).toEqual({ ok: true });
+  expect(await h.host.publish({ ...m, name: "usurper", manifest: { ...m.manifest, name: "usurper" } })).toEqual({ ok: true });
   expect(await grants()).toEqual([]);
 }, 30_000);
 

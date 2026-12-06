@@ -1,0 +1,38 @@
+protocol: 2
+name: kit
+title: Kit
+description: The module template build_kit serves, with one of each power a module declares.
+connections:
+  kit:
+    transport: { kind: worker }
+    tools: { read: [kit_list, kit_points], write: [kit_note], destructive: [] }
+    sends:
+      kit_note: { signs: text }
+settings:
+  kit_greeting: { title: Greeting, default: hello }
+agents:
+  kit-bot:
+    name: Kit
+    description: Keeps the kit's notes.
+    skills: [kit.kit-howto]
+    connections:
+      kit: write
+routines:
+  kit-daily:
+    title: Kit daily note
+    agent: kit-bot
+    description: Write today's kit note.
+    schedules:
+      - { schedule: "every weekday at 9:00", timezone: "UTC" }
+prompts:
+  - { id: kit-voice, file: prompts/voice.md, when: { fields: { module: kit } } }
+labels:
+  - { name: kit-note, color: "#2563eb" }
+pages:
+  home: { title: Kit }
+points:
+  notes: { schema: points/notes.json }
+contributes:
+  kit.notes:
+    - { id: hello, text: "Hello from the kit" }
+worker: { entry: src/main.ts }

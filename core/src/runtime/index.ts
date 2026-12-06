@@ -2,6 +2,7 @@ import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity } from "../identity/index.ts";
+import type { HostPorts } from "../loop/index.ts";
 import type { AttemptRef, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type Limits, type Receipt, type TrueUp } from "../policy/index.ts";
@@ -15,7 +16,7 @@ type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, 
 type CoreDeps = {
   // A scripted body (tests), or `loop`, which builds the body and its siblings once the store exists.
   body?: AttemptBody;
-  loop?(x: { store: Store; billing: Billing }): LoopParts;
+  loop?(x: { store: Store; billing: Billing; host?: HostPorts }): LoopParts;
   secret(name: string): string;
   now?(): Date;
   attests?(connection: string): boolean;
@@ -93,12 +94,6 @@ export async function startCore(
     reserveKeyed: (tx, ws, o) => reserveKeyed(tx, ws, o, limits()),
     settleKeyed,
   };
-  const loop = deps.loop?.({ store, billing });
-  const body = loop?.body ?? deps.body;
-  if (!body) throw new Error("runtime: startCore needs a body or a loop");
-  // A hook the caller supplies wins; otherwise the loop's own one decides.
-  const review = deps.review ?? loop?.review ?? escalate;
-  const failedReply = deps.failedReply ?? loop?.failedReply;
   const host = deps.modules
     ? await startModuleHost(store, {
         ...deps.modules,
@@ -109,6 +104,12 @@ export async function startCore(
         verify: identity.verifyCapToken,
       })
     : undefined;
+  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills } } : {}) });
+  const body = loop?.body ?? deps.body;
+  if (!body) throw new Error("runtime: startCore needs a body or a loop");
+  // A hook the caller supplies wins; otherwise the loop's own one decides.
+  const review = deps.review ?? loop?.review ?? escalate;
+  const failedReply = deps.failedReply ?? loop?.failedReply;
   const tools = host?.tools ?? deps.tools;
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
   const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}) };

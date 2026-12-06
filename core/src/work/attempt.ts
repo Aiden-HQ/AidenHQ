@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { effectKey, handler, isEngineControl, type Handler, type StepCtx } from "../engine/index.ts";
-import { AttemptId, Authority, Input, type Actor, type AgentId, type AttemptRef, type TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, AttemptId, Authority, Input, TaskId, type Actor, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { admit, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolAttempt, ToolStep } from "../writes/index.ts";
@@ -56,6 +56,10 @@ export type AttemptCtx = {
   assign(name: string, task: TaskId, to: AgentId): Promise<void>;
   ask(name: string, question: string): Promise<{ reply: string } | "expired">;
   sleepUntil(name: string, at: Date): Promise<void>;
+  // The work item's wait-name prefix: a wait `<origKey>:<kind>:<key>` is found by every retry and successor of the item.
+  origKey: string;
+  // Suspends on `<origKey>:sandbox:<key>` until `resumeWait` stores its result (the sandbox's exit) or `expiresAt`.
+  waitOn<T>(key: string, o: { kind: "sandbox"; expiresAt: Date; schema: z.ZodType<T> }): Promise<T | "expired">;
 };
 // `reply` is posted once by finish, and reaches an agent requester as `child.done`; `close` closes the attempt's own task
 // at finish, the only point where that cannot refuse its own outcome.
@@ -76,6 +80,8 @@ const Snapshot = z.object({ inputs: z.array(Input), authority: Authority, item: 
 const Result = z.union([z.object({ body: z.string(), authority: Authority }), z.object({ expired: z.literal(true) })]);
 const Asked = z.object({ expiresAt: z.string().nullable() });
 const AskRecord = z.object({ requester: z.unknown(), expiresAt: z.string() });
+const EXPIRED = { expired: true };
+const Expired = z.object({ expired: z.literal(true) }).strict();
 const SNAPSHOT = `select n.sender, n.authority, n.body, wi.to_rev from core.work_items wi
   join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev`;
 
@@ -154,7 +160,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         const sent = await w.tx.query(
           `${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2
            union all select null, r.payload->>'authority', null, null from core.wait_results r
-           where r.workspace_id = $1 and starts_with(r.wait, $3 || ':') and r.payload ? 'authority'`,
+           where r.workspace_id = $1 and starts_with(r.wait, $3 || ':reply:') and r.payload ? 'authority'`,
           [w.ws, i.item, ctx.origKey],
         );
         const up = await w.tx.query(
@@ -254,6 +260,28 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               }),
             )),
           ask: (name, question) => ask(name, question),
+          origKey: ctx.origKey,
+          async waitOn(name, o) {
+            const wait = `${ctx.origKey}:${o.kind}:${name}`;
+            const stored = (w: W) => w.tx.query("select payload from core.wait_results where workspace_id = $1 and wait = $2", [w.ws, wait]).then((r) => r.rows[0]?.payload);
+            await local(`wait:${o.kind}:${name}`, (w) =>
+              w.tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2", [w.ws, ref.attempt, JSON.stringify({ kind: o.kind, name: wait, expires_at: o.expiresAt })]),
+            );
+            if ((await tx(stored)) === undefined) await ctx.waitFor(name, { kind: o.kind, expiresAt: o.expiresAt, schema: z.unknown() });
+            // An expiry is stored under the item's wait key like a result: whichever lands first wins, for every retry and
+            // successor of the item.
+            const got = await local(`wait:${o.kind}:${name}:resumed`, async (w) => {
+              let payload = await stored(w);
+              if (payload === undefined) {
+                payload = EXPIRED;
+                await w.tx.query("insert into core.wait_results (workspace_id, wait, payload) values ($1, $2, $3) on conflict do nothing", [w.ws, wait, JSON.stringify(payload)]);
+                payload = await stored(w);
+              }
+              await w.tx.query("update core.attempts set waiting = null where workspace_id = $1 and id = $2", [w.ws, ref.attempt]);
+              return payload;
+            });
+            return Expired.safeParse(got).success ? "expired" : o.schema.parse(got);
+          },
           async sleepUntil(name, when) {
             await local(`sleep:${name}`, (w) =>
               w.tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2", [w.ws, ref.attempt, JSON.stringify({ kind: "timer", name, expires_at: when })]),
@@ -357,3 +385,32 @@ async function superseded(w: W, ref: AttemptRef): Promise<boolean> {
   const { rows } = await w.tx.query("select state, fence from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt]);
   return rows[0]?.state !== "running" || rows[0]?.fence !== ref.fence;
 }
+
+// Who holds a work item now: `live` while its pending row has a live run and AUTH(run)'s task and agent clauses hold.
+// It never needs the attempt row (A1 creates it only at handler entry), so between a successor's spawn and its first
+// claim the item is still live; `ref` is that run's attempt once it exists.
+export async function itemOwner(tx: Tx, ws: WorkspaceId, item: string): Promise<{ live: boolean; ref: AttemptRef | null }> {
+  const { rows } = await tx.query(
+    `select p.live_run, a.id as attempt, a.fence, a.authority, a.agent_id, a.task_id,
+            (t.assignee_agent_id = p.agent_id and t.status not in ('done', 'cancelled') and g.enabled) as holds
+     from core.pending p
+     join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
+     join core.agents g on g.workspace_id = p.workspace_id and g.id = p.agent_id
+     left join core.attempts a on a.workspace_id = p.workspace_id and a.id = p.live_run and a.state = 'running'
+     where p.workspace_id = $1 and p.item = $2`,
+    [ws, item],
+  );
+  const r = OwnerRow.parse(rows[0] ?? { live_run: null, attempt: null, fence: null, authority: null, agent_id: null, task_id: null, holds: false });
+  const live = r.live_run !== null && r.holds === true;
+  if (!live || r.attempt === null || r.fence === null || r.authority === null || r.agent_id === null || r.task_id === null) return { live, ref: null };
+  return { live, ref: { ws, agent: r.agent_id, task: r.task_id, attempt: AttemptId.parse(r.attempt), fence: r.fence, authority: r.authority } };
+}
+const OwnerRow = z.object({
+  live_run: z.string().nullable(),
+  attempt: z.string().nullable(),
+  fence: z.number().nullable(),
+  authority: Authority.nullable(),
+  agent_id: AgentId.nullable(),
+  task_id: TaskId.nullable(),
+  holds: z.boolean().nullable(),
+});
