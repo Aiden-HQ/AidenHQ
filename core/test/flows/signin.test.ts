@@ -122,6 +122,22 @@ test("fresh connect and reconnect", async () => {
   expect(await (await s.post("/c/sgn-dyn/auth/check", {})).json()).toEqual({ ok: true });
 });
 
+test("disconnect revokes the grant at the vendor; a vendor that refuses still disconnects", async () => {
+  const s = await setup();
+  await s.connect("sgn-dyn", { account: "a" });
+  await s.connect("sgn-dyn", { account: "b" });
+  const held = await s.w.host.credentials.get("sgn-dyn", "a");
+  expect(await (await s.post("/c/sgn-dyn/auth/disconnect", { account: "a" })).json()).toEqual({ ok: true, revoked: true });
+  // The refresh token and the access token both went to the vendor's revocation endpoint.
+  expect(s.v.stats.revoked).toHaveLength(2);
+  expect(s.v.stats.revoked).toContain(held?.value ?? "missing");
+  expect(await s.w.host.credentials.get("sgn-dyn", "a")).toBeUndefined();
+  s.v.cfg.revokeStatus = 503;
+  expect(await (await s.post("/c/sgn-dyn/auth/disconnect", { account: "b" })).json()).toEqual({ ok: true, revoked: false });
+  expect(await s.w.host.credentials.get("sgn-dyn", "b")).toBeUndefined();
+  expect(await s.status("sgn-dyn")).toEqual({ status: "needs_connect", problem: null });
+});
+
 test("refresh happens once under concurrency", async () => {
   const s = await setup({ expiresIn: 30 });
   await s.connect("sgn-dyn");
@@ -225,7 +241,7 @@ test("account routing never crosses accounts", async () => {
   // With the default disconnected, nothing stands in for it.
   // Disconnecting the default spends its open sign-ins too, and nothing stands in for it.
   const open = await s.authorize("sgn-dyn", { account: "a" });
-  expect(await (await s.post("/c/sgn-dyn/auth/disconnect", { account: "a" })).json()).toEqual({ ok: true });
+  expect(await (await s.post("/c/sgn-dyn/auth/disconnect", { account: "a" })).json()).toEqual({ ok: true, revoked: true });
   expect((await s.land(open.back)).status).toBe(400);
   expect(await s.w.host.credentials.get("sgn-dyn")).toBeUndefined();
   // Calls naming no account now get nothing, and status says so while b stays connected.
@@ -307,7 +323,7 @@ test("a shipped public client signs in by device, and a sibling connection sends
   expect((await s.w.host.credentials.get("sgn-borrow"))?.value).toBe(own?.value);
   expect(await s.w.host.credentials.headers({ connection: "sgn-borrow", account: "default" })).toEqual({ authorization: `Bearer ${own?.value}` });
   // Signing out of the lender signs the borrower out with it.
-  expect(await (await s.post("/c/sgn-public/auth/disconnect", { account: "default" })).json()).toEqual({ ok: true });
+  expect(await (await s.post("/c/sgn-public/auth/disconnect", { account: "default" })).json()).toEqual({ ok: true, revoked: true });
   expect(await s.status("sgn-borrow")).toEqual({ status: "needs_connect", problem: null });
   expect(await s.w.host.credentials.get("sgn-borrow")).toBeUndefined();
 });

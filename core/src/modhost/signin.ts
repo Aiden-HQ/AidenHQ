@@ -9,7 +9,7 @@ import type { ToolResult } from "../writes/index.ts";
 import { ACCOUNT, connectionDir, type CredentialStore } from "./credentials.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { authorize, deviceStart, devicePoll, discover, exchange, register, SignInError, type Client, type Pair } from "./oauth.ts";
+import { authorize, deviceStart, devicePoll, discover, exchange, register, revoke, SignInError, type Client, type Pair, type StoredToken } from "./oauth.ts";
 import { hasSettingRef, type LoadedModule, type Registry } from "./registry.ts";
 import { hostMatches } from "./host-api.ts";
 import { resolveRoute, type Redirect, type Route } from "./route.ts";
@@ -33,7 +33,8 @@ export type Signin = {
   callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | Refusal>;
   check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>;
   status(connection: string, host: string): Promise<Record<string, unknown> | Refusal>;
-  disconnect(connection: string, account: string): Promise<{ ok: true } | Refusal>;
+  // `revoked`: whether the vendor took the revoke (absent when it names no revocation endpoint). The disconnect completes either way.
+  disconnect(connection: string, account: string): Promise<{ ok: true; revoked?: boolean } | Refusal>;
   // Every path a vendor may return to: each sign-in's `callback_path`, default `/<id>/callback`.
   callbackPaths(): string[];
   stop(): void;
@@ -121,6 +122,17 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     token_endpoint: ep.token,
     issuer: ep.issuer,
   });
+  // The endpoint the manifest declares, else the one the vendor's metadata names (RFC 8414); none when it names neither
+  // or discovery doesn't answer in time. A client secret goes only where it may go for a token request.
+  const revokeAtVendor = async (connection: string, held: StoredToken): Promise<boolean | undefined> => {
+    const t = target(connection);
+    if ("kind" in t) return undefined;
+    const found = t.oauth.endpoints?.revoke ?? (await Promise.race([discoverFor(t).then((e) => e.revoke), new Promise<undefined>((r) => void setTimeout(r, 8000))]).catch(() => undefined));
+    if (!found) return undefined;
+    const { client_secret: secret, ...bare } = held;
+    const sendSecret = secret !== undefined && secretMayGo(t, { id: held.client_id ?? "", secret }, found);
+    return revoke(net, sendSecret ? held : bare, found);
+  };
   const scopesOf = (t: Target, groups?: string[]) => {
     const optional = t.oauth.scopes.optional ?? {};
     // Optional scopes are opt-in: a Connect that names no group asks for the always scopes only.
@@ -358,8 +370,10 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       devices.delete(`${connection}/${account}`);
       // A consent tab still open can't bring the account back.
       await d.store.pool.query("delete from core.signin_states where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, account]);
-      await d.creds.remove(connection, account);
-      return { ok: true };
+      const held = await d.creds.remove(connection, account);
+      // The grant dies at the vendor too, best effort: a vendor that is down or names no endpoint never blocks the disconnect.
+      const revoked = held ? await revokeAtVendor(connection, held) : undefined;
+      return { ok: true, ...(revoked === undefined ? {} : { revoked }) };
     },
 
     callbackPaths: () => [...new Set([...d.registry.modules.values()].flatMap((m) => (m.manifest.signins ?? []).map(pathOf)))].sort(),

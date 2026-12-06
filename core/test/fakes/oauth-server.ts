@@ -13,11 +13,11 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
   const codes = new Map<string, { client: string; redirect: string; challenge: string; scope: string }>();
   const refreshes = new Map<string, string>();
   const devices = new Map<string, { user: string; approved: boolean; client: string }>();
-  const stats = { register: 0, refresh: 0, tokens: 0, followed: 0, deviceClients: [] as string[] };
+  const stats = { register: 0, refresh: 0, tokens: 0, followed: 0, deviceClients: [] as string[], revoked: [] as string[] };
   // `hold`: a refresh answers only once the test releases it.
   // `redirect`: the token endpoint answers a same-origin 307, which a client must not follow.
   // `tokenBody`: the token endpoint answers 200 with this raw text instead of a token.
-  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; tokenBody?: string; hold?: Promise<void> } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false };
+  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; revokeStatus: number; tokenBody?: string; hold?: Promise<void> } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false, revokeStatus: 200 };
   let n = 0;
   const issue = (client: string) => {
     n += 1;
@@ -43,7 +43,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
         case "/.well-known/oauth-authorization-server":
         case "/.well-known/openid-configuration":
           if (Boolean(o.openid) !== (url.pathname === "/.well-known/openid-configuration")) return new Response("<html>app</html>", { headers: { "content-type": "text/html" } });
-          return json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`, device_authorization_endpoint: `${base}/device`, scopes_supported: ["read", "write", "offline_access"], ...(o.sparse ? {} : { response_types_supported: ["code"] }), ...(o.openid ? { jwks_uri: `${base}/jwks`, subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"] } : {}) });
+          return json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, revocation_endpoint: `${base}/revoke`, registration_endpoint: `${base}/register`, device_authorization_endpoint: `${base}/device`, scopes_supported: ["read", "write", "offline_access"], ...(o.sparse ? {} : { response_types_supported: ["code"] }), ...(o.openid ? { jwks_uri: `${base}/jwks`, subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"] } : {}) });
         case "/register": {
           stats.register += 1;
           const b: unknown = await req.json();
@@ -72,6 +72,10 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
           stats.deviceClients.push(form?.get("client_id") ?? "");
           return json({ device_code: device, user_code: user, verification_uri: `${base}/activate`, interval: 1, expires_in: 60 });
         }
+        case "/revoke":
+          // RFC 7009: the token is a form field; `revokeStatus` makes the vendor refuse or fail.
+          stats.revoked.push(form?.get("token") ?? "");
+          return json({}, cfg.revokeStatus);
         case "/token-moved":
           stats.followed += 1;
           return json({ error: "invalid_request" }, 400);
