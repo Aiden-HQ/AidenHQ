@@ -61,11 +61,11 @@ function realModules(root: string, base: string, host: string) {
   for (const m of ["slack", "channel-push"]) {
     cpSync(join(MODULES, m), join(root, m), { recursive: true });
     const file = join(root, m, "manifest.yaml");
-    writeFileSync(file, readFileSync(file, "utf8").replace(/\nrequires:\n(?: {2}- [a-z-]+\n)+/, "\n").replaceAll("base: https://slack.com/api", `base: "${base}"`).replaceAll("- slack.com", `- "${host}"`));
+    writeFileSync(file, readFileSync(file, "utf8").replace(/\nrequires:\n(?: {2}- [a-z-]+\n)+/, "\n").replaceAll("base: https://slack.com/api", `base: "${base}/api"`).replaceAll("- slack.com", `- "${host}"`));
   }
 }
 
-async function world(o: { modules?: string[]; http?: boolean } = {}) {
+async function world(o: { modules?: string[]; http?: boolean; review?: boolean } = {}) {
   vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-notify-"));
@@ -76,6 +76,7 @@ async function world(o: { modules?: string[]; http?: boolean } = {}) {
     dirs: { official: root },
     livenessMs: 10_000,
     ...(o.http ? { http: true } : {}),
+    ...(o.review ? { review: async () => ({ decision: "approve" as const, reason: "test" }) } : {}),
     net: netPolicy({ allow: [host], allowHttp: true }),
     credentials: { "slack_bot/default": { authorization: "Bearer xoxb-test" }, "slack_config/default": { authorization: "Bearer xoxe.xoxp-test" } },
   });
@@ -191,16 +192,16 @@ test("slack and push deliver notices", async () => {
   expect((await notices(x))[0]?.state).toBe("delivered");
   const sent = v.seen.at(-1);
   const body: unknown = JSON.parse(sent?.body.toString() ?? "{}");
-  expect([sent?.path, sent?.headers.authorization]).toEqual(["/chat.postMessage", "Bearer xoxb-test"]);
+  expect([sent?.path, sent?.headers.authorization]).toEqual(["/api/chat.postMessage", "Bearer xoxb-test"]);
   expect(body).toMatchObject({ channel: "D0OWNER1", text: "Prod is *down*.", blocks: [{ type: "header" }, { type: "section" }] });
   // Slack's 200 with `"ok": false` is a refusal: nothing was posted, so the next channel gets it.
   await setChannels(x, ["slack", "ch-a"]);
-  v.state.answer = (r) => (r.path === "/chat.postMessage" ? { status: 200, body: { ok: false, error: "channel_not_found" } } : { status: 200, body: {} });
+  v.state.answer = (r) => (r.path === "/api/chat.postMessage" ? { status: 200, body: { ok: false, error: "channel_not_found" } } : { status: 200, body: {} });
   await notice(x, { notice: "alert", text: "Still down." });
   await pass(x);
   expect([(await notices(x))[1]?.state, (await notices(x))[1]?.channel]).toEqual(["delivered", "ch-a"]);
   // An `ok: false` Slack may have acted on (internal_error) is unknown: no second channel.
-  v.state.answer = (r) => (r.path === "/chat.postMessage" ? { status: 200, body: { error: "internal_error", ok: false } } : { status: 200, body: {} });
+  v.state.answer = (r) => (r.path === "/api/chat.postMessage" ? { status: 200, body: { error: "internal_error", ok: false } } : { status: 200, body: {} });
   await notice(x, { notice: "alert", text: "Down again." });
   await pass(x);
   expect([(await notices(x))[2]?.state, (await notices(x))[2]?.channel]).toEqual(["unknown", "slack"]);
@@ -260,10 +261,36 @@ test("slack create-app is an owner write", async () => {
   const r = await press(signedIn.cookie);
   expect(r.status).toBe(200);
   expect(await press(signedIn.cookie)).toMatchObject({ status: 200 });
-  expect(v.seen.map((s) => s.path)).toEqual(["/apps.manifest.create"]);
+  expect(v.seen.map((s) => s.path)).toEqual(["/api/apps.manifest.create"]);
   const manifest: unknown = JSON.parse(String((JSON.parse(v.seen[0]?.body.toString() ?? "{}") as { manifest?: string }).manifest));
   expect(manifest).toMatchObject({ display_information: { name: "AidenHQ (acme)" } });
   // The app's new secrets are never recorded: only the kept fields of Slack's answer.
   const writes = await x.q("select origin, state, outcome from core.writes where workspace_id = $1 and tool = 'create_app'", [x.ws]);
   expect(writes).toEqual([{ origin: { kind: "owner", user }, state: "delivered", outcome: { ok: true, app_id: "A0APP1" } }]);
+}, 60_000);
+
+test("slack_post goes out exactly as signed, and a user id opens the DM when it is sent", async () => {
+  const { x, v } = await world({ review: true });
+  v.state.answer = (r) => (r.path === "/api/conversations.open" ? { status: 200, body: { ok: true, channel: { id: "D0DM0001" } } } : { status: 200, body: { ok: true, ts: "1.2" } });
+  const agent = await x.agent("chaser");
+  await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_bot', 'slack_post')", [x.ws, agent]);
+  const post = async (args: unknown) => {
+    let result: unknown;
+    x.bodies.set(agent, async (a) => ((result = await a.tool("slack_post", { connection: "slack_bot", tool: "slack_post", args })), {}));
+    await x.task(agent);
+    return until("the post", async () => result, 20_000);
+  };
+  expect(await post({ channel: "C0CHAN001", text: "Build is green." })).toMatchObject({ kind: "ok" });
+  expect(await post({ channel: "U0PERSON1", text: "Can you review #12?" })).toMatchObject({ kind: "ok" });
+  expect(await post({ channel: "C0CHAN001", text: "Heads up <!here>" })).toMatchObject({ kind: "refused" });
+  const bodies = v.seen.map((r) => [r.path, JSON.parse(r.body.toString()) as Record<string, unknown>] as const);
+  expect(bodies.map(([p, b]) => [p, b.channel ?? b.users])).toEqual([
+    ["/api/chat.postMessage", "C0CHAN001"],
+    ["/api/conversations.open", "U0PERSON1"],
+    ["/api/chat.postMessage", "D0DM0001"],
+  ]);
+  // The agent's words, then the kernel's signature, exactly as recorded.
+  expect(String(bodies[2]?.[1].text)).toStartWith("Can you review #12?\n\n");
+  const signed = await x.q("select args->>'text' as text from core.writes where workspace_id = $1 and tool = 'slack_post' and args->>'channel' = 'U0PERSON1'", [x.ws]);
+  expect(signed[0]?.text).toBe(bodies[2]?.[1].text);
 }, 60_000);

@@ -185,6 +185,14 @@ connections:
             at: /text
           fixed:
             /unfurl_links: false
+          routes:
+            - POST /api/chat\.postMessage
+          via:
+            route: POST /api/conversations\.open
+            at: /users
+            answer: /channel/id
+          only:
+            body: [channel, text, unfurl_links, thread_ts]
       send_notice:
         none: notices to the owner's own command channel
         verify:
@@ -192,6 +200,8 @@ connections:
           fixed:
             /unfurl_links: false
             /unfurl_media: false
+          routes:
+            - POST /api/chat\.postMessage
     channel:
       send: send_notice
   # The owner's App Configuration Token (pasted in the setup flow): only the owner's own setup action uses it.
@@ -220,6 +230,10 @@ connections:
         keep: [ok, app_id, oauth_authorize_url]
         verify:
           format: json
+          routes:
+            - POST /api/apps\.manifest\.create
+          only:
+            body: [manifest]
 settings:
   slack_events:
     title: Slack events

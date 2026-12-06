@@ -94,6 +94,10 @@ const Verify = z.strictObject({
   // `METHOD /path` patterns (regular expressions, whole match) each request must fit: a tool reaches only its own routes.
   // An entry `{ route, when: { arg, in } }` holds only when the argument has one of those values.
   routes: z.array(z.union([Regex, z.strictObject({ route: Regex, when: z.strictObject({ arg: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }) })])).min(1).optional(),
+  // A recipient the vendor resolves first (Slack's DM with a user): an earlier request on `route` whose body is exactly
+  // `{ <at>: <the recipient argument> }`, and the recipient field of the request after it is a reference to that
+  // request's answer at `answer`. The opening request carries nothing else.
+  via: z.strictObject({ route: Regex, at: text, answer: text }).optional(),
   // The top-level body fields and query parameters a request may carry at all.
   only: z.strictObject({ body: z.array(text).optional(), query: z.array(text).optional() }).optional(),
   // A body value, when present, must equal the argument or be one of its items.

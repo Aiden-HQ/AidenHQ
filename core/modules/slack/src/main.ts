@@ -7,7 +7,7 @@ import { toSlackMrkdwn } from "./mrkdwn.ts";
 // pasted App Configuration Token), and the bound channels' context and memory live in the module's own schema. Socket
 // Mode, events, `/aiden` and pairing are phase 4's: they fill `owner` and `bindings`.
 
-const POST_CHANNEL = /^[CGD][A-Z0-9]{6,}$/;
+const POST_CHANNEL = /^[CGDU][A-Z0-9]{6,}$/;
 const BOUND_CHANNEL = /^[CG][A-Z0-9]{6,}$/;
 const POST_MAX = 3000;
 const NOTE_MAX = 2048;
@@ -28,12 +28,17 @@ function slackPost(input: unknown): PlanResult {
   const channel = str(a, "channel") ?? "";
   const text = str(a, "text") ?? "";
   const thread = str(a, "thread_ts");
-  if (!POST_CHANNEL.test(channel)) throw new Refused("channel must be a channel id (C… or G…) or a DM conversation id (D…)");
+  if (!POST_CHANNEL.test(channel)) throw new Refused("channel must be a channel id (C… or G…), a DM conversation id (D…) or a user id (U…)");
   if (!text.trim()) throw new Refused("the message is empty");
   if (text.length > POST_MAX + 500) throw new Refused(`the message is over ${POST_MAX} characters`);
   if (/<!/.test(text)) throw new Refused("the message holds a special mention (<!here>, <!channel>, <!everyone> or a user group): agents never page a whole channel; write the names instead");
   if (thread !== undefined && !/^\d{1,12}\.\d{1,8}$/.test(thread)) throw new Refused("thread_ts is a message timestamp, e.g. 1712345678.123456");
-  return { requests: [{ method: "POST", path: "/chat.postMessage", headers: { "content-type": "application/json; charset=utf-8" }, body: { channel, text, unfurl_links: false, ...(thread ? { thread_ts: thread } : {}) } }] };
+  const json = { "content-type": "application/json; charset=utf-8" };
+  const post = (to: unknown) => ({ method: "POST", path: "/chat.postMessage", headers: json, body: { channel: to, text, unfurl_links: false, ...(thread ? { thread_ts: thread } : {}) } });
+  // A user id: Slack opens (or finds) the bot's DM with that person when the write is sent, after review, and the post
+  // goes to the conversation it answers with.
+  if (channel.startsWith("U")) return { requests: [{ method: "POST", path: "/conversations.open", headers: json, body: { users: channel } }, post({ $ref: "0#/channel/id" })] };
+  return { requests: [post(channel)] };
 }
 
 const alertBlocks = (text: string) => [
@@ -164,13 +169,13 @@ const TOOLS = {
   slack_bot: {
     slack_post: {
       description:
-        "Post a message to a Slack channel or a DM from the instance's bot, signed as you: a channel id (C… or G…) or a DM conversation id (D…). The AI reviewer reads every post first. Never as the owner, never @channel/@here. The outcome (with the message's ts) lands on your task; read a reply in a channel with the Slack read tools (thread_ts = that ts). Pass your current task's context in the text.",
+        "Post a message to a Slack channel or a DM from the instance's bot, signed as you: a channel id (C… or G…), a DM conversation id (D…), or a user id (U…), which the bot opens a DM with. The AI reviewer reads every post first. Never as the owner, never @channel/@here. The outcome (with the message's ts) lands on your task; read a reply in a channel with the Slack read tools (thread_ts = that ts). Pass your current task's context in the text.",
       input_schema: {
         type: "object",
         required: ["channel", "text"],
         additionalProperties: false,
         properties: {
-          channel: { type: "string", pattern: "^[CGD][A-Z0-9]{6,}$", description: "channel id (C…, G…) or DM conversation id (D…)" },
+          channel: { type: "string", pattern: "^[CGDU][A-Z0-9]{6,}$", description: "channel id (C…, G…), DM conversation id (D…) or user id (U…)" },
           text: { type: "string", minLength: 1, maxLength: POST_MAX, description: "Slack mrkdwn" },
           thread_ts: { type: "string", description: "reply in this thread" },
         },
