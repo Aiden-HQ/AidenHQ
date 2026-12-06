@@ -12,7 +12,8 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean } = {}) {
   const stats = { register: 0, refresh: 0, tokens: 0, followed: 0 };
   // `hold`: a refresh answers only once the test releases it.
   // `redirect`: the token endpoint answers a same-origin 307, which a client must not follow.
-  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; hold?: Promise<void> } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false };
+  // `tokenBody`: the token endpoint answers 200 with this raw text instead of a token.
+  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; tokenBody?: string; hold?: Promise<void> } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false };
   let n = 0;
   const issue = (client: string) => {
     n += 1;
@@ -70,6 +71,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean } = {}) {
         case "/token": {
           stats.tokens += 1;
           if (cfg.redirect) return new Response(null, { status: 307, headers: { location: `${base}/token-moved` } });
+          if (cfg.tokenBody !== undefined) return new Response(cfg.tokenBody, { headers: { "content-type": "application/json" } });
           const grant = form?.get("grant_type");
           if (grant === "authorization_code") {
             const c = codes.get(form?.get("code") ?? "");

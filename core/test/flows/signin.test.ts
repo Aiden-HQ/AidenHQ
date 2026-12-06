@@ -145,6 +145,17 @@ test("a token endpoint's redirect is never followed", async () => {
   expect(s.v.stats.followed).toBe(0);
 });
 
+test("a malformed token answer never reaches the owner", async () => {
+  const s = await setup();
+  for (const body of ["not json SECRET-MARKER", JSON.stringify({ note: "SECRET-MARKER" })]) {
+    const { back } = await s.authorize("sgn-dyn");
+    s.v.cfg.tokenBody = body;
+    const page = await (await s.land(back)).text();
+    expect(page).toContain("not a valid OAuth answer");
+    expect(page).not.toContain("SECRET-MARKER");
+  }
+});
+
 test("account routing never crosses accounts", async () => {
   const s = await setup();
   await s.connect("sgn-dyn", { account: "a" });
