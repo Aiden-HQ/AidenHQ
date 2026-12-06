@@ -119,11 +119,31 @@ it("keeps the warehouse's saved legacy cursor when it cannot be read, instead of
     cursor: async () => (reachable ? "legacy" : undefined), // undefined while the warehouse is unreachable
   });
   await feed.poll();
-  expect(started).toEqual([]); // no start token taken on an unanswered cursor
+  expect(started).toEqual(["me@x.com"]); // the first position is held for the retry, not saved
   expect(state.driveToken("me@x.com")).toBeUndefined();
+  await feed.poll();
+  expect(started).toHaveLength(1); // held, not re-taken
   reachable = true;
   await feed.poll();
-  expect(state.driveToken("me@x.com")).toBe("t1"); // the legacy token is consumed, then the page advanced
+  expect(state.driveToken("me@x.com")).toBe("t1"); // the legacy token is still the reader's position, then the page advances
+});
+
+it("holds the first Drive position across a failed baseline, so an event made in between is not lost", async () => {
+  const { feed, state, posted } = setup({ "me@x.com": { t0: { changes: [{ fileId: "a", file: file("a", "Meet transcript") }], newStartPageToken: "t1" } } });
+  let up = false, starts = 0;
+  (feed as unknown as { o: { docs: unknown } }).o.docs = () => ({ sync: async () => up, cursor: async () => (up ? null : undefined) });
+  const drive = (feed as unknown as { o: { drive: () => { startPageToken: (a?: string) => Promise<string> } } }).o.drive();
+  const take = drive.startPageToken;
+  drive.startPageToken = async (a?: string) => (starts++, take(a)); // Drive's position is taken once, and it is "t0"
+  await feed.poll();
+  await feed.poll();
+  expect([state.driveToken("me@x.com"), starts]).toEqual([undefined, 1]); // held, never saved or re-taken
+  up = true;
+  await feed.poll();
+  expect(state.driveToken("me@x.com")).toBe("t0"); // the first position, saved only once the baseline landed
+  await feed.poll();
+  expect(posted.map((e) => e.text)).toEqual(["Meet transcript"]); // the transcript is an event, not baseline history
+  expect(state.driveToken("me@x.com")).toBe("t1");
 });
 
 it("saves no replacement token when Drive rejects one and the re-baseline could not land", async () => {

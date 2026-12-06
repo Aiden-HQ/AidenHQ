@@ -31,6 +31,8 @@ const wanted = (f: DriveFile | undefined): f is DriveFile => !!f && f.mimeType !
 export class DriveFeed {
   private timer?: ReturnType<typeof setInterval>;
   private running = false;
+  /** An account's first Drive position, taken while its baseline has not landed: the retry saves this one, not a later token. */
+  private readonly pendingToken = new Map<string, string>();
   constructor(private readonly o: { drive: () => Drive | undefined; state: ReachState; post: (events: FeedEvent[]) => Promise<void>; gap: (source: string, account: string, why: string) => Promise<void>; pass: (source: string, account: string) => Promise<void>; log: Log;
     /** The warehouse writer for an account that feeds it (the primary), else undefined: the files a poll's changes carry (trashed and folders included), and whether the account was just (re)baselined. */
     /** Whether the kernel's accepted scope covers the account (the mail feed states it): a reader scans past an event outside it for good, so nothing is posted before. */
@@ -59,14 +61,26 @@ export class DriveFeed {
 
   private async account(ws: Drive, account: string): Promise<void> {
     const docs = this.o.docs?.(account);
-    const stored = await docs?.cursor();
-    // A cursor the warehouse could not answer (`undefined`) is not an empty one: take the feed's token after a baseline that
-    // lands, never pin one now, so the saved legacy cursor is still the reader's first position once the warehouse is back.
-    if (stored === undefined && docs) return;
-    const saved = this.o.state.driveToken(account) ?? stored ?? undefined;
+    // The warehouse's cursor is only the fallback: with a local token the poll never asks it, so an outage cannot stop events.
+    let saved = this.o.state.driveToken(account);
+    if (!saved && docs) {
+      const stored = await docs.cursor();
+      if (stored === undefined) {
+        // The warehouse could not answer, which is not an empty cursor: hold the first position Drive gives and retry the
+        // baseline, saving neither, so the saved legacy cursor still wins once the warehouse is back.
+        if (!this.pendingToken.has(account)) this.pendingToken.set(account, await ws.startPageToken(account));
+        await docs.sync([], true);
+        return;
+      }
+      saved = stored ?? undefined;
+    }
     if (!saved) {
-      const start = await ws.startPageToken(account);
-      if ((await docs?.sync([], true)) === false) return;
+      const start = this.pendingToken.get(account) ?? (await ws.startPageToken(account));
+      if ((await docs?.sync([], true)) === false) {
+        this.pendingToken.set(account, start);
+        return;
+      }
+      this.pendingToken.delete(account);
       return this.o.state.setDriveToken(account, start);
     }
     const events: FeedEvent[] = [], files: DriveFile[] = [];
