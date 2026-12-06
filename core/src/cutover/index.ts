@@ -2,6 +2,7 @@ import { z } from "zod";
 import { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { LegacySources } from "./legacy.ts";
+import { importBoard, importMarkers, importMemoryFiles, importProjects } from "./board.ts";
 import { pgDumpSchema, warehousePre, warehouseTail, type DumpSchema } from "./warehouse.ts";
 
 export { census, type Census, type Owed, type Unclassified } from "./census.ts";
@@ -22,6 +23,10 @@ export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promis
 // the obligations that act on it.
 const STEPS: ImportStep[] = [
   { name: "warehouse", stage: "pre", run: (ctx) => warehousePre(ctx, ctx.dumpSchema) },
+  { name: "projects", stage: "final", run: importProjects },
+  { name: "markers", stage: "final", run: importMarkers },
+  { name: "memory", stage: "final", run: importMemoryFiles },
+  { name: "board", stage: "final", run: importBoard },
   { name: "warehouse", stage: "tail", run: (ctx) => warehouseTail(ctx, ctx.dumpSchema) },
 ];
 

@@ -59,7 +59,7 @@ export const STORES: Record<string, Record<string, Fate>> = {
     spend_day: imp("spend"),
     spend_task: imp("spend"),
     project_repos: imp("projects"),
-    project_tasks: imp("projects"),
+    project_tasks: drop("a task's project is read from Paperclip"),
     facts: imp("tasks"),
     fleet_pauses: imp("settings"),
     event_scopes: imp("cursors"),

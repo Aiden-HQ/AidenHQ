@@ -47,7 +47,7 @@ describe("warehouse", () => {
         select setval('src_meta.seq', 100)`),
     );
     await next.owner.pool.query("create schema src_tst");
-    for (const sql of tableDdl("src_tst", { name: "item", cols: { id: "text", body: "text" }, key: ["id"] })) await next.owner.pool.query(sql);
+    for (const sql of tableDdl("src_tst", { name: "item", cols: { id: "text", body: "text" }, key: ["id"], tracked: ["body"] })) await next.owner.pool.query(sql);
 
     await stage("pre");
     expect(await rowsOf({ store: next.owner }, "select count(*)::int n, bool_and(baseline) b from src_tst.item")).toEqual([{ n: 100, b: true }]);
