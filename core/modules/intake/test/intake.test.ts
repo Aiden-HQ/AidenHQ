@@ -81,6 +81,21 @@ test("a batch settles in code: rows written once, effects bound to positions and
   expect(await batch(h, [{ ...events[0], position: String(pos++) }])).toEqual([]);
 }, 60_000);
 
+test("a held line is marked held and passed over by day 0; its released copy is triaged once", async () => {
+  h = await intakeWorld();
+  await sql(h, "insert into intake.day0 (connection, first) values ('slack', now())");
+  const line = { resource: "C5", id: "C5:1765000003.000100", author: "U4", author_name: "Rae", text: "cc Engineer the deploy broke" };
+  expect(await batch(h, [{ ...logged("slack", "message", line), route: "pending" }])).toEqual([]);
+  expect(await sql(h, "select object, action from intake.processed")).toEqual([{ object: "slack:C5:1765000003.000100", action: "held" }]);
+  // Day 0 takes the same message from the live history: it is left to the summons.
+  expect((await tool(h, "intake_day0", { connection: "slack", found: 1, items: [{ ...line, at: T0, open: "ask" }] })).ok).toMatchObject({ queued: 0 });
+  // Released without a task: the hand-back takes the held mark's place, once.
+  const copy = { ...logged("slack", "message", line), source: "release:slack", released: true };
+  expect(await batch(h, [copy])).toEqual([expect.objectContaining({ kind: "enqueue", body: expect.objectContaining({ kind: "intake.judgment" }) })]);
+  expect(await sql(h, "select action from intake.processed")).toEqual([{ action: "judge" }]);
+  expect(await batch(h, [{ ...copy, position: String(pos++) }])).toEqual([]);
+}, 60_000);
+
 test("the label back while its close waits supersedes the close", async () => {
   h = await intakeWorld();
   await sql(h, "insert into intake.markers (conv, task, key, account, name) values ('gmail:t6', '61', null, 'owner@example.com', 'Dana')");

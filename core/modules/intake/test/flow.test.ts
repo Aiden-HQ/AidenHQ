@@ -154,5 +154,6 @@ test("a summons released without a task reaches Intake's triage once, as the own
   await settledOn(x, "the released line is triaged", async () => (await processed(x, "slack:C9:1765000002.000100")).length === 1);
   expect(await x.q("select state from core.summon_claims")).toEqual([{ state: "released" }]);
   expect(await rows(x, "select owner, state from intake.items where id = 'slack:C9:1765000002.000100'")).toEqual([{ owner: true, state: "queued" }]);
+  expect(await processed(x, "slack:C9:1765000002.000100")).toEqual([{ action: "judge" }]);
   expect(await x.q("select 1 from core.tasks t join core.agents a on a.id = t.assignee_agent_id where a.key = 'engineer'")).toEqual([]);
 }, 120_000);

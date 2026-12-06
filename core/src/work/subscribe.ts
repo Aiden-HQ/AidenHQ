@@ -168,15 +168,16 @@ async function routesOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map<bi
 }
 
 // A released copy reaches a reader as its original's sender, with the authority that sender has.
-async function originalsOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map<bigint, Actor>> {
+// It carries the original's time too: the message arrived then, not when its summons was released.
+async function originalsOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map<bigint, { actor: Actor; at: Date }>> {
   const copies = rows.filter((e) => e.source.startsWith(RELEASE));
   if (!copies.length) return new Map();
   const { rows: r } = await tx.query(
-    `select r.copy_position, l.actor from core.summon_releases r join events.log l on l.workspace_id = r.workspace_id and l.position = r.original_position
+    `select r.copy_position, l.actor, l.at from core.summon_releases r join events.log l on l.workspace_id = r.workspace_id and l.position = r.original_position
      where r.workspace_id = $1 and r.copy_position = any($2::bigint[])`,
     [ws, copies.map((e) => e.position.toString())],
   );
-  return new Map(r.map((x) => [z.coerce.bigint().parse(x.copy_position), Actor.parse(x.actor)]));
+  return new Map(r.map((x) => [z.coerce.bigint().parse(x.copy_position), { actor: Actor.parse(x.actor), at: z.date().parse(x.at) }]));
 }
 
 export async function subscriptionDisposition(tx: Tx, ws: WorkspaceId, sub: string, d: { outcome: string; why: string; position?: bigint; sourceId?: string; detail?: Record<string, unknown> }) {
@@ -273,7 +274,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         if (!canRead.get(connection)) continue;
       }
       const copy = e.source.startsWith(RELEASE);
-      const sender: Actor = copy ? (originals.get(e.position) ?? { kind: "system" }) : e.actor;
+      const sender: Actor = copy ? (originals.get(e.position)?.actor ?? { kind: "system" }) : e.actor;
       const body = { kind: "event", position: e.position.toString(), source: connection ?? e.source, event: e.kind, body: strip(e.body, connection !== undefined && deps.attests(connection)), ...(copy ? { released: true } : {}) };
       out.push({ position: e.position, agent: s.agent_id, input: { sender, authority: await authorityFor(w, sender), body }, ...(s.due_at ? { due: s.due_at } : {}), ...(s.tools ? { tools: s.tools } : {}) });
     }
@@ -320,9 +321,9 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         source: e.source,
         connection,
         kind: e.kind,
-        actor: copy ? (originals.get(e.position) ?? { kind: "system" }) : e.actor,
+        actor: copy ? (originals.get(e.position)?.actor ?? { kind: "system" }) : e.actor,
         body: kernel ? e.body : strip(e.body, source !== undefined && deps.attests(source)),
-        at: e.at.toISOString(),
+        at: ((copy ? originals.get(e.position)?.at : undefined) ?? e.at).toISOString(),
         ...(e.taskId ? { taskId: e.taskId } : {}),
         ...(route === "held" || route === "pending" ? { route } : {}),
         ...(copy ? { released: true as const } : {}),
