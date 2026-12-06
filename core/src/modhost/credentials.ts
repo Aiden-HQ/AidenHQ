@@ -224,10 +224,10 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         const { rows } = await tx.query("select account, is_default from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
         const all = rows.map((r) => Row.parse(r));
         // A connection with one account holds exactly one: a new sign-in replaces it.
-        if (c.accounts === "one") for (const r of all) if (r.account !== account) {
-          await tx.query("delete from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, r.account]);
-          d.vault.remove(tokenPath(connection, r.account));
-          await accountEvent(tx, connection, r.account, false);
+        const replaced = c.accounts === "one" ? all.filter((r) => r.account !== account).map((r) => r.account) : [];
+        for (const r of replaced) {
+          await tx.query("delete from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, r]);
+          d.vault.remove(tokenPath(connection, r));
         }
         const isDefault = c.accounts === "one" || !all.some((r) => r.is_default && r.account !== account);
         await tx.query(
@@ -236,6 +236,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           [d.ws, connection, account, isDefault],
         );
         await setStatus(connection, "connected", tx);
+        // After the status: the connection rows are locked before the event head, as `reportStatus` takes them.
+        for (const r of replaced) await accountEvent(tx, connection, r, false);
         await accountEvent(tx, connection, account, true);
         // The file last, so a refused row leaves no token behind.
         d.vault.put(tokenPath(connection, account), JSON.stringify({ ...token, ...binding(connection) }));
@@ -260,10 +262,10 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         await lock(tx, lockKey(d.ws, connection, account));
         await tx.query("delete from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, account]);
         d.vault.remove(tokenPath(connection, account));
-        await accountEvent(tx, connection, account, false);
         const left = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
         // The owner disconnected the last account: the connection reads as never connected.
         if (!left.rowCount) await setStatus(connection, "needs_connect", tx, { forget: true });
+        await accountEvent(tx, connection, account, false);
       });
     },
     signsIn(borrower) {

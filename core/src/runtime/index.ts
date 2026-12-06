@@ -11,7 +11,7 @@ import { appSources, mountAppCalls, mountSignin, startModuleHost, type ModuleHos
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
-import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, syncAccounts, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
+import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
 import { codeSession, gitCache, installCodeTools, launcherClient, readTools, sandboxRoutes, startReconciler, stopSandbox, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -307,7 +307,6 @@ export async function startCore(
   let lastSourcesReconcile = 0;
   let lastAppsReconcile = Date.now();
   let modulesSeen: string | undefined;
-  let accountsSyncing: Promise<void> | undefined;
   let sourcesReconciling: Promise<void> | undefined;
   const reconciler =
     sb && launcher
@@ -341,19 +340,22 @@ export async function startCore(
     store,
     summonOf,
     signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
-    ...(sd ? { accountsChanged: async (tx: Tx, ws: WorkspaceId, connection: string, position: bigint) => void (await spawnAccountsSync(started.engine, tx, ws, connection, position)) } : {}),
+    ...(sd ? { accountsChanged: async (tx: Tx, ws: WorkspaceId, connection: string, position: bigint) => void (await spawnAccountsSync(started.engine, tx, ws, connection, position.toString())) } : {}),
   });
   // The lease keeper starts a source's `listen`, which takes vendor traffic: a held kernel starts none (it opens with the writers).
   const gatedListeners = sd ? gateListeners(sd) : undefined;
   const startWriters = () => {
     gatedListeners?.open();
-    // Once at start, every source's accounts against the sign-ins: a sign-in saved or removed while no kernel ran.
+    // Once at start, each source connection's accounts against its sign-ins (a sign-in saved or removed while no
+    // kernel ran), as retried runs.
     if (sd && host) {
-      accountsSyncing = syncAccounts(sd, host.registry.ws, signedIn)
-        .catch((err: unknown) => console.error("sources: the start-up account sync failed", err))
-        .finally(() => {
-          accountsSyncing = undefined;
-        });
+      const ws = host.registry.ws;
+      const boot = crypto.randomUUID();
+      void store
+        .tx(async (tx) => {
+          for (const c of new Set(sd.loaded().map((l) => l.connection))) await spawnAccountsSync(started.engine, tx, ws, c, `start:${boot}:${c}`);
+        })
+        .catch((err: unknown) => console.error("sources: the start-up account sync could not be queued", err));
     }
     const scheduler = startScheduler(store, work, {
       reconcile: async () => {
@@ -490,7 +492,6 @@ export async function startCore(
       await writers?.consumer.close();
       await writers?.scheduler.close();
       await sourcesReconciling;
-      await accountsSyncing;
       await started.close();
       await host?.stop();
       await reader?.close();

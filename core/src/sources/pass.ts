@@ -395,9 +395,21 @@ export type SignedIn = (connection: string) => Promise<string[] | undefined>;
 export async function syncAccounts(deps: SourcesDeps, ws: WorkspaceId, signedIn: SignedIn, only?: string): Promise<void> {
   const failed: string[] = [];
   for (const src of deps.loaded().filter((l) => only === undefined || l.connection === only)) {
+    // One sync per source at a time, so an older one never disconnects an account a newer sign-in brought back.
+    await deps.store.tx(async (tx) => {
+      await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`core.source-accounts:${ws}:${src.decl.name}`]);
+      failed.push(...(await syncSource(deps, ws, src, signedIn)));
+    });
+  }
+  if (failed.length) throw new Error(`sources: account sync failed for ${failed.join("; ")}`);
+}
+
+async function syncSource(deps: SourcesDeps, ws: WorkspaceId, src: LoadedSource, signedIn: SignedIn): Promise<string[]> {
+  const failed: string[] = [];
+  {
     const source = src.decl.name;
     const want = await signedIn(src.connection);
-    if (!want) continue;
+    if (!want) return failed;
     const { rows } = await deps.store.pool.query("select account from core.source_accounts where workspace_id = $1 and source = $2 and disconnected_at is null", [ws, source]);
     const have = new Set(rows.map((r) => String(r.account)));
     for (const account of want.filter((a) => !have.has(a))) {
@@ -414,12 +426,13 @@ export async function syncAccounts(deps: SourcesDeps, ws: WorkspaceId, signedIn:
       if (r) failed.push(`${source}/${account}: ${r.why}`);
     }
   }
-  if (failed.length) throw new Error(`sources: account sync failed for ${failed.join("; ")}`);
+  return failed;
 }
 
 const AccountsInput = z.object({ ws: WorkspaceId, connection: z.string() });
-export const spawnAccountsSync = (engine: Engine, tx: Tx, ws: WorkspaceId, connection: string, position: bigint) =>
-  engine.spawn(tx, { kind: "accounts", key: `accounts:${ws}:${position}`, input: { ws, connection }, contract: 1 });
+// `key` names what asked: a `connection.account` event's position, or a kernel start.
+export const spawnAccountsSync = (engine: Engine, tx: Tx, ws: WorkspaceId, connection: string, key: string) =>
+  engine.spawn(tx, { kind: "accounts", key: `accounts:${ws}:${key}`, input: { ws, connection }, contract: 1 });
 
 // One connection's account sync, retried by the engine when a connect fails.
 export function accountsHandler(deps: SourcesDeps, signedIn: SignedIn) {
