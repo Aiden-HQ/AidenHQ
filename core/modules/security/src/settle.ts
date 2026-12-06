@@ -20,7 +20,7 @@ export type Plan = {
 
 export const STALE_MS = 3 * 86_400_000;
 export const ABSENT = "absent from this pass's SBOM inventory: findings unverified";
-export const NO_REPLACEMENT = "retired: no container runs this image and no configured image names it";
+const NO_REPLACEMENT = "retired: no container runs this image and no configured image names it";
 
 /** Retired image targets and the live target that replaced them (cross-repository renames only; a tag renamed in one repository needs no entry). */
 export const RETIRED_TARGETS: Readonly<Record<string, string>> = {

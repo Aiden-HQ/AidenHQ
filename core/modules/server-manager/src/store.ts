@@ -10,10 +10,10 @@ export type Row = Record<string, unknown>;
 export const isMap = (v: unknown): v is Row => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** A slot offered and never finished (its run was never asked for, or its answer was lost) is released after this long, so it is due again. */
-export const SLOT_STALE_HOURS = 12;
+const SLOT_STALE_HOURS = 12;
 const SLOT_KEEP_DAYS = 30;
 
-export interface StatusEntry {
+interface StatusEntry {
   machine: string;
   row: Row;
   plan: Row | null;

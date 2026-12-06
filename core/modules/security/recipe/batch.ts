@@ -4,7 +4,7 @@
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export type BatchTarget = { target: string; file?: string; error?: string; commit?: string; outOfScope?: string };
+type BatchTarget = { target: string; file?: string; error?: string; commit?: string; outOfScope?: string };
 export type Batch = { finishedAt: Date | null; targets: BatchTarget[]; imagesComplete: boolean; close?: () => void };
 
 export function parseTargets(text: string, dir: string, path = (f: string): string => join(dir, f)): BatchTarget[] {

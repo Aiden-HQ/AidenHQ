@@ -15,7 +15,7 @@ const GRYPE_MS = 45 * 60_000;
 // The check's own deadline is 180 minutes: stop starting targets after 150, and name the rest so they stay unverified.
 const CUTOFF_MS = 150 * 60_000;
 
-export type TargetResult = { target: string; error?: string; outOfScope?: string; commit?: string; findings?: Finding[] };
+type TargetResult = { target: string; error?: string; outOfScope?: string; commit?: string; findings?: Finding[] };
 export type Result = { finishedAt: string | null; imagesComplete: boolean; targets: TargetResult[]; zerowire: Briefing[] };
 export type Deps = { grype(file: string, timeoutMs: number): Promise<unknown>; now(): number };
 

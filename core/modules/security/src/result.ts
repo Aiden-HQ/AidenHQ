@@ -23,7 +23,7 @@ export type Finding = {
   epss: number | null;
   epss_percentile: number | null;
 };
-export type TargetScan = { target: string; error?: string; outOfScope?: string; commit?: string; findings?: Finding[] };
+type TargetScan = { target: string; error?: string; outOfScope?: string; commit?: string; findings?: Finding[] };
 export type Briefing = { guid: string; title: string; url: string | null; published: string | null; summary: string | null; cves: string[]; exploitation: string | null };
 export type ScanResult = { finishedAt: string | null; imagesComplete: boolean; targets: TargetScan[]; zerowire: Briefing[] };
 

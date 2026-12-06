@@ -10,7 +10,7 @@ const VERDICT_DAYS = 30;
 // Every column whose change makes a finding news. The three exploitation columns are the same kind of change (a KEV listing), but the score is not.
 const MATERIAL = ["severity", "cvss", "fixed_version", "fix_state", "title", "description", "url", "kev", "kev_added", "purl", "pkg_type", "target_kind"] as const;
 
-export async function knownRows(q: Query): Promise<Known[]> {
+async function knownRows(q: Query): Promise<Known[]> {
   const { rows } = await q("select target, package, version, vuln_id, present, out_of_scope_reason is not null as out_of_scope from findings where tool = 'grype' and (present or out_of_scope_reason is not null)");
   return rows.map((r) => ({ target: String(r.target), package: String(r.package), version: String(r.version), vuln_id: String(r.vuln_id), present: r.present === true, outOfScope: r.out_of_scope === true }));
 }
@@ -72,7 +72,7 @@ async function retire(q: Query, r: { target: string; replacement: string | null;
 }
 
 /** A verdict holds only while the finding it judged is unchanged, and a not-affected one for 30 days. */
-export async function expireVerdicts(q: Query, now: Date): Promise<void> {
+async function expireVerdicts(q: Query, now: Date): Promise<void> {
   await q(
     `update findings set verdict=null, verdict_reason=null, verdict_by=null, verdict_at=null, at_severity=null, at_fixed_version=null, at_fix_state=null, at_present=null, seq=nextval('seq')
      where verdict is not null and (severity is distinct from at_severity or fixed_version is distinct from at_fixed_version or fix_state is distinct from at_fix_state or present is distinct from at_present

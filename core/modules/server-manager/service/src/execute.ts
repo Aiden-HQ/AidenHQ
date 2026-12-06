@@ -9,7 +9,7 @@ import { TIMEOUTS, type Connection } from "./ssh.ts";
 import type { Machine } from "./config.ts";
 
 /** What a patch run is asked for. `hash`, when given, is the package set the caller was shown: a host whose set moved since refuses. */
-export interface PatchRequest {
+interface PatchRequest {
   mode: "security" | "full";
   fingerprint: string;
   hash?: string;

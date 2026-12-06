@@ -53,7 +53,7 @@ function parseBody(text: string): Dict | undefined {
   }
 }
 
-export interface RunOutcome {
+interface RunOutcome {
   ok: boolean;
   action: "patch" | "reboot";
   machine: string;
