@@ -437,10 +437,14 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       // message makes the chat (its creation input held, so the message's input starts the one run).
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
-          const { rows } = await tx.query("select id, name, chat_task from core.agents where workspace_id = $1 and key = $2 for update", [ctx.ws, ctx.params.key ?? ""]);
+          const agentRow = (lock: string) => tx.query(`select id, name, chat_task from core.agents where workspace_id = $1 and key = $2 ${lock}`, [ctx.ws, ctx.params.key ?? ""]);
+          let { rows } = await agentRow("");
           if (!rows[0]) return notFound("agent");
           let chat = TaskId.safeParse(rows[0].chat_task);
-          if (!chat.success) {
+          // Only the first message locks the agent's row (to make one chat); later ones take only the task's lock, as runs do.
+          if (!chat.success) ({ rows } = await agentRow("for update"));
+          chat = TaskId.safeParse(rows[0]?.chat_task);
+          if (!chat.success && rows[0]) {
             const x = w(tx, ctx.ws);
             const agent = AgentId.parse(rows[0].id);
             const made = await createTask(x, { title: `Chat with ${String(rows[0].name)}`, assignee: { agent }, by: o.by, authority: await authorityFor(x, o.by), hold: true });
