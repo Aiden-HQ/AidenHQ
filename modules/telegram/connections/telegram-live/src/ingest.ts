@@ -75,7 +75,11 @@ const STRIKES = 3;
 /** TDLib's answer for a chat the owner is no longer in (left, removed, banned, or never joined): nothing there to recover. */
 const noAccess = (e: unknown) => e instanceof TdError && e.code === 400 && /can't access the chat|chat not found/i.test(e.message);
 
-export function createIngest(o: { td: TdClient; store: Store; me: () => Me | undefined; settings: Settings; log: Pick<Logger, "info" | "warn" | "error">; now?: () => number }): Ingest {
+/** The updates `process` maps to a kept message, edit, delete or reaction: the only ones the cutover's ingress tap copies. */
+const CAPTURED = new Set(["updateNewMessage", "updateMessageSendSucceeded", "updateMessageContent", "updateMessageEdited", "updateDeleteMessages", "updateMessageInteractionInfo"]);
+
+/** `capture`: the cutover's ingress tap (ingress-capture.ts), handed each mapped update once it is committed. Never awaited. */
+export function createIngest(o: { td: TdClient; store: Store; me: () => Me | undefined; settings: Settings; log: Pick<Logger, "info" | "warn" | "error">; now?: () => number; capture?: (u: TdUpdate) => void }): Ingest {
   const { td, store, settings, log } = o;
   const now = o.now ?? Date.now;
   const db = store.db;
@@ -123,6 +127,18 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
   let connection: string | undefined;
 
   const isIngested = (c: number, m: number) => q.ingested.get(c, m) as { outgoing: number } | undefined;
+  /** A mapped update as far as it touches messages this module stores (a delete batch narrowed to those), else undefined. */
+  const kept = (u: TdUpdate): TdUpdate | undefined => {
+    // as: the mapped updates' ids, read only where TDLib's types put them (tdlib-types.ts)
+    const x = u as unknown as { message?: { chat_id?: unknown; id?: unknown }; chat_id?: unknown; message_id?: unknown; message_ids?: unknown[]; is_permanent?: boolean; from_cache?: boolean };
+    const chat = x.message?.chat_id ?? x.chat_id;
+    if (typeof chat !== "number" || settings.exclude.has(chat)) return undefined;
+    const stored = (id: unknown) => typeof id === "number" && Boolean(isIngested(chat, id));
+    if (u._ !== "updateDeleteMessages") return stored(x.message?.id ?? x.message_id) ? u : undefined;
+    // A delete batch as `process` applied it: permanent, not from the cache, and only the stored messages' ids.
+    const ids = x.is_permanent && !x.from_cache ? (x.message_ids ?? []).filter(stored) : [];
+    return ids.length ? { ...u, message_ids: ids } : undefined;
+  };
   const checkpoint = (c: number) => (q.cp.get(c) as { id: number } | undefined)?.id;
   const push = (target: "warehouse" | "kernel", payload: unknown) => {
     box[target].push(payload);
@@ -538,6 +554,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       busy++;
       chain = chain
         .then(() => process(u))
+        .then(() => { const k = o.capture && CAPTURED.has(u._) ? kept(u) : undefined; if (k) o.capture!(k); })
         .catch((err) => {
           log.warn({ update: u._, err: String((err as Error)?.message ?? err).slice(0, 300) }, "update not handled");
           // A message whose update failed is read back from history (its chat waits for that, so no later message passes it).

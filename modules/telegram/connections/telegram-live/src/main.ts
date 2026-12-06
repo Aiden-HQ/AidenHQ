@@ -5,6 +5,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { AuthInputError, createAuth, type Line } from "./auth.js";
 import { startBackfill } from "./backfill.js";
 import { createIngest, markAgentSend, type Ingest, type Settings } from "./ingest.js";
+import { captureEnvelope } from "./ingress-capture.js";
 import { buildServer } from "./mcp.js";
 import { sender } from "./send.js";
 import { createSummon } from "./summon.js";
@@ -64,7 +65,7 @@ auth.onReady((td) => {
   log.info("signed in");
   // Taken synchronously on Ready, before TDLib's next update: no message update is missed, and every chat with a checkpoint
   // waits for the start reconcile below.
-  ingest = createIngest({ td, store, me: auth.me, settings, log });
+  ingest = createIngest({ td, store, me: auth.me, settings, log, capture: (u) => void captureEnvelope(`${dataDir}/ingress-capture`, { source: "telegram", account: String(auth.me()?.user_id ?? ""), transport: "tdlib", raw: u }, { log: (m, err) => log.warn({ err }, m) }) });
   const live = ingest;
   td.onUpdate((u) => void live.handle(u));
   live.startDrains({ warehouse: SourceStore.fromEnv("telegram"), kernel });

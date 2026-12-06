@@ -4,6 +4,7 @@
 // owner's router (owner-channel): the kernel sends it one owner message at a time as a Slack DM (POST /transport/send,
 // send.ts). slack_post is the write kind slack.post (post.ts, the executor). No control-plane key.
 import { createServer } from "node:http";
+import { dirname, join } from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { admit, bindings, binder, slashCommand } from "./bind.js";
 import { healthBody } from "./health.js";
@@ -19,6 +20,7 @@ import { restartOnNewToken, savedBotToken } from "./bot-token.js";
 import { createPairing, handlePairingDm } from "./pair.js";
 import { postMessage, transportSend, type SlackConfig } from "./send.js";
 import { pressHandler } from "./buttons.js";
+import { captureEnvelope } from "./ingress-capture.js";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { channelClient } from "@aidenhq/sdk/channel-client";
 import { serveExecutor } from "@aidenhq/sdk/executor";
@@ -41,7 +43,15 @@ const port = Number(process.env.PORT ?? 8089);
 const inboundToken = env("MCP_BEARER_TOKEN");
 if (!inboundToken) throw new Error("MCP_BEARER_TOKEN(_FILE) is required");
 const kernel = kernelClient(kernelUrl, inboundToken);
-const db = openDb(process.env.SLACK_LIVE_DB ?? "/data/slack-live.sqlite");
+const dbFile = process.env.SLACK_LIVE_DB ?? "/data/slack-live.sqlite";
+const db = openDb(dbFile);
+// The cutover's ingress tap: off unless the host made `ingress-capture/` beside the database. Slack's verification token and the
+// short-lived reply credentials (response URLs, trigger ids) stay out.
+const captureDir = join(dirname(dbFile), "ingress-capture");
+const tap = (transport: "socket" | "http", account: string, e: { type: string; body: unknown }) => {
+  const { token: _token, response_url: _url, response_urls: _urls, trigger_id: _trigger, ...body } = (e.body ?? {}) as Record<string, unknown>; // as: a Slack envelope body is a JSON object
+  void captureEnvelope(captureDir, { source: "slack", account, transport, raw: { type: e.type, body } }, { log: (m, err) => log.warn({ err }, m) });
+};
 const store = kv(db);
 // The paired owner (the board mints the code, the owner DMs it) is the owner, and that DM is the command channel.
 const pairing = createPairing(db);
@@ -119,6 +129,7 @@ const agentApps = reach({
   tokens: () => readTokens(process.env.SLACK_AGENT_APPS_FILE),
   instance: { app_id: appIdOf(appToken), identity: botIdentity },
   forward: (e) => forward(e),
+  capture: (agent, body) => tap("socket", agent, { type: "events_api", body }),
 });
 /** The bot token an entry's calls use: the instance bot's (`slack:bot`), or a running agent app's. */
 const botFor = (entry: string): string | undefined => (entry === BOT_ENTRY ? cfg.botToken || undefined : agentApps.token(entry));
@@ -464,7 +475,7 @@ const kernelLog = channelToken ? kernelEvents(kernelUrl, channelToken, "slack") 
 const drain = kernelLog && drainLoop(queue.pass(kernelLog.post, (r) => log.warn({ id: r.id, why: r.why.slice(0, 200) }, "the kernel's log refused an event; set aside")), { log: (m, f) => log.warn(f ?? {}, m) });
 
 /** What one Slack envelope needs, the same for Socket Mode and the HTTP receiver. */
-const envelopeDeps = () => ({ store, onIngress: (l: Record<string, string>) => { if (pairWatch) (pairWatch.events++, l.type === "message" && l.channel_type === "im" && pairWatch.dms++); }, chat, pair, press, route, learnDm, ...(binding ? { bind: binding } : {}), ...(tee ? { tee } : {}), ...(channelToken ? { forward } : {}), log });
+const envelopeDeps = (transport: "socket" | "http") => ({ store, capture: (e: { type: string; body: unknown }) => tap(transport, "bot", e), onIngress: (l: Record<string, string>) => { if (pairWatch) (pairWatch.events++, l.type === "message" && l.channel_type === "im" && pairWatch.dms++); }, chat, pair, press, route, learnDm, ...(binding ? { bind: binding } : {}), ...(tee ? { tee } : {}), ...(channelToken ? { forward } : {}), log });
 // Hosted: the payload must be this app's (api_app_id) and from a workspace this instance knows (the bot's, or one the owner connected).
 let ownApp: Promise<string> | undefined;
 const appId = () => (ownApp ??= slackCall("auth.test", cfg.botToken).then((a) => slackCall("bots.info", cfg.botToken, { bot: String(a.bot_id ?? "") })).then((r) => String((r.bot as { app_id?: string } | undefined)?.app_id ?? "") || Promise.reject(new Error("Slack didn't name the bot's app"))).catch((e: unknown) => { ownApp = undefined; throw e; }));
@@ -476,7 +487,7 @@ const accept = async (b: Record<string, any>): Promise<boolean> => {
   await botIdentity.load();
   return botIdentity.team === team || (await workspaces(5 * 60_000)).workspaces.some((w) => w.team_id === team);
 };
-const eventsListener = slackEvents({ signingSecret: () => signingSecret, handle: handleEnvelope(envelopeDeps()), accept, log: (m, f) => log.warn(f ?? {}, m) });
+const eventsListener = slackEvents({ signingSecret: () => signingSecret, handle: handleEnvelope(envelopeDeps("http")), accept, log: (m, f) => log.warn(f ?? {}, m) });
 
 // Socket Mode starts only once the bot and app-level tokens are proven one app (a token from another running app would split its events).
 const listen = async () => {
@@ -496,7 +507,7 @@ const listen = async () => {
   // The workspace's bots are read before any event can arrive, so a mention of another bot is flagged from the first one.
   // ignore: a failed read leaves the last known bots; the interval retries it
   await readBots().catch(() => undefined);
-  socket = startSocket({ appToken, ...envelopeDeps(), onState: (s) => void (socketState = s) });
+  socket = startSocket({ appToken, ...envelopeDeps("socket"), onState: (s) => void (socketState = s) });
 };
 let listenRetry: ReturnType<typeof setInterval> | undefined;
 if (httpEvents) log.info("Slack events arrive over signed HTTP at /slack/events");

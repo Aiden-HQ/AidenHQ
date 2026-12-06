@@ -630,6 +630,47 @@ test("an engineer run that ends text-only with no tool step is retried; a crew r
   await k.dispatch.tick();
   assert.deepEqual(k.scheduled.map((s) => [s.id, s.cause]), [["retry.j1", "retry"]], "text-only with only a comment read: retried on the bounded schedule");
   assert.deepEqual(k.posts, [], "its plan sentence is not posted as a reply");
+  // A status post is an MCP tool call, so it is a step; it is still no work: only a message written, then a plan line, so retried.
+  const st = fake({ task: { ...engineering, id: "t5", identifier: "WOR-5", status: "todo" }, comments: [{ id: "st1", authorType: "agent", authorAgentId: "eng", body: "On it.", createdAt: "2026-11-18T10:00:00Z" }] });
+  st.inbox.push(wake("issue:t5:1", "assigned", { task: "t5" }));
+  await st.dispatch.tick();
+  Object.assign(st.jobs.get("j1"), { state: "done", exit: 0, final: "Now the SDK changes: I'll add the backoff.", session: null, profile: "engineer", progress: { steps: [{ at: "2026-11-18T10:00:00Z", text: "paperclip_tasks · task_comment" }] }, ended: Date.now() });
+  await st.dispatch.tick();
+  assert.deepEqual(st.scheduled.map((s) => [s.id, s.cause]), [["retry.j1", "retry"]], "a status post only: retried, never posted as the reply");
+  assert.deepEqual(st.posts, [], "its status plan line is not posted");
+  // A run that ran `aidenhq publish` did work: it is not retried, and its words stay its reply.
+  const pub = fake({ task: { ...engineering, id: "t6", identifier: "WOR-6", status: "todo" }, comments: [{ id: "p1", authorType: "agent", authorAgentId: "eng", body: "On it.", createdAt: "2026-11-18T10:00:00Z" }] });
+  pub.inbox.push(wake("issue:t6:1", "assigned", { task: "t6" }));
+  await pub.dispatch.tick();
+  Object.assign(pub.jobs.get("j1"), { state: "done", exit: 0, final: "Opened the PR: Aiden-HQ/AidenHQ#3000.", session: null, profile: "engineer", progress: { steps: [{ at: "2026-11-18T10:00:00Z", text: "Running aidenhq publish Aiden-HQ/AidenHQ fix-x" }] }, ended: Date.now() });
+  await pub.dispatch.tick();
+  assert.deepEqual(pub.scheduled, [], "a publish run is not retried");
+  assert.deepEqual(pub.posts, [{ job: "j1", kind: "reply", body: "Opened the PR: Aiden-HQ/AidenHQ#3000." }], "a publish run's words are its reply");
+  // A run that made its closing call ended on purpose: no retry.
+  const waited = fake({ task: { ...engineering, id: "t7", identifier: "WOR-7", status: "todo" }, comments: [{ id: "w1", authorType: "agent", authorAgentId: "eng", body: "On it.", createdAt: "2026-11-18T10:00:00Z" }] });
+  waited.inbox.push(wake("issue:t7:1", "assigned", { task: "t7" }));
+  await waited.dispatch.tick();
+  Object.assign(waited.jobs.get("j1"), { state: "done", exit: 0, final: "Waiting on the reviewer.", session: null, profile: "engineer", progress: { steps: [{ at: "2026-11-18T10:00:00Z", text: "paperclip_tasks · task_wait" }] }, ended: Date.now() });
+  await waited.dispatch.tick();
+  assert.deepEqual(waited.scheduled, [], "a closing call is not retried");
+  assert.deepEqual(waited.posts, [{ job: "j1", kind: "reply", body: "Waiting on the reviewer." }], "its words are its reply");
+  // A handoff back to the owner is a closing call too (it records the owner wait): no retry that could interrupt it.
+  const handed = fake({ task: { ...engineering, id: "t8", identifier: "WOR-8", status: "todo" }, comments: [{ id: "hd1", authorType: "agent", authorAgentId: "eng", body: "On it.", createdAt: "2026-11-18T10:00:00Z" }] });
+  handed.inbox.push(wake("issue:t8:1", "assigned", { task: "t8" }));
+  await handed.dispatch.tick();
+  Object.assign(handed.jobs.get("j1"), { state: "done", exit: 0, final: "Handed the decision back to you.", session: null, profile: "engineer", progress: { steps: [{ at: "2026-11-18T10:00:00Z", text: "paperclip_tasks · task_handoff" }] }, ended: Date.now() });
+  await handed.dispatch.tick();
+  assert.deepEqual(handed.scheduled, [], "a handoff is not retried");
+  assert.deepEqual(handed.posts, [{ job: "j1", kind: "reply", body: "Handed the decision back to you." }], "its words are its reply");
+  // A file deliverable goes on the task with `task_file_upload` (write-code directs this): that is work, not a status post, so
+  // the run is not retried and its reply (which names the attachment) is posted.
+  const delivered = fake({ task: { ...engineering, id: "t9", identifier: "WOR-9", status: "todo" }, comments: [{ id: "dl1", authorType: "agent", authorAgentId: "eng", body: "On it.", createdAt: "2026-11-18T10:00:00Z" }] });
+  delivered.inbox.push(wake("issue:t9:1", "assigned", { task: "t9" }));
+  await delivered.dispatch.tick();
+  Object.assign(delivered.jobs.get("j1"), { state: "done", exit: 0, final: "Attached report.md to the task.", session: null, profile: "engineer", progress: { steps: [{ at: "2026-11-18T10:00:00Z", text: "paperclip_tasks · task_file_upload" }] }, ended: Date.now() });
+  await delivered.dispatch.tick();
+  assert.deepEqual(delivered.scheduled, [], "a file deliverable is work: no retry");
+  assert.deepEqual(delivered.posts, [{ job: "j1", kind: "reply", body: "Attached report.md to the task." }], "its reply naming the attachment is posted");
   // A crew profile may legitimately answer in words alone: the same shape ends normally.
   const chat = { id: "t2", identifier: "WOR-2", title: "Answer", description: "Say hi", status: "todo", assigneeAgentId: "cos", createdByUserId: "u1" };
   const c = fake({ task: chat, comments: [{ id: "c1", authorType: "agent", authorAgentId: "cos", body: "Hello.", createdAt: "2026-11-18T10:00:00Z" }] });
@@ -667,6 +708,20 @@ test("an engineer text-only run past the retry bound posts a notice that it made
   assert.equal(k.posts[0].kind, "notice");
   assert.match(k.posts[0].body, /made no tool call/);
   assert.doesNotMatch(k.posts[0].body, /I'll look into it/);
+  // A run that only wrote a message (a status post) past the bound: its notice says this run made no code change (not that no branch
+  // or PR exists — an earlier attempt may have opened one, and this run's steps cannot show that).
+  const poster = fake({ task, comments: [{ id: "a1", authorType: "agent", authorAgentId: "eng", body: "On it.", createdAt: "2026-11-18T10:00:00Z" }] });
+  for (let i = 0; i < 6; i++) poster.jobs.set(`j${i + 10}`, { id: `j${i + 10}`, task: "t1", agent: "eng", state: "done", exit: 0, final: "Now the SDK changes.", session: null, profile: "engineer", progress: { steps: [{ at: "2026-11-18T10:00:00Z", text: "paperclip_tasks · task_comment" }] }, at: i, ended: i, acked: true });
+  poster.jobs.set("jm", { id: "jm", task: "t1", agent: "eng", state: "done", exit: 0, final: "Now I'll implement the backoff.", session: null, profile: "engineer", progress: { steps: [{ at: "2026-11-18T10:00:00Z", text: "paperclip_tasks · task_comment" }] }, at: 8, ended: 8, acked: false });
+  await poster.dispatch.tick();
+  assert.deepEqual(poster.scheduled, [], "past the bound: no further retry");
+  assert.equal(poster.posts.length, 1);
+  assert.equal(poster.posts[0].kind, "notice");
+  assert.match(poster.posts[0].body, /^\*\*Stopped before finishing:\*\*/);
+  assert.match(poster.posts[0].body, /only writing a message/);
+  assert.match(poster.posts[0].body, /this run made no code change/);
+  assert.doesNotMatch(poster.posts[0].body, /no branch/, "it must not claim a branch or PR is absent: only this run's steps are known");
+  assert.doesNotMatch(poster.posts[0].body, /Now I'll implement the backoff/);
 });
 
 test("a tick records its pass: its duration, what it claimed, and the startable wakes it left (one per task, an undispatched agent's)", async () => {

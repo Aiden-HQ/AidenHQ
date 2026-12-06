@@ -108,6 +108,8 @@ interface ReachOptions {
   owner: () => string | undefined;
   /** The one forward every entry point shares (main.ts): dedupe, naming, attestation, the kernel. Throws when the kernel didn't take it. */
   forward: (e: SourceEvent) => Promise<void>;
+  /** The cutover's ingress tap (ingress-capture.ts): each forwarded envelope of an agent's app, once acked. Never awaited. */
+  capture?: (agent: string, body: unknown) => void;
   slack?: Slack;
   listen?: typeof listen;
 }
@@ -162,7 +164,8 @@ export function reach(o: ReachOptions) {
           o.log.error({ agent, err: String(err) }, "agent app event not taken; not acking so Slack redelivers");
           return;
         }
-        await ack();
+        // ignore: the ack is best effort; Slack redelivers an unacked event (and only an acked one is captured)
+        await msg.ack().then(() => o.capture?.(agent, msg.body), () => undefined);
       },
     });
     workers.set(agent, w);

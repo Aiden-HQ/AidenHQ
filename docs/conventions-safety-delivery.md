@@ -49,7 +49,7 @@ Part 3 of 3; [conventions-code.md](conventions-code.md) (rule ids, how to cite t
 - **[R:delivery.card-facts]** A write's card states facts (who asked, the ask fenced, what will happen) and never addresses
   the reviewer; the reviewer's policy holds the rules.
 - **[R:delivery.connected-writes-reviewed]** _Legacy core only:_ a connected system's writes go to the AI reviewer (Tier 1),
-  a session's too. _New core: phase 1._
+  a session's too. _New core: [R:core.destructive-only-review]._
 - **[R:delivery.deploy-together]** Changes that must deploy together go in one PR, or merge in dependency order with each
   PR safe on main alone.
 - **[R:delivery.checkpoints]** Upgrades go through checkpoints. An install upgrades from any release at or after the

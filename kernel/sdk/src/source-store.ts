@@ -27,6 +27,34 @@ const FINISH_BOUND_MS = 65_000;
  * the pass's own finish row (`status` NULL) is what they read. */
 const RUNNING_STATUS = "running";
 
+/** How long a writer stays off the warehouse after a connect-level failure (DNS or refused): every poll's query fails at once
+ * until this passes, then one probe tries again, so a fresh install that has not deployed the warehouse yet does not attempt a
+ * connection (or log a failure) on every poll. The probe keeps retrying, so the writer recovers on its own once the warehouse
+ * comes up. */
+const UNREACHABLE_RETRY_MS = 60_000;
+
+/** The failures that mean the warehouse is not there yet (`pg` rejects before any statement): a name that does not resolve and a
+ * port nothing listens on. A timeout or an auth error is not this: the warehouse exists and the query should surface it. */
+const UNREACHABLE = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"]);
+const unreachableCode = (err: unknown): string | undefined => {
+  // as: an error crossing the boundary from `pg`/Node has its code on it (or on its cause), which is all this reads.
+  const e = err as { code?: unknown; cause?: { code?: unknown } } | null;
+  const code = typeof e?.code === "string" ? e.code : typeof e?.cause?.code === "string" ? e.cause.code : undefined;
+  return code && UNREACHABLE.has(code) ? code : undefined;
+};
+
+/** The writer's negative cache of an unreachable warehouse: the failure, when it may probe again, and whether that probe is
+ * running (the gate stays shut meanwhile). */
+type Unreachable = { code: string; probeAt: number; probing: boolean };
+
+/** One of `pool`'s own methods called with `pool` as `this`; a non-promise answer (a callback `connect()`) is undefined. */
+const poolCall = (method: unknown, pool: pg.Pool, args: unknown[]): Promise<unknown> | undefined => {
+  // as: a method read off the pool is a function, which the proxy checked before calling this.
+  const fn = method as (...a: unknown[]) => unknown;
+  const got = fn.apply(pool, args);
+  return got instanceof Promise ? got : undefined;
+};
+
 /** The pass the current async work belongs to. `run` marks its context abandoned when its deadline fires, and the warehouse
  * pool refuses work from an abandoned context: the pass stops at its next query instead of writing its stale result beside
  * the retry that already replaced it. A nested `run` inherits its parent's flag. */
@@ -194,12 +222,116 @@ export type Pass = { total?: number; fetched?: number; finished?: boolean };
 
 export class SourceStore {
   private migrated = false;
+  /** Set after a connect-level failure: no query or connection reaches the pool, and no failure is logged, until it is due. */
+  private unreachable?: Unreachable;
+  /** The first outage and its code, logged once; cleared when a probe reaches the warehouse again. */
+  private warned = false;
   readonly schema: string;
   readonly pool: pg.Pool;
+  private readonly now: () => number;
   // Plain fields (no parameter properties): the warehouse search service runs this file directly with Node's type stripping.
-  constructor(schema: string, pool: pg.Pool) {
+  constructor(schema: string, pool: pg.Pool, o: { now?: () => number } = {}) {
     this.schema = ident(schema);
-    this.pool = fencedPool(pool);
+    this.now = o.now ?? Date.now;
+    this.pool = this.unreachableAware(fencedPool(pool));
+  }
+
+  /** Whether the warehouse is known to be down right now: calls skip the pool (and log nothing) until the next probe is due. */
+  get down(): boolean {
+    return this.unreachable !== undefined && this.now() < this.unreachable.probeAt;
+  }
+
+  /** Records a connect-level failure and warns about it the first time: every later probe inside the interval stays silent. Shared
+   * with `run` for a pass whose start row met the failure, before the wrapped pool saw it. */
+  private offline(code: string): void {
+    this.unreachable = { code, probeAt: this.now() + UNREACHABLE_RETRY_MS, probing: false };
+    if (this.warned) return;
+    this.warned = true;
+    // ignore: a source module installs its own pino logger; this file has none to hand.
+    console.warn(`warehouse unreachable (${code}); source writes back off for ${UNREACHABLE_RETRY_MS / 1000} s and retry, so a fresh install without the warehouse deployed stays quiet`);
+  }
+
+  /** Wraps the pool so a connect-level failure backs the writer off for `UNREACHABLE_RETRY_MS` and is logged once. Calls made
+   * while backed off reject at once with the cached failure (no connection, no log); the one call due after the interval probes
+   * and the gate stays shut until it settles. That probe clears the backoff when it reaches the warehouse and extends it when it
+   * does not. A call that merely finishes while an outage is open never clears it: only the probe for that same outage can, so a
+   * slow query that began before the outage cannot report it healthy. Everything else passes through. */
+  private unreachableAware(pool: pg.Pool): pg.Pool {
+    /** Records a call's outcome against the outage it began in (undefined for a call that began healthy). A success or a
+     * statement error proves the warehouse is reachable again, but only while no newer outage has replaced that one. */
+    const settle = (err: unknown, beganIn: Unreachable | undefined): void => {
+      const code = unreachableCode(err);
+      if (code) {
+        this.offline(code);
+        return;
+      }
+      if (this.unreachable !== undefined && this.unreachable === beganIn) {
+        this.unreachable = undefined;
+        if (this.warned) console.info("warehouse reachable again; source writes resume");
+        this.warned = false;
+      }
+    };
+    /** The gate: during an outage a call is refused with the cached failure, unless it is the one outstanding probe. */
+    const admit = (cb?: (...a: unknown[]) => void): { ok: true } | { ok: false; value: unknown } => {
+      const open = this.unreachable;
+      if (!open) return { ok: true };
+      const wait = open.probeAt - this.now();
+      if (wait > 0 || open.probing) {
+        // The cached failure keeps the network code, so a caller that inspects it (or logs it) sees what the first probe saw.
+        const err = Object.assign(new Error(`warehouse unreachable (${open.code}); next probe in ${Math.max(0, Math.ceil(wait / 1000))} s`), { code: open.code });
+        // `pg`'s callback form returns nothing and hands the error to the callback; a promise caller gets the rejection.
+        if (cb) {
+          queueMicrotask(() => cb(err));
+          return { ok: false, value: undefined };
+        }
+        return { ok: false, value: Promise.reject(err) };
+      }
+      open.probing = true;
+      return { ok: true };
+    };
+    const dispatch = (method: unknown, args: unknown[]): unknown => {
+      const last = args.at(-1);
+      // as: `pg`'s callback form puts its callback as the trailing argument; any other trailing value is a query parameter.
+      const cb = typeof last === "function" ? (last as (...a: unknown[]) => void) : undefined;
+      const begunIn = this.unreachable;
+      const gate = admit(cb);
+      if (!gate.ok) return gate.value;
+      // Keep every argument `pg` hands the callback: `connect(cb)`'s `(err, client, release)` carries a third, and a caller
+      // that checks out a client releases it through that one.
+      const settled = (...a: unknown[]) => {
+        settle(a[0], begunIn);
+        if (cb) cb(...a);
+      };
+      const invoke = (a: unknown[]) => {
+        // as: the proxy returned only functions here, and `pg`'s method is called with the pool as `this`.
+        const fn = method as (...x: unknown[]) => unknown;
+        return fn.apply(pool, a);
+      };
+      if (cb) {
+        // The caller's callback is wrapped so the probe sees whether the warehouse answered, not just that `pg` returned.
+        const got = invoke([...args.slice(0, -1), settled]);
+        // `pg` answers a callback call with nothing; an implementation that also returns a promise has it handled here.
+        if (got instanceof Promise) got.then(() => undefined, () => undefined);
+        return undefined;
+      }
+      const got = poolCall(method, pool, args);
+      return (got ?? Promise.resolve(undefined)).then(
+        (r) => (settle(undefined, begunIn), r),
+        (err: unknown) => {
+          settle(err, begunIn);
+          throw err;
+        },
+      );
+    };
+    return new Proxy(pool, {
+      get(target, prop) {
+        const v = Reflect.get(target, prop) as unknown;
+        if (typeof v !== "function") return v;
+        if (prop === "query" || prop === "connect") return (...args: unknown[]) => dispatch(v, args);
+        // as: any other pool method is a function, which the branch above returned unbound only for fields.
+        return (v as (...args: unknown[]) => unknown).bind(target);
+      },
+    });
   }
 
   /** The writer's store, or undefined while it can't be (no password file). WAREHOUSE_HOST defaults to the warehouse app's container on the `sources` network (compose.yaml), which no app joins. */
@@ -363,7 +495,11 @@ export class SourceStore {
       });
     try {
       // The marker is observation only: a pass whose start row is lost or unanswered still runs and still writes its finish row.
-      await write(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status) VALUES ($1, $2, $3, 0, NULL, $4)`, [source, scope, started, RUNNING_STATUS], startBound).catch((err) => console.warn(`ingest_run start row not written for ${source}/${scope}: ${why(err)}`));
+      await write(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status) VALUES ($1, $2, $3, 0, NULL, $4)`, [source, scope, started, RUNNING_STATUS], startBound).catch((err) => {
+        // An unreachable warehouse warned once when the store backed off (the wrapped pool records the first failure), so a row
+        // that cannot be written then is not news; going through this path must not move the retry deadline again.
+        if (!unreachableCode(err)) console.warn(`ingest_run start row not written for ${source}/${scope}: ${why(err)}`);
+      });
       rows = await passRuns.run(state, () => withDeadline(fn(pass), { ms: deadlineMs, source, scope, started, state }));
       return rows;
     } catch (err) {
@@ -390,18 +526,25 @@ export class SourceStore {
         }
       } catch (insert) {
         const why = String((insert as Error)?.message ?? insert).slice(0, 300);
-        // A failed insert never masks the pass's own error. A pass that succeeded throws it, except when the warehouse simply
-        // did not answer the row: the pass did its work, so a lost finish row is logged and the writer carries on.
-        if (error !== null || (insert as { timedOut?: boolean }).timedOut) console.warn(`ingest_run row not written for ${source}/${scope}: ${why}`);
-        else throw insert;
+        // A failed insert never masks the pass's own error. A pass that succeeded throws it, unless the warehouse
+        // simply did not answer the row. An unreachable warehouse warned once when the store backed off, so that case is not
+        // logged here again — but it is still thrown, so a caller that reads a resolved pass as "its row landed" (feedHealth)
+        // is not misled into advancing its state.
+        // as: a caught value may be anything thrown; read only the `timedOut` flag `withTimeout` sets on its own error.
+        if (error !== null || (insert as { timedOut?: boolean }).timedOut) {
+          if (!unreachableCode(insert)) console.warn(`ingest_run row not written for ${source}/${scope}: ${why}`);
+        } else throw insert;
       }
     }
   }
 
-  /** A gap marker: a stretch the feed may have missed, for `<source>`'s `<scope>`. Not a failure (`error` stays NULL), not `retired`; the scope's next normal pass row (status null) is its recovery and is what a reader's newest-row query clears on. Best effort: never throws into the caller. */
-  async gap(source: string, scope: string, whyText: string): Promise<void> {
-    // ignore: a gap marker is best effort; the pass it describes already failed and the next pass records its own recovery
-    await passRuns.exit(() => this.pool.query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status, detail) VALUES ($1, $2, now(), 0, NULL, 'gap', $3)`, [source, scope, whyText])).catch(() => undefined);
+  /** A gap marker: a stretch the feed may have missed, for `<source>`'s `<scope>`. Not a failure (`error` stays NULL), not `retired`; the scope's next normal pass row (status null) is its recovery and is what a reader's newest-row query clears on. Resolves `true` only when the row landed: an absent warehouse makes it `false` without throwing, so a caller that keeps a local gap flag (feedHealth) knows not to advance it. */
+  async gap(source: string, scope: string, whyText: string): Promise<boolean> {
+    // A gap marker is best effort; the pass it describes already failed and the next pass records its own recovery. What the
+    // caller needs is whether it landed, not why it did not (an unreachable store already warned once).
+    let landed = true;
+    await passRuns.exit(() => this.pool.query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status, detail) VALUES ($1, $2, now(), 0, NULL, 'gap', $3)`, [source, scope, whyText])).catch(() => void (landed = false));
+    return landed;
   }
 
   /**

@@ -3,6 +3,7 @@ import { loadConfig } from "../src/config/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor, type Authority, type UserId } from "../src/kinds/index.ts";
 import { startCore } from "../src/runtime/index.ts";
 import type { Tx } from "../src/store/index.ts";
+import type { Executor, ReviewHook, ToolPorts } from "../src/writes/index.ts";
 import { createAgent, createTask, type AttemptBody, type W } from "../src/work/index.ts";
 import { withDb } from "./harness.ts";
 import { until } from "./until.ts";
@@ -11,7 +12,16 @@ export const owner = (user: UserId): Actor => ({ kind: "user", user });
 export const external: Actor = { kind: "connector", connection: "slack", externalId: "U1", attestedOwner: false };
 
 // A running core on a fresh database: one workspace, an owner, scripted bodies per agent, a movable clock.
-export async function world(o: { attests?: (c: string) => boolean; replyExpiryMs?: number; attempts?: number } = {}) {
+type WorldOpts = {
+  attests?: (c: string) => boolean;
+  replyExpiryMs?: number;
+  attempts?: number;
+  executor?: Executor;
+  review?: ReviewHook;
+  tools?: ToolPorts;
+  systemTools?: { connection?: string; tool: string }[];
+};
+export async function world(o: WorldOpts = {}) {
   const db = await withDb();
   const ws = WorkspaceId.parse(randomUUID());
   const clock = { offsetMs: 0 };
@@ -34,11 +44,16 @@ export async function world(o: { attests?: (c: string) => boolean; replyExpiryMs
     leaseSeconds: 30,
     retry: { attempts: o.attempts ?? 2, baseSeconds: 0 },
     ...(o.replyExpiryMs ? { replyExpiryMs: o.replyExpiryMs } : {}),
+    limits: () => ({ dayUsd: 100, monthUsd: 1000 }),
+    ...(o.executor ? { executor: o.executor } : {}),
+    ...(o.review ? { review: o.review } : {}),
+    ...(o.tools ? { tools: o.tools } : {}),
+    ...(o.systemTools ? { systemTools: o.systemTools } : {}),
   });
   const tx = <T>(fn: (w: W) => Promise<T>) =>
     core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(Date.now() + clock.offsetMs), attests: o.attests ?? ((c) => c === "attesting") }));
   const q = async (sql: string, params: unknown[] = []) => (await core.store.pool.query(sql, params)).rows;
-  const user = (await db.owner.tx((t) => t.query("insert into core.users (workspace_id, email, name, role) values ($1, 'o@x.test', 'Owner', 'owner') returning id", [ws]))).rows[0].id;
+  const user: UserId = (await db.owner.tx((t) => t.query("insert into core.users (workspace_id, email, name, role) values ($1, 'o@x.test', 'Owner', 'owner') returning id", [ws]))).rows[0].id;
   return {
     ws,
     db,
@@ -49,6 +64,7 @@ export async function world(o: { attests?: (c: string) => boolean; replyExpiryMs
     tx,
     q,
     owner: owner(user),
+    ownerId: user,
     agent: (key: string, settler = false) => tx((w) => createAgent(w, { key, name: key, model: "test", settler })),
     task: (agent: AgentId, b: { title?: string; by?: Actor; authority?: Authority; parent?: TaskId } = {}) =>
       tx((w) => createTask(w, { title: b.title ?? "t", assignee: { agent }, by: b.by ?? owner(user), authority: b.authority ?? "owner", ...(b.parent ? { parent: b.parent } : {}) })),

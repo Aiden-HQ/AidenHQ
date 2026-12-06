@@ -988,9 +988,9 @@ export function createWrites({ records, registry, connections, secret, resolver,
      * a record only its own process could settle (a connection tool, a native or in-process kind) only when claimed before this
      * kernel started, the previous one's; an external executor's claim this kernel made too, once a minute old, since that
      * executor may have died with its outcome unsent. Never one this process is executing. Returns one line per record it
-     * couldn't resolve.
+     * couldn't resolve. `settleOnly` (the cutover freeze): only executors' statuses settle records; nothing is resumed.
      */
-    async reconcile(modules?: string[], before?: string): Promise<string[]> {
+    async reconcile(modules?: string[], before?: string, settleOnly = false): Promise<string[]> {
       const asks = (r: Rec) => { const k = registry()[r.kind]; return r.kind !== CONN_TOOL && !native[r.kind] && Boolean(k?.executor) && !inProcess(k); };
       const minuteAgo = new Date(Date.now() - 60_000).toISOString();
       const claimed = (modules ? records.ofModules(modules, ["claimed"]) : records.list(["claimed"], 1000)).filter((r) => !executing.has(r.id) && (!before || r.updated_at < before || (asks(r) && r.updated_at < minuteAgo)));
@@ -1006,7 +1006,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
           records.markIdentified(r.id);
           log("claimed write: its task's identifier was refused, so its queue cannot verify it", { record: r.id, err: String((e as Error).message ?? e).slice(0, 300) });
         });
-        if (!modules && resume.includes(r.kind) && native[r.kind]) { void execute(r, undefined); continue; }
+        if (!modules && resume.includes(r.kind) && native[r.kind]) { if (!settleOnly) void execute(r, undefined); continue; }
         const k = registry()[r.kind];
         // An executor whose status can't be read now (still starting after a restart or a redeploy): asked again on the next
         // reconcile, for an hour after this kernel started or the record was claimed (the later), then unknown.
