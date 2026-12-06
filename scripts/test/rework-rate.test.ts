@@ -41,7 +41,7 @@ test("bounds: a bare date is midnight UTC; a bad or zoneless value is refused", 
   assert.equal(instantMs("2026-11-06"), Date.UTC(2026, 10, 6));
   assert.equal(instantMs("2026-12-06T07:16:28Z"), Date.UTC(2026, 11, 6, 7, 16, 28));
   assert.equal(instantMs("2026-12-06T11:16:28+04:00"), Date.UTC(2026, 11, 6, 7, 16, 28));
-  for (const bad of ["not-a-date", "", "2026-12-06T07:16:28", "yesterday", "2026-13-45"]) assert.throws(() => instantMs(bad), /not a date/);
+  for (const bad of ["not-a-date", "", "2026-12-06T07:16:28", "yesterday", "2026-13-45", "2026-02-30", "2026-02-30T01:00:00Z", "2026-01-03T00:00:00.0001Z"]) assert.throws(() => instantMs(bad), /not a date/);
 });
 
 test("an empty range gives zeros", () => {

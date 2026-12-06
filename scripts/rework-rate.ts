@@ -4,7 +4,7 @@
 // Prints one JSON object keyed by path set ("(all)" with no --path; each --path is its own set, a git pathspec):
 //   { commits, fixes, features, fix_share, repeat_share }   fix_share = fixes / commits, repeat_share = repeat fixes / fixes.
 // --from and --to are instants on the committer date, both inclusive: a bare YYYY-MM-DD is that day's midnight UTC, otherwise a full ISO instant
-// with a zone. Anything else is refused. Needs only the git every supported host has (the range is applied here, not by git's date options).
+// with a zone. Anything else is refused. Needs only the git every supported host has (the range is applied here, not by git's date options). The whole log is read once (a few MB for this repo).
 //
 // Classification (reproduces the phase-0 baseline: 2026-11-06 to 2026-12-06T07:16:28Z on the product repo gives 2418 commits, 1386 fixes, 57 %,
 // and 260 repeat fixes, 18.8 %, against the spec's ~18 %):
@@ -40,8 +40,10 @@ export function rate(commits: Commit[]): Rate {
 /** A bound is `YYYY-MM-DD` (midnight UTC) or a full ISO instant with a zone (`Z` or `+hh:mm`); anything else is refused, never read as local time or "now". */
 export function instantMs(d: string): number {
   const iso = /^\d{4}-\d{2}-\d{2}$/.test(d) ? `${d}T00:00:00Z` : d;
-  const ms = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(iso) ? Date.parse(iso) : Number.NaN;
-  if (Number.isNaN(ms)) throw new Error(`not a date or an ISO instant with a zone: ${d}`);
+  const ms = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.test(iso) ? Date.parse(iso) : Number.NaN;
+  // Date.parse rolls 2026-02-30 over to March 2: the calendar day must survive the round trip.
+  const day = iso.slice(0, 10), real = Number.isNaN(ms) ? "" : new Date(Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10))).toISOString().slice(0, 10);
+  if (Number.isNaN(ms) || real !== day) throw new Error(`not a date or an ISO instant with a zone: ${d}`);
   return ms;
 }
 
@@ -74,7 +76,7 @@ function main(argv: string[]) {
   const sets = paths.length ? paths : [undefined];
   try {
     console.log(JSON.stringify(Object.fromEntries(sets.map((path) => [path ?? "(all)", rate(readCommits({ repo, from, to, ref, path }))])), null, 2));
-  } catch (e) { console.error((e as Error).message); process.exit(2); }
+  } catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(2); }
 }
 
 if (process.argv[1]?.endsWith("rework-rate.ts")) main(process.argv.slice(2));
