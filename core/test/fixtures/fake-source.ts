@@ -75,6 +75,12 @@ export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pag
       const next: Cursor = p.done ? { kind: "time", high: iso(top) } : { kind: "time", high: iso(high), page: p.nextPage };
       return { page: { items: p.got.map(item), done: p.done, next } };
     },
+    async webhook() {
+      throw new Error("this vendor pushes nothing");
+    },
+    async listen() {
+      throw new Error("this vendor holds no connection");
+    },
   };
   return Object.assign(v, { calls });
 }

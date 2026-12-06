@@ -149,3 +149,24 @@ export type FetchResult = { page: Page } | { cursorInvalid: true } | { rateLimit
 
 export const StartResult = z.union([Cursor, WindowExpired]);
 export type StartResult = Cursor | WindowExpired;
+
+// One pushed delivery, as the kernel hands it to `webhook`: a verified HTTP request or a held connection's frame (Socket
+// Mode pushes the same shape through `sources.push`), so one mapping serves both transports.
+export const Envelope = z.strictObject({
+  type: z.string().min(1).max(100),
+  payload: Json,
+  headers: z.record(z.string(), z.string()).optional(),
+});
+export type Envelope = z.infer<typeof Envelope>;
+
+// What `webhook` answers: the account and scope the delivery belongs to (checked by the kernel), its items, and for a
+// held connection the resume point; or a refusal of a payload for an installation this instance does not hold.
+export const WebhookResult = z.union([
+  z.strictObject({ reject: z.literal("foreign_installation") }),
+  z.strictObject({ account: z.string().min(1).max(500), scope: z.string().min(1).max(500), items: z.array(z.unknown()), position: z.string().max(10_000).optional() }),
+]);
+export type WebhookResult = { reject: "foreign_installation" } | { account: string; scope: string; items: Item[]; position?: string };
+
+// What the `decl` op answers: the source's declaration and whether the module holds a vendor connection (`listen`).
+export const DeclResult = z.strictObject({ decl: z.unknown(), listen: z.boolean().default(false) });
+export type DeclResult = { decl: SourceDecl; listen?: boolean };
