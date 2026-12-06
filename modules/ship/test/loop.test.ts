@@ -1161,12 +1161,13 @@ test("the daily branch sweep runs once a day across restarts, for the repos ship
   assert.equal(swept.length, 2, "due again after a day");
 });
 
-test("healthOf: PR passes failing for 15 minutes read as degraded with the latest error; a blip or a good pass reads ok", () => {
+test("healthOf: a PR whose passes failed for 15 minutes reads as degraded with its latest error; a blip reads ok", () => {
   const now = Date.parse("2026-12-06T09:00:00Z");
-  assert.deepEqual(healthOf(undefined, now), { ok: true });
-  assert.deepEqual(healthOf({ since: now - 5 * 60_000, count: 5, err: "timeout" }, now), { ok: true });
-  const h = healthOf({ since: now - 20 * 60_000, count: 20, err: "The operation was aborted due to timeout" }, now);
+  const pr = "https://github.com/acme/widget/pull/7";
+  assert.deepEqual(healthOf(new Map(), now), { ok: true });
+  assert.deepEqual(healthOf(new Map([[pr, { since: now - 5 * 60_000, count: 5, err: "timeout" }]]), now), { ok: true });
+  const h = healthOf(new Map([["acme/widget", { since: now - 5 * 60_000, count: 2, err: "x" }], [pr, { since: now - 20 * 60_000, count: 20, err: "The operation was aborted due to timeout" }]]), now);
   assert.equal(h.ok, true);
   assert.equal(h.state, "degraded");
-  assert.match(String(h.detail), /20 PR passes in a row failed since 2026-12-06T08:40:00.000Z; the latest: The operation was aborted due to timeout/);
+  assert.match(String(h.detail), /^1 failing for 15\+ min; https:\/\/github.com\/acme\/widget\/pull\/7: 20 passes failed since 2026-12-06T08:40:00.000Z, the latest: The operation was aborted/);
 });

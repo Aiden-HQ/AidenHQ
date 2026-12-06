@@ -125,7 +125,11 @@ type Probe = { ok?: boolean; state?: string; detail?: string };
 /** Modules whose own /healthz says `degraded` (the kernel's connection health): the service is up but its work keeps failing, e.g.
  * a loop whose every pass fails. Its words reach the Steward only fenced. */
 export function degradedModules(probes: Record<string, Probe>): Incident[] {
-  return Object.entries(probes).filter(([, p]) => p?.state === "degraded").map(([name, p]) => ({ key: name, refresh: true, reason: `module ${name} reports its work failing:\n${fence(String(p.detail ?? ""), "module.health")}` }));
+  return Object.entries(probes).flatMap(([name, p]): Incident[] => {
+    if (p?.state === "degraded") return [{ key: name, refresh: true, reason: `module ${name} reports its work failing:\n${fence(String(p.detail ?? ""), "module.health")}` }];
+    // A probe that got no answer says nothing about the work: an open flag stays open (a module down is the component check's).
+    return p?.ok === false && p.state === undefined ? [{ key: name, reason: "", hold: true }] : [];
+  });
 }
 
 const PR_OPEN_MS = 60 * MIN; // a pull request the fleet published open this long without merging (the warehouse lags GitHub by up to 15 minutes)

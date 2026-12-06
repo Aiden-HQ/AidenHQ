@@ -84,6 +84,23 @@ it("background calls wait below the 20% reserve", async () => {
   expect(sent[2]!.at).toBe(before);
 });
 
+it("the warehouse ingest (caller sync) holds at half the limit, so other background jobs still read above the 20% reserve", async () => {
+  let clock = 1_000_000;
+  const reset = Math.floor(clock / 1000) + 600;
+  const sent: { at: number; path: string }[] = [];
+  const access = createAccess({
+    auth: auth(),
+    now: () => clock,
+    sleep: async (ms) => void (clock += ms),
+    fetchImpl: async (u) => (sent.push({ at: clock, path: new URL(String(u)).pathname }), answer(200, {}, { "x-ratelimit-remaining": "2000", "x-ratelimit-limit": "5000", "x-ratelimit-reset": String(reset), "x-ratelimit-resource": "core" })),
+  });
+  await access.rest("GET", "/repos/acme/api");
+  await access.rest("GET", "/repos/acme/api/pulls", undefined, { background: true });
+  expect(sent[1]!.at).toBe(1_000_000);
+  await access.withCaller("sync", () => access.rest("GET", "/repos/acme/api/issues", undefined, { background: true }));
+  expect(sent[2]!.at).toBeGreaterThanOrEqual(reset * 1000);
+});
+
 it("withReadDeadline: a background read below the reserve refuses at once as rate_limited instead of waiting past it", async () => {
   let clock = 1_000_000;
   const reset = Math.floor(clock / 1000) + 600;
