@@ -111,7 +111,9 @@ export function shipRoutes(o: {
         if (snap && (covers as string[]).every((id) => snap.some((r) => r.node_id === id))) return send(res, 200, { status: 200, body: { total_count: snap.length, check_runs: snap } }), true;
         // A write goes as its row's op's actor; the open-PR read as the repo's merge actor (it decides merges); other reads as the client picks.
         const op: Op | undefined = read ? "merge" : call?.[3];
-        const run = async () => (op ? (await o.actorFor(repo, op)).rest : o.gh)(method, path, body, { background: true, ...(typeof deadline === "number" ? { deadline } : {}) });
+        const send1 = async () => (op ? (await o.actorFor(repo, op)).rest : o.gh)(method, path, body, { background: true, ...(typeof deadline === "number" ? { deadline } : {}) });
+        // A read with ship's deadline is never sent after it (client.ts withReadDeadline): ship stopped waiting there.
+        const run = () => (typeof deadline === "number" && (method === "GET" || read) ? o.withReadDeadline(deadline, send1) : send1());
         if (branch) {
           /** Ownership as pr-tasks.json has it once the lock is ours: a successor recorded while this cleanup waited is the PR's task now and its PR isn't the earlier task's to close (the head is unchanged, so no tip read can say so). */
           const moved = (expect: unknown) => {

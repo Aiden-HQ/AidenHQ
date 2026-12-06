@@ -616,7 +616,17 @@ export function createAccess(o: {
     // Never a fetch once the write's budget has run out: nothing lands after the caller was told it failed.
     if (!read && deadline !== undefined && !fits(deadline)) noBudget(p);
     const slot = read && background && caller !== "feed";
-    if (slot && p.reading >= READ_SLOTS) await new Promise<void>((go) => p.readQueue.push(go));
+    // Under withReadDeadline a read waits for a slot only until the deadline: its caller stops waiting there.
+    const scoped = readDeadlines.getStore();
+    if (slot && p.reading >= READ_SLOTS) await new Promise<void>((go, no) => {
+      let cancel = () => {};
+      const turn = () => { cancel(); go(); };
+      p.readQueue.push(turn);
+      if (scoped !== undefined) cancel = timer(Math.max(scoped - now(), 0), () => {
+        const i = p.readQueue.indexOf(turn);
+        if (i >= 0) { p.readQueue.splice(i, 1); no(new Error("the caller's deadline passed while this GitHub read waited for a slot")); }
+      });
+    });
     else if (slot) p.reading++;
     // The token above was taken before the wait: another account signing in meanwhile must not have this read sent with the old one.
     if (slot && signedInAt !== undefined && o.auth.signInCount?.() !== signedInAt) {
@@ -629,7 +639,6 @@ export function createAccess(o: {
       return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, since ?? signedInAt, failures);
     }
     // The caller that set a read deadline (withReadDeadline) has stopped waiting: nothing further is read for it.
-    const scoped = readDeadlines.getStore();
     if (read && scoped !== undefined && now() >= scoped) {
       if (slot) release(p);
       throw new Error("the caller's deadline passed before this GitHub read was sent");

@@ -101,6 +101,28 @@ it("the warehouse ingest (caller sync) holds at half the limit, so other backgro
   expect(sent[2]!.at).toBeGreaterThanOrEqual(reset * 1000);
 });
 
+it("withReadDeadline: a read queued for a slot gives up at the deadline and is never sent", async () => {
+  const t = fakeTime();
+  const hang: (() => void)[] = [];
+  let sent = 0;
+  let full!: () => void, armed!: () => void;
+  const allBusy = new Promise<void>((r) => (full = r)), deadlineSet = new Promise<void>((r) => (armed = r));
+  const access = createAccess({
+    auth: auth(), now: t.now, sleep: (ms) => t.sleep(ms),
+    timer: (ms, fire) => { const cancel = t.timer(ms, fire); armed(); return cancel; },
+    fetchImpl: async () => { if (++sent === 8) full(); await new Promise<void>((r) => hang.push(r)); return answer(200, {}); },
+  });
+  const busy = Array.from({ length: 8 }, (_, i) => access.rest("GET", `/repos/acme/api/pulls/${i}`, undefined, { background: true }));
+  await allBusy;
+  const queued = access.withReadDeadline(t.now() + 5_000, () => access.rest("GET", "/repos/acme/api/pulls/9", undefined, { background: true })).catch((e) => e);
+  await deadlineSet;
+  await t.sleep(5_000);
+  expect(String((await queued).message)).toMatch(/deadline passed while this GitHub read waited for a slot/);
+  hang.forEach((r) => r());
+  await Promise.all(busy);
+  expect(sent).toBe(8);
+});
+
 it("withReadDeadline: a background read below the reserve refuses at once as rate_limited instead of waiting past it", async () => {
   let clock = 1_000_000;
   const reset = Math.floor(clock / 1000) + 600;
