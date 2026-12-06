@@ -178,10 +178,12 @@ export function controlServer(cfg: Config, runtime: string) {
     return { hosts: memberHosts(subnet, cfg.apps.members) };
   }
 
-  // The run an app's volume belongs to (its label), or undefined when there is no such volume.
+  // The run an app's volume belongs to (its label), or undefined when Docker says there is no such volume.
   async function volumeOwner(id: string) {
     const r = await docker(["volume", "inspect", "-f", "{{json .Labels}}", appVolume(id)]);
-    return r.exitCode === 0 ? (z.record(z.string(), z.string()).nullable().parse(JSON.parse(r.stdout)) ?? {})[EXTRA.app] ?? "" : undefined;
+    if (r.exitCode !== 0 && /no such volume/i.test(r.stderr)) return undefined;
+    if (r.exitCode !== 0) throw new Problem(500, "docker_volume_failed", r.stderr.trim());
+    return (z.record(z.string(), z.string()).nullable().parse(JSON.parse(r.stdout)) ?? {})[EXTRA.app] ?? "";
   }
 
   // Readable by any uid in the box (the app runs as its image's user); on the host the run's 0700 `app` folder keeps them.
