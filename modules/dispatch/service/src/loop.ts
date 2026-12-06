@@ -84,8 +84,10 @@ const interrupted = (j: JobView) => j.profile === "session" && (j.state === "los
 const COMMENT_READ = /^Reading (?:a|\d+) new comments?$/;
 /** An MCP tool call, as every engine writes it (`codex.ts`, `claude.ts`, `events.ts`): `server · tool`. */
 const MCP_STEP = /^\S+ · /;
-/** The closing calls a run makes on its own task (quiet.ts's set, plus `task_block`): a run that made one ended on purpose. */
-const CLOSING_CALL = /^\S+ · (?:task_finish|task_wait|task_block)(?::|\s*$)/;
+/** The closing calls a run makes on its own task (quiet.ts's set, plus `task_block` and `task_handoff`): a run that made one ended on purpose. */
+const CLOSING_CALL = /^\S+ · (?:task_finish|task_wait|task_block|task_handoff)(?::|\s*$)/;
+/** The step window an engine keeps (kernel/sdk progress.ts STEPS_MAX): a full one may have dropped earlier steps, so it shows no proof of no work. */
+const STEPS_KEPT = 30;
 /** A step that did the run's work (a command, an edit, a search): any step that is neither an MCP call nor a comment read. */
 const workStep = (s: { text?: string }) => {
   const text = String(s.text ?? "").trim();
@@ -106,6 +108,7 @@ const textOnly = (j: JobView) => j.profile === "engineer" && j.state === "done" 
  */
 const madeNoChange = (j: JobView) => j.profile === "engineer" && j.state === "done" && !j.exit && !j.timedOut && !j.cancelled
   && String(j.final ?? "").trim() !== "" && !silentReply(String(j.final ?? "")).silent && (j.progress?.stepCount ?? 0) === 0
+  && (j.progress?.steps ?? []).length < STEPS_KEPT
   && !(j.progress?.steps ?? []).some(workStep) && !(j.progress?.steps ?? []).some((s) => CLOSING_CALL.test(String(s.text ?? "").trim()));
 const machineryStop = (j: { state: string; stoppedBy?: string | null }) => j.state === "cancelled" && j.stoppedBy === null;
 export const unfinished = (j: JobView) => neverStarted(j) || j.state === "lost" || (j.state === "failed" && j.exit != null && j.exit > 128) || silent(j) || machineryStop(j) || textOnly(j) || madeNoChange(j);

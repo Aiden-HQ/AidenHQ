@@ -654,6 +654,14 @@ test("an engineer run that ends text-only with no tool step is retried; a crew r
   await waited.dispatch.tick();
   assert.deepEqual(waited.scheduled, [], "a closing call is not retried");
   assert.deepEqual(waited.posts, [{ job: "j1", kind: "reply", body: "Waiting on the reviewer." }], "its words are its reply");
+  // A handoff back to the owner is a closing call too (it records the owner wait): no retry that could interrupt it.
+  const handed = fake({ task: { ...engineering, id: "t8", identifier: "WOR-8", status: "todo" }, comments: [{ id: "hd1", authorType: "agent", authorAgentId: "eng", body: "On it.", createdAt: "2026-11-18T10:00:00Z" }] });
+  handed.inbox.push(wake("issue:t8:1", "assigned", { task: "t8" }));
+  await handed.dispatch.tick();
+  Object.assign(handed.jobs.get("j1"), { state: "done", exit: 0, final: "Handed the decision back to you.", session: null, profile: "engineer", progress: { steps: [{ at: "2026-11-18T10:00:00Z", text: "paperclip_tasks · task_handoff" }] }, ended: Date.now() });
+  await handed.dispatch.tick();
+  assert.deepEqual(handed.scheduled, [], "a handoff is not retried");
+  assert.deepEqual(handed.posts, [{ job: "j1", kind: "reply", body: "Handed the decision back to you." }], "its words are its reply");
   // A crew profile may legitimately answer in words alone: the same shape ends normally.
   const chat = { id: "t2", identifier: "WOR-2", title: "Answer", description: "Say hi", status: "todo", assigneeAgentId: "cos", createdByUserId: "u1" };
   const c = fake({ task: chat, comments: [{ id: "c1", authorType: "agent", authorAgentId: "cos", body: "Hello.", createdAt: "2026-11-18T10:00:00Z" }] });
