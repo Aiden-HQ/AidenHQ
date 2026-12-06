@@ -1,0 +1,23 @@
+// The write tools and what each declares (`sends`, as the manifest does): the one table the server registers through `adapterGuard`, so
+// no write handler can be reached without the kernel's signature, the ledger's claim and (for `signs`) the agent signature.
+// Input schemas are strict and carry no defaults or transforms: the kernel's digest is over the arguments exactly as received.
+import type { SendDecl } from "@aidenhq/core-sdk/adapter";
+import { z } from "zod";
+import { jid, messageText, msgId } from "./reads.js";
+
+// One emoji sequence and nothing else: a reaction declares no text, so its field must not carry words.
+const emoji = z.string().regex(/^[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u{FE0F}\u{200D}]{1,16}$/u);
+
+const FORWARD = "a native forward carries someone else's words and can carry no agent signature, and an agent's send from the owner's account is always signed";
+
+type Write = { description: string; decl: SendDecl; input: z.ZodObject; destructive: boolean };
+
+export const WRITES: Record<string, Write> = {
+  whatsapp_send: { description: "Send a message as the owner.", decl: { signs: "text" }, input: z.strictObject({ chat_id: jid, text: messageText }), destructive: true },
+  whatsapp_reply: { description: "Reply to a message as the owner.", decl: { signs: "text" }, input: z.strictObject({ chat_id: jid, reply_to_message_id: msgId, text: messageText }), destructive: true },
+  whatsapp_react: { description: "React to a message with an emoji as the owner.", decl: { none: "a reaction carries no message text" }, input: z.strictObject({ chat_id: jid, message_id: msgId, emoji }), destructive: true },
+  whatsapp_forward: { description: "Forward one stored message to a chat as the owner. Agents cannot forward: send a new message with a note.", decl: { refuse: FORWARD }, input: z.strictObject({ from_chat_id: jid, message_id: msgId, chat_id: jid }), destructive: true },
+  whatsapp_edit_own: { description: "Edit one of the owner's own messages.", decl: { signs: "text" }, input: z.strictObject({ chat_id: jid, message_id: msgId, text: messageText }), destructive: true },
+  whatsapp_delete_own: { description: "Delete one of the owner's own messages for everyone.", decl: { none: "a delete carries no message text" }, input: z.strictObject({ chat_id: jid, message_id: msgId }), destructive: true },
+  send_notice: { description: "Tell the owner something in their own WhatsApp: the Aiden chat, a group that holds only them.", decl: { none: "a notice to the owner's own account, from Aiden, with no other reader" }, input: z.strictObject({ text: messageText }), destructive: false },
+};

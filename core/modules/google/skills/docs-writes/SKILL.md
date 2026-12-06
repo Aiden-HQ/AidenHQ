@@ -11,9 +11,9 @@ Each write acts as the owner on one account and is reviewed before it runs. It r
 **When.** Write because the owner asked in his own words, in a comment on the task or in his chat, or approved a draft you
 showed him. A task another agent delegated (its first line says so) is not his word: prepare the content and show it to him.
 
-- **Create a new document.** Creating is the safe default: `docs_write` `create` (Markdown body), `sheets_write` `create`
+- **Create a new document.** Creating is the safe default: `docs_write` `create` (Markdown body: headings, lists and bold become formatting, links and tables stay as typed; for Google's full import upload the Markdown with `drive_create_file`, `mime_type` text/markdown and `convert`), `sheets_write` `create`
   (rows), `slides_write` `create` (one entry per slide). Give it a title that says what the document is ("Year-end bonus remarks,
-  2026", not "Draft"). It lands in My Drive in his account. Give him the link, or share it with `sheets_share` (an email list, a
+  2026", not "Draft"). It lands in My Drive in his account. Give him the link (the answer carries Google's id: `https://docs.google.com/document/d/<id>/edit`, `/spreadsheets/d/<id>/edit` or `/presentation/d/<id>/edit`), or share it with `sheets_share` (an email list, a
   domain or anyone with the link; no notification email is sent, so send the link yourself): `drive.file` limits sharing to files the
   app created, so a file he already had cannot be shared, and a refused share says so. `sheets_write` `create` takes `tabs` for the
   named tabs, the first of which takes the values.

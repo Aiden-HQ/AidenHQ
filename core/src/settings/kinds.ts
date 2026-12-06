@@ -5,7 +5,7 @@ import { AgentModels } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
 import { resumeRoutineSubscriptions } from "../work/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
-import { ModuleValue, validateValue, type Subject } from "./decide.ts";
+import { MarketplaceValue, ModuleValue, validateValue, type Subject } from "./decide.ts";
 
 /** The ports settings reads through: phase 3a's registry and its third-party grant ceiling. */
 export type SettingsPorts = {
@@ -156,6 +156,11 @@ const SCHEDULE_SCHEMA = {
   tz: z.string().max(64).refine(validTz, "not a time zone"),
   paused: z.boolean(),
 };
+/** Why a cron or time zone can't be a schedule's (the rules a save of the schedule subject applies), or undefined. */
+export const scheduleProblem = (field: "cron" | "tz", value: string): string | undefined => {
+  const r = SCHEDULE_SCHEMA[field].safeParse(value);
+  return r.success ? undefined : r.error.issues.map((i) => i.message).join("; ");
+};
 const SCHEDULE_COLUMN: Record<keyof typeof SCHEDULE_SCHEMA, string> = { cron: "cron", tz: "tz", paused: "paused" };
 const ScheduleRow = z.object({ cron: z.string(), tz: z.string(), paused: z.boolean() });
 
@@ -210,8 +215,33 @@ const module: SubjectKind = {
     if (s.kind !== "module") return;
     const m = ModuleValue.parse(v);
     await tx.query("update core.modules set enabled = $3, source = $4 where workspace_id = $1 and name = $2", [ws, s.module, m.on, m.source ? JSON.stringify(m.source) : null]);
+    // Switching a module off retires its apps' caller credentials at once; switched on, each app gets a fresh one.
+    if (!m.on) await tx.query("delete from core.app_tokens t using core.apps a where a.workspace_id = $1 and a.module = $2 and t.workspace_id = a.workspace_id and t.app = a.name", [ws, s.module]);
   },
 };
 
-export const KINDS: Record<Subject["kind"], SubjectKind> = { setting, agent, grant, schedule, module };
+const marketplace: SubjectKind = {
+  stored: "home",
+  blank: () => ({ value: null }),
+  schema: () => MarketplaceValue,
+  // A marketplace an enabled module runs from stays saved, so its advisories keep being read.
+  async check(tx, ws, s, after) {
+    if (s.kind !== "marketplace" || after !== null) return undefined;
+    const used = await one(tx, "select name from core.modules where workspace_id = $1 and enabled and source->>'marketplace' = $2 limit 1", [ws, s.name]);
+    return used ? refuse("in_use", `${String(used.name)} runs from ${s.name}: turn it off before removing the marketplace`) : undefined;
+  },
+  async read(tx, ws, s) {
+    if (s.kind !== "marketplace") return undefined;
+    const row = await one(tx, "select url, sha from core.marketplaces where workspace_id = $1 and name = $2", [ws, s.name]);
+    return { value: row ? { url: row.url, sha: row.sha } : null };
+  },
+  async write(tx, ws, s, v) {
+    if (s.kind !== "marketplace") return;
+    const m = MarketplaceValue.parse(v);
+    if (!m) await tx.query("delete from core.marketplaces where workspace_id = $1 and name = $2", [ws, s.name]);
+    else await tx.query("insert into core.marketplaces (workspace_id, name, url, sha) values ($1, $2, $3, $4) on conflict (workspace_id, name) do update set url = excluded.url, sha = excluded.sha", [ws, s.name, m.url, m.sha]);
+  },
+};
+
+export const KINDS: Record<Subject["kind"], SubjectKind> = { setting, agent, grant, schedule, module, marketplace };
 export const kindOf = (s: Subject): SubjectKind => KINDS[s.kind];
