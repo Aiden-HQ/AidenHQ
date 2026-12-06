@@ -888,9 +888,10 @@ export class Workspace {
   async gmailRestoreToInbox(threadId: string, messageIds: string[]): Promise<{ thread_id: string; restored: true }> {
     await this.assertSameMessages(threadId, messageIds);
     await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/modify`, {}, { addLabelIds: ["INBOX"] });
-    // The thread resource carries labels on each message, never at the top level: any message in INBOX is the thread back in it.
-    const { messages = [] } = await this.g.get<{ messages?: { id: string; labelIds?: string[] }[] }>(`${GMAIL}/threads/${encodeURIComponent(threadId)}`, { format: "minimal" });
-    if (!messages.some((m) => (m.labelIds ?? []).includes("INBOX"))) throw new Error("Gmail did not put the thread back in the Inbox");
+    // The search is the complete source (`threads.get` can answer a subset): any message of the thread in INBOX is the thread back
+    // in it. Gmail answers this operator though its docs do not list it, as `threadMessageIds` relies on.
+    const { messages = [] } = await this.g.get<{ messages?: { id: string }[] }>(`${GMAIL}/messages`, { q: `thread:${threadId} in:inbox`, includeSpamTrash: true, maxResults: 1 });
+    if (!messages.length) throw new Error("Gmail did not put the thread back in the Inbox");
     return { thread_id: threadId, restored: true };
   }
 
