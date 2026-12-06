@@ -57,7 +57,7 @@ export type ModuleHostOpts = {
   // Delivers an owner notice once it is recorded (Task 11 binds the owner's channels).
   deliver?(ws: WorkspaceId, n: { text: string; urgency: string; task: string }): Promise<void>;
   // The foreign-runtime adapters' client (Task 8); absent, adapter writes fail before anything is sent.
-  adapter?: Executor;
+  adapter?: Executor & { account?(connection: string): Promise<string | undefined> };
   // How the loader writes a manifest value the owner may change; default: the home row (phase 5 binds `seedDefault`).
   seed?: Seed;
   // The instance's own rules per agent key (its `agents/<key>.md`), appended to that agent's handbook.
@@ -332,7 +332,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   });
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
-  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf });
+  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}) });
   const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
   // A drift found before applies at once; the vendors are asked again in the background, then every 10 minutes.
   await toolHost.refresh({ live: false });

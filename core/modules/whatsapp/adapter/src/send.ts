@@ -33,7 +33,7 @@ type Stored = { sender: string | null; from_me: number; deleted: number };
 
 const now = () => Math.floor(Date.now() / 1000);
 
-export function sender(d: { wa: () => WaClient | undefined; store: Store; aliases: Aliases; excluded: Excluded; me: () => Me | undefined; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string): string | undefined }; id?: () => string }) {
+export function sender(d: { wa: () => WaClient | undefined; store: Store; aliases: Aliases; excluded: Excluded; me: () => Me | undefined; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; id?: () => string }) {
   const { canon } = d.aliases;
   const id = d.id ?? newId;
   const msg = d.store.db.prepare(`SELECT sender, from_me, deleted FROM message WHERE chat = ? AND id = ?`);
@@ -87,6 +87,9 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
       if (action === "notice") {
         const target = await aidenChat(wa);
         if ("outcome" in target) return target;
+        // The notice is an action on the account like any other: it counts against the same pace, on the Aiden chat.
+        const slowNotice = d.pacer?.take(target.chat, d.me() ? `whatsapp:${stripDevice(d.me()!.jid)}` : "");
+        if (slowNotice) return failed(slowNotice);
         try {
           await wa.call("send", { chat: target.chat, id: mid, text: `${PREFIX}${renderWhatsapp(a.text ?? "")}` });
           return { outcome: "delivered", result: { message_id: mid } };
@@ -101,7 +104,7 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
       const target = a.message_id ? stored(chat, a.message_id) : undefined;
       if ((action === "edit" || action === "delete") && (target?.from_me !== 1 || target.deleted === 1)) return failed("only your own messages can be edited or deleted");
       // The one place an action is counted against the account's pace: after every check, right before WhatsApp is called.
-      const slow = d.pacer?.take(chat);
+      const slow = d.pacer?.take(chat, d.me() ? `whatsapp:${stripDevice(d.me()!.jid)}` : "");
       if (slow) return failed(slow);
       try {
         switch (action) {

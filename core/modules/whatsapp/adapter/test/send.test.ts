@@ -102,7 +102,7 @@ test("a notice goes to the Aiden chat, a group created once that holds only the 
   expect(w.wa.calls.some((c) => c.call === "send")).toBe(false);
 });
 
-test("an account's actions keep their pace: 30 an hour and one per chat per 10 s; a notice to the owner is not paced", async () => {
+test("an account's actions keep their pace: 30 an hour and one per chat per 10 s; the Aiden chat notice is paced too", async () => {
   let t = 1_800_000_000_000;
   const w = world();
   const pacer = sendPacer(tmp("pacing.sqlite"), { capPerHour: 30, gapMs: 10_000, now: () => t });
@@ -110,6 +110,12 @@ test("an account's actions keep their pace: 30 an hour and one per chat per 10 s
   expect((await s.dispatch("send", { chat_id: CHAT, text: "one" })).outcome).toBe("delivered");
   expect(await s.dispatch("send", { chat_id: CHAT, text: "two" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("one action per chat every 10 s") });
   expect(w.wa.calls.filter((c) => c.call === "send")).toHaveLength(1); // the refused one never reached wa
+  // The Aiden chat notice is an action on the account too.
+  const members = [{ jid: ME.jid }];
+  const notice = world({ answers: { group_create: () => ({ jid: "999-1@g.us" }), group_info: () => ({ members }) } });
+  const paced = sender({ wa: () => notice.wa.client, store: notice.store, aliases: notice.names, excluded: notice.excluded, me: () => ME, pacer: sendPacer(tmp("p2.sqlite"), { capPerHour: 30, gapMs: 10_000, now: () => t }) });
+  expect((await paced.dispatch("notice", { text: "one" })).outcome).toBe("delivered");
+  expect(await paced.dispatch("notice", { text: "two" })).toMatchObject({ outcome: "failed", error: expect.stringContaining("one action per chat") });
   for (let i = 0; i < 29; i++) {
     t += 11_000;
     expect((await s.dispatch("send", { chat_id: `${1000 + i}@s.whatsapp.net`, text: "x" })).outcome, `action ${i}`).toBe("delivered");

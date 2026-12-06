@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { adapterGuard, bearerOk, effectLedger, STATUS_TOOL, StatusArgs, toolResult, type SendDecl } from "@aidenhq/core-sdk/adapter";
+import { ACCOUNT_TOOL, adapterGuard, bearerOk, effectLedger, STATUS_TOOL, StatusArgs, toolResult, type SendDecl } from "@aidenhq/core-sdk/adapter";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import pg from "pg";
@@ -47,6 +47,7 @@ function buildServer(): McpServer {
   server.registerTool("telegram_read", { inputSchema: z.strictObject({ chat_id: z.string() }), annotations: { readOnlyHint: true } }, async (args) => ({
     content: [{ type: "text", text: JSON.stringify({ chat: args.chat_id, messages: [] }) }],
   }));
+  server.registerTool(ACCOUNT_TOOL, { inputSchema: z.strictObject({}), annotations: { readOnlyHint: true } }, async () => ({ content: [{ type: "text", text: JSON.stringify({ account: guard.account() ?? null }) }] }));
   server.registerTool(STATUS_TOOL, { inputSchema: StatusArgs, annotations: { readOnlyHint: true } }, async (args) => toolResult(guard.status(args)));
   for (const [tool, w] of Object.entries(writes)) {
     server.registerTool(tool, { inputSchema: w.input }, async (args, extra) =>

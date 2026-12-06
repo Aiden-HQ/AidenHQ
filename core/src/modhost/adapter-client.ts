@@ -5,7 +5,7 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { argsDigest, AUTH_META, canonicalJson, SEND_AUTH_TTL_MS, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer } from "@aidenhq/core-sdk/adapter";
+import { ACCOUNT_TOOL, AccountAnswer, argsDigest, AUTH_META, canonicalJson, SEND_AUTH_TTL_MS, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer } from "@aidenhq/core-sdk/adapter";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
@@ -33,6 +33,8 @@ export type AdapterClientOpts = {
   now?: () => number;
 };
 export type AdapterClient = Executor & {
+  /** The account the adapter is signed in as now, or undefined when it is signed out or cannot be reached. */
+  account(connection: string): Promise<string | undefined>;
   status: NonNullable<Executor["status"]>;
   /** The files an adapter for `service` is given (phase 7 mounts them read-only); created at first use. */
   keys(service: string): { publicKey: string; bearer: string };
@@ -191,6 +193,14 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
   }
 
   return {
+    async account(connection) {
+      const at = o.locate(connection);
+      if (!at) return undefined;
+      const r = await call({ url: at.url, bearer: bearer(at.service), tool: ACCOUNT_TOOL, args: {}, timeoutMs: 10_000 });
+      if (!("result" in r)) return undefined;
+      const a = AccountAnswer.safeParse(answerText(r.result));
+      return a.success ? (a.data.account ?? undefined) : undefined;
+    },
     keys: (service) => {
       privateKey();
       return { publicKey: z.string().parse(o.vault.get(SEND_AUTH_PUB)), bearer: bearer(service) };

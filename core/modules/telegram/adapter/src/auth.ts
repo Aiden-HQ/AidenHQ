@@ -97,6 +97,9 @@ export function createAuth(o: {
     if (s._ === "authorizationStateReady") {
       attempt = undefined;
       store.setKv("revoked", "");
+      // This client's own identity only: the previous client's is forgotten until getMe answers, so a write bound to an account is
+      // refused rather than checked against a stale one.
+      me = undefined;
       for (const fn of readyFns) fn(wrapped);
       void wrapped.invoke<Td.user>({ _: "getMe" }).then((u) => void (me = toMe(u)), (err) => log.warn({ err: String(err).slice(0, 200) }, "getMe failed"));
     }

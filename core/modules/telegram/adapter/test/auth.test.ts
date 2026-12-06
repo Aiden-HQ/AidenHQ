@@ -144,6 +144,21 @@ describe("auth", () => {
     expect(a.notices()).toEqual([]);
   });
 
+  it("a client that is ready but has not said who it is names no account, so a write bound to an account is refused", async () => {
+    const td = new FakeTd();
+    td.on("getMe", user);
+    const { a } = auth(td);
+    td.emit(state({ _: "authorizationStateReady" }));
+    await new Promise((r) => setImmediate(r));
+    expect(a.me()?.user_id).toBe(42);
+    td.on("getMe", () => {
+      throw new TdError(500, "no answer");
+    });
+    td.emit(state({ _: "authorizationStateReady" })); // a replacement client is ready; its getMe fails
+    await new Promise((r) => setImmediate(r));
+    expect(a.me()).toBeUndefined();
+  });
+
   it("a revoked session reads as expired; our own close is no revoke", async () => {
     const td = new FakeTd();
     td.on("getMe", user);

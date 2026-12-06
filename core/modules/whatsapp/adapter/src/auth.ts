@@ -64,13 +64,17 @@ export function createAuth(o: {
   let since = new Date(now()).toISOString();
   let qr: string | undefined;
   let attempt: { started: number; cancelled?: boolean } | undefined;
-  let me: Me | undefined = (() => {
+  // The account this store holds (to notice another linking), and the account the current client has itself named: a write bound to an
+  // account is checked against the latter only, so a client that cannot say who it is sends nothing bound.
+  const known: Me | undefined = (() => {
     try {
       return JSON.parse(store.getKv("me") ?? "null") ?? undefined;
     } catch {
       return undefined;
     }
   })();
+  let holds = known;
+  let me: Me | undefined;
   let ours = false;
   const waiters = new Set<() => void>();
   const haltReason = () => store.getKv("halt") || undefined;
@@ -109,17 +113,19 @@ export function createAuth(o: {
           store.setKv("halt", "");
         }
         const c = client;
+        me = undefined;
         // ignore: a failed read reads as none
         const who = await c?.call<{ jid: string; lid?: string; phone?: string; push_name?: string }>("me").catch(() => undefined);
         if (client !== c) return; // cancelled, replaced or halted while we asked
         if (who?.jid) {
           // Another account than the one this store holds: nothing of the old one stays readable or sendable.
-          if (me?.jid && stripDevice(me.jid) !== stripDevice(who.jid)) {
+          if (holds?.jid && stripDevice(holds.jid) !== stripDevice(who.jid)) {
             store.tx(() => {
               for (const t of ACCOUNT_TABLES) store.db.exec(`DELETE FROM ${t}`);
             });
           }
           me = who;
+          holds = who;
           store.setKv("me", JSON.stringify(who));
         }
         setState("connected");

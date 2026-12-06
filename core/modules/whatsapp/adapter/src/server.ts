@@ -1,5 +1,5 @@
 // The adapter's MCP server: the read tools, the sign-in tools, the reserved `aidenhq_status` tool and every write through `adapterGuard`.
-import { adapterGuard, STATUS_TOOL, StatusArgs, toolResult } from "@aidenhq/core-sdk/adapter";
+import { ACCOUNT_TOOL, adapterGuard, STATUS_TOOL, StatusArgs, toolResult } from "@aidenhq/core-sdk/adapter";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { AuthInputError, type Auth } from "./auth.js";
@@ -40,6 +40,7 @@ export function buildServer(d: ServerDeps): McpServer {
   registerSignin(server, d.auth);
   // Read by the module's worker, which hands each notice to the host's `notify(text, { key, kind })`; answers even while halted.
   server.registerTool("whatsapp_notices", { description: "What the owner is to be told about the link's session: a halt WhatsApp caused, under a stable key.", inputSchema: z.strictObject({}), annotations: { readOnlyHint: true } }, async () => json({ notices: d.auth.notices() }));
+  server.registerTool(ACCOUNT_TOOL, { description: "The account this adapter is signed in as now, which the kernel ties a write to at intent.", inputSchema: z.strictObject({}), annotations: { readOnlyHint: true } }, async () => json({ account: d.guard.account() ?? null }));
   server.registerTool(STATUS_TOOL, { description: "The state of a write by its effect key.", inputSchema: StatusArgs, annotations: { readOnlyHint: true } }, async (args) => toolResult(d.guard.status(args)));
   for (const [name, w] of Object.entries(WRITES)) {
     const action: Action | undefined = Object.entries(ACTIONS).find(([tool]) => tool === name)?.[1];

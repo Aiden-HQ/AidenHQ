@@ -13,6 +13,9 @@ export { canonicalJson } from "./json.ts";
 export const AUTH_META = "aidenhq/auth";
 /** The reserved read tool every adapter answers from its ledger. */
 export const STATUS_TOOL = "aidenhq_status";
+/** The reserved read tool that names the account the adapter is signed in as now: `{ account: string | null }`. */
+export const ACCOUNT_TOOL = "aidenhq_account";
+export const AccountAnswer = z.strictObject({ account: z.string().nullable() });
 /** How long an authorization stays valid, in milliseconds. */
 export const SEND_AUTH_TTL_MS = 300_000;
 // Room for every field at its limit, the signature in 4-byte characters, after base64url.
@@ -225,6 +228,8 @@ export function adapterGuard(o: { workspace: string; connection: string; publicK
       o.ledger.finish(key, out);
       return out;
     },
+    /** The account the adapter is signed in as now (the same the guard checks a write against). */
+    account: (): string | undefined => o.account?.(),
     status(args: unknown): z.infer<typeof StatusAnswer> {
       const a = StatusArgs.parse(args);
       return o.ledger.status(ledgerKey(a.workspace, a.effectKey));
@@ -239,24 +244,25 @@ export function adapterGuard(o: { workspace: string; connection: string; publicK
  */
 export function sendPacer(path: string, o: { capPerHour: number; gapMs: number; now?: () => number }) {
   const db = new DatabaseSync(path);
-  db.exec("pragma journal_mode = wal; create table if not exists sends (at integer not null, chat text not null)");
+  db.exec("pragma journal_mode = wal; create table if not exists sends (at integer not null, chat text not null, account text not null default '')");
   const now = o.now ?? Date.now;
   const q = {
     prune: db.prepare("delete from sends where at <= ?"),
-    recent: db.prepare("select at from sends order by at"),
-    last: db.prepare("select max(at) as at from sends where chat = ?"),
-    add: db.prepare("insert into sends (at, chat) values (?, ?)"),
+    recent: db.prepare("select at from sends where account = ? order by at"),
+    last: db.prepare("select max(at) as at from sends where account = ? and chat = ?"),
+    add: db.prepare("insert into sends (at, chat, account) values (?, ?, ?)"),
   };
   const when = (t: number) => new Date(t).toISOString();
   return {
-    take(chat: string): string | undefined {
+    /** `account`: the account being paced, so a newly linked account does not inherit the previous one's hour. */
+    take(chat: string, account = ""): string | undefined {
       const t = now();
       q.prune.run(t - 3_600_000);
-      const recent = z.array(z.object({ at: z.number() })).parse(q.recent.all());
+      const recent = z.array(z.object({ at: z.number() })).parse(q.recent.all(account));
       if (recent.length >= o.capPerHour) return `Send cap reached (${o.capPerHour} an hour): try again after ${when(recent[0]!.at + 3_600_000)}.`;
-      const last = z.object({ at: z.number().nullable() }).parse(q.last.get(chat)).at;
+      const last = z.object({ at: z.number().nullable() }).parse(q.last.get(account, chat)).at;
       if (last !== null && t - last < o.gapMs) return `Send cap reached (one action per chat every ${o.gapMs / 1000} s): try again after ${when(last + o.gapMs)}.`;
-      q.add.run(t, chat);
+      q.add.run(t, chat, account);
       return undefined;
     },
     close: () => db.close(),

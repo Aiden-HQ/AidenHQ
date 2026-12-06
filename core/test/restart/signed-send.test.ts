@@ -118,6 +118,12 @@ test("a write approved for one account never goes out from another", async () =>
   expect(await w.g.vendorCalls()).toBe(2);
 }, 60_000);
 
+test("the kernel learns the account an adapter is signed in as, to tie a write to it at intent", async () => {
+  const w = await world();
+  expect(await w.client.account("t")).toBe("acct-1");
+  expect(await w.client.account("unplaced")).toBeUndefined();
+}, 60_000);
+
 test("adapter refuses an expired send", async () => {
   const w = await world();
   expect(await w.send(SIGNED, w.auth(SIGNED, { exp: Date.now() - 1 }))).toEqual({ outcome: "refused", why: "expired" });
