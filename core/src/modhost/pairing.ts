@@ -23,11 +23,12 @@ export function pairing(d: { store: Store; ws: WorkspaceId; registry: Registry }
       if (!d.registry.attests(connection)) return refuse("no_pairing", `${connection} does not attest its sender, so it has no owner to pair`);
       const code = randomBytes(16).toString("base64url");
       const expires = new Date(Date.now() + PAIR_CODE_MS);
-      // Only the newest code is live: an older one handed out earlier can't replace the owner later.
-      await d.store.tx(async (tx) => {
-        await tx.query("delete from core.pairing_codes where workspace_id = $1 and connection = $2 and used_at is null", [d.ws, connection]);
-        await tx.query("insert into core.pairing_codes (workspace_id, hash, connection, expires_at) values ($1, $2, $3, $4)", [d.ws, hash(code), connection, expires]);
-      });
+      // Only the newest code is live (one unused row per connection): an older one handed out earlier can't pair later.
+      await d.store.pool.query(
+        `insert into core.pairing_codes (workspace_id, hash, connection, expires_at) values ($1, $2, $3, $4)
+         on conflict (workspace_id, connection) where used_at is null do update set hash = excluded.hash, expires_at = excluded.expires_at`,
+        [d.ws, hash(code), connection, expires],
+      );
       return { code, expires_at: expires.toISOString() };
     },
   };

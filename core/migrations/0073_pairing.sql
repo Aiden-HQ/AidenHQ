@@ -10,6 +10,8 @@ create table core.pairing_codes (
   used_at timestamptz,
   primary key (workspace_id, hash)
 );
+-- One live code per connection: minting again replaces the unused one, so an older code can't pair later.
+create unique index pairing_codes_live on core.pairing_codes (workspace_id, connection) where used_at is null;
 
 -- The owner's identity on each paired connection; pairing again replaces it.
 create table core.connection_owners (
