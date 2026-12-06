@@ -13,6 +13,7 @@ import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadModules, type ModuleDirs, type Registry } from "./registry.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { signins, type Signin } from "./signin.ts";
+import { reportModuleStatus } from "./status.ts";
 import { HostRefused, opNamespaces, startWorkers, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
 
 export type { Credential, CredentialStore } from "./credentials.ts";
@@ -23,6 +24,7 @@ export { publishModule, type LoadedModule, type ModuleDirs, type Registry } from
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 export { mountSignin, type Signin } from "./signin.ts";
+export { reportModuleStatus, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
 export { HostRefused, type HostFn, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
 
 export type ModuleHostOpts = {
@@ -215,8 +217,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     ops,
     hung: (module, kills) => {
       if (kills < HUNG_KILLS) return;
-      void store.pool
-        .query("update core.connections set status = 'problem', problem = 'keeps hanging' where workspace_id = $1 and module = $2 and status <> 'disabled'", [o.ws, module])
+      void store
+        .tx((tx) => reportModuleStatus(tx, o.ws, module, { status: "problem", problem: "keeps hanging" }))
         .catch((err: unknown) => console.error("modhost: recording a hanging module failed", err));
     },
   });

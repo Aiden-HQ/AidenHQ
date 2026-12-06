@@ -19,7 +19,8 @@ import {
   type SaveSecretPort,
 } from "../models/index.ts";
 import type { Store } from "../store/index.ts";
-import { reportStatus, type ProviderSignin, type StatusReport } from "./connections.ts";
+import { reportStatus, type StatusReport } from "../modhost/index.ts";
+import type { ProviderSignin } from "./connections.ts";
 import type { ConnectionTested, ConnectStarted } from "./contract.ts";
 
 const ISSUER = "https://auth.openai.com";

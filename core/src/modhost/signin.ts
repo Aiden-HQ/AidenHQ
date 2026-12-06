@@ -13,6 +13,7 @@ import { authorizeUrl, deviceStart, devicePoll, discover, exchange, pkce, regist
 import type { LoadedModule, Registry } from "./registry.ts";
 import { hostMatches } from "./host-api.ts";
 import { resolveRoute, type Redirect, type Route } from "./route.ts";
+import { reportStatus } from "./status.ts";
 
 // Sign-ins for a module's connections, held by the kernel: the browser flow (PKCE state single use, 10 minutes, bound
 // to its callback path and redirect), the device flow, and the live check. The owner's routes call these; the
@@ -133,8 +134,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const hosts = [...(t.mcpUrl ? [new URL(t.mcpUrl).host] : []), ...(t.m.manifest.connections?.[t.decl.connection]?.hosts ?? [])];
     return hosts.some((h) => hostMatches(h, u.hostname, u.port));
   };
-  const setProblem = (connection: string, problem: string) =>
-    d.store.pool.query("update core.connections set status = 'problem', problem = $3 where workspace_id = $1 and name = $2 and status <> 'disabled'", [d.ws, connection, problem.slice(0, 2000)]);
+  const setProblem = (connection: string, problem: string) => d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "problem", problem }));
 
   const startDevice = async (t: Target, account: string, groups?: string[]): Promise<StartResult | Refusal> => {
     const connection = t.decl.connection;

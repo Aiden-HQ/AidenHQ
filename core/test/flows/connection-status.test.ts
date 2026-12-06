@@ -12,7 +12,6 @@ import {
   isRefusal,
   providerSignin,
   refusalBody,
-  reportStatus,
   startHub,
   statusOf,
   type ConnectionDecl,
@@ -21,12 +20,12 @@ import {
   type StatusPort,
 } from "../../src/board/index.ts";
 import type { UserId } from "../../src/kinds/index.ts";
+import { reportStatus, type Signin } from "../../src/modhost/index.ts";
 import { createChatGPT, createClaude, createModels, createOpenRouter, type Provider } from "../../src/models/index.ts";
 import { Subject } from "../../src/settings/index.ts";
 import { boardWorld } from "../board-fixture.ts";
 import { fakeBox, success } from "../fake-claude-box.ts";
 import { fakeServer, listed } from "../fake-openrouter.ts";
-import { fakeSignin } from "../fakes/signin.ts";
 import { until } from "../until.ts";
 
 let stop: (() => Promise<void>)[] = [];
@@ -50,6 +49,7 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
   const w = await boardWorld({ ports: { status: { facts: (ws) => real.facts(ws) } } });
   real = connectionStatusPort(w.core.store);
   const saved: { module: string; secret: string; value: string }[] = [];
+  const signin = fakeSignin();
   const names = new Set(decls.map((d) => d.module).concat("models"));
   await w.db.owner.tx(async (tx) => {
     for (const m of names) await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [w.ws, m]);
@@ -59,7 +59,7 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
   const routes = connectionRoutes({
     store: w.core.store,
     settings: { read: (ws, s) => w.core.settings.read(ws, s), checkSecret: async () => undefined },
-    signin: fakeSignin(decls.flatMap((d) => (d.signin ? [{ id: d.signin.id, callbackPath: d.signin.callbackPath }] : []))),
+    signin: signin.port,
     connections: { decls: () => decls, organisations: () => [{ id: "acme", name: "Acme" }] },
     providers: [
       { id: "openrouter", label: "OpenRouter", terms: "Zero data retention applies." },
@@ -84,8 +84,28 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
   }
   const report = (name: string, s: Parameters<typeof reportStatus>[3]) => w.core.store.tx((tx) => reportStatus(tx, w.ws, name, s));
   stop.push(() => w.close());
-  return { w, routes, find, call, report, saved };
+  return { w, routes, find, call, report, saved, signin };
 }
+// 3a's sign-in, faked: it records each call and answers as a redirect sign-in would.
+function fakeSignin() {
+  const calls: string[] = [];
+  const port: Pick<Signin, "start" | "check" | "disconnect"> = {
+    async start(connection, o) {
+      calls.push(`start:${connection}:${o.host}:${o.returnTo ?? ""}`);
+      return { url: `https://vendor.test/authorize?c=${connection}`, route: { via: "callback", origin: "https://board.test", why: "the board's own address" } };
+    },
+    async check(connection) {
+      calls.push(`check:${connection}`);
+      return { ok: false, problem: `${connection} is not connected`, fix: "connect it" };
+    },
+    async disconnect(connection, account) {
+      calls.push(`disconnect:${connection}:${account}`);
+      return { ok: true };
+    },
+  };
+  return { port, calls };
+}
+
 const listed_ = async (c: Awaited<ReturnType<typeof setup>>) => Connections.parse((await c.call("GET", "/api/connections")).body);
 const view = async (c: Awaited<ReturnType<typeof setup>>, name: string) => {
   const r = await listed_(c);
@@ -123,7 +143,7 @@ test("status change reaches every surface", async () => {
 
   const hub = startHub(w.core.store, { pingMs: 50 });
   const ac = new AbortController();
-  const s = tap(hub.stream(new Request("http://x/api/events", { signal: ac.signal }), w.ws));
+  const s = tap(hub.stream(new Request("http://x/api/events", { signal: ac.signal }), w.ws, async () => true));
   try {
     await hub.ready;
     const out = await c.report("glean", { status: "needs_connect" });
@@ -144,6 +164,16 @@ test("status change reaches every surface", async () => {
   expect(v).toMatchObject({ state: "needs_reconnect", label: "Needs reconnecting", action: { kind: "reconnect", label: "Reconnect" } });
   expect((await c.call("GET", "/api/connections/banner")).body).toEqual({ rows: [{ connection: "glean", name: "Glean" }] });
   expect(await home()).toBeNull();
+});
+
+test("a module connection connects, checks and disconnects through 3a's sign-in", async () => {
+  const c = await setup();
+  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "/#/connections" } })).body).toEqual({ url: "https://vendor.test/authorize?c=glean" });
+  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "https://evil.test/" } })).status).toBe(422);
+  expect((await c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: {} })).body).toEqual({ state: "checked", status: "problem", problem: "glean is not connected" });
+  expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "glean" }, input: {} })).body).toEqual({ ok: true });
+  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "nope" }, input: {} })).status).toBe(404);
+  expect(c.signin.calls).toEqual(["start:glean:board.test:/#/connections", "check:glean", "disconnect:glean:default"]);
 });
 
 test("never connected is not a banner", async () => {

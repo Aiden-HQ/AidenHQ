@@ -1,9 +1,10 @@
-// One connection-status record (Decision 11): `reportStatus` is its only writer, `connectionView` derives what the owner
-// sees once, and the routes below render it for the Connections door, the reconnect banner and Home's Get started.
+// One connection-status record (Decision 11): modhost's `reportStatus` is its only writer, `connectionView` derives what
+// the owner sees once, and the routes below render it for the Connections door, the reconnect banner and Home's Get started.
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { STATUS_COLS, StatusRow as Row, type Signin, type Status } from "../modhost/index.ts";
 import type { ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -11,59 +12,9 @@ import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
 import { Connections, ConnectInput, ConnectStarted, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTestInput, ConnectionTested, IngestInput, Ok, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
 import type { StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, route, type Ctx, type Route } from "./route.ts";
-import type { SigninPort } from "./signin-port.ts";
 
 export const PROVIDER_CONNECTIONS: readonly ProviderId[] = ["openrouter", "chatgpt", "claude"];
 const isProvider = (id: string): id is ProviderId => PROVIDER_CONNECTIONS.some((p) => p === id);
-
-export type Status = "connected" | "needs_connect" | "problem" | "disabled";
-const Line = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional() });
-const Account = z.object({ id: z.string(), label: z.string(), detail: z.string().optional(), state: z.enum(["ok", "expired", "unknown"]), primary: z.boolean().optional() });
-type Line = z.infer<typeof Line>;
-type Account = z.infer<typeof Account>;
-
-/** `lines`/`accounts`/`account` left out keep what the row holds; null clears. "Expired" is `needs_connect` once it had worked. */
-export type StatusReport = { status: Status; problem?: string; account?: string | null; lines?: Line[] | null; accounts?: Account[] | null; at?: Date; /** An explicit disconnect: the connection reads as never connected. */ forget?: true };
-
-const Row = z.object({
-  status: z.enum(["connected", "needs_connect", "problem", "disabled"]),
-  problem: z.string().nullable(),
-  account: z.string().nullable(),
-  lines: z.array(Line).nullable(),
-  accounts: z.array(Account).nullable(),
-  connected_at: z.date().nullable(),
-  last_ok_at: z.date().nullable(),
-});
-const COLS = "status, problem, account, lines, accounts, connected_at, last_ok_at";
-const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-
-/**
- * The one writer of a connection's status. An update, plus a `connection.status` event only when something the Board
- * shows changed (a probe that finds it still connected moves `last_ok_at` and nothing else).
- */
-export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, s: StatusReport): Promise<{ changed: boolean } | Refusal> {
-  const got = await tx.query(`select ${COLS} from core.connections where workspace_id = $1 and name = $2 for update`, [ws, connection]);
-  if (!got.rows[0]) return refuse("unknown_connection", `no connection ${connection}`);
-  const was = Row.parse(got.rows[0]);
-  const at = s.at ?? new Date();
-  const next = {
-    status: s.status,
-    problem: s.status === "problem" ? (s.problem?.slice(0, 500) || "it failed its last check") : null,
-    account: s.account === undefined ? was.account : s.account,
-    lines: s.lines === undefined ? was.lines : s.lines,
-    accounts: s.accounts === undefined ? was.accounts : s.accounts,
-  };
-  const changed = Boolean(s.forget && (was.last_ok_at || was.connected_at)) || next.status !== was.status || next.problem !== was.problem || next.account !== was.account || !same(next.lines, was.lines) || !same(next.accounts, was.accounts);
-  const connectedAt = s.forget ? null : s.status === "connected" ? (was.status === "connected" && was.connected_at ? was.connected_at : at) : was.connected_at;
-  const lastOk = s.forget ? null : s.status === "connected" ? at : was.last_ok_at;
-  if (!changed && same(lastOk, was.last_ok_at)) return { changed: false };
-  await tx.query(
-    "update core.connections set status = $3, problem = $4, account = $5, lines = $6, accounts = $7, connected_at = $8, last_ok_at = $9, checked_at = $10 where workspace_id = $1 and name = $2",
-    [ws, connection, next.status, next.problem, next.account, next.lines && JSON.stringify(next.lines), next.accounts && JSON.stringify(next.accounts), connectedAt, lastOk, at],
-  );
-  if (changed) await append(tx, ws, { source: "connections", sourceId: `${connection}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection, status: next.status } });
-  return { changed };
-}
 
 export type SigninRoute = { via: "callback" | "loopback" | "none"; origin?: string; why: string };
 /** A module's declared sign-in, as phase 3a's registry holds it, with its `Route` for the current exposure. */
@@ -146,7 +97,7 @@ export function bannerRows(rows: Joined[]): { connection: string; name: string }
 }
 
 async function joined(tx: Tx, ws: WorkspaceId, decls: ConnectionDecl[]): Promise<(Joined & { bulk: boolean })[]> {
-  const { rows } = await tx.query(`select name, bulk_ingest, ${COLS} from core.connections where workspace_id = $1 order by name`, [ws]);
+  const { rows } = await tx.query(`select name, bulk_ingest, ${STATUS_COLS} from core.connections where workspace_id = $1 order by name`, [ws]);
   return rows.map((r) => ({ name: z.string().parse(r.name), row: Row.parse(r), bulk: z.boolean().parse(r.bulk_ingest), decl: decls.find((d) => d.name === r.name) }));
 }
 
@@ -169,7 +120,8 @@ export function connectionStatusPort(store: Store, o: { reach?: (ws: WorkspaceId
 export type ConnectionDeps = {
   store: Store;
   settings: Pick<Settings, "read" | "checkSecret">;
-  signin: SigninPort;
+  /** 3a's sign-in for the module host's workspace. */
+  signin: Pick<Signin, "start" | "check" | "disconnect">;
   connections: ConnectionsPort;
   /** The AI-model providers' labels and terms (phase 2's `Provider.terms`), in the order shown. */
   providers: ProviderInfo[];
@@ -266,7 +218,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       if (!localPath(ctx.input.returnTo)) return refuse("invalid", "return to a page on this board");
       if (id === "chatgpt" || id === "claude") return d.provider ? d.provider.connect(ctx.ws, id) : notWired("plan sign-in");
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
-      return d.signin.start(ctx.ws, id, { returnTo: ctx.input.returnTo, ...(ctx.input.account ? { account: ctx.input.account } : {}) });
+      const r = await d.signin.start(id, { host: new URL(ctx.req.url).host, returnTo: ctx.input.returnTo, ...(ctx.input.account ? { account: ctx.input.account } : {}) });
+      return "kind" in r ? r : "url" in r ? { url: r.url } : { device: r.device };
     },
   });
 
@@ -281,7 +234,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const id = ctx.params.id ?? "";
       if (id === "chatgpt" || id === "claude") return d.provider ? d.provider.disconnect(ctx.ws, id) : notWired("plan sign-in");
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
-      return d.signin.disconnect(ctx.ws, id);
+      return d.signin.disconnect(id, "default");
     },
   });
 
@@ -298,8 +251,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const id = ctx.params.id ?? "";
       if (isProvider(id)) return d.provider ? d.provider.test(ctx.ws, id, ctx.input.code) : notWired("model sign-in");
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
-      const r = await d.signin.check(ctx.ws, id);
-      return "kind" in r ? r : { state: "checked" as const, status: r.status };
+      const r = await d.signin.check(id);
+      return r.ok ? { state: "checked" as const, status: "connected" } : { state: "checked" as const, status: "problem", problem: r.problem };
     },
   });
 

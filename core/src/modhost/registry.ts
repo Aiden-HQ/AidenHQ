@@ -8,6 +8,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { buildModule } from "./bundle.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
+import { reportModuleStatus, reportStatus } from "./status.ts";
 
 export type LoadedModule = {
   name: string;
@@ -228,14 +229,13 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule): Promise<{ ok
       // A problem the loader set (a refusal, hanging) clears with a good revision; an owner's `disabled` stays.
       const up = await tx.query(
         `insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, $4, $5)
-         on conflict (workspace_id, name) do update set transport = excluded.transport,
-           status = case when core.connections.status = 'problem' then excluded.status else core.connections.status end,
-           problem = case when core.connections.status = 'problem' then null else core.connections.problem end
+         on conflict (workspace_id, name) do update set transport = excluded.transport
          where core.connections.module = excluded.module
-         returning (xmax = 0) as created`,
+         returning (xmax = 0) as created, status`,
         [ws, name, m.name, JSON.stringify(c.transport), transportStatus(c)],
       );
       if (!up.rowCount) throw new Taken(name);
+      if (up.rows[0]?.status === "problem") await reportStatus(tx, ws, name, { status: transportStatus(c) });
       // A connection (re)created here starts ungranted: grants left from a module that gave the name up never carry over.
       if (up.rows[0]?.created === true) await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [ws, name]);
       const tools = toolsOf(c);
@@ -270,7 +270,7 @@ async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Ti
 async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: Tier, why: string, digest = "") {
   await store.tx(async (tx) => {
     await upsertModule(tx, ws, name, { tier, digest, why, later: {} });
-    await tx.query("update core.connections set status = 'problem', problem = $3 where workspace_id = $1 and module = $2 and status <> 'disabled'", [ws, name, `module refused: ${why}`.slice(0, 2000)]);
+    await reportModuleStatus(tx, ws, name, { status: "problem", problem: `module refused: ${why}` });
     await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
   });
 }
