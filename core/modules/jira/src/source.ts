@@ -169,7 +169,7 @@ const Packed = z.object({ t: z.string().optional(), m: z.number() });
 const pack = (t: string | undefined, m: number) => JSON.stringify({ ...(t === undefined ? {} : { t }), m });
 const unpack = (page: string | undefined) => (page === undefined ? undefined : Packed.parse(JSON.parse(page)));
 
-export type JiraOptions = { now?: () => Date; paceMs?: number };
+type JiraOptions = { now?: () => Date; paceMs?: number };
 
 export function jira(o: JiraOptions = {}): SourceImpl {
   const now = o.now ?? (() => new Date());
