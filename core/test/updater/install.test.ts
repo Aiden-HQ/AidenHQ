@@ -114,7 +114,7 @@ test("--dry-run changes nothing; --uninstall stops the service and keeps the dat
 test("seeding never replaces an existing file, and the vault's model key is written once", () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-seed-"));
   const paths: Paths = { opt: join(dir, "opt"), data: join(dir, "data"), secrets: join(dir, "secrets"), dumps: join(dir, "dumps"), run: join(dir, "run") };
-  seedFiles(paths, "sk-or-test-key-0123456789");
+  seedFiles(paths, "fake-openrouter-key");
   const pg = readFileSync(join(paths.opt, "postgres.env"), "utf8");
   const kernel = readFileSync(join(paths.opt, "kernel.env"), "utf8");
   expect(kernel).toContain(pg.match(/POSTGRES_PASSWORD=(.*)/)?.[1] ?? "never");
@@ -123,7 +123,7 @@ test("seeding never replaces an existing file, and the vault's model key is writ
   seedFiles(paths, "another-key-should-not-win");
   expect(readFileSync(join(paths.opt, "postgres.env"), "utf8")).toBe(pg);
   expect(readFileSync(join(paths.opt, "kernel.env"), "utf8")).toBe(kernel);
-  expect(readFileSync(join(paths.secrets, "openrouter_key"), "utf8")).toBe("sk-or-test-key-0123456789");
+  expect(readFileSync(join(paths.secrets, "openrouter_key"), "utf8")).toBe("fake-openrouter-key");
   expect(existsSync(join(paths.secrets, "openrouter_key"))).toBe(true);
   // The kernel's two start-up secrets exist, and a rerun keeps them (an imported auth_secret is never replaced).
   const auth = readFileSync(join(paths.secrets, "auth_secret"), "utf8");
