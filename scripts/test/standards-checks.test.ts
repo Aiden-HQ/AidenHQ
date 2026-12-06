@@ -18,8 +18,9 @@ const fails = (r: { ok: boolean; out: string }, message: RegExp) => { assert.equ
 
 before(() => {
   dir = mkdtempSync(join(tmpdir(), "standards-"));
-  for (const f of ["lint", ".oxlintrc.json", ".dependency-cruiser.mjs", ".githooks", "package.json", "bun.lock", "bunfig.toml", "scripts/lint/lib.ts", "scripts/lint/new-code-bans.ts"]) cpSync(join(real, f), join(dir, f), { recursive: true });
+  for (const f of ["lint", ".oxlintrc.json", ".dependency-cruiser.mjs", ".githooks", "package.json", "bun.lock", "bunfig.toml", "scripts/lint/lib.ts", "scripts/lint/new-code-bans.ts", "scripts/lint/rule-ids.ts", "scripts/sync-shared.ts", "docs/conventions-code.md", ".github/ci/areas.json"]) cpSync(join(real, f), join(dir, f), { recursive: true });
   assert.ok(run("bun", ["install", "--frozen-lockfile", "--ignore-scripts", "--silent"]).ok, "the pinned dependencies install");
+  put("modules/.keep", ""); // sync-shared.ts lists the folder
   put(".gitignore", "node_modules\nmodules.away\n");
   put("kernel/src/old.ts", OLD);
   git("init", "-q"); git("add", "-A");
@@ -76,5 +77,15 @@ test("boundaries: an internal import, a cycle and a test reaching past an entry 
   put("core/src/b/index.ts", "export const b = 1\n");
   put("core/test/a.test.ts", "import { x } from '../src/b/internal.ts'\nexport const t = x\n");
   fails(boundaries(), /tests-through-entries[\s\S]*\[R:code\.tests-through-entries\]/);
+  reset();
+});
+
+test("rule ids: an unknown cited id and a restated rule fail, and the hook runs the check on staged Markdown", () => {
+  put("kernel/src/cite.ts", "// see [R:code.nope]\nexport const c = 1\n");
+  fails(run("bun", ["scripts/lint/rule-ids.ts"]), /code\.nope/);
+  put("kernel/src/cite.ts", "// Model variants as discriminated unions on `kind`, and end every `switch` over one with a `never` check so a new variant fails to compile.\nexport const c = 1\n");
+  fails(run("bun", ["scripts/lint/rule-ids.ts"]), /code\.unions-exhaustive/);
+  put("kernel/src/cite.ts", "export const c = 1\n"); put("docs/x.md", "see [R:code.nope]\n"); git("add", "-A");
+  fails(run("sh", [".githooks/pre-commit"]), /code\.nope/);
   reset();
 });
