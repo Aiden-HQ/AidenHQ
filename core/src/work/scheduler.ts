@@ -6,11 +6,14 @@ import { AgentId, AttemptId, Authority, TaskId, WorkspaceId } from "../kinds/ind
 import type { Store } from "../store/index.ts";
 import { end } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
-import { applyPending, createTask, type W, type WorkDeps } from "./tasks.ts";
+import { plan } from "./board.ts";
+import { applyPending, createTask, emit, type W, type WorkDeps } from "./tasks.ts";
 
 const DAY = 86_400_000;
+const STALE_DAYS = 14;
 const Key = z.object({ workspace_id: WorkspaceId, agent_id: AgentId, task_id: TaskId });
 const Orphan = Key.extend({ live_run: AttemptId });
+const StaleKey = z.object({ workspace_id: WorkspaceId, id: TaskId });
 const RunRow = z.object({ fence: z.number(), authority: Authority });
 const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional() });
 const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean() });
@@ -84,6 +87,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
   const inWs = <T>(ws: WorkspaceId, fn: (w: W) => Promise<T>) => store.tx((tx) => fn({ ...deps, tx, ws }));
   let lastRetention = 0;
   let lastReconcile = 0;
+  let lastStale = 0;
   let reconciling: Promise<void> | undefined;
 
   const due = async () => {
@@ -154,6 +158,33 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     }
   };
 
+  // An owner task left in triage for 14 days with no activity gets one `task.stale` event (the mark on the row is what
+  // makes it one, since the log prunes). A day later, still idle, it moves to the top of Later. Activity drops the mark.
+  const stale = async () => {
+    const now = deps.now();
+    const idle = new Date(now.getTime() - STALE_DAYS * DAY);
+    const triage = "assignee_user_id is not null and status in ('open', 'waiting_owner') and coalesce(bucket, 'triage') = 'triage' and schedule_id is null and merged_into is null";
+    await store.pool.query("update core.tasks set stale_at = null where stale_at is not null and updated_at > stale_at");
+    const marks = await store.pool.query(`select workspace_id, id from core.tasks where ${triage} and stale_at is null and updated_at <= $1 limit 500`, [idle]);
+    for (const r of marks.rows.map((x) => StaleKey.parse(x))) {
+      await inWs(r.workspace_id, async (w) => {
+        const hit = await w.tx.query(`update core.tasks set stale_at = $3 where workspace_id = $1 and id = $2 and ${triage} and stale_at is null and updated_at <= $4 returning updated_at`, [w.ws, r.id, now, idle]);
+        if (hit.rowCount) await emit(w, "task.stale", { task: r.id, body: { idleDays: STALE_DAYS } });
+      });
+    }
+    const moves = await store.pool.query(`select workspace_id, id from core.tasks where ${triage} and stale_at <= $1 and updated_at <= stale_at limit 500`, [new Date(now.getTime() - DAY)]);
+    for (const r of moves.rows.map((x) => StaleKey.parse(x))) {
+      await inWs(r.workspace_id, async (w) => {
+        const t = await w.tx.query(`select assignee_user_id from core.tasks where workspace_id = $1 and id = $2 and ${triage} and stale_at <= $3 and updated_at <= stale_at for no key update`, [w.ws, r.id, new Date(now.getTime() - DAY)]);
+        const owner = t.rows[0]?.assignee_user_id;
+        if (!owner) return;
+        const top = await w.tx.query("select coalesce(min(bucket_rank), 1) - 1 as rank from core.tasks where workspace_id = $1 and assignee_user_id = $2 and bucket = 'backlog'", [w.ws, owner]);
+        const moved = await plan(w, r.id, { bucket: "backlog", rank: z.number().parse(top.rows[0]?.rank) }, { kind: "system" });
+        if ("undo" in moved) await w.tx.query("update core.tasks set stale_at = null where workspace_id = $1 and id = $2", [w.ws, r.id]);
+      });
+    }
+  };
+
   // Deduplication metadata follows its work item and goes only once the item is terminal and past the window; domain rows
   // (tasks, comments, attachments) are never pruned here.
   const retention = async () => {
@@ -211,6 +242,10 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     async () => {
       await due();
       await schedules();
+      if (Date.now() - lastStale >= 3_600_000) {
+        lastStale = Date.now();
+        await stale();
+      }
       if (o.due) await o.due();
       // Reconciliation waits on vendors, so it runs beside the pass: a slow vendor never holds up due work or routines.
       if (o.reconcile && !reconciling && Date.now() - lastReconcile >= 60_000) {
@@ -232,6 +267,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
   return {
     pass: loop.run,
     retention,
+    stale,
     async close() {
       await loop.close();
       await reconciling;
