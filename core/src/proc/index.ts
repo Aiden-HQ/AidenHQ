@@ -37,6 +37,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
   let restart: ReturnType<typeof setTimeout> | undefined;
   let reason: string | undefined;
   const exits = new WeakMap<ChildProcess, () => void>();
+  let stopping: Promise<void> | undefined;
   const emit = (ev: "up" | "down", why: string) => {
     for (const f of listeners[ev]) f(why);
   };
@@ -49,16 +50,33 @@ export function supervise(spec: SuperviseSpec): Supervised {
       c.kill("SIGKILL");
     }
   };
+  const again = (startedAt: number) => {
+    if (stopped) return;
+    if (Date.now() - startedAt > STEADY_MS) delay = spec.backoff.firstMs;
+    restart = setTimeout(() => {
+      restart = undefined;
+      if (!stopped) start();
+    }, delay);
+    delay = Math.min(delay * 2, spec.backoff.maxMs);
+  };
   const start = () => {
     lastSeen = Date.now();
     const startedAt = Date.now();
-    const argv = typeof spec.argv === "function" ? spec.argv() : spec.argv;
-    const c = spawn(argv[0] ?? "", argv.slice(1), {
-      cwd: spec.cwd,
-      env: typeof spec.env === "function" ? spec.env() : spec.env,
-      detached: true,
-      stdio: spec.ipc === "node" ? ["ignore", "inherit", "inherit", "ipc"] : ["ignore", "inherit", "inherit"],
-    });
+    let c: ChildProcess;
+    try {
+      const argv = typeof spec.argv === "function" ? spec.argv() : spec.argv;
+      c = spawn(argv[0] ?? "", argv.slice(1), {
+        cwd: spec.cwd,
+        env: typeof spec.env === "function" ? spec.env() : spec.env,
+        detached: true,
+        stdio: spec.ipc === "node" ? ["ignore", "inherit", "inherit", "ipc"] : ["ignore", "inherit", "inherit"],
+      });
+    } catch (err) {
+      // A launch that fails before a process exists (its argv or env could not be made) is retried like a crash.
+      emit("down", `could not start: ${err instanceof Error ? err.message : String(err)}`);
+      again(startedAt);
+      return;
+    }
     child = c;
     c.on("message", () => {
       if (child === c) lastSeen = Date.now();
@@ -82,13 +100,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
       const said = reason ?? why;
       reason = undefined;
       emit("down", said);
-      if (stopped) return;
-      if (Date.now() - startedAt > STEADY_MS) delay = spec.backoff.firstMs;
-      restart = setTimeout(() => {
-        restart = undefined;
-        if (!stopped) start();
-      }, delay);
-      delay = Math.min(delay * 2, spec.backoff.maxMs);
+      again(startedAt);
     };
     c.on("error", (err) => {
       console.error(`proc ${spec.name}: ${err.message}`);
@@ -124,18 +136,21 @@ export function supervise(spec: SuperviseSpec): Supervised {
     on(ev, f) {
       listeners[ev].add(f);
     },
-    async stop() {
-      stopped = true;
-      clearInterval(timer);
-      clearTimeout(restart);
-      const c = child;
-      if (!c) return;
-      const exited = new Promise<void>((resolve) => exits.set(c, resolve));
-      reason = "stopped";
-      c.kill("SIGTERM");
-      const hard = setTimeout(() => killGroup(c), 5_000);
-      await exited;
-      clearTimeout(hard);
+    stop() {
+      stopping ??= (async () => {
+        stopped = true;
+        clearInterval(timer);
+        clearTimeout(restart);
+        const c = child;
+        if (!c) return;
+        const exited = new Promise<void>((resolve) => exits.set(c, resolve));
+        reason = "stopped";
+        c.kill("SIGTERM");
+        const hard = setTimeout(() => killGroup(c), 5_000);
+        await exited;
+        clearTimeout(hard);
+      })();
+      return stopping;
     },
   };
 }

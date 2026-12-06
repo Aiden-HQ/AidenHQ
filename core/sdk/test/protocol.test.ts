@@ -22,3 +22,9 @@ test("an over-limit line is refused before dispatch, counted in bytes", () => {
   r.feed('{"after":1}\n');
   expect(r.lines.length).toBe(0);
 });
+
+test("a line fed one byte at a time arrives whole", () => {
+  const r = reader();
+  for (const b of Buffer.from('{"many":"chunks ü"}\n')) r.feed(Uint8Array.of(b));
+  expect(r.lines).toEqual(['{"many":"chunks ü"}']);
+});

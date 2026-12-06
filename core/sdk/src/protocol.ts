@@ -85,19 +85,27 @@ export const ERR = { refused: 1, failed: 2, timeout: 3, cancelled: 4, parse: -32
 export const encode = (msg: unknown): string => `${JSON.stringify(msg)}\n`;
 
 // Splits a byte stream into lines; a line over MAX_LINE bytes closes the connection (the caller's `tooLong`) before it
-// is dispatched.
+// is dispatched. A partial line is kept in one growable buffer, so memory follows the line's size, not its chunk count.
 export function lineReader(onLine: (line: string) => void, tooLong: () => void): (chunk: Uint8Array | string) => void {
-  let parts: Buffer[] = [];
+  let acc = Buffer.alloc(0);
   let size = 0;
   let dead = false;
+  const keep = (b: Buffer) => {
+    if (size + b.length > acc.length) {
+      const grown = Buffer.alloc(Math.min(MAX_LINE, Math.max(4096, acc.length * 2, size + b.length)));
+      acc.copy(grown, 0, 0, size);
+      acc = grown;
+    }
+    b.copy(acc, size);
+    size += b.length;
+  };
   return (chunk) => {
     if (dead) return;
     let buf = typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     let nl = buf.indexOf(10);
-    while (nl >= 0) {
-      if (size + nl > MAX_LINE) break;
-      const line = Buffer.concat([...parts, buf.subarray(0, nl)]).toString("utf8");
-      parts = [];
+    while (nl >= 0 && size + nl <= MAX_LINE) {
+      keep(buf.subarray(0, nl));
+      const line = acc.toString("utf8", 0, size);
       size = 0;
       buf = buf.subarray(nl + 1);
       if (line.trim()) onLine(line);
@@ -105,14 +113,11 @@ export function lineReader(onLine: (line: string) => void, tooLong: () => void):
     }
     if (size + (nl >= 0 ? nl : buf.length) > MAX_LINE) {
       dead = true;
-      parts = [];
+      acc = Buffer.alloc(0);
       tooLong();
       return;
     }
-    if (buf.length) {
-      parts.push(Buffer.from(buf));
-      size += buf.length;
-    }
+    keep(buf);
   };
 }
 
