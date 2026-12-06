@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ModuleDirs, ModuleHost, NetPolicy, Sandbox } from "../src/modhost/index.ts";
+import type { ModuleDirs, ModuleHost, NetPolicy, Sandbox, Seed } from "../src/modhost/index.ts";
 import { fileVault } from "../src/modhost/index.ts";
 import type { Executor, ReviewHook } from "../src/writes/index.ts";
 import { world } from "./fixture.ts";
@@ -24,7 +24,9 @@ function testVault() {
   return { dir, vault: fileVault(dir), put };
 }
 
-export async function hostWorld(o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; http?: boolean; board?: string } = {}) {
+export async function hostWorld(
+  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string } = {},
+) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
   const w = await world({
@@ -39,6 +41,8 @@ export async function hostWorld(o: { dirs?: Partial<ModuleDirs>; livenessMs?: nu
       livenessMs: o.livenessMs ?? 1_000,
       ...(o.sandbox ? { sandbox: o.sandbox } : {}),
       ...(o.net ? { net: o.net } : {}),
+      ...(o.seed ? { seed: o.seed } : {}),
+      ...(o.instance ? { instance: o.instance } : {}),
       ...(o.board ? { board: o.board } : {}),
       credentials: { headers: async (c) => o.credentials?.[`${c.connection}/${c.account}`] },
     },

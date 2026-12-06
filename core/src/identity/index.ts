@@ -1,10 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { APIError } from "better-auth/api";
 import { z } from "zod";
-import { refuse, UserId, WorkspaceId, type AttemptId, type Refusal } from "../kinds/index.ts";
+import { refuse, UserId, WorkspaceId, type AttemptId, type Refusal, type SandboxId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { cookiesOf, makeAuth } from "./auth.ts";
-import { agentTokens, capTokens, type AgentTokenClaims, type CapClaims } from "./tokens.ts";
+import { agentTokens, capTokens, sandboxTokens, type AgentTokenClaims, type CapClaims } from "./tokens.ts";
 
 export { capTokens };
 
@@ -30,6 +30,7 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
   const auth = makeAuth(store.pool, secret("auth_secret"));
   const tokens = agentTokens(secret("agent_token_key"));
   const caps = capTokens(secret("agent_token_key"));
+  const boxes = sandboxTokens(secret("agent_token_key"));
 
   const userRow = async (id: UserId) => {
     const { rows } = await store.pool.query(
@@ -193,5 +194,7 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     verifyAgentToken: (tx: Tx, token: string): Promise<AgentTokenClaims | undefined> => tokens.verify(tx, token),
     mintCapToken: (worker: string, gen: number): string => caps.mint(worker, gen),
     verifyCapToken: (token: string): CapClaims | undefined => caps.verify(token),
+    mintSandboxToken: (id: SandboxId, gen: number): string => boxes.mint(id, gen),
+    readSandboxToken: (token: string): { id: SandboxId; gen: number } | undefined => boxes.read(token),
   };
 }
