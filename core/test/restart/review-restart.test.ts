@@ -13,9 +13,9 @@ afterEach(async () => {
   or = undefined;
 });
 
-test("reviewer call is bought once across a rerun", async () => {
+async function vetted(replies: Parameters<ReturnType<typeof fakeServer>["reply"]>) {
   or = fakeServer({ models: { data: Object.values(OPENROUTER_PICKS).map((p) => ({ id: p.model, pricing: { prompt: "1e-7", completion: "2e-7" }, context_length: 200_000, top_provider: { max_completion_tokens: 8_000 } })) } });
-  or.reply({ events: answer(JSON.stringify({ decision: "approve", reason_code: "clean", reason: "fine", findings: [] })) });
+  or.reply(...replies);
   g = await gate();
   await g.db.owner.pool.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, 't', 'vet', 'destructive')", [g.ws]);
   await g.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 't', 'vet')", [g.ws, g.agent]);
@@ -29,10 +29,24 @@ test("reviewer call is bought once across a rerun", async () => {
   await release();
   await g.start(env);
   await until("the attempt to end", async () => (await g?.attempt(task))?.find((r) => r.state !== "running"), 30_000);
-  expect(or.requests.filter((r) => r.path === "/responses").length).toBe(1);
   const write = (await g.q("select effect_key, state from core.writes where task_id = $1", [task]))[0];
+  return { task, write, calls: or.requests.filter((r) => r.path === "/responses").length };
+}
+const approve = { events: answer(JSON.stringify({ decision: "approve", reason_code: "clean", reason: "fine", findings: [] })) };
+
+test("a verdict bought on the second try is the one a rerun uses", async () => {
+  const { write, calls } = await vetted([{ status: 500, body: "down" }, approve]);
+  expect(calls).toBe(2);
   expect(write?.state).toBe("delivered");
-  const billed = await g.q("select status, attempt_id from core.spend where step = $1", [`review:${String(write?.effect_key)}:1`]);
-  expect(billed.map((r) => r.status)).toEqual(["settled"]);
-  expect(billed[0]?.attempt_id).toBe((await g.attempt(task))[0]?.id);
+  const steps = await g?.q("select step, status from core.spend order by at");
+  expect(steps?.map((r) => [String(r.step).slice(-2), r.status])).toEqual([[":1", "settled"], [":2", "settled"]]);
+}, 60_000);
+
+test("reviewer call is bought once across a rerun", async () => {
+  const { task, write, calls } = await vetted([approve]);
+  expect(calls).toBe(1);
+  expect(write?.state).toBe("delivered");
+  const billed = await g?.q("select status, attempt_id from core.spend where step = $1", [`review:${String(write?.effect_key)}:1`]);
+  expect(billed?.map((r) => r.status)).toEqual(["settled"]);
+  expect(billed?.[0]?.attempt_id).toBe((await g?.attempt(task))?.[0]?.id);
 }, 60_000);

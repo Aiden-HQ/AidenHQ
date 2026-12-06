@@ -38,7 +38,7 @@ async function reviewed(o: { wrap?: (r: ReviewHook) => ReviewHook; attempts?: nu
     return held.review(r);
   };
   const l = await world({ executor, review: o.wrap ? o.wrap(late) : late, ...(o.attempts ? { attempts: o.attempts } : {}) });
-  held.review = createReviewer({ store: l.core.store, models, prompts: loadPrompts(PROMPTS_DIR), billedCall: l.core.billing.billedCall });
+  held.review = createReviewer({ store: l.core.store, models, prompts: loadPrompts(PROMPTS_DIR), billedCall: l.core.billing.billedCall, timezone: () => "Asia/Dubai", now: () => new Date() });
   const agent = await l.agent("a");
   for (const [tool, access] of [["drop", "destructive"], ["send", "write"]]) {
     await l.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'mail', $2, $3)", [l.ws, tool, access]);

@@ -131,7 +131,7 @@ const models = env.OPENROUTER_URL ? createModels({ providers: [createOpenRouter(
 await models?.refresh();
 const reviewer: ReviewHook = (r) => {
   if (!models) throw new Error("the vet tool needs OPENROUTER_URL");
-  return createReviewer({ store: core.store, models, prompts: loadPrompts(PROMPTS_DIR), billedCall: core.billing.billedCall })(r);
+  return createReviewer({ store: core.store, models, prompts: loadPrompts(PROMPTS_DIR), billedCall: core.billing.billedCall, timezone: () => "Asia/Dubai", now: () => new Date() })(r);
 };
 
 const stopPing = pingParent();
