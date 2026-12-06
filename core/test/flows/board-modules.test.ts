@@ -106,7 +106,7 @@ test("a local module loads from the instance sha", async () => {
   let reg = await w.load({ pinned: [{ name: "kit", tier: "local", dir: first.dir }] });
   const kit = reg.modules.get("kit");
   expect(kit?.tier).toBe("local");
-  expect(Object.keys(kit?.later.agents ?? {})).toEqual(["kit-bot"]);
+  expect(Object.keys(kit?.manifest.agents ?? {})).toEqual(["kit-bot"]);
   expect(kit?.later.pages).toBeDefined();
 
   expect(await w.pin("kit", { on: true, source: { repo: "acme/instance", path: "modules/kit", sha: c1, digest: first.digest } })).toMatchObject({ revision: expect.any(String) });
