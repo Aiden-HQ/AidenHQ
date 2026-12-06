@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CheckpointManifest } from "../../launcher/protocol.ts";
 import { git, run } from "./proc.ts";
@@ -32,8 +32,13 @@ export function checkpointer(o: { repo: string; out: string; stateDir: string; b
     const index = await git(o.repo, ["write-tree"]);
     const env = { GIT_INDEX_FILE: tmpIndex };
     const real = await git(o.repo, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
-    if (existsSync(real)) copyFileSync(real, tmpIndex);
-    else rmSync(tmpIndex, { force: true });
+    if (existsSync(real)) {
+      copyFileSync(real, tmpIndex);
+      // Keep the index's own mtime: git's racy-clean check compares entries against it, so a fresh mtime would make a
+      // same-size edit within the same second look unchanged.
+      const st = statSync(real);
+      utimesSync(tmpIndex, st.atime, st.mtime);
+    } else rmSync(tmpIndex, { force: true });
     await git(o.repo, ["add", "-A"], env);
     const worktree = await git(o.repo, ["write-tree"], env);
     return { head, index, worktree, dirtyHash: createHash("sha1").update(`${index}:${worktree}`).digest("hex") };
