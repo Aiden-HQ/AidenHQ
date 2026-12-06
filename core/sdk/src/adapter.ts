@@ -73,19 +73,19 @@ function payloadOf(pub: KeyObject, token: string): unknown {
 }
 
 /**
- * Whether the kernel authorized exactly this call. `connection` is the adapter's own connection (every adapter trusts
- * the same key, so a token for another connection is `altered`); `signs` is the tool's signed field, when it has one;
+ * Whether the kernel authorized exactly this call. `workspace` and `connection` are the adapter's own (every adapter
+ * trusts the same key, so a token for another workspace or connection is `altered`); `signs` is the tool's signed field, when it has one;
  * `now` is epoch milliseconds. The arguments are hashed as received: a write tool's schema must not add defaults or
  * transform values, or every send reads as `altered`.
  */
-export function verifySend(pub: KeyObject, call: { tool: string; args: unknown; meta: unknown }, o: { connection: string; signs?: string; now: number }): Verified {
+export function verifySend(pub: KeyObject, call: { tool: string; args: unknown; meta: unknown }, o: { workspace: string; connection: string; signs?: string; now: number }): Verified {
   const token = tokenOf(call.meta);
   if (typeof token !== "string" || !token) return { ok: false, why: "unsigned" };
   if (token.length > MAX_TOKEN) return { ok: false, why: "bad_signature" };
   const auth = SendAuth.safeParse(payloadOf(sendAuthKey(pub), token));
   if (!auth.success) return { ok: false, why: "bad_signature" };
   const a = auth.data;
-  if (a.connection !== o.connection || a.tool !== call.tool) return { ok: false, why: "altered" };
+  if (a.workspace !== o.workspace || a.connection !== o.connection || a.tool !== call.tool) return { ok: false, why: "altered" };
   if (o.now >= a.exp) return { ok: false, why: "expired" };
   if (argsDigest(call.args) !== a.digest) return { ok: false, why: "altered" };
   if (o.signs !== undefined) {
@@ -195,13 +195,13 @@ export const toolResult = (answer: SendAnswer | z.infer<typeof StatusAnswer>) =>
  * The one wrapper around an adapter's write and destructive handlers: refuse, verify, claim, dispatch, record. `dispatch`
  * makes the vendor call and returns `failed` only for a documented no-effect rejection; a throw after it started is `unknown`.
  */
-export function adapterGuard(o: { connection: string; publicKey: KeyObject | string; ledger: EffectLedger; now?: () => number }) {
+export function adapterGuard(o: { workspace: string; connection: string; publicKey: KeyObject | string; ledger: EffectLedger; now?: () => number }) {
   const pub = sendAuthKey(o.publicKey);
   const now = o.now ?? Date.now;
   return {
     async send(tool: string, decl: SendDecl, call: { args: unknown; meta: unknown }, dispatch: (v: { effectKey: string; writeId: string }) => Promise<Outcome>): Promise<SendAnswer> {
       if ("refuse" in decl) return { outcome: "refused", why: "refused", reason: decl.refuse };
-      const v = verifySend(pub, { tool, args: call.args, meta: call.meta }, { connection: o.connection, ...("signs" in decl ? { signs: decl.signs } : {}), now: now() });
+      const v = verifySend(pub, { tool, args: call.args, meta: call.meta }, { workspace: o.workspace, connection: o.connection, ...("signs" in decl ? { signs: decl.signs } : {}), now: now() });
       if (!v.ok) return { outcome: "refused", why: v.why };
       // Effect keys are unique per workspace, so the ledger keys on both.
       const key = ledgerKey(v.workspace, v.effectKey);

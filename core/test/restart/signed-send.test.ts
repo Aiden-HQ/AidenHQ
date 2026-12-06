@@ -38,7 +38,7 @@ async function world() {
   let proc: ReturnType<typeof Bun.spawn> | undefined;
   const start = async () => {
     const p = Bun.spawn(["bun", fakeAdapter], {
-      env: { ...process.env, DATABASE_URL: gw.db.url, DATA_DIR: dataDir, PUBLIC_KEY_FILE: join(vaultDir, "send_auth_key.pub"), BEARER_FILE: join(vaultDir, "adapter_fake_key") },
+      env: { ...process.env, DATABASE_URL: gw.db.url, DATA_DIR: dataDir, PUBLIC_KEY_FILE: join(vaultDir, "send_auth_key.pub"), BEARER_FILE: join(vaultDir, "adapter_fake_key"), WORKSPACE: gw.ws },
       stdout: "pipe",
       stderr: "inherit",
     });
@@ -90,6 +90,7 @@ test("adapter refuses an altered send", async () => {
   expect(await w.send({ ...SIGNED, chat_id: "43" }, token)).toEqual({ outcome: "refused", why: "altered" });
   // Every adapter trusts the same key: an authorization for another connection's tool of the same name is refused.
   expect(await w.send(SIGNED, w.auth(SIGNED, { connection: "whatsapp" }))).toEqual({ outcome: "refused", why: "altered" });
+  expect(await w.send(SIGNED, w.auth(SIGNED, { workspace: "another-workspace" }))).toEqual({ outcome: "refused", why: "altered" });
   expect(await w.g.vendorCalls()).toBe(0);
 }, 60_000);
 

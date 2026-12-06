@@ -19,12 +19,13 @@ const env = z
     PUBLIC_KEY_FILE: z.string(),
     BEARER_FILE: z.string(),
     CONNECTION: z.string().default("t"),
+    WORKSPACE: z.string(),
   })
   .parse(process.env);
 const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 4 });
 mkdirSync(env.DATA_DIR, { recursive: true });
 const ledger = effectLedger(join(env.DATA_DIR, "effects.sqlite"));
-const guard = adapterGuard({ connection: env.CONNECTION, publicKey: readFileSync(env.PUBLIC_KEY_FILE, "utf8"), ledger });
+const guard = adapterGuard({ workspace: env.WORKSPACE, connection: env.CONNECTION, publicKey: readFileSync(env.PUBLIC_KEY_FILE, "utf8"), ledger });
 const bearer = readFileSync(env.BEARER_FILE, "utf8").trim();
 
 const vendor = async (tool: string, effectKey: string, args: unknown) => {
