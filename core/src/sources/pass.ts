@@ -414,8 +414,8 @@ export async function syncAccounts(deps: SourcesDeps, ws: WorkspaceId, signedIn:
     // Read again just before: an account signed back in while the connects above ran keeps its scopes.
     const current = gone.length ? await signedIn(src.connection) : undefined;
     for (const account of gone.filter((a) => !current?.includes(a))) {
-      const r = await disconnectAccount(deps, ws, source, account);
-      if (r) console.error(`sources: disconnecting ${source}/${account} was refused: ${r.why}`);
+      const r = await disconnectAccount(deps, ws, source, account).catch((err: unknown) => refuse("failed", errText(err)));
+      if (r) console.error(`sources: disconnecting ${source}/${account} failed: ${r.why}`);
     }
   }
 }

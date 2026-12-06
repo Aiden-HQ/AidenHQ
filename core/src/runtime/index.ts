@@ -486,6 +486,7 @@ export async function startCore(
       await writers?.consumer.close();
       await writers?.scheduler.close();
       await sourcesReconciling;
+      await accountsSyncing;
       await started.close();
       await host?.stop();
       await reader?.close();
