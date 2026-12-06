@@ -1,7 +1,7 @@
-import { boardRoutes, connectionRoutes, connectionStatusPort, moduleRoutes, mountBoard, PROVIDER_CONNECTIONS, sseRoutes, startHub, startSearchIndexer, type ConnectionDecl, type ProviderInfo, type ProviderSignin, type SearchPorts, type SourcesPort, type StreamBus } from "../board/index.ts";
+import { boardRoutes, connectionRoutes, connectionStatusPort, moduleRoutes, mountBoard, PROVIDER_CONNECTIONS, sseRoutes, startHub, startSearchIndexer, type ConnectionDecl, type ProviderInfo, type ProviderSignin, type SearchPorts, type SetupPort, type SourcesPort, type StreamBus } from "../board/index.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { refuse, type WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
 import { ADDED_MODULE, resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { EMBEDDING_MODEL } from "../models/index.ts";
@@ -66,6 +66,33 @@ function declsOf(registry: Registry, board: URL | undefined): ConnectionDecl[] {
   );
 }
 
+// A module's setup flows (its manifest's `setup_flows`): a step that names an op runs it in the module's worker; a paste
+// step without one stores its secret, checked as any pasted secret is.
+const SETUP_MS = 30_000;
+function setupPort(m: ModuleHost, settings: Settings): SetupPort {
+  const flowsOf = (module: string) => m.registry.modules.get(module)?.manifest.setup_flows;
+  return {
+    flows(_ws, module) {
+      return flowsOf(module)?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.secret ? { secret: s.secret } : {}), ...(s.values ? { values: s.values } : {}) })) }));
+    },
+    async run(ws, module, flow, step, input) {
+      const s = flowsOf(module)?.find((f) => f.id === flow)?.steps.find((x) => x.id === step);
+      if (!s) return refuse("not_found", `${module} has no setup step ${flow}.${step}`);
+      if (s.op) {
+        const r = await m.workers.invoke(module, s.op, input, SETUP_MS);
+        return "ok" in r ? { ok: true, value: r.value } : refuse(r.error === "no_handler" ? "not_found" : "refused", r.why);
+      }
+      if (s.kind !== "paste" || !s.secret) return refuse("invalid", `${flow}.${step} has nothing to run here`);
+      const value = typeof input.value === "string" ? input.value : "";
+      if (!value) return refuse("invalid", `paste the ${s.secret} as value`);
+      const bad = await settings.checkSecret(ws, { module, name: s.secret, op: "set", value });
+      if (bad) return bad;
+      const saved = m.saveSecret(module, s.secret, value);
+      return "kind" in saved ? saved : { ok: true, value: { saved: s.secret } };
+    },
+  };
+}
+
 /** The Board on the kernel's listener: its routes, sign-in, sessions, the owner MCP's OAuth server, the live streams, Connections and Modules. */
 export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ close(): Promise<void> }> {
   const { store, settings } = p;
@@ -100,7 +127,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       connections: { decls: () => (m ? declsOf(m.registry, https) : []) },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider } : {}),
-      ...(m ? { added: m.added } : {}),
+      ...(m ? { added: m.added, setup: setupPort(m, settings), secrets: { save: async (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
     }),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];

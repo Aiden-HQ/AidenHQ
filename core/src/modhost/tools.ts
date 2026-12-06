@@ -436,8 +436,6 @@ export function createToolHost(d: Deps): ToolHost {
   let running: Promise<void> = Promise.resolve();
   let stopped = false;
   const refresh = (o: { live: boolean; only?: string } = { live: true }): Promise<void> => {
-    // One connection's list runs at once, not behind a whole pass: its rows are locked per connection either way.
-    if (o.only !== undefined) return stopped ? Promise.resolve() : pass(o.live, o.only).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
     running = running.then(() => (stopped ? undefined : pass(o.live, o.only))).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
     return running;
   };

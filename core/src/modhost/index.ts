@@ -107,6 +107,8 @@ export type ModuleHost = {
   signin: Signin;
   // The owner's own connections (an MCP server or an HTTP API), served as one kernel-owned module.
   added: Added;
+  // Writes one of a loaded module's pasteable secrets (`pasteableSecrets`) in place; an empty value clears it.
+  saveSecret(module: string, name: string, value: string): { ok: true } | Refusal;
   // The runtime's review hook, with each destructive tool's declared `review` applied first.
   review(inner: ReviewHook): ReviewHook;
   registerHostFn(name: string, args: z.ZodType, run: (call: LiveCall, args: unknown) => Promise<unknown>, declared: HostFn["declared"]): void;
@@ -119,6 +121,18 @@ export type ModuleHost = {
 };
 
 const TOOL_MS = 60_000;
+
+/** The secrets the owner may paste for a module: its host-bound `secrets`, its sign-in clients' values and its setup
+ *  flows' paste steps. */
+export function pasteableSecrets(m: LoadedModule): string[] {
+  const clients = Object.values(m.manifest.connections ?? {}).flatMap((c) => {
+    const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+    const client = typeof auth === "object" && "oauth" in auth ? auth.oauth.client : undefined;
+    return [client?.id_secret, client?.secret_secret];
+  });
+  const pasted = (m.manifest.setup_flows ?? []).flatMap((f) => f.steps.map((s) => s.secret));
+  return [...new Set([...Object.keys(m.manifest.secrets ?? {}), ...clients, ...pasted].filter((s): s is string => typeof s === "string"))];
+}
 const HUNG_KILLS = 3;
 const SDK = new URL("../../sdk/src/", import.meta.url);
 
@@ -466,6 +480,14 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     credentials: creds,
     signin,
     added,
+    saveSecret(module, name, value) {
+      const m = registry.modules.get(module);
+      if (!m || !pasteableSecrets(m).includes(name)) return { kind: "refused", code: "not_found", why: `${module} declares no secret ${name}` };
+      // Read only by the kernel (a sign-in client, a host-bound header); never returned.
+      if (value) o.vault.put(`secrets/${module}/${name}`, value);
+      else o.vault.remove(`secrets/${module}/${name}`);
+      return { ok: true };
+    },
     review: (inner) => async (r) => {
       // This host's workspace only; a write it can't find there goes to the owner, the strictest rule.
       const { rows } = await store.pool.query(

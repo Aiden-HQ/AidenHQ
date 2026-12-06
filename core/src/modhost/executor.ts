@@ -321,7 +321,10 @@ export function createExecutor(d: Deps): Executor {
         answers.push(text);
       }
     }
-    return { outcome: "delivered", result: JSON.parse(redact(JSON.stringify(capped(answers.at(-1) ?? null, r)))) };
+    // Redacted value by value, so an escaped or numeric echo is caught and the answer stays the vendor's JSON.
+    const clean = (v: unknown): unknown =>
+      typeof v === "string" ? redact(v) : typeof v === "number" && secrets.includes(String(v)) ? "<redacted>" : Array.isArray(v) ? v.map(clean) : isMap(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clean(x)])) : v;
+    return { outcome: "delivered", result: clean(capped(answers.at(-1) ?? null, r)) };
   }
 
   return {
