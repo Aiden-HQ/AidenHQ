@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
+import { boardHttp } from "../board-http.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { z } from "zod";
-import { boardHttp, boardRoutes, indexTask, isRaw, isRefusal, NO_SIGNIN, OWNER_TOOLS, ownerMcp, ownerTool, refusalBody, statusOf, type BoardPorts, type McpPorts, type Route } from "../../src/board/index.ts";
+import { boardRoutes, indexTask, isRaw, isRefusal, OWNER_TOOLS, ownerMcp, ownerTool, refusalBody, statusOf, type BoardPorts, type McpPorts, type Route } from "../../src/board/index.ts";
 import { TaskId, type UserId } from "../../src/kinds/index.ts";
 import { createTask, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
@@ -36,9 +37,9 @@ async function setup(o: Setup = {}) {
   const routes = boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work: { engine: w.core.engine, now, attests: () => false }, ...(o.board ? { ports: o.board } : {}) });
   let base = "";
   const mcp = ownerMcp({ store: w.core.store, routes, settings: w.core.settings, origin: () => base, ...(o.ports ? { ports: o.ports } : {}) });
-  const http = boardHttp({ store: w.core.store, identity: w.core.identity, writes: w.core.writes, ws: w.ws, settingOf: (ws, k) => w.core.view.get(ws, k), login: (tx, ws) => w.core.settings.login(tx, ws), secret: vault, signin: NO_SIGNIN, routes: [...routes, ...mcp.routes], listen: { port: 0, hostname: "127.0.0.1" } });
+  const http = boardHttp({ store: w.core.store, identity: w.core.identity, writes: w.core.writes, ws: w.ws, settingOf: (ws, k) => w.core.view.get(ws, k), login: (tx, ws) => w.core.settings.login(tx, ws), secret: vault, routes: [...routes, ...mcp.routes], listen: { port: 0, hostname: "127.0.0.1" } });
   cleanups.push(async () => http.stop());
-  base = http.url.origin;
+  base = http.url;
   const at = (path: string, init: RequestInit = {}) => fetch(`${base}${path}`, { redirect: "manual", ...init });
   const totp = () => createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
   const signIn = async () => {

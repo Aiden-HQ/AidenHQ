@@ -15,14 +15,10 @@ import {
   SessionView,
   SignInInput,
   SignInOptions,
-  SigninStarted,
-  SigninStartInput,
-  SigninStatus,
   Ok,
 } from "./contract.ts";
 import { refused } from "./http.ts";
 import { NoInput, route, type AnyRoute, type RawRoute } from "./route.ts";
-import type { SigninPort } from "./signin-port.ts";
 
 export type AuthDeps = {
   store: Store;
@@ -35,7 +31,6 @@ export type AuthDeps = {
   // The same policy from its rows (`settings.login`), read again where a session is issued.
   login(tx: Tx, ws: WorkspaceId): Promise<LoginPolicy>;
   secret(name: string): string;
-  signin: SigninPort;
   // openid-client request options (tests only: the fake issuer speaks http).
   oidcExecute?: Parameters<typeof createOidc>[0]["execute"];
 };
@@ -76,8 +71,8 @@ const bodyOf = async <S extends z.ZodType>(req: Request, schema: S): Promise<z.i
 };
 const bad = () => answer(400, { code: "invalid_input", why: "the input doesn't match" });
 
-/** Sign-in, sessions, devices, the owner MCP's OAuth server, OIDC and 3a's sign-in paths, all on the one origin. */
-export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; late(ws: WorkspaceId): AnyRoute[]; closed(method: string, path: string, ws: WorkspaceId): (Refusal & { status: number }) | undefined } {
+/** Sign-in, sessions, devices, the owner MCP's OAuth server, and OIDC, all on the one origin (3a's sign-in routes share the listener). */
+export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: string, path: string, ws: WorkspaceId): (Refusal & { status: number }) | undefined } {
   const oidcMode = (ws: WorkspaceId) => d.settingOf(ws, "login") === "oidc";
   const oidcSettings = (): OidcSettings | undefined => {
     const s = (k: string) => Str.safeParse(d.settingOf(d.ws, k)).data;
@@ -273,38 +268,12 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; late(ws: Workspac
       },
     },
 
-    // 3a's sign-in routes behind the owner session, for every route kind (callback, loopback, none).
-    route({
-      method: "POST",
-      path: "/c/:connection/auth/start",
-      auth: "session",
-      input: SigninStartInput,
-      output: SigninStarted,
-      handle: async ({ ws, params, input }) => d.signin.start(ws, params.connection ?? "", { ...(input.account ? { account: input.account } : {}), returnTo: safeNext(input.returnTo) }),
-    }),
-    route({ method: "POST", path: "/c/:connection/auth/check", auth: "session", input: NoInput, output: SigninStatus, handle: async ({ ws, params }) => d.signin.check(ws, params.connection ?? "") }),
-    route({ method: "GET", path: "/c/:connection/auth/status", auth: "session", input: NoInput, output: SigninStatus, handle: async ({ ws, params }) => d.signin.status(ws, params.connection ?? "") }),
-    route({ method: "POST", path: "/c/:connection/auth/disconnect", auth: "session", input: NoInput, output: Ok, handle: async ({ ws, params }) => d.signin.disconnect(ws, params.connection ?? "") }),
   ];
-
-  // Vendor callbacks at each declared `callbackPath`: no session and no Origin, each bound to its own single-use state.
-  const late = (ws: WorkspaceId): AnyRoute[] => {
-    return d.signin.routes(ws).map(({ id, callbackPath }) => ({
-      method: "GET",
-      path: callbackPath,
-      auth: "none",
-      raw: async (req) => {
-        const r = await d.signin.callback(ws, id, new URL(req.url));
-        if ("kind" in r) return answer(r.code === "not_found" ? 404 : 400, { code: r.code, why: r.why });
-        return redirect(safeNext(r.returnTo));
-      },
-    }));
-  };
 
   const closed = (method: string, path: string, ws: WorkspaceId) => {
     if (oidcMode(ws)) return PASSWORD_DOORS.has(`${method} ${path}`) || path.startsWith("/v1/firstrun/") ? OIDC_ONLY : undefined;
     return method === "GET" && (path === "/api/sign-in/oidc" || path === OIDC_CALLBACK) ? { ...refuse("not_found", "no such route"), status: 404 } : undefined;
   };
 
-  return { routes, late, closed };
+  return { routes, closed };
 }

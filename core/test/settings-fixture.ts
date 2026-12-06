@@ -37,7 +37,7 @@ export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: Revie
     },
     validate: async (ws, module, input) => (validateCalls.push({ module, input }), validator(ws, module, input)),
   };
-  const w = await world({ modules: ports, ...(o.review ? { review: o.review } : {}), ...(o.executor ? { executor: o.executor } : {}), ...(o.updater ? { updater: o.updater } : {}), ...(o.attempts ? { attempts: o.attempts } : {}), ...(o.gate ? { gate: o.gate } : {}) });
+  const w = await world({ settings: ports, ...(o.review ? { review: o.review } : {}), ...(o.executor ? { executor: o.executor } : {}), ...(o.updater ? { updater: o.updater } : {}), ...(o.attempts ? { attempts: o.attempts } : {}), ...(o.gate ? { gate: o.gate } : {}) });
   await w.db.owner.tx(async (tx) => {
     await tx.query(`create table if not exists core.modules (
       workspace_id uuid not null references core.workspaces, name text not null, tier text not null, version text, digest text,

@@ -1,10 +1,9 @@
-import { startHttp, type Http, type HttpOptions } from "../http/index.ts";
+import type { Http, HttpOptions } from "../http/index.ts";
 import { authRoutes, type AuthDeps } from "./auth-routes.ts";
 import { SECURITY_HEADERS, serveBoard } from "./http.ts";
 import type { AnyRoute } from "./route.ts";
 
-export type BoardHttpDeps = Omit<AuthDeps, "origin"> & {
-  listen: HttpOptions;
+export type BoardMountDeps = Omit<AuthDeps, "origin"> & {
   // The board's public origin (the https name, or http://localhost:3121 in local exposure); absent, the listener's own.
   origin?: string;
   // Every other task's routes, beside sign-in's.
@@ -22,16 +21,14 @@ const SLOW = [
   { path: /^\/(?:api\/sign-in\/oidc|auth\/oidc\/callback)$/, seconds: 45 },
 ];
 
-/** The kernel's one listener serving the Board: the web, the API, the owner MCP's OAuth server and the sign-in callbacks. */
-export function boardHttp(d: BoardHttpDeps): Http {
-  let origin = d.origin;
-  const own = () => {
-    if (origin === undefined) throw new Error("board: the listener's origin is read before it listens");
-    return origin;
-  };
-  const auth = authRoutes({ ...d, origin: own });
-  const handler = serveBoard({ identity: d.identity, ws: d.ws, origin: own, late: auth.late, closed: auth.closed }, [...auth.routes, ...(d.routes ?? [])]);
-  const http = startHttp({ ...d.listen, largeBodies: [UPLOADS, ...(d.listen.largeBodies ?? [])], slowPaths: [...SLOW, ...(d.listen.slowPaths ?? [])], headers: { ...SECURITY_HEADERS, ...d.listen.headers } }, handler);
-  origin ??= http.url.origin;
-  return http;
+/** The listener options the Board needs: its upload bound, its slow paths and its headers on static files. */
+export function boardListen(o: HttpOptions): HttpOptions {
+  return { ...o, largeBodies: [UPLOADS, ...(o.largeBodies ?? [])], slowPaths: [...SLOW, ...(o.slowPaths ?? [])], headers: { ...SECURITY_HEADERS, ...o.headers } };
+}
+
+/** The Board on the kernel's one listener: the API, the owner MCP's OAuth server and OIDC answer what no route took. */
+export function mountBoard(http: Http, d: BoardMountDeps): void {
+  const origin = d.origin ?? http.url;
+  const auth = authRoutes({ ...d, origin: () => origin });
+  http.fallback(serveBoard({ identity: d.identity, ws: d.ws, origin: () => origin, closed: auth.closed }, [...auth.routes, ...(d.routes ?? [])]));
 }

@@ -1,0 +1,383 @@
+import { CallId, CORE_OPS, encode, ERR, HostCall, lineReader, MAX_LINE, opParts, parseJson, Response, WorkerRequest, type Bound } from "@aidenhq/core-sdk";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, rmSync } from "node:fs";
+import { createServer, type Server, type Socket } from "node:net";
+import { join } from "node:path";
+import type { z } from "zod";
+import type { AttemptRef } from "../kinds/index.ts";
+import { SILENT, supervise, type Supervised } from "../proc/index.ts";
+import type { LoadedModule, Registry } from "./registry.ts";
+import { GIB, type Sandbox } from "./sandbox.ts";
+
+type InvokeError = "timeout" | "worker_restarted" | "refused" | "cancelled" | "failed";
+export type InvokeResult = { ok: true; value: unknown } | { error: InvokeError; why: string };
+type InvokeOpts = { ref?: AttemptRef; bound?: Bound; renew?: { everyMs: number; extendMs: number; holds(): boolean }; signal?: AbortSignal };
+
+// The kernel's record of one invoke in flight: every host call acts with these values, never ones the worker names.
+export type LiveCall = {
+  id: CallId;
+  worker: string;
+  gen: number;
+  module: LoadedModule;
+  op: string;
+  deadline: number;
+  ref?: AttemptRef;
+  bound?: Bound;
+  renewable: boolean;
+  // `hook:args`, `hook:result` and `plan:` run before review: they may not call tools.
+  preReview: boolean;
+  ended: boolean;
+  // Undone when the call ends however it ends: open transactions roll back, streams close.
+  cleanup: (() => void)[];
+  // Frames for a stream this call opened go back on its own call.
+  data(frame: unknown): void;
+};
+export type HostFn = {
+  args: z.ZodType;
+  declared(m: LoadedModule): boolean;
+  run(call: LiveCall, args: unknown): Promise<unknown>;
+};
+export type Workers = {
+  invoke(module: string, op: string, input: unknown, deadlineMs: number, o?: InvokeOpts): Promise<InvokeResult>;
+  // The one path a host call takes, from the worker's socket or a test.
+  dispatch(worker: string, msg: HostCall): Promise<{ ok: unknown } | { error: { code: number; message: string } }>;
+  pid(worker: string): number | undefined;
+  token(worker: string): string | undefined;
+  workerOf(module: string): string | undefined;
+  stop(): Promise<void>;
+};
+type WorkersDeps = {
+  registry: Registry;
+  runDir: string;
+  lib: string;
+  sandbox: Sandbox;
+  livenessMs: number;
+  mint(worker: string, gen: number): string;
+  verify(token: string): { worker: string; gen: number } | undefined;
+  hostFns: Map<string, HostFn>;
+  ops: Map<string, z.ZodType>;
+  // Told when a module's calls were in flight in a worker killed for hanging, with how many such kills in 5 minutes.
+  hung(module: string, kills: number): void;
+};
+
+type Worker = {
+  id: string;
+  modules: LoadedModule[];
+  gen: number;
+  sup?: Supervised;
+  server: Server;
+  conn: Socket | undefined;
+  // Frames waiting for the worker to connect, each with the request id it carries.
+  queue: { line: string; rpc?: number }[];
+  // Requests the kernel sent on this connection, by JSON-RPC id.
+  waiting: Map<number, (r: z.infer<typeof Response>) => void>;
+  next: number;
+  // Modules whose calls timed out since this generation started: suspects if the worker is then killed for hanging.
+  stuck: Set<string>;
+};
+
+const HUNG_WINDOW_MS = 5 * 60_000;
+const PRE_REVIEW = new Set(["hook:args", "hook:result"]);
+
+// The op namespaces every worker speaks, plus those later phases register; an op outside them is refused at parse.
+export function opNamespaces(): Map<string, z.ZodType> {
+  return new Map<string, z.ZodType>(Object.entries(CORE_OPS));
+}
+
+export function startWorkers(d: WorkersDeps): Workers {
+  const live = new Map<CallId, LiveCall & { resolve(r: InvokeResult): void; timer?: ReturnType<typeof setTimeout>; renewTimer?: ReturnType<typeof setInterval> }>();
+  const workers = new Map<string, Worker>();
+  const byModule = new Map<string, Worker>();
+  const kills = new Map<string, number[]>();
+  // Signed into every token, so a token from an earlier kernel run never matches a worker of this one.
+  const run = randomUUID();
+  const tokenId = (w: { id: string }) => `${w.id}#${run}`;
+
+  const end = (id: CallId, r: InvokeResult) => {
+    const c = live.get(id);
+    if (!c) return;
+    live.delete(id);
+    c.ended = true;
+    clearTimeout(c.timer);
+    clearInterval(c.renewTimer);
+    for (const f of c.cleanup.splice(0)) {
+      try {
+        f();
+      } catch (err) {
+        console.error(`modhost: cleanup of ${id} failed`, err);
+      }
+    }
+    c.resolve(r);
+  };
+
+  const write = (w: Worker, msg: unknown, rpc?: number) => {
+    const line = encode(msg);
+    if (w.conn && !w.conn.destroyed) w.conn.write(line);
+    else w.queue.push({ line, ...(rpc === undefined ? {} : { rpc }) });
+  };
+  const request = (w: Worker, method: string, params?: unknown, onId?: (id: number) => void): Promise<z.infer<typeof Response>> => {
+    const id = w.next++;
+    onId?.(id);
+    return new Promise((resolve) => {
+      w.waiting.set(id, resolve);
+      write(w, { jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) }, id);
+    });
+  };
+
+  // The four checks, in order: the token (this worker, this generation); the call is live on this worker; the module
+  // is the call's own; the function is declared. A failed check says which, and runs nothing.
+  const check = (w: Worker, msg: HostCall): { call: LiveCall; fn: HostFn } | { refused: string } => {
+    const claims = d.verify(msg.cap);
+    if (!claims || claims.worker !== tokenId(w) || claims.gen !== w.gen) return { refused: "the capability token is not this worker's current one" };
+    const call = live.get(msg.call);
+    if (!call || call.worker !== w.id || call.gen !== w.gen || call.ended || Date.now() >= call.deadline) return { refused: "no live call with that id on this worker" };
+    if (!w.modules.includes(call.module)) return { refused: "the call's module is not in this worker" };
+    const fn = d.hostFns.get(msg.fn);
+    if (!fn || !fn.declared(call.module)) return { refused: `${msg.fn} is not declared by module ${call.module.name}` };
+    return { call, fn };
+  };
+
+  async function dispatch(workerId: string, msg: HostCall): Promise<{ ok: unknown } | { error: { code: number; message: string } }> {
+    const w = workers.get(workerId);
+    if (!w) return { error: { code: ERR.refused, message: "no such worker" } };
+    const v = check(w, msg);
+    if ("refused" in v) return { error: { code: ERR.refused, message: v.refused } };
+    const args = v.fn.args.safeParse(msg.args);
+    if (!args.success) return { error: { code: ERR.refused, message: `bad arguments for ${msg.fn}: ${args.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}` } };
+    try {
+      const out = await v.fn.run(v.call, args.data);
+      // A call that ended while the host function ran gets nothing back.
+      if (v.call.ended) return { error: { code: ERR.cancelled, message: "the call ended" } };
+      return { ok: out === undefined ? null : out };
+    } catch (err) {
+      if (err instanceof HostRefused) return { error: { code: ERR.refused, message: err.message } };
+      return { error: { code: ERR.failed, message: err instanceof Error ? err.message : String(err) } };
+    }
+  }
+
+  const onLine = (w: Worker, conn: Socket, line: string) => {
+    const msg = parseJson(line);
+    const req = WorkerRequest.safeParse(msg);
+    if (req.success) {
+      void dispatch(w.id, req.data.params).then((r) => {
+        if (conn.destroyed || w.conn !== conn) return;
+        const line = encode("ok" in r ? { jsonrpc: "2.0", id: req.data.id, result: r.ok } : { jsonrpc: "2.0", id: req.data.id, error: r.error });
+        // A frame the worker's reader would refuse would drop the whole worker; the one call gets an error instead.
+        conn.write(Buffer.byteLength(line) - 1 <= MAX_LINE ? line : encode({ jsonrpc: "2.0", id: req.data.id, error: { code: ERR.failed, message: "the result is over the protocol's 16 MiB frame limit" } }));
+      });
+      return;
+    }
+    const res = Response.safeParse(msg);
+    if (res.success && typeof res.data.id === "number") {
+      const f = w.waiting.get(res.data.id);
+      w.waiting.delete(res.data.id);
+      f?.(res.data);
+      return;
+    }
+    // A worker that speaks anything else is broken: drop it, and the supervisor restarts it.
+    conn.destroy();
+  };
+
+  const down = (w: Worker, why: string) => {
+    const suspects = new Set<string>(w.stuck);
+    w.stuck.clear();
+    for (const c of [...live.values()]) {
+      if (c.worker !== w.id) continue;
+      suspects.add(c.module.name);
+      end(c.id, { error: "worker_restarted", why: `the worker restarted: ${why}` });
+    }
+    w.waiting.clear();
+    w.conn?.destroy();
+    w.conn = undefined;
+    w.queue = [];
+    if (why !== SILENT) return;
+    const now = Date.now();
+    for (const m of suspects) {
+      const recent = [...(kills.get(m) ?? []), now].filter((t) => now - t < HUNG_WINDOW_MS);
+      kills.set(m, recent);
+      d.hung(m, recent.length);
+    }
+  };
+
+  const spawnWorker = (id: string, modules: LoadedModule[], index: number) => {
+    const sockDir = join(d.runDir, "w", String(index));
+    rmSync(sockDir, { recursive: true, force: true });
+    mkdirSync(sockDir, { recursive: true, mode: 0o700 });
+    const server = createServer();
+    const w: Worker = { id, modules, gen: 0, server, conn: undefined, queue: [], waiting: new Map(), next: 1, stuck: new Set() };
+    server.on("connection", (conn) => {
+      // Exactly one connection per generation: the worker just started.
+      if (w.conn) {
+        conn.destroy();
+        return;
+      }
+      w.conn = conn;
+      conn.on("data", lineReader((line) => onLine(w, conn, line), () => conn.destroy()));
+      conn.on("close", () => {
+        if (w.conn === conn) w.conn = undefined;
+      });
+      conn.on("error", () => conn.destroy());
+      for (const q of w.queue.splice(0)) conn.write(q.line);
+    });
+    server.listen(join(sockDir, "w.sock"));
+    const memoryBytes = id === "official" ? 2 * GIB : GIB;
+    const bun = { from: process.execPath, to: "/bun" };
+    const libDir = { from: d.lib, to: "/lib-aidenhq" };
+    const sock = { from: sockDir, to: "/s" };
+    const files = modules.map((m, i) => ({ from: m.bundle ?? "", to: `/m/${i}.js` }));
+    const at = d.sandbox.at;
+    const run = () =>
+      d.sandbox.spawnArgs({
+        env: {
+          AIDENHQ_SOCKET: `${at(sock)}/w.sock`,
+          AIDENHQ_CAP: d.mint(tokenId(w), w.gen),
+          AIDENHQ_MODULES: JSON.stringify(modules.map((m, i) => ({ name: m.name, file: at(files[i] ?? bun) }))),
+        },
+        argv: [at(bun), `${at(libDir)}/main.js`],
+        ro: [bun, libDir, ...files],
+        rw: [sock],
+        memoryBytes,
+      });
+    let current = run();
+    w.sup = supervise({
+      name: `modules-${id}`,
+      argv: () => {
+        current = run();
+        return current.argv;
+      },
+      env: () => current.env,
+      cwd: d.runDir,
+      livenessMs: d.livenessMs,
+      // A first restart is quick (in-flight callers already got their answer); repeated crashes back off.
+      backoff: { firstMs: 250, maxMs: 30_000 },
+      ipc: "socket",
+    });
+    w.sup.on("down", (why) => {
+      down(w, why);
+      w.gen++;
+    });
+    workers.set(id, w);
+    for (const m of modules) byModule.set(m.name, w);
+  };
+
+  const withCode = [...d.registry.modules.values()].filter((m) => m.bundle);
+  const trusted = withCode.filter((m) => m.tier !== "third-party");
+  if (trusted.length) spawnWorker("official", trusted, 0);
+  withCode.filter((m) => m.tier === "third-party").forEach((m, i) => spawnWorker(`tp:${m.name}`, [m], i + 1));
+
+  // Liveness: a ping from the kernel each half interval; an answer marks the worker alive, silence gets it killed.
+  const pinger = setInterval(() => {
+    for (const w of workers.values()) {
+      if (!w.conn) continue;
+      void request(w, "ping").then((r) => {
+        if ("result" in r && r.result === "pong") w.sup?.alive();
+      });
+    }
+  }, Math.max(50, Math.floor(d.livenessMs / 2)));
+
+  const parseOp = (m: LoadedModule, op: string): string | undefined => {
+    const p = opParts(op);
+    if (!p) return `bad op ${op}`;
+    const schema = d.ops.get(p.ns);
+    if (!schema || !schema.safeParse(p.rest).success) return `op ${op} is outside every registered namespace`;
+    if (p.ns === "tool" || p.ns === "plan") {
+      const conn = p.rest.slice(0, p.rest.indexOf("."));
+      if (!m.manifest.connections?.[conn]) return `connection ${conn} is not module ${m.name}'s`;
+    }
+    return undefined;
+  };
+
+  return {
+    invoke(module, op, input, deadlineMs, o = {}) {
+      const m = d.registry.modules.get(module);
+      const w = byModule.get(module);
+      if (!m || !w) return Promise.resolve({ error: "refused", why: `module ${module} has no running code` });
+      const bad = parseOp(m, op);
+      if (bad) return Promise.resolve({ error: "refused", why: bad });
+      if (o.bound && !m.manifest.connections?.[o.bound.connection]) return Promise.resolve({ error: "refused", why: `connection ${o.bound.connection} is not module ${module}'s` });
+      // A caller that has already ended never starts a call: no frame is sent and no timer is left behind.
+      if (o.signal?.aborted) return Promise.resolve({ error: "cancelled", why: "its caller ended" });
+      const id = CallId.parse(randomUUID());
+      const deadline = Date.now() + deadlineMs;
+      return new Promise<InvokeResult>((resolve) => {
+        const c: LiveCall & { resolve(r: InvokeResult): void; timer?: ReturnType<typeof setTimeout>; renewTimer?: ReturnType<typeof setInterval> } = {
+          id,
+          worker: w.id,
+          gen: w.gen,
+          module: m,
+          op,
+          deadline,
+          ...(o.ref ? { ref: o.ref } : {}),
+          ...(o.bound ? { bound: o.bound } : {}),
+          renewable: Boolean(o.renew),
+          preReview: PRE_REVIEW.has(op) || op.startsWith("plan:"),
+          ended: false,
+          cleanup: [],
+          data: (frame) => write(w, { jsonrpc: "2.0", method: "data", params: { call: id, frame } }),
+          resolve,
+        };
+        live.set(id, c);
+        const arm = () => {
+          clearTimeout(c.timer);
+          c.timer = setTimeout(() => {
+            write(w, { jsonrpc: "2.0", method: "cancel", params: { call: id } });
+            if (w.gen === c.gen) w.stuck.add(m.name);
+            end(id, { error: "timeout", why: "no answer before the call's deadline" });
+          }, Math.max(0, c.deadline - Date.now()));
+        };
+        arm();
+        if (o.signal) {
+          const cancel = () => {
+            write(w, { jsonrpc: "2.0", method: "cancel", params: { call: id } });
+            end(id, { error: "cancelled", why: "its caller ended" });
+          };
+          o.signal.addEventListener("abort", cancel, { once: true });
+        }
+        if (o.renew) {
+          const r = o.renew;
+          c.renewTimer = setInterval(() => {
+            if (c.ended) return;
+            if (!r.holds()) {
+              write(w, { jsonrpc: "2.0", method: "cancel", params: { call: id } });
+              end(id, { error: "cancelled", why: "its holder let it go" });
+              return;
+            }
+            c.deadline = Date.now() + r.extendMs;
+            write(w, { jsonrpc: "2.0", method: "renew", params: { call: id, deadline: c.deadline } });
+            arm();
+          }, r.everyMs);
+        }
+        const params = { call: id, deadline, module, op, input, ...(o.ref ? { ref: o.ref } : {}), ...(o.bound ? { bound: o.bound } : {}) };
+        // An invoke that ends unanswered drops its pending request, and its frame if it never left the queue.
+        const forget = (rpc: number) =>
+          c.cleanup.push(() => {
+            w.waiting.delete(rpc);
+            w.queue = w.queue.filter((q) => q.rpc !== rpc);
+          });
+        void request(w, "invoke", params, forget).then((res) => {
+          if ("result" in res) end(id, { ok: true, value: res.result });
+          else end(id, { error: res.error.code === ERR.method || res.error.code === ERR.refused ? "refused" : res.error.code === ERR.cancelled ? "cancelled" : "failed", why: res.error.message });
+        });
+      });
+    },
+    dispatch,
+    pid: (worker) => workers.get(worker)?.sup?.pid(),
+    token: (worker) => {
+      const w = workers.get(worker);
+      return w ? d.mint(tokenId(w), w.gen) : undefined;
+    },
+    workerOf: (module) => byModule.get(module)?.id,
+    async stop() {
+      clearInterval(pinger);
+      for (const c of [...live.values()]) end(c.id, { error: "worker_restarted", why: "the module host stopped" });
+      await Promise.all([...workers.values()].map(async (w) => {
+        await w.sup?.stop();
+        w.conn?.destroy();
+        await new Promise<void>((r) => w.server.close(() => r()));
+      }));
+    },
+  };
+}
+
+// Thrown by a host function to refuse (a rule, not a fault): the worker gets `refused` with the reason.
+export class HostRefused extends Error {}

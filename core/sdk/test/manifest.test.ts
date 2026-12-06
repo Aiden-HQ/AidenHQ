@@ -37,6 +37,30 @@ describe("manifest", () => {
     expect(inherited.join("\n")).toContain("add sends.toString");
   });
 
+  test("a source names its own connection and that connection's read tools", () => {
+    expect(errorsOf(base({ sources: { demo: { connection: "demo", reads: ["list"] } } }))).toEqual([]);
+    expect(errorsOf(base({ sources: { demo: { connection: "other" } } })).join("\n")).toContain("names connection other, which this module does not declare");
+    expect(errorsOf(base({ sources: { demo: { connection: "demo", reads: ["post"] } } })).join("\n")).toContain("post is not a read tool");
+    expect(errorsOf(base({ sources: { "bad-name": { connection: "demo" } } })).join("\n")).toContain("src_<name> schema");
+  });
+
+  test("an unfinished port step is refused naming the key and the fix", () => {
+    const raw = base({ settings: { s: { writers: ["TODO(port): name the write tool that saves s"] } }, worker: { entry: "TODO(port): write src/worker.ts" } });
+    expect(errorsOf(raw)).toEqual([
+      "settings.s.writers.0: unfinished port step: name the write tool that saves s",
+      "worker.entry: unfinished port step: write src/worker.ts",
+    ]);
+  });
+
+  test("shared YAML aliases are scanned once", () => {
+    let shared: unknown = "TODO(port): finish me";
+    for (let i = 0; i < 40; i++) shared = [shared, shared];
+    const started = performance.now();
+    // The innermost list holds the marker twice; the 2^40 paths above it are one shared list, walked once.
+    expect(errorsOf(base({ prompts: shared }))).toHaveLength(2);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   test("third-party may not attest", () => {
     const raw = base({ connections: { demo: conn({ attests: true }) } });
     expect(errorsOf(raw, "official")).toEqual([]);
@@ -117,16 +141,15 @@ describe("manifest", () => {
   });
 
   test("toolsOf lists every tool with its access and review", () => {
-    const r = parseManifest(base({ connections: { demo: conn({ tools: { read: ["list"], write: ["post", "forward"], destructive: ["wipe"], named: ["list"], review: { wipe: "${settings.r}" } }, sends: { post: { signs: "text" }, forward: { refuse: "forwards send someone else's words unsigned" }, wipe: { none: "no outward words here" } } }) } }), "official");
+    const r = parseManifest(base({ connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: ["wipe"], named: ["list"], review: { wipe: "${settings.r}" } }, sends: { post: { signs: "text" }, wipe: { none: "no outward words here" } } }) } }), "official");
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     const demo = r.manifest.connections?.demo;
     if (!demo) throw new Error("no demo connection");
     expect(toolsOf(demo)).toEqual([
-      { tool: "list", access: "read", signs: null, send: null, review: "ai", named: true },
-      { tool: "post", access: "write", signs: "text", send: { signs: "text" }, review: "ai", named: false },
-      { tool: "forward", access: "write", signs: null, send: { refuse: "forwards send someone else's words unsigned" }, review: "ai", named: false },
-      { tool: "wipe", access: "destructive", signs: null, send: { none: "no outward words here" }, review: "${settings.r}", named: false },
+      { tool: "list", access: "read", signs: null, review: "ai", named: true },
+      { tool: "post", access: "write", signs: "text", review: "ai", named: false },
+      { tool: "wipe", access: "destructive", signs: null, review: "${settings.r}", named: false },
     ]);
   });
 });

@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
+import { boardHttp } from "../board-http.ts";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import type { z } from "zod";
-import { allowedKeysOf, boardHttp, NO_SIGNIN, pageRoutes, type InvokeResult, type PageDecl, type PagesPort, type SecretsPort } from "../../src/board/index.ts";
+import { allowedKeysOf, pageRoutes, type InvokeResult, type PageDecl, type PagesPort, type SecretsPort } from "../../src/board/index.ts";
 import type { Refusal } from "../../src/kinds/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { moduleFacts, settingsWorld } from "../settings-fixture.ts";
@@ -92,12 +93,11 @@ async function setup(o: { frameMs?: number } = {}) {
     settingOf: (ws, k) => x.core.view.get(ws, k),
     login: (tx, ws) => x.core.settings.login(tx, ws),
     secret: (n) => `${n}-test-secret-0123456789abcdef0123456789`,
-    signin: NO_SIGNIN,
     routes,
     listen: { port: 0, hostname: "127.0.0.1" },
   });
   cleanups.push(() => http.stop());
-  const base = http.url.origin;
+  const base = http.url;
   const at = (path: string, init: RequestInit = {}) => fetch(`${base}${path}`, { redirect: "manual", ...init });
   const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
   const signed = await at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp }) });

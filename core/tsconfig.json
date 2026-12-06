@@ -11,7 +11,19 @@
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
     "skipLibCheck": true,
-    "types": ["bun"]
+    "types": [
+      "bun"
+    ]
   },
-  "include": ["src", "test", "sdk/src", "sdk/test"]
+  "include": [
+    "src",
+    "bin",
+    "test",
+    "sdk/src",
+    "sdk/test",
+    "scripts"
+  ],
+  "exclude": [
+    "test/fixtures/modules/broken"
+  ]
 }

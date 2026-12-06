@@ -58,3 +58,9 @@ alter table core.schedules
   add column if not exists model text;
 
 grant select, insert, update, delete on core.settings, core.subject_revs, core.revisions, core.revision_changes to aidenhq_app;
+
+-- A module's on/off switch and its pin (the `module` subject's home). 3a's table records the loaded tree; settings
+-- records whether the owner enabled it and which marketplace or local source it came from.
+alter table core.modules
+  add column if not exists enabled boolean not null default false,
+  add column if not exists source jsonb;

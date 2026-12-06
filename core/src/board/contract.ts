@@ -22,9 +22,6 @@ export const BackupCodes = z.object({ codes: z.array(z.string()) });
 export const DeviceDecision = z.object({ digest: z.string(), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional() });
 export const Decided = z.object({ id: z.string(), state: z.enum(["approved", "rejected"]) });
 export const ConsentInput = z.object({ accept: z.boolean(), oauth_query: z.string() });
-export const SigninStartInput = z.object({ account: z.string().optional(), returnTo: z.string().default("/") });
-export const SigninStarted = z.union([z.object({ url: z.string() }), z.object({ device: z.object({ code: z.string(), verifyUrl: z.string() }) }), z.object({ qr: z.string() })]);
-export const SigninStatus = z.object({ status: z.string(), problem: z.string().nullable().optional() });
 
 // --- Tasks: fields, search (Task 5) and the board (Task 7) ---
 

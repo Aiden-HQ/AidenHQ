@@ -21,8 +21,6 @@ export type Gate = {
   ws: WorkspaceId;
   // The board's own origin: the one Origin a cookie mutation may come from, and the base of a bearer's resource.
   origin(): string;
-  // Routes whose paths are known only per request (the OIDC callback, declared sign-in callbacks), tried after the table.
-  late?(ws: WorkspaceId): AnyRoute[] | Promise<AnyRoute[]>;
   // A refusal for a request before any route runs (`login: oidc` closes the password doors).
   closed?(method: string, path: string, ws: WorkspaceId): (Refusal & { status: number }) | undefined;
 };
@@ -129,7 +127,7 @@ export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Pr
     const url = new URL(req.url);
     const shut = gate.closed?.(req.method, url.pathname, gate.ws);
     if (shut) return refused(shut.status, shut);
-    const hit = match(routes, req.method, url.pathname) ?? match((await gate.late?.(gate.ws)) ?? [], req.method, url.pathname);
+    const hit = match(routes, req.method, url.pathname);
     if (!hit) return json(404, { code: "not_found", why: "no such route" });
     const w = await who(req, hit, origin);
     if (w instanceof Response) return w;

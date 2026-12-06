@@ -1,13 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
+import { boardHttp } from "../board-http.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { allowInsecureRequests } from "openid-client";
-import { authRoutes, boardHttp, DEVICE_HEADER, NO_SIGNIN, sseRoutes, startHub, type AnyRoute, type RawRoute } from "../../src/board/index.ts";
+import { authRoutes, DEVICE_HEADER, sseRoutes, startHub, type AnyRoute, type RawRoute } from "../../src/board/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeIssuer } from "../fakes/oidc-issuer.ts";
-import { fakeSignin } from "../fakes/signin.ts";
 
 const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
 const CLIENT = { clientId: "aidenhq", clientSecret: "issuer-client-secret" };
@@ -32,10 +32,7 @@ async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?:
   const enrolled = await w.core.identity.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
   const settings = new Map<string, unknown>();
-  const signin = fakeSignin([
-    { id: "google", callbackPath: "/google/callback" },
-    { id: "glean", callbackPath: "/callback" },
-  ]);
+
   const extra: AnyRoute[] = [mcp, ...(o.routes ?? [])];
   if (o.sse) {
     const hub = startHub(w.core.store, { pingMs: o.sse.pingMs });
@@ -50,14 +47,13 @@ async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?:
     settingOf: (ws, k) => (settings.has(k) ? settings.get(k) : w.core.view.get(ws, k)),
     login: (tx, ws) => w.core.settings.login(tx, ws),
     secret: vault,
-    signin,
     routes: extra,
     oidcExecute: [allowInsecureRequests],
     listen: { port: 0, hostname: "127.0.0.1", ...((o.sse?.idleTimeout ?? o.idleTimeout) ? { idleTimeout: o.sse?.idleTimeout ?? o.idleTimeout } : {}) },
     ...(o.origin ? { origin: o.origin } : {}),
   });
   cleanups.push(() => http.stop());
-  const base = http.url.origin;
+  const base = http.url;
   const at = (path: string, init: RequestInit = {}) => fetch(`${base}${path}`, { redirect: "manual", ...init });
   const totp = () => createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
   const signIn = async (): Promise<string> => {
@@ -111,7 +107,7 @@ const callMcp = (b: Board, token: string) => b.at("/mcp", { method: "POST", head
 
 test("no session, no data", async () => {
   const b = await setup();
-  const { routes } = authRoutes({ store: b.w.core.store, identity: b.w.core.identity, writes: b.w.core.writes, ws: b.w.ws, origin: () => b.base, settingOf: () => undefined, login: (tx, ws) => b.w.core.settings.login(tx, ws), secret: vault, signin: NO_SIGNIN });
+  const { routes } = authRoutes({ store: b.w.core.store, identity: b.w.core.identity, writes: b.w.core.writes, ws: b.w.ws, origin: () => b.base, settingOf: () => undefined, login: (tx, ws) => b.w.core.settings.login(tx, ws), secret: vault });
   for (const r of [...routes, ...b.extra].filter((x) => x.auth !== "none")) {
     const res = await b.at(r.path.replace(/:\w+/g, "x"), { method: r.method, headers: { "content-type": "application/json", origin: b.base }, ...(r.method === "GET" ? {} : { body: "{}" }) });
     expect([r.method, r.path, res.status]).toEqual([r.method, r.path, 401]);
@@ -222,28 +218,6 @@ test("a native MCP client authorizes and calls a tool", async () => {
   expect(clients).toHaveLength(1);
   expect((await b.post(`/api/mcp-clients/${clients[0].id}`, cookie, {}, "DELETE")).status).toBe(200);
   expect((await callMcp(b, token)).status).toBe(401);
-});
-
-test("a sign-in callback works without a session or Origin", async () => {
-  const b = await setup();
-  const cookie = await b.signIn();
-  const started = await (await b.post("/c/google/auth/start", cookie, { returnTo: "/#/connections" })).json();
-  const state = new URL(started.url).searchParams.get("state") ?? "";
-  const back = await b.at(`/google/callback?state=${state}&code=abc`);
-  expect(back.status).toBe(302);
-  expect(await (await b.at("/c/google/auth/status", { headers: { cookie } })).json()).toEqual({ status: "connected" });
-  expect((await b.at(`/google/callback?state=${state}&code=abc`)).status).toBe(400);
-});
-
-test("a declared callback_path routes", async () => {
-  const b = await setup();
-  const cookie = await b.signIn();
-  const started = await (await b.post("/c/glean/auth/start", cookie, { returnTo: "/" })).json();
-  const back = await b.at(`/callback?state=${new URL(started.url).searchParams.get("state")}`);
-  expect(back.status).toBe(302);
-  expect(await (await b.at("/c/glean/auth/status", { headers: { cookie } })).json()).toEqual({ status: "connected" });
-  // Routed from the declaration, never from the name.
-  expect((await b.at("/glean/callback?state=x")).status).toBe(404);
 });
 
 test("oidc login closes the password doors", async () => {

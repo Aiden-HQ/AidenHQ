@@ -4,7 +4,9 @@ import { z } from "zod";
 import { refuse, UserId, WorkspaceId, type AttemptId, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { cookiesOf, makeAuth, makeOauth, type Oauth } from "./auth.ts";
-import { agentTokens, type AgentTokenClaims } from "./tokens.ts";
+import { agentTokens, capTokens, type AgentTokenClaims, type CapClaims } from "./tokens.ts";
+
+export { capTokens };
 
 export type Session = { user: UserId; workspace: WorkspaceId; role: "owner" | "member" };
 export type Identity = ReturnType<typeof createIdentity>;
@@ -32,6 +34,7 @@ const bad = (): Refusal => refuse("invalid_credentials", "the email, password or
 export function createIdentity(store: Store, secret: (name: string) => string) {
   const auth = makeAuth(store.pool, secret("auth_secret"));
   const tokens = agentTokens(secret("agent_token_key"));
+  const caps = capTokens(secret("agent_token_key"));
 
   const userRow = async (id: UserId) => {
     const { rows } = await store.pool.query(
@@ -310,6 +313,8 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
 
     mintAgentToken: (attempt: AttemptId, fence: number): string => tokens.mint(attempt, fence),
     verifyAgentToken: (tx: Tx, token: string): Promise<AgentTokenClaims | undefined> => tokens.verify(tx, token),
+    mintCapToken: (worker: string, gen: number): string => caps.mint(worker, gen),
+    verifyCapToken: (token: string): CapClaims | undefined => caps.verify(token),
   };
 }
 export { cookieValue, createOidc, type Oidc, type OidcRefusal, type OidcSettings } from "./oidc.ts";

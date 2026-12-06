@@ -20,6 +20,9 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0011](0011-core-store-and-identity.md) The core's store, its non-bypass role and identity on Better Auth
 - [0012](0012-durable-engine.md) Absurd 0.5.1 is the durable engine, behind one step contract
 - [0013](0013-policy-and-write-record.md) One policy check and the ported write record
+- [0014](0014-module-host-and-sandbox.md) The module host, its workers as kernel children, and the bwrap sandbox
 - [0015](0015-model-providers-and-context.md) Model providers behind one interface, and a context persisted per work item
-- [0016](0016-settings-authority-and-autonomy.md) Settings authority and autonomy ride the write record
-- [0017](0017-board-on-the-kernel.md) The Board on the kernel: one origin, one session class, one live stream
+- [0016](0016-agent-loop.md) One owned loop for agents and owner chat
+- [0017](0017-sources-runner.md) One kernel-owned source runner, one transaction per page
+- [0018](0018-settings-authority-and-autonomy.md) Settings authority and autonomy ride the write record
+- [0019](0019-board-on-the-kernel.md) The Board on the kernel: one origin, one session class, one live stream

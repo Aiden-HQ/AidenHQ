@@ -12,7 +12,7 @@ const BATCH = 100;
 // and advances its checkpoint in the same transaction.
 export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: number } = {}) {
   const pass = async () => {
-    const subs = await store.pool.query("select workspace_id, id, agent_id, task_id, kinds, sources, position from core.subscriptions where task_id is not null");
+    const subs = await store.pool.query("select workspace_id, id, agent_id, task_id, kinds, sources, position from core.subscriptions where task_id is not null and owner_kind = 'agent'");
     for (const s of subs.rows.map((r) => Sub.parse(r))) {
       await store.tx(async (tx) => {
         const w: W = { ...deps, tx, ws: s.workspace_id };
