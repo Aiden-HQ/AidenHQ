@@ -1,0 +1,100 @@
+import { z } from "zod";
+import { AgentId, type TaskId } from "../src/kinds/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type SkillIndex, type StreamBus } from "../src/loop/index.ts";
+import { createModels, createOpenRouter, OPENROUTER_PICKS } from "../src/models/index.ts";
+import type { Executor, ReviewHook, ToolPorts, ToolResult } from "../src/writes/index.ts";
+import { answer, fakeServer, fnCall, type Reply } from "./fake-openrouter.ts";
+import { world, type World } from "./fixture.ts";
+
+const CommentRow = z.object({ body: z.string(), kind: z.string(), author: z.looseObject({ kind: z.string() }) });
+
+// A running core whose agents run on the real loop, against a scripted OpenRouter.
+export type LoopWorld = World & {
+  or: ReturnType<typeof fakeServer>;
+  /** Scripts the model's answers to one agent's calls, ahead of the shared script. */
+  replyAs(agent: AgentId, ...r: Reply[]): void;
+  stream: StreamBus;
+  /** Inserts a tool row and grants it to the agent. */
+  tool(agent: AgentId, connection: string, tool: string, o?: { access?: "read" | "write" | "destructive"; fenced?: boolean; schema?: Record<string, unknown> }): Promise<void>;
+  comments(task: TaskId): Promise<{ body: string; kind: string; author: { kind: string } }[]>;
+  /** The request bodies the fake received, as sent. */
+  bodies(): Record<string, unknown>[];
+};
+
+export async function loopWorld(
+  o: {
+    reads?: (c: { connection: string; tool: string; args: unknown }) => ToolResult;
+    executor?: Executor;
+    review?: ReviewHook;
+    attempts?: number;
+    leaseSeconds?: number;
+    heartbeatMs?: number;
+    ackAfterMs?: number;
+    pauseMs?: number;
+    maxModelCalls?: number;
+    skills?: SkillIndex;
+  } = {},
+): Promise<LoopWorld> {
+  const scripts = new Map<string, Reply[]>();
+  const or = fakeServer({
+    route: (h) => scripts.get((h.get("x-session-id") ?? "").replace(/^aidenhq:/, ""))?.shift(),
+    models: { data: Object.values(OPENROUTER_PICKS).map((p) => ({ id: p.model, pricing: { prompt: "1e-7", completion: "2e-7" }, context_length: 200_000, top_provider: { max_completion_tokens: 8_000 } })) },
+  });
+  const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "k" }, upstream: or.url })], active: () => undefined, log: () => undefined });
+  await models.refresh();
+  const held: { w?: World } = {};
+  const now = () => new Date(Date.now() + (held.w?.clock.offsetMs ?? 0));
+  const loop = createLoop({
+    models,
+    prompts: loadPrompts(PROMPTS_DIR),
+    skills: () => o.skills ?? new Map(),
+    facts: () => ({ ownerName: "Owner", timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
+    modules: () => [],
+    attests: (c) => c === "attesting",
+    now,
+    log: () => undefined,
+    heartbeatMs: o.heartbeatMs ?? 5_000,
+    ...(o.ackAfterMs ? { ackAfterMs: o.ackAfterMs } : {}),
+    ...(o.pauseMs ? { pauseMs: o.pauseMs } : {}),
+    ...(o.maxModelCalls ? { maxModelCalls: o.maxModelCalls } : {}),
+  });
+  const tools: ToolPorts = {
+    prepare: async (_ref, c) => ({ args: c.args }),
+    read: async (_ref, c) => (o.reads ? o.reads(c) : { kind: "ok", result: `read ${c.connection}.${c.tool}` }),
+  };
+  const w = await world({
+    loop: (x) => loop.build(x),
+    tools,
+    ...(o.executor ? { executor: o.executor } : {}),
+    ...(o.review ? { review: o.review } : {}),
+    ...(o.attempts ? { attempts: o.attempts } : {}),
+    ...(o.leaseSeconds ? { leaseSeconds: o.leaseSeconds } : {}),
+  });
+  held.w = w;
+  const close = w.close;
+  return Object.assign(w, {
+    or,
+    replyAs: (agent: AgentId, ...r: Reply[]) => void scripts.set(agent, [...(scripts.get(agent) ?? []), ...r]),
+    stream: loop.stream,
+    async tool(agent: AgentId, connection: string, tool: string, t: { access?: "read" | "write" | "destructive"; fenced?: boolean; schema?: Record<string, unknown> } = {}) {
+      await w.q(
+        `insert into core.tools (workspace_id, connection, tool, access, description, input_schema, fenced) values ($1, $2, $3, $4, $5, $6, $7)
+         on conflict do nothing`,
+        [w.ws, connection, tool, t.access ?? "read", `${connection} ${tool}`, t.schema ?? { type: "object", properties: { q: { type: "string" } } }, t.fenced ?? true],
+      );
+      await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, agent, connection, tool]);
+    },
+    comments: async (task: TaskId) => z.array(CommentRow).parse(await w.q("select body, kind, author from core.comments where task_id = $1 order by at, id", [task])),
+    bodies: () => or.requests.filter((r) => r.path === "/responses").map((r) => r.body),
+    async close() {
+      models.close();
+      await close();
+      await or.stop();
+    },
+  });
+}
+
+export { answer, fnCall };
+/** A turn that calls tools: the given output items, streamed as done. */
+export const calls = (...items: Record<string, unknown>[]) => answer("", { items });
+export const inputOf = (body: Record<string, unknown> | undefined): Record<string, unknown>[] => (Array.isArray(body?.["input"]) ? body["input"] : []);

@@ -12,6 +12,7 @@ export type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   // A third of the engine's lease: long model and tool calls heartbeat at this pace.
   heartbeatMs: number;
   ackAfterMs?: number;
+  pauseMs?: number;
   maxModelCalls?: number;
   stream?: StreamBus;
 };

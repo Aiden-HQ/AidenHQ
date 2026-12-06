@@ -1,0 +1,210 @@
+import { afterEach, expect, test } from "bun:test";
+import { TaskId } from "../../src/kinds/index.ts";
+import { assign, retry } from "../../src/work/index.ts";
+import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { until } from "../until.ts";
+
+// The owned loop on phase 1's attempt, against a scripted OpenRouter: steps, strict output, tools, final, recovery.
+
+let w: LoopWorld | undefined;
+afterEach(async () => {
+  await w?.close();
+  w = undefined;
+});
+
+const spend = async (l: LoopWorld) => (await l.q("select status from core.spend where workspace_id = $1 order by at", [l.ws])).map((r) => String(r.status));
+const runOf = async (l: LoopWorld, task: TaskId) => String((await l.attempts(task))[0]?.id);
+const childOf = async (l: LoopWorld, parent: TaskId) => TaskId.parse((await l.q("select id from core.tasks where parent_id = $1", [parent]))[0]?.id);
+const reasoning = { type: "reasoning", id: "rs_1", encrypted_content: "ENC", summary: [] };
+
+test("wake → loop → reply", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("researcher");
+  await w.tool(agent, "slack", "read");
+  w.or.reply({ events: calls(fnCall("c1", "slack__read", '{"q":"x"}')) }, { events: answer("Here is what I found.") });
+  const task = await w.task(agent);
+  await w.settled(task);
+  expect(await w.steps(await runOf(w, task))).toEqual(["admitted", "inputs", "context", "m1", "t1.0", "m2", "finish"]);
+  const said = await w.comments(task);
+  expect(said.map((c) => c.body)).toEqual(["Here is what I found."]);
+  expect(said[0]?.author.kind).toBe("agent");
+  expect(await spend(w)).toEqual(["settled", "settled"]);
+});
+
+test("tool round keeps the model's own output", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  await w.tool(agent, "slack", "read");
+  w.or.reply({ events: calls(reasoning, fnCall("c1", "slack__read", "{}"), fnCall("c2", "slack__read", '{"q":"y"}')) }, { events: answer("done") });
+  await w.settled(await w.task(agent));
+  const tail = inputOf(w.bodies()[1]).slice(-5);
+  expect(tail.map((i) => i["type"])).toEqual(["reasoning", "function_call", "function_call", "function_call_output", "function_call_output"]);
+  expect(tail[0]?.["encrypted_content"]).toBe("ENC");
+  expect(tail.slice(3).map((i) => i["call_id"])).toEqual(["c1", "c2"]);
+});
+
+test("mixed batch answers every call", async () => {
+  let ran = 0;
+  w = await loopWorld({ reads: () => (ran++, { kind: "ok", result: "fine" }) });
+  const agent = await w.agent("a");
+  await w.tool(agent, "slack", "read");
+  w.or.reply({ events: calls(fnCall("c1", "slack__read", '{"q":"ok"}'), fnCall("c2", "slack__read", "{not json")) }, { events: answer("done") });
+  await w.settled(await w.task(agent));
+  expect(ran).toBe(1);
+  const outs = inputOf(w.bodies()[1]).filter((i) => i["type"] === "function_call_output");
+  expect(outs.map((i) => i["call_id"])).toEqual(["c1", "c2"]);
+  expect(String(outs[1]?.["output"])).toStartWith("error: bad_json");
+});
+
+test("incomplete turn runs no tools", async () => {
+  let ran = 0;
+  w = await loopWorld({ reads: () => (ran++, { kind: "ok", result: "x" }) });
+  const agent = await w.agent("a");
+  await w.tool(agent, "slack", "read");
+  const cut = [
+    { type: "response.output_item.done", item: fnCall("c1", "slack__read", "{}") },
+    { type: "response.incomplete", response: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, usage: { input_tokens: 10, output_tokens: 5 } } },
+  ];
+  w.or.reply({ events: cut }, { events: answer("short answer") });
+  const task = await w.task(agent);
+  await w.settled(task);
+  expect(ran).toBe(0);
+  expect(await w.steps(await runOf(w, task))).toContain("fix1");
+  const second = inputOf(w.bodies()[1]);
+  expect(second.some((i) => i["type"] === "function_call")).toBe(false);
+  expect(String(second.at(-1)?.["content"])).toContain("cut off (max_output_tokens)");
+});
+
+test("NO_REPLY posts nothing", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  w.or.reply({ events: answer("NO_REPLY") });
+  const task = await w.task(agent);
+  await w.settled(task);
+  expect(await w.comments(task)).toEqual([]);
+  expect((await w.attempts(task))[0]?.state).toBe("done");
+});
+
+test("malformed output is corrected or fails visibly with a settled receipt", async () => {
+  let ran = 0;
+  w = await loopWorld({ reads: () => (ran++, { kind: "ok", result: "x" }) });
+  const agent = await w.agent("a");
+  await w.tool(agent, "slack", "read");
+  // (a) bad JSON, then valid.
+  w.or.reply({ events: calls(fnCall("c1", "slack__read", '{"q":')) }, { events: calls(fnCall("c2", "slack__read", '{"q":"x"}')) }, { events: answer("ok") });
+  const a = await w.task(agent, { title: "a" });
+  await w.settled(a);
+  expect(ran).toBe(1);
+  expect(String(inputOf(w.bodies()[1]).find((i) => i["type"] === "function_call_output")?.["output"])).toStartWith("error: bad_json");
+
+  // (b) markup in the final, then a clean final.
+  w.or.reply({ events: answer('<tool_call>{"name":"slack__read"}</tool_call>') }, { events: answer("The clean answer.") });
+  const b = await w.task(agent, { title: "b" });
+  await w.settled(b);
+  expect(await w.steps(await runOf(w, b))).toContain("fix1");
+  expect((await w.comments(b)).map((c) => c.body)).toEqual(["The clean answer."]);
+
+  // (c) three malformed turns in a row.
+  const before = (await spend(w)).length;
+  w.or.reply({ events: answer("") }, { events: answer("") }, { events: answer("") });
+  const c = await w.task(agent, { title: "c" });
+  await until("the attempt fails", async () => (await w?.attempts(c))?.[0]?.state === "failed");
+  expect((await w.attempts(c))[0]?.why).toBe("malformed_output");
+  const after = await spend(w);
+  expect(after.length - before).toBe(3);
+  expect(after.every((s) => s === "settled")).toBe(true);
+});
+
+test("unknown tool name is refused, not run", async () => {
+  let ran = 0;
+  w = await loopWorld({ reads: () => (ran++, { kind: "ok", result: "x" }) });
+  const agent = await w.agent("a");
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'slack', 'secret', 'read')", [w.ws]);
+  w.or.reply({ events: calls(fnCall("c1", "slack__secret", "{}")) }, { events: answer("ok") });
+  await w.settled(await w.task(agent));
+  expect(ran).toBe(0);
+  expect(String(inputOf(w.bodies()[1]).find((i) => i["type"] === "function_call_output")?.["output"])).toStartWith("error: unknown_tool");
+});
+
+test("quota pauses and resumes the same attempt", async () => {
+  w = await loopWorld({ pauseMs: 300 });
+  const agent = await w.agent("a");
+  const quota = { status: 402, body: JSON.stringify({ error: { message: "Insufficient credits" } }) };
+  w.or.reply(quota, { events: answer("back") });
+  const task = await w.task(agent, { title: "one" });
+  await w.settled(task);
+  const run = await runOf(w, task);
+  expect((await w.attempts(task)).length).toBe(1);
+  expect(await w.steps(run)).toContain("sleep:pause:m1:1");
+  expect((await w.comments(task)).map((c) => c.body)).toEqual(["back"]);
+  expect((await w.events("notice.owner")).length).toBe(1);
+  // A second plan limit within the hour tells the owner nothing new.
+  w.or.reply(quota, { events: answer("again") });
+  const two = await w.task(agent, { title: "two" });
+  await w.settled(two);
+  expect((await w.events("notice.owner")).length).toBe(1);
+});
+
+test("child done reaches the requester", async () => {
+  w = await loopWorld();
+  const aiden = await w.agent("aiden");
+  const b = await w.agent("b");
+  w.replyAs(aiden, { events: calls(fnCall("c1", "core__task_create", JSON.stringify({ title: "look it up", assignee: { agent: "b" } }))) }, { events: answer("Filed it.") }, { events: answer("B says 42.") });
+  w.replyAs(b, { events: answer("The answer is 42.") });
+  const mine = await w.task(aiden, { title: "standing" });
+  await w.settled(mine);
+  const child = await childOf(w, mine);
+  await w.settled(child);
+  await w.settled(mine, 2);
+  const dones = await w.q("select body from core.inputs where task_id = $1 and body->>'kind' = 'child.done'", [mine]);
+  expect(dones.length).toBe(1);
+  expect((await w.comments(mine)).map((c) => c.body)).toContain("B says 42.");
+});
+
+test("superseded attempt publishes nothing", async () => {
+  w = await loopWorld();
+  const aiden = await w.agent("aiden");
+  const b = await w.agent("b");
+  const other = await w.agent("other");
+  w.replyAs(aiden, { events: calls(fnCall("c1", "core__task_create", JSON.stringify({ title: "slow", assignee: { agent: "b" } }))) }, { events: answer("Filed.") });
+  w.replyAs(b, { headersMs: 1_500, events: answer("late answer") });
+  w.replyAs(other, { events: answer("other's answer") });
+  const mine = await w.task(aiden);
+  await w.settled(mine);
+  const child = await childOf(w, mine);
+  await until("B's call is in flight", async () => (await w?.q("select 1 from core.spend s join core.attempts a on a.id = s.attempt_id where a.agent_id = $1", [b]))?.length || undefined);
+  const by = w.owner;
+  await w.tx((x) => assign(x, child, { to: { agent: other }, by, authority: "owner" }));
+  await until("B's attempt ends", async () => (await w?.q("select state from core.attempts where task_id = $1 and agent_id = $2", [child, b]))?.[0]?.state !== "running" || undefined);
+  await Bun.sleep(300);
+  expect((await w.q("select body from core.comments where task_id = $1 and author->>'agent' = $2", [child, b])).length).toBe(0);
+  expect((await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.done' and sender->>'agent' = $2", [mine, b])).length).toBe(0);
+});
+
+test("retry replays the stored model outputs", async () => {
+  w = await loopWorld({ attempts: 1 });
+  const agent = await w.agent("a");
+  await w.tool(agent, "slack", "read");
+  w.or.reply({ events: calls(fnCall("c1", "slack__read", "{}")) }, { events: calls(fnCall("c2", "slack__read", "{}")) }, { status: 500, body: "upstream down" });
+  const task = await w.task(agent);
+  await until("the attempt fails", async () => (await w?.attempts(task))?.[0]?.state === "failed" || undefined);
+  const before = w.bodies().length;
+  w.or.reply({ events: answer("third time") });
+  const by = w.owner;
+  await w.tx((x) => retry(x, agent, task, by));
+  w.clock.offsetMs += 61_000;
+  await w.core.pass();
+  await until("the retry replies", async () => (await w?.comments(task))?.some((c) => c.body === "third time") || undefined);
+  expect(w.bodies().length - before).toBe(1);
+});
+
+test("long model call keeps its lease", async () => {
+  w = await loopWorld({ leaseSeconds: 2, heartbeatMs: 600 });
+  const agent = await w.agent("a");
+  w.or.reply({ firstEventMs: 6_000, events: answer("slow but fine") });
+  const task = await w.task(agent);
+  await until("the slow reply", async () => (await w?.comments(task))?.length || undefined, 20_000);
+  const runs = await w.attempts(task);
+  expect(runs.length).toBe(1);
+  expect((await w.q("select fence from core.attempts where task_id = $1", [task]))[0]?.fence).toBe(1);
+}, 30_000);

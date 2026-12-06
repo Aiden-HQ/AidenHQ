@@ -29,6 +29,7 @@ type BodyDeps = ContextDeps & {
   stream: StreamBus;
   heartbeatMs: number;
   ackAfterMs: number;
+  pauseMs?: number;
   maxModelCalls?: number;
 };
 
@@ -85,7 +86,7 @@ export function createBody(d: BodyDeps): AttemptBody {
       (
         await store.tx((tx) =>
           tx.query(
-            `select g.chat_task, g.models, g.skills, (g.chat_task = $3 or exists (select 1 from core.subscriptions s where s.workspace_id = $1 and s.task_id = $3)) as standing
+            `select g.chat_task, g.models, g.skills, (coalesce(g.chat_task = $3::uuid, false) or exists (select 1 from core.subscriptions s where s.workspace_id = $1 and s.task_id = $3)) as standing
              from core.agents g where g.workspace_id = $1 and g.id = $2`,
             [a.ws, a.agent, a.task],
           ),
@@ -161,7 +162,7 @@ export function createBody(d: BodyDeps): AttemptBody {
                 body: { kind: "model_paused", reason: e.kind, text: `Model calls are paused (${e.message.slice(0, 300)}). Runs pick up again by themselves every 5 minutes.` },
               }),
             );
-            await a.sleepUntil(`pause:${label}:${n}`, new Date(d.now().getTime() + PAUSE_MS));
+            await a.sleepUntil(`pause:${label}:${n}`, new Date(d.now().getTime() + (d.pauseMs ?? PAUSE_MS)));
           }
         }
       };
