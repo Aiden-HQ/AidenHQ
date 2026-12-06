@@ -83,7 +83,15 @@ export function verifySend(pub: KeyObject, call: { tool: string; args: unknown; 
   const a = auth.data;
   if (a.workspace !== o.workspace || a.connection !== o.connection || a.tool !== call.tool) return { ok: false, why: "altered" };
   if (o.now >= a.exp) return { ok: false, why: "expired" };
-  if (argsDigest(call.args) !== a.digest) return { ok: false, why: "altered" };
+  // Arguments with no canonical form (a lone surrogate) can't match any digest the kernel signed.
+  const digest = (() => {
+    try {
+      return argsDigest(call.args);
+    } catch {
+      return undefined;
+    }
+  })();
+  if (digest !== a.digest) return { ok: false, why: "altered" };
   if (o.signs !== undefined && !a.owner) {
     const signed: unknown = call.args !== null && typeof call.args === "object" ? Object.getOwnPropertyDescriptor(call.args, o.signs)?.value : undefined;
     if (typeof signed !== "string" || !a.signature.trim() || !endsSigned(a.signature, signed)) return { ok: false, why: "no_agent_signature" };
