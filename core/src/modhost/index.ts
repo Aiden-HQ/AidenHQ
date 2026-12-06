@@ -1,7 +1,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { append } from "../events/index.ts";
+import { recordNotice, type OwnerNotice } from "../events/index.ts";
 import type { AttemptRef, Authority, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { authorize, authorizeAgent, holds, type LimitsOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
@@ -16,7 +16,7 @@ import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
-import { loadModules, publishModule, seedKernelModule, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { codeRefused, loadModules, refuseModule, publishModule, seedKernelModule, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
@@ -61,8 +61,9 @@ export type ModuleHostOpts = {
   board?: string;
   net?: NetPolicy;
   livenessMs?: number;
-  // Delivers an owner notice once it is recorded (Task 11 binds the owner's channels).
-  deliver?(ws: WorkspaceId, n: { text: string; urgency: string; task: string }): Promise<void>;
+  // Delivers an owner notice once it is recorded (Task 11 binds the owner's channels). `id` is its idempotency key: the
+  // same notice may be handed over again after a crash, and reaches the owner once.
+  deliver?(ws: WorkspaceId, n: OwnerNotice & { id: string; task: string }): Promise<void>;
   // The foreign-runtime adapters' client (Task 8); absent, adapter writes fail before anything is sent.
   adapter?: Executor & { account?(connection: string): Promise<string | undefined> };
   // How the loader writes a manifest value the owner may change; default: the home row (phase 5 binds `seedDefault`).
@@ -265,21 +266,43 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // Each loaded module's skills loaded at its publish, so the whole index builds.
   const skillIndex = () => loadSkills([...registry.modules.values()].map((m) => ({ module: m.name, dir: m.dir })));
   let skills = skillIndex();
-  // Revisions publish one at a time, each against the live revisions, and a published one replaces its predecessor
-  // in the registry and the skill index (a refused one changes nothing). Restarting its worker on the new bundle is
-  // phase 5's `module.changed` handling.
+  // Revisions publish one at a time, each against the live revisions. A revision's code is running in a worker before
+  // its rows commit, and a published one replaces its predecessor in the registry, the worker's routing and the skill
+  // index; a refused one, or one whose code does not start, changes nothing.
   let publishing: Promise<unknown> = Promise.resolve();
   const publish = (m: LoadedModule) => {
-    const run = publishing.then(async () => {
-      const r = await publishModule(store, o.ws, m, { ...decl, all: registry.modules, admitted: registry.modules, settled: true });
-      if ("ok" in r) {
-        registry.modules.set(m.name, m);
-        skills = skillIndex();
-        await apps.provision(m.name);
-        await apps.reconcile();
-        // A revision may move a connection's endpoint: its saved accounts are checked against the new destination.
-        await reconcileBindings();
+    const run = publishing.then(async (): Promise<{ ok: true } | { refused: string }> => {
+      const refused = m.bundle ? codeRefused(m.tier, sandbox) : undefined;
+      if (refused) return { refused };
+      const code = await workers.stage(m);
+      if ("refused" in code) return code;
+      let r: Awaited<ReturnType<typeof publishModule>> | undefined;
+      try {
+        const opts = { ...decl, all: registry.modules, admitted: registry.modules, settled: true };
+        const published = await publishModule(store, o.ws, m, opts);
+        // Its own schema is migrated before its code can be reached, as at load. A migration that fails puts the
+        // previous revision's rows back, so its running code keeps its own declarations; a first revision is refused
+        // as the loader refuses one.
+        r = "refused" in published ? published : await db.provision(m);
+        if ("refused" in r && !("refused" in published)) {
+          const before = registry.modules.get(m.name);
+          if (before) await publishModule(store, o.ws, before, opts);
+          else await refuseModule(store, o.ws, m.name, m.tier, r.refused, m.digest);
+        }
+      } finally {
+        if (!r || !("ok" in r)) await code.abort();
       }
+      if (!("ok" in r)) return r;
+      code.commit();
+      registry.modules.set(m.name, m);
+      skills = skillIndex();
+      await apps.provision(m.name);
+      await apps.reconcile();
+      // A revision may move a connection's endpoint: its saved accounts are checked against the new destination.
+      await reconcileBindings();
+      // The revision's worker declares its own tools: the catalog reads them before the publish answers (vendors' lists
+      // stay on the background refresh).
+      await toolHost.refresh({ live: true, module: m.name });
       return r;
     });
     publishing = run.catch(() => undefined);
@@ -317,16 +340,16 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     return readAs({ module: call.module.name, agent: as }, c, "external", call);
   };
 
-  const notify = async (ref: AttemptRef, n: { text: string; urgency: "low" | "normal" | "high"; module: string }) => {
-    const key = `${ref.attempt}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-    // Recorded only while the attempt still holds its task, in the same transaction, and delivered only if recorded.
-    const held = await store.tx(async (tx) => {
-      if (!(await holds(tx, ref))) return false;
-      await append(tx, ref.ws, { source: n.module, sourceId: `notice:${key}`, kind: "notice.owner", actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, taskId: ref.task, body: { text: n.text, urgency: n.urgency } });
-      return true;
-    });
-    if (!held) throw new HostRefused("this attempt no longer holds its task");
-    await o.deliver?.(ref.ws, { text: n.text, urgency: n.urgency, task: ref.task });
+  const notify = async (ref: AttemptRef, n: { key: string; notice: OwnerNotice; module: string }) => {
+    // Recorded only while the attempt still holds its task, under the module's key on that task, so a retry records
+    // nothing new; handed to delivery after the commit, a retry included, so a crash between the two loses nothing.
+    const recorded = await store.tx(async (tx) =>
+      (await holds(tx, ref))
+        ? recordNotice(tx, ref.ws, { source: n.module, key: `notice:${ref.task}:${n.key}`, actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, task: ref.task, notice: n.notice })
+        : undefined,
+    );
+    if (recorded === undefined) throw new HostRefused("this attempt no longer holds its task");
+    await o.deliver?.(ref.ws, { id: recorded.id, task: ref.task, ...recorded.notice });
   };
 
   const net = o.net ?? netPolicy();
@@ -441,7 +464,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // since its rows were written serves nothing.
   const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}) });
   const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
-  const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (only) => toolHost.refresh({ live: true, only }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
+  const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (connection) => toolHost.refresh({ live: true, connection }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
   const mine = addedTaken ? undefined : await added.module();
   if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);
   else if (mine) {

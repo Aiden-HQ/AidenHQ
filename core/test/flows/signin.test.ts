@@ -74,7 +74,7 @@ async function setup(o: { probeKey?: string; expiresIn?: number; openid?: boolea
   const id = createIdentity(w.core.store, () => "test-secret-0123456789-0123456789-0123456789");
   await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
   const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
-  const user = await id.signUpOwner(w.ws, owner);
+  const user = await id.signUp(w.ws, owner);
   if (typeof user !== "string") throw new Error(user.why);
   const enrolled = await id.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);

@@ -1,4 +1,4 @@
-import { boardRoutes, connectionRoutes, connectionStatusPort, moduleRoutes, mountBoard, PROVIDER_CONNECTIONS, sseRoutes, startHub, startSearchIndexer, type ConnectionDecl, type ProviderInfo, type ProviderSignin, type SearchPorts, type SetupPort, type SourcesPort, type StreamBus } from "../board/index.ts";
+import { boardRoutes, buildIdOf, connectionRoutes, connectionStatusPort, moduleRoutes, mountBoard, PROVIDER_CONNECTIONS, sseRoutes, startHub, startSearchIndexer, type ConnectionDecl, type ModelsPort, type ProviderInfo, type ProviderSignin, type SearchPorts, type SetupPort, type SourcesPort, type StreamBus } from "../board/index.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import { refuse, type WorkspaceId } from "../kinds/index.ts";
@@ -27,6 +27,8 @@ export type BoardOpts = {
   library?: { root: string; fetch: FetchOpts };
   // Task search's embeddings (`models.embed`); absent, search is keyword-only.
   search?: { model?: string; embed?: SearchPorts["embed"] };
+  // The models' catalog (`models.catalog`) for the role picker; absent, its route refuses `not_wired`.
+  models?: ModelsPort;
   pingMs?: number;
 };
 
@@ -120,6 +122,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
           },
         },
         ...(p.sources ? { sources: { resync: p.sources.resync } } : {}),
+        ...(o.models ? { models: o.models } : {}),
       },
     }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
@@ -134,7 +137,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     }),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];
-  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes });
+  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes, build: buildIdOf(o.listen.webDir) });
   return {
     async close() {
       await hub.close();

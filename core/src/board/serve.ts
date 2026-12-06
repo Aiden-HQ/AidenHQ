@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Http, HttpOptions } from "../http/index.ts";
 import { authRoutes, type AuthDeps } from "./auth-routes.ts";
 import { SECURITY_HEADERS, serveBoard } from "./http.ts";
@@ -46,4 +48,20 @@ export function mountBoard(http: Http, d: BoardMountDeps): void {
     seen.add(k);
   }
   http.catchAll(serveBoard({ identity: d.identity, ws: d.ws, origin: () => origin, closed: auth.closed }, [...auth.routes, ...(d.routes ?? [])]));
+}
+
+/**
+ * The web build's id: its entry script's hashed name as index.html names it (`/assets/index-<hash>.js`), which the page
+ * reads from its own script too, so a deploy's new entry is the one value both compare. No readable index.html (a dev
+ * server, a test) has no id. Read once at start: a deploy restarts the kernel.
+ */
+export function buildIdOf(webDir: string | undefined): string {
+  if (!webDir) return "";
+  try {
+    const html = readFileSync(join(webDir, "index.html"), "utf8");
+    const src = /<script[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/.exec(html)?.[1] ?? "";
+    return /\/assets\/([^/]+)$/.exec(src)?.[1] ?? "";
+  } catch {
+    return "";
+  }
 }

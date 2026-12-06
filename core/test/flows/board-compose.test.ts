@@ -22,7 +22,7 @@ test("startCore with the board serves sign-in, the session, Home, Settings and t
   if (!http) throw new Error("the board option starts the listener");
   // The fixture's owner has no password; this one signs in for real.
   await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
-  if (typeof (await w.core.identity.signUpOwner(w.ws, owner)) !== "string") throw new Error("sign-up failed");
+  if (typeof (await w.core.identity.signUp(w.ws, owner)) !== "string") throw new Error("sign-up failed");
   const enrolled = await w.core.identity.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
   const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
@@ -104,7 +104,7 @@ test("an owner-added connection saved through the mounted Board shows under Adde
 // Signs the fixture's owner in for real on the mounted Board and returns the session cookie.
 async function signIn(h: Awaited<ReturnType<typeof hostWorld>>, url: string): Promise<string> {
   await h.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [h.ownerId]));
-  if (typeof (await h.core.identity.signUpOwner(h.ws, owner)) !== "string") throw new Error("sign-up failed");
+  if (typeof (await h.core.identity.signUp(h.ws, owner)) !== "string") throw new Error("sign-up failed");
   const enrolled = await h.core.identity.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
   const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
