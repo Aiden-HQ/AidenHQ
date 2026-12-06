@@ -1,0 +1,140 @@
+import { Absurd, CancelledTask, FailedTask, SuspendTask, TimeoutError, type ClaimedTask, type JsonValue, type TaskContext } from "absurd-sdk";
+import { z } from "zod";
+import type { Store, Tx } from "../store/index.ts";
+import { WAKE, wakeLoop } from "./wake.ts";
+
+const QUEUE = "runs";
+export type Json = JsonValue;
+
+// The persisted envelope: decoded and its contract compared before the version-specific input is parsed.
+export const RunSpec = z.object({
+  kind: z.string(),
+  key: z.string(),
+  input: z.unknown(),
+  contract: z.number().int(),
+  origKey: z.string().optional(),
+});
+export type RunSpec = z.infer<typeof RunSpec>;
+
+export type Engine = {
+  spawn(tx: Tx, run: RunSpec): Promise<string>;
+  signal(tx: Tx, name: `${string}:${string}`, payload: Json): Promise<void>;
+  cancel(tx: Tx, runId: string): Promise<void>;
+};
+
+export type WaitKind = "reply" | "decision" | "delivery";
+export type StepCtx = {
+  runId: string;
+  // The engine's attempt number for this run: unchanged across a wait, raised by a failure or a lease reclaim.
+  attempt: number;
+  final: boolean;
+  origKey: string;
+  step<T>(name: string, fn: () => Promise<T>): Promise<T>;
+  waitFor<T>(name: string, o: { kind: WaitKind; expiresAt?: Date; schema: z.ZodType<T> }): Promise<T | "expired">;
+  sleepUntil(name: string, at: Date): Promise<void>;
+  heartbeat(): Promise<void>;
+};
+
+export type Handler = {
+  contract: number;
+  run(input: unknown, ctx: StepCtx, spec: RunSpec): Promise<unknown>;
+  // Row P7, in the successor's spawn transaction: move whatever points at the old run to the successor.
+  replaced?(tx: Tx, old: string, successor: string): Promise<void>;
+};
+
+export function handler<I>(o: {
+  contract: number;
+  input: z.ZodType<I>;
+  run(input: I, ctx: StepCtx, spec: RunSpec): Promise<unknown>;
+  replaced?(tx: Tx, old: string, successor: string): Promise<void>;
+}): Handler {
+  return { ...o, run: (raw, ctx, spec) => o.run(o.input.parse(raw), ctx, spec) };
+}
+
+// Suspension, cancellation and fencing unwind through the handler; a catch must rethrow them untouched.
+export const isEngineControl = (err: unknown): boolean =>
+  err instanceof SuspendTask || err instanceof CancelledTask || err instanceof FailedTask;
+
+export type EngineOpts = {
+  leaseSeconds: number;
+  retry?: { attempts: number; baseSeconds: number };
+  concurrency?: number;
+  backstopMs?: number;
+};
+
+// Handlers are built from the engine, since a run spawns and signals through it.
+export async function startEngine(store: Store, handlersFor: (engine: Engine) => Record<string, Handler>, o: EngineOpts) {
+  const absurd = new Absurd({ db: store.pool, queueName: QUEUE, log: { log() {}, info() {}, warn: console.warn, error: console.error } });
+  const retry = o.retry ?? { attempts: 5, baseSeconds: 2 };
+  const engine: Engine = {
+    async spawn(tx, run) {
+      const r = await absurd.bindToConnection(tx).spawn(run.kind, run, {
+        queue: QUEUE,
+        idempotencyKey: run.key,
+        maxAttempts: retry.attempts,
+        retryStrategy: { kind: "exponential", baseSeconds: retry.baseSeconds, factor: 2, maxSeconds: 300 },
+      });
+      await tx.query("select pg_notify($1, '')", [WAKE]);
+      return r.taskID;
+    },
+    async signal(tx, name, payload) {
+      await absurd.bindToConnection(tx).emitEvent(name, payload, QUEUE);
+      await tx.query("select pg_notify($1, '')", [WAKE]);
+    },
+    async cancel(tx, runId) {
+      await absurd.bindToConnection(tx).cancelTask(runId, QUEUE);
+    },
+  };
+
+  const claims = new Map<string, ClaimedTask>();
+  for (const [kind, h] of Object.entries(handlersFor(engine))) {
+    absurd.registerTask({ name: kind, queue: QUEUE }, async (params: unknown, tctx: TaskContext) => {
+      const spec = RunSpec.parse(params);
+      const claimed = claims.get(tctx.taskID);
+      if (!claimed) throw new Error(`engine: run ${tctx.taskID} executed outside the wake loop`);
+      const origKey = spec.origKey ?? spec.key;
+      if (spec.contract !== h.contract) {
+        const successor = await store.tx(async (tx) => {
+          const id = await engine.spawn(tx, { ...spec, key: `${origKey}:c${h.contract}`, contract: h.contract, origKey });
+          await h.replaced?.(tx, tctx.taskID, id);
+          return id;
+        });
+        return { incompatible: true, from: spec.contract, successor };
+      }
+      return h.run(spec.input, stepCtx(tctx, claimed, origKey), spec);
+    });
+  }
+  const stop = await wakeLoop(store, absurd, claims, {
+    lease: o.leaseSeconds,
+    concurrency: o.concurrency ?? 16,
+    backstopMs: o.backstopMs ?? 1000,
+  });
+  return { engine, close: stop };
+}
+
+function stepCtx(t: TaskContext, claimed: ClaimedTask, origKey: string): StepCtx {
+  return {
+    runId: t.taskID,
+    attempt: claimed.attempt,
+    final: claimed.max_attempts !== null && claimed.attempt >= claimed.max_attempts,
+    origKey,
+    step: (name, fn) => t.step(name, fn),
+    async waitFor(name, o) {
+      const stepName = `${o.kind}:${name}`;
+      // Absurd stores no checkpoint for a timeout, so a replay would wait again; this marker makes expiry final.
+      const expired = await t.beginStep<boolean>(`${stepName}:expired`);
+      if (expired.done) return "expired";
+      const timeout = o.expiresAt === undefined ? undefined : Math.max(0, Math.ceil((o.expiresAt.getTime() - Date.now()) / 1000));
+      try {
+        const payload = await t.awaitEvent(`${origKey}:${stepName}`, timeout === undefined ? { stepName } : { stepName, timeout });
+        return o.schema.parse(payload);
+      } catch (err) {
+        if (!(err instanceof TimeoutError)) throw err;
+        await t.completeStep(expired, true);
+        return "expired";
+      }
+    },
+    sleepUntil: (name, at) => t.sleepUntil(`timer:${name}`, at),
+    heartbeat: () => t.heartbeat(),
+  };
+}
