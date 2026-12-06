@@ -4,6 +4,14 @@ import { grantSourceReads } from "../../src/sources/index.ts";
 import { MESSAGE, sourcesDb, testDecl } from "../sources-fixture.ts";
 
 type W = Awaited<ReturnType<typeof sourcesDb>>;
+const grant = async (w: W, sources: string[]) => {
+  const admin = w.deps.admin();
+  try {
+    await admin.tx((tx) => grantSourceReads(tx, w.ws, "app_probe", sources));
+  } finally {
+    await admin.close();
+  }
+};
 async function inDb(fn: (w: W) => Promise<void>) {
   const w = await sourcesDb();
   try {
@@ -119,19 +127,19 @@ test("an app login reads only its declared sources' views", () =>
     await w.apply(testDecl({ name: "other", views: [{ name: "v", select: "SELECT 1 AS x" }] }), "other");
     await w.db.owner.pool.query("create role app_probe nologin");
     try {
-      await grantSourceReads(w.deps.admin(), w.ws, "app_probe", ["test"]);
+      await grant(w, ["test"]);
       const can = async (what: string) => (await w.db.owner.pool.query(`select has_table_privilege('app_probe', $1, 'select') as ok`, [what])).rows[0].ok;
       expect(await can("src_test.messages")).toBe(true);
       expect(await can("src_test.message")).toBe(false);
       expect(await can("src_other.v")).toBe(false);
-      await grantSourceReads(w.deps.admin(), w.ws, "app_probe", ["other"]);
+      await grant(w, ["other"]);
       expect(await can("src_test.messages")).toBe(false);
       expect(await can("src_other.v")).toBe(true);
       const usage = await w.db.owner.pool.query("select has_schema_privilege('app_probe', 'src_test', 'usage') as ok");
       expect(usage.rows[0].ok).toBe(false);
       // A view the current declaration dropped stays in the schema but is granted to no app.
       await w.apply(testDecl({ views: [] }));
-      await grantSourceReads(w.deps.admin(), w.ws, "app_probe", ["test"]);
+      await grant(w, ["test"]);
       expect(await can("src_test.messages")).toBe(false);
     } finally {
       await w.db.owner.pool.query("drop owned by app_probe; drop role app_probe");

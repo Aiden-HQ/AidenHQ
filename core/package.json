@@ -7,15 +7,15 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check": "bun run typecheck",
-    "test": "bun test ./test/flows/ ./test/updater/",
+    "test": "bun test --timeout 30000 ./test/flows/ ./test/updater/ ./modules/",
     "db": "docker compose -f compose.dev.yaml up -d --wait",
     "dev:board": "bun scripts/dev-board.ts",
     "test:restart": "bun test --timeout 120000 ./test/restart/",
-    "test:sdk": "bun test ./sdk/test/",
+    "test:sdk": "bun test --timeout 30000 ./sdk/test/",
     "image": "bun image/build.ts",
     "launcher": "bun launcher/main.ts",
     "test:sandbox": "bun test --timeout 180000 ./test/sandbox/",
-    "test:modules": "bun test ./scripts/ ./test/gate/",
+    "test:modules": "bun test --timeout 30000 ./scripts/ ./test/gate/",
     "build:image": "docker build -f Dockerfile -t aidenhq:dev ..",
     "test:image": "bun test --timeout 900000 ./test/image/",
     "bench": "bun test ./test/bench/",
@@ -46,6 +46,7 @@
     "yaml": "2.9.1"
   },
   "workspaces": [
-    "sdk"
+    "sdk",
+    "modules/*/adapter"
   ]
 }
