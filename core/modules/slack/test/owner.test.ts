@@ -72,7 +72,7 @@ async function press(x: HostWorld, o: { label: string; task: string; wait?: stri
       sourceId: `action:${trigger}`,
       kind: "slack.action",
       actor: { kind: "connector", connection: "slack", externalId: user, attestedOwner: user === OWNER },
-      body: { resource: CHANNEL, author: user, data: { action: "owner_tap:0", value, channel: CHANNEL, message_ts: o.ts ?? "1765000000.000100", trigger, message_text: "Ship it?" } },
+      body: { resource: CHANNEL, author: user, data: { action: "owner_tap:0", value, channel: CHANNEL, message_ts: o.ts ?? "1765000000.000100", trigger, message: { text: "Ship it?", blocks: [{ type: "header", text: { type: "plain_text", text: "Deploy" } }, { type: "section", text: { type: "mrkdwn", text: "Ship it?" } }, { type: "actions", elements: [] }] } } },
     }),
   );
 }
@@ -105,6 +105,8 @@ test("an answer tap resumes the bound wait with the label, and the message shows
   expect((await h.q("select waiting_on from core.tasks where id = $1", [task]))[0]?.waiting_on).toBeNull();
   expect(lines()).toEqual(["✓ You chose: Yes"]);
   expect(posted[0]?.body.replace_original).toBe(true);
+  // Everything but the buttons stays.
+  expect(z.array(z.object({ type: z.string() })).parse(posted[0]?.body.blocks).map((b) => b.type)).toEqual(["header", "section", "context"]);
 }, 60_000);
 
 test("two different choices on one message keep the first", async () => {

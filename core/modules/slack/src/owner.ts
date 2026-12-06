@@ -14,6 +14,7 @@ export type Effect = { kind: "reply"; position: string; task: string; wait?: str
 const TAP = "owner_tap:";
 // What the owner sees must be what is sent: printable ASCII, at most Slack's button length (the rendering's rule).
 const LABEL = /^[\x20-\x7E]{1,75}$/;
+const SECTION_MAX = 3000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -44,13 +45,16 @@ async function redraw(q: Query, ctx: HostApi, trigger: string, t: Record<string,
   const url = str(r.rows[0]?.url);
   if (!url) return;
   const line = lineOf(t);
-  const text = str(t.message_text);
+  // The message as Slack showed it, its buttons replaced by the line; with no blocks, its text (within a section's limit).
+  const m = isMap(t.message) ? t.message : {};
+  const text = str(m.text);
+  const kept = Array.isArray(m.blocks) ? m.blocks.filter((b) => isMap(b) && b.type !== "actions") : text ? [{ type: "section", text: { type: "mrkdwn", text: text.slice(0, SECTION_MAX) } }] : [];
   await ctx.http
     .fetch({
       url,
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ replace_original: true, text: text || line, blocks: [...(text ? [{ type: "section", text: { type: "mrkdwn", text } }] : []), { type: "context", elements: [{ type: "plain_text", text: line }] }] }),
+      body: JSON.stringify({ replace_original: true, text: text || line, blocks: [...kept, { type: "context", elements: [{ type: "plain_text", text: line }] }] }),
     })
     .catch(() => undefined);
 }
@@ -65,10 +69,10 @@ async function onTap(q: Query, ctx: HostApi, e: Delivered): Promise<Effect[]> {
   if (!tap || !channel || !ts) return [];
   const key = `${channel}:${ts}`;
   const won = await ctx.db.tx(async (t) => {
-    await t.query("insert into taps (key, position, trigger, label, task, wait, message_text) values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing", [
-      key, e.position, trigger, tap.l, tap.t, tap.w ?? null, str(d.message_text) || null,
+    await t.query("insert into taps (key, position, trigger, label, task, wait, message) values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing", [
+      key, e.position, trigger, tap.l, tap.t, tap.w ?? null, isMap(d.message) ? JSON.stringify(d.message) : null,
     ]);
-    return (await t.query("select position, label, outcome, message_text from taps where key = $1", [key])).rows[0];
+    return (await t.query("select position, label, outcome, message from taps where key = $1", [key])).rows[0];
   });
   if (!won) return [];
   // Settled already: this press (a later one, or the first one replayed) only redraws the recorded result.
@@ -83,7 +87,7 @@ async function onTap(q: Query, ctx: HostApi, e: Delivered): Promise<Effect[]> {
 async function onOutcome(q: Query, ctx: HostApi, e: Delivered): Promise<void> {
   if (e.source !== "slack" || !isMap(e.actor) || e.actor.kind !== "system" || !isMap(e.body)) return;
   const outcome = e.body.outcome === "applied" ? "applied" : "refused";
-  const { rows } = await q("update taps set outcome = coalesce(outcome, $2) where position = $1 returning trigger, label, outcome, message_text", [str(e.body.position), outcome]);
+  const { rows } = await q("update taps set outcome = coalesce(outcome, $2) where position = $1 returning trigger, label, outcome, message", [str(e.body.position), outcome]);
   const t = rows[0];
   if (t) await redraw(q, ctx, str(t.trigger), t);
 }

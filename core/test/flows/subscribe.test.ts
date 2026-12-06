@@ -473,6 +473,11 @@ test("an unbound reply never answers a pending question, and its receipt reaches
     expect(seen.on_chat).toEqual(["message"]);
     expect(seen.receipts).toEqual(["reply.outcome"]);
     expect(seen.notes).toEqual([]);
+    // A wait on another agent's answer is not the owner's to answer: the owner's unbound reply lands beside it.
+    await s.w.q("update core.tasks set waiting_on = $2 where id = $1", [task, JSON.stringify({ kind: "reply", run: "r-ask", wait: "o:reply:p", requester: { kind: "agent", agent: agent, task } })]);
+    await s.post({ id: "u2", text: "now", owner: true });
+    await drained(s, sub);
+    expect((await s.w.q("select 1 from core.comments where task_id = $1 and kind = 'comment'", [task])).length).toBe(1);
   }));
 
 test("module code reads a source only as its owner or through a designated read grant; emitted events by producer", () =>

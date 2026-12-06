@@ -17,7 +17,8 @@ create table taps (
   label text not null,
   task text not null,
   wait text,
-  message_text text,
+  -- The pressed message as Slack sent it (`text`, `blocks`), so an edit keeps everything but its buttons.
+  message jsonb,
   outcome text check (outcome in ('applied', 'refused')),
   at timestamptz not null default now()
 );
