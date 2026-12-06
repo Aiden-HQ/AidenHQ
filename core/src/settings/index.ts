@@ -18,7 +18,7 @@ export { CORE_CONNECTION, installCoreTools } from "./executor.ts";
 export { startHostApply, type HostConfig, type HostResult, type UpdaterClient } from "./host-apply.ts";
 export { scheduleProblem, type SettingsPorts } from "./kinds.ts";
 export { moduleScope, signatureOf, startSettingsView, validZone, type LoginPolicy, type SettingsView } from "./live.ts";
-export { seedDefault, type Change, type SaveRefusal, type Via } from "./revisions.ts";
+export { HOST_KEYS, seedDefault, type Change, type SaveRefusal, type Via } from "./revisions.ts";
 
 /** No modules loaded and no ceilings: the core alone, until phase 3a's registry is bound. */
 export const NO_MODULES: SettingsPorts = { modules: () => [], ceilingOf: async (_tx, _ws, _agent, tools) => tools };
