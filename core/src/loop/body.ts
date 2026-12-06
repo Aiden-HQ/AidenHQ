@@ -2,7 +2,7 @@ import { z } from "zod";
 import { append } from "../events/index.ts";
 import { WriteId } from "../kinds/index.ts";
 import { AgentModels, ModelError, modelCall, Turn, type Models, type TurnRequest } from "../models/index.ts";
-import { releaseUnstarted, scopeOf, stampGeneration, TASK_USD } from "../policy/index.ts";
+import { scopeOf, TASK_USD } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import type { ToolResult } from "../writes/index.ts";
@@ -13,13 +13,14 @@ import { cap, fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
 import type { Item, ToolView } from "./render.ts";
 import type { StreamBus } from "./stream.ts";
-import { runCore, sideCall, type BilledCall, type Status, type ToolEnv } from "./tools.ts";
+import { billingPorts, refOf, runCore, sideCall, type BilledCall, type Status, type ToolEnv } from "./tools.ts";
 
 // The loop body: the work item's persisted context, then model turns and their tool calls until a final. Every model
 // call is a step (`m<i>`, `fix<k>`), every tool call too (`t<i>.<j>`), so a rerun replays them and buys nothing twice;
 // the reply, the requester's notice and the own-task close are committed by `finish`. [R:core.loop-steps]
 
 export const TOOL_RESULT_MAX = 16_000;
+const HELD = /^(delivery_unknown|awaiting_owner): /;
 export const PAUSE_MS = 5 * 60_000;
 
 type BodyDeps = ContextDeps & {
@@ -34,19 +35,27 @@ type BodyDeps = ContextDeps & {
 };
 
 const AgentRow = z.object({ chat_task: z.string().nullable(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean() });
+const Called = z.union([z.object({ turn: Turn }), z.object({ paused: z.enum(["quota", "auth"]), message: z.string() })]);
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
 const user = (content: string): Item => ({ role: "user", content });
 
-/** The UTC instant the owner's day began: a standing task's spend is capped per owner-day. */
-export function startOfDay(now: Date, timeZone: string): Date {
-  const parts = Object.fromEntries(
+// The wall clock in `timeZone` at instant `t`, as if it were UTC.
+function wall(t: number, timeZone: string): { at: number; midnight: number } {
+  const p = Object.fromEntries(
     new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })
-      .formatToParts(now)
-      .map((p) => [p.type, Number(p.value)]),
+      .formatToParts(new Date(t))
+      .map((x) => [x.type, Number(x.value)]),
   );
-  const wall = Date.UTC(parts["year"] ?? 0, (parts["month"] ?? 1) - 1, parts["day"] ?? 1, parts["hour"] ?? 0, parts["minute"] ?? 0, parts["second"] ?? 0);
-  const offset = wall - Math.floor(now.getTime() / 1000) * 1000;
-  return new Date(Date.UTC(parts["year"] ?? 0, (parts["month"] ?? 1) - 1, parts["day"] ?? 1) - offset);
+  const [y, m, d] = [p["year"] ?? 1970, (p["month"] ?? 1) - 1, p["day"] ?? 1];
+  return { at: Date.UTC(y, m, d, p["hour"] ?? 0, p["minute"] ?? 0, p["second"] ?? 0), midnight: Date.UTC(y, m, d) };
+}
+
+/** The UTC instant the owner's day began, at the zone's offset at that midnight (DST changes included). */
+export function startOfDay(now: Date, timeZone: string): Date {
+  const t = Math.floor(now.getTime() / 1000) * 1000;
+  const { at, midnight } = wall(t, timeZone);
+  const guess = midnight - (at - t);
+  return new Date(midnight - (wall(guess, timeZone).at - guess));
 }
 
 /** A tool's result as the model reads it: capped, fenced when the tool's output is untrusted, errors typed. */
@@ -59,7 +68,8 @@ export function resultText(r: ToolResult, tool: Pick<ToolView, "connection" | "t
     case "refused":
       return `error: ${r.code}: ${r.why}`;
     case "failed":
-      return `error: ${cap(r.error, 2_000)}`;
+      // The write record's own dispositions are code text; a vendor's failure text is the vendor's, fenced like its result.
+      return tool.fenced && !HELD.test(r.error) ? `error: failed:\n${fence(cap(r.error, 2_000), `${tool.connection}.${tool.tool}`)}` : `error: ${cap(r.error, 2_000)}`;
     case "unknown":
       return "error: delivery_unknown: the vendor may or may not have acted; it is not retried";
     default: {
@@ -112,11 +122,13 @@ export function createBody(d: BodyDeps): AttemptBody {
       const ctx = await store.tx((tx) => readContext(tx, a));
       const input: Item[] = [...ctx.input];
 
-      // A self-task holding a write the owner approved sends that same write, then reports the outcome.
+      // A self-task holding a write the owner approved sends that same write, then reports the outcome. A send whose
+      // delivery is unknown stays held here: the turn ends, and the owner's word on it is the next input.
       for (const n of a.inputs) {
         const made = DecisionMade.safeParse(n.body);
         if (!made.success) continue;
-        const r = await a.tool(`resume:${made.data.write}`, { resume: made.data.write });
+        const r = await beating(a, d.heartbeatMs, d.log, () => a.tool(`resume:${made.data.write}`, { resume: made.data.write }));
+        if (r.kind === "failed" && r.error.startsWith("delivery_unknown: ")) return {};
         input.push(user(`The owner approved the held write ${made.data.write}. Its result:\n${fence(resultText(r, { connection: "write", tool: "result", fenced: false }), "write result")}`));
       }
 
@@ -140,44 +152,52 @@ export function createBody(d: BodyDeps): AttemptBody {
         counters: { advice: 0, created: 0 },
       };
 
+      // One model call: a step around policy's paid call. A plan or key limit is journaled as the step's answer, so a
+      // timer wake replays the pauses already taken and calls the provider once.
       const call = async (label: string): Promise<ParseTurn> => {
-        const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions: ctx.instructions, input, tools: schemas, affinity: a.agent, maxOutput: 0 };
+        const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions: ctx.instructions, input: [...input], tools: schemas, affinity: a.agent, maxOutput: 0 };
         for (let n = 1; ; n++) {
-          try {
-            const est = models.estimateUsd(req, TASK_USD);
-            return await beating(a, d.heartbeatMs, d.log, () =>
-              a.model(label, {
-                schema: Turn,
-                estimateUsd: est.usd,
-                ...(taskSince ? { taskSince } : {}),
-                call: modelCall(models, { ...req, input: [...input], maxOutput: est.maxOutput }, {
-                  stamp: (id, gen) => store.tx((tx) => stampGeneration(tx, a.ws, id, gen)),
-                  release: (id) => store.tx((tx) => releaseUnstarted(tx, a.ws, id)),
-                  onText: (delta) => d.stream.publish(a, delta),
-                }),
+          const out = Called.parse(
+            await beating(a, d.heartbeatMs, d.log, () =>
+              a.step(label, async () => {
+                const ports = billingPorts(store, a.ws);
+                try {
+                  const est = models.estimateUsd(req, TASK_USD);
+                  const turn = await d.billedCall(refOf(a), label, {
+                    schema: Turn,
+                    estimateUsd: est.usd,
+                    ...(taskSince ? { taskSince } : {}),
+                    call: modelCall(models, { ...req, maxOutput: est.maxOutput }, { ...ports, onText: (delta) => d.stream.publish(a, delta) }),
+                  });
+                  return { turn };
+                } catch (e) {
+                  ports.rethrow();
+                  if (e instanceof ModelError && (e.kind === "quota" || e.kind === "auth")) return { paused: e.kind, message: e.message.slice(0, 300) };
+                  throw e;
+                }
               }),
-            );
-          } catch (e) {
-            if (!(e instanceof ModelError) || (e.kind !== "quota" && e.kind !== "auth")) throw e;
-            // A plan or key limit: the owner hears once an hour per kind, and this same call runs again in 5 minutes.
-            const hour = d.now().toISOString().slice(0, 13);
-            await store.tx((tx) =>
-              append(tx, a.ws, {
-                source: "core",
-                sourceId: `quota:${e.kind}:${hour}`,
-                kind: "notice.owner",
-                actor: { kind: "agent", agent: a.agent, attempt: a.attempt },
-                taskId: a.task,
-                body: { kind: "model_paused", reason: e.kind, text: `Model calls are paused (${e.message.slice(0, 300)}). Runs pick up again by themselves every 5 minutes.` },
-              }),
-            );
-            await a.sleepUntil(`pause:${label}:${n}`, new Date(d.now().getTime() + (d.pauseMs ?? PAUSE_MS)));
-          }
+            ),
+          );
+          if ("turn" in out) return out.turn;
+          // A plan or key limit: the owner hears once an hour per kind, and this same call runs again in 5 minutes.
+          const hour = d.now().toISOString().slice(0, 13);
+          await store.tx((tx) =>
+            append(tx, a.ws, {
+              source: "core",
+              sourceId: `quota:${out.paused}:${hour}`,
+              kind: "notice.owner",
+              actor: { kind: "agent", agent: a.agent, attempt: a.attempt },
+              taskId: a.task,
+              body: { kind: "model_paused", reason: out.paused, text: `Model calls are paused (${out.message}). Runs pick up again by themselves every 5 minutes.` },
+            }),
+          );
+          await a.sleepUntil(`pause:${label}:${n}`, new Date(d.now().getTime() + (d.pauseMs ?? PAUSE_MS)));
         }
       };
 
       const state: LoopState = { modelCalls: 0, malformedInARow: 0, maxModelCalls: d.maxModelCalls ?? MAX_MODEL_CALLS };
       let close: Status | undefined;
+      let closeNote: string | undefined;
       let m = 0;
       let fixes = 0;
       let judged = 0;
@@ -196,8 +216,11 @@ export function createBody(d: BodyDeps): AttemptBody {
               if (c.kind === "reject") output = `error: ${c.why}: ${c.detail}`;
               else if (c.tool.connection === "core") {
                 const r = await beating(a, d.heartbeatMs, d.log, () => runCore(env, name, c.tool.tool, c.args));
-                if (r.close) close = r.close;
-                output = r.text;
+                if (r.close) {
+                  close = r.close;
+                  closeNote = r.note;
+                }
+                output = c.tool.fenced && !r.text.startsWith("error: ") ? fence(cap(r.text, TOOL_RESULT_MAX), `core.${c.tool.tool}`) : r.text;
               } else {
                 const r = await beating(a, d.heartbeatMs, d.log, () => a.tool(name, { connection: c.tool.connection, tool: c.tool.tool, args: c.args, ...(chat ? { detachDelivery: true } : {}) }));
                 output = resultText(r, c.tool);
@@ -211,7 +234,7 @@ export function createBody(d: BodyDeps): AttemptBody {
             // A chat answer that only promises the answer goes back once or twice, unless the work was filed as a task.
             if (chat && PROMISE.test(action.text) && env.counters.created === 0 && judged < CONTINUE_TRIES) {
               judged++;
-              const verdict = await sideCall(env, `judge:${judged}`, "checker", d.prompts.deferred.text, `The reply:\n${fence(action.text, "reply")}`);
+              const verdict = await beating(a, d.heartbeatMs, d.log, () => sideCall(env, `judge:${judged}`, "checker", d.prompts.deferred.text, `The reply:\n${fence(action.text, "reply")}`));
               if ("text" in verdict && deferred(verdict.text)) {
                 input.push(...turn.output, user(CONTINUE));
                 label = `m${++m}`;
@@ -221,7 +244,8 @@ export function createBody(d: BodyDeps): AttemptBody {
             return { reply: action.text, ...(close ? { close } : {}) };
           }
           case "stop_silent":
-            return close ? { close } : {};
+            // A close note is the run's record of why it closed, even when it says nothing else.
+            return close ? { close, ...(closeNote ? { reply: closeNote } : {}) } : {};
           case "correct":
             state.malformedInARow++;
             if (turn.kind !== "incomplete") input.push(...turn.output);

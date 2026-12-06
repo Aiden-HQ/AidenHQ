@@ -66,7 +66,7 @@ function plan(call: { id: string; name: string; arguments: string }, tools: Read
   if (!tool) return { kind: "reject", id: call.id, why: "unknown_tool", detail: `no tool named ${call.name.slice(0, 80)} is offered here` };
   let args: unknown;
   try {
-    args = JSON.parse(call.arguments.trim() || "{}");
+    args = JSON.parse(call.arguments);
   } catch (e) {
     return { kind: "reject", id: call.id, why: "bad_json", detail: `the arguments are not valid JSON (${e instanceof Error ? e.message.slice(0, 120) : "parse error"})` };
   }

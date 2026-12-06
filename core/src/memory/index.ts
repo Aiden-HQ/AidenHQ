@@ -16,7 +16,10 @@ export const redact = (t: string) =>
   t
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[secret]")
     .replace(new RegExp(SECRET_SHAPES.source, "g"), "[secret]")
-    .replace(/:\/\/[^/\s@]+@/g, "://…@");
+    .replace(/:\/\/[^/\s@]+@/g, "://…@")
+    .replace(/([?&](?:token|key|secret|password|sig|access_token)=)[^&\s'"]+/gi, "$1…");
+// A source is a task (its number, key or id) or an https link: provenance a reader can follow.
+const SOURCE = /^(#\d{1,9}|[A-Z][A-Z0-9]{0,9}-\d{1,9}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|https:\/\/\S+)$/;
 /** A fact as compared for duplicates and tombstones: lower case, single spaces, no trailing punctuation. */
 export const norm = (fact: string) =>
   fact
@@ -97,6 +100,7 @@ async function check(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: string;
   const src = redactLine(n.src);
   if (!fact || fact.length > FACT_MAX) return refuse("bad_fact", `a fact is one statement of at most ${FACT_MAX} characters`);
   if (!src || src.length > SOURCE_MAX) return refuse("bad_source", `a source is required, at most ${SOURCE_MAX} characters`);
+  if (!SOURCE.test(src)) return refuse("bad_source", "a source is a task (#12) or an https: link");
   const why = refusal(fact) ?? refusal(src);
   if (why) return refuse("refused", `${why}. Memory holds facts and lessons as plain statements; a standing rule goes in your handbook.`);
   const gone = await tx.query("select 1 from core.memory_tombstones where workspace_id = $1 and agent_id = $2 and mark = $3", [ws, agent, mark(fact)]);

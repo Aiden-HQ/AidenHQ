@@ -175,8 +175,10 @@ test("superseded attempt publishes nothing", async () => {
   await until("B's call is in flight", async () => (await w?.q("select 1 from core.spend s join core.attempts a on a.id = s.attempt_id where a.agent_id = $1", [b]))?.length || undefined);
   const by = w.owner;
   await w.tx((x) => assign(x, child, { to: { agent: other }, by, authority: "owner" }));
+  // B's late answer still lands and settles; only then does it matter that nothing was published.
+  await until("B's late call settles", async () => (await w?.q("select 1 from core.spend s join core.attempts a on a.id = s.attempt_id where a.agent_id = $1 and s.status = 'settled'", [b]))?.length || undefined);
   await until("B's attempt ends", async () => (await w?.q("select state from core.attempts where task_id = $1 and agent_id = $2", [child, b]))?.[0]?.state !== "running" || undefined);
-  await Bun.sleep(300);
+  await Bun.sleep(200);
   expect((await w.q("select body from core.comments where task_id = $1 and author->>'agent' = $2", [child, b])).length).toBe(0);
   expect((await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.done' and sender->>'agent' = $2", [mine, b])).length).toBe(0);
 });

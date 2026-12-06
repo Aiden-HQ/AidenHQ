@@ -39,7 +39,7 @@ const say = (l: LoopWorld, task: TaskId, body: string) => {
 test("reminder never blocks chat, and the self-task delivers once", async () => {
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w, "aiden");
-  const at = new Date(Date.now() + 2_000);
+  const at = new Date(Date.now() + 3_600_000);
   w.replyAs(agent, { events: calls(call("c1", "core__remind_at", { at: at.toISOString(), note: "call the bank" })) }, { events: answer("Reminder set.") });
   await say(w, chat, "remind me in two seconds to call the bank");
   await w.settled(chat, 2);
@@ -55,10 +55,9 @@ test("reminder never blocks chat, and the self-task delivers once", async () => 
 
   // At its time the self-task reports on the chat and closes itself, waking nobody.
   w.replyAs(agent, { events: calls(call("r1", "core__report", { body: "Reminder: call the bank." }), call("r2", "core__task_close", { status: "done" })) }, { events: answer("NO_REPLY") });
-  await until("the reminder is posted", async () => {
-    await w?.core.pass();
-    return (await w?.comments(chat))?.some((c) => c.body === "Reminder: call the bank.") || undefined;
-  });
+  w.clock.offsetMs = 3_601_000;
+  await w.core.pass();
+  await until("the reminder is posted", async () => (await w?.comments(chat))?.some((c) => c.body === "Reminder: call the bank.") || undefined);
   await w.settled(self);
   const posted = (await w.comments(chat)).filter((c) => c.body === "Reminder: call the bank.");
   expect(posted.map((c) => c.kind)).toEqual(["notice"]);
@@ -79,6 +78,9 @@ test("memory refuses what today refuses", async () => {
   expect(await noted("# A heading")).toMatchObject({ code: "refused" });
   expect(await noted("The deploy token is ghp_abcdefghijklmnopqrstuvwxyz0123")).toEqual({ ok: true });
   expect((await w.q("select fact from core.memory where agent_id = $1", [agent]))[0]?.fact).toBe("The deploy token is [secret]");
+  expect(await noted("The signed report link is https://x.test/r?sig=abc123&id=4")).toEqual({ ok: true });
+  expect((await w.q("select fact from core.memory where agent_id = $1 order by at desc limit 1", [agent]))[0]?.fact).toBe("The signed report link is https://x.test/r?sig=…&id=4");
+  expect(await w.tx((x) => note(x.tx, ws, agent, { fact: "A plain fact.", src: "somewhere", day: "2026-12-06" }, key()))).toMatchObject({ code: "bad_source" });
   expect(await noted("The owner flies on Fridays.")).toEqual({ ok: true });
   expect(await w.tx((x) => forget(x.tx, ws, agent, "flies on fridays", key()))).toEqual({ ok: true, forgotten: 1 });
   expect(await noted("The owner flies on Fridays")).toMatchObject({ code: "forgotten" });

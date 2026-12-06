@@ -2,14 +2,14 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import { AgentId, TaskId, UserId, type AttemptRef } from "../kinds/index.ts";
+import { AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note } from "../memory/index.ts";
-import { modelCall, Turn, type Models, type Role, type TurnRequest } from "../models/index.ts";
-import { PolicyRefused, releaseUnstarted, stampGeneration, TASK_USD, type BilledOpts } from "../policy/index.ts";
+import { ModelError, modelCall, Turn, type Models, type Role, type TurnRequest } from "../models/index.ts";
+import { holds, PolicyRefused, releaseUnstarted, stampGeneration, TASK_USD, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import { toolView } from "./context.ts";
-import { cap, fence } from "./fence.ts";
+import { cap, fence, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
 import type { Facts, ToolView } from "./render.ts";
 import type { SkillIndex } from "./skills.ts";
@@ -47,7 +47,7 @@ export type ToolEnv = {
   // Rebuilt in the same order on every replay, so they count what the journal holds.
   counters: { advice: number; created: number };
 };
-type CoreResult = { text: string; close?: Status };
+type CoreResult = { text: string; close?: Status; note?: string };
 
 const Num = z.number().int().positive();
 const Schemas = {
@@ -116,6 +116,33 @@ async function taskByNumber(tx: Tx, ws: string, n: number) {
   const { rows } = await tx.query("select id, number, status, parent_id from core.tasks where workspace_id = $1 and number = $2", [ws, n]);
   return rows[0] ? TaskRef.parse(rows[0]) : undefined;
 }
+export const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
+// Thrown inside a local step when the attempt lost its task: the run ends as superseded, and nothing acts.
+const stale = () => new PolicyRefused("stale_authority", "this attempt no longer holds the task");
+
+/**
+ * The policy's stamp and release for one paid call. A storage failure there is the core's, not the provider's: it is
+ * kept and rethrown, so `models` folding it into a transient model error never makes it look like a provider failure.
+ */
+export function billingPorts(store: Store, ws: WorkspaceId) {
+  let failed: unknown;
+  const guard = async (fn: () => Promise<void>) => {
+    try {
+      await fn();
+    } catch (e) {
+      failed = e;
+      throw e;
+    }
+  };
+  return {
+    stamp: (id: string, gen: string) => guard(() => store.tx((tx) => stampGeneration(tx, ws, id, gen))),
+    release: (id: string) => guard(() => store.tx((tx) => releaseUnstarted(tx, ws, id))),
+    rethrow() {
+      if (failed !== undefined) throw failed;
+    },
+  };
+}
+
 const numberOf = async (store: Store, ws: string, id: TaskId) =>
   z.coerce.number().parse((await store.tx((tx) => tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id]))).rows[0]?.number);
 
@@ -125,23 +152,22 @@ export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "bill
   const out = await a.step(step, async () => {
     const pick = e.models.resolve(`role:${role}`);
     const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions, input: [{ role: "user", content: text }], tools: [], affinity: a.agent, maxOutput: 0 };
+    const ports = billingPorts(e.store, a.ws);
     try {
       const est = e.models.estimateUsd(req, TASK_USD);
-      const ref: AttemptRef = { ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority };
-      const turn = await e.billedCall(ref, step, {
+      const turn = await e.billedCall(refOf(a), step, {
         schema: Turn,
         estimateUsd: est.usd,
         ...(e.taskSince ? { taskSince: e.taskSince } : {}),
-        call: modelCall(e.models, { ...req, maxOutput: est.maxOutput }, {
-          stamp: (id, gen) => e.store.tx((tx) => stampGeneration(tx, a.ws, id, gen)),
-          release: (id) => e.store.tx((tx) => releaseUnstarted(tx, a.ws, id)),
-        }),
+        call: modelCall(e.models, { ...req, maxOutput: est.maxOutput }, ports),
       });
-      return { text: turn.text };
+      // A cut-off or tool-calling answer is not an answer.
+      return turn.kind === "final" ? { text: turn.text } : { failed: turn.kind === "incomplete" ? `the answer was cut off (${turn.reason})` : "the answer was not plain text" };
     } catch (err) {
-      // Authority lost or a spend limit is the attempt's, not this call's: it ends the run as it would any call.
-      if (err instanceof PolicyRefused) throw err;
-      return { failed: err instanceof Error ? err.message.slice(0, 300) : "the call failed" };
+      // Only the provider's failure is this call's own: policy, billing and storage failures end the step as usual.
+      ports.rethrow();
+      if (!(err instanceof ModelError)) throw err;
+      return { failed: err.message.slice(0, 300) };
     }
   });
   return z.union([z.object({ text: z.string() }), z.object({ failed: z.string() })]).parse(out);
@@ -198,9 +224,11 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     case "notify": {
       const p = Schemas.notify.parse(raw);
       await a.step(name, () =>
-        store.tx((tx) =>
-          append(tx, ws, { source: "core", sourceId: a.effectKey(name), kind: "notice.owner", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { kind: p.kind, text: p.text } }),
-        ),
+        store.tx(async (tx) => {
+          if (!(await holds(tx, refOf(a)))) throw stale();
+          await append(tx, ws, { source: "core", sourceId: a.effectKey(name), kind: "notice.owner", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { kind: p.kind, text: p.text } });
+          return true;
+        }),
       );
       return ok("the owner was told");
     }
@@ -241,7 +269,7 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
         const { rows } = await tx.query("select id, number, title, body, status from core.tasks where workspace_id = $1 and number = $2", [ws, p.task]);
         if (!rows[0]) return null;
         const c = await tx.query("select body from core.comments where workspace_id = $1 and task_id = $2 order by at desc, id desc limit 10", [ws, rows[0].id]);
-        return { head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}`, body: cap(String(rows[0].body), 6_000), comments: c.rows.map((r) => cap(String(r.body), 1_000)).reverse() };
+        return { head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}`, body: cap(stripHidden(String(rows[0].body)), 6_000), comments: c.rows.map((r) => cap(stripHidden(String(r.body)), 1_000)).reverse() };
       });
       const t = z.object({ head: z.string(), body: z.string(), comments: z.array(z.string()) }).nullable().parse(out);
       if (!t) return error("unknown_task", `no task #${p.task}`);
@@ -266,11 +294,16 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       if (p.task !== undefined && !t) return error("unknown_task", `no task #${p.task}`);
       if (!t || t.id === a.task) {
         if (e.standing) return error("standing_task", "end the turn with your reply");
-        return { text: `this task closes as ${p.status} when your run ends`, close: p.status };
+        return { text: `this task closes as ${p.status} when your run ends`, close: p.status, ...(p.note ? { note: p.note } : {}) };
       }
       // A recipe run ends its own work; closing other tasks needs the scope to name it.
       if (e.scope !== null && !e.scope.includes("core.task_close")) return error("not_in_scope", "this run closes only its own task");
       if (t.status === "done" || t.status === "cancelled") return ok(`task #${t.number} is already ${t.status}`);
+      // A chat or a feed someone watches stays open, whoever asks to close it.
+      const standing = await store.tx((tx) =>
+        tx.query("select 1 from core.agents where workspace_id = $1 and chat_task = $2 union all select 1 from core.subscriptions where workspace_id = $1 and task_id = $2", [ws, t.id]),
+      );
+      if (standing.rowCount) return error("standing_task", `task #${t.number} is a standing chat or feed and stays open`);
       if (p.note) await a.comment(`${name}:note`, p.note, t.id);
       await a.close(name, t.id, p.status);
       return ok(`task #${t.number} closed as ${p.status}`);
@@ -283,12 +316,18 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     case "memory_note": {
       const p = Schemas.memory_note.parse(raw);
       const day = new Intl.DateTimeFormat("en-CA", { timeZone: e.facts().timezone }).format(e.now());
-      const r = await read((tx) => note(tx, ws, a.agent, { fact: p.fact, src: p.src, day }, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item }));
+      const r = await read(async (tx) => {
+        if (!(await holds(tx, refOf(a)))) throw stale();
+        return note(tx, ws, a.agent, { fact: p.fact, src: p.src, day }, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item });
+      });
       return "ok" in r ? ok("noted") : error(r.code, r.why);
     }
     case "memory_forget": {
       const p = Schemas.memory_forget.parse(raw);
-      const r = await read((tx) => forget(tx, ws, a.agent, p.fact, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item }));
+      const r = await read(async (tx) => {
+        if (!(await holds(tx, refOf(a)))) throw stale();
+        return forget(tx, ws, a.agent, p.fact, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item });
+      });
       return "ok" in r ? ok(`forgot ${r.forgotten} fact(s)`) : error(r.code, r.why);
     }
     case "skill_read": {

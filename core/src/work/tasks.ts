@@ -143,10 +143,12 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
 // P1: records independent input (owed once per key) and spawns the attempt in this transaction when the row is eligible.
 export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Date; key?: string; input: Input; comment?: string }): Promise<{ revision: bigint; spawn?: string }> {
   const p = await loadPending(w, b.agent, b.task);
+  // Work a scoped run starts (a comment, `child.done`, a question, an assignment) wakes its reader inside the same scope.
+  const tools = await scopeOfActor(w, b.input.sender);
   const ins = await w.tx.query(
-    `insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, comment_id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    `insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, comment_id, tools) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      on conflict (workspace_id, agent_id, task_id, key) do nothing`,
-    [w.ws, b.agent, b.task, (p.revision + 1n).toString(), b.key ?? null, JSON.stringify(b.input.sender), b.input.authority, JSON.stringify(b.input.body ?? null), b.comment ?? null],
+    [w.ws, b.agent, b.task, (p.revision + 1n).toString(), b.key ?? null, JSON.stringify(b.input.sender), b.input.authority, JSON.stringify(b.input.body ?? null), b.comment ?? null, tools],
   );
   if (!ins.rowCount) return { revision: p.revision };
   const now = w.now();
@@ -341,9 +343,6 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   const ownerPrincipal = isOwnerPrincipal(b.by, { userRole: () => role, attests: w.attests });
   const fromTask = b.by.kind === "agent" ? await attemptTask(w, b.by.attempt) : undefined;
   await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), authority, ownerPrincipal, body: b.body }, b.by);
-  // A scoped run's comment wakes its reader inside the same scope.
-  const scope = await scopeOfActor(w, b.by);
-  if (scope) await w.tx.query("update core.inputs set tools = $3 where workspace_id = $1 and comment_id = $2 and tools is null", [w.ws, id, scope]);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
 }
