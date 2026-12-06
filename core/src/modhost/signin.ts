@@ -1,4 +1,3 @@
-import type { Pairing } from "./pairing.ts";
 import type { Connection } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -373,7 +372,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
 
 // The owner's sign-in routes and every vendor callback path, on the kernel's listener. Each owner route needs the
 // workspace owner's session; a POST takes JSON only, so a cross-site form can't post one.
-export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session(cookie: string): Promise<Session | undefined>; pairing: Pairing }): void {
+export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session(cookie: string): Promise<Session | undefined>}): void {
   const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
   const answer = (r: object) => ("kind" in r && r.kind === "refused" ? json(r, 409) : json(r));
   const owner = (h: (req: Request, connection: string) => Promise<Response>): Handler => async (req, params) => {
@@ -404,8 +403,6 @@ export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session
     if (!b.success || !b.data.account) return json(refuse("bad_request", "disconnect takes { account }"), 400);
     return answer(await s.disconnect(c, b.data.account));
   }));
-  // A one-time pairing code for an attesting connection: the owner sends it from their own account to say which is theirs.
-  http.route("POST", "/c/:connection/pair", owner(async (_req, c) => answer(await o.pairing.mint(c))));
   // Plain text, never HTML: nothing the vendor sent is rendered as markup.
   for (const path of s.callbackPaths()) {
     http.route("GET", path, async (req) => {

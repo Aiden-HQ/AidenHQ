@@ -5,7 +5,7 @@ import type { Store } from "../store/index.ts";
 import type { Registry } from "./registry.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 
-// Code pairing for an attesting connection: the owner mints a one-time 128-bit code (15 minutes) on the Board, sends it
+// Owner pairing for an attesting connection (not an adapter's account pairing, `auth: { pairing }`): the owner mints a one-time 128-bit code (15 minutes) on the Board, sends it
 // from their own account (Telegram's `/start <code>`), and the connection's module redeems it with the identity that sent
 // it. The kernel keeps the owner's identity per connection; the module reads it to say which messages are the owner's.
 

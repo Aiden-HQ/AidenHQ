@@ -94,7 +94,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     ...connectionRoutes({
       store,
       settings,
-      ...(m ? { signin: m.signin } : {}),
+      ...(m ? { signin: m.signin, pairing: m.pairing } : {}),
       connections: { decls: () => (m ? declsOf(m.registry, https) : []) },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider } : {}),
