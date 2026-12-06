@@ -247,9 +247,13 @@ export function createCp({ whoami, asserter, plugin, once, frozen = () => false,
         // The first try may have landed a self-finish before its mark was recorded: mark it now (the write may not run again).
         if (retry && (had as { job?: string } | undefined)?.job) selfFinished((had as { job: string }).job);
         const r = await plugin.post(agent, { ...params, ...(retry ? { again: true } : {}) });
-        if (r.status >= 500 || !r.data) throw new OutcomeError(502, "unknown", `the post action answered ${r.status}; retry the same write`);
-        if (r.status >= 300) throw new OutcomeError(502, "bad_upstream", `the post action answered ${r.status}`);
-        if (r.data.refused) { refused.r = r.data; throw new OutcomeError(409, "refused", r.data.refused); }
+        const detail = r.error ? `: ${r.error.slice(0, 200)}` : "";
+        if (r.status >= 500 || !r.data) {
+          log("post action failed", { agent, status: r.status, err: r.error ?? null });
+          throw new OutcomeError(502, "unknown", `the post action answered ${r.status}${detail}; retry the same write`);
+        }
+        if (r.status >= 300) throw new OutcomeError(502, "bad_upstream", `the post action answered ${r.status}${detail}`);
+        if (r.data.refused) { refused.r = { refused: r.data.refused, ...(r.data.details !== undefined ? { details: r.data.details } : {}) }; throw new OutcomeError(409, "refused", r.data.refused); }
         return r.data;
       }, { pending }))).catch((e) => {
         // A definitive failure (the plugin refused the write, or answered with an error status) means no close landed: the mark
