@@ -301,6 +301,15 @@ test("finishing onboarding runs after_setup routines once", async () => {
   expect(f.calls.afterSetup).toBe(1);
 });
 
+test("without the after-setup runner, finishing onboarding refuses and leaves it open", async () => {
+  const x = await setup();
+  const r = await x.tool("finish_onboarding");
+  expect(r.isError).toBe(true);
+  expect(unfence(r.structuredContent)).toMatchObject({ code: "not_wired" });
+  expect((await x.post("/api/get-started", x.cookie)).status).toBe(422);
+  expect(await x.w.q("select onboarded_at from core.workspaces where id = $1", [x.w.ws])).toEqual([{ onboarded_at: null }]);
+});
+
 test("a revoked MCP client's token is refused", async () => {
   const x = await setup();
   expect((await x.tool("status")).isError ?? false).toBe(false);
