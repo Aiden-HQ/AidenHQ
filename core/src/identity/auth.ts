@@ -4,6 +4,7 @@ import { oauthProvider } from "@better-auth/oauth-provider";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { createAuthEndpoint } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
+import { verifyPassword } from "better-auth/crypto";
 import { twoFactor } from "better-auth/plugins";
 import type pg from "pg";
 import { z } from "zod";
@@ -30,7 +31,14 @@ function options(pool: pg.Pool, secret: string) {
     secret,
     logger: { level: "error" },
     telemetry: { enabled: false },
-    emailAndPassword: { enabled: true, disableSignUp: true, autoSignIn: false },
+    emailAndPassword: {
+      enabled: true,
+      disableSignUp: true,
+      autoSignIn: false,
+      // An owner imported from the legacy kernel keeps its argon2id hash until the next password change; new hashes stay
+      // Better Auth's own.
+      password: { verify: ({ hash, password }: { hash: string; password: string }) => (hash.startsWith("$argon2id$") ? Bun.password.verify(password, hash, "argon2id") : verifyPassword({ hash, password })) },
+    },
     session: { modelName: "auth.session", expiresIn: 30 * 86_400, updateAge: 86_400 },
     account: { modelName: "auth.account" },
     verification: { modelName: "auth.verification" },

@@ -184,6 +184,8 @@ const recordOf = (w: WriteRow): WriteRecord => ({
 function signed(args: unknown, field: string | null, template: string, agent: string): { kind: "signed"; args: unknown; signed: Signed | null } | Refusal {
   if (!field) return { kind: "signed", args, signed: null };
   if (args === null || typeof args !== "object" || Array.isArray(args)) return refuse("bad_args", `the tool signs ${field}: pass an object`);
+  // A write that leaves the signed field out sends nothing in it, so there is nothing to sign; one that sets it signs it.
+  if (fieldAt(args, field) === undefined) return { kind: "signed", args, signed: null };
   const text = fieldAt(args, field);
   if (typeof text !== "string" || !text.trim()) return refuse("bad_args", `${field} is empty: write the message`);
   return { kind: "signed", args: withField({ ...args }, field, signText(template, agent, text)), signed: { field, signature: agentSignature(template, agent) } };
