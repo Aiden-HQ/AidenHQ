@@ -69,7 +69,7 @@ async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingS
   const { rows } = await w.tx.query(
     `select p.revision, p.acked, p.due_at, p.live_run, p.seq, p.fails, p.failed_rev, p.item, i.from_rev, i.to_rev, i.origin_key
      from core.pending p left join core.work_items i on i.workspace_id = p.workspace_id and i.id = p.item
-     where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3 for update of p`,
+     where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3 for no key update of p`,
     [w.ws, agent, task],
   );
   const r = PendingRow.parse(rows[0]);
@@ -126,7 +126,7 @@ async function loadTask(w: W, task: TaskId): Promise<TaskState> {
   const { rows } = await w.tx.query(
     `select t.status, t.assignee_agent_id, t.assignee_user_id, t.waiting_on, p.live_run
      from core.tasks t left join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id and p.agent_id = t.assignee_agent_id
-     where t.workspace_id = $1 and t.id = $2 for update of t`,
+     where t.workspace_id = $1 and t.id = $2 for no key update of t`,
     [w.ws, task],
   );
   const r = TaskRow.parse(rows[0]);
@@ -216,6 +216,8 @@ export async function createTask(
 }
 
 export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; authority: Authority; effect?: { key: string; item: string } }): Promise<string> {
+  // The task lock comes before the event head's, the order every attempt transaction takes.
+  await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
   if (b.effect) {
     const c = await claimEffect(w, b.effect.key, b.effect.item, "comment");
     if (!c.fresh) return c.ref;

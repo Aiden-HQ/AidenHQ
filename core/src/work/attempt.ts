@@ -40,7 +40,7 @@ const SNAPSHOT = `select n.sender, n.authority, n.body, wi.to_rev from core.work
 const notWired = (what: string) => () => Promise.reject(new Error(`${what} is not wired in this phase`));
 
 // Every transaction that touches an attempt locks its task first, the order assign and close use, so they never deadlock.
-const lockTask = (tx: Tx, ref: { ws: string; task: string }) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for update", [ref.ws, ref.task]);
+const lockTask = (tx: Tx, ref: { ws: string; task: string }) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
 
 // AUTH(run): the attempt still runs at this fence and its agent is still the enabled assignee of an open task.
 async function auth(tx: Tx, ref: AttemptRef): Promise<void> {
@@ -82,7 +82,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
     contract: ATTEMPT_CONTRACT,
     input: AttemptInput,
     async replaced(tx, old, successor) {
-      const moved = await tx.query("update core.pending set live_run = $2 where live_run = $1", [old, successor]);
+      // Matching the successor too lets a re-entry after a committed replacement find the same successor.
+      const moved = await tx.query("update core.pending set live_run = $2 where live_run in ($1, $2)", [old, successor]);
       if (!moved.rowCount) return false;
       await tx.query("update core.attempts set state = 'superseded', waiting = null, ended_at = now(), why = 'contract replaced' where id = $1 and state = 'running'", [old]);
       return true;

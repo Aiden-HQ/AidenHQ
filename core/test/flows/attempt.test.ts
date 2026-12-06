@@ -98,6 +98,26 @@ test("timed wake never runs early", async () => {
   expect((await w.attempts(task))[0]?.state).toBe("done");
 });
 
+test("an unanswered question expires once, for every replay", async () => {
+  w = await world({ replyExpiryMs: 1000 });
+  const a = await w.agent("a");
+  const got: unknown[] = [];
+  w.bodies.set(a, async (ctx) => {
+    if (!assigned(ctx)) return {};
+    got.push(await ctx.ask("q", "anyone?"));
+    if (got.length === 1) throw new Error("fail once after the wait");
+    return {};
+  });
+  const task = await w.task(a);
+  await w.settled(task);
+  expect(got).toEqual(["expired", "expired"]);
+  expect([await status(task), (await w.events("notice.owner")).length, (await w.attempts(task))[0]?.state]).toEqual(["open", 1, "done"]);
+  const before = (await w.pending(a, task)).revision;
+  await say(task, "late answer");
+  await w.settled(task, 2);
+  expect((await w.pending(a, task)).revision).toBe(String(BigInt(before) + 1n));
+});
+
 test("input during a suspension stays owed", async () => {
   w = await world();
   const a = await w.agent("a");
