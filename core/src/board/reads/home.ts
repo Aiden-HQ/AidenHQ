@@ -24,7 +24,7 @@ const NEEDS = `with n as (
     union all
     select 'approval', d.id::text, w.created_at, t.id, t.number, t.title, g.key, g.name, w.id::text
     from core.decisions d join core.writes w on w.workspace_id = d.workspace_id and w.id = d.write_id
-      left join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
+      left join core.tasks t on t.workspace_id = d.workspace_id and t.id = coalesce(d.task_id, w.task_id) left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
     where d.workspace_id = $1 and d.state = 'pending' and d.expires_at > $3 and ${awake("'decision:' || d.id")}
     union all
     select 'open', t.id::text, t.updated_at, t.id, t.number, t.title, null, null, null

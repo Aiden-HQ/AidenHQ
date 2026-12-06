@@ -26,11 +26,12 @@ const Row = z.object({
 });
 type Row = z.infer<typeof Row>;
 
-const SELECT = `select w.id, w.state, w.connection, w.tool, w.created_at, w.outcome, w.rules, w.task_id, t.number, t.title, g.key as agent_key, g.name as agent_name,
+// A write's task is its decision's when it has one: a detached decision waits on its own self-task, not the write's.
+const SELECT = `select w.id, w.state, w.connection, w.tool, w.created_at, w.outcome, w.rules, t.id as task_id, t.number, t.title, g.key as agent_key, g.name as agent_name,
     d.id as d_id, d.state as d_state, d.digest as d_digest, d.expires_at as d_expires, d.via as d_via, d.reason as d_reason
   from core.writes w
   left join core.decisions d on d.workspace_id = w.workspace_id and d.write_id = w.id
-  left join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
+  left join core.tasks t on t.workspace_id = w.workspace_id and t.id = coalesce(d.task_id, w.task_id)
   left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id`;
 
 // Who made the call: code for a write that ran at once, the AI reviewer for a reviewed one, the owner for a decided one.
@@ -77,7 +78,7 @@ const rowOf = (r: Row): DecisionRow =>
 /** Writes newest first with their decision and outcome; `pending` keeps only those the owner has yet to decide. */
 export async function decisionRows(tx: Tx, ws: WorkspaceId, o: { task?: string; pending?: boolean; ids?: string[]; limit: number }): Promise<DecisionRow[]> {
   const { rows } = await tx.query(
-    `${SELECT} where w.workspace_id = $1 and ($2::uuid is null or w.task_id = $2) and (not $3 or (d.state = 'pending' and d.expires_at > now()))
+    `${SELECT} where w.workspace_id = $1 and ($2::uuid is null or coalesce(d.task_id, w.task_id) = $2) and (not $3 or (d.state = 'pending' and d.expires_at > now()))
        and ($4::uuid[] is null or w.id = any($4)) order by w.created_at desc limit $5`,
     [ws, o.task ?? null, o.pending ?? false, o.ids ?? null, o.limit],
   );
@@ -86,16 +87,22 @@ export async function decisionRows(tx: Tx, ws: WorkspaceId, o: { task?: string; 
 
 const fence = (text: string, untrusted: boolean) => ({ text, untrusted });
 
-/** Who decided, why, the request and its digest. Text that is not the owner's own is fenced. */
-export async function explain(tx: Tx, ws: WorkspaceId, id: string): Promise<Explanation | undefined> {
-  const { rows } = await tx.query(`${SELECT.replace("w.outcome,", "w.outcome, w.args, w.digest, w.origin,")} where w.workspace_id = $1 and w.id = $2`, [ws, id]);
+// Characters of each part of the request shown before `full` is asked for.
+const PREVIEW = 2000;
+
+/**
+ * Who decided, why, the request and its digest. Text that is not the owner's own is fenced. The request is everything
+ * the digest covers; a part longer than the preview is cut and marked `partial` unless `full` is asked for.
+ */
+export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false): Promise<Explanation | undefined> {
+  const { rows } = await tx.query(`${SELECT.replace("w.outcome,", "w.outcome, w.args, w.rendered, w.account, w.digest, w.origin, w.task_id as origin_task,")} where w.workspace_id = $1 and w.id = $2`, [ws, id]);
   if (!rows[0]) return undefined;
-  const r = Row.extend({ args: z.unknown(), digest: z.string(), origin: z.object({ kind: z.string() }).nullable() }).parse(rows[0]);
+  const r = Row.extend({ args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), digest: z.string(), origin: z.object({ kind: z.string() }).nullable(), origin_task: z.string().nullable() }).parse(rows[0]);
   const row = rowOf(r);
   const who = decider(r);
   const opened = await tx.query("select body from events.log where workspace_id = $1 and kind = 'decision.opened' and body->>'write' = $2 order by position desc limit 1", [ws, id]);
   const note = z.object({ reason: z.string().optional() }).safeParse(opened.rows[0]?.body);
-  const asked = r.task_id ? await tx.query("select body, created_authority, created_by->>'kind' as by_kind from core.tasks where workspace_id = $1 and id = $2", [ws, r.task_id]) : undefined;
+  const asked = r.origin_task ? await tx.query("select body, created_authority, created_by->>'kind' as by_kind from core.tasks where workspace_id = $1 and id = $2", [ws, r.origin_task]) : undefined;
   const path = [`${r.agent_name ?? "An agent"} asked to ${r.tool} on ${r.connection}`];
   if (who === "code") path.push("It ran at once: nothing about it needs a person");
   if (who === "reviewer" && PAST_GATE.has(r.state)) path.push("The AI reviewer read it and approved it");
@@ -106,6 +113,10 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string): Promise<Expl
   if (r.d_state === "approved" || r.d_state === "rejected") path.push(`You ${r.d_state === "approved" ? "approved" : "rejected"} it${r.d_via ? ` (${r.d_via})` : ""}`);
   if (row.outcome) path.push(row.outcome);
   const text = z.object({ body: z.string(), created_authority: z.string(), by_kind: z.string() }).safeParse(asked?.rows[0]);
+  const untrusted = r.origin?.kind !== "owner";
+  const args = JSON.stringify(r.args, null, 2) ?? "null";
+  const rendered = r.rendered === null ? null : (JSON.stringify(r.rendered, null, 2) ?? "null");
+  const cut = (t: string) => (full ? t : t.slice(0, PREVIEW));
   return {
     id,
     sentence: `${r.agent_name ?? "An agent"} wants to ${r.tool} on ${r.connection}`,
@@ -114,7 +125,14 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string): Promise<Expl
     review: refusedWhy ? { note: refusedWhy } : note.success && note.data.reason ? { note: note.data.reason } : null,
     ownerReason: r.d_reason,
     asked: text.success && text.data.body ? fence(text.data.body.slice(0, 2000), !(text.data.by_kind === "user" && text.data.created_authority === "owner")) : null,
-    request: { connection: r.connection, tool: r.tool, args: fence(JSON.stringify(r.args, null, 2)?.slice(0, 4000) ?? "null", r.origin?.kind !== "owner") },
+    request: {
+      connection: r.connection,
+      tool: r.tool,
+      account: r.account,
+      args: fence(cut(args), untrusted),
+      rendered: rendered === null ? null : fence(cut(rendered), untrusted),
+      partial: !full && (args.length > PREVIEW || (rendered?.length ?? 0) > PREVIEW),
+    },
     digest: r.digest,
     outcome: row.outcome ? { ok: r.state === "delivered", text: row.outcome } : null,
   };

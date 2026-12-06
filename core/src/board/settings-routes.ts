@@ -52,9 +52,8 @@ export function settingsRoutes(d: BoardDeps): Route[] {
         const all = await settings.read(ctx.ws);
         const values = new Map(all.map((r) => [r.key, r.value]));
         const mine = new Set(catalog.all().filter(([, v]) => v.module === ctx.input.scope).map(([k]) => `setting:${k}`));
-        const revs = (await settings.revisions(ctx.ws, { limit: 200 })).filter((r) => r.changes.some((c) => mine.has(c.subject_key))).slice(0, 30);
-        const hostState = new Map<string, string | null>();
-        for (const r of revs) for (const c of r.changes) if (!hostState.has(c.subject_key)) hostState.set(c.subject_key, r.host_state);
+        const revs = await settings.revisions(ctx.ws, { subjects: [...mine], limit: 30 });
+        const hostState = await settings.hostStates(ctx.ws, [...mine]);
         return {
           rows: all
             .filter((r) => mine.has(r.key))

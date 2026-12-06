@@ -36,12 +36,12 @@ export const SearchQuery = z.object({ q: z.string().trim().min(1).max(200), limi
 // Each field present is changed; `null` clears the bucket, the planned day or the rank.
 export const TaskPlan = z.object({
   bucket: Bucket.nullable().optional(),
-  planOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  planOn: z.iso.date().nullable().optional(),
   rank: z.number().nullable().optional(),
   labels: z.array(z.string().max(60)).max(20).optional(),
   priority: Priority.optional(),
   // The day a moved task entered its bucket: only Undo sends it, so a task returned to Today keeps its carried-over count.
-  since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  since: z.iso.date().nullable().optional(),
 });
 // The values `plan` replaced: Undo is one more plan with them.
 export const Planned = z.object({ undo: z.object({ bucket: Bucket.nullable(), planOn: z.string().nullable(), rank: z.number().nullable(), labels: z.array(z.string()), priority: Priority, since: z.string().nullable() }) });
@@ -340,6 +340,7 @@ export const Chats = z.object({ current: Id.nullable(), earlier: z.array(ChatRow
 
 // --- Decisions ---
 export const DecisionsList = z.object({ rows: z.array(DecisionRow) });
+export const ExplainQuery = z.object({ full: z.enum(["true", "false"]).optional() });
 export const Explanation = z.object({
   id: Id,
   sentence: z.string(),
@@ -348,7 +349,8 @@ export const Explanation = z.object({
   review: z.object({ note: z.string() }).nullable(),
   ownerReason: z.string().nullable(),
   asked: Fenced.nullable(),
-  request: z.object({ connection: z.string(), tool: z.string(), args: Fenced }),
+  // Everything the digest covers; `partial` when a part was cut to its preview (`full=true` reads it whole).
+  request: z.object({ connection: z.string(), tool: z.string(), account: z.string().nullable(), args: Fenced, rendered: Fenced.nullable(), partial: z.boolean() }),
   digest: z.string(),
   outcome: z.object({ ok: z.boolean(), text: z.string() }).nullable(),
 });

@@ -70,6 +70,9 @@ test("a refused plan leaves nothing behind, and handing a task to an agent clear
   const events = (await w.q("select count(*)::int as n from events.log"))[0].n;
   expect(await w.tx((x) => plan(x, t, { bucket: "today", labels: ["ok", "x".repeat(61)] }, w.owner))).toMatchObject({ code: "bad_label" });
   expect(await w.tx((x) => plan(x, t, { planOn: "tomorrow" }, w.owner))).toMatchObject({ code: "bad_day" });
+  // A date that isn't on the calendar is refused like any other bad day, not left to the database.
+  expect(await w.tx((x) => plan(x, t, { planOn: "2026-02-30" }, w.owner))).toMatchObject({ code: "bad_day" });
+  expect(await w.tx((x) => plan(x, t, { bucket: "today", since: "2026-04-31" }, w.owner))).toMatchObject({ code: "bad_day" });
   expect((await row(t)).bucket).toBe("later");
   expect((await w.q("select count(*)::int as n from core.labels"))[0].n).toBe(0);
   expect((await w.q("select count(*)::int as n from events.log"))[0].n).toBe(events);

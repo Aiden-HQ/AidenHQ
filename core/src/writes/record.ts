@@ -661,7 +661,7 @@ export function createWrites(d: WriteDeps) {
     tx: Tx,
     ws: WorkspaceId,
     id: string,
-    b: { digest: string; decision: "approve" | "reject"; by: Decider; via: "board" | "telegram" | "device"; reason?: string },
+    b: { digest: string; decision: "approve" | "reject"; by: Decider; via: "board" | "mcp" | "telegram" | "device"; reason?: string },
   ): Promise<{ id: string; state: "approved" | "rejected" } | Refusal> {
     const user = await ownerOf(tx, ws, b.by);
     if (!user) return refuse("not_owner", "only the owner or the owner's paired device decides");

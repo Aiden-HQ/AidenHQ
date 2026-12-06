@@ -5,7 +5,7 @@ import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { assign, attach, authorityFor, close, comment, createTask, markRead, merge, plan, recur, reopen, retry, seen, snooze, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Board, ChatMessage, HomeSeen, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  Agents, AgentPage as AgentPageOut, Board, ChatMessage, HomeSeen, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
 } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
@@ -223,10 +223,10 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: TaskMerge,
       output: Ok,
       handle: (ctx) =>
+        // `merge` locks both tasks in id order; locking the source here first could deadlock an opposite merge.
         asOwner(ctx, async (tx, o) => {
-          const t = await taskIn(tx, ctx.ws, ctx.params.id);
-          if (!t) return notFound("task");
-          return merge(w(tx, ctx.ws), t.id, TaskId.parse(ctx.input.into), o.by);
+          const id = TaskId.safeParse(ctx.params.id);
+          return id.success ? merge(w(tx, ctx.ws), id.data, TaskId.parse(ctx.input.into), o.by) : notFound("task");
         }),
     }),
     route({
@@ -356,12 +356,12 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       method: "GET",
       path: "/api/writes/:id",
       auth: "session",
-      input: NoInput,
+      input: ExplainQuery,
       output: Explanation,
       async handle(ctx) {
         const id = uuid(ctx.params.id);
         if (!ctx.user) return noOwner;
-        return (id ? await store.tx((tx) => explain(tx, ctx.ws, id)) : undefined) ?? notFound("write");
+        return (id ? await store.tx((tx) => explain(tx, ctx.ws, id, ctx.input.full === "true")) : undefined) ?? notFound("write");
       },
     }),
     route({
@@ -374,7 +374,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const id = uuid(ctx.params.id);
         if (!ctx.user || !id) return ctx.user ? notFound("decision") : noOwner;
         const user = ctx.user;
-        return store.tx((tx) => writes.decide(tx, ctx.ws, id, { digest: ctx.input.digest, decision: ctx.input.decision, by: { user }, via: "board", ...(ctx.input.reason ? { reason: ctx.input.reason } : {}) }));
+        return store.tx((tx) => writes.decide(tx, ctx.ws, id, { digest: ctx.input.digest, decision: ctx.input.decision, by: { user }, via: ctx.via, ...(ctx.input.reason ? { reason: ctx.input.reason } : {}) }));
       },
     }),
     route({
@@ -490,11 +490,14 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: NoInput,
       output: Ok,
       // The workspace row's lock orders concurrent finishes: the first enqueues the after_setup runs, the rest find it done.
+      // Without the runner nothing is marked, so a later finish with it still runs them.
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
+          const runner = ports?.afterSetup;
+          if (!runner) return refuse("not_wired", "the after-setup runner is not available in this build");
           const { rows } = await tx.query("select onboarded_at from core.workspaces where id = $1 for update", [ctx.ws]);
           if (rows[0]?.onboarded_at) return { ok: true as const };
-          await ports?.afterSetup?.runAfterSetup(tx, ctx.ws, o.by);
+          await runner.runAfterSetup(tx, ctx.ws, o.by);
           await tx.query("update core.workspaces set onboarded_at = $2 where id = $1", [ctx.ws, d.work.now()]);
           return { ok: true as const };
         }),

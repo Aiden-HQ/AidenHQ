@@ -242,15 +242,27 @@ export async function read(tx: Tx, ws: WorkspaceId, subjects: Subject[] | undefi
 const RevisionRow = z.object({ id: z.string(), seq: z.coerce.number(), by: Actor, via: z.string(), undoes: z.string().nullable(), host_state: z.string().nullable(), at: z.date(), changes: z.array(z.object({ subject_key: z.string(), before: z.unknown(), after: z.unknown() })) });
 type RevisionRow = z.infer<typeof RevisionRow>;
 
-/** The newest revisions, optionally of one subject, for the Board's history and Undo. */
-export async function revisions(tx: Tx, ws: WorkspaceId, o: { subject?: string; limit: number }): Promise<RevisionRow[]> {
+/** The newest revisions, optionally of one subject or of any of `subjects`, for the Board's history and Undo. */
+export async function revisions(tx: Tx, ws: WorkspaceId, o: { subject?: string; subjects?: string[]; limit: number }): Promise<RevisionRow[]> {
   const { rows } = await tx.query(
     `select r.id, r.seq, r.by, r.via, r.undoes, r.host_state, r.at,
             (select json_agg(json_build_object('subject_key', c.subject_key, 'before', c.before, 'after', c.after)) from core.revision_changes c where c.workspace_id = r.workspace_id and c.revision_id = r.id) as changes
      from core.revisions r where r.workspace_id = $1
        and ($2::text is null or exists (select 1 from core.revision_changes c where c.workspace_id = r.workspace_id and c.revision_id = r.id and c.subject_key = $2))
+       and ($4::text[] is null or exists (select 1 from core.revision_changes c where c.workspace_id = r.workspace_id and c.revision_id = r.id and c.subject_key = any($4)))
      order by r.seq desc limit $3`,
-    [ws, o.subject ?? null, Math.min(Math.max(o.limit, 1), 200)],
+    [ws, o.subject ?? null, Math.min(Math.max(o.limit, 1), 200), o.subjects ?? null],
   );
   return rows.map((r) => RevisionRow.parse(r));
+}
+
+/** Each subject's host apply state: that of the newest revision that changed it. */
+export async function hostStates(tx: Tx, ws: WorkspaceId, subjects: string[]): Promise<Map<string, string | null>> {
+  const { rows } = await tx.query(
+    `select distinct on (c.subject_key) c.subject_key, r.host_state from core.revision_changes c
+     join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id
+     where c.workspace_id = $1 and c.subject_key = any($2) order by c.subject_key, r.seq desc`,
+    [ws, subjects],
+  );
+  return new Map(rows.map((r) => [z.string().parse(r.subject_key), z.string().nullable().parse(r.host_state)]));
 }

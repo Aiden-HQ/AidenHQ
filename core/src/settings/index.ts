@@ -8,7 +8,7 @@ import { gateOf } from "./decide.ts";
 import { coreTools } from "./executor.ts";
 import type { SettingsPorts } from "./kinds.ts";
 import { autonomyIn, limitsIn, loginIn } from "./live.ts";
-import { ctxOf, read, revisions, save, undo, type Change, type SaveInput, type Via } from "./revisions.ts";
+import { ctxOf, hostStates, read, revisions, save, undo, type Change, type SaveInput, type Via } from "./revisions.ts";
 
 export { reviewWrapper } from "./authority.ts";
 export { catalogOf, type Catalog, type ModuleFacts } from "./catalog.ts";
@@ -70,7 +70,8 @@ export function createSettings(store: Store, ports: SettingsPorts, now: () => Da
     // One snapshot, so each value comes with the revision it was saved at.
     read: (ws: WorkspaceId, subjects?: Parameters<typeof read>[2]) =>
       store.tx(async (tx) => (await tx.query("set transaction isolation level repeatable read"), read(tx, ws, subjects, ctx(ws)))),
-    revisions: (ws: WorkspaceId, o: { subject?: string; limit: number }) => store.tx((tx) => revisions(tx, ws, o)),
+    revisions: (ws: WorkspaceId, o: { subject?: string; subjects?: string[]; limit: number }) => store.tx((tx) => revisions(tx, ws, o)),
+    hostStates: (ws: WorkspaceId, subjects: string[]) => store.tx((tx) => hostStates(tx, ws, subjects)),
     limits: (tx: Tx, ws: WorkspaceId) => limitsIn(tx, ws, catalog(ws)),
     // The sign-in policy, read where a session is issued: a committed switch binds the next sign-in.
     login: (tx: Tx, ws: WorkspaceId) => loginIn(tx, ws, catalog(ws)),

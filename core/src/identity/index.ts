@@ -142,8 +142,9 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     }),
 
     // The second step is a TOTP code or one of the owner's single-use backup codes. `admit` runs once the session exists
-    // and before it is handed out: a refusal there signs it out (the login policy changed since the request was routed).
-    signIn: (b: SignInBody, admit: () => Promise<Refusal | undefined> = async () => undefined): Promise<{ cookie: string } | Refusal> => serial(b.email, bad(), async (key) => {
+    // and before it is handed out, with the account's workspace: a refusal there signs it out (the account is another
+    // workspace's, or the login policy changed since the request was routed).
+    signIn: (b: SignInBody, admit: (ws: WorkspaceId) => Promise<Refusal | undefined> = async () => undefined): Promise<{ cookie: string } | Refusal> => serial(b.email, bad(), async (key) => {
       if (!(await begin(key, b.password))) return bad();
       const p = await password(b.email, b.password);
       if (!p) return bad();
@@ -162,11 +163,12 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       if (!r) return bad();
       const cookie = cookiesOf(r.headers);
       const u = SignIn.parse(r.response).user;
-      if (!u || (await userRow(u.id))?.live !== true || ("totp" in b && !(await spend(u.id, b.totp)))) {
+      const row = u ? await userRow(u.id) : undefined;
+      if (!u || !row?.live || ("totp" in b && !(await spend(u.id, b.totp)))) {
         await signOut(cookie);
         return bad();
       }
-      const no = await admit();
+      const no = await admit(row.workspace);
       if (no) {
         await signOut(cookie);
         return no;
@@ -255,11 +257,12 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
     },
 
     // An opaque access token (stored as Better Auth's sha256 base64url hash) for exactly this resource, unrevoked,
-    // unexpired, whose user is still a live owner.
+    // unexpired, whose user is still a live owner. A sender-bound token (DPoP) needs a proof this bearer-only door can't check.
     async bearer(token: string, resource: string): Promise<{ user: UserId; ws: WorkspaceId; client: string } | undefined> {
       const { rows } = await store.pool.query(
         `select t."userId" as user, u.workspace_id as workspace, t."clientId" as client from auth.oauth_access_token t join core.users u on u.id = t."userId"
-         where t.token = $1 and t.revoked is null and t."expiresAt" > now() and t.resources @> jsonb_build_array($2::text) and u.role = 'owner'`,
+         where t.token = $1 and t.revoked is null and t."expiresAt" > now() and t.resources @> jsonb_build_array($2::text) and u.role = 'owner'
+           and (t.confirmation is null or t.confirmation = 'null'::jsonb)`,
         [sha256url(token), resource],
       );
       if (!rows[0]) return undefined;

@@ -175,6 +175,22 @@ test("settings: read, undo and history, and a page may touch only its own keys",
   expect((await x.call("POST", "/api/settings", { input: { page: "nope", changes: [{ subject: { kind: "setting", key: "task_usd" }, value: 5, base: 0 }] } })).body).toMatchObject({ code: "unknown_page" });
 });
 
+test("a scope's history and host state survive activity on other settings", async () => {
+  const x = await open();
+  const saved = await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "timezone" }, value: "Asia/Dubai", base: 0 }] } });
+  const revision = z.object({ revision: z.string() }).parse(saved.body).revision;
+  await x.q("update core.revisions set host_state = 'failed' where id = $1", [revision]);
+  // Newer revisions of a subject outside the core scope, past the history's page.
+  await x.q(
+    `with r as (insert into core.revisions (workspace_id, id, by, authority, via) select $1, gen_random_uuid(), '{"kind":"user"}', 'owner', 'board' from generate_series(1, 250) returning id)
+     insert into core.revision_changes (workspace_id, revision_id, subject_key, subject, after, before_inherited, rev) select $1, id, 'setting:elsewhere', '{"kind":"setting","key":"elsewhere"}', '1', true, 1 from r`,
+    [x.ws],
+  );
+  const read = z.object({ rows: z.array(z.object({ key: z.string(), host: z.string().optional() }).loose()), revisions: z.array(z.object({ id: z.string() }).loose()) }).parse((await x.call("GET", "/api/settings", { input: { scope: "core" } })).body);
+  expect(read.rows.find((r) => r.key === "setting:timezone")?.host).toBe("failed");
+  expect(read.revisions.map((r) => r.id)).toEqual([revision]);
+});
+
 test("a conditional setting reads active once its condition holds", async () => {
   const x = await open();
   const active = async () => {
@@ -328,6 +344,24 @@ test("the owner decides a card and resolves an unknown delivery from the Board",
   expect((await x.call("POST", "/api/writes/:id/resolve", { params: { id: write }, input: { outcome: "failed" } })).body).toMatchObject({ code: "not_unknown" });
 });
 
+test("an explanation carries the whole digest-bound request, a long one marked partial until read in full", async () => {
+  const { x, task } = await cardWorld();
+  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
+  const long = "x".repeat(5000);
+  // As a module's prepare and render would have stored them.
+  await x.q("update core.writes set account = 'work', args = $2, rendered = $3 where id = $1", [write, JSON.stringify({ text: long }), JSON.stringify({ body: `Hi, ${long}` })]);
+  const Request = z.object({ request: z.object({ account: z.string().nullable(), args: z.object({ text: z.string() }), rendered: z.object({ text: z.string() }).nullable(), partial: z.boolean() }) });
+  const preview = Request.parse((await x.call("GET", "/api/writes/:id", { params: { id: write } })).body).request;
+  expect(preview.account).toBe("work");
+  expect(preview.partial).toBe(true);
+  expect(preview.args.text.length).toBeLessThan(long.length);
+  expect(preview.rendered?.text.startsWith("{")).toBe(true);
+  const whole = Request.parse((await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } })).body).request;
+  expect(whole.partial).toBe(false);
+  expect(JSON.parse(whole.args.text)).toEqual({ text: long });
+  expect(JSON.parse(whole.rendered?.text ?? "")).toEqual({ body: `Hi, ${long}` });
+});
+
 test("a write the reviewer rejected is explained as refused, with its reason", async () => {
   const x = await open({ executor: { execute: async () => ({ outcome: "delivered", result: {} }) }, review: async () => ({ decision: "reject", reason: "it deletes the inbox" }) });
   const agent = await x.agent("mailer");
@@ -468,6 +502,8 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
   expect(await row(a)).toMatchObject({ bucket: "triage", priority: "none", labels: [] });
   expect((await x.q("select bucket_since::text as since from core.tasks where id = $1", [a]))[0].since).toBe("2026-12-01");
   expect((await x.call("POST", "/api/tasks/:id/plan", { params: { id: randomUUID() }, input: { bucket: "today" } })).status).toBe(404);
+  // The contract refuses a day that isn't on the calendar (the gate answers 400), before it reaches the date column.
+  await expect(x.call("POST", "/api/tasks/:id/plan", { params: { id: a }, input: { planOn: "2026-02-30" } })).rejects.toThrow(/Invalid ISO date/);
 
   // Merge moves the thread and closes the from task as merged.
   await x.call("POST", "/api/tasks/:id/comments", { params: { id: a }, input: { body: "Venue shortlist attached" } });
@@ -495,4 +531,45 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
 
   // Only the owner.
   expect((await x.call("POST", "/api/home/seen", { input: { position: "1" }, user: null })).body).toMatchObject({ code: "not_owner" });
+});
+
+test("a merge locks both tasks in one order, never the source first", async () => {
+  const x = await open();
+  const made = async (title: string) => z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title, assignee: "me", bucket: "triage" } })).body).id;
+  const [lo, hi] = [await made("One"), await made("Two")].sort();
+  // Another transaction holds the lower task, as an opposite merge would after taking it first.
+  const holder = await x.db.owner.pool.connect();
+  await holder.query("begin");
+  await holder.query("select 1 from core.tasks where id = $1 for no key update", [lo]);
+  const merging = x.call("POST", "/api/tasks/:id/merge", { params: { id: hi ?? "" }, input: { into: lo } });
+  await until("the merge waiting on the lower task", async () => ((await x.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%core.tasks%'")).rowCount ?? 0) > 0);
+  // While it waits, it holds nothing on the higher task, so the opposite merge can take both in turn.
+  const probe = await x.db.owner.pool.connect();
+  await probe.query("begin");
+  const free = await probe.query("select 1 from core.tasks where id = $1 for no key update nowait", [hi]).then(() => true, () => false);
+  await probe.query("rollback");
+  probe.release();
+  await holder.query("rollback");
+  holder.release();
+  expect(await merging).toMatchObject({ status: 200 });
+  expect(free).toBe(true);
+});
+
+test("a detached card is found on the self-task that waits for it, and Home links there", async () => {
+  const executor: Executor = { execute: async () => ({ outcome: "delivered", result: { id: "m1" } }) };
+  const review: ReviewHook = async () => ({ decision: "escalate", reason: "deletes data" });
+  const x = await open({ executor, review });
+  const agent = await x.agent("mailer");
+  await x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'destructive')", [x.ws]);
+  await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [x.ws, agent]);
+  x.bodies.set(agent, async (a: AttemptCtx) => {
+    await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello" }, detachDelivery: true });
+    return {};
+  });
+  const task = await x.task(agent, { title: "Send the note" });
+  const d = await until("a pending decision", async () => (await x.q("select id, task_id from core.decisions where state = 'pending'"))[0]);
+  expect(d.task_id).not.toBe(task);
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: d.task_id } })).body).toMatchObject({ decisions: [{ decision: { id: d.id } }] });
+  const needs = z.object({ needs: z.object({ rows: z.array(z.object({ kind: z.string(), task: z.object({ id: z.string() }).nullable() }).loose()) }) }).parse((await x.call("GET", "/api/home")).body).needs.rows;
+  expect(needs.filter((r) => r.kind === "approval").map((r) => r.task?.id)).toEqual([d.task_id]);
 });

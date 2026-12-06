@@ -4,6 +4,7 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { allowInsecureRequests } from "openid-client";
 import { authRoutes, boardHttp, DEVICE_HEADER, NO_SIGNIN, sseRoutes, startHub, type AnyRoute, type RawRoute } from "../../src/board/index.ts";
+import { WorkspaceId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeIssuer } from "../fakes/oidc-issuer.ts";
 import { fakeSignin } from "../fakes/signin.ts";
@@ -20,7 +21,8 @@ afterEach(async () => {
 });
 
 // `sse`: the live streams on the listener, pinging at `pingMs`, with the listener's idle cut at `idleTimeout` seconds.
-async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?: number } } = {}) {
+// `idleTimeout` and `routes`: the listener's idle cut in seconds, and more routes on it.
+async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?: number }; idleTimeout?: number; routes?: AnyRoute[] } = {}) {
   const w: World = await world();
   cleanups.push(() => w.close());
   // The fixture's owner has no password; this one signs in for real.
@@ -34,7 +36,7 @@ async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?:
     { id: "google", callbackPath: "/google/callback" },
     { id: "glean", callbackPath: "/callback" },
   ]);
-  const extra: AnyRoute[] = [mcp];
+  const extra: AnyRoute[] = [mcp, ...(o.routes ?? [])];
   if (o.sse) {
     const hub = startHub(w.core.store, { pingMs: o.sse.pingMs });
     cleanups.push(() => hub.close());
@@ -51,7 +53,7 @@ async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?:
     signin,
     routes: extra,
     oidcExecute: [allowInsecureRequests],
-    listen: { port: 0, hostname: "127.0.0.1", ...(o.sse?.idleTimeout ? { idleTimeout: o.sse.idleTimeout } : {}) },
+    listen: { port: 0, hostname: "127.0.0.1", ...((o.sse?.idleTimeout ?? o.idleTimeout) ? { idleTimeout: o.sse?.idleTimeout ?? o.idleTimeout } : {}) },
     ...(o.origin ? { origin: o.origin } : {}),
   });
   cleanups.push(() => http.stop());
@@ -292,6 +294,14 @@ test("an existing OIDC owner signs in", async () => {
   issuer.next.amr = ["pwd", "rba"];
   const riskOnly = await attempt();
   expect([riskOnly.r.status, session(riskOnly.r)]).toEqual([403, []]);
+  // An assurance profile or a bare level beside a password-only login is no evidence of a second factor.
+  issuer.next.amr = ["pwd"];
+  for (const acr of ["urn:mace:incommon:iap:silver", "urn:mace:incommon:iap:bronze", 2, "aal2"]) {
+    issuer.next.acr = acr;
+    const assured = await attempt();
+    expect([acr, assured.r.status, session(assured.r)]).toEqual([acr, 403, []]);
+  }
+  delete issuer.next.acr;
   issuer.next.amr = ["pwd", "otp"];
   // The rows decide when the session is issued, not the view: a changed owner subject, a second factor turned back on,
   // or a switch back to accounts each refuse what the view still allows, and leave no linked account behind.
@@ -327,6 +337,11 @@ test("an existing OIDC owner signs in", async () => {
   await b.set("oidc_redirect_uri", "https://relay.test/callback");
   const relayed = await attempt();
   expect([relayed.r.status, session(relayed.r).length]).toEqual([302, 1]);
+  // A multi-factor profile is evidence on its own.
+  issuer.next.amr = ["pwd"];
+  issuer.next.acr = "https://refeds.org/profile/mfa";
+  const refeds = await attempt();
+  expect([refeds.r.status, session(refeds.r).length]).toEqual([302, 1]);
 });
 
 test("a backup code recovers the account once", async () => {
@@ -356,6 +371,39 @@ test("password sign-in rechecks the login policy as the session is issued", asyn
     expect(r.headers.getSetCookie()).toEqual([]);
   }
   expect(await b.w.core.identity.sessions(b.user)).toEqual([]);
+});
+
+test("an account of another workspace signs in only on its own listener", async () => {
+  const b = await setup();
+  const other = WorkspaceId.parse(crypto.randomUUID());
+  await b.w.db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [other]));
+  const stranger = { email: "stranger@example.com", name: "Stranger", password: "another horse battery" };
+  const made = await b.w.core.identity.signUpOwner(other, stranger);
+  if (typeof made !== "string") throw new Error(made.why);
+  const enrolled = await b.w.core.identity.enrollTotp(stranger);
+  if (!("uri" in enrolled)) throw new Error(enrolled.why);
+  const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
+  const r = await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...stranger, totp }) });
+  expect([r.status, (await r.json()).code, r.headers.getSetCookie()]).toEqual([401, "invalid_credentials", []]);
+  expect(await b.w.core.identity.sessions(made)).toEqual([]);
+});
+
+test("a sender-bound token is refused at the bearer-only door", async () => {
+  const b = await setup();
+  await b.signIn();
+  await b.w.db.owner.tx((tx) => tx.query(`insert into auth.oauth_client ("clientId", "redirectUris") values ('c1', '[]')`));
+  const mint = async (confirmation: string | null) => {
+    const token = randomBytes(24).toString("base64url");
+    await b.w.db.owner.tx((tx) =>
+      tx.query(
+        `insert into auth.oauth_access_token (token, "clientId", "userId", resources, "expiresAt", "createdAt", scopes, confirmation) values ($1, 'c1', $2, $3, now() + interval '1 hour', now(), '[]', $4)`,
+        [createHash("sha256").update(token).digest("base64url"), b.user, JSON.stringify([`${b.base}/mcp`]), confirmation],
+      ),
+    );
+    return token;
+  };
+  expect((await callMcp(b, await mint(JSON.stringify({ jkt: "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I" })))).status).toBe(401);
+  expect((await callMcp(b, await mint(null))).status).toBe(200);
 });
 
 test("a malformed decision id is not found, not a failure", async () => {
@@ -391,6 +439,21 @@ test("a quiet event stream outlives the listener's idle cut", async () => {
   const res = await b.at("/api/events", { headers: { cookie } });
   expect(res.headers.get("content-type")).toStartWith("text/event-stream");
   expect(await nextPing(res)).toBe("ping");
+}, 20_000);
+
+test("a page route slower than the idle cut still answers", async () => {
+  const slow: RawRoute = {
+    method: "GET",
+    path: "/api/pages/:id/frame",
+    auth: "none",
+    raw: async () => {
+      await Bun.sleep(5000);
+      return Response.json({ ok: true });
+    },
+  };
+  const b = await setup({ idleTimeout: 1, routes: [slow] });
+  const r = await b.at("/api/pages/slow/frame");
+  expect([r.status, await r.json()]).toEqual([200, { ok: true }]);
 }, 20_000);
 
 test("a revoked session ends its live task stream", async () => {

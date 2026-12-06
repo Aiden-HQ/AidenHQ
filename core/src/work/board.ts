@@ -27,7 +27,8 @@ const Row = z.object({
   priority: z.enum(PRIORITIES),
   merged_into: TaskId.nullable(),
 });
-const Day = /^\d{4}-\d{2}-\d{2}$/;
+// A real calendar day, YYYY-MM-DD: the format alone lets 2026-02-30 reach the date column.
+const isDay = (s: string) => z.iso.date().safeParse(s).success;
 // The owner's calendar day, as the Board reads it: the `timezone` setting, UTC when unset or unknown.
 async function ownerToday(w: W): Promise<string> {
   const { rows } = await w.tx.query("select value #>> '{}' as tz from core.settings where workspace_id = $1 and key = 'timezone'", [w.ws]);
@@ -53,8 +54,8 @@ export async function plan(w: W, task: TaskId, b: Plan, by: Actor): Promise<{ un
   const [t] = await lockTasks(w, [task]);
   if (!t) return refuse("not_found", "no such task");
   if (b.bucket && t.assignee_user_id === null) return refuse("owner_task_only", "only a task assigned to a person has a planning bucket");
-  if (b.planOn && !Day.test(b.planOn)) return refuse("bad_day", "the planned day is a date, YYYY-MM-DD");
-  if (b.since && !Day.test(b.since)) return refuse("bad_day", "the bucket's start is a date, YYYY-MM-DD");
+  if (b.planOn && !isDay(b.planOn)) return refuse("bad_day", "the planned day is a date, YYYY-MM-DD");
+  if (b.since && !isDay(b.since)) return refuse("bad_day", "the bucket's start is a date, YYYY-MM-DD");
   if (b.rank !== undefined && b.rank !== null && !Number.isFinite(b.rank)) return refuse("bad_rank", "the rank is a finite number");
   const labels = b.labels ? [...new Set(b.labels.map((l) => l.trim()))] : undefined;
   if (labels?.some((l) => l.length < 1 || l.length > 60)) return refuse("bad_label", "a label is 1 to 60 characters");
