@@ -69,6 +69,8 @@ export type Provider = {
   classify(status: number, text: string): Classified;
   /** False when the vendor refuses an output bound: the whole ceiling is reserved. */
   boundsOutput: boolean;
+  /** Names whose catalog a loaded price list is (a plan's login): a change reloads it. */
+  catalogKey?(): string;
   /** How long its stream may stay silent; a provider with its own liveness bounds sets it longer. */
   idleMs?: number;
   close?(): void;

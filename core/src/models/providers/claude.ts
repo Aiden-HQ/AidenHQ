@@ -403,11 +403,14 @@ export function createClaude(o: ClaudePorts): Provider {
             return;
           }
           const err = e instanceof ClaudeError ? e : new ClaudeError("transient", `Claude: ${e instanceof Error ? e.message : String(e)}`);
-          if (!opened) {
+          // Only a confirmed refusal (a plan limit, a sign-in, a refused model, a box that isn't running) answers as one; any
+          // other failure may have reached Anthropic, so it fails in-band and the hold stays.
+          if (!opened && (err.kind !== "transient" || err.down)) {
             opened = true;
             open(failed(err));
             return;
           }
+          start();
           push({ type: "error", code: err.kind, message: err.message, ...(err.resetAt ? { reset_at: err.resetAt } : {}) });
           close();
         },

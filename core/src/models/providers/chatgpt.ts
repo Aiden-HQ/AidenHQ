@@ -105,6 +105,11 @@ export function createChatGPT(o: TokenPorts & { apiBase?: string }): Provider {
   const f = o.fetch ?? fetch;
   const refresh = createRefresher(o);
   let catalog: { at: number; account: string; ids: string[] } | undefined;
+  // One login is one workspace and one member: each sees its own catalog.
+  const login = () => {
+    const t = read(o.store);
+    return t ? `${t.account_id}:${t.user}` : "";
+  };
 
   async function access(): Promise<TokenSet> {
     const t = read(o.store);
@@ -161,8 +166,10 @@ export function createChatGPT(o: TokenPorts & { apiBase?: string }): Provider {
     terms: TERMS,
     // The backend refuses max_output_tokens, so the whole ceiling is reserved.
     boundsOutput: false,
+    catalogKey: login,
     picks(): Picks {
-      const ids = catalog?.ids ?? [];
+      // Another login's catalog never picks for this one.
+      const ids = catalog?.account === login() ? (catalog?.ids ?? []) : [];
       const luna = newest(ids, "luna") ?? (ids.includes("gpt-6-luna") || !ids.length ? "gpt-6-luna" : (ids[0] ?? "gpt-6-luna"));
       const sol = newest(ids, "sol");
       const pro = read(o.store)?.plan === "pro";
@@ -173,7 +180,7 @@ export function createChatGPT(o: TokenPorts & { apiBase?: string }): Provider {
       };
     },
     async prices(): Promise<CatalogModel[]> {
-      const account = read(o.store)?.account_id ?? "";
+      const account = login();
       if (catalog?.account === account && o.now() - catalog.at < CATALOG_MS) return catalog.ids.map(priceOf);
       let rows: z.infer<typeof ModelRow>[] = [];
       // Newest client first, the ungated sentinel when that answer is empty.
@@ -194,6 +201,7 @@ export function createChatGPT(o: TokenPorts & { apiBase?: string }): Provider {
       // The backend refuses -pro models.
       const ids = [...new Set(rows.filter((m) => !/^hid(e|den)$/i.test(String(m.visibility ?? "")) && !m.slug.endsWith("-pro")).sort((x, y) => rank(x.priority) - rank(y.priority)).map((m) => m.slug))];
       if (!ids.length) throw new Error("the ChatGPT models list came back empty");
+      if (login() !== account) throw new Error("the ChatGPT login changed while its models list loaded");
       catalog = { at: o.now(), account, ids };
       return ids.map(priceOf);
     },

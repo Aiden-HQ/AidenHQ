@@ -116,6 +116,7 @@ describe("models: ChatGPT and Claude providers", () => {
       { lines: success({ result: "the answer" }) },
       { lines: success({ structured: { tool_calls: [{ name: "task_list", arguments: { open: true } }] } }) },
       { lines: [{ type: "result", subtype: "error", is_error: true, result: "You've hit your session limit · resets 5pm" }] },
+      { lines: [], stderr: "connection reset by peer", code: 1 },
     ]);
     const w = world({ active: "claude", box });
     const final = await w.models.turn(req("sonnet", "medium"), ports().x);
@@ -132,6 +133,10 @@ describe("models: ChatGPT and Claude providers", () => {
     const p = ports();
     expect(await kindOf(w.models, req("sonnet", "medium"), p.x)).toBe("quota");
     expect(p.log).toEqual(["release"]);
+    // A failure that may have reached Anthropic keeps its hold.
+    const q = ports();
+    expect(await kindOf(w.models, req("sonnet", "medium"), q.x)).toBe("transient");
+    expect(q.log).toEqual([]);
   });
 
   test("unset provider is OpenRouter", async () => {
@@ -154,6 +159,10 @@ describe("models: ChatGPT and Claude providers", () => {
     expect(w.codex.requests.filter((r) => r.path === "/responses").map((r) => r.body["model"])).toEqual(["gpt-6-luna"]);
     expect(() => w.models.resolveAgent({ chatgpt: { model: "gpt-nope", effort: "" } }, "default")).toThrow(ModelError);
     expect(() => w.models.resolve("~deepseek/deepseek-flash-latest")).toThrow(ModelError);
+    // Another login's catalog no longer picks or prices: the advisor falls back until the new catalog loads.
+    expect(w.models.resolve("role:advisor").model).toBe("gpt-6.2-sol");
+    w.store.v.set("chatgpt_tokens", tokens({ account: "acct-2", sub: "user-2", expiresAt: Date.now() + 3_600_000 }));
+    expect(w.models.resolve("role:advisor").model).toBe("gpt-6-luna");
   });
 
   test("each provider declares its data terms", () => {

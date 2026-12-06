@@ -172,6 +172,22 @@ describe("models: the OpenRouter provider", () => {
     expect(p.log).toEqual(["release"]);
   });
 
+  test("the terminal response's output is the whole answer", async () => {
+    const { or, models } = setup();
+    const both = [message("a"), fnCall("call_z", "task_list", "{}")];
+    or.reply({ events: [{ type: "response.output_item.done", item: message("a") }, { type: "response.completed", response: { status: "completed", output: both, usage: {} } }] });
+    const r = await models.turn(req("~deepseek/deepseek-flash-latest"), ports().x);
+    expect(r.value.output).toEqual(both);
+  });
+
+  test("an error answer naming its generation is stamped, never released", async () => {
+    const { or, models } = setup();
+    or.reply({ status: 500, body: JSON.stringify({ response: { id: "gen-e1" }, error: { message: "upstream failed", code: 500 } }) });
+    const p = ports();
+    expect(await errorOf(models, req("~deepseek/deepseek-flash-latest"), p.x)).toBeInstanceOf(ModelError);
+    expect(p.log).toEqual(["stamp:gen-e1"]);
+  });
+
   test("estimate bounds output to the room", async () => {
     const { models } = setup({ models: { data: [listed("m", { prompt: 0, completion: 1e-6, ceiling: 64_000 })] } });
     await models.refresh();

@@ -59,13 +59,17 @@ export type PriceCache = {
 /** A provider's price list; a failed refresh keeps the last good list. The caller schedules refreshes. */
 export function createPriceCache(p: Provider, log: Log): PriceCache {
   let list: Map<string, CatalogModel> | undefined;
+  let key: string | undefined;
   let pending: Promise<void> | undefined;
   const refresh = () =>
     (pending ??= (async () => {
       try {
+        const at = p.catalogKey?.();
         const rows = await p.prices();
         if (!rows.length) throw new Error("the models list was empty");
+        if (p.catalogKey?.() !== at) throw new Error("the provider's login changed while its list loaded");
         list = new Map(rows.map((m) => [m.id, m]));
+        key = at;
       } catch (e) {
         log("model prices refresh failed", { provider: p.id, err: String(e instanceof Error ? e.message : e).slice(0, 200) });
       }
@@ -75,7 +79,7 @@ export function createPriceCache(p: Provider, log: Log): PriceCache {
   return {
     refresh,
     lookup(id) {
-      if (list) return list.get(id) ?? "unlisted";
+      if (list && key === p.catalogKey?.()) return list.get(id) ?? "unlisted";
       void refresh();
       return "cold";
     },

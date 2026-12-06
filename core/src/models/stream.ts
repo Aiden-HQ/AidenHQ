@@ -49,8 +49,8 @@ type StreamResult = { turn: Turn; model: string; tokens: Tokens; costUsd?: numbe
 export const GENERATION = /^gen-[\w-]{1,190}$/;
 
 
-/** The generation id on an event's response envelope, never one nested in its output. */
-function envelopeId(data: string): string | undefined {
+/** The generation id on an event's or an error answer's envelope, never one nested in its output. */
+export function envelopeId(data: string): string | undefined {
   try {
     const id = Event.safeParse(JSON.parse(data)).data?.response?.id;
     return id && GENERATION.test(id) ? id : undefined;
@@ -107,8 +107,8 @@ export async function readStream(
     const r = e.response ?? {};
     if (r.model) model = r.model;
     if (e.type === "response.incomplete" || r.status === "incomplete") incomplete = r.incomplete_details?.reason || "the answer was cut off";
-    // A stream that sent no output_item.done events still carries the whole output here.
-    if (!output.length && r.output) output.push(...r.output);
+    // The terminal response's output is the whole answer: it wins over the items the stream announced one by one.
+    if (r.output) output.splice(0, output.length, ...r.output);
     reported = r.usage?.input_tokens !== undefined || r.usage?.output_tokens !== undefined;
     const u = r.usage ?? {};
     const cached = u.input_tokens_details?.cached_tokens ?? 0;

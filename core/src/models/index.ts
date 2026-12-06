@@ -1,7 +1,7 @@
 import { COLD_PRICE, MIN_OUTPUT, createPriceCache, type PriceCache } from "./prices.ts";
 import { buildRequest } from "./request.ts";
 import { agentPick, resolveId } from "./roles.ts";
-import { GENERATION, StreamCut, StreamFailure, readStream } from "./stream.ts";
+import { GENERATION, StreamCut, StreamFailure, envelopeId, readStream } from "./stream.ts";
 import {
   ModelError,
   type AgentModels,
@@ -144,7 +144,9 @@ export function createModels(o: ModelsOptions): Models {
         const text = await res.text().catch(() => "");
         // A body that went quiet says nothing about the refusal: it is a passing failure, and the hold stays.
         if (idle.signal.aborted) throw new ModelError("transient", "the model's error answer went quiet");
-        if (!gen) await x.release();
+        const bodyGen = gen ? undefined : envelopeId(text);
+        if (bodyGen) await x.stamp(bodyGen);
+        if (!gen && !bodyGen) await x.release();
         const c = p.classify(res.status, text);
         throw new ModelError(c.kind, c.message, c.resetAt);
       }
