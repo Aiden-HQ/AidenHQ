@@ -628,7 +628,8 @@ describe("Gmail writes", () => {
           modified = true;
           return Response.json({});
         }
-        return Response.json({ id: "t1", messages, labelIds: modified ? ["INBOX", "SENT"] : ["SENT"] });
+        // Gmail carries labels on each message, not the thread: the read-back checks them there.
+        return Response.json({ id: "t1", messages: messages.map((m) => ({ ...m, labelIds: modified ? ["INBOX", "SENT"] : ["SENT"] })) });
       }
       return g.impl(input as string, init);
     }) as typeof fetch;
@@ -647,7 +648,7 @@ describe("Gmail writes", () => {
 
   it("fails when the read-back shows the modify did not put INBOX back, rather than report a restore", async () => {
     // Gmail answers threads.modify with 200 while leaving an archived thread archived; the labels read back are what decides.
-    const g = google({ ...search("m1", "m2"), [`GET ${GM}/threads/t1`]: { id: "t1", messages: [{ id: "m1" }, { id: "m2" }], labelIds: ["SENT"] }, [`POST ${GM}/threads/t1/modify`]: {} });
+    const g = google({ ...search("m1", "m2"), [`GET ${GM}/threads/t1`]: { id: "t1", messages: [{ id: "m1", labelIds: ["SENT"] }, { id: "m2", labelIds: ["SENT"] }] }, [`POST ${GM}/threads/t1/modify`]: {} });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
 
     await expect(ws.gmailRestoreToInbox("t1", ["m1", "m2"])).rejects.toThrow(/did not put the thread back in the Inbox/);
