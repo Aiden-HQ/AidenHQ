@@ -1,9 +1,9 @@
-import { endsSigned, fieldAt, type Connection } from "@aidenhq/core-sdk";
+import { canonicalJson, endsSigned, fieldAt, type Connection } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AgentId, AttemptId, Authority, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { canonical, type Executor } from "../writes/index.ts";
+import type { Executor } from "../writes/index.ts";
 import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
@@ -89,7 +89,7 @@ const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object
 function unsound(r: Row): string | undefined {
   if (!r.offered) return `${r.connection}.${r.tool} is no longer offered`;
   if (r.drift) return r.drift;
-  const digest = sha256(canonical({ connection: r.connection, tool: r.tool, account: r.account ?? undefined, args: r.args, rendered: r.rendered ?? undefined }));
+  const digest = sha256(canonicalJson({ connection: r.connection, tool: r.tool, account: r.account ?? undefined, args: r.args, rendered: r.rendered ?? undefined }));
   if (digest !== r.digest) return "the stored request no longer matches what was authorized";
   const field = r.origin?.kind === "owner" ? null : (r.signs ?? r.signed?.field ?? null);
   if (field === null) return undefined;

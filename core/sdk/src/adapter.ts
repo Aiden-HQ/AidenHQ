@@ -1,10 +1,13 @@
 // The adapter's side of a signed send [R:core.adapter-signed-sends]: `verifySend` checks the kernel's authorization,
 // `effectLedger` remembers each effect key, and `adapterGuard` wraps every write handler with both. Transport-agnostic
-// (any MCP server library) and Node built-ins only, so an adapter under any licence, on Node or Bun, can use it.
+// (any MCP server library) on Node built-ins, zod and canonicalize, so an adapter under any licence, on Node or Bun, can use it.
 import { createHash, createPublicKey, sign, timingSafeEqual, verify, type KeyObject } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import { canonicalJson } from "./json.ts";
 import { endsSigned, fieldAt } from "./signature.ts";
+
+export { canonicalJson } from "./json.ts";
 
 /** The MCP `params._meta` key the kernel's authorization travels in. */
 export const AUTH_META = "aidenhq/auth";
@@ -34,16 +37,7 @@ export const SendAuth = z.strictObject({
 });
 export type SendAuth = z.infer<typeof SendAuth>;
 
-/** JSON with sorted keys and undefined dropped: the arguments' form both sides hash. */
-export function canonical(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
-  if (v !== null && typeof v === "object") {
-    const entries = Object.entries(v).filter(([, x]) => x !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return `{${entries.map(([k, x]) => `${JSON.stringify(k)}:${canonical(x)}`).join(",")}}`;
-  }
-  return JSON.stringify(v) ?? "null";
-}
-export const argsDigest = (args: unknown) => createHash("sha256").update(canonical(args)).digest("hex");
+export const argsDigest = (args: unknown) => createHash("sha256").update(canonicalJson(args)).digest("hex");
 
 /** The kernel's side: `<payload>.<signature>`, both base64url, signed over the payload's exact bytes. */
 export function signSendAuth(privateKey: KeyObject | string, auth: SendAuth): string {
@@ -89,7 +83,15 @@ export function verifySend(pub: KeyObject, call: { tool: string; args: unknown; 
   const a = auth.data;
   if (a.workspace !== o.workspace || a.connection !== o.connection || a.tool !== call.tool) return { ok: false, why: "altered" };
   if (o.now >= a.exp) return { ok: false, why: "expired" };
-  if (argsDigest(call.args) !== a.digest) return { ok: false, why: "altered" };
+  // Arguments with no canonical form (a lone surrogate) can't match any digest the kernel signed.
+  const digest = (() => {
+    try {
+      return argsDigest(call.args);
+    } catch {
+      return undefined;
+    }
+  })();
+  if (digest !== a.digest) return { ok: false, why: "altered" };
   if (o.signs !== undefined && !a.owner) {
     const signed = fieldAt(call.args, o.signs);
     if (typeof signed !== "string" || !a.signature.trim() || !endsSigned(a.signature, signed)) return { ok: false, why: "no_agent_signature" };

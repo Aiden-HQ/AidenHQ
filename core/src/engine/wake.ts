@@ -13,7 +13,7 @@ export async function wakeLoop(
   store: Store,
   absurd: Absurd,
   o: { lease: number; concurrency: number; backstopMs: number },
-): Promise<() => Promise<void>> {
+): Promise<{ pause(): void; stop(): Promise<void> }> {
   let running = true;
   let hinted = true; // a hint that lands mid-scan is latched, never lost
   let wake: (() => void) | undefined;
@@ -57,11 +57,18 @@ export async function wakeLoop(
       if (running && claimed === 0 && !hinted) await idle();
     }
   })();
-  return async () => {
+  // `pause` only stops claiming (a drain on SIGTERM); `stop` also waits for in-flight steps.
+  const pause = () => {
     running = false;
     wake?.();
-    await loop;
-    await Promise.allSettled(inflight);
-    await listener.close();
+  };
+  return {
+    pause,
+    async stop() {
+      pause();
+      await loop;
+      await Promise.allSettled(inflight);
+      await listener.close();
+    },
   };
 }

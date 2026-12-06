@@ -21,6 +21,7 @@
     {"name": "scripts/verify-security", "dir": "scripts", "secs": 1, "run": "bun test --parallel=2 --timeout=60000 ./test/verify-security.test.ts", "paths": ["scripts/bun.lock", "scripts/verify-security.sh", "modules"]},
     {"name": "core", "dir": "core", "secs": 5, "run": "bun install --frozen-lockfile --ignore-scripts && bun run check && bun run test:sdk", "paths": ["core"]},
     {"name": "core/sandbox", "dir": "core", "secs": 1, "run": "bash -n launcher/computer-net.sh", "paths": ["core/src/sandbox", "core/launcher", "core/image", "core/test/sandbox"]},
+    {"name": "core/image", "dir": "core", "secs": 1, "run": "bun --version", "paths": ["core/Dockerfile", "core/Dockerfile.dockerignore", "core/release-pins.json", "core/package.json", "core/bun.lock", "core/bunfig.toml", "core/tsconfig.json", "core/bin", "core/src", "core/sdk", "core/modules", "core/prompts", "core/launcher", "core/migrations", "core/web", "core/test/image", "core/test/updater"]},
     {"name": "core/modules-gate", "dir": "core", "secs": 5, "run": "bun install --frozen-lockfile --ignore-scripts && bun run test:modules", "paths": ["core", "modules"]},
     {"name": "core/web", "dir": "core/web", "secs": 35, "run": "bun install --frozen-lockfile --ignore-scripts && bun run typecheck && bun run lint && bun run test", "paths": ["core/web"]},
     {"name": "core/web-copy", "dir": ".", "secs": 2, "run": "node scripts/check-web-copy.ts", "paths": ["core/web", "services/board/web", "scripts/check-web-copy.ts"]},

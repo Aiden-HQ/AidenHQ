@@ -3,10 +3,11 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { canonicalJson } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { netPolicy, normaliseToolSchema, oversized } from "../../src/modhost/index.ts";
-import { canonical, type ReviewHook, type ToolResult } from "../../src/writes/index.ts";
+import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { fakeMcp, type FakeTool } from "../fakes/mcp-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -175,7 +176,7 @@ test("a payload altered after intent is never sent", async () => {
   await w.db.owner.pool.query("update core.tools set signs = 'id' where workspace_id = $1 and connection = 'exmail' and tool = 'delete_message'", [w.ws]);
   const b = await alter({ id: "m3" }, async (id) => {
     const args = { id: "m3 unsigned" };
-    const digest = sha256(canonical({ connection: "exmail", tool: "delete_message", args }));
+    const digest = sha256(canonicalJson({ connection: "exmail", tool: "delete_message", args }));
     await w.db.owner.pool.query("update core.writes set args = $2, digest = $3 where id = $1", [id, JSON.stringify(args), digest]);
     await w.db.owner.pool.query("update core.decisions set digest = $2 where write_id = $1", [id, digest]);
     return digest;

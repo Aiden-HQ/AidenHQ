@@ -3,20 +3,27 @@ import { createHash, randomBytes } from "node:crypto";
 // A local OAuth 2.1 vendor for sign-in tests: an MCP endpoint that answers 401 naming its resource metadata, RFC 9728
 // and RFC 8414 discovery, dynamic client registration, PKCE codes, refresh with rotation, revocation and the device
 // flow. It records what it was asked so tests can count vendor calls.
-export function oauthServer(o: { expiresIn?: number; nested?: boolean } = {}) {
+// `openid`: the RFC 8414 address serves a catch-all HTML page and the metadata is only at the OpenID address.
+// `nested`: token answers nest the user's token under `authed_user`, as Slack's user sign-in does.
+// `sparse`: the authorization-server metadata omits response_types_supported (a field a sign-in never needs).
+// `noTokenType`: token answers omit token_type (what some vendors leave out).
+// `revoked200`: a revoked refresh answers HTTP 200 with `{error}` (rather than a 400), as some vendors do.
+export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean } = {}) {
   const clients = new Map<string, string[]>();
   const codes = new Map<string, { client: string; redirect: string; challenge: string; scope: string }>();
   const refreshes = new Map<string, string>();
   const devices = new Map<string, { user: string; approved: boolean; client: string }>();
-  const stats = { register: 0, refresh: 0, tokens: 0, deviceClients: [] as string[] };
+  const stats = { register: 0, refresh: 0, tokens: 0, followed: 0, deviceClients: [] as string[] };
   // `hold`: a refresh answers only once the test releases it.
-  const cfg: { expiresIn: number; revoked: boolean; hold?: Promise<void> } = { expiresIn: o.expiresIn ?? 3600, revoked: false };
+  // `redirect`: the token endpoint answers a same-origin 307, which a client must not follow.
+  // `tokenBody`: the token endpoint answers 200 with this raw text instead of a token.
+  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; tokenBody?: string; hold?: Promise<void> } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false };
   let n = 0;
   const issue = (client: string) => {
     n += 1;
     const refresh = `rt-${n}-${randomBytes(4).toString("hex")}`;
     refreshes.set(refresh, client);
-    const token = { access_token: `at-${n}`, refresh_token: refresh, token_type: "Bearer", expires_in: cfg.expiresIn, scope: "read" };
+    const token = { access_token: `at-${n}`, refresh_token: refresh, ...(o.noTokenType ? {} : { token_type: "Bearer" }), expires_in: cfg.expiresIn, scope: "read" };
     // Slack's dialect: the user's token nested under authed_user.
     return o.nested ? { ok: true, authed_user: token } : token;
   };
@@ -34,14 +41,16 @@ export function oauthServer(o: { expiresIn?: number; nested?: boolean } = {}) {
         case "/.well-known/oauth-protected-resource/mcp":
           return json({ resource: `${base}/mcp`, authorization_servers: [base], scopes_supported: ["read", "write", "offline_access"] });
         case "/.well-known/oauth-authorization-server":
-          return json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`, device_authorization_endpoint: `${base}/device`, scopes_supported: ["read", "write", "offline_access"] });
+        case "/.well-known/openid-configuration":
+          if (Boolean(o.openid) !== (url.pathname === "/.well-known/openid-configuration")) return new Response("<html>app</html>", { headers: { "content-type": "text/html" } });
+          return json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`, device_authorization_endpoint: `${base}/device`, scopes_supported: ["read", "write", "offline_access"], ...(o.sparse ? {} : { response_types_supported: ["code"] }), ...(o.openid ? { jwks_uri: `${base}/jwks`, subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"] } : {}) });
         case "/register": {
           stats.register += 1;
           const b: unknown = await req.json();
           const uris = typeof b === "object" && b !== null && "redirect_uris" in b && Array.isArray(b.redirect_uris) ? b.redirect_uris.map(String) : [];
           const id = `client-${stats.register}`;
           clients.set(id, uris);
-          return json({ client_id: id }, 201);
+          return json({ client_id: id, redirect_uris: uris }, 201);
         }
         case "/authorize": {
           const p = url.searchParams;
@@ -63,8 +72,13 @@ export function oauthServer(o: { expiresIn?: number; nested?: boolean } = {}) {
           stats.deviceClients.push(form?.get("client_id") ?? "");
           return json({ device_code: device, user_code: user, verification_uri: `${base}/activate`, interval: 1, expires_in: 60 });
         }
+        case "/token-moved":
+          stats.followed += 1;
+          return json({ error: "invalid_request" }, 400);
         case "/token": {
           stats.tokens += 1;
+          if (cfg.redirect) return new Response(null, { status: 307, headers: { location: `${base}/token-moved` } });
+          if (cfg.tokenBody !== undefined) return new Response(cfg.tokenBody, { headers: { "content-type": "application/json" } });
           const grant = form?.get("grant_type");
           if (grant === "authorization_code") {
             const c = codes.get(form?.get("code") ?? "");
@@ -78,7 +92,7 @@ export function oauthServer(o: { expiresIn?: number; nested?: boolean } = {}) {
             await cfg.hold;
             const rt = form?.get("refresh_token") ?? "";
             const client = refreshes.get(rt);
-            if (cfg.revoked || !client) return json({ error: "invalid_grant", error_description: "Token has been expired or revoked" }, 400);
+            if (cfg.revoked || !client) return json({ error: "invalid_grant", error_description: "Token has been expired or revoked" }, o.revoked200 ? 200 : 400);
             refreshes.delete(rt);
             return json(issue(client));
           }

@@ -73,7 +73,10 @@ const Auth = z.union([
 ]);
 
 const Transport = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("mcp"), url: text, auth: Auth, headers: z.record(z.string(), z.string()).optional() }),
+  z.strictObject({ kind: z.literal("mcp"), url: text, auth: Auth, headers: z
+      .record(z.string(), z.string())
+      .refine((h) => new Set(Object.keys(h).map((k) => k.toLowerCase())).size === Object.keys(h).length, "header names must differ in more than case")
+      .optional() }),
   z.strictObject({ kind: z.literal("http"), base: text, auth: Auth }),
   z.strictObject({ kind: z.literal("adapter"), service: text }),
   z.strictObject({ kind: z.literal("worker") }),
