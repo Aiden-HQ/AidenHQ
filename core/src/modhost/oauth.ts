@@ -139,7 +139,8 @@ export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Reco
     const r = await discoverOAuthProtectedResourceMetadata(o.mcpUrl ?? "", resourceMetadataUrl ? { resourceMetadataUrl } : {}, fetchFn).catch(() => undefined);
     return r?.authorization_servers?.[0] ? { r, server: r.authorization_servers[0] } : undefined;
   };
-  const found = (named ? await prm(named) : undefined) ?? (await prm());
+  // The named document, then the SDK's path-aware lookup, then the origin's own: a catch-all page at the path is a miss.
+  const found = (named ? await prm(named) : undefined) ?? (await prm()) ?? (await prm(new URL("/.well-known/oauth-protected-resource", mcp.origin)));
   let issuer = mcp.origin;
   let resourceScopes: string[] | undefined;
   if (found) {
@@ -215,7 +216,11 @@ export async function authorize(ep: Endpoints, o: { client: string; redirectUri:
       ...(asked.length ? { scope: asked.join(" ") } : {}),
       ...(o.resource ? { resource: o.resource } : {}),
     });
-    return { url: a.authorizationUrl.toString(), verifier: a.codeVerifier, state };
+    // The SDK appends `prompt=consent` for offline_access; one space-separated prompt keeps an endpoint's own value too.
+    const url = a.authorizationUrl;
+    const prompts = url.searchParams.getAll("prompt");
+    if (prompts.length > 1) url.searchParams.set("prompt", [...new Set(prompts.flatMap((p) => p.split(" ")).filter(Boolean))].join(" "));
+    return { url: url.toString(), verifier: a.codeVerifier, state };
   } catch (err) {
     throw new SignInError(vendorWords(err, 0));
   }
