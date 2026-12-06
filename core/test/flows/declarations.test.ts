@@ -223,6 +223,21 @@ test("a paused or unconnected routine files nothing", async () => {
   expect(await h.q("select 1 from core.tasks")).toHaveLength(0);
 }, 60_000);
 
+test("a switched-off module's routine files nothing and keeps its row", async () => {
+  h = await world({ local: root({ kit }) });
+  const x = h;
+  await x.db.owner.tx((tx) => tx.query("update core.modules set enabled = false where workspace_id = $1 and name = 'kit'", [x.ws]));
+  await x.host.reconcile();
+  x.clock.offsetMs = await pastSlot(x, "kit.kit-daily");
+  await x.core.pass();
+  expect(await x.q("select 1 from core.tasks")).toHaveLength(0);
+  await x.db.owner.tx((tx) => tx.query("update core.modules set enabled = true where workspace_id = $1 and name = 'kit'", [x.ws]));
+  await x.host.reconcile();
+  x.clock.offsetMs = await pastSlot(x, "kit.kit-daily");
+  await x.core.pass();
+  expect(await x.q("select 1 from core.tasks")).toHaveLength(1);
+}, 60_000);
+
 test("a contribution reaches only its point's module, and a bad one names its contributor", async () => {
   h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
   const bound = (c: string) => ({ bound: { connection: c, account: "default" } });

@@ -25,7 +25,7 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string } = {},
+  o: { dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; attempts?: number; executor?: Executor; review?: ReviewHook; seed?: Seed; instance?: { agentRules: Record<string, string> }; http?: boolean; board?: string; off?: string[] } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
@@ -34,6 +34,7 @@ export async function hostWorld(
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
     ...(o.http ? { http: { port: 0 } } : {}),
+    ...(o.off ? { before: async (tx, ws) => void (await tx.query("insert into core.modules (workspace_id, name, tier, digest, state, enabled) select $1, n, 'official', '', 'loaded', false from unnest($2::text[]) n", [ws, o.off])) } : {}),
     modules: {
       dirs: { official: join(fixtures, "official"), ...o.dirs },
       runDir,

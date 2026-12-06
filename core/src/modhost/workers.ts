@@ -47,6 +47,8 @@ export type Workers = {
   pid(worker: string): number | undefined;
   token(worker: string): string | undefined;
   workerOf(module: string): string | undefined;
+  // Restarts each worker whose modules changed in the registry, starts new ones and stops those left with none.
+  sync(): Promise<void>;
   stop(): Promise<void>;
 };
 type WorkersDeps = {
@@ -202,7 +204,9 @@ export function startWorkers(d: WorkersDeps): Workers {
     }
   };
 
-  const spawnWorker = (id: string, modules: LoadedModule[], index: number) => {
+  let spawned = 0;
+  const spawnWorker = (id: string, modules: LoadedModule[]) => {
+    const index = spawned++;
     const sockDir = join(d.runDir, "w", String(index));
     rmSync(sockDir, { recursive: true, force: true });
     mkdirSync(sockDir, { recursive: true, mode: 0o700 });
@@ -263,10 +267,25 @@ export function startWorkers(d: WorkersDeps): Workers {
     for (const m of modules) byModule.set(m.name, w);
   };
 
-  const withCode = [...d.registry.modules.values()].filter((m) => m.bundle);
-  const trusted = withCode.filter((m) => m.tier !== "third-party");
-  if (trusted.length) spawnWorker("official", trusted, 0);
-  withCode.filter((m) => m.tier === "third-party").forEach((m, i) => spawnWorker(`tp:${m.name}`, [m], i + 1));
+  // One worker for the official and local modules with code, one per third-party module.
+  const wanted = () => {
+    const withCode = [...d.registry.modules.values()].filter((m) => m.bundle).sort((a, b) => a.name.localeCompare(b.name));
+    const trusted = withCode.filter((m) => m.tier !== "third-party");
+    const want = new Map<string, LoadedModule[]>();
+    if (trusted.length) want.set("official", trusted);
+    for (const m of withCode) if (m.tier === "third-party") want.set(`tp:${m.name}`, [m]);
+    return want;
+  };
+  const stopWorker = async (w: Worker, why: string) => {
+    workers.delete(w.id);
+    for (const m of w.modules) if (byModule.get(m.name) === w) byModule.delete(m.name);
+    for (const c of [...live.values()]) if (c.worker === w.id) end(c.id, { error: "worker_restarted", why });
+    await w.sup?.stop();
+    w.conn?.destroy();
+    await new Promise<void>((r) => w.server.close(() => r()));
+  };
+  const same = (a: LoadedModule[], b: LoadedModule[]) => a.length === b.length && a.every((m, i) => m.name === b[i]?.name && m.digest === b[i]?.digest && m.bundle === b[i]?.bundle);
+  for (const [id, modules] of wanted()) spawnWorker(id, modules);
 
   // Liveness: a ping from the kernel each half interval; an answer marks the worker alive, silence gets it killed.
   const pinger = setInterval(() => {
@@ -371,6 +390,14 @@ export function startWorkers(d: WorkersDeps): Workers {
       return w ? d.mint(tokenId(w), w.gen) : undefined;
     },
     workerOf: (module) => byModule.get(module)?.id,
+    async sync() {
+      const want = wanted();
+      for (const w of [...workers.values()]) {
+        const modules = want.get(w.id);
+        if (!modules || !same(w.modules, modules)) await stopWorker(w, "its modules changed");
+      }
+      for (const [id, modules] of want) if (!workers.has(id)) spawnWorker(id, modules);
+    },
     async stop() {
       clearInterval(pinger);
       for (const c of [...live.values()]) end(c.id, { error: "worker_restarted", why: "the module host stopped" });

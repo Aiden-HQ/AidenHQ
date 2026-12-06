@@ -35,6 +35,8 @@ type WorldOpts = {
   modules?: Omit<ModuleHostOpts, "ws">;
   sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
   http?: { port: number };
+  // Rows written before the core starts (e.g. a module already switched off).
+  before?: (tx: Tx, ws: WorkspaceId) => Promise<void>;
 };
 export async function world(o: WorldOpts = {}) {
   const db = await withDb();
@@ -50,6 +52,7 @@ export async function world(o: WorldOpts = {}) {
   await db.owner.tx(async (tx) => {
     await tx.query("insert into core.workspaces (id) values ($1)", [ws]);
     await tx.query("create table public.marks (name text primary key, n int not null); grant all on public.marks to aidenhq_app");
+    await o.before?.(tx, ws);
   });
   const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
     body,

@@ -14,7 +14,7 @@ import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
-import { loadModules, publishModule, type LoadedModule, type ModuleDirs, type Registry } from "./registry.ts";
+import { applySwitches, loadModules, publishModule, type LoadedModule, type LoadOpts, type ModuleDirs, type Registry } from "./registry.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { signins, type Signin } from "./signin.ts";
 import { createToolHost } from "./tools.ts";
@@ -68,6 +68,8 @@ export type ModuleHost = {
   skills(): SkillIndex;
   // Publishes one module revision's rows (the loader's entry on `module.changed`) against the loaded modules.
   publish(m: LoadedModule): Promise<{ ok: true } | { refused: string }>;
+  // Applies every module's on/off switch and source now (it also runs on each settings notify).
+  reconcile(): Promise<void>;
   workers: Workers;
   tools: ToolPorts;
   // The one signed write executor for this workspace's connections.
@@ -146,18 +148,18 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const { lib, sdk } = await buildLib(o.runDir);
   const db = modDb({ databaseUrl: o.databaseUrl, admin: o.admin, store, ws: o.ws, vault: o.vault });
   const decl = { seed: o.seed ?? writeHome, ...(o.instance ? { instance: o.instance } : {}), timezone: o.timezone ?? "UTC", now: o.now ?? (() => new Date()) };
-  const registry = await loadModules(store, o.ws, o.dirs, {
+  const loadOpts: LoadOpts = {
     bundles: { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname },
     sandbox,
     decl,
     prepare: (m) => db.provision(m),
-  });
+  };
+  const registry = await loadModules(store, o.ws, o.dirs, loadOpts);
   // Each loaded module's skills loaded at its publish, so the whole index builds.
   const skillIndex = () => loadSkills([...registry.modules.values()].map((m) => ({ module: m.name, dir: m.dir })));
   let skills = skillIndex();
   // Revisions publish one at a time, each against the live revisions, and a published one replaces its predecessor
-  // in the registry and the skill index (a refused one changes nothing). Restarting its worker on the new bundle is
-  // phase 5's `module.changed` handling.
+  // in the registry and the skill index (a refused one changes nothing). Switches (`reconcile`) run on the same chain.
   let publishing: Promise<unknown> = Promise.resolve();
   const publish = (m: LoadedModule) => {
     const run = publishing.then(async () => {
@@ -273,6 +275,20 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   await toolHost.refresh({ live: false });
   void toolHost.refresh();
 
+  // The answer to `module.changed`: on every settings notify (and a reconnect), the running modules follow each module's
+  // switch and source, and the workers holding a changed module restart.
+  const reconcile = () => {
+    const run = publishing.then(async () => {
+      if (!(await applySwitches(store, registry, loadOpts))) return;
+      skills = skillIndex();
+      await workers.sync();
+      void toolHost.refresh();
+    });
+    publishing = run.catch((err: unknown) => console.error("modhost: applying module switches failed", err));
+    return run;
+  };
+  const switchSub = store.listen("core_settings", { notify: () => void reconcile(), reconnected: () => void reconcile() });
+
   const signin = signins({
     store,
     ws: o.ws,
@@ -289,6 +305,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     loaded: () => [...registry.modules.keys()].sort(),
     skills: () => skills,
     publish,
+    reconcile,
     workers,
     tools: toolHost.ports,
     executor,
@@ -315,6 +332,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       ops.set(prefix, rest);
     },
     async stop() {
+      await (await switchSub).close();
+      await publishing;
       signin.stop();
       await toolHost.stop();
       mcp.reset();

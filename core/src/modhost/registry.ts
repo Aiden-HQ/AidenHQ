@@ -17,6 +17,9 @@ export type Registry = {
   ws: WorkspaceId;
   modules: Map<string, LoadedModule>;
   refused: Map<string, string>;
+  // Modules read whose switch is off (`core.modules.enabled`), and each module's `source` as last loaded.
+  off: Map<string, LoadedModule>;
+  sources: Map<string, string>;
   // Only a connection an official module declares `attests: true` can carry owner authority.
   attests(connection: string): boolean;
   ownerOf(connection: string): LoadedModule | undefined;
@@ -284,6 +287,72 @@ async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: T
   });
 }
 
+// A module switched off keeps its rows (schedules, agents, grants, connections) and serves nothing: its tools,
+// prompts, labels and contributions go, and switching it on publishes them again. Its schedules file nothing meanwhile
+// (work/scheduler.ts).
+async function switchOff(tx: Tx, ws: WorkspaceId, name: string) {
+  await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
+  await tx.query("delete from core.module_prompts where workspace_id = $1 and module = $2", [ws, name]);
+  await tx.query("delete from core.module_labels where workspace_id = $1 and module = $2", [ws, name]);
+  await tx.query("delete from core.module_contributions where workspace_id = $1 and contributor = $2", [ws, name]);
+}
+
+const Switch = z.object({ name: z.string(), enabled: z.boolean(), source: z.unknown() });
+const switches = async (store: Store, ws: WorkspaceId) =>
+  (await store.pool.query("select name, enabled, source from core.modules where workspace_id = $1", [ws])).rows.map((r) => {
+    const x = Switch.parse(r);
+    return { name: x.name, on: x.enabled, source: JSON.stringify(x.source ?? null) };
+  });
+
+/**
+ * Makes the running modules match each module's switch and source (the host's answer to `module.changed`): one switched
+ * off stops serving; one switched on, or one whose source changed, is read from its folder again and published, or
+ * refused like at load. Returns whether anything changed. Fetching a new source into the folder is the updater's.
+ */
+export async function applySwitches(store: Store, reg: Registry, o: LoadOpts): Promise<boolean> {
+  const ws = reg.ws;
+  let changed = false;
+  for (const r of await switches(store, ws)) {
+    const running = reg.modules.get(r.name);
+    if (!r.on) {
+      if (!running) continue;
+      reg.modules.delete(r.name);
+      reg.off.set(r.name, running);
+      await store.tx((tx) => switchOff(tx, ws, r.name));
+      changed = true;
+      continue;
+    }
+    const was = running ?? reg.off.get(r.name);
+    if (!was || (running && reg.sources.get(r.name) === r.source)) continue;
+    changed = true;
+    reg.sources.set(r.name, r.source);
+    let m: LoadedModule | Refused;
+    try {
+      m = await readModule(was.dir, was.tier, o.bundles, o.sandbox);
+    } catch (err) {
+      m = { refused: err instanceof Error ? err.message : String(err) };
+    }
+    const read = m;
+    const why = await (async () => {
+      if ("refused" in read) return read.refused;
+      const pub = await publishModule(store, ws, read, { ...o.decl, all: reg.modules, admitted: reg.modules, settled: true });
+      if ("refused" in pub) return pub.refused;
+      const prep = o.prepare ? await o.prepare(read) : pub;
+      return "refused" in prep ? prep.refused : undefined;
+    })();
+    reg.off.delete(r.name);
+    if (why === undefined && !("refused" in read)) {
+      reg.refused.delete(r.name);
+      reg.modules.set(r.name, read);
+    } else {
+      reg.modules.delete(r.name);
+      reg.refused.set(r.name, why ?? "refused");
+      await refuseModule(store, ws, r.name, was.tier, why ?? "refused", "refused" in read ? was.digest : read.digest);
+    }
+  }
+  return changed;
+}
+
 // The order modules publish in: a module after the ones it names (requires, a routine's or manager's agent, a grant's
 // connection, a contribution's point), names in order otherwise; a cycle falls back to name order.
 const TIER_RANK: Record<Tier, number> = { official: 0, local: 1, "third-party": 2 };
@@ -327,7 +396,7 @@ function publishOrder(mods: LoadedModule[]): LoadedModule[] {
   return out;
 }
 
-type LoadOpts = {
+export type LoadOpts = {
   bundles: Bundles;
   sandbox: Sandbox | { unavailable: string };
   decl: DeclOpts;
@@ -369,6 +438,17 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     if (why) await refuse(name, f.tier, why, "name" in r ? r.digest : sha256(f.dir));
     else if ("name" in r) read.set(name, r);
   }
+  // A module whose switch is off is read (so switching it on needs no restart) but never published or run.
+  const off = new Map<string, LoadedModule>();
+  const sources = new Map<string, string>();
+  for (const r of await switches(store, ws)) {
+    sources.set(r.name, r.source);
+    const m = read.get(r.name);
+    if (r.on || !m) continue;
+    off.set(r.name, m);
+    read.delete(r.name);
+    await store.tx((tx) => switchOff(tx, ws, r.name));
+  }
   // A connection or agent key two modules of this load declare goes to the more trusted one (official, then local,
   // then third-party; names in order within a tier), whatever order dependencies publish them in.
   // A name a module of this load already owns stays its own: ownership is never moved by a load.
@@ -396,7 +476,7 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     else modules.set(m.name, m);
   }
   // A module loaded before whose folder is gone is refused too, so its connections and tools show it.
-  const { rows } = await store.pool.query("select name, tier from core.modules where workspace_id = $1 and state = 'loaded'", [ws]);
+  const { rows } = await store.pool.query("select name, tier from core.modules where workspace_id = $1 and state = 'loaded' and enabled", [ws]);
   for (const row of rows) {
     const name = String(row.name);
     if (modules.has(name) || refused.has(name)) continue;
@@ -416,6 +496,8 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     ws,
     modules,
     refused,
+    off,
+    sources,
     attests: (c) => {
       const m = ownerOf(c);
       return m?.tier === "official" && m.manifest.connections?.[c]?.attests === true;

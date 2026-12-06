@@ -242,7 +242,7 @@ export function classify(c: ClassifyInput, actor: { owner: boolean }): Rating | 
       const writers = c.decl?.writers ?? [];
       const tools = writers.filter((w) => w !== "owner");
       if (tools.length) return refuse("writer_tool", `${s.key} changes only through ${tools.join(" or ")}`);
-      return writers.includes("owner") ? "owner_only" : "plain";
+      return writers.includes("owner") ? "owner_only" : c.decl?.authority ? "authority" : "plain";
     }
     case "agent":
       if (s.field === "enabled") return c.before === false && c.after === true ? "authority" : "plain";
