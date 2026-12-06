@@ -6,7 +6,7 @@ import type { ToolPorts, ToolResult } from "../writes/index.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { checkPlan, Plan, renderWebpush, Verify, type Rendered } from "./render-check.ts";
+import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { normaliseToolSchema } from "./tool-schema.ts";
 import type { InvokeResult, LiveCall, Workers } from "./workers.ts";
@@ -43,7 +43,6 @@ const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSO
 export const capped = (v: unknown, c: { connection: string; tool: string }): unknown => (sizeOf(v) > MAX_RESULT ? oversized(c.connection, c.tool, sizeOf(v)) : v);
 const capText = (t: string, c: { connection: string; tool: string }): string => (Buffer.byteLength(t) > MAX_RESULT ? oversized(c.connection, c.tool, Buffer.byteLength(t)) : t);
 const RenderRow = z.object({ signs: z.string().nullable(), sends: z.object({ verify: Verify.optional() }).loose().nullable() });
-const SubRow = z.object({ endpoint: z.string(), p256dh: z.string(), auth: z.string() });
 const ToolRow = z.object({ sends: z.object({ refuse: z.string().optional() }).nullable(), input_schema: z.unknown() });
 // An upstream tool as tools/list gives it, and as a worker's `hook:tools` declares its own.
 const Listed = z.object({
@@ -243,15 +242,11 @@ export function createToolHost(d: Deps): ToolHost {
     const { signs, sends } = tool.data;
     const bad = await checkPlan(o.c, { tool: { ...(signs ? { signs } : {}), ...(sends?.verify ? { verify: sends.verify } : {}) }, plan: plan.data, args: c.args, allowHttp: d.net.allowHttp });
     if (bad) return refuse("render_mismatch", `${c.connection}.${c.tool} rendered something other than what was signed: ${bad}`);
-    if ("requests" in plan.data) return { rendered: { requests: plan.data.requests } };
-    const { rows: subs } = await d.store.pool.query("select endpoint, p256dh, auth from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, plan.data.webpush.subscription]);
-    const sub = SubRow.safeParse(subs[0]);
-    if (!sub.success) return refuse("unknown_subscription", `no push subscription ${plan.data.webpush.subscription}`);
-    try {
-      return { rendered: { requests: [await renderWebpush(plan.data.webpush, sub.data)] } };
-    } catch (err) {
-      return refuse("render_failed", `the push could not be rendered: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    if ("requests" in plan.data) return { rendered: { requests: plan.data.requests.map((q) => bindRequest(o.c, q)) } };
+    // The push is encrypted when it is sent; here it only has to name a subscription the kernel holds.
+    const { rows: subs } = await d.store.pool.query("select 1 from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, plan.data.webpush.subscription]);
+    if (!subs[0]) return refuse("unknown_subscription", `no push subscription ${plan.data.webpush.subscription}`);
+    return { rendered: { requests: [{ webpush: plan.data.webpush }] } };
   };
 
   // A read module code makes lives within its caller's call: never started after it, ended the moment it ends.

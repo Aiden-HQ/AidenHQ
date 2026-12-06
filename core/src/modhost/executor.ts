@@ -9,7 +9,7 @@ import type { Credentials } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { pointerGet, Rendered, targetOf, vapidHeader, type PlanRequest } from "./render-check.ts";
+import { pointerGet, pushRequest, Rendered, targetOf, type PlanRequest } from "./render-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { capped, mcpText } from "./tools.ts";
 import type { Workers } from "./workers.ts";
@@ -68,7 +68,7 @@ function encodeBody(req: PlanRequest, headers: Record<string, string>, fill: (v:
     headers["content-type"] ??= "text/plain; charset=utf-8";
     return Buffer.from(f.value);
   }
-  if ((headers["content-type"] ?? "").startsWith("application/x-www-form-urlencoded")) {
+  if ((headers["content-type"] ?? "").toLowerCase().startsWith("application/x-www-form-urlencoded")) {
     if (!isMap(f.value)) return "a form body is an object";
     return Buffer.from(new URLSearchParams(Object.entries(f.value).map(([k, v]) => [k, String(v)])).toString());
   }
@@ -132,8 +132,10 @@ function classifyMcp(c: Connection, r: McpOutcome): Outcome {
 // The most a vendor's answer to one planned request may weigh, and the placeholder a plan writes where a `path_token`
 // connection's token goes (`/bot<token>/sendMessage`): the executor fills it at send time, so it is stored nowhere.
 const MAX_HTTP_REPLY = 8 * 1024 * 1024;
+const PLAN_MS = 10 * 60_000;
 const TOKEN_SLOT = "%3Ctoken%3E";
 const REF = /^(\d+)#(\/.*)?$/;
+const PushRow = z.object({ endpoint: z.string(), p256dh: z.string(), auth: z.string() });
 const Vapid = z.object({ subject: z.string().min(1), publicKey: z.string().min(1), privateKey: z.string().min(1) });
 const lower = (h: Record<string, string> | undefined) => Object.fromEntries(Object.entries(h ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
 
@@ -240,6 +242,8 @@ export function createExecutor(d: Deps): Executor {
     // Trouble with request `i` before it left: nothing was sent when it is the first.
     const stopped = (i: number, why: string): Outcome => (sent.length === 0 ? failed(redact(why)) : { outcome: "unknown", why: redact(`request ${i} was not sent: ${why}`), sent });
     const requests = rendered.data.requests;
+    // One budget for the whole plan, under the time after which an unanswered claim is reconciled as abandoned.
+    const deadline = Date.now() + PLAN_MS;
     for (const [i, req] of requests.entries()) {
       let url: URL;
       let body: Buffer | undefined;
@@ -247,29 +251,43 @@ export function createExecutor(d: Deps): Executor {
       // The credential's headers win over anything a request carries.
       const out: Record<string, string> = {};
       if ("webpush" in req) {
-        url = new URL(req.webpush.url);
-        if (url.protocol !== "https:" && !(d.net.allowHttp && url.protocol === "http:")) return stopped(i, `${url.origin} is not https`);
+        // Only the subscription's own endpoint and keys, from the kernel's rows, and VAPID alone: never the connection's headers.
+        const { rows } = await d.store.pool.query("select endpoint, p256dh, auth from core.push_subscriptions where workspace_id = $1 and id = $2", [d.ws, req.webpush.subscription]);
+        const sub = PushRow.safeParse(rows[0]);
+        if (!sub.success) return stopped(i, `no push subscription ${req.webpush.subscription}`);
         const raw = d.vault.get("vapid.json");
         const key = Vapid.safeParse(raw ? (() => { try { return JSON.parse(raw); } catch { return undefined; } })() : undefined);
         if (!key.success) return stopped(i, "web push has no VAPID key in the vault");
+        let built: ReturnType<typeof pushRequest>;
+        try {
+          built = pushRequest(req.webpush, sub.data, key.data);
+        } catch (err) {
+          return stopped(i, `the push could not be built: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        url = new URL(built.url);
+        if (url.protocol !== "https:" && !(d.net.allowHttp && url.protocol === "http:")) return stopped(i, `${url.origin} is not https`);
         method = "POST";
-        Object.assign(out, lower(req.webpush.headers), headers, { authorization: vapidHeader(url, key.data) });
-        body = Buffer.from(req.webpush.body_base64, "base64");
+        Object.assign(out, built.headers);
+        body = built.body;
       } else {
         const t = targetOf(c, req, { allowHttp: d.net.allowHttp, ref: (ref) => { const v = refValue(ref); return typeof v === "string" || typeof v === "number" ? String(v) : undefined; } });
         if (typeof t === "string") return stopped(i, t);
         url = t;
         if (token !== undefined) url.pathname = url.pathname.replace(TOKEN_SLOT, encodeURIComponent(token).replace(/%3A/gi, ":"));
         method = req.method;
-        Object.assign(out, { accept: "application/json" }, lower(req.headers), headers);
+        Object.assign(out, { accept: "application/json" }, lower(req.headers), lower(headers));
         const encoded = encodeBody(req, out, fillBody);
         if (typeof encoded === "string") return stopped(i, encoded);
         body = encoded;
       }
+      const budget = deadline - Date.now();
+      if (budget <= 0) return stopped(i, "the write ran past its time budget");
+      // The body's length is the kernel's: a DELETE with a body is framed like any other.
+      if (body) out["content-length"] = String(body.length);
       let left = false;
       let res: Awaited<ReturnType<NetPolicy["request"]>>;
       try {
-        res = await d.net.request(url, { method, headers: out, ...(body ? { body } : {}), timeoutMs: d.timeoutOf(r.connection), maxBytes: MAX_HTTP_REPLY, onConnect: () => (left = true) });
+        res = await d.net.request(url, { method, headers: out, ...(body ? { body } : {}), timeoutMs: Math.min(d.timeoutOf(r.connection), budget), maxBytes: MAX_HTTP_REPLY, onConnect: () => (left = true) });
       } catch (err) {
         const why = err instanceof Error ? err.message : String(err);
         if (!left) return stopped(i, why);

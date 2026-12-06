@@ -43,9 +43,10 @@ const Webpush = z.strictObject({
 export const Plan = z.union([z.strictObject({ requests: z.array(PlanRequest).min(1).max(10) }), z.strictObject({ webpush: Webpush })]);
 export type Plan = z.infer<typeof Plan>;
 
-/** What is stored as a write's `rendered` and what the executor sends: a plan's requests as the worker wrote them
- *  (their `$ref`s resolved only at send time), or a push already encrypted for its subscription. */
-const StoredRequest = z.union([PlanRequest, z.strictObject({ webpush: z.strictObject({ url: z.string(), headers: z.record(z.string(), z.string()), body_base64: z.string() }) })]);
+/** What is stored as a write's `rendered` and what the executor sends: a plan's requests as the worker wrote them,
+ *  bound to their destination (their `$ref`s resolve only at send time), or a push for a stored subscription (encrypted
+ *  at send time, so a retried intent hashes the same). */
+const StoredRequest = z.union([PlanRequest, z.strictObject({ webpush: Webpush })]);
 export const Rendered = z.strictObject({ requests: z.array(StoredRequest).min(1) });
 export type Rendered = z.infer<typeof Rendered>;
 
@@ -68,20 +69,35 @@ export function pointerGet(doc: unknown, pointer: string): unknown {
 }
 
 const REF = /^(\d+)#(\/.*)?$/;
-/** Every `{ $ref }` in a request, with where it may point: only at an earlier response. */
+const isRef = (v: unknown): v is { $ref: string } => isMap(v) && Object.keys(v).length === 1 && typeof v.$ref === "string";
+function walkRefs(v: unknown, into: string[]): void {
+  if (Array.isArray(v)) v.forEach((x) => walkRefs(x, into));
+  else if (isRef(v)) into.push(v.$ref);
+  else if (isMap(v)) Object.values(v).forEach((x) => walkRefs(x, into));
+}
+const hasRef = (v: unknown): boolean => {
+  const found: string[] = [];
+  walkRefs(v, found);
+  return found.length > 0;
+};
+/** Every `{ $ref }` in a request: each may point only at an earlier response. */
 function refsOf(req: PlanRequest): string[] {
   const out: string[] = [];
   if (Array.isArray(req.path)) for (const s of req.path) if (typeof s !== "string") out.push(s.$ref);
-  const walk = (v: unknown): void => {
-    if (Array.isArray(v)) v.forEach(walk);
-    else if (isMap(v)) {
-      const keys = Object.keys(v);
-      if (keys.length === 1 && keys[0] === "$ref" && typeof v.$ref === "string") out.push(v.$ref);
-      else Object.values(v).forEach(walk);
-    }
-  };
-  walk(req.body);
+  walkRefs(req.body, out);
   return out;
+}
+
+/** The request with its destination written into the path, so the stored (and hashed) request names where it goes and a
+ *  change to the connection's base between intent and send cannot move it. */
+export function bindRequest(c: Connection, req: PlanRequest): PlanRequest {
+  if (c.transport.kind !== "http") return req;
+  const base = new URL(c.transport.base);
+  const prefix = base.origin + base.pathname.replace(/\/+$/, "");
+  const abs = (s: string) => (/^https?:\/\//i.test(s) ? s : prefix + (s.startsWith("/") ? s : `/${s}`));
+  if (typeof req.path === "string") return { ...req, path: abs(req.path) };
+  const [first, ...rest] = req.path;
+  return { ...req, path: typeof first === "string" ? [abs(first), ...rest] : [prefix, ...req.path] };
 }
 const refIndex = (ref: string): number | undefined => {
   const m = REF.exec(ref);
@@ -135,7 +151,7 @@ async function decode(format: Verify["format"], req: PlanRequest): Promise<{ doc
   const type = (header(req.headers, "content-type") ?? "").toLowerCase();
   switch (format) {
     case "json":
-      if (req.body === undefined || req.body_base64 !== undefined) return "a json request carries its body as `body`";
+      if (typeof req.body !== "object" || req.body === null || req.body_base64 !== undefined) return "a json request carries an object or array as `body`";
       if (type && !type.startsWith("application/json")) return `a json request is sent as application/json, not ${type}`;
       return { doc: req.body };
     case "form": {
@@ -152,7 +168,11 @@ async function decode(format: Verify["format"], req: PlanRequest): Promise<{ doc
       if (!type.startsWith("message/rfc822")) return "a mime request is sent as message/rfc822";
       const raw = req.body_base64 !== undefined ? Buffer.from(req.body_base64, "base64") : typeof req.body === "string" ? Buffer.from(req.body) : undefined;
       if (!raw) return "a mime request carries the message as `body_base64` or a text `body`";
-      return { mime: await PostalMime.parse(raw) };
+      try {
+        return { mime: await PostalMime.parse(raw) };
+      } catch (err) {
+        return `the message could not be read: ${err instanceof Error ? err.message : String(err)}`;
+      }
     }
     case "webpush":
       return "a webpush plan is a `webpush` result, not requests";
@@ -163,11 +183,14 @@ async function decode(format: Verify["format"], req: PlanRequest): Promise<{ doc
   }
 }
 
-const same = (a: unknown, b: unknown) => (scalar(a) && scalar(b) ? String(a) === String(b) : isDeepStrictEqual(a, b));
+// JSON and push values compare as the types they carry; a form field is text on the wire, so only it compares as text.
+const same = (a: unknown, b: unknown, asText = false) => (asText && scalar(a) && scalar(b) ? String(a) === String(b) : isDeepStrictEqual(a, b));
 
 /** A problem with the request against the signed args and the declaration, or undefined. */
 async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, unknown>): Promise<string | undefined> {
-  for (const k of Object.keys(req.headers ?? {})) if (!PLAN_HEADERS.has(k.toLowerCase())) return `header ${k} is the kernel's to set`;
+  const names = Object.keys(req.headers ?? {}).map((k) => k.toLowerCase());
+  if (new Set(names).size !== names.length) return "a header is named twice";
+  for (const k of names) if (!PLAN_HEADERS.has(k)) return `header ${k} is the kernel's to set`;
   if (req.body !== undefined && req.body_base64 !== undefined) return "a request carries `body` or `body_base64`, not both";
   const d = await decode(v.format, req);
   if (typeof d === "string") return d;
@@ -176,9 +199,11 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
     if (!pt) continue;
     if (!Object.hasOwn(args, pt.arg)) return `${name}: the tool has no argument ${pt.arg}`;
     const got = pointerGet(d.doc, pt.at);
-    if (!same(got, args[pt.arg])) return `the ${name} in the request (${pt.at}) is not the argument ${pt.arg} the agent gave`;
+    if (!same(got, args[pt.arg], v.format === "form")) return `the ${name} in the request (${pt.at}) is not the argument ${pt.arg} the agent gave`;
+    // A response reference inside a checked value is replaced at send time, so what was checked is not what is sent.
+    if (hasRef(got)) return `the ${name} (${pt.at}) may not hold a response reference`;
   }
-  for (const [at, want] of Object.entries(v.fixed ?? {})) if (!same(pointerGet(d.doc, at), want)) return `${at} must be ${JSON.stringify(want)} in the request`;
+  for (const [at, want] of Object.entries(v.fixed ?? {})) if (!same(pointerGet(d.doc, at), want, v.format === "form")) return `${at} must be ${JSON.stringify(want)} in the request`;
   return undefined;
 }
 
@@ -187,6 +212,8 @@ function checkMime(v: Verify, m: Awaited<ReturnType<typeof PostalMime.parse>>, a
   if (m.html) return "a mime message carries a text part only: an html part is not what was checked";
   if (m.attachments?.length) return "a mime message carries no attachments";
   const headerOf = (name: string) => m.headers.find((h) => h.key === name.toLowerCase())?.value;
+  const count = (name: string) => m.headers.filter((h) => h.key === name.toLowerCase()).length;
+  for (const h of [...RECIPIENTS, "from", "subject"]) if (count(h) > 1) return `the message has the ${h} header more than once`;
   const want = new Set<string>();
   for (const [name, pt] of [["recipient", v.recipient], ["content", v.content]] as const) {
     if (!pt) continue;
@@ -209,7 +236,7 @@ function checkMime(v: Verify, m: Awaited<ReturnType<typeof PostalMime.parse>>, a
     if (RECIPIENTS.includes(at.toLowerCase())) want.add(at.toLowerCase());
   }
   // No recipient beyond the ones declared: a hidden Cc or Bcc would send the words to someone the agent never named.
-  for (const h of RECIPIENTS) if (!want.has(h) && (headerOf(h) ?? "").trim() !== "") return `the message has a ${h} recipient the agent did not name`;
+  for (const h of RECIPIENTS) if (!want.has(h) && count(h) > 0) return `the message has a ${h} header the agent did not name`;
   return undefined;
 }
 
@@ -223,6 +250,8 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
   const signs = tool.signs;
   if (signs !== undefined && verify.content?.arg !== signs) return `a signing tool's verify.content must name its signed field ${signs}`;
   if ("webpush" in plan) {
+    // A push endpoint is not one of the connection's hosts, so the connection may hold no credential to send there.
+    if (c.transport.kind !== "http" || c.transport.auth !== "none") return "a webpush goes out on a connection with `auth: none`";
     if (verify.format !== "webpush") return `the tool declares verify.format ${verify.format}, and its plan is a webpush`;
     const doc = { subscription: plan.webpush.subscription, payload: plan.webpush.payload };
     for (const [name, pt] of [["recipient", verify.recipient], ["content", verify.content]] as const) {
@@ -247,21 +276,14 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
   return undefined;
 }
 
-/** A webpush encrypted for the subscription (RFC 8291 aes128gcm). The VAPID header (RFC 8292) is not made here: the
- *  executor signs it at send time from the vault's key, so no key is ever stored with the request. */
-export async function renderWebpush(p: z.infer<typeof Webpush>, sub: { endpoint: string; p256dh: string; auth: string }): Promise<Rendered["requests"][number]> {
+/** The request for a push: encrypted for the subscription (RFC 8291 aes128gcm) with the VAPID header (RFC 8292) signed by
+ *  the vault's key. Made at send time, so the stored intent carries neither key and a retried intent hashes the same. */
+export function pushRequest(p: z.infer<typeof Webpush>, sub: { endpoint: string; p256dh: string; auth: string }, vapid: { subject: string; publicKey: string; privateKey: string }): { url: string; headers: Record<string, string>; body: Buffer } {
   const d = webpush.generateRequestDetails(
     { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
     JSON.stringify(p.payload ?? null),
-    { TTL: p.ttl_s ?? 86_400, urgency: p.urgency ?? "normal", contentEncoding: "aes128gcm" },
-  ) as { endpoint: string; headers: Record<string, string>; body: Buffer | null }; // as: @types/web-push declares the details as `object`
+    { TTL: p.ttl_s ?? 86_400, urgency: p.urgency ?? "normal", contentEncoding: "aes128gcm", vapidDetails: vapid },
+  ) as { endpoint: string; headers: Record<string, string | number>; body: Buffer | null }; // as: @types/web-push declares the details as `object`
   if (!d.body) throw new Error("web push produced no body");
-  const keep = new Set(["ttl", "urgency", "content-encoding", "content-type"]);
-  const headers = Object.fromEntries(Object.entries(d.headers).filter(([k]) => keep.has(k.toLowerCase())).map(([k, v]) => [k, String(v)]));
-  return { webpush: { url: d.endpoint, headers, body_base64: d.body.toString("base64") } };
-}
-
-export function vapidHeader(url: URL, key: { subject: string; publicKey: string; privateKey: string }): string {
-  const h = webpush.getVapidHeaders(url.origin, key.subject, key.publicKey, key.privateKey, "aes128gcm") as { Authorization: string }; // as: @types/web-push declares the headers as `object`
-  return h.Authorization;
+  return { url: d.endpoint, headers: Object.fromEntries(Object.entries(d.headers).map(([k, v]) => [k.toLowerCase(), String(v)])), body: d.body };
 }

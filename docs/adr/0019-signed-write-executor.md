@@ -35,9 +35,11 @@ with no attempt). Phase 3a fills them from the module host.
     executor sends the stored requests in order with the credential, no worker involved. A `$ref` (`"<index>#<pointer>"`)
     in a path segment or a whole body value takes an earlier response of the same write. A `path_token` connection's plan
     writes `<token>` where the token goes (`/bot<token>/sendMessage`); the executor fills it at send time, and redacts
-    the token from every vendor error it records. A `webpush` is encrypted at intent (RFC 8291, `web-push`) for a
-    subscription in `core.push_subscriptions`, whose endpoint and keys come only from the kernel's rows; its VAPID header
-    (RFC 8292) is signed at send time from the vault's `vapid.json`, so no key is stored with a request.
+    the token from every vendor error it records. Each stored request names its destination (the path is bound to the
+    connection's base at intent). A `webpush` names a subscription in `core.push_subscriptions` and goes out on a
+    connection with `auth: none`; it is encrypted (RFC 8291, `web-push`) and its VAPID header (RFC 8292) signed from the
+    vault's `vapid.json` at send time, from the kernel's own endpoint and keys, so a retried intent hashes the same and no
+    key is stored with a request. A plan has one time budget (10 minutes), under the reconcile threshold.
 - **Delivery.** Once a request may have left, only a documented no-effect rejection is `failed`: a 401 or 403, a
   JSON-RPC `-32602` or `-32601`, or the connection's declared `no_effect` pattern. Every other error after sending is
   `unknown`, because a vendor may act before it reports an error. For `http`, the same holds for the first request;
