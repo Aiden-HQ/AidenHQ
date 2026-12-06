@@ -32,7 +32,7 @@ export { publishModule, type LoadedModule, type ModuleDirs, type PublishOpts, ty
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
-export { moduleServices } from "./services.ts";
+export { moduleServices, serviceSettings } from "./services.ts";
 export { mountSignin, type Signin } from "./signin.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";

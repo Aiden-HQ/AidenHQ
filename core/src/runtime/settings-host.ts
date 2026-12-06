@@ -1,7 +1,7 @@
 import { opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { ceilingOf, HostRefused, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
+import { ceilingOf, HostRefused, serviceSettings, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import type { ModuleFacts, Settings, SettingsPorts } from "../settings/index.ts";
 
 // The settings service bound to the module registry: its catalog reads each loaded manifest (`registrySettingsPorts`),
@@ -29,6 +29,7 @@ function factsOf(m: LoadedModule): ModuleFacts {
     writeTools: connections.flatMap(([c, d]) => [...d.tools.write, ...(d.tools.destructive ?? [])].map((t) => `${c}.${t}`)),
     safeguard: m.manifest.provides !== undefined,
     foreign: m.manifest.services !== undefined,
+    serviceSettings: serviceSettings(m.manifest.services),
     validates: m.bundle !== undefined,
     secrets: Object.fromEntries(Object.entries(m.manifest.secrets ?? {}).map(([k, d]) => [k, d.shape ? { shape: d.shape } : {}])),
   };

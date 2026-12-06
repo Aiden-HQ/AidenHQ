@@ -114,7 +114,9 @@ export async function checkArgs(input: unknown, ctx: HostApi): Promise<{ refuse:
     if (c.tool === "aria_configure") {
       const { settings, revs } = await read(ctx);
       const { out } = planChange(c.args, settings, false);
-      return out.length ? { args: { changes: Object.fromEntries(out.map((o) => [o.key, o.value])), base: Object.fromEntries(out.map((o) => [o.key, revs[o.key] ?? 0])) } } : undefined;
+      // A request that changes nothing is refused here: recorded as a write, a later owner edit would make it one.
+      if (!out.length) return { refuse: "nothing to change: those values are already in effect" };
+      return { args: { changes: Object.fromEntries(out.map((o) => [o.key, o.value])), base: Object.fromEntries(out.map((o) => [o.key, revs[o.key] ?? 0])) } };
     }
     if (c.tool === "aria_suggest") planSuggest(c.args, (await read(ctx)).env.timezone);
   } catch (err) {

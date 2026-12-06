@@ -7,7 +7,7 @@ import type { Store } from "../store/index.ts";
 import { end } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
 import { plan } from "./board.ts";
-import { applyPending, createTask, emit, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, createTask, emit, fireWakes, type W, type WorkDeps } from "./tasks.ts";
 
 const DAY = 86_400_000;
 const STALE_DAYS = 14;
@@ -261,9 +261,17 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
     if (o.owner) await partitionUpkeep(o.owner);
   };
 
+  // Timed wakes due now become input on their tasks, before the due pass starts runs.
+  const wakes = async () => {
+    const now = deps.now();
+    const { rows } = await store.pool.query("select distinct workspace_id from core.wakes where due_at <= $1", [now]);
+    for (const r of rows.map((x) => z.object({ workspace_id: WorkspaceId }).parse(x))) await inWs(r.workspace_id, (w) => fireWakes(w, now));
+  };
+
   const loop = serialPass(
     "scheduler",
     async () => {
+      await wakes();
       await due();
       await schedules();
       if (Date.now() - lastStale >= 3_600_000) {

@@ -51,7 +51,8 @@ Each kind of work has a skill. Read the one your task needs before you act:
 - `aria_config`: the owner's settings (working hours, stretch hours, blocking calendars, preferences,
   the tidy-up prompt). `aria_configure`: propose a change when the owner asks you to. `aria_suggest`: save what you learned from
   reading their calendar, for their Aria page to propose (skill `scheduling`, "Setting up").
-- `core__remind_at`: a reminder or a nudge, given as an instant with its offset; it echoes the time it stored, so check it.
+- `core__remind_at`: a reminder or a nudge: at that instant you run again on the same task with its note; it echoes the
+  time it stored, so check it.
 - The core task tools: `core__task_get` (your own task and its comments, or another by number), `core__task_close`,
   `core__report`; `core__memory_note` for a stable preference or a correction.
 
