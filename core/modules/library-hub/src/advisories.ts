@@ -6,7 +6,7 @@ import type { HostApi } from "@aidenhq/core-sdk";
 const SHA = /^[0-9a-f]{40}$/;
 const SEVERITIES = ["low", "medium", "high", "critical"];
 type Advisory = { id: string; module: string; affected: string[]; fixed?: string; severity: string; summary: string; url?: string };
-type Read = { marketplace: string; installed: Record<string, string>; file: string | null; unread?: string };
+type Read = { marketplace: string; installed: Record<string, string>; file: string | null; absent?: boolean; unread?: string };
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): v is string => typeof v === "string";
@@ -29,7 +29,9 @@ function parseFile(text: string): Advisory[] | undefined {
   }
   if (!isMap(raw) || !Array.isArray(raw.advisories)) return undefined;
   const list = raw.advisories.map(advisory);
-  return list.every((a) => a !== undefined) ? list.filter((a) => a !== undefined) : undefined;
+  const ok = list.filter((a) => a !== undefined);
+  // An id twice is a malformed file, as a broken entry is: the marketplace reads as unread and keeps its rows.
+  return ok.length === list.length && new Set(ok.map((a) => a.id)).size === ok.length ? ok : undefined;
 }
 // The kernel's answer to advisories.read, checked like any input.
 function readsOf(v: unknown): Read[] {
@@ -37,7 +39,7 @@ function readsOf(v: unknown): Read[] {
   return v.map((r) => {
     if (!isMap(r) || !str(r.marketplace) || !isMap(r.installed) || !(r.file === null || str(r.file))) throw new Error("advisories.read answered a malformed entry");
     const installed = Object.fromEntries(Object.entries(r.installed).filter((e): e is [string, string] => str(e[1])));
-    return { marketplace: r.marketplace, installed, file: r.file, ...(str(r.unread) ? { unread: r.unread } : {}) };
+    return { marketplace: r.marketplace, installed, file: r.file, ...(r.absent === true ? { absent: true } : {}), ...(str(r.unread) ? { unread: r.unread } : {}) };
   });
 }
 type Open = { id: string; marketplace: string; module: string; severity: string; fixed: string; summary: string; url: string };
@@ -51,6 +53,22 @@ const link = (u: string | undefined) => {
   return /^https:\/\/[A-Za-z0-9.~:/?#@!$&+,;=%_-]+$/.test(href) ? href : "";
 };
 
+// The advisories of one marketplace's file that affect a module installed from it.
+async function affecting(ctx: HostApi, r: Read, file: Advisory[]): Promise<Open[]> {
+  const found: Open[] = [];
+  for (const a of file) {
+    const sha = r.installed[a.module];
+    if (!sha) continue;
+    const descends = async (commit: string) => (await ctx.host("marketplace.ancestor", { marketplace: r.marketplace, commit, of: sha })) === true;
+    let affected = false;
+    for (const c of a.affected) if (!affected) affected = await descends(c);
+    if (!affected || (a.fixed && (await descends(a.fixed)))) continue;
+    // Ids are namespaced by marketplace, so one can't shadow another's advisory or its notice.
+    found.push({ id: `${r.marketplace}:${a.id}`, marketplace: r.marketplace, module: a.module, severity: a.severity, fixed: a.fixed ?? "", summary: line(a.summary), url: link(a.url) });
+  }
+  return found;
+}
+
 export async function open(ctx: HostApi): Promise<Open[]> {
   const { rows } = await ctx.db.query("select id, marketplace, module, severity, fixed, summary, url from advisories order by id");
   return rows.map((r) => ({ id: String(r.id), marketplace: String(r.marketplace), module: String(r.module), severity: String(r.severity), fixed: String(r.fixed), summary: String(r.summary), url: String(r.url) }));
@@ -62,38 +80,32 @@ export async function check(ctx: HostApi): Promise<{ open: string[]; unread: str
   const fresh = new Map<string, Open[]>();
   const unread: string[] = [];
   for (const r of reads) {
-    const file = r.file === null ? undefined : r.file === "" ? [] : parseFile(r.file);
+    const file = r.absent ? [] : r.file === null ? undefined : parseFile(r.file);
     if (!file) {
       unread.push(`${r.marketplace}: ${r.unread ?? "its advisories.json is malformed"}`);
       continue;
     }
-    const found: Open[] = [];
-    for (const a of file) {
-      const sha = r.installed[a.module];
-      if (!sha) continue;
-      const descends = (commit: string) => ctx.host("marketplace.ancestor", { marketplace: r.marketplace, commit, of: sha }).then((v) => v === true);
-      let affected = false;
-      for (const c of a.affected) if (!affected) affected = await descends(c);
-      if (!affected || (a.fixed && (await descends(a.fixed)))) continue;
-      // Ids are namespaced by marketplace, so one can't shadow another's advisory or its notice.
-      found.push({ id: `${r.marketplace}:${a.id}`, marketplace: r.marketplace, module: a.module, severity: a.severity, fixed: a.fixed ?? "", summary: line(a.summary), url: link(a.url) });
+    try {
+      fresh.set(r.marketplace, await affecting(ctx, r, file));
+    } catch (err) {
+      unread.push(`${r.marketplace}: ${err instanceof Error ? err.message : String(err)}`);
     }
-    fresh.set(r.marketplace, found);
   }
-  const told = await ctx.db.tx(async (q) => {
+  await ctx.db.tx(async (q) => {
     for (const [market, list] of fresh) {
       await q.query("delete from advisories where marketplace = $1", [market]);
       for (const o of list) await q.query("insert into advisories (id, marketplace, module, severity, fixed, summary, url) values ($1, $2, $3, $4, $5, $6, $7)", [o.id, o.marketplace, o.module, o.severity, o.fixed, o.summary, o.url]);
     }
     // A marketplace no longer saved leaves no advisory behind.
     await q.query("delete from advisories where not (marketplace = any($1))", [reads.map((r) => r.marketplace)]);
-    const out: Open[] = [];
-    // Recorded before the owner is told: a later check never tells again.
-    for (const o of [...fresh.values()].flat()) if ((await q.query("insert into advisory_notices (id) values ($1) on conflict do nothing", [o.id])).rowCount === 1) out.push(o);
-    return out;
   });
-  for (const o of told) {
+  // Told first, then recorded: a check that stops between the two tells the owner once more, never not at all.
+  const { rows } = await ctx.db.query("select id from advisory_notices");
+  const told = new Set(rows.map((r) => String(r.id)));
+  for (const o of [...fresh.values()].flat()) {
+    if (told.has(o.id)) continue;
     await ctx.notify(`Advisory ${o.id} (${o.severity}) affects the installed ${o.module}: ${o.summary}${o.url ? ` ${o.url}` : ""}. The fix is an ordinary update to a newer pin; nothing changed on its own.`, { urgency: o.severity === "high" || o.severity === "critical" ? "high" : "normal" });
+    await ctx.db.query("insert into advisory_notices (id) values ($1) on conflict do nothing", [o.id]);
   }
   return { open: (await open(ctx)).map((o) => o.id), unread };
 }

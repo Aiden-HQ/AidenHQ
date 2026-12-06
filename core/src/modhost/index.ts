@@ -1,4 +1,4 @@
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { append } from "../events/index.ts";
@@ -28,7 +28,7 @@ export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { ceilingOf, seedGrants, WEB_SEARCH, writeHome, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
-export { publishModule, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
+export { publishModule, treeDigest, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
@@ -127,15 +127,17 @@ export function fileVault(dir: string): Vault {
       rmSync(path(name), { force: true });
     },
     list() {
+      // Links are followed as `get` follows them (a folder link once, so a loop ends), so every readable value is listed.
       const out: string[] = [];
-      const walk = (rel: string) => {
-        for (const e of existsSync(join(dir, rel)) ? readdirSync(join(dir, rel), { withFileTypes: true }) : []) {
-          const name = rel ? `${rel}/${e.name}` : e.name;
-          if (e.isDirectory()) walk(name);
-          else if (e.isFile() && named(name)) out.push(name);
+      const walk = (rel: string, depth: number) => {
+        for (const e of existsSync(join(dir, rel)) ? readdirSync(join(dir, rel)) : []) {
+          const name = rel ? `${rel}/${e}` : e;
+          const st = statSync(join(dir, name), { throwIfNoEntry: false });
+          if (st?.isDirectory() && depth < 16) walk(name, depth + 1);
+          else if (st?.isFile() && named(name)) out.push(name);
         }
       };
-      walk("");
+      walk("", 0);
       return out.sort();
     },
   };

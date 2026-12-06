@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { AgentId } from "../../src/kinds/index.ts";
-import type { MarketplaceHeads, RepoTrees } from "../../src/modhost/index.ts";
+import { treeDigest, type MarketplaceHeads, type RepoTrees } from "../../src/modhost/index.ts";
 import { gitCache, localCodeHost } from "../../src/sandbox/index.ts";
 import { classify } from "../../src/settings/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
@@ -68,6 +68,7 @@ function instance(extra: Record<string, string> = {}) {
   const repos: RepoTrees = { tree: (r, s, d) => cache.tree(r, s, d) };
   return { root, work, sha, repos, push: () => work.git("push", "-q", join(root, "bare", "instance.git"), "main") };
 }
+type Instance = ReturnType<typeof instance>;
 
 // The official root: the library and the stand-in agent its routine runs as.
 function officialRoot(): string {
@@ -84,12 +85,16 @@ function localRoot(files: Record<string, string> = {}): string {
   for (const [p, t] of Object.entries(files)) writeFileSync(join(dir, "notes", p), t);
   return dir;
 }
-async function pin(w: HostWorld, sha: string) {
-  await w.q("update core.modules set source = $2 where workspace_id = $1 and name = 'notes'", [w.ws, JSON.stringify({ repo: "local/instance", path: "modules/notes", sha, digest: `sha256:${"0".repeat(64)}` })]);
+// Pins `notes` at an instance commit with that folder's digest, as phase 5's local fetch saves it.
+async function pin(w: HostWorld, inst: Instance, sha: string, path = "modules/notes") {
+  const entries = (await inst.repos.tree("local/instance", sha, path)) ?? fail(`${path} is not at ${sha}`);
+  const digest = `sha256:${treeDigest(entries.flatMap((e) => (e.bytes ? [{ path: e.path, bytes: e.bytes }] : [])))}`;
+  await w.q("update core.modules set source = $2 where workspace_id = $1 and name = 'notes'", [w.ws, JSON.stringify({ repo: "local/instance", path, sha, digest })]);
 }
 
 async function start(o: { repos?: RepoTrees; marketplaces?: MarketplaceHeads; local?: string; thirdParty?: string[] } = {}) {
-  const w = await hostWorld({ dirs: { official: officialRoot(), ...(o.local ? { local: o.local } : {}), ...(o.thirdParty ? { thirdParty: o.thirdParty } : {}) }, ...(o.repos ? { repos: o.repos } : {}), ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}) });
+  // A slow git read in this process must not pass for a hung worker.
+  const w = await hostWorld({ livenessMs: 5_000, dirs: { official: officialRoot(), ...(o.local ? { local: o.local } : {}), ...(o.thirdParty ? { thirdParty: o.thirdParty } : {}) }, ...(o.repos ? { repos: o.repos } : {}), ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}) });
   worlds.push(w);
   for (const m of ["library-hub", ...(o.local ? ["notes"] : [])]) if (!w.host.registry.modules.has(m)) fail(`${m} did not load: ${JSON.stringify([...w.host.registry.refused])}`);
   return w;
@@ -117,7 +122,7 @@ const agentOf = async (w: HostWorld, key: string): Promise<AgentId> => (await w.
 test("share refuses secret-shaped content and binds the digest", async () => {
   const inst = instance();
   const w = await start({ repos: inst.repos, local: localRoot() });
-  await pin(w, inst.sha);
+  await pin(w, inst, inst.sha);
   // The protocol 2 package: manifest, worker source and migrations, exactly as the instance commit holds them.
   const first = clean(await preview(w, "notes"));
   expect(first.sha).toBe(inst.sha);
@@ -127,14 +132,14 @@ test("share refuses secret-shaped content and binds the digest", async () => {
   // A token pasted into the source refuses the share, naming the file and the rule; no file comes back.
   const leaked = inst.work.commit({ "modules/notes/src/main.ts": `${source}\n// ghp_${"a1".repeat(18)}\n` });
   inst.push();
-  await pin(w, leaked);
+  await pin(w, inst, leaked);
   const r = refused(await preview(w, "notes"));
   expect(r.findings).toEqual([{ file: "src/main.ts", rule: "secret-shaped", detail: "text shaped like a token or key" }]);
   expect(JSON.stringify(r)).not.toContain("ghp_");
   // Removed again at a new commit, the share is clean with the original digest; a sha other than the pin is refused.
   const fixed = inst.work.commit({ "modules/notes/src/main.ts": source });
   inst.push();
-  await pin(w, fixed);
+  await pin(w, inst, fixed);
   expect(clean(await preview(w, "notes")).digest).toBe(first.digest);
   const other = await w.host.workers.invoke("library-hub", "tool:library_hub.share_preview", { module: "library-hub" }, 20_000, { bound: { connection: "library_hub", account: "default" } });
   expect(other).toMatchObject({ error: expect.any(String), why: expect.stringContaining("not a local module") });
@@ -144,13 +149,13 @@ test("the scan matches vault values in the kernel", async () => {
   const value = "vault-value-9f8e7d6c5b4a";
   const inst = instance({ "prompts/howto.md": `Connect with ${Buffer.from(value).toString("base64")} and settle the Acme Robotics Ltd account.\n`, "agents/note-keeper/AGENTS.md": "Report to library.keeper and the modules/other/ folder.\n" });
   const w = await start({ repos: inst.repos, local: localRoot() });
-  await pin(w, inst.sha);
+  await pin(w, inst, inst.sha);
   w.vault.put("secrets/notes/api_key", value);
   await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'instance_name', '\"Acme Robotics Ltd\"')", [w.ws]);
   // The worker's whole answer is the host call's result: it holds the finding, never the value or the file's text.
   const r = refused(await preview(w, "notes"));
   expect(r.findings).toEqual([
-    { file: "agents/note-keeper/AGENTS.md", rule: "local-reference", detail: "it names modules/other/, which is this instance's" },
+    { file: "agents/note-keeper/AGENTS.md", rule: "local-reference", detail: "it names another of this instance's modules" },
     { file: "prompts/howto.md", rule: "secret-value", detail: "a vault secret's value" },
     { file: "prompts/howto.md", rule: "setting-value", detail: "the value of the setting instance_name" },
   ]);
@@ -160,13 +165,37 @@ test("the scan matches vault values in the kernel", async () => {
   const keeper = await agentOf(w, "note-keeper");
   const fact = inst.work.commit({ "modules/notes/prompts/howto.md": "The owner's daughter starts school on the ninth.\n", "modules/notes/agents/note-keeper/AGENTS.md": "Keep notes.\n- Never book meetings before ten in the morning\n" });
   inst.push();
-  await pin(w, fact);
+  await pin(w, inst, fact);
   await w.q("insert into core.memory (workspace_id, agent_id, fact, src) values ($1, $2, $3, '#1')", [w.ws, keeper, "The owner's daughter starts school on the ninth"]);
   await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'owner_profile', $2)", [w.ws, JSON.stringify("## Owner decisions\n- Never book meetings before ten in the morning\n")]);
   expect(refused(await preview(w, "notes")).findings).toEqual([
     { file: "agents/note-keeper/AGENTS.md", rule: "profile-fact", detail: "a line of the owner's profile" },
     { file: "prompts/howto.md", rule: "memory-fact", detail: "a fact from an agent's memory" },
   ]);
+}, 60_000);
+
+test("a share reads only the pinned module's own package", async () => {
+  const inst = instance({ ".env": "DB_PASSWORD=plain-password-here\n", "scratch/todo.txt": "later\n", "prompts/pin.md": "Unlock with 4821 at https://git.example.test/private-market.\n" });
+  const w = await start({ repos: inst.repos, local: localRoot() });
+  w.vault.put("secrets/notes/pin", "4821");
+  expect(await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "marketplace", name: "private" }, value: { url: "https://git.example.test/private-market", sha: "c".repeat(40) }, base: 0 }], "board")).toMatchObject({ revision: expect.any(String) });
+  await pin(w, inst, inst.sha);
+  expect(refused(await preview(w, "notes")).findings).toEqual([
+    { file: ".env", rule: "not-portable", detail: "a hidden file (like .env) is never shared" },
+    { file: "scratch/todo.txt", rule: "not-portable", detail: expect.stringContaining("outside a protocol 2 package") },
+    { file: "prompts/pin.md", rule: "secret-value", detail: "a vault secret's value" },
+    { file: "prompts/pin.md", rule: "setting-value", detail: "the value of the setting marketplace private" },
+  ]);
+  // A pin at another module's folder, or whose digest is not the folder's, releases nothing.
+  await pin(w, inst, inst.sha, "modules/other");
+  await expect(preview(w, "notes")).rejects.toThrow("pinned at another module's folder");
+  await pin(w, inst, inst.sha);
+  await w.q("update core.modules set source = jsonb_set(source, '{digest}', to_jsonb($2::text)) where workspace_id = $1 and name = 'notes'", [w.ws, `sha256:${"0".repeat(64)}`]);
+  const tidy = inst.work.commit({ "modules/notes/.env": null, "modules/notes/scratch/todo.txt": null, "modules/notes/prompts/pin.md": null });
+  inst.push();
+  const right = (await w.q("select source from core.modules where name = 'notes'"))[0]?.source;
+  await w.q("update core.modules set source = $2 where workspace_id = $1 and name = 'notes'", [w.ws, JSON.stringify({ ...right, sha: tidy })]);
+  await expect(preview(w, "notes")).rejects.toThrow("not the ones its pin was reviewed with");
 }, 60_000);
 
 // The shared files written into a fresh folder, as an install from the marketplace would extract them.
@@ -182,7 +211,7 @@ function extract(x: Clean): string {
 async function roundTrip(tier: "local" | "third-party") {
   const inst = instance();
   const w = await start({ repos: inst.repos, local: localRoot() });
-  await pin(w, inst.sha);
+  await pin(w, inst, inst.sha);
   const x = clean(await preview(w, "notes"));
   await w.close();
   worlds.splice(worlds.indexOf(w), 1);

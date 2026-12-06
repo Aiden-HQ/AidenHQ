@@ -210,7 +210,12 @@ const LocalPin = z.strictObject({
   digest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
 });
 /** A marketplace the owner saved: its repository and the commit its listings are read at; null removes it. */
-export const MarketplaceValue = z.strictObject({ url: z.url({ protocol: /^https$/ }).max(300), sha: z.string().regex(/^[0-9a-f]{40}$/) }).nullable();
+export const MarketplaceValue = z
+  .strictObject({
+    url: z.url({ protocol: /^https$/ }).max(300).regex(/^https:\/\/[^/@\s]+(\/|$)/, "an https address with no credentials in it"),
+    sha: z.string().regex(/^[0-9a-f]{40}$/),
+  })
+  .nullable();
 /** A module's on/off and, for a third-party or local module, the pinned source it runs. */
 export const ModuleValue = z.strictObject({ on: z.boolean(), source: z.union([Marketplace, LocalPin]).optional() });
 export type ModuleValue = z.infer<typeof ModuleValue>;
