@@ -1,7 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { z } from "zod";
 import { append, prune } from "../../src/events/index.ts";
-import type { AgentId, TaskId } from "../../src/kinds/index.ts";
+import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { whyNot } from "../../src/sources/index.ts";
 import { close, matches, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
@@ -223,50 +223,65 @@ test("whyNot finds a held, a refused and a poisoned item by text", () =>
     expect((await find("exploded"))[0]?.event?.kind).toBe("message");
   }));
 
-const routineTask = async (s: S, key: string): Promise<{ agent: AgentId; task: TaskId }> => {
+const filter = Selector.parse({ connection: CONN, kind: ["message"], contains: ["invoice"] });
+// An event routine as a publish leaves it: its schedule row (the one authority on whether and when it runs) and its
+// subscription. Its standing task is filed at its first event.
+const routine = async (s: S, key: string, routineKey: string, o: { cron?: string; slot?: Date; paused?: boolean; tools?: string[]; filter?: Selector } = {}) => {
   const agent = await s.w.agent(key);
   await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'history')", [s.w.ws, agent, CONN]);
-  return { agent, task: await s.w.task(agent, { title: `routine ${key}` }) };
+  const template = JSON.stringify({ title: `routine ${key}`, ...(o.tools ? { tools: o.tools } : {}) });
+  const sched = z.string().parse(
+    (await s.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, paused) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id", [s.w.ws, agent, template, o.cron ?? null, o.cron ? "UTC" : null, o.slot ?? new Date(8.64e15), routineKey.split(".")[0], routineKey, o.paused ?? false]))[0]?.id,
+  );
+  await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: routineKey, agent, filter: o.filter ?? filter, schedule: sched, ...(o.tools ? { tools: o.tools } : {}) }));
+  const task = async () => TaskId.nullable().parse((await s.w.q("select task_id from core.subscriptions where routine = $1", [routineKey]))[0]?.task_id ?? null);
+  return { agent, sched, task };
 };
-const filter = Selector.parse({ connection: CONN, kind: ["message"], contains: ["invoice"] });
-const routineIds = async (s: S, task: TaskId) => (await inputsOf(s, task)).map((i) => z.object({ body: z.object({ id: z.string() }) }).parse(i.body).body.id);
+const routineIds = async (s: S, task: TaskId | null) => (task ? await inputsOf(s, task) : []).map((i) => z.object({ body: z.object({ id: z.string() }) }).parse(i.body).body.id);
 
 test("an event routine wakes its agent with the matching events", () =>
   run(async (s) => {
-    const r = await routineTask(s, "biller");
-    await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "billing.invoices", agent: r.agent, task: r.task, filter, paused: false }));
+    const r = await routine(s, "biller", "billing.invoices");
+    // Nothing is filed before the first event, so no pass can start the routine early.
+    await s.w.core.pass();
+    expect(await r.task()).toBeNull();
     await s.post({ id: "i1", text: "new invoice attached" });
     await s.post({ id: "i2", text: "lunch?" });
     await s.w.core.pass();
-    expect(await routineIds(s, r.task)).toEqual(["i1"]);
-    // With schedules, its input waits for the schedule's next slot.
-    const later = await routineTask(s, "batcher");
+    const task = await r.task();
+    expect(await routineIds(s, task)).toEqual(["i1"]);
+    // The event starts a run on the standing task, which the schedule filed.
+    await s.w.settled(TaskId.parse(task));
+    expect(await s.w.attempts(TaskId.parse(task))).toHaveLength(1);
+    expect((await s.w.q("select created_by from core.tasks where id = $1", [task]))[0]?.created_by).toEqual({ kind: "schedule", schedule: r.sched });
+    // With a cron line, its input waits for the earliest slot.
     const slot = new Date(Date.now() + 3_600_000);
-    const sched = (await s.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, '{\"title\":\"b\"}', '0 * * * *', 'UTC', $3) returning id", [s.w.ws, later.agent, slot]))[0].id;
-    await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "billing.batch", agent: later.agent, task: later.task, filter, paused: false, schedule: sched }));
+    const later = await routine(s, "batcher", "billing.batch", { cron: "0 * * * *", slot });
     await s.post({ id: "i3", text: "invoice 3" });
     await s.w.core.pass();
-    expect(await routineIds(s, later.task)).toEqual(["i3"]);
-    const pending = await s.w.pending(later.agent, later.task);
+    const batched = TaskId.parse(await later.task());
+    expect(await routineIds(s, batched)).toEqual(["i3"]);
+    const pending = await s.w.pending(later.agent, batched);
     expect(new Date(pending.due_at).getTime()).toBeGreaterThanOrEqual(slot.getTime() - 1000);
+    expect(await s.w.attempts(batched)).toEqual([]);
   }));
 
 test("a paused third-party event routine delivers nothing", () =>
   run(async (s) => {
-    const r = await routineTask(s, "vendor-bot");
     const recipe = [`${CONN}.history`];
-    await s.w.q("update core.tasks set tools = $2 where id = $1", [r.task, [`${CONN}.history`, `${CONN}.post`]]);
-    const sync = (paused: boolean) => s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "vendor.watch", agent: r.agent, task: r.task, filter, paused, tools: recipe }));
-    await sync(true);
+    const r = await routine(s, "vendor-bot", "vendor.watch", { paused: true, tools: recipe });
     await s.post({ id: "v1", text: "invoice while paused" });
     await s.w.core.pass();
-    expect(await routineIds(s, r.task)).toEqual([]);
-    await sync(false);
+    expect(await r.task()).toBeNull();
+    // Its install resumes the schedule row; the routine starts with news.
+    await s.w.q("update core.schedules set paused = false where id = $1", [r.sched]);
     await s.post({ id: "v2", text: "invoice after install" });
     await s.w.core.pass();
-    expect(await routineIds(s, r.task)).toEqual(["v2"]);
-    // The recipe's event input carries its tools: the work item's scope is the intersection with the task's.
-    expect((await inputsOf(s, r.task))[0]?.tools).toEqual(recipe);
+    const task = await r.task();
+    expect(await routineIds(s, task)).toEqual(["v2"]);
+    // The recipe's event input carries its tools, and its standing task holds them too.
+    expect((await inputsOf(s, TaskId.parse(task)))[0]?.tools).toEqual(recipe);
+    expect((await s.w.q("select tools from core.tasks where id = $1", [task]))[0]?.tools).toEqual(recipe);
   }));
 
 test("only a designated read tool exposes a connection's events", () =>
@@ -292,10 +307,8 @@ test("only a designated read tool exposes a connection's events", () =>
 
 test("a module reads task ends by number and enqueues to an agent's standing task", () =>
   run(async (s) => {
-    const agent = await s.w.agent("tracker");
-    const standing = await s.w.task(agent, { title: "standing" });
-    // The standing task comes through the supported path: the agent's event routine.
-    await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "tracker.watch", agent, task: standing, filter: { connection: "nothing", resource: "*" }, paused: false }));
+    // The agent's standing task is its event routine's, filed at the first enqueue.
+    const r = await routine(s, "tracker", "tracker.watch", { filter: Selector.parse({ connection: "nothing", resource: "*" }) });
     await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_task", filter: { connection: "core", resource: "*", kind: ["task.done"] } }]));
     const sub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'watcher'"))[0]?.id);
     s.ref.handle = async (events) => events.map((e) => ({ kind: "enqueue", position: e.position, agent: "tracker", body: { done: e.body } }));
@@ -309,8 +322,15 @@ test("a module reads task ends by number and enqueues to an agent's standing tas
     expect(seen[0]?.body).toEqual({ number });
     const created = await s.w.q("select body from events.log where kind = 'task.created' and task_id = $1", [t]);
     expect(created.map((e) => e.body)).toEqual([{ number, markers: [] }]);
-    const inputs = await s.w.q("select body from core.inputs where task_id = $1 and key like 'sub:%'", [standing]);
+    const inputs = await s.w.q("select body from core.inputs where task_id = $1 and key like 'sub:%'", [await r.task()]);
     expect(inputs.map((i) => i.body)).toEqual([{ kind: "subscriber", module: "watcher", position: seen[0]?.position, body: { done: { number } } }]);
+    // A routine that may not run refuses an enqueue addressed to it.
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "enqueue", position: e.position, agent: "tracker", routine: "tracker.watch", body: {} }));
+    await s.w.q("update core.schedules set paused = true where id = $1", [r.sched]);
+    const t2 = await s.w.task(other, { title: "and me" });
+    await s.w.tx((x) => close(x, t2, "done", s.w.owner));
+    await drained(s, sub);
+    expect((await s.w.q("select why from core.dispositions where outcome = 'refused'")).map((d) => String(d.why))).toEqual([expect.stringContaining("routine tracker.watch may not run now")]);
   }));
 
 test("a batch of N enqueues to an idle agent gives one run", () =>
@@ -375,6 +395,21 @@ test("a reply speaks only for an attested owner's event and only to the wait it 
     const refused = await s.w.q("select why from core.dispositions where outcome = 'refused' order by at");
     expect(refused.map((r) => String(r.why))).toEqual([expect.stringContaining("does not carry the owner's authority"), expect.stringContaining("no longer waits on o:reply:old")]);
     expect(await s.w.q("select 1 from core.comments where task_id = $1", [task])).toEqual([]);
+    // A module that does not own the connection cannot reply, even for the owner's own message.
+    const reader = await s.w.agent("reader", false, "other");
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'history')", [s.w.ws, reader, CONN]);
+    s.ref.calls = { as: "reader", tools: {} };
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "chat", filter: { connection: CONN, resource: "*" } }]));
+    const otherSub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'other'"))[0]?.id);
+    const handle = s.ref.handle;
+    const id = (e: Delivered) => (e.body as { id: string }).id;
+    s.ref.handle = async (events, handler) =>
+      handler === "chat" ? events.filter((e) => id(e) === "x1").map((e) => ({ kind: "reply", position: e.position, task, wait: "o:reply:q", body: "yes" })) : handle(events.filter((e) => id(e) !== "x1"), handler);
+    await s.post({ id: "x1", text: "now", owner: true });
+    await drained(s, otherSub);
+    await drained(s, sub);
+    expect(await s.w.q("select 1 from core.comments where task_id = $1", [task])).toEqual([]);
+    expect((await s.w.q("select why from core.dispositions where outcome = 'refused' and why like 'other.%'")).length).toBe(1);
     await s.post({ id: "o1", text: "now", owner: true });
     await drained(s, sub);
     const said = await s.w.q("select authority, author from core.comments where task_id = $1", [task]);
@@ -397,11 +432,20 @@ test("module code reads a source only as its owner or through a designated read 
     for (const id of ids) await drained(s, id);
     // The owner of the source reads it; another module with no read grant does not, but gets the owner's emitted note.
     expect(got).toEqual({ on_chat: ["message"], chat: [], notes: ["note.made"] });
-    const reader = await s.w.agent("reader");
-    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'history')", [s.w.ws, reader, CONN]);
-    s.ref.calls = { as: "reader", tools: {} };
+    // Another module's agent, even holding the read grant, is not this module's identity.
+    const stranger = await s.w.agent("stranger", false, "elsewhere");
+    const reader = await s.w.agent("reader", false, "other");
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $4, 'history'), ($1, $3, $4, 'history')", [s.w.ws, stranger, reader, CONN]);
+    s.ref.calls = { as: "stranger", tools: {} };
     await s.post({ id: "g2" });
     await drained(s, sub);
     for (const id of ids) await drained(s, id);
+    expect(got.chat).toEqual([]);
+    s.ref.calls = { as: "reader", tools: {} };
+    await s.post({ id: "g3" });
+    await drained(s, sub);
+    for (const id of ids) await drained(s, id);
     expect(got.chat).toEqual(["message"]);
+    // The emitted notes stay with their producer's name; the wildcard reader never saw them.
+    expect(got.notes).toEqual(["note.made", "note.made", "note.made"]);
   }));

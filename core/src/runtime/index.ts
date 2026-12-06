@@ -237,7 +237,7 @@ export async function startCore(
     },
     ...(sd ? { due: () => dueSources(sd), retain: () => sourcesRetention(sd) } : {}),
   });
-  if (host) await syncSubscribers(store, host.registry.ws, host, work);
+  if (host) await syncSubscribers(store, host.registry.ws, host);
   const router = startRouter({ ...work, store, summonOf, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE) });
   const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()] }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) } });
   const hostApply = startHostApply(store, ports, deps.updater, { now: base.now });

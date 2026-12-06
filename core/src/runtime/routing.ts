@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { AgentId, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import type { WorkspaceId } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 import type { LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
-import { authorityFor, createTask, Selector, syncModuleSubscriptions, syncRoutineSubscription, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
+import { Selector, syncModuleSubscriptions, type ConsumerPorts } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 
 // Routing and subscriber wiring: the consumer's ports bound to the module host and the write path, and each loaded
@@ -59,7 +59,7 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
 
 // Each loaded module's subscribers, synced at start: a filter that does not parse (a setting reference not yet bound)
 // refuses that module's subscriptions loudly and leaves the rest.
-export async function syncSubscribers(store: Store, ws: WorkspaceId, host: ModuleHost, work: WorkDeps): Promise<void> {
+export async function syncSubscribers(store: Store, ws: WorkspaceId, host: ModuleHost): Promise<void> {
   const names = [...host.registry.modules.keys()];
   // A module no longer loaded keeps no subscriber.
   await store.pool.query("delete from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and not (module = any($2))", [ws, names]);
@@ -72,49 +72,6 @@ export async function syncSubscribers(store: Store, ws: WorkspaceId, host: Modul
     if (!entries || !valid || valid.length !== entries.length) console.error(`runtime: module ${m.name}'s subscribes block does not parse; its subscribers are stopped`);
     await store.tx((tx) => syncModuleSubscriptions(tx, ws, m.name, valid && entries && valid.length === entries.length ? valid : []));
   }
-  await syncRoutines(store, ws, host, work);
-}
-
-// A legacy `event:` names one kind as a string; the selector takes a list.
-const RoutineEvent = z.record(z.string(), z.unknown()).transform((e) => (typeof e.kind === "string" ? { ...e, kind: [e.kind] } : e)).pipe(Selector);
-const ScheduleRow = z.object({ id: z.string(), agent_id: AgentId, paused: z.boolean(), task_template: z.object({ tools: z.array(z.string()).optional() }).loose() });
-
-// Each published routine with `event:` is its agent's subscription on the routine's standing task (marker
-// `routine:<key>`, filed once and reused while open). It carries the routine's schedule (its slot is the due time, its
-// pause holds delivery) and a recipe's tools. A routine no longer declared, or whose selector does not parse, keeps none.
-async function syncRoutines(store: Store, ws: WorkspaceId, host: ModuleHost, work: WorkDeps): Promise<void> {
-  const keys: string[] = [];
-  for (const m of host.registry.modules.values()) {
-    for (const [rkey, r] of Object.entries(m.manifest.routines ?? {})) {
-      if (!r.event) continue;
-      const key = `${m.name}.${rkey}`;
-      const filter = RoutineEvent.safeParse(r.event);
-      if (!filter.success) {
-        console.error(`runtime: routine ${key}'s event selector does not parse; it receives no events`);
-        continue;
-      }
-      const done = await store.tx(async (tx) => {
-        const sched = await tx.query("select id, agent_id, paused, task_template from core.schedules where workspace_id = $1 and key = $2", [ws, key]);
-        if (!sched.rowCount) return false;
-        const row = ScheduleRow.parse(sched.rows[0]);
-        const w = { ...work, tx, ws };
-        const marker = `routine:${key}`;
-        const open = await tx.query(
-          `select t.id from core.task_markers k join core.tasks t on t.workspace_id = k.workspace_id and t.id = k.task_id
-           where k.workspace_id = $1 and k.marker = $2 and t.assignee_agent_id = $3 and t.status in ('open', 'waiting_owner') order by t.number desc limit 1`,
-          [ws, marker, row.agent_id],
-        );
-        const tools = row.task_template.tools;
-        const task = open.rowCount
-          ? TaskId.parse(open.rows[0]?.id)
-          : await createTask(w, { title: r.title, body: r.description, assignee: { agent: row.agent_id }, markers: [marker], ...(tools ? { tools } : {}), by: { kind: "system" }, authority: await authorityFor(w, { kind: "system" }), hold: true });
-        await syncRoutineSubscription(tx, ws, { routine: key, agent: row.agent_id, task, filter: filter.data, paused: row.paused, schedule: row.id, ...(tools ? { tools } : {}) });
-        return true;
-      });
-      if (done) keys.push(key);
-    }
-  }
-  await store.pool.query("delete from core.subscriptions where workspace_id = $1 and owner_kind = 'agent' and routine is not null and not (routine = any($2))", [ws, keys]);
 }
 
 // A summon reaction is a kernel receipt only when the module declares it a reversible write on the source's connection.
