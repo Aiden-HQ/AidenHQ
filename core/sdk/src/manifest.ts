@@ -74,11 +74,17 @@ const Transport = z.discriminatedUnion("kind", [
 ]);
 
 const Pointer = z.strictObject({ arg: text, at: text });
+// `recipient` lists several pointers for a message with To, Cc and Bcc; `raw` names the JSON body field that carries a
+// `mime` message as base64url; `related` is a multipart/related upload ({ metadata, media } as base64); a `fixed` key
+// `?name` pins a query parameter.
 const Verify = z.strictObject({
-  format: z.enum(["json", "mime", "form", "webpush"]),
-  recipient: Pointer.optional(),
+  format: z.enum(["json", "mime", "form", "webpush", "related"]),
+  recipient: z.union([Pointer, z.array(Pointer).min(1)]).optional(),
   content: Pointer.optional(),
+  raw: text.optional(),
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+  // The pins hold only on requests whose body value at `at` is one of `in`.
+  fixed_when: z.strictObject({ at: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }).optional(),
 });
 
 // Exactly one of signs, none, refuse; a flat object keeps the error path on the tool.
@@ -98,6 +104,8 @@ const Tools = z.strictObject({
   destructive: z.array(ToolName).default([]),
   named: z.array(ToolName).optional(),
   app: z.array(ToolName).optional(),
+  // Read tools that, called with no `account`, run across every connected account (the kernel binds each one).
+  sweep: z.array(ToolName).optional(),
   review: z.record(z.string(), z.union([z.enum(["owner", "none"]), settingsRef])).optional(),
 });
 
@@ -136,6 +144,8 @@ const Connection = z
     for (const [access, tools] of Object.entries(lists)) for (const t of tools) where.set(t, [...(where.get(t) ?? []), access]);
     for (const [t, accesses] of where) if (accesses.length > 1) fail(["tools"], `tool ${t} is listed under ${accesses.join(" and ")}: keep it in one list`);
     for (const t of named) if (!read.includes(t)) fail(["tools", "named"], `named tool ${t} must be a read tool`);
+    for (const t of c.tools.sweep ?? []) if (!read.includes(t)) fail(["tools", "sweep"], `sweep tool ${t} must be a read tool: a write acts as exactly one account`);
+    if (c.tools.sweep?.length && c.accounts !== "many") fail(["tools", "sweep"], "sweep runs across several accounts: set accounts: many");
     for (const t of Object.keys(review)) if (!destructive.includes(t)) fail(["tools", "review", t], `review applies to destructive tools only, and ${t} is not one: remove it or move the tool to destructive`);
     for (const t of [...read, ...write]) if (DESTRUCTIVE_NAME.test(t)) fail(["tools"], `tool ${t} looks destructive: tag it under tools.destructive`);
     for (const t of [...write, ...destructive]) if (!Object.hasOwn(c.sends, t)) fail(["sends", t], `add sends.${t}: { signs: <field> } or { none: <why> }`);

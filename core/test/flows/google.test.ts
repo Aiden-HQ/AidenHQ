@@ -1,0 +1,103 @@
+import { afterEach, expect, test } from "bun:test";
+import PostalMime from "postal-mime";
+import type { Seen } from "../fakes/http-vendor.ts";
+import { CONN, googleWorld, type GoogleWorld } from "../google-world.ts";
+import { until } from "../until.ts";
+
+// The google module on the new core, through its real worker code against a fake Google: reads run with the
+// invocation's own account, a search with no account runs in every account, and each write reaches Google as the named
+// account exactly as signed and checked. Synthetic data only.
+
+let g: GoogleWorld | undefined;
+afterEach(async () => {
+  await g?.close();
+  g = undefined;
+}, 30_000);
+
+const SIGNATURE = "Sent by assistant from [AidenHQ](https://aidenhq.ai)";
+const path = (r: Seen) => r.path.split("?")[0] ?? "";
+const json = (r: Seen | undefined): unknown => JSON.parse(r?.body.toString("utf8") || "null");
+const writes = (gw: GoogleWorld) => gw.vendor.seen.filter((r) => r.method !== "GET");
+const thread = { id: "t-0001", messages: [{ id: "m1", threadId: "t-0001" }, { id: "m2", threadId: "t-0001" }] };
+
+test("every tool is described with its input schema, and every write declares a checked send", async () => {
+  g = await googleWorld();
+  const rows = await g.h.q("select tool, access, input_schema, sends from core.tools where connection = $1", [CONN]);
+  expect(rows).toHaveLength(33);
+  for (const r of rows) {
+    expect(Object.keys((r.input_schema as { properties?: object }).properties ?? {})).toContain("account");
+    if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
+  }
+}, 60_000);
+
+test("a search with no account runs in every account with its own credential; one lapsed account is a labelled error", async () => {
+  g = await googleWorld({ accounts: ["work", "home"] });
+  g.vendor.state.answer = (r) => {
+    if (r.headers.authorization !== "Bearer token-work") return { status: 401, body: { error: "expired" } };
+    if (path(r).endsWith("/messages")) return { status: 200, body: { messages: [{ id: "m1", threadId: "t-0001" }] } };
+    return { status: 200, body: { id: "m1", threadId: "t-0001", snippet: "lunch?", payload: { headers: [{ name: "Subject", value: "Lunch" }] } } };
+  };
+  const r = await g.call("gmail_search", { query: "in:inbox" });
+  expect(r.kind).toBe("ok");
+  const rows = r.kind === "ok" ? (r.result as { accounts: { account: string; result?: { messages: { account: string; subject: string }[] }; error?: string }[] }).accounts : [];
+  const work = rows.find((x) => x.account === "work");
+  expect(work?.result?.messages).toMatchObject([{ account: "work", subject: "Lunch" }]);
+  expect(rows.find((x) => x.account === "home")?.error).toContain("401");
+}, 60_000);
+
+test("google sends as the named account, signed, exactly as checked", async () => {
+  g = await googleWorld({ accounts: ["work", "home"] });
+  g.vendor.state.answer = () => ({ status: 200, body: { id: "s1", threadId: "t-9" } });
+  // Email sends wait for the owner until phase 5 binds google_send_needs_owner (the strictest review meanwhile).
+  const { h, agent } = g;
+  h.bodies.set(agent, async (a) => (await a.tool("send", { connection: CONN, tool: "gmail_send", args: { account: "home", to: ["ann@example.test"], subject: "Plan", body: "See you at five." } }), {}));
+  const task = await h.task(agent);
+  const dec = await until("the owner's decision", async () => (await h.q("select * from core.decisions where task_id = $1", [task]))[0]);
+  await h.tx((x) => h.core.writes.decide(x.tx, x.ws, dec.id, { via: "board", by: { user: h.ownerId }, digest: dec.digest, decision: "approve" }));
+  const gw = g;
+  const send = await until("the send to reach Google", async () => writes(gw)[0]);
+  expect(send).toMatchObject({ method: "POST", headers: { authorization: "Bearer token-home" } });
+  expect(path(send)).toBe("/gmail/v1/users/me/messages/send");
+  const body = json(send) as { raw: string };
+  const m = await PostalMime.parse(Buffer.from(body.raw, "base64url"));
+  expect(m.to?.map((a) => a.address)).toEqual(["ann@example.test"]);
+  expect(m.text?.replace(/\r\n/g, "\n").trimEnd()).toBe(`See you at five.\n\n${SIGNATURE}`);
+}, 60_000);
+
+test("a calendar move keeps the agenda, signs it and is bound to the event as read", async () => {
+  g = await googleWorld();
+  const event = { id: "ev1", etag: '"e-7"', summary: "Sync", description: "Agenda: roadmap", start: { dateTime: "2026-12-10T10:00:00Z" }, end: { dateTime: "2026-12-10T10:30:00Z" } };
+  g.vendor.state.answer = (r) => (r.method === "GET" && path(r).endsWith("/events") ? { status: 200, body: { items: [], timeZone: "UTC" } } : { status: 200, body: event });
+  const r = await g.call("calendar_update_event", { id: "ev1", start: "2026-12-10T11:00:00Z", end: "2026-12-10T11:30:00Z", send_updates: "none" });
+  expect(r).toMatchObject({ kind: "ok" });
+  const [patch] = writes(g);
+  expect(patch).toMatchObject({ method: "PATCH", headers: { "if-match": '"e-7"' } });
+  expect((json(patch) as { description: string }).description).toBe(`Agenda: roadmap\n\n${SIGNATURE}`);
+}, 60_000);
+
+test("archive acts on exactly the messages read, and a thread that changed since is refused with nothing sent", async () => {
+  g = await googleWorld();
+  let current = thread;
+  g.vendor.state.answer = (r) => {
+    if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: current.messages } };
+    if (r.method === "GET") return { status: 200, body: current };
+    return { status: 204 };
+  };
+  expect(await g.call("gmail_archive", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "ok" });
+  const [modify] = writes(g);
+  expect(path(modify!)).toBe("/gmail/v1/users/me/messages/batchModify");
+  expect(json(modify)).toEqual({ ids: ["m1", "m2"], removeLabelIds: ["INBOX"] });
+  current = { ...thread, messages: [...thread.messages, { id: "m3", threadId: "t-0001" }] };
+  const again = await g.call("gmail_archive", { thread_id: "t-0001", message_ids: ["m1", "m2"] });
+  expect(again).toMatchObject({ kind: "refused" });
+  expect(writes(g)).toHaveLength(1);
+}, 60_000);
+
+test("a share mails no one: a person's grant carries sendNotificationEmail=false", async () => {
+  g = await googleWorld();
+  g.vendor.state.answer = () => ({ status: 200, body: { id: "p1", role: "reader" } });
+  expect(await g.call("sheets_share", { file: "https://docs.google.com/spreadsheets/d/sheet123/edit", role: "reader", type: "user", emails: ["ann@example.test"] })).toMatchObject({ kind: "ok" });
+  const [grant] = writes(g);
+  expect(grant?.path).toContain("sendNotificationEmail=false");
+  expect(json(grant)).toMatchObject({ type: "user", emailAddress: "ann@example.test", role: "reader" });
+}, 60_000);

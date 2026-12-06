@@ -5,6 +5,14 @@ title: Google Workspace
 description: Gmail, Calendar, Drive, Docs, Sheets and Slides. Agents read them, draft and send mail, change your calendar and edit documents as you; each change is reviewed first, except labels and read marks.
 requires:
   - board
+worker:
+  entry: src/main.ts
+http:
+  hosts:
+    - www.googleapis.com
+  read_posts:
+    - host: www.googleapis.com
+      path: /calendar/v3/freeBusy
 connections:
   google_workspace:
     transport:
@@ -77,6 +85,16 @@ connections:
         - sheets_write
         - slides_write
         - sheets_share
+      sweep:
+        - gmail_search
+        - gmail_read_thread
+        - calendar_find_occurrence
+        - drive_list_recent_files
+        - drive_list_meeting_documents
+        - drive_search_files
+        - drive_read_file
+        - docs_read
+        - sheets_read
       review:
         gmail_send: ${settings.google_send_needs_owner}
         gmail_label: none
@@ -84,42 +102,104 @@ connections:
     sends:
       calendar_create_event:
         signs: description
+        verify:
+          format: json
+          content:
+            arg: description
+            at: /description
       calendar_update_event:
         signs: description
+        verify:
+          format: json
+          content:
+            arg: description
+            at: /description
       calendar_delete_event:
         none: cancelling sends Google's standard notice, which carries no text of the agent's
+        verify:
+          format: json
       calendar_respond:
         none: accepting or declining an invite carries no message text
+        verify:
+          format: json
       gmail_draft:
         none: a draft stays in the owner's own Drafts until the owner sends it; it reaches no one
+        verify:
+          format: mime
+          raw: /message/raw
+          recipient:
+            - arg: to
+              at: To
+            - arg: cc
+              at: Cc
+            - arg: bcc
+              at: Bcc
       gmail_send:
         signs: body
+        verify:
+          format: mime
+          raw: /raw
+          recipient:
+            - arg: to
+              at: To
+            - arg: cc
+              at: Cc
+            - arg: bcc
+              at: Bcc
+          content:
+            arg: body
+            at: text
       gmail_label:
         none: changes labels or folders only; it sends no message
+        verify:
+          format: json
       gmail_mark_read:
         none: changes labels or folders only; it sends no message
+        verify:
+          format: json
       gmail_archive:
         none: changes labels or folders only; it sends no message
+        verify:
+          format: json
       gmail_restore_to_inbox:
         none: changes labels or folders only; it sends no message
+        verify:
+          format: json
       gmail_trash:
         none: changes labels or folders only; it sends no message
+        verify:
+          format: json
       gmail_untrash:
         none: changes labels or folders only; it sends no message
+        verify:
+          format: json
       docs_write:
         none: edits the owner's own document or file; it sends no message to a person
+        verify:
+          format: json
       drive_create_file:
         none: edits the owner's own document or file; it sends no message to a person
+        verify:
+          format: related
       sheets_write:
         none: edits the owner's own document or file; it sends no message to a person
+        verify:
+          format: json
       slides_write:
         none: edits the owner's own document or file; it sends no message to a person
+        verify:
+          format: json
       sheets_share:
         none: grants access; no message field, and the share never mails the person
         verify:
           format: json
           fixed:
-            /sendNotificationEmail: false
+            "?sendNotificationEmail": "false"
+          fixed_when:
+            at: /type
+            in:
+              - user
+              - group
     attests: true
     accounts: many
     hosts:

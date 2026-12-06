@@ -186,8 +186,27 @@ export function createToolHost(d: Deps): ToolHost {
     return { args, ...(account ? { account } : {}) };
   };
 
-  // The transport call, then the module's `hook:result`, then the cap.
+  // A `sweep` read with no account named runs once per connected account, each invocation bound to that account's
+  // credential by the kernel, under one shared deadline; every account answers in the merged result, a failure as its
+  // labelled error. A tool refused for every account (not offered, not connected) is that refusal.
   const readIn = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds): Promise<ToolResult> => {
+    const o = owner(c.connection);
+    const named = isMap(c.args) && c.args.account !== undefined;
+    if (!o || named || o.c.accounts !== "many" || !o.c.tools.sweep?.includes(c.tool)) return readOne(ref, c, b);
+    const accounts = await d.creds.accounts(c.connection).catch(() => []);
+    if (accounts.length < 2) return readOne(ref, c, b);
+    const end = new AbortController();
+    const shared: Bounds = b ?? { deadline: Date.now() + d.timeoutOf(c.connection), signal: end.signal };
+    const args = isMap(c.args) ? c.args : {};
+    const each = await Promise.all(accounts.map(async ({ account }) => ({ account, r: await readOne(ref, { ...c, args: { ...args, account } }, shared) })));
+    const first = each[0]?.r;
+    if (first?.kind === "refused" && each.every((e) => e.r.kind === "refused" && e.r.code === first.code)) return first;
+    const rows = each.map(({ account, r }) => (r.kind === "ok" ? { account, result: r.result } : { account, error: r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : "the answer is unknown" }));
+    return { kind: "ok", result: capped({ accounts: rows }, c) };
+  };
+
+  // The transport call, then the module's `hook:result`, then the cap.
+  const readOne = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds): Promise<ToolResult> => {
     if (ref && ref.ws !== d.ws) return refuse("other_workspace", "this module host serves another workspace");
     const p = await prepareIn(ref, { ...c, ws: d.ws }, b);
     if ("kind" in p) return p;
