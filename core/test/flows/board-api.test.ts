@@ -279,6 +279,14 @@ test("a scoped task repeats with its tools, Run now keeps them, a schedule that 
   const board = await x.call("GET", "/api/board");
   expect(board.status).toBe(200);
   expect(z.object({ schedules: z.array(z.object({ id: z.string() })) }).parse(board.body).schedules.map((r) => r.id)).toEqual([schedule]);
+
+  // Each schedule field carries its revision, the base a save sends: Pause bumps only `paused`.
+  const revsOf = async () => z.object({ schedules: z.array(z.object({ paused: z.boolean(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number() }) })) }).parse((await x.call("GET", "/api/board")).body).schedules[0];
+  const before = await revsOf();
+  expect(before?.revs).toEqual({ paused: 0, cron: 0, tz: 0 });
+  const paused = await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "schedule", schedule, field: "paused" }, value: true, base: before?.revs.paused }] } });
+  expect(paused.status).toBe(200);
+  expect(await revsOf()).toEqual({ paused: true, revs: { paused: 1, cron: 0, tz: 0 } });
 });
 
 test("a task's fields go through plan, and a refused field leaves no task behind", async () => {

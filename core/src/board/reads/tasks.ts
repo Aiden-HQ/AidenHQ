@@ -133,6 +133,12 @@ export async function spendNow(tx: Tx, ws: WorkspaceId, limits: Limits): Promise
   return { day: { spent: s.spentDay, cap: s.limitDay }, month: { spent: s.spentMonth, cap: s.limitMonth } };
 }
 
+// A field with no revision row has never been saved: its revision is 0.
+const Revs = z
+  .object({ paused: Num.default(0), cron: Num.default(0), tz: Num.default(0) })
+  .nullable()
+  .transform((r) => r ?? { paused: 0, cron: 0, tz: 0 });
+
 export type BoardIn = { ws: WorkspaceId; user: UserId; now: Date; tz: string; timeFormat: "12h" | "24h"; limits: Limits | undefined };
 
 export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
@@ -162,7 +168,10 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   const sched = await tx.query(
     // One-off routines (trial, after_setup) have no cron: they are not recurring.
     `select s.id, s.task_template->>'title' as title, s.cron, s.tz, s.next_at, s.last_slot, s.paused, g.key, g.name,
-            (select t.id from core.tasks t where t.workspace_id = s.workspace_id and t.schedule_id = s.id limit 1) as task
+            (select t.id from core.tasks t where t.workspace_id = s.workspace_id and t.schedule_id = s.id limit 1) as task,
+            -- Each field's settings revision (subjectKey's schedule:<id>:<field>), the base a save of it sends.
+            (select jsonb_object_agg(split_part(r.subject_key, ':', 3), r.rev) from core.subject_revs r
+             where r.workspace_id = s.workspace_id and r.subject_key = any(array['schedule:' || s.id || ':paused', 'schedule:' || s.id || ':cron', 'schedule:' || s.id || ':tz'])) as revs
      from core.schedules s join core.agents g on g.workspace_id = s.workspace_id and g.id = s.agent_id
      where s.workspace_id = $1 and s.cron is not null order by s.next_at`,
     [i.ws],
@@ -173,8 +182,8 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     work: work.map((r) => workCard(r, c)),
     done: done.map((r) => cardOf(r, c)),
     schedules: sched.rows.map((r) => {
-      const s = z.object({ id: z.string(), title: z.string().nullable(), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), paused: z.boolean(), key: z.string(), name: z.string(), task: z.string().nullable() }).parse(r);
-      return { id: s.id, agent: { key: s.key, name: s.name }, title: s.title ?? "", cron: s.cron, tz: s.tz, nextRunAt: s.paused ? null : iso(s.next_at), lastRunAt: isoOrNull(s.last_slot), paused: s.paused, task: s.task };
+      const s = z.object({ id: z.string(), title: z.string().nullable(), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), paused: z.boolean(), key: z.string(), name: z.string(), task: z.string().nullable(), revs: Revs }).parse(r);
+      return { id: s.id, agent: { key: s.key, name: s.name }, title: s.title ?? "", cron: s.cron, tz: s.tz, nextRunAt: s.paused ? null : iso(s.next_at), lastRunAt: isoOrNull(s.last_slot), paused: s.paused, task: s.task, revs: s.revs };
     }),
     assignees,
     labels,

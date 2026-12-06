@@ -8,6 +8,7 @@ import type { KeyedStatus } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { serialPass } from "../work/index.ts";
 import { ModelError, type Receipt } from "../models/index.ts";
+import { SearchableResult, type Searchable } from "@aidenhq/core-sdk";
 
 export type DocInput = {
   identifier: string;
@@ -17,7 +18,7 @@ export type DocInput = {
   agent: string | null;
   description: string;
   comments: string[];
-  prs: { repo: string; number: number; title: string }[];
+  links: { title: string; url: string }[];
   paths: string[];
   final: string;
 };
@@ -27,6 +28,7 @@ const DESCRIPTION = 4000;
 const COMMENTS = 4000;
 const FINAL = 2000;
 const PATHS = 60;
+const LINKS = 20;
 const EMBED_CHARS = 8000;
 const DIMENSIONS = 3072;
 const THRESHOLD = 0.3;
@@ -68,7 +70,7 @@ function fields(d: DocInput, extra: Extra): [marker: string, text: string][] {
   put("labels", d.labels.join(", "));
   put("project", d.project ?? "");
   put("agent", d.agent ?? "");
-  for (const pr of d.prs) put("PR", `${pr.repo}#${pr.number} ${pr.title} https://github.com/${pr.repo}/pull/${pr.number}`);
+  for (const l of d.links.slice(0, LINKS)) put("link", `${l.title} ${l.url}`);
   put("files", d.paths.slice(0, PATHS).join(" "));
   put("summary", extra?.summary ?? "");
   put("tags", (extra?.tags ?? []).join(", "));
@@ -84,28 +86,11 @@ export const embedText = (doc: string) => head(doc, EMBED_CHARS);
 // What an embedding was made from: a row is embedded when its `embed_hash` equals this.
 export const contentHash = (doc: string, model: string) => createHash("sha256").update(`${model}\n${embedText(doc)}`).digest("hex");
 
-const PATH_KEYS = new Set(["path", "paths", "file", "files", "file_path", "filepath", "filename"]);
-// The paths a write names in its arguments, whatever the tool: strings under a path-like key, in lists and nested objects.
-function pathsOf(args: unknown, depth = 0, under = false): string[] {
-  if (depth > 4) return [];
-  if (typeof args === "string") return under && args.length <= 300 && !/\s/.test(args) ? [args] : [];
-  if (Array.isArray(args)) return args.flatMap((a) => pathsOf(a, depth + 1, under));
-  if (args && typeof args === "object") return Object.entries(args).flatMap(([k, v]) => pathsOf(v, depth + 1, PATH_KEYS.has(k.toLowerCase())));
-  return [];
-}
-
-const PULL = /github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/;
-// A pull request a delivered write opened, read from the vendor's answer (`html_url`, `title`).
-export function prOf(args: unknown, result: unknown): { repo: string; number: number; title: string } | undefined {
-  const r = z.looseObject({ html_url: z.string(), title: z.string().optional() }).safeParse(result);
-  const m = r.success ? PULL.exec(r.data.html_url) : null;
-  if (!r.success || !m?.[1] || !m[2]) return undefined;
-  const a = z.looseObject({ title: z.string().optional() }).safeParse(args);
-  return { repo: m[1], number: Number(m[2]), title: r.data.title ?? (a.success ? a.data.title : undefined) ?? "" };
-}
+// What a delivered write's result names for search (the SDK's `searchable`); a malformed part is left out.
+const searchableOf = (result: unknown): Searchable => SearchableResult.safeParse(result).data?.searchable ?? {};
 
 const TaskRow = z.object({ number: z.coerce.number(), title: z.string(), body: z.string(), status: z.string(), labels: z.array(z.string()), project: z.string().nullable(), agent: z.string().nullable() });
-const WriteRow = z.object({ args: z.unknown(), outcome: z.unknown() });
+const WriteRow = z.object({ outcome: z.unknown() });
 
 async function loadDocInput(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<{ input: DocInput; status: string } | undefined> {
   const t = await tx.query(
@@ -118,15 +103,16 @@ async function loadDocInput(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<{ in
   if (!t.rows[0]) return undefined;
   const r = TaskRow.parse(t.rows[0]);
   const comments = await tx.query("select body from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' order by at, id", [ws, task]);
-  const writes = await tx.query("select args, outcome from core.writes where workspace_id = $1 and task_id = $2 and state = 'delivered' order by created_at", [ws, task]);
+  const writes = await tx.query("select outcome from core.writes where workspace_id = $1 and task_id = $2 and state = 'delivered' order by created_at", [ws, task]);
   const final = await tx.query(
     `select m.output->>'text' as text from core.model_outputs m join core.attempts a on a.workspace_id = m.workspace_id and a.work_item = m.work_item
      where m.workspace_id = $1 and a.task_id = $2 and m.output->>'kind' = 'final' order by m.at desc limit 1`,
     [ws, task],
   );
   const ws2 = writes.rows.map((x) => WriteRow.parse(x));
-  const paths = [...new Set(ws2.flatMap((x) => pathsOf(x.args)))];
-  const prs = ws2.flatMap((x) => prOf(x.args, x.outcome) ?? []);
+  const found = ws2.map((x) => searchableOf(x.outcome));
+  const paths = [...new Set(found.flatMap((x) => x.paths ?? []))];
+  const links = found.flatMap((x) => x.links ?? []);
   const input: DocInput = {
     identifier: taskIdentifier(r.number),
     title: r.title,
@@ -135,7 +121,7 @@ async function loadDocInput(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<{ in
     agent: r.agent,
     description: r.body,
     comments: comments.rows.map((c) => z.string().parse(c.body)),
-    prs,
+    links,
     paths,
     final: z.string().nullish().parse(final.rows[0]?.text) ?? "",
   };
