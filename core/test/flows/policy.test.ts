@@ -1,13 +1,49 @@
 import { expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { loadConfig } from "../../src/config/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WorkspaceId, type Actor, type AttemptRef, type Authority } from "../../src/kinds/index.ts";
-import { authorityOf, authorize, check, lowest, modelStep, SpendRefused, type ModelAttempt, type PolicyInput } from "../../src/policy/index.ts";
+import { admit, authorityOf, authorize, check, isOwnerPrincipal, lowest, modelStep, SpendRefused, type ModelAttempt, type PolicyInput } from "../../src/policy/index.ts";
 import { openStore, type Store } from "../../src/store/index.ts";
 import { withDb } from "../harness.ts";
 
+const ownerId = UserId.parse(randomUUID());
+const attempts = new Map<string, Authority>([["delegated-owner", "owner"], ["delegated-external", "external"]]);
+const ctx = {
+  userRole: (u: UserId) => (u === ownerId ? ("owner" as const) : ("member" as const)),
+  attests: (c: string) => c === "attesting",
+  attemptAuthority: (a: AttemptId) => attempts.get(a) ?? "external",
+  scheduleAuthority: "owner" as const,
+};
+const connector = (connection: string): Actor => ({ kind: "connector", connection, externalId: "U1", attestedOwner: true });
+const agent = (attempt: string): Actor => ({ kind: "agent", agent: AgentId.parse(randomUUID()), attempt: AttemptId.parse(attempt) });
+
+test("external reply carries no owner authority", () => {
+  expect(authorityOf(connector("slack"), ctx)).toBe("external");
+  expect(isOwnerPrincipal(connector("slack"), ctx)).toBe(false);
+  expect(authorityOf(connector("attesting"), ctx)).toBe("owner");
+  expect(authorityOf({ kind: "user", user: UserId.parse(randomUUID()) }, ctx)).toBe("external");
+  expect(authorityOf({ kind: "user", user: ownerId }, ctx)).toBe("owner");
+  expect(isOwnerPrincipal(agent("delegated-owner"), ctx)).toBe(false);
+});
+
+test("mixed batch runs with the lowest authority", () => {
+  expect(lowest(["owner", "external"])).toBe("external");
+  expect(lowest(["owner", "owner"])).toBe("owner");
+  expect(lowest([])).toBe("external");
+});
+
+test("delegation carries the delegator's authority", () => {
+  expect(authorityOf(agent("delegated-owner"), ctx)).toBe("owner");
+  expect(authorityOf(agent("delegated-external"), ctx)).toBe("external");
+  const a = AgentId.parse(randomUUID());
+  expect(admit({ assignee: a, agent: a, taskStatus: "open", enabled: true })).toEqual({ kind: "admit" });
+  for (const bad of [{ assignee: AgentId.parse(randomUUID()) }, { taskStatus: "done" }, { enabled: false }])
+    expect(admit({ assignee: a, agent: a, taskStatus: "open", enabled: true, ...bad })).toMatchObject({ code: "stale_authority" });
+});
+
 const limits = { dayUsd: 1, monthUsd: 100 };
-const uuid = () => crypto.randomUUID();
+const uuid = () => randomUUID();
 
 // A workspace with one agent running one attempt on its own open task, holding a grant on `chat.send`.
 async function fixture(store: Store, o: { authority?: Authority; tool?: { access: string; needsOwner?: boolean } } = {}) {
@@ -49,21 +85,9 @@ const base: PolicyInput = {
   spend: { spentDay: 0, spentMonth: 0, limitDay: 1, limitMonth: 100 },
 };
 
-test("external reply carries no owner authority", async () => {
-  const reply: Actor = { kind: "connector", connection: "slack", externalId: "U1", attestedOwner: true };
-  const principals = (attesting: boolean) => ({
-    userRole: () => undefined,
-    attests: () => attesting,
-    attemptAuthority: (): Authority => "external",
-    scheduleAuthority: "owner" as const,
-  });
-  const forged = authorityOf(reply, principals(false));
-  expect(forged).toBe("external");
-  expect(check({ ...base, authority: forged })).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
-  const attested = authorityOf(reply, principals(true));
-  expect(attested).toBe("owner");
-  expect(check({ ...base, authority: attested })).toEqual({ kind: "allow", review: "none" });
-
+test("an owner-only tool needs owner authority, whatever the caller claims", async () => {
+  expect(check({ ...base, authority: "external" })).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
+  expect(check({ ...base, authority: "owner" })).toEqual({ kind: "allow", review: "none" });
   const db = await withDb();
   try {
     // The attempt's stored authority is what holds: the caller's copy can never raise it.
@@ -73,20 +97,6 @@ test("external reply carries no owner authority", async () => {
   } finally {
     await db.drop();
   }
-});
-
-test("mixed batch runs with the lowest authority", () => {
-  expect(lowest(["owner", "external", "owner"])).toBe("external");
-  expect(lowest(["owner"])).toBe("owner");
-  expect(lowest([])).toBe("external");
-});
-
-test("delegation carries the delegator's authority", () => {
-  const p = (a: Authority) => ({ userRole: () => undefined, attests: () => false, attemptAuthority: () => a, scheduleAuthority: "owner" as const });
-  const by: Actor = { kind: "agent", agent: AgentId.parse(uuid()), attempt: AttemptId.parse("run-1") };
-  expect(authorityOf(by, p("owner"))).toBe("owner");
-  expect(authorityOf(by, p("external"))).toBe("external");
-  expect(authorityOf({ kind: "user", user: UserId.parse(uuid()) }, { ...p("owner"), userRole: () => "member" })).toBe("external");
 });
 
 test("reversible writes need no review", () => {
