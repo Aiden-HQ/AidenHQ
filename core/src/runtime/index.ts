@@ -30,6 +30,8 @@ type CoreDeps = {
   deliveryExpiry?: number;
 };
 
+// One retry path: a transient model failure fails its step and the engine retries it, backing off 1 s, 2 s, 4 s, 8 s.
+const ATTEMPT_RETRY = { attempts: 5, baseSeconds: 1 };
 const migrations = new URL("../../migrations/", import.meta.url);
 const DAY = 86_400;
 const unwired: Executor = { execute: async () => ({ outcome: "failed", error: "no executor is wired in this build" }) };
@@ -80,7 +82,7 @@ export async function startCore(cfg: Config, deps: CoreDeps): Promise<{ store: S
       );
       return { attempt };
     },
-    { leaseSeconds: deps.leaseSeconds ?? 120, ...(deps.retry ? { retry: deps.retry } : {}) },
+    { leaseSeconds: deps.leaseSeconds ?? 120, retry: deps.retry ?? ATTEMPT_RETRY },
   );
   if (!writes) throw new Error("runtime: the engine started without building its handlers");
   const work: WorkDeps = { ...base, engine: started.engine };

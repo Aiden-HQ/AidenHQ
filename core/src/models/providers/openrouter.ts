@@ -1,0 +1,121 @@
+import { z } from "zod";
+import { OpenRouterModels, openRouterModel } from "../prices.ts";
+import type { CatalogModel, Classified, Picks, Provider, RequestBody, SecretPort } from "../types.ts";
+
+export const OPENROUTER = "https://openrouter.ai/api/v1";
+// One upstream answers DeepSeek Flash's tool calls with `arguments: {}` often enough to break every parameterized tool
+// (49 of 60 sampled empty calls came from it; 0 of 60 normal ones): never route a call there.
+export const IGNORED_UPSTREAMS = ["sail-research"] as const;
+export const OPENROUTER_PICKS: Picks = {
+  default: { model: "~deepseek/deepseek-flash-latest", effort: "high" },
+  checker: { model: "~openai/gpt-luna-latest", effort: "" },
+  advisor: { model: "~openai/gpt-sol-latest", effort: "high" },
+  chat: { model: "~z-ai/glm-flash-latest", effort: "high" },
+};
+
+/** Whether a body marks its own cache breakpoints: any `cache_control` holding an object with a string `type`. */
+export function marksCache(body: unknown): boolean {
+  // An explicit stack: a deeply nested body must not throw between the reservation and its settlement.
+  const pending: unknown[] = [body];
+  while (pending.length) {
+    const v = pending.pop();
+    if (!v || typeof v !== "object") continue;
+    if (Array.isArray(v)) {
+      pending.push(...v);
+      continue;
+    }
+    for (const [k, x] of Object.entries(v)) {
+      if (k === "cache_control" && x && typeof x === "object" && "type" in x && typeof x.type === "string") return true;
+      if (x && typeof x === "object") pending.push(x);
+    }
+  }
+  return false;
+}
+
+// A 402 about one request, not the key: it asks for more output than the remaining credit buys.
+const ONE_REQUEST = /requires more credits|fewer max_tokens|can only afford/i;
+// The key's own words for being spent (OpenRouter answers a key limit 402 or 403 depending on the limit).
+const KEY_SPENT = /insufficient credits|key limit exceeded|credit limit|out of credits/i;
+const ErrorFields = z.looseObject({
+  message: z.unknown().optional(),
+  reset_at: z.unknown().optional(),
+  metadata: z.looseObject({ limit_source: z.unknown().optional() }).nullish(),
+  code: z.unknown().optional(),
+  param: z.unknown().optional(),
+});
+const ErrorBody = z.looseObject({
+  type: z.unknown().optional(),
+  error: ErrorFields.optional(),
+  response: z.looseObject({ error: ErrorFields.optional() }).optional(),
+});
+
+/** An OpenRouter refusal (an HTTP answer's body, or an in-band error event's data, which rides a 200) → its kind. */
+function classifyOpenRouter(status: number, text: string): Classified {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    raw = {};
+  }
+  const body = ErrorBody.safeParse(raw);
+  const top = ErrorFields.safeParse(raw);
+  const e = (body.success ? (body.data.error ?? body.data.response?.error) : undefined) ?? (top.success ? top.data : {});
+  const code = Number(e.code);
+  const at = Number.isFinite(code) && code >= 400 ? code : status;
+  const said = typeof e.message === "string" ? e.message.trim().slice(0, 300) : "";
+  const message = said || `OpenRouter answered ${at}`;
+  if (ONE_REQUEST.test(said) || e.metadata?.limit_source === "openrouter_in_flight_budget") return { kind: "transient", message };
+  if (at === 402 || KEY_SPENT.test(said)) {
+    return { kind: "quota", message: said || "the key has no credit left", ...(typeof e.reset_at === "string" ? { resetAt: e.reset_at } : {}) };
+  }
+  if (at === 401) return { kind: "auth", message };
+  if (at < 400 || at === 408 || at === 429 || at >= 500) return { kind: "transient", message };
+  return { kind: "refused", message: typeof e.param === "string" ? `${message} (param ${e.param})` : message };
+}
+
+const Generation = z.looseObject({ data: z.looseObject({ total_cost: z.number().optional() }).optional() });
+
+export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): Provider {
+  const upstream = o.upstream ?? OPENROUTER;
+  const key = () => o.secret.secret("openrouter_key") ?? "";
+  return {
+    id: "openrouter",
+    terms: "Zero data retention on every call.",
+    boundsOutput: true,
+    picks: () => OPENROUTER_PICKS,
+    async prices(): Promise<CatalogModel[]> {
+      const res = await fetch(`${upstream}/models`, { signal: AbortSignal.timeout(20_000) });
+      if (!res.ok) throw new Error(`OpenRouter's models list answered ${res.status}`);
+      const list = OpenRouterModels.parse(await res.json());
+      return list.data.map(openRouterModel).filter((m): m is CatalogModel => m !== undefined);
+    },
+    send(body: RequestBody, x) {
+      const model = String(body["model"]);
+      // ZDR and the ignore list are written last, so nothing in the body can unset them.
+      const b: RequestBody = { ...body, provider: { zdr: true, ignore: [...IGNORED_UPSTREAMS] } };
+      // Anthropic caches only at explicit breakpoints; a body marking its own is left alone (one more passes the limit of 4).
+      if (/^~?anthropic\//.test(model) && !marksCache(b)) b["cache_control"] = { type: "ephemeral" };
+      // OpenRouter keeps its prompt cache per upstream host: one session id keeps one agent on one host. Not for its router
+      // models, where a session would pin the model one task picked.
+      const sticky: Record<string, string> = x.affinity && !model.startsWith("openrouter/") ? { "x-session-id": `aidenhq:${x.affinity}`.slice(0, 256) } : {};
+      return fetch(`${upstream}/responses`, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "text/event-stream", ...sticky, authorization: `Bearer ${key()}` },
+        body: JSON.stringify(b),
+        signal: x.signal,
+      });
+    },
+    async trueUp(gen) {
+      const k = key();
+      if (!k) return undefined;
+      const res = await fetch(`${upstream}/generation?id=${encodeURIComponent(gen)}`, {
+        headers: { authorization: `Bearer ${k}` },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) return undefined;
+      const g = Generation.safeParse(await res.json());
+      return g.success ? g.data.data?.total_cost : undefined;
+    },
+    classify: classifyOpenRouter,
+  };
+}
