@@ -10,6 +10,7 @@ import { heldRoles } from "./identity.ts";
 import { inTx, iso, strictFact } from "./factlog.ts";
 import type { Facts } from "./facts.ts";
 import { JobError, queueFacts } from "./jobs.ts";
+import { endsWaitAtJobStart } from "./task-state.ts";
 import type { JobTools } from "./jobtools.ts";
 import type { Skill } from "./sandbox.ts";
 import type { Pool } from "./pool.ts";
@@ -299,6 +300,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
       throw e;
     }
     log("job admitted", { job: id, module, agent, task, profile: job.authority.profile });
+    const ended = waitEnded(task);
     launching.add(id);
     try {
       await launch(job);
@@ -337,7 +339,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
     } catch (e) {
       log("a started job's waits stay armed", { job: id, task, err: (e as Error).message });
     }
-    return view(id);
+    return { ...view(id), ...(ended ? { wait_ended: true } : {}) };
   }
 
   /**
@@ -354,6 +356,22 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
     if (!r) throw new JobError(404, "no-job", `no job ${id}`);
     return { id: r.id, module: r.module, agent: r.agent, task: r.task, state: r.state, profile: r.profile as Profile, wake: r.wake, authority: JSON.parse(r.authority!) as Authority };
   };
+
+  /**
+   * Whether the `job.started` admission is about to write ends this task's armed agent wait: the newest `work.waiting` on
+   * `wait:<task>` (`reason: agent_wait`) is newer than any `job.started` or `work.resumed` on that subject (task-state.ts
+   * `endsWaitAtJobStart`, the rule the task's state is read by). Derived here, never written as a new fact, so task state can't
+   * count the ending twice; a failed read says no, and the start goes on.
+   */
+  function waitEnded(task: string): boolean {
+    if (!facts) return false;
+    try {
+      const newest = facts.latest(`wait:${task}`, ["work.waiting", "job.started", "work.resumed"]);
+      const wait = newest.get("work.waiting");
+      if (!wait || !endsWaitAtJobStart(wait, { at: iso(Date.now()) })) return false;
+      return !["job.started", "work.resumed"].some((t) => { const f = newest.get(t); return f && (Date.parse(f.at) > Date.parse(wait.at) || (Date.parse(f.at) === Date.parse(wait.at) && f.seq > wait.seq)); });
+    } catch { return false; }
+  }
 
   return {
     admit,

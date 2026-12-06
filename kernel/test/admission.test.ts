@@ -289,3 +289,31 @@ test("the platform's pause stops admission and the running jobs (ops.ts)", async
   held = ops.paused();
   await assert.rejects(adm.admit("acme-dispatch", req(wake("w2", "task-2", "agent-1"))), (e) => e.code === "provider-paused" && /instance is paused by the platform/.test(e.message));
 });
+
+// The start answer tells its dispatcher the task's armed agent wait ended with this job, so a run a notice woke learns it must re-arm.
+// Derived at the start from the fact log by task state's one rule (task-state.ts endsWaitAtJobStart), never written as a fact.
+const armedWait = (facts, task, at, version = "w1") => facts.record({ type: "work.waiting", subject: `wait:${task}`, version, at, actor: "agent:acme-crew", task, data: { reason: "agent_wait", note: "PR acme/x#1", until: "2026-12-20T00:00:00.000Z" } });
+const waitFact = (facts, task, type, at) => facts.record({ type, subject: `wait:${task}`, version: `${type}@${at}`, at, actor: "kernel", task, data: {} });
+
+test("the start answer says an armed agent wait ended for a notice-woken job, and not after work.resumed or a fresh wait", async () => {
+  // Starts leave their jobs live (the fake launch starts nothing more): each agent's max_parallel is lifted to make room.
+  const { adm, wake, facts, db } = setup({ grants: { "agent-1": { key: "acme-crew", tools: {}, models: ["acme/m1"], max_parallel: 5 }, "agent-2": { key: "acme-engineer", tools: {}, models: ["acme/m1"], max_parallel: 5 } } });
+  const older = "2026-11-01T00:00:00.000Z";
+  // Armed before this job's start: the answer says it ended.
+  armedWait(facts, "task-1", older);
+  assert.equal((await adm.admit("acme-dispatch", req(wake("w1", "task-1", "agent-1")))).wait_ended, true, "a notice-woken job ends the armed wait");
+
+  // A wait ended by work.resumed (the owner moved the task to todo) no longer stands: the next start says nothing.
+  armedWait(facts, "task-2", older);
+  waitFact(facts, "task-2", "work.resumed", "2026-11-01T00:00:01.000Z");
+  assert.equal((await adm.admit("acme-dispatch", req(wake("w2", "task-2", "agent-1")))).wait_ended, undefined, "a wait work.resumed ended is not ended again");
+
+  // A fresh wait armed after a job start stands again: the next start says it ended.
+  armedWait(facts, "task-3", older, "w-old");
+  db.prepare("INSERT OR IGNORE INTO facts (id, type, subject, version, task, at, seen_at, actor, source, data) VALUES ('job.started:job:j-old:started', 'job.started', 'job:j-old', 'started', 'task-3', '2026-11-01T00:00:02.000Z', '2026-11-01T00:00:02.000Z', 'agent:acme-crew', 'live', '{}')").run();
+  armedWait(facts, "task-3", "2026-11-01T00:00:03.000Z", "w-new");
+  assert.equal((await adm.admit("acme-dispatch", req(wake("w3", "task-3", "agent-2")))).wait_ended, true, "a wait armed after the last start stands again");
+
+  // No wait at all: nothing to end.
+  assert.equal((await adm.admit("acme-dispatch", req(wake("w4", "task-4", "agent-2")))).wait_ended, undefined);
+});

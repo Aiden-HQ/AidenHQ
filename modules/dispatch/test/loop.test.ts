@@ -7,7 +7,7 @@ import { createDispatch } from "../service/src/loop.ts";
 import { KernelError } from "../service/src/kernel.ts";
 
 function fake({ task, comments = [], directory = {}, tasks = {}, paused = [] }) {
-  const k = { inbox: [], left: [], facts: [], jobs: new Map(), started: [], inputs: [], posts: [], notes: [], dropped: [], wakes: [], routed: [], filed: [], commented: [], notified: [], stopped: [], scheduled: [], busy: 0, defer: 0, failPost: 0, n: 0, takes: true, pending: new Set(), unavailable: false };
+  const k = { inbox: [], left: [], facts: [], jobs: new Map(), started: [], inputs: [], posts: [], notes: [], dropped: [], wakes: [], routed: [], filed: [], commented: [], notified: [], stopped: [], scheduled: [], busy: 0, defer: 0, failPost: 0, n: 0, takes: true, pending: new Set(), armed: new Set(), unavailable: false };
   const all = { [task.id]: task, ...tasks };
   k.kernel = {
     claim: async () => ({ wakes: k.inbox.splice(0), left: k.left.splice(0) }),
@@ -68,6 +68,8 @@ function fake({ task, comments = [], directory = {}, tasks = {}, paused = [] }) 
     jobsOf: async (t) => [...k.jobs.values()].filter((j) => j.task === t).sort((a, b) => b.at - a.at),
     // A wake the kernel holds for the task, still waiting to start its job (routines.ts: a run in flight).
     wakePending: async (t) => k.pending.has(t),
+    // An agent's armed wait the task's next job start ends (kernel task-state.ts's rule): the notice tests arm it per task.
+    armedWait: async (t) => k.armed.has(t),
     ack: async (id) => void (k.jobs.get(id).acked = true),
     input: async (job, b) => (k.inputs.push({ job, ...b }), { sent: k.takes }),
     post: async (job, b) => {
@@ -722,4 +724,39 @@ test("a stopped task with no open parent reaches the settler route", async () =>
   assert.equal(k.routed.length, 1, "the settler route hears the stop");
   assert.match(k.routed[0].body, /^\*\*WOR-4 stopped:\*\*/);
   assert.deepEqual([k.filed.length, k.notified.length], [0, 0]);
+});
+
+// A run's start ends an armed `task_wait` (kernel task-state.ts's rule). A run any other wake started — a related task's notice, an
+// agent's comment — must be told, or it ends believing the wait stands and the task is left idle · orphaned with nothing to wake it.
+const NOTICE = /Your armed wait ended when this job started; re-arm with `task_wait` before this run ends — a comment or a notice never keeps it armed\./;
+
+test("a notice-woken run on an armed wait is told it ended and must re-arm", async () => {
+  const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Ship the fix", description: "Fix it.", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" } });
+  k.armed.add("t1");
+  k.inbox.push(wake("notice:related:1", "scheduled: a related task has finished a run"));
+  await k.dispatch.tick();
+  assert.equal(k.started.length, 1);
+  assert.match(k.started[0].prompt, NOTICE);
+  assert.doesNotMatch(k.started[0].prompt, /## Your wait is over/, "the wait's own due wake says that; this one did not come from it");
+});
+
+test("the wait's own due wake says it is over, never that it must re-arm", async () => {
+  const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Ship the fix", description: "Fix it.", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" } });
+  // The task has run before (it armed the wait), so this wake is the wait coming due, not the task's first words.
+  k.jobs.set("j0", { id: "j0", task: "t1", agent: "eng", state: "done", exit: 0, final: "Waiting on acme/app#7.", session: null, timedOut: false, at: 0, ended: 0, acked: true });
+  k.armed.add("t1");
+  k.inbox.push(wake("wait:t1:123", "wait: PR acme/app#7 through deployed"));
+  await k.dispatch.tick();
+  assert.equal(k.started.length, 1);
+  assert.match(k.started[0].prompt, /## Your wait is over/);
+  assert.doesNotMatch(k.started[0].prompt, /Your armed wait ended when this job started/, "this run is the wait coming due");
+});
+
+test("a task parked in backlog with work outstanding is told it is quiet and must re-arm", async () => {
+  const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Ship the fix", description: "Fix it.", status: "backlog", assigneeAgentId: "eng", createdByUserId: "u1" } });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  assert.equal(k.started.length, 1);
+  assert.match(k.started[0].prompt, /This task is parked in the backlog/);
+  assert.match(k.started[0].prompt, /nothing wakes it[^]*re-arm it with `task_wait` before this run ends/);
 });

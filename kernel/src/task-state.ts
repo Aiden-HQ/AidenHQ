@@ -60,6 +60,10 @@ const ms = (s: string) => Date.parse(s);
 const iso = (n: number) => new Date(n).toISOString();
 const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 const byTime = (a: FactRow, b: FactRow) => a.at.localeCompare(b.at) || a.seq - b.seq;
+
+/** An agent's own wait (`work.waiting` on `wait:<task>`) ends at the task's next `job.started`. The one rule, read here and at
+ *  admission (admission.ts `waitEnded`), so a run the start tells about its ended wait and the state a read shows always agree. */
+export const endsWaitAtJobStart = (wait: FactRow, started: Pick<FactRow, "at">) => wait.data.reason === "agent_wait" && ms(started.at) >= ms(wait.at);
 /** A module's fact: its version carries the module (POST /v1/facts). Hints only; never ends or starts anything here. */
 const moduleFact = (f: FactRow) => /^[a-z][a-z0-9-]*\//.test(f.version);
 
@@ -131,7 +135,7 @@ export function taskState(task: string, facts: FactRow[], now: number, stages: S
       case "job.queued": job!.queued = f; failure = silent = undefined; queuedAt.push(ms(f.at)); break;
       case "job.started":
         job!.started = f; failure = silent = undefined;
-        if (wait && !wait.end && wait.f.data.reason === "agent_wait") wait.end = ms(f.at);
+        if (wait && !wait.end && endsWaitAtJobStart(wait.f, f)) wait.end = ms(f.at);
         mwaits.clear();
         break;
       case "job.ended":

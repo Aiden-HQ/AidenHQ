@@ -152,6 +152,7 @@ export const ROUTES = [
   { method: "POST", path: "/v1/wakes", auth: "module", role: "kernel.wake" },
   { method: "POST", path: "/v1/escalate", auth: "module", role: "kernel.settle-route" },
   { method: "GET", path: "/v1/wakes/pending", auth: "module" },
+  { method: "GET", path: "/v1/wakes/armed", auth: "module" },
   { method: "POST", path: "/v1/wakes/claim", auth: "module" },
   { method: "POST", path: "/v1/wakes/:key/drop", auth: "module" },
   { method: "POST", path: "/v1/wakes/:key/note", auth: "module" },
@@ -1253,6 +1254,13 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
           if (!/^[\w.:-]{1,100}$/.test(task)) throw fail(400, "bad_request", "send ?task=<id>");
           // `retry`: only the wake that restarts that run (dispatch's `retry.<job>`); `except`: one the caller is dropping.
           return send(res, 200, { pending: wakes.pending(w.module!, task, { retry: params.get("retry") ?? undefined, except: params.get("except") ?? "" }) });
+        }
+        if (hit.path === "/v1/wakes/armed") {
+          // An agent's armed wait the task's next job start would end (task-state.ts `endsWaitAtJobStart`): dispatch reads it
+          // before starting a job, so a run woken by a notice or another's comment is told it must re-arm.
+          const task = new URLSearchParams(q ?? "").get("task") ?? "";
+          if (!/^[\w.:-]{1,100}$/.test(task)) throw fail(400, "bad_request", "send ?task=<id>");
+          return send(res, 200, { armed: wakes.armed(task) });
         }
         const b = await json(req);
         if (hit.path === "/v1/wakes/claim") {

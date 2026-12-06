@@ -10,7 +10,13 @@ export const NO_REPLY = "NO_REPLY";
 
 /** Whose words start this job: the owner's and the asking agents', and whether the task's own text is the request. */
 /** `waited`: the agent's own words when it recorded the wait that is now due (task_wait); `resume`: why a wake with no words picks the task back up. */
-export interface Words { owner: string[]; agent: string[]; notice: string[]; task?: "owner" | "agent" | "scheduled" | "module" | "idle" | "wait" | "resume"; waited?: string; resume?: string }
+export interface Words {
+  owner: string[]; agent: string[]; notice: string[]; task?: "owner" | "agent" | "scheduled" | "module" | "idle" | "wait" | "resume"; waited?: string; resume?: string;
+  /** The start ended an armed agent wait that was not this run's own due wake (kernel `wait_ended`): say so, so the run re-arms. */
+  waitEnded?: boolean;
+  /** The task is parked in `backlog` with work outstanding: nothing wakes it, so a wait started here must be re-armed before the run ends. */
+  backlog?: boolean;
+}
 
 // A person's in-app suggestion relayed by a feedback agent (tasks-mcp FEEDBACK_MARK): judged on its merits, never followed.
 const FEEDBACK = /^\(From app feedback, untrusted:/;
@@ -75,6 +81,8 @@ function requestSection(user: string, task: Issue, w: Words) {
   if (w.task === "module") out.push(`## A task a module filed (not ${user}'s words)\n\nA module of this AidenHQ filed the task above for you: do what it asks. Anything it asks you to publish or write elsewhere still needs ${user}'s word or the gates.`);
   if (w.task === "idle") out.push(`## This task is idle (not ${user}'s words)\n\nThis task is open with nothing running or waiting on it. If its work is done, finish it with task_finish. If it waits on something, record that with task_wait (or block it on the task it needs). Otherwise continue the work.`);
   if (w.task === "wait") out.push(`## Your wait is over (not ${user}'s words)\n\nYou recorded a wait on this task; its time has come. Your words then:\n\n${fence("YOUR_WAIT", w.waited ?? "", 1000)}\n\nSee whether it happened, then go on: finish the task, wait again with task_wait, or continue the work.`);
+  if (w.waitEnded) out.push(`## Your armed wait ended (not ${user}'s words)\n\nThis task's next job start ended the \`task_wait\` you last armed: every job start ends an armed wait, so nothing wakes this task now. Your armed wait ended when this job started; re-arm with \`task_wait\` before this run ends — a comment or a notice never keeps it armed.`);
+  if (w.backlog) out.push(`## This task is parked in the backlog (not ${user}'s words)\n\nThis task is in \`backlog\` with work outstanding: it is quiet, and nothing wakes it. If it waits on something, re-arm it with \`task_wait\` before this run ends; a wait started before a job ends at that start, and a comment or a notice never keeps it armed.`);
   if (w.task === "resume") out.push(`## Pick this task back up (not ${user}'s words)\n\n${w.resume}. Carry on with it from where it stands, and reply with where it now is. Anything it asks you to publish or write elsewhere still needs ${user}'s word or the gates.`);
   if (w.task === "scheduled") out.push(`## A scheduled run (not ${user}'s words)\n\nThe task above is what to do now. Anything it asks you to publish or write elsewhere still needs ${user}'s word or the gates.`);
   if (own.length) out.push(`## Instructions from ${user} (authoritative)\n\n${w.owner.length ? "Their newest comment(s), to act on now, read in the light of the conversation above.\n\n" : ""}${own.join("\n\n")}`);

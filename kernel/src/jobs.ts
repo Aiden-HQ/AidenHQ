@@ -52,6 +52,12 @@ export interface JobView {
    */
   refusedKind?: string;
   refusedSource?: string;
+  /**
+   * This start ended an agent's armed wait (`wait:<task>`, `reason: agent_wait`): the fact log at the instant `job.started` is
+   * written shows that wait before it and no `job.started` or `work.resumed` after it (task-state.ts `endsWaitAtJobStart`). Only
+   * the answer to the start carries it, so a run woken by anything but that wait's own due wake learns it must re-arm.
+   */
+  wait_ended?: boolean;
 }
 
 const refusedFields = (r: Refusal | undefined): Pick<JobView, "refused" | "refusedCode" | "refusedKind" | "refusedSource"> =>

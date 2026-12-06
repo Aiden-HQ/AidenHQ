@@ -11,7 +11,7 @@ export interface Wake { key: string; task: string; agent: string; cause: string;
 export interface Left { key: string; task: string; agent: string; cause: string; reason: "undispatched" | "task-started" | "batch-full" }
 /** A job as the kernel shows it (jobs.ts JobView, the fields dispatch reads). */
 /** `refused`, and a coded refusal's rule code with the kind asked for and that kind's module (kernel/src/jobs.ts JobView. `refusedKind` is the kind, not the module: another of the module's kinds could return the same code). */
-export interface JobView { id: string; task: string; agent: string; state: string; exit: number | null; final: string; session: string | null; /** Its profile, frozen at admission (a `session` lives on). */ profile?: string | null; timedOut: boolean; cancelled: boolean; /** The account that stopped it (the owner's Stop); null when the machinery stopped it (or it wasn't stopped). */ stoppedBy: string | null; /** Its own `task_finish` closed its task `done` (jobs.ts): the run is left to end, not stopped. */ selfFinished?: boolean; at: number; ended: number | null; acked: boolean; refused?: string; refusedCode?: string; refusedKind?: string; refusedSource?: string; progress?: { steps?: Step[]; stepCount?: number; replies?: { id: string; text: string; start?: number; reads?: string[] }[]; finalTurn?: { start?: number; reads?: string[] } } }
+export interface JobView { id: string; task: string; agent: string; state: string; exit: number | null; final: string; session: string | null; /** Its profile, frozen at admission (a `session` lives on). */ profile?: string | null; timedOut: boolean; cancelled: boolean; /** The account that stopped it (the owner's Stop); null when the machinery stopped it (or it wasn't stopped). */ stoppedBy: string | null; /** Its own `task_finish` closed its task `done` (jobs.ts): the run is left to end, not stopped. */ selfFinished?: boolean; at: number; ended: number | null; acked: boolean; refused?: string; refusedCode?: string; refusedKind?: string; refusedSource?: string; /** This start ended an armed agent wait, so the run must re-arm before it ends (kernel jobs.ts). Only the start's answer carries it. */ wait_ended?: boolean; progress?: { steps?: Step[]; stepCount?: number; replies?: { id: string; text: string; start?: number; reads?: string[] }[]; finalTurn?: { start?: number; reads?: string[] } } }
 
 /** A connection the owner has to fix (kernel connection-state.ts): `connection` is the agent-facing key, `module` the one the owner connects. */
 export interface Down { connection: string; module: string; cause: string; account?: string; since: string }
@@ -45,6 +45,9 @@ export interface Kernel {
   issues(company: string, query: string): Promise<Issue[]>;
   /** Whether the kernel holds a wake for the task still waiting to start a job (routines.ts: a run in flight); `retry`: only that run's own restart (`retry.<job>`); `except`: one being dropped now. */
   wakePending(task: string, o?: { retry?: string; except?: string }): Promise<boolean>;
+  /** Whether the task holds an agent's armed wait that the next job start ends (kernel task-state.ts's one rule): a run a notice
+   *  woke is told to re-arm. A read that fails reads as no armed wait (the kernel's start answer still carries `wait_ended`). */
+  armedWait(task: string): Promise<boolean>;
   /** A routine's definition (its concurrency policy). */
   routine(id: string): Promise<{ concurrencyPolicy?: string }>;
   /** Cancel a routine run's task as its agent: folded into an earlier run (`coalesced`), or overtaken by a later one (`stale`). */
@@ -98,6 +101,7 @@ export function createKernel(url: string, token: string, fetcher: typeof fetch =
     stop: async (job) => void (await call("DELETE", `/v1/jobs/${e(job)}`)),
     issues: (company, query) => call("GET", `/v1/cp/read/api/companies/${e(company)}/issues?${query}`),
     wakePending: async (task, o) => Boolean((await call("GET", `/v1/wakes/pending?task=${e(task)}${o?.retry ? `&retry=${e(o.retry)}` : ""}${o?.except ? `&except=${e(o.except)}` : ""}`)).pending),
+    armedWait: async (task) => Boolean((await call("GET", `/v1/wakes/armed?task=${e(task)}`)).armed),
     routine: (id) => call("GET", `/v1/cp/read/api/routines/${e(id)}`),
     cancelRoutineRun: async (task, why, body) => void (await call("POST", "/v1/routines/cancel", { task, why, body })),
     // A child parked in backlog still counts: it is a task of this batch, and a summary that left it out would misreport the batch.

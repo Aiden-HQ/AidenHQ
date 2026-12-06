@@ -504,6 +504,13 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
     // The kernel's idle sweep, or the agent's own wait coming due (kernel idle.ts): a run with its fixed words.
     else if (w.cause === "idle" && !fresh.length) words.task = "idle";
     else if (/^wait(:|$)/.test(w.cause) && !fresh.length) Object.assign(words, { task: "wait", waited: w.cause.replace(/^wait:\s*/, "") });
+    // A task parked in the backlog is quiet and nothing wakes it: whatever it waits on must be re-armed by this run.
+    if (String(task.status) === "backlog") words.backlog = true;
+    // This job's start ends an armed wait the kernel recorded. Only the wait's own due wake says "Your wait is over": a run any
+    // other wake started (a related task's notice, an agent's comment) is told the hold is gone and must re-arm. A failed read
+    // reads as none: the kernel's start answer still carries `wait_ended`, below.
+    const armed = /^wait(:|$)/.test(w.cause) ? false : await kernel.armedWait(task.id).catch(() => false);
+    if (armed) words.waitEnded = true;
 
     if (!words.task && !fresh.length) {
       if (!first) return kernel.drop(w.key, "nothing new to act on");
