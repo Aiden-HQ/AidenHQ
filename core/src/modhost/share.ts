@@ -111,7 +111,8 @@ export function exportTree(module: string, entries: TreeEntry[], s: Sensitive): 
   const otherPaths = s.others.map((o) => `modules/${o.name}/`);
   const repo = s.repo.toLowerCase();
 
-  const kept = entries.filter((e) => !e.path.split("/").includes("node_modules"));
+  // A proposal's PLAN.md (sandbox/propose.ts) is the instance's record of why, not part of the package.
+  const kept = entries.filter((e) => !e.path.split("/").includes("node_modules") && e.path !== "PLAN.md");
   const scan = (file: string, text: string): Finding[] => {
     const out: Finding[] = [];
     if (secrets.some((n) => found(text, n))) out.push({ file, rule: "secret-value", detail: "a vault secret's value" });

@@ -421,6 +421,10 @@ test("a module proposal writes only its module path at its base", async () => {
   expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toMatchObject({ state: "delivered" });
   // A proposal on the old base now is refused, and a plain push to the instance repo stays refused.
   const moved = await main();
+  // The same proposal again (a retry after a lost answer) is delivered by the commit already in history: nothing new lands.
+  await p.push({ name: "repeat", tool: "propose_module", args: proposal() });
+  expect(code(p.got.get("repeat"))).toBe("ok");
+  expect(await main()).toBe(moved);
   await p.push({ name: "again", tool: "propose_module", args: proposal({ plan: "Again." }) });
   expect(code(p.got.get("again"))).toBe("base_moved");
   expect(await main()).toBe(moved);

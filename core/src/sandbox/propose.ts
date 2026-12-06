@@ -13,7 +13,8 @@ import type { GitCache } from "./git.ts";
 // `status` proves delivery by finding it in the instance's history.
 
 const LIMITS = { files: 200, file: 400_000, total: 800_000, plan: 8_000 };
-const NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
+// The local-module name the fetcher accepts (modhost/fetch.ts), within legacy's 41 characters.
+const NAME = /^[a-z][a-z0-9-]{0,40}$/;
 const SHA = /^[0-9a-f]{40}$/;
 // A module file `modules/<name>/<path>` an apply may land: plain segments, no hidden file (but a last `.dockerignore`), no
 // `node_modules` or `dist` (legacy `MODULE_FILE`, kernel/sdk/src/instance-paths.ts).
@@ -30,7 +31,7 @@ export type ProposeDeps = { store: Store; git: GitCache; codeHost: CodeHost; ins
 
 /** Legacy's checks on a module proposal, in its words; undefined when it may be filed. */
 export function proposalRefusal(p: z.infer<typeof ProposeArgs>): Refusal | undefined {
-  if (!NAME.test(p.name)) return refuse("bad_proposal", "name: lowercase letters, digits and hyphens, at most 41 characters");
+  if (!NAME.test(p.name)) return refuse("bad_proposal", "name: a lowercase letter, then lowercase letters, digits and hyphens, at most 41 characters");
   if (!SHA.test(p.base)) return refuse("bad_proposal", "base: the 40-character commit build_guide named as the instance's main");
   if (!p.plan.trim() || p.plan.length > LIMITS.plan || !TEXT.test(p.plan)) return refuse("bad_proposal", `plan: one page of text, at most ${LIMITS.plan} characters`);
   if (secretIn(p.plan)) return refuse("bad_proposal", "plan: holds what looks like a credential: the plan is written into the module and shown on the card");
@@ -49,6 +50,8 @@ export function proposalRefusal(p: z.infer<typeof ProposeArgs>): Refusal | undef
   if (!m.ok) return refuse("bad_proposal", `manifest.yaml: ${m.errors.join("; ").slice(0, 500)}`);
   if (m.manifest.name !== p.name) return refuse("bad_proposal", `manifest.yaml names ${m.manifest.name}, not ${p.name}`);
   if (PLAN_FILE in p.files) return refuse("bad_proposal", `${PLAN_FILE}: the plan is written there; send it as plan`);
+  // A name can carry a credential its text doesn't: refused without echoing it.
+  if (secretIn(paths.join("\n"))) return refuse("bad_proposal", "files: a file name holds what looks like a credential");
   let total = 0;
   for (const rel of paths) {
     const text = p.files[rel] ?? "";
@@ -68,14 +71,20 @@ export function proposeModule(d: ProposeDeps) {
   // The commit the proposal makes, built in the cache and checked: parent `base`, every changed path under the module.
   // Refused while the instance's main is not at `base`.
   async function build(ws: WorkspaceId, p: { name: string; base: string; files: Record<string, string>; plan: string }): Promise<Omit<ProposePrepared, "name" | "base" | "files" | "plan"> | Refusal> {
-    const official = await d.store.pool.query("select 1 from core.modules where workspace_id = $1 and name = $2 and tier = 'official'", [ws, p.name]);
-    if (official.rowCount) return refuse("official_module", `${p.name} is an official module: a change to it is a pull request on the product repo`);
+    const taken = await d.store.pool.query("select tier from core.modules where workspace_id = $1 and name = $2 and tier <> 'local'", [ws, p.name]);
+    const tier = taken.rows[0]?.tier;
+    if (tier === "official") return refuse("official_module", `${p.name} is an official module: a change to it is a pull request on the product repo`);
+    if (tier) return refuse("name_taken", `${p.name} is a ${String(tier)} module here: name the proposal something else`);
     const repo = d.instanceRepo();
     if (!repo || !(await d.codeHost.reach(repo))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
     const { defaultBranch: branch } = await d.git.fetch(repo, p.base);
-    const tip = await d.git.resolve(repo, `refs/heads/${branch}`);
-    if (tip !== p.base) return refuse("base_moved", `the instance's ${branch} is at ${(tip ?? "nothing").slice(0, 12)}, not ${p.base.slice(0, 12)}: download the kit again and propose on the new base`);
+    if (!(await d.git.has(repo, p.base))) return refuse("base_moved", `${p.base.slice(0, 12)} is not a commit of the instance repository: download the kit again`);
     const expected = await d.git.commitFolder(repo, p.base, dir(p.name), { ...p.files, [PLAN_FILE]: p.plan }, `feat(modules): ${p.name}\n\nProposed module ${p.name}.\n`, WHO);
+    const tip = await d.git.resolve(repo, `refs/heads/${branch}`);
+    // This very proposal already on main (a retry after a lost answer) is still this write; any other proposal needs
+    // main at its base.
+    const landed = tip !== undefined && (tip === expected || (await d.git.descends(repo, expected, tip)));
+    if (tip !== p.base && !landed) return refuse("base_moved", `the instance's ${branch} is at ${(tip ?? "nothing").slice(0, 12)}, not ${p.base.slice(0, 12)}: download the kit again and propose on the new base`);
     const { files } = await d.git.publishes(repo, expected, [p.base], 0);
     const stray = files.find((f) => !f.startsWith(`${dir(p.name)}/`));
     if (stray) return refuse("outside_module", `${stray.slice(0, 120)} is outside ${dir(p.name)}/`);
@@ -102,8 +111,8 @@ export function proposeModule(d: ProposeDeps) {
       if (p.repo !== d.instanceRepo()) return refuse("no_instance_repo", "the instance repository changed since the proposal");
       const { defaultBranch } = await d.git.fetch(p.repo, p.base);
       if (defaultBranch !== p.branch) return refuse("base_moved", "the instance's default branch changed since the proposal");
-      // The commit already on the main (a retry after a lost answer): delivered, nothing sent again.
-      if ((await d.git.resolve(p.repo, `refs/heads/${p.branch}`)) === p.expected) return { already: true };
+      // The commit already in the main's history (a retry after a lost answer): delivered, nothing sent again.
+      if (await this.landed(p)) return { already: true };
       const b = await build(ws, p);
       if ("kind" in b) return b;
       if (b.repo !== p.repo || b.branch !== p.branch || b.expected !== p.expected) return refuse("changed", "the proposal no longer builds the commit it was filed with, on the branch it was filed for");

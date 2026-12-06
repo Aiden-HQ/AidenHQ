@@ -196,9 +196,17 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     return rowCount ? refuse("untrusted_session", "this task ran code from outside the repository: it publishes nothing") : undefined;
   }
 
+  // An agent's proposal follows its task's rules: a trusted task, and the security rule on the instance repo.
+  async function agentProposalRefusal(ws: WorkspaceId, task: string): Promise<Refusal | undefined> {
+    const untrusted = await untrustedTask(ws, task);
+    if (untrusted) return untrusted;
+    const repo = d.scope.instanceRepo();
+    return repo ? store.tx((tx) => securityRefusal(tx, ws, TaskId.parse(task), repo)) : undefined;
+  }
+
   async function prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal> {
     // A module proposal is the owner's (its owner tool, no task) or an agent's; an agent's task must be trusted.
-    if (c.tool === "propose_module") return (ref && (await untrustedTask(c.ws, ref.task))) ?? propose.prepare(c.ws, c.args);
+    if (c.tool === "propose_module") return (ref && (await agentProposalRefusal(c.ws, ref.task))) ?? propose.prepare(c.ws, c.args);
     if (!ref) return refuse("not_allowed", "a push is an agent's, from its own session");
     if (c.tool !== "push" && c.tool !== "push_reviewed") return refuse("unknown_tool", `no code tool ${c.tool}`);
     const args = PushArgs.safeParse(c.args);
@@ -235,8 +243,8 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     const notAfter = Date.now() + PREFLIGHT_MS;
     let token: string;
     try {
-      const untrusted = task ? await untrustedTask(w.ws, task) : undefined;
-      if (untrusted) return { outcome: "failed", error: untrusted.why };
+      const bad = task ? await agentProposalRefusal(w.ws, task) : undefined;
+      if (bad) return { outcome: "failed", error: bad.why };
       const r = await propose.ready(w.ws, p);
       if ("kind" in r) return { outcome: "failed", error: r.why };
       if (r.already) return { outcome: "delivered", result: { repo: p.repo, branch: p.branch, commit: p.expected } };
@@ -244,7 +252,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     } catch (e) {
       return { outcome: "failed", error: `nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}` };
     }
-    const gate = async () => (task ? (await untrustedTask(w.ws, task))?.why : undefined);
+    const gate = async () => (task ? (await agentProposalRefusal(w.ws, task))?.why : undefined);
     const out = await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter, gate);
     if (out !== "pushed") {
       if ("refused" in out) return { outcome: "failed", error: out.refused };
@@ -257,7 +265,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   const executor: Executor = {
     async execute(w) {
       if (w.tool === "propose_module") {
-        const r = await stored(w.ws, { writeId: w.writeId });
+        const r = await stored(w.ws, { writeId: w.writeId }).catch(() => undefined);
         const p = r && r.tool === w.tool ? ProposePrepared.safeParse(r.args) : undefined;
         return p?.success && r ? sendProposal(w, p.data, r.task_id) : { outcome: "failed", error: "the stored request no longer matches what was authorized" };
       }
