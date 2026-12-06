@@ -16,7 +16,8 @@ import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type CaseRu
 // [--limit n]`. It runs only on the owner's Mac, from the private fixture store, on OpenRouter with ZDR and the capped eval
 // key, and prints counts only. `runEval` is the entry phase 8's parity run calls with its manifest's files.
 
-const STORE_DIR = join(homedir(), "Development/Aiden/.private/core-rebuild-fixtures");
+export const STORE_DIR = join(homedir(), "Development/Aiden/.private/core-rebuild-fixtures");
+export const ADMIN_URL = process.env["DATABASE_URL"] ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres";
 const PAIRWISE = readFileSync(join(import.meta.dirname, "prompts/pairwise.md"), "utf8");
 const PAIRWISE_REV = createHash("sha256").update(PAIRWISE).digest("hex").slice(0, 12);
 const SKILL_ROOTS = join(import.meta.dirname, "../../modules");
@@ -42,7 +43,7 @@ type EvalOptions = {
 };
 
 /** Reads the eval key from a 0600 file, never the fleet's `openrouter_key`. */
-function evalKey(file: string | undefined): string {
+export function evalKey(file: string | undefined): string {
   if (!file) throw new Error("OPENROUTER_EVAL_KEY_FILE must name the capped eval key's file");
   if (/(^|\/)openrouter_key$/.test(file)) throw new Error("the eval never reads the fleet's openrouter_key");
   if ((statSync(file).mode & 0o077) !== 0) throw new Error(`${file} must be readable by its owner only (chmod 600)`);
@@ -270,7 +271,7 @@ if (import.meta.main) {
     ...(values.model ? { models: values.model.split(",") } : {}),
     ...(values.limit ? { limit: Number(values.limit) } : {}),
     ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}),
-    adminUrl: process.env["DATABASE_URL"] ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres",
+    adminUrl: ADMIN_URL,
     key,
     cacheDir: join(STORE_DIR, "eval-cache"),
   });
