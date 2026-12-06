@@ -2,8 +2,8 @@ import { z } from "zod";
 import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { Subject, whenActive, type Change } from "../settings/index.ts";
 import type { Tx } from "../store/index.ts";
-import { route, type Route } from "./route.ts";
-import { RevisionRow, Revisions, RevisionsQuery, SettingDeclWire, SettingRow, SettingsRead, SettingsSave, SettingsSaved, SettingsScope, SettingsUndo } from "./contract.ts";
+import { NoInput, route, type Route } from "./route.ts";
+import { Marketplaces, RevisionRow, Revisions, RevisionsQuery, SettingDeclWire, SettingRow, SettingsRead, SettingsSave, SettingsSaved, SettingsScope, SettingsUndo } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
 
 type Revs = Awaited<ReturnType<BoardDeps["settings"]["revisions"]>>;
@@ -31,7 +31,7 @@ async function revisionViews(tx: Tx, ws: WorkspaceId, user: UserId, revs: Revs):
   });
 }
 
-const hostOf = (state: string | null | undefined): SettingRow["host"] => (state === "pending" || state === "applied" || state === "failed" ? state : undefined);
+const hostOf = (state: string | null | undefined): SettingRow["host"] => (state === "pending" || state === "applied" || state === "failed" || state === "waiting_updater" ? state : undefined);
 
 export function settingsRoutes(d: BoardDeps): Route[] {
   const { store, settings } = d;
@@ -68,7 +68,8 @@ export function settingsRoutes(d: BoardDeps): Route[] {
                 overridden: r.overridden,
                 ...(decl ? { decl: SettingDeclWire.parse(decl) } : {}),
                 active: decl ? whenActive(decl, (k) => values.get(`setting:${k}`)) : true,
-                ...(decl?.apply === "host" && hostOf(hostState.get(r.key)) ? { host: hostOf(hostState.get(r.key)) } : {}),
+                ...(decl?.apply === "host" && hostOf(hostState.get(r.key)?.state) ? { host: hostOf(hostState.get(r.key)?.state) } : {}),
+                ...(decl?.apply === "host" && hostState.get(r.key)?.state === "failed" && hostState.get(r.key)?.detail ? { hostDetail: hostState.get(r.key)?.detail } : {}),
               });
             }),
           revisions: await store.tx((tx) => revisionViews(tx, ctx.ws, user, revs)),
@@ -105,6 +106,29 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       async handle(ctx): Promise<Refusal | z.infer<typeof SettingsSaved>> {
         if (!owner(ctx.user)) return noOwner;
         return settings.undo(ctx.ws, ctx.input.revision, ctx.user, ctx.via);
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/marketplaces",
+      auth: "session",
+      input: NoInput,
+      output: Marketplaces,
+      // Each saved source with its revision (a save's base) and the enabled modules that run from it, which keep it saved.
+      // Adding, moving and removing are saves of the `marketplace` subject through POST /api/settings.
+      async handle(ctx) {
+        if (!owner(ctx.user)) return noOwner;
+        // The pin and its revision in one statement, so a save based on what this shows never passes over a newer move.
+        const { rows } = await store.pool.query(
+          `select m.name, m.url, m.sha, coalesce(r.rev, 0) as rev,
+             coalesce(array_agg(d.name order by d.name) filter (where d.name is not null), '{}') as used_by from core.marketplaces m
+           left join core.subject_revs r on r.workspace_id = m.workspace_id and r.subject_key = 'marketplace:' || m.name
+           left join core.modules d on d.workspace_id = m.workspace_id and d.enabled and d.source->>'marketplace' = m.name
+           where m.workspace_id = $1 group by m.name, m.url, m.sha, r.rev order by m.name`,
+          [ctx.ws],
+        );
+        const list = rows.map((r) => z.object({ name: z.string(), url: z.string(), sha: z.string(), rev: z.coerce.number(), used_by: z.array(z.string()) }).parse(r));
+        return { marketplaces: list.map((m) => ({ name: m.name, url: m.url, sha: m.sha, rev: m.rev, usedBy: m.used_by })) };
       },
     }),
     route({

@@ -31,7 +31,7 @@ async function setup(o: Setup = {}) {
   const w = await world({ ...(o.executor ? { executor: o.executor } : {}), ...(o.review ? { review: o.review } : {}) });
   cleanups.push(() => w.close());
   await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
-  const signed = await w.core.identity.signUpOwner(w.ws, owner);
+  const signed = await w.core.identity.signUp(w.ws, owner);
   if (typeof signed !== "string") throw new Error(signed.why);
   const user: UserId = signed;
   const enrolled = await w.core.identity.enrollTotp(owner);

@@ -1,10 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { boardHttp } from "../board-http.ts";
 import { createHash, randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { allowInsecureRequests } from "openid-client";
-import { authRoutes, DEVICE_HEADER, sseRoutes, startHub, type AnyRoute, type RawRoute } from "../../src/board/index.ts";
+import { authRoutes, buildIdOf, DEVICE_HEADER, sseRoutes, startHub, type AnyRoute, type RawRoute } from "../../src/board/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeIssuer } from "../fakes/oidc-issuer.ts";
@@ -27,7 +30,7 @@ async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?:
   cleanups.push(() => w.close());
   // The fixture's owner has no password; this one signs in for real.
   await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
-  const user = await w.core.identity.signUpOwner(w.ws, owner);
+  const user = await w.core.identity.signUp(w.ws, owner);
   if (typeof user !== "string") throw new Error(user.why);
   const enrolled = await w.core.identity.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
@@ -158,7 +161,7 @@ test("sign-in needs TOTP", async () => {
   expect(session).toContain("SameSite=Strict");
   expect(session).toContain("Path=/");
   const me = await (await b.at("/api/session", { headers: { cookie: cookieOf(r) } })).json();
-  expect(me).toEqual({ user: b.user, name: "Owner", role: "owner", ready: true, login: "password" });
+  expect(me).toEqual({ user: b.user, name: "Owner", role: "owner", ready: true, login: "password", build: "" });
   expect((await b.post("/api/backup-codes", cookieOf(r), { password: "wrong password!" })).status).toBe(422);
   const codes = await b.post("/api/backup-codes", cookieOf(r), { password: owner.password });
   expect((await codes.json()).codes.length).toBeGreaterThan(0);
@@ -247,7 +250,7 @@ test("a credential of another workspace opens nothing on this listener", async (
   const ws2 = WorkspaceId.parse(crypto.randomUUID());
   await b.w.db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws2]));
   const other = { email: "other@example.com", name: "Other", password: "another horse battery" };
-  const user2 = await b.w.core.identity.signUpOwner(ws2, other);
+  const user2 = await b.w.core.identity.signUp(ws2, other);
   if (typeof user2 !== "string") throw new Error(user2.why);
   const enrolled = await b.w.core.identity.enrollTotp(other);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
@@ -276,7 +279,7 @@ test("oidc login closes the password doors", async () => {
   expect((await b.at("/api/sign-in/oidc")).status).toBe(404);
   expect((await b.at("/auth/oidc/callback?code=x&state=y")).status).toBe(404);
   await b.set("login", "oidc");
-  for (const path of ["/api/sign-in", "/api/backup-codes", "/v1/firstrun/totp"]) {
+  for (const path of ["/api/sign-in", "/api/sign-in/enroll", "/api/backup-codes", "/api/password", "/v1/firstrun/totp"]) {
     const r = await b.at(path, { method: "POST", headers: json, body: JSON.stringify({ ...owner, totp: await b.totp() }) });
     expect([path, r.status, (await r.json()).code]).toEqual([path, 403, "oidc_only"]);
   }
@@ -289,6 +292,9 @@ test("a committed switch to OIDC closes backup codes before the view catches up"
   await b.row("login", "oidc");
   const r = await b.post("/api/backup-codes", cookie, { password: owner.password });
   expect([r.status, (await r.json()).code]).toEqual([403, "oidc_only"]);
+  // Nor is a password member added: they could never enrol or sign in.
+  const added = await b.post("/api/people", cookie, { email: "sam@example.com", name: "Sam", password: "another long password" });
+  expect([added.status, (await added.json()).code]).toEqual([403, "oidc_only"]);
 });
 
 test("an existing OIDC owner signs in", async () => {
@@ -427,8 +433,11 @@ test("an account of another workspace signs in only on its own listener", async 
   const other = WorkspaceId.parse(crypto.randomUUID());
   await b.w.db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [other]));
   const stranger = { email: "stranger@example.com", name: "Stranger", password: "another horse battery" };
-  const made = await b.w.core.identity.signUpOwner(other, stranger);
+  const made = await b.w.core.identity.signUp(other, stranger);
   if (typeof made !== "string") throw new Error(made.why);
+  // Nor does it enrol here: the answer is a wrong password's, and its own listener still enrols it.
+  const here = await b.at("/api/sign-in/enroll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: stranger.email, password: stranger.password }) });
+  expect([here.status, (await here.json()).code]).toEqual([401, "invalid_credentials"]);
   const enrolled = await b.w.core.identity.enrollTotp(stranger);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
   const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
@@ -528,4 +537,68 @@ test("an attachment larger than ordinary bodies reaches its route; other routes 
   // Past the listener: no such route here (Task 7's), so the gate answers, not the 1 MiB bound.
   expect(upload.status).not.toBe(413);
   expect((await b.post("/api/sign-out", cookie, JSON.parse(big))).status).toBe(413);
+});
+
+test("the owner adds a member, who enrols, signs in, and is shown nothing the board holds", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const member = { email: "sam@example.com", name: "Sam", password: "another long password" };
+  const added = await b.post("/api/people", cookie, member);
+  expect(added.status).toBe(200);
+  expect((await b.post("/api/people", cookie, member)).status).toBe(422);
+  const people = (await (await b.at("/api/people", { headers: { cookie } })).json()) as { people: { email: string; role: string; disabled: boolean }[] };
+  expect(people.people.map((p) => [p.email, p.role, p.disabled])).toEqual([[owner.email, "owner", false], [member.email, "member", false]]);
+
+  const json = { "content-type": "application/json" };
+  const enroll = (body: unknown) => b.at("/api/sign-in/enroll", { method: "POST", headers: json, body: JSON.stringify(body) });
+  expect((await enroll({ email: member.email, password: "wrong password here" })).status).toBe(401);
+  const e = await enroll({ email: member.email, password: member.password });
+  expect(e.status).toBe(200);
+  const { uri } = (await e.json()) as { uri: string };
+  const code = await createOTP(base32.decode(new URL(uri).searchParams.get("secret") ?? "")).totp();
+  const signed = await b.at("/api/sign-in", { method: "POST", headers: json, body: JSON.stringify({ email: member.email, password: member.password, totp: code }) });
+  expect(signed.status).toBe(200);
+  // Enrolled, the door is closed to it.
+  expect((await enroll({ email: member.email, password: member.password })).status).toBe(401);
+  const theirs = cookieOf(signed);
+  expect(await b.w.core.identity.session(theirs)).toMatchObject({ role: "member" });
+  // A member holds a session, but the board is the owner's until roles grant more.
+  for (const path of ["/api/session", "/api/people", "/api/sessions"]) expect((await b.at(path, { headers: { cookie: theirs } })).status).toBe(403);
+  expect((await b.post("/api/people", theirs, { email: "x@example.com", name: "X", password: "yet another password" })).status).toBe(403);
+  // They can still end their own session.
+  expect((await b.post("/api/sign-out", theirs)).status).toBe(200);
+  expect(await b.w.core.identity.session(theirs)).toBeUndefined();
+});
+
+test("sessions mark this browser, the session names its build, and a new password ends other sessions", async () => {
+  const b = await setup();
+  const first = await b.signIn();
+  // A code signs in once, so the second browser uses a backup code.
+  const codes = ((await (await b.post("/api/backup-codes", first, { password: owner.password })).json()) as { codes: string[] }).codes;
+  const again = await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, backupCode: codes[0] }) });
+  expect(again.status).toBe(200);
+  const second = cookieOf(again);
+  const list = async (cookie: string) => ((await (await b.at("/api/sessions", { headers: { cookie } })).json()) as { sessions: { current: boolean }[] }).sessions.map((s) => s.current);
+  expect(await list(second)).toEqual([false, true]);
+  expect(await list(first)).toEqual([true, false]);
+  expect(await (await b.at("/api/session", { headers: { cookie: first } })).json()).toMatchObject({ build: "" });
+
+  expect((await b.post("/api/password", first, { current: "not it at all", password: "a brand new password" })).status).toBe(401);
+  expect((await b.post("/api/password", first, { current: owner.password, password: "short" })).status).toBe(400);
+  const changed = await b.post("/api/password", first, { current: owner.password, password: "a brand new password" });
+  expect(changed.status).toBe(200);
+  const fresh = cookieOf(changed);
+  expect((await b.at("/api/session", { headers: { cookie: fresh } })).status).toBe(200);
+  for (const old of [first, second]) expect((await b.at("/api/session", { headers: { cookie: old } })).status).toBe(401);
+  const r = await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, password: "a brand new password", backupCode: codes[1] }) });
+  expect(r.status).toBe(200);
+});
+
+test("the build id is the web entry's hashed name", () => {
+  const dir = mkdtempSync(join(tmpdir(), "web-"));
+  writeFileSync(join(dir, "index.html"), '<!doctype html><script type="module" crossorigin src="/assets/index-abc123.js"></script>');
+  expect(buildIdOf(dir)).toBe("index-abc123.js");
+  expect(buildIdOf(join(dir, "missing"))).toBe("");
+  expect(buildIdOf(undefined)).toBe("");
+  rmSync(dir, { recursive: true });
 });

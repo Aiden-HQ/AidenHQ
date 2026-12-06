@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   allowedKeysOf,
   boardRoutes,
+  buildIdOf,
   connectionRoutes,
   connectionStatusPort,
   moduleRoutes,
@@ -14,6 +15,7 @@ import {
   startSearchIndexer,
   type ConnectionDecl,
   type McpPorts,
+  type ModelsPort,
   type PageDecl,
   type PagesPort,
   type ProviderInfo,
@@ -50,6 +52,8 @@ export type BoardOpts = {
   library?: { root: string; fetch: FetchOpts };
   // Task search's embeddings (`models.embed`); absent, search is keyword-only.
   search?: { model?: string; embed?: SearchPorts["embed"] };
+  // The models' catalog (`models.catalog`) for the role picker; absent, its route refuses `not_wired`.
+  models?: ModelsPort;
   pingMs?: number;
 };
 
@@ -164,6 +168,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
           },
         },
         ...(p.sources ? { sources: { resync: p.sources.resync } } : {}),
+        ...(o.models ? { models: o.models } : {}),
       },
     }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
@@ -179,7 +184,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];
   const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library) });
-  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes] });
+  mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes], build: buildIdOf(o.listen.webDir) });
   return {
     async close() {
       await hub.close();

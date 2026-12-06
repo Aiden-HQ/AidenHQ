@@ -85,7 +85,7 @@ async function setup(o: { frameMs?: number } = {}) {
   );
   for (const [tool, access] of [["kit_status", "read"], ["kit_save", "write"], ["kit_delete", "destructive"], ["kit_undeclared", "read"]] as const) await x.tool("kit", tool, access);
   await x.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [x.ownerId]));
-  const user = await x.core.identity.signUpOwner(x.ws, owner);
+  const user = await x.core.identity.signUp(x.ws, owner);
   if (typeof user !== "string") throw new Error(user.why);
   const enrolled = await x.core.identity.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);

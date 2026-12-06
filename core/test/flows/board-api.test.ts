@@ -529,13 +529,16 @@ test("every route's output parses with its contract", async () => {
     ["/api/settings", { input: { scope: "core" } }],
     ["/api/settings/revisions", {}],
     ["/api/search", { input: { q: "note" } }],
+    ["/api/home/needs", { input: {} }],
+    ["/api/models", {}],
+    ["/api/marketplaces", {}],
   ];
   const gets = x.json.filter((r) => r.method === "GET").map((r) => r.path);
   expect(new Set(table.map(([p]) => p))).toEqual(new Set(gets));
   for (const [path, c] of table) {
     const r = await x.call("GET", path, c);
-    // `/api/why` is not wired in this world: it answers its refusal, which is still the route's shape.
-    expect([path, r.status]).toEqual([path, path === "/api/why" ? 422 : 200]);
+    // `/api/why` and `/api/models` are not wired in this world: each answers its refusal, which is still the route's shape.
+    expect([path, r.status]).toEqual([path, path === "/api/why" || path === "/api/models" ? 422 : 200]);
   }
   const costs = await x.call("GET", "/api/costs");
   expect(costs.body).toMatchObject({ totals: { usd: 0.25, calls: 1, input: 10, cached: 2, output: 5 }, models: [{ model: "m/one" }], agents: [{ name: "mailer" }] });
