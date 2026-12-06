@@ -73,6 +73,14 @@ test("rendering twice with the same input is byte-identical, and a change of exp
   expect(renderCompose(m, exposures.local!, { launcher: false })).not.toBe(renderCompose(m, exposures.public!, { launcher: false }));
 });
 
+test("the kernel is told the origin the Board is reached at in each mode", () => {
+  const env = (e: Exposure) => (render(e).services.kernel as unknown as { environment: Record<string, string> }).environment.AIDENHQ_BOARD_ORIGIN;
+  expect(env(exposures.local!)).toBe("http://localhost:3121");
+  expect(env(exposures.public!)).toBe("https://203.0.113.7");
+  expect(env(exposures.tailscale!)).toBe("https://host.tailnet.ts.net");
+  expect(env(exposures.cloudflare!)).toBe("https://board.example.test");
+});
+
 test("the file names no setting: only digests, the release, paths and exposure ports", () => {
   const text = renderCompose(m, exposures.public!, { launcher: true });
   expect(text).toContain(`AIDENHQ_RELEASE": "${m.release}"`);

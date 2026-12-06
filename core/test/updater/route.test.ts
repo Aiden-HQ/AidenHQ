@@ -11,7 +11,7 @@ function probe(over: Partial<World> = {}): Probe & { asked: string[]; clock: { t
   const clock = { t: 0 };
   return {
     asked, clock,
-    get: async (url) => (asked.push(url), w.replies[url] ?? (url.endsWith("/api/sign-in") ? BOARD : url.includes("?probe=1") ? { status: 400, body: "Sign-in failed" } : { error: "connect ECONNREFUSED" })),
+    get: async (url) => (asked.push(url), w.replies[url] ?? (url === "http://127.0.0.1:3121/ready" ? READY : url.endsWith("/api/sign-in") ? BOARD : url.includes("?probe=1") ? { status: 400, body: "Sign-in failed" } : { error: "connect ECONNREFUSED" })),
     listeners: async () => w.listeners,
     tailnet: async () => w.tailnet,
     callbacks: async () => w.callbacks,
@@ -36,7 +36,7 @@ test("route table: local", async () => {
   expect(ok.asked).toEqual(expect.arrayContaining(["http://localhost:3121/google/callback?probe=1", "http://localhost:3121/callback?probe=1"]));
   expect(await hop(local, probe({ listeners: [{ addr: "0.0.0.0", port: 3121 }, { addr: "127.0.0.1", port: 3130 }], replies: { "http://127.0.0.1:3121/ready": READY } }))).toBe("local: 3121 is bound to 0.0.0.0, expected 127.0.0.1");
   expect(await hop(local, probe({ listeners: [{ addr: "127.0.0.1", port: 3130 }] }))).toBe("local: nothing listens on 3121");
-  expect(await hop(local, probe())).toBe("local: the board did not answer on 127.0.0.1:3121");
+  expect(await hop(local, probe({ replies: { "http://127.0.0.1:3121/ready": { error: "connect ECONNREFUSED" } } }))).toBe("local: the board did not answer on 127.0.0.1:3121");
 });
 
 test("route table: LAN-published 3121 says sign-ins finish by paste-back, and never accepts every interface", async () => {
@@ -63,7 +63,7 @@ test("route table: public", async () => {
   const slow = probe();
   let tries = 0;
   const get = slow.get;
-  slow.get = async (url) => (url.endsWith("/ready") && ++tries < 3 ? { error: "unable to verify the first certificate" } : url === "https://203.0.113.7/ready" || url === "https://0-signin.203-0-113-7.sslip.io/ready" ? READY : get(url));
+  slow.get = async (url) => (url.endsWith("/ready") && !url.startsWith("http://127") && ++tries < 3 ? { error: "unable to verify the first certificate" } : url === "https://203.0.113.7/ready" || url === "https://0-signin.203-0-113-7.sslip.io/ready" ? READY : get(url));
   expect((await verifyRoute(pub, slow, { waitMs: 60_000 })).ok).toBe(true);
   expect(tries).toBe(4);
 });
@@ -96,4 +96,14 @@ test("a kernel whose board is not mounted (404 at /api/sign-in) is not a route",
 
 test("an unready kernel (held, 503) is not a route", async () => {
   expect(await hop(local, probe({ replies: { "http://127.0.0.1:3121/ready": { status: 503, body: "aidenhq-held" } } }))).toBe("local: the board did not answer on 127.0.0.1:3121");
+});
+
+test("a name that points at another AidenHQ install is not this install's route", async () => {
+  const other: Reply = { status: 200, body: "aidenhq-ready core-2026.12.20 11111111-1111-1111-1111-111111111111" };
+  const mine: Reply = { status: 200, body: "aidenhq-ready core-2026.12.20 22222222-2222-2222-2222-222222222222" };
+  const replies = { "http://127.0.0.1:3121/ready": mine, "https://board.example.test/ready": other };
+  expect(await hop(cf, probe({ replies }))).toBe("cloudflare: board.example.test answers, but as another AidenHQ install: it is not this one");
+  expect(await hop(cf, probe({ replies: { ...replies, "https://board.example.test/ready": mine } }))).toBe("ok");
+  // The kernel itself not answering locally fails every non-local mode before any name is asked.
+  expect(await hop(cf, probe({ replies: { ...replies, "http://127.0.0.1:3121/ready": { status: 503, body: "aidenhq-held" } } }))).toBe("cloudflare: this kernel does not answer on 127.0.0.1:3121");
 });

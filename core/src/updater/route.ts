@@ -7,7 +7,7 @@ export type Reply = { status: number; body: string } | { error: string };
 /** What the checks read from the machine; tests fake it, `hostProbe` is the real one. */
 export type Probe = {
   /** One GET with full TLS verification and no redirect following. */
-  get(url: string): Promise<Reply>;
+  get(url: string, headers?: Record<string, string>): Promise<Reply>;
   /** The listening TCP sockets (`ss -ltn`): local address and port. */
   listeners(): Promise<{ addr: string; port: number }[]>;
   /** The tailnet name and address of this host, or null when it is not on one. */
@@ -47,11 +47,11 @@ async function boardHop(probe: Probe, origin: string, label: string): Promise<st
 }
 
 // Polls until /ready answers (a new certificate takes a while) or the wait ends; the last reply says why.
-async function waitReady(probe: Probe, url: string, ms: number): Promise<Reply> {
+async function waitReady(probe: Probe, url: string, ms: number, accept: (r: Reply) => boolean = ready): Promise<Reply> {
   const end = probe.now() + ms;
   for (;;) {
     const r = await probe.get(url);
-    if (ready(r) || probe.now() >= end) return r;
+    if (accept(r) || probe.now() >= end) return r;
     await probe.sleep(POLL_MS);
   }
 }
@@ -60,6 +60,12 @@ async function waitReady(probe: Probe, url: string, ms: number): Promise<Reply> 
 export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: number } = {}): Promise<RouteResult> {
   const wait = o.waitMs ?? WAIT_MS;
   const fail = (hop: string): RouteResult => ({ ok: false, hop });
+  // What this kernel itself answers at /ready (its release and install id): a name that points at another AidenHQ's tunnel or
+  // host would answer with that one's, so a route counts only when it returns exactly this body.
+  const local = e.mode === "local" ? undefined : await probe.get("http://127.0.0.1:3121/ready");
+  if (local !== undefined && !ready(local)) return fail(`${e.mode}: this kernel does not answer on 127.0.0.1:3121`);
+  const elsewhere = (mode: string, name: string) => `${mode}: ${name} answers, but as another AidenHQ install: it is not this one`;
+  const ours = (r: Reply) => ready(r) && (local === undefined || (answered(local) && answered(r) && r.body === local.body));
   switch (e.mode) {
     case "local": {
       const open = await probe.listeners();
@@ -82,13 +88,13 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
     case "public": {
       const ufw = await probe.ufw();
       if (ufw.active && !ufw.allows443) return fail("public: ufw is active and does not allow 443");
-      const r = await waitReady(probe, `https://${e.ip}/ready`, wait);
-      if (!ready(r)) return fail(answered(r) ? `public: ${e.ip}:443 answered ${r.status}` : /certificate|TLS|SSL|verify/i.test(r.error) ? `public: no certificate for ${e.ip} after ${Math.round(wait / 1000)} s (is 443 blocked upstream?)` : `public: ${e.ip}:443 not reachable from this host`);
+      const r = await waitReady(probe, `https://${e.ip}/ready`, wait, ours);
+      if (!ours(r)) return fail(ready(r) ? elsewhere("public", e.ip) : answered(r) ? `public: ${e.ip}:443 answered ${r.status}` : /certificate|TLS|SSL|verify/i.test(r.error) ? `public: no certificate for ${e.ip} after ${Math.round(wait / 1000)} s (is 443 blocked upstream?)` : `public: ${e.ip}:443 not reachable from this host`);
       const bh = await boardHop(probe, `https://${e.ip}`, "public");
       if (bh) return fail(bh);
       // The sign-in name has its own certificate, ordered after the IP's: it gets its own wait before a callback is judged.
-      const sr = await waitReady(probe, `https://${signinHost(e.ip)}/ready`, wait);
-      if (!ready(sr)) return fail(`public: no certificate for ${signinHost(e.ip)} after ${Math.round(wait / 1000)} s`);
+      const sr = await waitReady(probe, `https://${signinHost(e.ip)}/ready`, wait, ours);
+      if (!ours(sr)) return fail(ready(sr) ? elsewhere("public", signinHost(e.ip)) : `public: no certificate for ${signinHost(e.ip)} after ${Math.round(wait / 1000)} s`);
       const cb = await callbackHop(probe, `https://${signinHost(e.ip)}`);
       if (cb) return fail(cb);
       return { ok: true, url: `https://${e.ip}`, notes: [] };
@@ -96,8 +102,8 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
     case "tailscale": {
       const t = await probe.tailnet();
       if (!t || t.name !== e.name) return fail("tailscale: this host is not on a tailnet");
-      const r = await waitReady(probe, `https://${e.name}/ready`, wait);
-      if (!ready(r)) return fail(`tailscale: ${e.name} did not answer`);
+      const r = await waitReady(probe, `https://${e.name}/ready`, wait, ours);
+      if (!ours(r)) return fail(ready(r) ? elsewhere("tailscale", e.name) : `tailscale: ${e.name} did not answer`);
       const bh = await boardHop(probe, `https://${e.name}`, "tailscale");
       if (bh) return fail(bh);
       const cb = await callbackHop(probe, `https://${e.name}`);
@@ -106,8 +112,8 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
     }
     case "cloudflare": {
       const board = `https://board.${e.domain}`;
-      const r = await waitReady(probe, `${board}/ready`, wait);
-      if (!ready(r)) return fail(answered(r) && (r.status === 530 || /1033|tunnel/i.test(r.body)) ? "cloudflare: tunnel not connected" : `cloudflare: board.${e.domain} did not answer`);
+      const r = await waitReady(probe, `${board}/ready`, wait, ours);
+      if (!ours(r)) return fail(ready(r) ? elsewhere("cloudflare", `board.${e.domain}`) : answered(r) && (r.status === 530 || /1033|tunnel/i.test(r.body)) ? "cloudflare: tunnel not connected" : `cloudflare: board.${e.domain} did not answer`);
       const bh = await boardHop(probe, board, "cloudflare");
       if (bh) return fail(bh);
       const cb = await callbackHop(probe, `https://signin.${e.domain}`);
@@ -120,11 +126,11 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
 const ZERO = { active: false, allows443: false };
 
 /** The real probe: `fetch` for the GETs, and `ss`, `tailscale`, `ufw` and `ip` for the host's own facts. */
-export function hostProbe(run: (argv: string[]) => Promise<{ code: number; out: string }>): Probe {
+export function hostProbe(run: (argv: string[]) => Promise<{ code: number; out: string }>, o: { probeKey?: string } = {}): Probe {
   return {
-    async get(url) {
+    async get(url, headers) {
       try {
-        const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
+        const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000), ...(headers ? { headers } : {}) });
         return { status: res.status, body: await res.text() };
       } catch (e) {
         return { error: e instanceof Error ? e.message : String(e) };
@@ -153,7 +159,7 @@ export function hostProbe(run: (argv: string[]) => Promise<{ code: number; out: 
       }
     },
     async callbacks() {
-      const r = await this.get("http://127.0.0.1:3121/v1/signin/routes");
+      const r = await this.get("http://127.0.0.1:3121/v1/signin/routes", o.probeKey ? { "x-aidenhq-probe": o.probeKey } : undefined);
       if (!answered(r) || r.status !== 200) throw new Error("the kernel did not list its sign-in callbacks");
       const paths: unknown = JSON.parse(r.body).callbacks;
       // The whole list or nothing: a malformed entry fails the check instead of being skipped (a callback never tested).

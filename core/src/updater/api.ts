@@ -165,7 +165,16 @@ export function createApi(d: ApiDeps) {
  * updater creates the socket as root:root, so `gid` (the kernel's group) is set explicitly. The idle timeout is Bun's maximum: a
  * route check waits up to 180 s inside one request. */
 export function serveSocket(path: string, fetch: (req: Request) => Promise<Response>, o: { gid?: number } = {}): { stop(): void } {
-  const server = Bun.serve({ unix: path, fetch });
+  // development: false, so Bun registers no diagnostic route of its own ahead of these five verbs; no idle cut on a request that
+  // waits out a certificate.
+  const server = Bun.serve({
+    unix: path,
+    development: false,
+    fetch(req, srv) {
+      srv.timeout(req, 0);
+      return fetch(req);
+    },
+  });
   if (o.gid !== undefined) chownSync(path, process.getuid?.() ?? 0, o.gid);
   chmodSync(path, 0o660);
   return { stop: () => void server.stop(true) };

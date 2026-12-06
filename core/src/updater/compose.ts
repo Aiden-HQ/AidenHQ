@@ -35,6 +35,20 @@ const KERNEL_PORT = 3000;
 const BOX_GATEWAY = "10.231.10.1";
 
 const RESERVED = new Set(["postgres", "kernel", "caddy", "cloudflared", "launcher"]);
+/** The origin the Board is reached at in this mode: what its cookies, its CSRF check and an https-only sign-in must name. */
+export function originOf(e: Exposure): string {
+  switch (e.mode) {
+    case "local":
+      return `http://localhost:${BOARD_PORT}`;
+    case "public":
+      return `https://${e.ip}`;
+    case "tailscale":
+      return `https://${e.name}`;
+    case "cloudflare":
+      return `https://board.${e.domain}`;
+  }
+}
+
 type Service = Record<string, unknown>;
 const log = { driver: "json-file", options: { "max-size": "10m", "max-file": "3" } };
 
@@ -97,7 +111,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       user: `${UID}:${UID}`,
       depends_on: { postgres: { condition: "service_healthy" } },
       env_file: [`${paths.opt}/kernel.env`],
-      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0" },
+      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e) },
       // The vault view and the updater's socket directory are the kernel process's alone: the worker's sandbox binds neither.
       volumes: [`${paths.secrets}:${paths.secrets}`, `${paths.run}/updater:${paths.run}/updater`, `${paths.data}/kernel:${paths.data}/kernel`],
       tmpfs: ["/run/kernel:uid=10001,gid=10001,mode=0700"],

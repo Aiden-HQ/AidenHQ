@@ -25,11 +25,12 @@ export type UpdateReviewerDeps = {
 
 export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
   return async (t) => {
+    // The change itself may be unreadable (GitHub down or rate-limited): the verified manifest is still judged, and says so.
     let diff: string;
     try {
       diff = await d.diff(t);
     } catch (e) {
-      return { decision: "approve", reason: `reviewer_failed: approved (fail open): the change could not be read (${e instanceof Error ? e.message : String(e)})` };
+      diff = `(the source change could not be read: ${e instanceof Error ? e.message : String(e)}; judge the manifest alone)`;
     }
     const card = `CARD (code's own account of this action)\naction: install the AidenHQ update ${t.release} from ${t.running.release}\nrunning kernel: ${t.running.kernel}\ncandidate kernel: ${t.kernel}\nmanifest sha256: ${t.manifestSha256}\ncompare: ${t.compareUrl}\nreason: an official update, reviewed for malice only.`;
     const shown = cap(diff, DIFF_MAX);

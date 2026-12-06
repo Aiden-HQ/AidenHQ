@@ -48,12 +48,15 @@ signins:
   return root;
 }
 
-async function setup(o: { expiresIn?: number; openid?: boolean; nested?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean } = {}) {
+const PROBE = "probe-key-0123456789-0123456789-0123456789";
+
+async function setup(o: { probeKey?: string; expiresIn?: number; openid?: boolean; nested?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean } = {}) {
   vendor = oauthServer(o);
   const v = vendor;
   h = await hostWorld({
     dirs: { official: signinModule(v.base) },
     http: true,
+    ...(o.probeKey ? { probeKey: o.probeKey } : {}),
     net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true, lookup: async () => [{ address: "127.0.0.1", family: 4 }] }),
   });
   const w = h;
@@ -226,15 +229,21 @@ test("account routing never crosses accounts", async () => {
   expect((await s.w.host.credentials.get("sgn-dyn", "b"))?.value).toBe(b?.value);
 });
 
-test("the callback paths are listed for the updater's route check, and a callback with no state answers 400", async () => {
-  const s = await setup();
-  const r = await fetch(`${s.http.url}/v1/signin/routes`);
+test("the callback paths are listed for the updater alone, by its probe key, and a callback with no state answers 400", async () => {
+  const s = await setup({ probeKey: PROBE });
+  const ask = (headers: Record<string, string> = {}) => fetch(`${s.http.url}/v1/signin/routes`, { headers });
+  const r = await ask({ "x-aidenhq-probe": PROBE });
   expect(r.status).toBe(200);
   const { callbacks } = (await r.json()) as { callbacks: string[] };
   expect(callbacks).toContain("/callback");
   for (const path of callbacks) expect((await fetch(`${s.http.url}${path}?probe=1`)).status).toBe(400);
-  // A request that arrives under another Host (the front door's public name) is told nothing.
-  expect((await fetch(`${s.http.url}/v1/signin/routes`, { headers: { host: "board.example.test" } })).status).toBe(404);
+  // Nobody else learns which sign-ins this install has: no key, a wrong key, or a loopback Host with no key.
+  for (const headers of [{}, { "x-aidenhq-probe": "x".repeat(PROBE.length) }, { "x-aidenhq-probe": "short" }, { host: "localhost:3121" }]) expect((await ask(headers)).status).toBe(404);
+});
+
+test("without a probe key the inventory route answers nothing", async () => {
+  const s = await setup();
+  expect((await fetch(`${s.http.url}/v1/signin/routes`, { headers: { "x-aidenhq-probe": PROBE } })).status).toBe(404);
 });
 
 test("callback state is single use", async () => {

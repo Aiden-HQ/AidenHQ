@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyExposure, chooseDefault, exposureStore, Paths, publicIPv4Problem, renderCaddy, renderCloudflared, switchExposure, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { applyExposure, chooseDefault, exposureStore, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
 
 const modes: Record<string, Exposure> = {
   local: { mode: "local", lan: false },
@@ -17,7 +17,8 @@ test("every mode forwards every site to the one kernel listener, and keeps the t
     const text = renderCaddy(e);
     expect([name, text.startsWith("# written by aidenhq-updater; edits are replaced\n")]).toEqual([name, true]);
     expect(sites(text)).toEqual(expect.arrayContaining(["http://:3121", "http://:3130"]));
-    expect(text.match(/reverse_proxy /g)?.length).toBe(1);
+    // Two snippets, one kernel upstream: the loopback sites keep the updater's probe header, every outside site drops it.
+    expect(text.match(/reverse_proxy /g)?.length).toBe(2);
     expect(text).toContain("reverse_proxy kernel:3000");
     // The Host header is never rewritten, so the kernel dispatches the board, the sign-in names and the apps by it.
     expect(text).not.toMatch(/header_up Host|\bhost_header\b/i);
@@ -89,7 +90,7 @@ test("applying public writes the Caddyfile, opens 443 in an active ufw only if i
   const w = world({ ufw: "Status: active\n22/tcp ALLOW Anywhere" });
   await applyExposure(w.ops, modes.public!);
   expect(readFileSync(join(w.opt, "Caddyfile"), "utf8")).toContain("https://203.0.113.7");
-  expect(w.calls).toEqual(["ufw status", "ufw allow 443/tcp", "rerender public", "docker compose up -d --force-recreate --remove-orphans caddy"]);
+  expect(w.calls).toEqual(["ufw status", "ufw allow 443/tcp", "rerender public", "docker compose up -d --remove-orphans", "docker compose up -d --force-recreate caddy"]);
   expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(true);
   // The operator's own 443 rule is left alone, and an inactive ufw needs nothing.
   const theirs = world({ ufw: "Status: active\n443/tcp ALLOW Anywhere" });
@@ -169,4 +170,27 @@ test("a switch whose apply throws also restores, and says when the old mode woul
   expect(r.ok).toBe(false);
   expect(!r.ok && r.hop).toContain("putting local back failed too");
   expect(!r.ok && r.restored).toBe(false);
+});
+
+test("a switch cut short is undone at the next start, and the marker stays until the old mode is back", async () => {
+  const w = world();
+  const dir = mkdtempSync(join(tmpdir(), "ahq-exp-state-"));
+  const store = exposureStore(dir);
+  store.write(modes.local!);
+  // The updater died after it began the switch: only the marker remains.
+  store.begin(modes.local!, modes.public!);
+  expect(store.interrupted()).toEqual({ previous: modes.local!, next: modes.public! });
+  expect(await recoverExposure(w.ops, async () => ({ ok: false, hop: "local: down" }), store)).toEqual({ undone: "public", restored: false });
+  expect(store.interrupted()).not.toBeNull();
+  expect(await recoverExposure(w.ops, async () => ({ ok: true, url: "x", notes: [] }), store)).toEqual({ undone: "public", restored: true });
+  expect(store.interrupted()).toBeNull();
+  expect(readFileSync(join(w.opt, "Caddyfile"), "utf8")).toBe(renderCaddy(modes.local!));
+  expect(await recoverExposure(w.ops, async () => ({ ok: true, url: "x", notes: [] }), store)).toBeNull();
+});
+
+test("a completed switch leaves no marker", async () => {
+  const w = world();
+  const store = exposureStore(mkdtempSync(join(tmpdir(), "ahq-exp-state-")));
+  await switchExposure(w.ops, async () => ({ ok: true, url: "x", notes: [] }), store, modes.local!, modes.tailscale!);
+  expect(store.interrupted()).toBeNull();
 });

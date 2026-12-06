@@ -78,6 +78,14 @@ const GLOBAL = `{
 		header_up X-Forwarded-Proto {scheme}
 	}
 }
+# From outside (a public name, the tailnet, the tunnel) the probe header is dropped; the loopback sites keep it, for the updater.
+(outside) {
+	reverse_proxy ${KERNEL} {
+		import strip
+		header_up -X-Aidenhq-Probe
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
 (response) {
 	header {
 		Strict-Transport-Security "max-age=86400"
@@ -118,11 +126,11 @@ export function renderCaddy(e: Exposure): string {
       const global = GLOBAL.replace("	servers {", `	default_sni ${e.ip}\n	on_demand_tls {\n		ask http://${KERNEL}/.aidenhq/door-ask\n	}\n	servers {`);
       // An app's door is one label under the sslip name; its certificate is ordered at the first handshake, only if the kernel says an app lives there.
       return `${HEAD}${global}${LOOPBACK}https://${e.ip} {
-${tls}	import upstream
+${tls}	import outside
 	import response
 }
 https://${signinHost(e.ip)} {
-${tls}	import upstream
+${tls}	import outside
 	import response
 	header Cache-Control no-store
 }
@@ -133,7 +141,7 @@ https://*.${dashes(e.ip)}.sslip.io {
 			disable_http_challenge
 		}
 	}
-	import upstream
+	import outside
 	import response
 }
 `;
@@ -141,14 +149,14 @@ https://*.${dashes(e.ip)}.sslip.io {
     case "tailscale":
       // Caddy takes a `*.ts.net` certificate from the mounted tailscaled socket by itself.
       return `${HEAD}${GLOBAL}${LOOPBACK}https://${e.name} {
-	import upstream
+	import outside
 	import response
 }
 `;
     case "cloudflare":
       // The tunnel reaches Caddy over the compose network: no inbound port, and the Host the visitor used is what the kernel sees.
       return `${HEAD}${off(GLOBAL)}${LOOPBACK}http://:${CLOUDFLARE_PORT} {
-	import upstream
+	import outside
 	import response
 }
 `;
@@ -187,22 +195,40 @@ const Stored = z.union([
   z.object({ mode: z.literal("cloudflare"), domain: z.string() }),
 ]);
 
-/** The exposure the install runs, in `<updater dir>/exposure.json`; absent is local. */
+const Switching = z.object({ previous: Stored, next: Stored });
+
+/** The exposure the install runs, in `<updater dir>/exposure.json`; absent is local. `switch.json` records a switch in progress
+ * (what was running, what was being applied), so one the updater died in the middle of is put back at its next start. */
 export function exposureStore(dir: string) {
   const file = join(dir, "exposure.json");
+  const marker = join(dir, "switch.json");
+  const readFile = (path: string): string | null => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch (e) {
+      if (e instanceof Error && "code" in e && e.code === "ENOENT") return null;
+      throw e;
+    }
+  };
   return {
     read(): Exposure {
-      let text: string;
-      try {
-        text = readFileSync(file, "utf8");
-      } catch (e) {
-        if (e instanceof Error && "code" in e && e.code === "ENOENT") return { mode: "local", lan: false };
-        throw e;
-      }
-      return checked(Stored.parse(JSON.parse(text)));
+      const text = readFile(file);
+      return text === null ? { mode: "local", lan: false } : checked(Stored.parse(JSON.parse(text)));
     },
     write(e: Exposure) {
       writeWhole(file, `${JSON.stringify(checked(e), null, 2)}\n`, 0o600);
+    },
+    begin(previous: Exposure, next: Exposure) {
+      writeWhole(marker, `${JSON.stringify({ previous: checked(previous), next: checked(next) }, null, 2)}\n`, 0o600);
+    },
+    end() {
+      rmSync(marker, { force: true });
+    },
+    interrupted(): { previous: Exposure; next: Exposure } | null {
+      const text = readFile(marker);
+      if (text === null) return null;
+      const m = Switching.parse(JSON.parse(text));
+      return { previous: checked(m.previous), next: checked(m.next) };
     },
   };
 }
@@ -256,8 +282,10 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
   }
   await firewall(ops, paths, e);
   await ops.rerender(e);
-  // Caddy reads its file once (admin is off): recreating it is the reload.
-  await ok([...ops.compose, "up", "-d", "--force-recreate", "--remove-orphans", "caddy", ...(e.mode === "cloudflare" ? ["cloudflared"] : [])], "starting Caddy");
+  // The kernel's board origin is part of its environment: compose recreates it only when the new mode changed that. Caddy reads its
+  // file once (admin is off), so it is always recreated: that is its reload.
+  await ok([...ops.compose, "up", "-d", "--remove-orphans"], "applying the new compose file");
+  await ok([...ops.compose, "up", "-d", "--force-recreate", "caddy", ...(e.mode === "cloudflare" ? ["cloudflared"] : [])], "starting Caddy");
 }
 
 // 443 is opened in an active ufw only for public mode, and only by the updater: a marker records a rule it added, so leaving public
@@ -296,11 +324,13 @@ export async function switchExposure(
   next: Exposure,
 ): Promise<Switch> {
   let hop: string;
+  store.begin(previous, next);
   try {
     await applyExposure(ops, next);
     const r = await verify(next);
     if (r.ok) {
       store.write(next);
+      store.end();
       return r;
     }
     hop = r.hop;
@@ -315,5 +345,27 @@ export async function switchExposure(
     // The previous mode would not come back either: the caller's alert says so and the installer rerun repairs access.
     hop = `${hop}; putting ${previous.mode} back failed too (${e instanceof Error ? e.message : String(e)})`;
   }
+  // The marker stays when the old mode did not come back, so the next start tries again.
+  if (restored) store.end();
   return { ok: false, hop, restored };
+}
+
+/** At the updater's start: a switch it died in the middle of is undone (the previous mode applied and verified), because the new
+ * mode never verified. Returns what happened, for an alert; null when nothing was interrupted. */
+export async function recoverExposure(
+  ops: ExposureOps,
+  verify: (e: Exposure) => Promise<{ ok: true; url: string; notes: string[] } | { ok: false; hop: string }>,
+  store: ReturnType<typeof exposureStore>,
+): Promise<{ undone: Exposure["mode"]; restored: boolean } | null> {
+  const cut = store.interrupted();
+  if (!cut) return null;
+  let restored = false;
+  try {
+    await applyExposure(ops, cut.previous);
+    restored = (await verify(cut.previous)).ok;
+  } catch {
+    // ignore: the marker stays, and the next start tries again
+  }
+  if (restored) store.end();
+  return { undone: cut.next.mode, restored };
 }

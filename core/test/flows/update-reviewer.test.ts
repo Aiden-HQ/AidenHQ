@@ -26,7 +26,11 @@ test("a malice verdict that quotes a line of the diff rejects; one that quotes n
 });
 
 test("the reviewer fails open: an unreadable diff, a failed model call and a non-verdict all approve", async () => {
-  expect((await reviewer("{}", new Error("GitHub answered 502")).r(target)).reason).toContain("fail open");
+  // An unreadable diff does not skip the review: the manifest is still put to the checker, and says so.
+  const noDiff = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "manifest only" }), new Error("GitHub answered 502"));
+  expect((await noDiff.r({ ...target, manifest: { images: {} } })).decision).toBe("approve");
+  expect(noDiff.asked[0]).toContain("could not be read");
+  expect(noDiff.asked[0]).toContain(target.manifestSha256);
   expect((await reviewer(new Error("provider down")).r(target)).reason).toContain("fail open");
   expect((await reviewer("I think it is fine").r(target)).reason).toContain("not a verdict");
 });

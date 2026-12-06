@@ -95,19 +95,18 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       const enabled = [...c.foreign_enabled].sort();
       const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort());
       const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, module_services: cur.module_services, revision: c.revision };
-      // The exposure switch is the commit point and runs last: the settings are written first and put back if it fails, so a revision
-      // that reports failed leaves neither a new route nor new settings behind.
+      // The foreign set first, the exposure switch next (it verifies a real route), and the settings last: a revision that reports
+      // failed leaves neither a new route nor new settings, and a switch cut short is undone at the next start.
       if (changedForeign) await d.foreign(enabled);
-      d.config.write(stored);
       if (!sameExposure(previous, next)) {
         const r = await switchExposure(d.ops, d.verify, d.exposure, previous, next);
         if (!r.ok) {
-          d.config.write(cur);
           if (changedForeign) await d.foreign([...cur.foreign_enabled].sort()).catch(() => undefined);
           await d.alert(`exposure:${c.revision}`, `Switching to ${next.mode} failed (${r.hop}); the board stays on ${previous.mode}${r.restored ? "" : ", and it did not come back: run the installer again to repair access"}.`);
           return failed(r.hop);
         }
       }
+      d.config.write(stored);
       return { revision: c.revision, state: "applied" };
     } catch (e) {
       return failed(e instanceof Error ? e.message : String(e));

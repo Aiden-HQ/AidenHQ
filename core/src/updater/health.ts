@@ -1,6 +1,7 @@
 // The host health loop (plan p7 Task 5), one `tick` per minute with its own due times: disk every 15 minutes (a prune, then an alert
 // if still low), `/live` watched continuously (an alert after 5 minutes down; Docker's restart policy does the restarting) and,
 // when the owner gave a dead-man URL, a GET every 5 minutes while `/ready` is ok. It works while the kernel is down.
+import { publicIPv4Problem } from "./exposure.ts";
 import type { StateStore } from "./state.ts";
 
 const DISK_MS = 15 * 60_000;
@@ -62,4 +63,21 @@ export function createHealth(d: HealthDeps) {
 export function startHealth(tick: () => Promise<void>, ms = 60_000): { stop(): void } {
   const timer = setInterval(() => void tick().catch((e: unknown) => console.error("updater health tick failed", e)), ms);
   return { stop: () => clearInterval(timer) };
+}
+
+/** The dead-man ping: the URL's name is resolved first and every address must be a public unicast IPv4, so a name pointed at an
+ * internal service is refused; redirects are never followed. (A name that changes its answer between this lookup and the connect
+ * is not caught: the URL is the owner's own setting, and only https reaches here.) */
+export function publicPing(d: { lookup(host: string): Promise<string[]>; get(url: string, init: { redirect: "manual"; signal: AbortSignal }): Promise<unknown> }): (url: string) => Promise<void> {
+  return async (url) => {
+    const u = new URL(url);
+    if (u.protocol !== "https:") throw new Error("the dead-man URL must be https");
+    const addresses = await d.lookup(u.hostname);
+    if (!addresses.length) throw new Error(`${u.hostname} does not resolve`);
+    for (const a of addresses) {
+      const problem = publicIPv4Problem(a);
+      if (problem) throw new Error(`${u.hostname} resolves to ${problem}`);
+    }
+    await d.get(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
+  };
 }

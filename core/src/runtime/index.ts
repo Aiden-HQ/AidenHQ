@@ -37,6 +37,8 @@ type CoreDeps = {
   // The reopen gate: a kernel on a release that has not reopened is held, so the claim loop, the scheduler, the subscription
   // consumer and every ingress door wait for `whenOpen()`. Absent, the core is open from the start.
   reopen?: { whenOpen(): Promise<void>; isOpen(): boolean };
+  // The secret the updater sends to read the sign-in callback inventory (`AIDENHQ_PROBE_KEY`); absent, that route answers nothing.
+  probeKey?: string;
   // The migrations directory (default: the package's own); the lifecycle's `migrate` entry may add a test-only one.
   migrations?: URL;
   // The Board on that same listener (it brings its own listen options, so not beside `http`); absent, no Board runs.
@@ -292,7 +294,7 @@ export async function startCore(
   else writers = startWriters();
   const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
   const http = listen ? startHttp({ ...listen, ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}) }) : undefined;
-  if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session });
+  if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session, ...(deps.probeKey ? { probeKey: deps.probeKey } : {}) });
   if (http && host) {
     const ws = host.registry.ws;
     mountAppCalls(http, {

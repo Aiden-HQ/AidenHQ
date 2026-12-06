@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createHealth, fileStore, type HealthDeps } from "../../src/updater/index.ts";
+import { createHealth, fileStore, publicPing, type HealthDeps } from "../../src/updater/index.ts";
 import { memFs } from "./world.ts";
 
 function setup(o: { free?: number[]; live?: () => boolean; ready?: boolean; deadman?: string | null } = {}) {
@@ -76,4 +76,16 @@ test("the dead-man URL is pinged every 5 minutes while /ready is ok, and never o
   const off = setup();
   await off.health.tick();
   expect(off.calls).toEqual([]);
+});
+
+test("the dead-man ping resolves the name first: an internal address is refused, a public one is asked without following redirects", async () => {
+  const got: string[] = [];
+  const ping = (addresses: string[]) => publicPing({ lookup: async () => addresses, get: async (url, init) => void got.push(`${url} ${init.redirect}`) });
+  await expect(ping(["10.0.0.5"])("https://ping.example.test/x")).rejects.toThrow("private address");
+  await expect(ping(["8.8.8.8", "169.254.169.254"])("https://ping.example.test/x")).rejects.toThrow("not a public unicast");
+  await expect(ping([])("https://ping.example.test/x")).rejects.toThrow("does not resolve");
+  await expect(ping(["8.8.8.8"])("http://ping.example.test/x")).rejects.toThrow("must be https");
+  expect(got).toEqual([]);
+  await ping(["8.8.8.8"])("https://ping.example.test/x");
+  expect(got).toEqual(["https://ping.example.test/x manual"]);
 });
