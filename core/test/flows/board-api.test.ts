@@ -175,6 +175,22 @@ test("settings: read, undo and history, and a page may touch only its own keys",
   expect((await x.call("POST", "/api/settings", { input: { page: "nope", changes: [{ subject: { kind: "setting", key: "task_usd" }, value: 5, base: 0 }] } })).body).toMatchObject({ code: "unknown_page" });
 });
 
+test("a scope's history and host state survive activity on other settings", async () => {
+  const x = await open();
+  const saved = await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "timezone" }, value: "Asia/Dubai", base: 0 }] } });
+  const revision = z.object({ revision: z.string() }).parse(saved.body).revision;
+  await x.q("update core.revisions set host_state = 'failed' where id = $1", [revision]);
+  // Newer revisions of a subject outside the core scope, past the history's page.
+  await x.q(
+    `with r as (insert into core.revisions (workspace_id, id, by, authority, via) select $1, gen_random_uuid(), '{"kind":"user"}', 'owner', 'board' from generate_series(1, 250) returning id)
+     insert into core.revision_changes (workspace_id, revision_id, subject_key, subject, after, before_inherited, rev) select $1, id, 'setting:elsewhere', '{"kind":"setting","key":"elsewhere"}', '1', true, 1 from r`,
+    [x.ws],
+  );
+  const read = z.object({ rows: z.array(z.object({ key: z.string(), host: z.string().optional() }).loose()), revisions: z.array(z.object({ id: z.string() }).loose()) }).parse((await x.call("GET", "/api/settings", { input: { scope: "core" } })).body);
+  expect(read.rows.find((r) => r.key === "setting:timezone")?.host).toBe("failed");
+  expect(read.revisions.map((r) => r.id)).toEqual([revision]);
+});
+
 test("a conditional setting reads active once its condition holds", async () => {
   const x = await open();
   const active = async () => {
