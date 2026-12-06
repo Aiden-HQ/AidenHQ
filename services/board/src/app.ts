@@ -1565,7 +1565,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       const flows = (opts.setupFlows?.flows ?? []).filter((f) => f.module === m[1]);
       // A module from a third-party marketplace wrote its own steps: the tool fences them as data (`untrusted`).
       const from = (readSources(settingsFiles()).catalog as unknown as { name: string; marketplace?: string }[]).find((c) => c.name === m[1])?.marketplace;
-      return { flows: flows.map((f) => ({ ...flowGuide(f), ...(from && from !== "aidenhq" ? { untrusted: true } : {}) })) };
+      return { flows: flows.map((f) => ({ ...flowGuide(f, Boolean(opts.organisations?.some((o) => o.clients.some((c) => c.module === m[1])))), ...(from && from !== "aidenhq" ? { untrusted: true } : {}) })) };
     } },
     // The owner's board connections for fleet_catalog: a module grants one as `name?` (scripts/modules.ts, kernel listed-connections.ts).
     // Every tool and whether it is on, plus the row's revision: an agent switching tools by name (change_settings

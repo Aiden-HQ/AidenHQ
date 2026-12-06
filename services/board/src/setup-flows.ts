@@ -58,7 +58,7 @@ export interface SetupFlowPoint {
  * own markers filled in words. The redirect address depends on how the owner reaches the board, which only the page knows, so
  * the step sends them to it.
  */
-export function flowGuide(f: SetupFlowPoint) {
+export function flowGuide(f: SetupFlowPoint, orgListed = false) {
   const page = `#/setup/${f.module}`;
   const fill = (t: string) =>
     t
@@ -74,7 +74,7 @@ export function flowGuide(f: SetupFlowPoint) {
     page,
     secrets: f.secrets ?? [],
     steps: fill(f.steps),
-    ways: (f.ways ?? []).map((w) => ({ id: w.id, title: w.title, detail: w.detail, ...(w.effort ? { effort: w.effort } : {}), ...(w.domains ? { for_addresses_ending: w.domains } : {}), ...(w.steps ? { steps: fill(w.steps) } : {}) })),
+    ways: (f.ways ?? []).filter((w) => !w.organisation || orgListed).map((w) => ({ id: w.id, title: w.title, detail: w.detail, ...(w.effort ? { effort: w.effort } : {}), ...(w.domains ? { for_addresses_ending: w.domains } : {}), ...(w.steps ? { steps: fill(w.steps) } : {}) })),
   };
 }
 
