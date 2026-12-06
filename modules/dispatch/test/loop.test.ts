@@ -7,10 +7,10 @@ import { createDispatch } from "../service/src/loop.ts";
 import { KernelError } from "../service/src/kernel.ts";
 
 function fake({ task, comments = [], directory = {}, tasks = {}, paused = [] }) {
-  const k = { inbox: [], left: [], facts: [], jobs: new Map(), started: [], inputs: [], posts: [], notes: [], dropped: [], wakes: [], routed: [], filed: [], commented: [], notified: [], stopped: [], scheduled: [], busy: 0, defer: 0, failPost: 0, n: 0, takes: true, pending: new Set(), armed: new Set(), unavailable: false };
+  const k = { inbox: [], left: [], facts: [], jobs: new Map(), started: [], inputs: [], posts: [], notes: [], dropped: [], wakes: [], routed: [], filed: [], commented: [], notified: [], stopped: [], scheduled: [], busy: 0, defer: 0, failPost: 0, n: 0, takes: true, pending: new Set(), armed: new Set(), causes: new Map(), unavailable: false };
   const all = { [task.id]: task, ...tasks };
   k.kernel = {
-    claim: async () => ({ wakes: k.inbox.splice(0), left: k.left.splice(0) }),
+    claim: async () => { const wakes = k.inbox.splice(0); for (const w of wakes) k.causes.set(w.key, w.cause); return { wakes, left: k.left.splice(0) }; },
     fact: async (f) => void k.facts.push(f),
     drop: async (key, why) => void k.dropped.push({ key, why }),
     task: async (id) => all[id] ?? (() => { throw new KernelError(404, "no task"); })(),
@@ -56,9 +56,14 @@ function fake({ task, comments = [], directory = {}, tasks = {}, paused = [] }) 
     start: async (req) => {
       if (k.busy) return (k.busy--, { busy: true });
       if (k.defer) return (k.defer--, { job: { id: "deferred", task: task.id, state: "deferred" } });
-      const job = { id: `j${++k.n}`, task: task.id, agent: task.assigneeAgentId, state: "running", exit: null, final: "", session: null, timedOut: false, cancelled: false, stoppedBy: null, selfFinished: false, at: k.n, ended: null, acked: false };
+      // As the kernel's start does (jobs.runAdmitted): a task with an armed wait, started by any wake but that wait's own due one,
+      // has the wait ended by this job; a session's start ends none. Then it takes the notice variant of the prompt it was sent.
+      const cause = k.causes.get(req.wake) ?? "";
+      const armed = k.armed.has(task.id) && !/^(wait|hold)(:|$)/.test(cause) && (directory[task.assigneeAgentId]?.profile ?? "crew") !== "session";
+      const start = armed && req.notice_prompt ? { ...req, prompt: req.notice_prompt, ...(req.notice_full_prompt ? { full_prompt: req.notice_full_prompt } : {}) } : req;
+      const job = { id: `j${++k.n}`, task: task.id, agent: task.assigneeAgentId, state: "running", exit: null, final: "", session: null, timedOut: false, cancelled: false, stoppedBy: null, selfFinished: false, at: k.n, ended: null, acked: false, ...(armed ? { wait_ended: true } : {}) };
       k.jobs.set(job.id, job);
-      k.started.push({ ...req, job: job.id });
+      k.started.push({ ...start, job: job.id });
       return { job };
     },
     // One job read fresh: the kernel's own row, never the snapshot `open()` handed this tick.
@@ -68,8 +73,6 @@ function fake({ task, comments = [], directory = {}, tasks = {}, paused = [] }) 
     jobsOf: async (t) => [...k.jobs.values()].filter((j) => j.task === t).sort((a, b) => b.at - a.at),
     // A wake the kernel holds for the task, still waiting to start its job (routines.ts: a run in flight).
     wakePending: async (t) => k.pending.has(t),
-    // An agent's armed wait the task's next job start ends (kernel task-state.ts's rule): the notice tests arm it per task.
-    armedWait: async (t) => k.armed.has(t),
     ack: async (id) => void (k.jobs.get(id).acked = true),
     input: async (job, b) => (k.inputs.push({ job, ...b }), { sent: k.takes }),
     post: async (job, b) => {

@@ -16,6 +16,7 @@ import { quietRun } from "./quiet.ts";
 import { SESSION, buildJob, ensureStateDirs, observes, readEngines, type Box, type Engine, type SandboxConfig } from "./sandbox.ts";
 import { dockerExec, readSampler, startSampler, stopSampler, type BoxExec, type BoxInspect, type BoxState } from "./boxes.ts";
 import { ensureColumns } from "./schema.ts";
+import { agentWaitArmed } from "./task-state.ts";
 
 /** A final message's sentinels are stripped by the shared model-text policy (sdk/src/model-text.ts), beside the reply body's. */
 export { stripSentinels };
@@ -54,8 +55,9 @@ export interface JobView {
   refusedSource?: string;
   /**
    * This start ended an agent's armed wait (`wait:<task>`, `reason: agent_wait`): the fact log at the instant `job.started` is
-   * written shows that wait before it and no `job.started` or `work.resumed` after it (task-state.ts `endsWaitAtJobStart`). Only
-   * the answer to the start carries it, so a run woken by anything but that wait's own due wake learns it must re-arm.
+   * written shows that wait before it and no `job.started` or `work.resumed` after it (task-state.ts `endsWaitAtJobStart`), and
+   * the wake that started it is not that wait's own due wake. Only the answer to the start carries it, so a run woken by
+   * anything but that wait learns it must re-arm; the start took the dispatcher's `notice_prompt` for it.
    */
   wait_ended?: boolean;
 }
@@ -715,15 +717,35 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     throw new Error(`no free job folder in ${outDir}`);
   };
 
-  type Run = { box: Box; worktree: string; prompt: string; session?: string; fullPrompt?: string; label: string };
+  type Run = { box: Box; worktree: string; prompt: string; session?: string; fullPrompt?: string; label: string; noticePrompt?: string; noticeFullPrompt?: string };
 
-  /** An admitted job starts in the box the kernel got it: engine and authority are the row's, frozen at admission; the caller adds the prompt and the session to resume (`fullPrompt`: the first-turn prompt, used when no session resumes or a stored one is stale). */
+  /** The task's newest agent wait still standing by task state's one rule (task-state.ts `agentWaitArmed`), read in the fact table's
+   *  own transaction, at the instant just before `job.started` is written: a failed read says no. */
+  function waitArmed(task: string): boolean {
+    if (!facts) return false;
+    try { return Boolean(agentWaitArmed(task, facts.forTask(task), iso(Date.now()))); } catch { return false; }
+  }
+
+  /**
+   * An admitted job starts in the box the kernel got it: engine and authority are the row's, frozen at admission; the caller adds the prompt and the session to resume (`fullPrompt`: the first-turn prompt, used when no session resumes or a stored one is stale).
+   * The start's verdict on the task's armed wait is taken here, inside the transaction that writes `job.started`, and picks the
+   * dispatcher's notice variant: nothing before the launch read it, so a wait armed while the box was being got still counts.
+   */
   function runAdmitted(id: string, run: Run) {
     const r = row(id);
     if (!r || r.state !== "admitted" || !r.authority) throw new JobError(409, "not-admitted", `job ${id} isn't waiting to start`);
-    db.prepare("UPDATE jobs SET full_prompt = ? WHERE id = ?").run(run.fullPrompt ?? run.prompt, id);
-    start(id, run);
-    return view(row(id)!);
+    // A session keeps its own waits across its jobs (admission's `endWaits` keep), the wait's own due wake already says it is over
+    // (dispatch's words), and a Steward's hold release is not the assignee's wait. Everything else a wake starts (a comment, a
+    // notice) ends the armed wait it finds, and the answer tells its run to re-arm.
+    const cause = (() => { try { return String((db.prepare("SELECT cause FROM wakes WHERE key = ?").get(r.wake) as { cause?: string } | undefined)?.cause ?? ""); } catch { return ""; } })();
+    const waitEnded = r.profile !== "session" && !/^(wait|hold)(:|$)/.test(cause) && waitArmed(r.task);
+    const chosen = waitEnded && run.noticePrompt ? { prompt: run.noticePrompt, ...(run.noticeFullPrompt ? { fullPrompt: run.noticeFullPrompt } : {}) } : {};
+    const started = { ...run, ...chosen };
+    // The row keeps the prompt the run actually starts with: `adoptRestart` re-runs a turn from it after a kernel restart, and a
+    // rerun there must still carry the notice the start picked.
+    db.prepare("UPDATE jobs SET full_prompt = ? WHERE id = ?").run(started.fullPrompt ?? started.prompt, id);
+    start(id, started);
+    return { ...view(row(id)!), ...(waitEnded ? { wait_ended: true } : {}) };
   }
 
   function adoptRestart(r: Record<string, any>): { resumed: boolean; restart: () => void } {

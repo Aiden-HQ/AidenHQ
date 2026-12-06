@@ -324,3 +324,24 @@ test("the start answer says an armed agent wait ended for a notice-woken job, an
   // No wait at all: nothing to end.
   assert.equal((await adm.admit("acme-dispatch", req(wake("w4", "task-4", "agent-2")))).wait_ended, undefined);
 });
+
+test("the wait verdict is the start's, not the admission's: a wait armed while a box is got still counts", async () => {
+  // A launch stands for boxes.ts: it gets the box, and only then does the start read the fact log. A comment's `task_wait` that
+  // lands while the box is got must still end this start's wait, or the run is woken by a notice and never told to re-arm.
+  const { adm, wake, facts } = setup();
+  const job = adm.admit("acme-dispatch", { ...req(wake("w1", "task-1", "agent-1")), prompt: "plain", notice_prompt: "with the notice" });
+  armedWait(facts, "task-1", "2026-11-01T00:00:05.000Z", "w-late");
+  assert.equal((await job).wait_ended, true, "the wait armed before the start is ended by it, and the answer says so");
+});
+
+test("the dispatcher's notice prompt is passed to the launch, and the answer carries the launch's own wait verdict", async () => {
+  // The verdict is the start's (`jobs.runAdmitted`, read inside the transaction that writes `job.started`); admission only hands
+  // the launch both prompts and reports what the launch found. The start's own pick is proved where a real run starts (jobs.test.ts).
+  const seen = [];
+  const { adm, wake } = setup({ launch: async (job) => { seen.push({ noticePrompt: job.noticePrompt, noticeFullPrompt: job.noticeFullPrompt }); job.waitEnded = job.task === "task-1"; } });
+  const job = await adm.admit("acme-dispatch", { ...req(wake("w1", "task-1", "agent-1")), prompt: "plain", notice_prompt: "with the notice", notice_full_prompt: "with the notice, full" });
+  assert.deepEqual(seen, [{ noticePrompt: "with the notice", noticeFullPrompt: "with the notice, full" }], "the launch gets the notice variant too");
+  assert.equal(job.wait_ended, true, "what the launch's start found is on the answer");
+  const plain = await adm.admit("acme-dispatch", { ...req(wake("w2", "task-5", "agent-2")), prompt: "plain none", notice_prompt: "with the notice" });
+  assert.equal(plain.wait_ended, undefined, "a start that found no armed wait answers nothing");
+});

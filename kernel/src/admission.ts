@@ -104,7 +104,11 @@ export const wakeInbox = (db: DatabaseSync): Wakes => ({
 });
 /** `fresh`: the last job asked for a fresh session (`aidenhq reset`): no session resumes, the dispatcher's included. */
 /** `perpetual`: the task's spend is by the owner's day (a chat or routine task, or a session's), as the gateway counts it. */
-export type Admitted = { id: string; module: string; agent: string; task: string; identifier: string; profile: Profile; authority: Authority; prompt: string; fullPrompt?: string; fresh: boolean; wake: string; perpetual: boolean };
+export type Admitted = { id: string; module: string; agent: string; task: string; identifier: string; profile: Profile; authority: Authority; prompt: string; fullPrompt?: string; fresh: boolean; wake: string; perpetual: boolean;
+  /** The same prompt with the ended-wait notice, taken by the launch when the kernel's verdict at the start is that it ends an armed wait (`jobs.runAdmitted`). */
+  noticePrompt?: string; noticeFullPrompt?: string;
+  /** Set by the launch (`jobs.runAdmitted`): this start ended the task's armed agent wait, so the start's answer says so (`wait_ended`). */
+  waitEnded?: boolean };
 
 const LIVE = "state IN ('admitted', 'running')";
 const ID = /^[\w.:-]{1,200}$/;
@@ -232,8 +236,9 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
     };
   }
 
-  async function admit(module: string, b: { wake: string; prompt: string; full_prompt?: string; saw?: string }) {
-    if (!b || typeof b !== "object" || !ID.test(String(b.wake)) || typeof b.prompt !== "string" || (b.full_prompt !== undefined && typeof b.full_prompt !== "string")) throw new JobError(400, "bad-request", "send {wake, prompt, full_prompt?}");
+  async function admit(module: string, b: { wake: string; prompt: string; full_prompt?: string; saw?: string; notice_prompt?: string; notice_full_prompt?: string }) {
+    const string = (v: unknown) => v === undefined || typeof v === "string";
+    if (!b || typeof b !== "object" || !ID.test(String(b.wake)) || typeof b.prompt !== "string" || !string(b.full_prompt) || !string(b.notice_prompt) || !string(b.notice_full_prompt)) throw new JobError(400, "bad-request", "send {wake, prompt, full_prompt?, notice_prompt?, notice_full_prompt?}");
     const first = wakes.claimed(module, b.wake);
     if (!first) throw new JobError(409, "wake-not-claimed", `wake ${b.wake} isn't one this module claimed`);
     const { task, agent } = first;
@@ -292,7 +297,8 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
       if (typeof b.saw === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(b.saw)) db.prepare("UPDATE jobs SET saw = ? WHERE id = ?").run(JSON.stringify([b.saw]), id);
       db.exec("COMMIT");
       const perpetual = authority.profile === "session" || t.originKind === "routine_execution" || (t.labels ?? []).some((l) => l?.name === "chat");
-      job = { id, module, agent, task, identifier, profile: authority.profile, authority, prompt: b.prompt, ...(b.full_prompt ? { fullPrompt: b.full_prompt } : {}), fresh, wake: b.wake, perpetual };
+      job = { id, module, agent, task, identifier, profile: authority.profile, authority, prompt: b.prompt, ...(b.full_prompt ? { fullPrompt: b.full_prompt } : {}), fresh, wake: b.wake, perpetual,
+        ...(typeof b.notice_prompt === "string" ? { noticePrompt: b.notice_prompt } : {}), ...(typeof b.notice_full_prompt === "string" ? { noticeFullPrompt: b.notice_full_prompt } : {}) };
     } catch (e) {
       if (db.isTransaction) db.exec("ROLLBACK");
       const reason = ({ busy: "capacity", "max-parallel": "max_parallel", "over-cap": "spend_cap", "provider-paused": "provider_paused" } as Record<string, string>)[(e as JobError).code];
@@ -300,8 +306,6 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
       throw e;
     }
     log("job admitted", { job: id, module, agent, task, profile: job.authority.profile });
-    // A session agent's own waits stay armed across its jobs (endWaits `keep`), so its start ends none.
-    const ended = job.profile !== "session" && waitEnded(task);
     launching.add(id);
     try {
       await launch(job);
@@ -332,6 +336,11 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
     }
     launching.delete(id);
     nextTurn.taken(task);
+    // What the launch's own start verdict found (`jobs.runAdmitted`, read from the fact log at the instant `job.started` was
+    // written). A launcher that reports nothing back gets the same rule read here, after the start: a session keeps its own waits,
+    // the wait's own due wake already says it is over, and a Steward's hold release is not the assignee's wait.
+    const ended = job.waitEnded ?? (job.profile !== "session" && !/^(wait|hold)(:|$)/.test(String(first.cause ?? "")) && waitEnded(task));
+    job.waitEnded = ended;
     // The job is running: its waits and their facts end together, and a failure here never fails the admission. A session
     // agent's own waits are its to keep: a job resumed after its box was replaced still waits on them (wakes.ts claim delivers
     // them live). Another agent's (the task's last assignee's) end here.
@@ -341,6 +350,16 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
       log("a started job's waits stay armed", { job: id, task, err: (e as Error).message });
     }
     return { ...view(id), ...(ended ? { wait_ended: true } : {}) };
+  }
+
+  /**
+   * Whether the task holds an agent's armed wait right now, by task state's one rule (task-state.ts `agentWaitArmed`): the newest
+   * `work.waiting` on `wait:<task>` (`reason: agent_wait`) newer than any `job.started` on the task or `work.resumed` on the wait.
+   * Derived from the fact log, never written as a new fact, so task state can't count the ending twice; a failed read says no.
+   */
+  function waitEnded(task: string): boolean {
+    if (!facts) return false;
+    try { return Boolean(agentWaitArmed(task, facts.forTask(task), iso(Date.now()))); } catch { return false; }
   }
 
   /**
@@ -357,17 +376,6 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
     if (!r) throw new JobError(404, "no-job", `no job ${id}`);
     return { id: r.id, module: r.module, agent: r.agent, task: r.task, state: r.state, profile: r.profile as Profile, wake: r.wake, authority: JSON.parse(r.authority!) as Authority };
   };
-
-  /**
-   * Whether the `job.started` admission is about to write ends this task's armed agent wait: the newest `work.waiting` on
-   * `wait:<task>` (`reason: agent_wait`) is newer than any `job.started` on the task or `work.resumed` on the wait (task-state.ts
-   * `agentWaitArmed`, the rule the task's state is read by). Derived here, never written as a new fact, so task state can't
-   * count the ending twice; a failed read says no, and the start goes on.
-   */
-  function waitEnded(task: string): boolean {
-    if (!facts) return false;
-    try { return Boolean(agentWaitArmed(task, facts.forTask(task), iso(Date.now()))); } catch { return false; }
-  }
 
   return {
     admit,

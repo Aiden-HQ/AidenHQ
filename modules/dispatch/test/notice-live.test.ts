@@ -23,8 +23,7 @@ test("a wake notice during a live run is passed to that run as a notice; no seco
     open: async () => [...jobs.values()].filter((j) => !j.acked),
     jobsOf: async () => [...jobs.values()],
     input: async (job, b) => (inputs.push({ job, ...b }), { sent: true }),
-    note: async () => {}, post: async () => {}, ack: async () => {}, wake: async () => {}, fileTask: async () => {}, notify: async () => {}, stop: async () => {}, armedWait: async () => false,
-  };
+    note: async () => {}, post: async () => {}, ack: async () => {}, wake: async () => {}, fileTask: async () => {}, notify: async () => {}, stop: async () => {},   };
   const dispatch = createDispatch({ kernel, db: new DatabaseSync(":memory:"), owner: "Dana" });
   await dispatch.tick();
   assert.equal(started.length, 1);

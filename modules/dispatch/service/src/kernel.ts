@@ -25,8 +25,9 @@ export interface Kernel {
   comments(task: string, after?: string): Promise<Comment[]>;
   agent(id: string): Promise<Agent | undefined>;
   directory(): Promise<Directory>;
-  /** Admission (F3): one job for the claimed wake (`full_prompt`: what runs when no session is resumed), or busy (429: the wake stays claimed and comes back). */
-  start(req: { wake: string; prompt: string; full_prompt?: string; saw?: string }): Promise<{ job: JobView } | { busy: true }>;
+  /** Admission (F3): one job for the claimed wake (`full_prompt`: what runs when no session is resumed), or busy (429: the wake stays claimed and comes back).
+   *  `notice_prompt`/`notice_full_prompt`: the same prompts with the ended-wait notice, taken when the kernel's verdict at the start is that it ends an armed wait. */
+  start(req: { wake: string; prompt: string; full_prompt?: string; saw?: string; notice_prompt?: string; notice_full_prompt?: string }): Promise<{ job: JobView } | { busy: true }>;
   /** This module's jobs the kernel keeps open for it: live, or ended and not yet acknowledged. */
   open(): Promise<JobView[]>;
   /** This module's jobs on a task, newest first. */
@@ -45,9 +46,6 @@ export interface Kernel {
   issues(company: string, query: string): Promise<Issue[]>;
   /** Whether the kernel holds a wake for the task still waiting to start a job (routines.ts: a run in flight); `retry`: only that run's own restart (`retry.<job>`); `except`: one being dropped now. */
   wakePending(task: string, o?: { retry?: string; except?: string }): Promise<boolean>;
-  /** Whether the task holds an agent's armed wait that the next job start ends (kernel task-state.ts's one rule): a run a notice
-   *  woke is told to re-arm. A read that fails reads as no armed wait (the kernel's start answer still carries `wait_ended`). */
-  armedWait(task: string): Promise<boolean>;
   /** A routine's definition (its concurrency policy). */
   routine(id: string): Promise<{ concurrencyPolicy?: string }>;
   /** Cancel a routine run's task as its agent: folded into an earlier run (`coalesced`), or overtaken by a later one (`stale`). */
@@ -101,7 +99,6 @@ export function createKernel(url: string, token: string, fetcher: typeof fetch =
     stop: async (job) => void (await call("DELETE", `/v1/jobs/${e(job)}`)),
     issues: (company, query) => call("GET", `/v1/cp/read/api/companies/${e(company)}/issues?${query}`),
     wakePending: async (task, o) => Boolean((await call("GET", `/v1/wakes/pending?task=${e(task)}${o?.retry ? `&retry=${e(o.retry)}` : ""}${o?.except ? `&except=${e(o.except)}` : ""}`)).pending),
-    armedWait: async (task) => Boolean((await call("GET", `/v1/wakes/armed?task=${e(task)}`)).armed),
     routine: (id) => call("GET", `/v1/cp/read/api/routines/${e(id)}`),
     cancelRoutineRun: async (task, why, body) => void (await call("POST", "/v1/routines/cancel", { task, why, body })),
     // A child parked in backlog still counts: it is a task of this batch, and a summary that left it out would misreport the batch.

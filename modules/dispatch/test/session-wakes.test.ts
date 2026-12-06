@@ -23,8 +23,7 @@ function fake({ jobs = [], directory = {} } = {}) {
     open: async () => jobs.filter((j) => !j.acked),
     jobsOf: async () => jobs,
     stop: async (job) => void k.stopped.push(job),
-    armedWait: async () => false,
-    input: async () => ({ sent: true }), note: async () => {}, post: async () => {}, ack: async () => {}, fileTask: async () => {}, notify: async () => {}, schedule: async (b) => void k.scheduled.push(b),
+        input: async () => ({ sent: true }), note: async () => {}, post: async () => {}, ack: async () => {}, fileTask: async () => {}, notify: async () => {}, schedule: async (b) => void k.scheduled.push(b),
   };
   k.dispatch = createDispatch({ kernel: k.kernel, db: new DatabaseSync(":memory:"), owner: "Dana" });
   return k;
