@@ -176,7 +176,7 @@ export function mountWebhooks(http: Http, deps: WebhookDeps): void {
 }
 
 export type Listeners = { readonly holder: string; pass(): Promise<void>; stop(): Promise<void> };
-type Held = { ws: WorkspaceId; src: LoadedSource; account: string; until: Date; ctrl: AbortController; done: Promise<void> };
+type Held = { ws: WorkspaceId; src: LoadedSource; account: string; until: Date; ctrl: AbortController; position: string | null; done: Promise<void> };
 const Candidate = z.object({ workspace_id: WorkspaceId, source: z.string(), account: z.string() });
 
 // The lease keeper: one live `listen` per source account across every runtime. Each pass renews the leases this
@@ -205,7 +205,7 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
     const entry: Held = { ...h, done: Promise.resolve() };
     held.set(k, entry);
     entry.done = deps.calls
-      .listen(h.src, h.account, { holds: () => held.get(k) === entry && entry.until > deps.now(), signal: h.ctrl.signal })
+      .listen(h.src, h.account, { holds: () => held.get(k) === entry && entry.until > deps.now(), signal: h.ctrl.signal, position: h.position })
       .then(
         () => undefined,
         (err: unknown) => {
@@ -246,10 +246,13 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
       const took = await deps.store.pool.query(
         `update core.source_accounts set lease_holder = $4, lease_until = $5
          where workspace_id = $1 and source = $2 and account = $3 and live and disconnected_at is null
-           and (lease_holder is null or lease_until <= $6 or lease_holder = $4)`,
+           and (lease_holder is null or lease_until <= $6 or lease_holder = $4)
+         returning position`,
         [c.workspace_id, c.source, c.account, holder, until, now],
       );
-      if (took.rowCount === 1) start(k, { ws: c.workspace_id, src, account: c.account, until, ctrl: new AbortController() });
+      // The connection resumes from the last position a committed push reached.
+      const position = z.string().nullable().catch(null).parse(took.rows[0]?.position);
+      if (took.rowCount === 1) start(k, { ws: c.workspace_id, src, account: c.account, until, ctrl: new AbortController(), position });
     }
   };
 

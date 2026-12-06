@@ -109,7 +109,7 @@ test("owner summons an agent", () =>
     const comments = await s.comments(task.id);
     expect(comments.map((c) => c.body)).toEqual(["cc Ada can you check the invoice\nit's the one from March\nthanks"]);
     expect(comments.every((c) => c.authority === "owner")).toBe(true);
-    expect(s.reacts).toEqual([{ account: "acct", conversation: `${CONN}|D1|`, message: "m1", emoji: "eyes" }]);
+    expect(s.reacts).toEqual([{ account: "acct", conversation: `${CONN}|acct|D1|`, message: "m1", emoji: "eyes" }]);
     await s.w.settled(task.id);
     expect(await s.w.attempts(task.id)).toHaveLength(1);
     // Triage never saw the summoned lines; the module subscriber saw them flagged.
@@ -268,6 +268,10 @@ test("one message summons two agents", async () => {
     expect(ta.id).not.toBe(tb.id);
     expect(s.reacts).toHaveLength(1);
     for (const t of [ta, tb]) expect((await s.comments(t.id))[0]).toEqual({ body: "cc Ada and cc Bob, both of you", authority: "owner" });
+    // A later line reaches both teammates' tasks.
+    await s.post({ id: "m2", text: "one more detail", owner: true });
+    await pass(s.w);
+    for (const t of [ta, tb]) expect((await s.comments(t.id)).at(-1)).toEqual({ body: "one more detail", authority: "owner" });
     // Another conversation: one teammate's chat is answered, the other's is excluded; the message stays held.
     const cy = await s.agent("cy", "Cy");
     const di = await s.agent("di", "Di");

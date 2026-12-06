@@ -45,7 +45,7 @@ export function workerSourceCalls(host: ModuleHost): SourceCalls {
     listen: async (src, account, o) =>
       ok(
         `source ${src.decl.name}.listen`,
-        await host.workers.invoke(src.module, `source:${src.decl.name}.listen`, { account }, LEASE_MS, {
+        await host.workers.invoke(src.module, `source:${src.decl.name}.listen`, { account, position: o.position }, LEASE_MS, {
           bound: { connection: src.connection, account },
           renew: { everyMs: RENEW_MS, extendMs: LEASE_MS, holds: o.holds },
           signal: o.signal,
@@ -118,7 +118,10 @@ export function bindSourceHostFns(host: ModuleHost, d: PushDeps & { ws: Workspac
     async (call, args) => {
       const { src } = callerSource(call, d.source);
       const a = Approve.parse(args);
-      const r = await d.store.pool.query("update core.source_accounts set approved = $4 where workspace_id = $1 and source = $2 and account = $3", [d.ws, src.decl.name, a.account, a.resources]);
+      // Only the account the invocation is bound to, never one the worker names.
+      const bound = call.bound?.account;
+      if (!bound || bound !== a.account) throw new HostRefused("sources.approve sets only the account this call is bound to");
+      const r = await d.store.pool.query("update core.source_accounts set approved = $4 where workspace_id = $1 and source = $2 and account = $3", [d.ws, src.decl.name, bound, a.resources]);
       if (r.rowCount !== 1) throw new HostRefused(`source ${src.decl.name} has no account ${a.account}`);
       return { approved: a.resources.length };
     },

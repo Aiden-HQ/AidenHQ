@@ -281,6 +281,9 @@ test("only a designated read tool exposes a connection's events", () =>
     await s.w.core.pass();
     expect((await inputsOf(s, ta)).length).toBe(1);
     expect(await inputsOf(s, tb)).toEqual([]);
+    // A replay keeps the live pass's eligibility: B is never handed this connection's events.
+    const subB = z.string().parse((await s.w.q("select id from core.subscriptions where task_id = $1", [tb]))[0]?.id);
+    expect(await s.w.core.subscriptions.replay(s.w.ws, subB, await s.position("r1"), s.w.owner)).toMatchObject({ code: "not_deliverable" });
     await s.w.q("delete from core.grants where agent_id = $1", [a]);
     await s.post({ id: "r2" });
     await s.w.core.pass();

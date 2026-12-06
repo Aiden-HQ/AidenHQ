@@ -128,5 +128,10 @@ cite them) for any change under `core/`.
   taken before any history page is read. Enforced by: `core/test/flows/sources-commit.test.ts`,
   `core/test/flows/sources-pass.test.ts`.
 - **[R:core.one-live-consumer]** Each source account has one live consumer, owned by its module, and nothing reads it
-  while its `source_accounts.live` flag is false; reconcile never writes that flag. Enforced by:
-  `core/test/flows/sources-pass.test.ts`.
+  while its `source_accounts.live` flag is false; reconcile never writes that flag. A pushed envelope is acknowledged
+  only after its page commits. Enforced by: `core/test/flows/sources-pass.test.ts`, `core/test/flows/sources-push.test.ts`.
+- **[R:core.routed-before-delivered]** Subscribers read only up to the router's position: no router row means nothing is
+  delivered. Owner fields (`from_owner`, `to_agent`, `entry`) count only from a connection that attests, and readers never
+  see them otherwise; a summoned conversation's lines reach its task, never triage, until a host-marked release hands
+  them back once. A module subscriber's effects act with the authority of the logged event they name, never their own.
+  Enforced by: `core/test/flows/sources-route.test.ts`, `core/test/flows/subscribe.test.ts`.

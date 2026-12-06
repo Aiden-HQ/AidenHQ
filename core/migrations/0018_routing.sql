@@ -11,7 +11,7 @@ alter table core.subscriptions
   add column paused boolean not null default false,
   add column schedule_id uuid,
   add column tools text[],
-  add constraint subscriptions_schedule foreign key (workspace_id, schedule_id) references core.schedules (workspace_id, id) on delete set null;
+  add constraint subscriptions_schedule foreign key (workspace_id, schedule_id) references core.schedules (workspace_id, id) on delete set null (schedule_id);
 create unique index subscriptions_module_handler on core.subscriptions (workspace_id, module, handler) where owner_kind = 'module';
 create unique index subscriptions_routine on core.subscriptions (workspace_id, routine) where routine is not null;
 

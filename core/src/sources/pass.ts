@@ -23,7 +23,7 @@ export type SourceCalls = {
   // Routing's settle run: whether the source excludes the summoned conversation (`ok` or `excluded`).
   summonCheck(src: LoadedSource, account: string, input: { conversation: string; message: string }, deadlineMs: number): Promise<unknown>;
   webhook(src: LoadedSource, envelope: Envelope, deadlineMs: number): Promise<unknown>;
-  listen(src: LoadedSource, account: string, o: { holds(): boolean; signal: AbortSignal }): Promise<unknown>;
+  listen(src: LoadedSource, account: string, o: { holds(): boolean; signal: AbortSignal; position: string | null }): Promise<unknown>;
 };
 
 // What decides which streams bulk-off keeps: the connection's `bulk_ingest` setting (phase 5 binds it), the enabled

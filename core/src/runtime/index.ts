@@ -8,8 +8,8 @@ import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reser
 import { applySchema, connectAccount, disconnectAccount, dueSources, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
-import { attemptHandler, replay, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
-import { consumerPorts, syncSubscribers } from "./routing.ts";
+import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
+import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import { bindSourceHostFns, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
@@ -55,7 +55,8 @@ type CoreDeps = {
     vault: Vault;
     needs?: SourceNeeds;
   };
-  // Module subscriber code and `calls` lists for a build without the module host (tests); absent, the host's.
+  // Module subscriber code and `calls` lists for a build without the module host (tests, with `sources`, whose workspace
+  // they serve); absent, the host's.
   consumer?: Pick<ConsumerPorts, "subscribers" | "callsOf">;
   // Seconds.
   decisionExpiry?: number;
@@ -137,6 +138,13 @@ export async function startCore(
   const runSources = srcCfg && sourceList.size > 0 ? srcCfg : undefined;
   let sourcesDeps: SourcesDeps | undefined;
   let writes: Writes | undefined;
+  for (const src of sourceList.values()) {
+    if (src.summon && !reactionAllowed(host, src)) {
+      console.error(`runtime: source ${src.decl.name}'s summon reaction ${src.summon.react} is not a write tool of ${src.connection}; summons are off for it`);
+      const { summon: _off, ...rest } = src;
+      sourceList.set(src.decl.name, rest);
+    }
+  }
   const summonOf = (connection: string) => {
     const src = [...sourceList.values()].find((x) => x.connection === connection && x.summon);
     return src?.summon ? { src, react: src.summon.react } : undefined;
@@ -210,7 +218,7 @@ export async function startCore(
   });
   if (host) await syncSubscribers(store, host.registry.ws, host);
   const router = startRouter({ ...work, store, summonOf, signature: DEFAULT_SIGNATURE });
-  const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()] }), ...deps.consumer } });
+  const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()] }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) } });
   const http = deps.http ? startHttp(deps.http) : undefined;
   if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session });
   const reader = runSources && schemaDeps ? sourceReader(schemaDeps) : undefined;
@@ -228,13 +236,8 @@ export async function startCore(
     ...(sd && listeners ? { sources: sourcesApi(sd, listeners) } : {}),
     ...(http ? { http } : {}),
     subscriptions: {
-      // Q6: an agent subscription's event is owed again at once; a module's handler runs again on it.
-      async replay(ws, sub, position, by) {
-        const r = await store.tx((tx) => replay({ ...work, tx, ws }, sub, position, by));
-        if ("kind" in r) return r;
-        if (r.module) return consumer.replayModule(ws, sub, position, r.k);
-        return undefined;
-      },
+      // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run).
+      replay: (ws, sub, position, by) => consumer.replay(ws, sub, position, by),
     },
     async pass() {
       await consumer.pass();

@@ -249,6 +249,8 @@ export type RouteInput = {
   summonable: boolean;
   // The agent's own reply coming back (a sent message's id, or the owner's text ending with the signature).
   echo: boolean;
+  // `owner`: the logged sender is the owner as the attesting connection verified it (the actor, never the body).
+  owner: boolean;
   fields: { from_owner?: unknown; to_agent?: unknown; entry?: unknown; text?: string };
   claims: OpenClaim[];
   roster: Teammate[];
@@ -257,8 +259,8 @@ export type Route =
   | { route: "released" }
   | { route: "deliver"; strip: boolean; close: string[] }
   | { route: "echo"; strip: boolean }
-  | { route: "pending"; strip: boolean; attach: string[]; open: Teammate[]; close: string[] }
-  | { route: "held"; strip: boolean; claim: string; close: string[] };
+  | { route: "pending"; strip: boolean; attach: string[]; open: Teammate[]; filed: string[]; close: string[] }
+  | { route: "held"; strip: boolean; filed: string[]; close: string[] };
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -282,7 +284,7 @@ export function route(i: RouteInput): Route {
   const f = i.fields;
   // Owner fields from a connection that does not attest are dropped (and recorded); routing goes on without them.
   const strip = !i.attests && (f.from_owner !== undefined || f.to_agent !== undefined || f.entry !== undefined);
-  const owner = i.attests && f.from_owner === true;
+  const owner = i.attests && i.owner;
   const reach = i.attests && typeof f.to_agent === "string" && f.to_agent ? f.to_agent : undefined;
   if (i.echo) return { route: "echo", strip };
   if (!i.summonable) return { route: "deliver", strip, close: [] };
@@ -293,9 +295,10 @@ export function route(i: RouteInput): Route {
   const named = owner && !reach ? matchSummons(f.text ?? "", i.roster) : reach === "*" ? matchSummons(f.text ?? "", i.roster) : [];
   const keys = reach && reach !== "*" ? [reach] : named;
   const opens = i.roster.filter((t) => keys.includes(t.key) && !busy.has(t.id));
+  // A line reaches every teammate holding the conversation: attached to each pending claim, a comment on each filed task.
   const pending = open.filter((c) => c.state === "pending").map((c) => c.id);
-  if (opens.length || pending.length) return { route: "pending", strip, attach: pending, open: opens, close };
-  const filed = open.find((c) => c.state === "filed");
-  if (filed) return { route: "held", strip, claim: filed.id, close };
+  const filed = open.filter((c) => c.state === "filed").map((c) => c.id);
+  if (opens.length || pending.length) return { route: "pending", strip, attach: pending, open: opens, filed, close };
+  if (filed.length) return { route: "held", strip, filed, close };
   return { route: "deliver", strip, close };
 }

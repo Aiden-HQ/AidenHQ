@@ -46,8 +46,8 @@ type Fields = z.infer<typeof Fields>;
 
 // One conversation: the connection, its resource (channel, chat), the thread's root, if any, and the entry point it came
 // in by (the owner's account and an agent's bot in one channel are two conversations).
-export const conversationKey = (connection: string, resource: string, thread?: string, entry?: unknown) =>
-  `${connection}|${resource}|${thread ?? ""}${typeof entry === "string" && entry ? `|${entry}` : ""}`;
+export const conversationKey = (connection: string, account: string, resource: string, thread?: string, entry?: unknown) =>
+  `${connection}|${account}|${resource}|${thread ?? ""}${typeof entry === "string" && entry ? `|${entry}` : ""}`;
 
 // The settle run of a pending claim (phase 8's importer spawns it for imported claims too).
 export const spawnSettle = (engine: Engine, tx: Tx, ws: WorkspaceId, claim: string) => engine.spawn(tx, { kind: "summon", key: `summon:${claim}`, input: { ws, claim }, contract: 1 });
@@ -78,12 +78,14 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     if (rel.rowCount) await setRoute(tx, ws, e.position, "released");
     return;
   }
-  if (e.actor.kind !== "connector") return;
-  const connection = e.source;
+  if (e.actor.kind !== "connector" || e.source === "core") return;
+  // The connection the host bound when it logged the event, never a body field.
+  const connection = e.actor.connection;
   const parsed = Fields.safeParse(e.body);
   const f: Fields = parsed.success ? parsed.data : {};
   const attests = d.attests(connection);
-  const owner = attests && f.from_owner === true;
+  const owner = attests && e.actor.attestedOwner;
+  const account = f.account ?? "";
   const message = e.kind === "message" && f.bot !== true;
   const summonable = message && d.summonOf(connection) !== undefined && f.id !== undefined;
   const roster = await rosterOf(tx, ws);
@@ -91,14 +93,16 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   let claims: (OpenClaim & { conversation: string; task: string | null })[] = [];
   let conversation = "";
   if (summonable && !echo) {
-    const flat = conversationKey(connection, f.resource ?? "", undefined, f.entry);
-    const threaded = conversationKey(connection, f.resource ?? "", f.thread, f.entry);
+    const flat = conversationKey(connection, account, f.resource ?? "", undefined, f.entry);
+    const threaded = conversationKey(connection, account, f.resource ?? "", f.thread, f.entry);
     const rows = await openClaims(tx, ws, connection, [flat, threaded]);
-    // A reply threaded under a summons that had no thread of its own (a DM's top-level message) is that conversation.
-    conversation = f.thread && rows.some((c) => c.conversation === flat && c.message === f.thread) ? flat : threaded;
+    // A reply threaded under a summons that had no thread of its own (a DM's top-level message) is that conversation; a
+    // source may name the message `<resource>:<ts>` and the thread by its bare root.
+    const roots = f.thread ? [f.thread, `${f.resource ?? ""}:${f.thread}`] : [];
+    conversation = rows.some((c) => c.conversation === flat && roots.includes(c.message)) ? flat : threaded;
     claims = rows.filter((c) => c.conversation === conversation);
   }
-  const r: Route = route({ released: false, attests, summonable, echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster });
+  const r: Route = route({ released: false, attests, owner, summonable, echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster });
   if (r.route === "released") return;
   if (r.strip) await eventDisposition(tx, ws, e, "refused", "unattested: owner fields from a connection that does not attest were dropped", { connection });
   if (r.route === "echo") {
@@ -107,28 +111,31 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     return;
   }
   for (const id of r.close) await tx.query("update core.summon_claims set state = 'closed' where workspace_id = $1 and id = $2", [ws, id]);
+  if (r.route === "deliver") return;
+  // Each filed teammate's task gets the line as a comment: the owner's words as the owner's, anyone else's fenced.
+  const tasks: TaskId[] = [];
+  for (const id of r.filed) {
+    const task = claims.find((c) => c.id === id)?.task;
+    if (!task) continue;
+    const t = TaskId.parse(task);
+    await comment(w, t, { body: lineOf(f, owner), by: e.actor });
+    await eventDisposition(tx, ws, e, "held", `held: ${t}`, { task: t });
+    tasks.push(t);
+  }
   if (r.route === "pending") {
     for (const id of r.attach) await tx.query("update core.summon_claims set events = array_append(events, $3::bigint) where workspace_id = $1 and id = $2", [ws, id, e.position.toString()]);
     for (const t of r.open) {
       const { rows } = await tx.query(
         `insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, opened_at) values ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)
          on conflict (workspace_id, connection, conversation, agent_id) where state in ('pending', 'filed') do nothing returning id`,
-        [ws, connection, conversation, f.id, t.id, f.account ?? "", [e.position.toString()], d.now()],
+        [ws, connection, conversation, f.id, t.id, account, [e.position.toString()], d.now()],
       );
       if (rows[0]) await spawnSettle(d.engine, tx, ws, z.uuid().parse(rows[0].id));
     }
     await setRoute(tx, ws, e.position, "pending");
     return;
   }
-  if (r.route === "held") {
-    const claim = claims.find((c) => c.id === r.claim);
-    const task = claim?.task ? TaskId.parse(claim.task) : undefined;
-    if (task) {
-      await comment(w, task, { body: lineOf(f, owner), by: e.actor });
-      await setRoute(tx, ws, e.position, "held", task);
-      await eventDisposition(tx, ws, e, "held", `held: ${task}`, { task });
-    }
-  }
+  if (tasks[0]) await setRoute(tx, ws, e.position, "held", tasks[0]);
 }
 
 async function rosterOf(tx: Tx, ws: WorkspaceId): Promise<Teammate[]> {
@@ -222,10 +229,16 @@ export function settleSummon(d: SettleDeps) {
       }
       if (answer === "excluded") return settle(d, ctx, ws, id, { release: "excluded" });
       if (answer === "timeout") return settle(d, ctx, ws, id, { release: "no answer" });
-      const reacted = await ctx.step("react", async () => {
-        const r = await d.systemWrite(ws, { connection: c.connection, tool: sum.react, args: { account: c.account, conversation: c.conversation, message: c.message, emoji: "eyes" }, run: "summon", name: `summon-react:${c.connection}:${c.message}` });
-        return { ok: r.kind === "ok", result: r.kind === "ok" ? null : r.kind === "refused" ? `${r.code}: ${r.why}` : r.kind === "failed" ? r.error : "unknown" };
-      });
+      // Claims of one message share the reaction's key: while another settle run is sending it, wait for its result.
+      let reacted: { ok: boolean; result: string | null; inFlight?: boolean } = { ok: false, result: null, inFlight: true };
+      for (let k = 0; reacted.inFlight; k++) {
+        reacted = await ctx.step(`react:${k}`, async () => {
+          const r = await d.systemWrite(ws, { connection: c.connection, tool: sum.react, args: { account: c.account, conversation: c.conversation, message: c.message, emoji: "eyes" }, run: "summon", name: `summon-react:${c.connection}:${c.message}` });
+          if (r.kind === "refused" && r.code === "in_flight" && c.opened_at.getTime() + REACT_WAIT_MS > d.now().getTime()) return { ok: false, result: null, inFlight: true };
+          return { ok: r.kind === "ok", result: r.kind === "ok" ? null : r.kind === "refused" ? `${r.code}: ${r.why}` : r.kind === "failed" ? r.error : "unknown" };
+        });
+        if (reacted.inFlight) await ctx.sleepUntil(`react:${k}`, new Date(Date.now() + 1000));
+      }
       if (!reacted.ok) return settle(d, ctx, ws, id, { release: `the reaction was not delivered (${reacted.result ?? "unknown"})` });
       return settle(d, ctx, ws, id, { file: true });
     },
@@ -251,6 +264,10 @@ async function check(d: SettleDeps, ctx: StepCtx, src: LoadedSource, c: Claim, k
 function settle(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, id: string, how: { file: true } | { release: string }) {
   return ctx.step("settle", () =>
     d.store.tx(async (tx) => {
+      const peek = await loadClaim(tx, ws, id, false);
+      if (!peek) return { settled: "missing" };
+      // Claims of one message settle one at a time, so a release sees whether another claim still holds each line.
+      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`summon:${ws}:${peek.connection}:${peek.message}`]);
       const c = await loadClaim(tx, ws, id, true);
       if (!c || c.state !== "pending") return { settled: c?.state ?? "missing" };
       const w: W = { ...d, tx, ws };
@@ -284,6 +301,8 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim) {
      where m.workspace_id = $1 and m.marker = $2 and t.assignee_agent_id = $3 and t.status in ('open', 'waiting_owner') limit 1`,
     [ws, marker, c.agent_id],
   );
+  // Every line's input is due together, after the debounce, so the assignee's first attempt holds them all.
+  const due = new Date(d.now().getTime() + DEBOUNCE_MS);
   const task = reuse.rows[0]
     ? TaskId.parse(reuse.rows[0].id)
     : await createTask(w, {
@@ -292,7 +311,7 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim) {
         markers: [marker],
         by,
         authority: await authorityFor(w, by),
-        due: new Date(d.now().getTime() + DEBOUNCE_MS),
+        due,
         input: { key: `summon:${id}`, body: { kind: "summon", connection: c.connection, conversation: c.conversation, message: c.message } },
       });
   // Consecutive lines from one sender are one comment (as legacy folded the opener's quick lines into its summons), so
@@ -309,7 +328,7 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim) {
     const owner = d.attests(head.source) && head.actor.kind === "connector" && head.actor.attestedOwner;
     const text = g.map((e) => Fields.safeParse(e.body)).map((f) => (f.success ? (f.data.text ?? "") : "")).join("\n");
     const f = Fields.safeParse(head.body);
-    await comment(w, task, { body: lineOf({ ...(f.success ? f.data : {}), text }, owner), by: head.actor, effect: { key: `summon:${id}:${head.position}`, item: `summon:${id}` } });
+    await comment(w, task, { body: lineOf({ ...(f.success ? f.data : {}), text }, owner), by: head.actor, effect: { key: `summon:${id}:${head.position}`, item: `summon:${id}` }, due });
     for (const e of g) await setRoute(tx, ws, e.position, "held", task);
   }
   await tx.query("update core.summon_claims set state = 'filed', task_id = $3, reacted_at = $4, react_result = '\"delivered\"' where workspace_id = $1 and id = $2", [ws, id, task, d.now()]);
