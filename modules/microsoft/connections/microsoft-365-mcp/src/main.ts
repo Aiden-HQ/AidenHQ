@@ -15,8 +15,8 @@ import { tools } from "./tools.js";
 
 const log = serviceLog("microsoft-365-mcp", ["token", "code", "refresh_token"]);
 const stateDir = process.env.MICROSOFT_STATE_DIR ?? "/state";
-// The pasted (or organisation's) client, read at each sign-in; else the shipped AidenHQ client (module.yaml).
-const clientId = () => env("MICROSOFT_CLIENT_ID") || process.env.MICROSOFT_DEFAULT_CLIENT_ID?.trim() || undefined;
+// The owner's own Entra app's client ID (pasted in the setup steps), read at each sign-in.
+const clientId = () => env("MICROSOFT_CLIENT_ID") || undefined;
 const auth = microsoftAuth({ stateDir, clientId });
 const call = graph(auth);
 const state = new State(stateDir);

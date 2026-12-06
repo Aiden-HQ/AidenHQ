@@ -157,6 +157,8 @@ describe("setup flows", () => {
       const r = await admin("GET", "/api/setup-flows");
       const hub = r.json.flows.find((f: { module: string }) => f.module === "hub");
       expect(hub.redirect_url).toBe("https://0-signin.192-0-2-10.sslip.io/hub/callback");
+      // A sign-in flow says how it returns too (the page's {callback_note} reads it): not by itself from here.
+      expect(hub.redirect_via).toBe("loopback");
     } finally {
       store.delMeta("signin_redirect:hub");
     }

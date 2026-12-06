@@ -54,8 +54,8 @@ export function graph(auth: Auth, fetchImpl: typeof fetch = fetch): GraphCall {
 }
 
 /**
- * The sign-in. The client is the pasted (or organisation's) client ID, else the shipped AidenHQ client; both are public clients
- * whose redirect is the board's loopback callback. Entra issues a refresh token only for `offline_access`, which the SDK adds only
+ * The sign-in. The client is the owner's own Entra app, a public client (PKCE, no secret) whose redirect is the board's own
+ * https callback (or its loopback address on a board with no https one). Entra issues a refresh token only for `offline_access`, which the SDK adds only
  * for discovered endpoints, so it is appended to the authorize URL here, with User.Read.
  */
 export function microsoftAuth(o: { stateDir: string; clientId: () => string | undefined; fetchImpl?: typeof fetch }): Auth {
@@ -89,7 +89,7 @@ export function microsoftAuth(o: { stateDir: string; clientId: () => string | un
   return auth;
 }
 
-export const NO_CLIENT = "No Microsoft app is set up yet: register your own (free) under Advanced: your own Entra app, at #/setup/microsoft?path=advanced, then Connect again";
+export const NO_CLIENT = "Microsoft 365 needs your own Entra app: follow the steps at #/setup/microsoft and paste its client ID, then Connect";
 
 /** Whether the sign-in's granted scopes include one of `scopes` (Entra answers short names for Graph); an unknown grant passes. */
 export function granted(auth: Auth, scopes: string[]): boolean {
